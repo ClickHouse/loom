@@ -22,6 +22,7 @@ from server.erasure.store import census as erasure_census
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import predicates, steps_pg
 from server.erasure.store import steps_ledgers as ledger_steps
+from server.insights.domain.audit_chain import RECEIPT_TABLES
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.definition_queue_fake import install
 
@@ -383,12 +384,12 @@ def test_a_users_read_receipts_are_the_reads_they_made_under_any_spelling() -> N
     spellings = ["alice", "alice@example.com"]
     n = asyncio.run(ledger_steps.delete_read_receipts_by_user("o", spellings, ch=ch))
     assert n == 4
-    assert _tables(ch) == list(ledger_steps.RECEIPT_TABLES)
+    assert _tables(ch) == list(RECEIPT_TABLES)
     for sql, params in ch.commands:
         assert predicates.RECEIPT_READER in sql and "recorded_at" not in sql
         assert all(f"lowerUTF8({c})" in sql for c in ("user_id", "actor", "person"))
         assert (params["org"], params["spellings"]) == ("o", spellings)
-    for table in ledger_steps.RECEIPT_TABLES:
+    for table in RECEIPT_TABLES:
         [row] = [s for s in erasure_census._CENSUS if s.table == table]
         assert row.user_pred == predicates.RECEIPT_READER_UP_TO
         assert (row.ns_step, row.user_step) == ("read_receipts.delete", "read_receipts.delete")
@@ -398,8 +399,8 @@ def test_a_users_read_receipts_are_the_reads_they_made_under_any_spelling() -> N
 def test_the_receipt_tables_are_the_memory_stores() -> None:
     from server.memory.store import read_receipts
 
-    assert ledger_steps.RECEIPT_TABLES == (read_receipts.TABLE, read_receipts.PRIVATE_TABLE)
-    assert set(ledger_steps.RECEIPT_TABLES) <= erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
+    assert RECEIPT_TABLES == (read_receipts.TABLE, read_receipts.PRIVATE_TABLE)
+    assert set(RECEIPT_TABLES) <= erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
 
 
 def test_a_users_bounded_step_deletes_the_receipts_the_census_counts() -> None:
@@ -412,7 +413,7 @@ def test_a_users_bounded_step_deletes_the_receipts_the_census_counts() -> None:
             ledger_steps.delete_read_receipts_by_user("o", spellings, up_to_recorded=True, ch=ch)
         )
     assert n == 4
-    assert _tables(ch) == list(ledger_steps.RECEIPT_TABLES)
+    assert _tables(ch) == list(RECEIPT_TABLES)
     for sql, params in ch.commands:
         assert predicates.RECEIPT_READER_UP_TO in sql
         # Naive UTC to the second, as the census binds it.
@@ -430,7 +431,7 @@ def test_a_namespaces_bounded_step_leaves_the_receipts_from_the_census_second_on
         ch = _StubCH(count=3)
         run = ledger_steps.delete_read_receipts_by_namespace("o", namespace, ch=ch, **bound)
         assert asyncio.run(run) == 6
-        assert _tables(ch) == list(ledger_steps.RECEIPT_TABLES)
+        assert _tables(ch) == list(RECEIPT_TABLES)
         (sql, params), (private_sql, private_params) = _receipt_deletes(ch)
         tag = erasure_mutations._MUTATION_TAG_PARAM
         assert {k: v for k, v in private_params.items() if k != tag} == {
@@ -615,7 +616,7 @@ def test_a_users_receipt_counts_run_under_the_ddl_deadline(
             verified_at=datetime(2026, 3, 4, 5, 6, 7),
         )
 
-    tables = set(ledger_steps.RECEIPT_TABLES)
+    tables = set(RECEIPT_TABLES)
 
     def by_user() -> tuple[set[float], set[float], set[float]]:
         step = deadlines(ledger_steps.delete_read_receipts_by_user, "o", ["alice"])
@@ -646,13 +647,13 @@ def test_a_namespaces_read_receipts_leave_by_a_lightweight_delete_in_every_mode(
     whole table: the step masks the rows instead, with or without a purge."""
     ch = _StubCH(count=3)
     assert asyncio.run(ledger_steps.delete_read_receipts_by_namespace("o", ["a", "b"], ch=ch)) == 6
-    assert _tables(ch) == list(ledger_steps.RECEIPT_TABLES)
+    assert _tables(ch) == list(RECEIPT_TABLES)
     for sql, params in _receipt_deletes(ch):
         assert sql.lstrip().startswith("DELETE FROM loom.read_receipts")
         assert "(org = {org:String} AND namespace IN {ns:Array(String)})" in sql
         assert (params["org"], params["ns"]) == ("o", ["a", "b"])
     assert all(" FINAL" not in count for count, _ in ch.counts)  # a plain MergeTree
-    assert set(ledger_steps.RECEIPT_TABLES) <= erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
+    assert set(RECEIPT_TABLES) <= erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
 
 
 @pytest.mark.parametrize("postgres", [False, True])

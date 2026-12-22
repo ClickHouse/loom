@@ -14,7 +14,7 @@ stream's start that holds no receipt seal is `unsealed`, whose receipts no seal 
 
 Exit codes: 0 every window verified, unsigned, covered or unsealed; 1 a break, the first
 named on stderr; 2 unreadable input (bad arguments, no database, a failed query, an
-unreadable key history).
+unreadable key history while a checkpoint it checks carries a note).
 
 `server.cli.app.main` routes `loom compliance verify-chain` here before the SDK's
 commands, so the route holds if the SDK comes to name `compliance` too.
@@ -152,10 +152,14 @@ async def _modified(checkpoints: Sequence[Checkpoint], ch: _CHClient) -> set[dat
     return out
 
 
-async def _keys() -> dict[str, str]:
-    """The audit key history; KeyHistoryUnreadable when it cannot be read."""
+async def _keys(checkpoints: Sequence[Checkpoint]) -> dict[str, str]:
+    """The audit key history, read only when one of `checkpoints` carries a note, as the
+    audit verifier reads it, and no key otherwise; KeyHistoryUnreadable when it cannot be
+    read."""
     from server.insights.app import audit_chain as chain_app
 
+    if not any(cp.note for cp in checkpoints):
+        return {}
     keys = await chain_app.public_keys()
     if keys is None:
         raise KeyHistoryUnreadable("the audit key history could not be read")
@@ -176,11 +180,14 @@ async def _ahead_signatures(
     end: datetime, next_seq: int, keys: dict[str, str], ch: _CHClient, *, limit: int
 ) -> tuple[list[Checkpoint], list[chain.Signature]]:
     """The checkpoints after the range up to the first signed one, at most `limit`, with
-    their signature states: the first one at least, when there is one."""
+    their signature states: the first one at least, when there is one. `keys` is empty
+    when no checkpoint of the range carries a note: the history is read here then, when
+    one of these does."""
     from server.insights.app.audit_chain import signature
     from server.insights.store import audit as audit_repo
 
     ahead = await audit_repo.checkpoints_between(end, None, limit=limit, ch=ch)
+    keys = keys or await _keys(ahead)
     sigs: list[chain.Signature] = []
     for cp, seq in zip(ahead, chain.positions(ahead, next_seq), strict=True):
         sigs.append(signature(cp, seq, keys))
@@ -204,7 +211,7 @@ async def _across(start: datetime, end: datetime, ch: _CHClient) -> list[WindowR
     seq = await audit_repo.chain_position(nxt.window_start, ch=ch)
     tip = await audit_repo.receipts_chain_before(nxt.window_start, ch=ch)
     (linked,) = chain.receipt_links(after, tip)
-    if _follows(before[0], nxt, linked, signature(nxt, seq, await _keys())):
+    if _follows(before[0], nxt, linked, signature(nxt, seq, await _keys(after))):
         return []
     return [WindowReport(start, end, "chain")]
 
@@ -219,7 +226,7 @@ async def check(start: datetime, end: datetime, ch: _CHClient) -> list[WindowRep
     checkpoints = await audit_repo.checkpoints_between(start, end, ch=ch)
     if not checkpoints:
         return await _across(start, end, ch)
-    keys = await _keys()
+    keys = await _keys(checkpoints)
     first_start = checkpoints[0].window_start
     before = await audit_repo.latest_checkpoints(1, before=first_start, ch=ch)
     receipts_before = await audit_repo.receipts_chain_before(first_start, ch=ch)
@@ -332,7 +339,8 @@ def render(
         [
             f"Checked {_iso(start)}..{_iso(end)}",
             *(_line(w) for w in shown),
-            f"{len(windows)} windows" + (f": {counts}" if counts else ""),
+            f"{len(windows)} window{'' if len(windows) == 1 else 's'}"
+            + (f": {counts}" if counts else ""),
             NEWEST_CHECKPOINT_NOTE,
         ]
     )

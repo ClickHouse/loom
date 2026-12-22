@@ -72,7 +72,7 @@ from server.erasure.store.steps_pg import (
 )
 from server.identity.domain import transfer_jobs
 from server.identity.domain.instance_map import DELETED_VERSION
-from server.insights.domain.audit_chain import RECEIPT_TABLES as RECEIPT_TABLES
+from server.insights.domain.audit_chain import RECEIPT_TABLES
 from server.knowledge.domain.corrections import (
     writer_lease_name as correction_writer_lease_name,
 )

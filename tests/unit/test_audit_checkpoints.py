@@ -518,6 +518,56 @@ async def test_a_failed_receipt_seal_seals_the_window_on_its_audit_rows(
 
 
 @pytest.mark.asyncio
+async def test_receipts_count_as_sealed_once_their_checkpoint_is_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A checkpoint insert that fails stops the leg, and the next pass seals its window
+    again: its receipts are counted then, once."""
+    from server.auth import machines
+    from server.core import audit_keys
+    from server.insights.domain import audit_chain as chain
+    from server.insights.store import audit_markers
+    from server.insights.workers.audit_verifier import AuditVerifierResult, run_checkpoints
+
+    async def _true(*_: Any, **__: Any) -> bool:
+        return True
+
+    async def _false(*_: Any, **__: Any) -> bool:
+        return False
+
+    async def _from(**_: Any) -> datetime:
+        return T0
+
+    async def _seal(*_: Any, **__: Any) -> Any:
+        return chain.ReceiptObs(5, "e" * 64)
+
+    class _Fails(_CH):
+        fail_at: datetime | None = T0 + timedelta(hours=1)
+
+        async def insert(self, table: str, rows: list[dict[str, Any]], settings=None):
+            if table == "loom.audit_checkpoints" and rows[0]["window_start"] == self.fail_at:
+                raise TimeoutError()
+            await super().insert(table, rows, settings)
+
+    sealed: list[int] = []
+    monkeypatch.setattr(machines, "fleet_at", _true)
+    monkeypatch.setattr(audit_keys, "ready", _false)
+    monkeypatch.setattr(audit_markers, "receipts_from", _from)
+    monkeypatch.setattr(audit_markers, "receipt_seal", _seal)
+    monkeypatch.setattr(metrics, "record_receipts_sealed", sealed.append)
+    ch = _Fails([(T0 + timedelta(minutes=m), _hash(m)) for m in (1, 61)])
+    now = T0 + timedelta(hours=2, minutes=20)
+    failed = AuditVerifierResult()
+    with pytest.raises(TimeoutError):
+        await run_checkpoints(_cfg(), failed, ch=ch, now=now)
+    assert (failed.windows_sealed, failed.receipts_sealed, sealed) == (1, 5, [5])
+    ch.fail_at = None
+    again = AuditVerifierResult()
+    await run_checkpoints(_cfg(), again, ch=ch, now=now)
+    assert (again.windows_sealed, again.receipts_sealed, sealed) == (1, 5, [5, 5])
+
+
+@pytest.mark.asyncio
 async def test_a_failed_receipt_recount_classifies_on_the_audit_rows_and_still_seals(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

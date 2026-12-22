@@ -37,7 +37,6 @@ needs_ch = pytest.mark.skipif(
 
 def test_the_receipt_tables_are_named_alike_everywhere() -> None:
     assert chain.RECEIPT_TABLES == (read_receipts.TABLE, read_receipts.PRIVATE_TABLE)
-    assert ledger_steps.RECEIPT_TABLES is chain.RECEIPT_TABLES
     assert chain.MARKERS == "loom.audit_removal_markers"
 
 
@@ -140,11 +139,11 @@ def test_the_markers_are_written_a_month_a_statement_before_the_delete() -> None
 
 def test_an_org_deletion_marks_its_receipts_with_its_own_predicate() -> None:
     ch = _Recorder()
-    for table in (*ledger_steps.RECEIPT_TABLES, "loom.memory"):
+    for table in (*chain.RECEIPT_TABLES, "loom.memory"):
         ch.commands.clear()
         asyncio.run(org_scope.delete_orgs(table, "MergeTree", ["acme"], wait_s=1, ch=ch))
         markers = _inserts(ch)
-        if table not in ledger_steps.RECEIPT_TABLES:
+        if table not in chain.RECEIPT_TABLES:
             assert markers == []
             continue
         assert ch.commands[: len(markers)] == markers and len(markers) == 2

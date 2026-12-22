@@ -24,6 +24,7 @@ from server.insights.app import audit_chain as chain_app
 from server.insights.domain import audit_chain as chain
 from server.insights.domain import audit_checkpoints as svc
 from server.settings import settings
+from tests.fixtures import signed_note
 from tests.unit import clickhouse_local
 from tests.unit._audit_key_table import REFRESH_S, SEALING, Table, audit_key_table
 from tests.unit.schema_ddl import column_names, columns
@@ -541,33 +542,6 @@ def test_notes_verify_after_a_reseal_restore_and_a_rotation(
     assert [chain_app.signature(cp, seq, keys) for seq, cp in enumerate((a, b, c), 1)] == ["ok"] * 3
 
 
-def _signed_note_verify(note: str, vkey: str) -> bool:
-    """A signed note checked as the signed-note format reads it, with nothing of
-    `server.core.audit_keys`: the verifier key's name, key hash and Ed25519 key; the text up
-    to the last blank line; a signature line by that name whose first four bytes are the
-    key hash, then the signature over the text."""
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-
-    name, key_hash, encoded = vkey.split("+", 2)
-    key = base64.b64decode(encoded)
-    assert key[0] == 1  # the Ed25519 algorithm byte
-    assert hashlib.sha256(name.encode() + b"\n" + key).digest()[:4].hex() == key_hash
-    text, blank, block = note.rpartition("\n\n")
-    if not blank:
-        return False
-    for line in block.splitlines():
-        signer, _, sig = line.removeprefix("\u2014 ").partition(" ")
-        raw = base64.b64decode(sig)
-        if signer == name and raw[:4].hex() == key_hash:
-            try:
-                Ed25519PublicKey.from_public_bytes(key[1:]).verify(raw[4:], (text + "\n").encode())
-            except InvalidSignature:
-                return False
-            return True
-    return False
-
-
 @pytest.mark.parametrize("digest", ["", "e" * 64])
 def test_a_checkpoint_note_verifies_under_an_independent_signed_note_verifier(
     table: Table, digest: str
@@ -577,7 +551,7 @@ def test_a_checkpoint_note_verifies_under_an_independent_signed_note_verifier(
     signed = _fresh(chain_app.sign(cp, 5))
     keys = _fresh(chain_app.public_keys())
     assert keys is not None
-    assert _signed_note_verify(signed.note, keys[signed.key_id])
+    assert signed_note.verify(signed.note, keys[signed.key_id])
     assert signed.note.startswith(chain.note_text(cp, 5) + "\n")
     altered = signed.note.replace(f"\n5\n{cp.checkpoint_hash}", f"\n6\n{cp.checkpoint_hash}")
-    assert altered != signed.note and not _signed_note_verify(altered, keys[signed.key_id])
+    assert altered != signed.note and not signed_note.verify(altered, keys[signed.key_id])

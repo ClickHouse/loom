@@ -1799,7 +1799,7 @@ receipt removed, altered or moved across windows after its window closed is a br
   digit), the number and a SHA-256 over the sorted distinct hashes of the window's
   receipts in both stores together with the window's erased markers; the window's digest
   is a SHA-256 over the 16 bucket digests. One grouped statement digests up to 2,000,000
-  records (some 650 MB of hashes in memory); a window is read one bucket at a time when
+  records (some 555 MiB of hashes in memory); a window is read one bucket at a time when
   the seal before it held more, when there is none to go by, or when its read in one
   statement failed. The recount (`audit_markers.receipt_stats_many`) gives each recounted
   window the seal's figures, in one statement per run of contiguous windows whose sealed

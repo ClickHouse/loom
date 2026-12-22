@@ -112,8 +112,8 @@ RECEIPTS_FROM_SQL: Final = (
     "SELECT maxOrNull(applied_at) AS applied_at FROM loom._migrations "
     f"WHERE startsWith(filename, '{AUDIT_CHAIN_MIGRATION:03d}_')"
 )
-# not a setting: the record hashes one grouped statement holds in memory, some 330 bytes
-# each (about 650 MB at the bound); a receipt window sealed past it is read one hash bucket
+# not a setting: the record hashes one grouped statement holds in memory, some 290 bytes
+# each (about 555 MiB at the bound); a receipt window sealed past it is read one hash bucket
 # at a time
 ONE_PASS_MAX: Final = 2_000_000
 # not a setting: the receipt runs (`runs`) one verifier pass recounts, the newest first, so

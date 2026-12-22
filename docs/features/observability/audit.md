@@ -178,10 +178,9 @@ Receipts leave lawfully in two ways, and each leaves a marker in
 
 The verifier deletes the erased markers of the windows the receipt stream's expiry
 coverage has reached, as it advances the coverage: a recount there reads fewer records as
-lawful without them. Otherwise, with the verifier off or no receipt retention set, a
-marker stays until its TTL, the longest retention `LOOM_RETENTION_READ_RECEIPTS_DAYS`
-accepts plus two days. A marker is one row of some 100 bytes per erased receipt. An
-expired marker is kept.
+lawful without them. Otherwise, with the verifier off, a marker stays until its TTL, the
+longest retention `LOOM_RETENTION_READ_RECEIPTS_DAYS` accepts plus two days. A marker is
+one row of some 100 bytes per erased receipt. An expired marker is kept.
 
 ### Signed checkpoints
 
@@ -411,8 +410,8 @@ same windows (`start`, `end`, `state`, `stream`, `lawful`), the `tally`, the
 Exit 0 when every window is `verified`, `unsigned`, `covered` or `unsealed`; 1 on a break
 (`deletion`, `modification`, `late_insert`, `chain`, `signature`), the first named on
 stderr; 2 when the chain cannot be read (bad arguments, no database, a failed query, an
-unreadable key history). The command reads every org's rows of its range, so its time
-grows with the deployment.
+unreadable key history while a checkpoint it checks carries a note). The command reads
+every org's rows of its range, so its time grows with the deployment.
 
 ## Erasure and the audit log
 

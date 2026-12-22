@@ -82,6 +82,8 @@ def test_the_text_report_names_states_and_never_a_count() -> None:
     assert "2026-12-01T01:00:00Z..2026-12-01T02:00:00Z verified (erased, expired)" in every
     empty = cli.render(T0, T0 + timedelta(hours=1), [], show_all=False, as_json=False)
     assert empty.splitlines()[1] == "0 windows"
+    one = cli.render(T0, T0 + timedelta(hours=1), windows[:1], show_all=False, as_json=False)
+    assert one.splitlines()[1] == "1 window: 1 verified"
 
 
 def test_the_json_report_has_the_first_break_and_the_tally() -> None:
@@ -413,6 +415,34 @@ async def test_a_range_with_no_checkpoint_breaks_only_when_the_chain_across_it_d
     assert [(w.start, w.end, w.state) for w in found] == [(b.window_start, b.window_end, "chain")]
     for store["before"], store["ahead"] in (([], [c]), ([a], [])):
         assert await cli.check(b.window_start, b.window_end, ch=None) == []  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_the_key_history_is_read_only_for_a_note_to_check(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the key history unreadable, checkpoints that carry no note, in the range, after
+    it or across a range that holds none, read as ever; a note among them cannot be checked,
+    so the chain is unreadable."""
+
+    async def _unread() -> None:
+        return None
+
+    monkeypatch.setattr(chain_app, "public_keys", _unread)
+    a, b, c = _chain(3)
+    signed_b, signed_c = _sign(b, 2, store["private"]), _sign(c, 3, store["private"])
+    store["cps"], store["ahead"] = [a, b], [c]
+    assert await _states(store) == [("unsigned", "")] * 2
+    inside = (b.window_start + timedelta(minutes=10), b.window_start + timedelta(minutes=20))
+    store["cps"], store["before"] = [], [a, b]
+    assert await cli.check(*inside, ch=None) == []  # type: ignore[arg-type]
+    store["ahead"] = [signed_c]
+    with pytest.raises(cli.KeyHistoryUnreadable):
+        await cli.check(*inside, ch=None)  # type: ignore[arg-type]
+    for store["cps"], store["ahead"] in (([a, b], [signed_c]), ([a, signed_b], [c])):
+        store["before"] = []
+        with pytest.raises(cli.KeyHistoryUnreadable):
+            await _states(store)
 
 
 def test_an_sdk_compliance_command_keeps_the_server_parser(

@@ -196,6 +196,7 @@ async def run_checkpoints(
     ):
         n, digest = await audit_repo.window_stats(ws, we, **kw)
         cp = svc.seal(ws, we, n, digest, prev_hash)
+        sealed = 0  # counted once the checkpoint is stored: a failed insert seals it again
         if receipts_from is not None and ws >= receipts_from:
             try:
                 receipts = await audit_markers.receipt_seal(ws, we, expected=expected, **kw)
@@ -209,8 +210,7 @@ async def run_checkpoints(
                 result.receipt_seals_failed += 1
             else:
                 cp = replace(cp, receipt_count=receipts.count, receipts_digest=receipts.digest)
-                result.receipts_sealed += receipts.count
-                metrics.record_receipts_sealed(receipts.count)
+                sealed = receipts.count
         expected = cp.receipt_count if cp.receipts_digest else None
         cp = replace(cp, receipts_chain=chain_mod.receipts_chain(tip, cp))
         tip = cp.receipts_chain
@@ -235,6 +235,8 @@ async def run_checkpoints(
         )
         prev_hash, seq = cp.checkpoint_hash, seq + 1
         result.windows_sealed += 1
+        result.receipts_sealed += sealed
+        metrics.record_receipts_sealed(sealed)
     expired = await audit_markers.write_expired(now, cfg.window_seconds, coverage, **kw)
     if "receipts" in expired:
         try:
