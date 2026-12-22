@@ -53,8 +53,9 @@ which `LOOM_LOCAL_EMBEDDING_MODEL_DIR` names:
 | The server image | `/app/models`, which holds `bge-small` and the `jina-v1-tiny` reranker as built |
 
 An embedding model's files are in `<directory>/<alias>/<revision>/`, and a reranker's in
-`<directory>/rerank/<alias>/<revision>/`. Each file is pinned by its sha256 and checked
-at every load: one that does not match is refused, so a damaged copy is never loaded.
+`<directory>/rerank/<alias>/<revision>/`. Each file is pinned by its sha256, which a
+process checks at its first load and again once the file's stat changes
+([providers](deployment.md#providers)): one that does not match is refused.
 
 Fill the directory on a machine that has the network:
 

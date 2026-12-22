@@ -459,6 +459,29 @@ def test_a_failed_download_is_logged_once_per_model_and_error_type(
     assert _logged(caplog) == [first, _line("local:toy", where, "TimeoutError: timed out")]
 
 
+async def test_an_embedder_whose_files_cannot_be_downloaded_names_the_directory_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The session loads on a thread of its own (`local._LOADS`), and every embed tries the
+    load again: each raises the download's error, and the line is logged once."""
+    from server.embedding.local import LocalEmbedder
+
+    fastembed = types.ModuleType("fastembed")
+    fastembed.TextEmbedding = object  # type: ignore[attr-defined]  # never built: no files
+    monkeypatch.setitem(sys.modules, "fastembed", fastembed)
+    monkeypatch.setattr(local_models, "_source", lambda alias, family=None: "org/bge")
+    monkeypatch.setattr(settings, "local_embedding_model_dir", str(tmp_path))
+    _fails_with(monkeypatch, urllib.error.URLError("no route to host"))
+    embedder = LocalEmbedder("local")
+    with caplog.at_level(logging.ERROR, logger=local_models.log.name):
+        for _ in range(2):
+            with pytest.raises(urllib.error.URLError):
+                await embedder._ensure_loaded()
+    where = tmp_path / "bge-small" / PINNED["bge-small"].revision
+    cause = "URLError: <urlopen error no route to host>"
+    assert _logged(caplog) == [_line("local:bge-small", where, cause)]
+
+
 @pytest.mark.parametrize(
     "cause",
     [
