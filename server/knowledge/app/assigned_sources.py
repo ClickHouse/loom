@@ -74,6 +74,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorkerAssignOutput,
     KnowledgeSourceWorkerAssignPreviewInput,
     KnowledgeSourceWorkerAssignPreviewOutput,
+    WorkerAssignFields,
 )
 from server.knowledge.app import (
     catalog_admin,
@@ -120,7 +121,7 @@ async def access_lists_stored() -> bool:
 
 
 def _registration(
-    input: KnowledgeSourceWorkerAssignInput,
+    input: WorkerAssignFields,
 ) -> tuple[AssignedSourceConfig, tuple[AssignedItem, ...]]:
     """The assignment as sent, checked; BAD_CONFIG names the fields refused, never
     their values."""
@@ -349,7 +350,7 @@ class _Plan:
     detail: Mapping[str, Any] = dataclasses.field(default_factory=dict)
 
 
-def _request(input: KnowledgeSourceWorkerAssignInput) -> _Request:
+def _request(input: WorkerAssignFields) -> _Request:
     """The checks an assignment and its preview make before any read, in one order."""
     registrant, _org = current_caller()
     if not registrant:

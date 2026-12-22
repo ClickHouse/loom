@@ -37,6 +37,54 @@ export interface Citation {
   ref: string;
   /** A verified help citation's section anchor on its page; "" otherwise. */
   anchor?: string;
+  // The item a verified citation matched, as its read served it: "" where the read carried
+  // none, and absent from a server or a stored answer from before these fields.
+  /** Its title. */
+  title?: string;
+  /** Its https link at its source, shown only once `displayLink` accepts it. */
+  link?: string;
+  /** The date to show, ISO UTC, and which one it is. */
+  date?: string;
+  dateKind?: "created" | "modified" | "";
+  /** The namespace the read found it in. */
+  namespace?: string;
+}
+
+/** One leg of an answer's coverage (server/core/read_envelope.py): a state or reason this
+ *  dashboard does not know is kept, and has no words. */
+export interface CoverageLeg {
+  leg: string;
+  state: string;
+  reason: string;
+}
+
+/** What an answer's searches covered: one `searched` entry per distinct set of filters,
+ *  and each leg of the union of their coverage blocks. */
+export interface AnswerScope {
+  searched: string[];
+  coverage: CoverageLeg[];
+}
+
+// The most entries of each list an answer's scope keeps: a bound on the lines it shows.
+const MAX_SCOPE_ITEMS = 50;
+
+/** The scope of raw `searched` entries and coverage legs: the strings, and the legs whose
+ *  `leg` and `state` are strings, a missing reason as "". An event from a server before
+ *  these fields reads as an empty scope. */
+export function scopeOf(searched: unknown, legs: unknown): AnswerScope {
+  const listed = (v: unknown) => (Array.isArray(v) ? v : []);
+  return {
+    searched: listed(searched)
+      .filter((s): s is string => typeof s === "string")
+      .slice(0, MAX_SCOPE_ITEMS),
+    coverage: listed(legs)
+      .flatMap((l) =>
+        isRecord(l) && typeof l.leg === "string" && typeof l.state === "string"
+          ? [{ leg: l.leg, state: l.state, reason: typeof l.reason === "string" ? l.reason : "" }]
+          : [],
+      )
+      .slice(0, MAX_SCOPE_ITEMS),
+  };
 }
 
 /** One tool call the answer made, as its ledger row shows it (server/assistant/domain/steps.py):
@@ -76,12 +124,14 @@ export interface ChatHandlers {
   /** Each piece of the answer's text, in order. */
   onText: (text: string) => void;
   /** The answer's citations, checked, its support, the op and setting names it wrote that
-   *  the server neither serves nor documents, and what it read, once its text is complete. */
+   *  the server neither serves nor documents, what it read and what its searches covered,
+   *  once its text is complete. */
   onCitations?: (
     citations: Citation[],
     support: Support,
     unknownNames: string[],
     read: { steps: Step[]; cut: boolean; listed: boolean },
+    scope: AnswerScope,
   ) => void;
   /** What the answer has read so far, while it streams: the whole list each time. */
   onSteps?: (read: { steps: Step[]; cut: boolean; listed: boolean }) => void;
@@ -100,6 +150,11 @@ function citationOf(raw: unknown): Citation | null {
     reason: str(raw.reason),
     ref: str(raw.ref),
     anchor: str(raw.anchor),
+    title: str(raw.title),
+    link: str(raw.link),
+    date: str(raw.date),
+    dateKind: raw.date_kind === "created" || raw.date_kind === "modified" ? raw.date_kind : "",
+    namespace: str(raw.namespace),
   };
 }
 
@@ -135,6 +190,7 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
       supportOf(chunk.support),
       Array.isArray(chunk.unknown_names) ? chunk.unknown_names.filter((n) => typeof n === "string") : [],
       stepsOf(chunk),
+      scopeOf(chunk.searched, isRecord(chunk.coverage) ? chunk.coverage.legs : undefined),
     );
     return false;
   }
