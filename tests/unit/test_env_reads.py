@@ -16,7 +16,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 ALLOWED: dict[str, str] = {
     "server/__init__.py": "ONNX Runtime's ORT_DISABLE_TELEMETRY, set before the library loads",
-    "server/core/env_file.py": "which dotenv and settings files to load, before settings exist",
+    "server/core/env_file.py": (
+        "which dotenv and settings files to load, before settings exist, and which names"
+        " the CLI's dotenv copy leaves to the environment, PYTHON_DOTENV_DISABLED included"
+    ),
     "server/core/provider_keys.py": "provider credentials under their vendors' variable names",
     "server/core/llm_provider.py": "the LLM provider implied by which vendor key is set",
     "server/observability/problems.py": "which vendor keys are set, for health problems",
