@@ -1004,7 +1004,8 @@ on its own. A call that finds the trunk's access changed while it ran answers 50
 counting the others in `hidden_branches`.
 
 `code.repos` names each row's trunk in `trunk_namespace`: the row's own namespace on the
-trunk, and empty where the repository has no trunk. In the card's Settings, the trunk's
+trunk, and empty where the repository has no trunk, on a branch registered before its
+trunk, and on another entry on `master` or `main`. In the card's Settings, the trunk's
 controls say they reach the inheriting branches, and opening a restricted trunk lists the
 branches that keep their own readers and stay as they are. Each branch that keeps its own
 readers has its own controls. Opening one of them asks for that branch's own namespace,
@@ -1027,9 +1028,9 @@ alone:
   the trunk's grants changed in between, the confirm answers 409 with reason
   `preview_changed`, and the page previews again.
 
-The switch is off and disabled while the branch's classification or join rule keeps it
-apart from its trunk: its line says why. Turning it on there answers 422
-`inherit_not_allowed`.
+The switch is off and disabled while something other than its value keeps the branch
+apart from its trunk, such as its classification, its join rule or a trunk added after it:
+its line says why. Turning it on there answers 422 `inherit_not_allowed`.
 
 ## Repository groups
 

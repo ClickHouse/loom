@@ -285,7 +285,8 @@ class CodeRepoSummary(ProjectedRow):
     may_turn_on_inheritance: bool = False
     # The namespace of the repository's trunk, whose access change also reaches every
     # branch that takes its readers: the row's own on the trunk, '' where the repository
-    # has none and on a row the caller may not read.
+    # has none, on a branch registered before its trunk, on another entry on `master` or
+    # `main`, and on a row the caller may not read.
     trunk_namespace: str = ""
     # The namespace the repository's documents live in (its trunk branch's); the same on
     # every branch row of the repository.

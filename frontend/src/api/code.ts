@@ -102,8 +102,9 @@ export interface CodeRepoSummary {
    *  server. A standard repository's branch admin turns it on from `my_role`. */
   may_turn_on_inheritance?: boolean;
   /** The repository's trunk, whose access change also reaches every branch that takes its
-   *  readers: the row's own namespace on the trunk, "" where the repository has none and on
-   *  a row the caller may not read; absent from an older server. */
+   *  readers: the row's own namespace on the trunk, "" where the repository has none, on a
+   *  branch registered before its trunk, on another entry on `master` or `main`, and on a
+   *  row the caller may not read; absent from an older server. */
   trunk_namespace?: string;
 }
 

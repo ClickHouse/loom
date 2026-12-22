@@ -2001,8 +2001,8 @@ async def _set_inheritance(input: Any, cfg: Any, trunk: Any) -> CodeRepoSetAcces
 
     if trunk is None:
         raise ValidationError(
-            f"{quoted_name(cfg.namespace)} is its repository's trunk, or its repository has "
-            "none: only a branch takes a trunk's readers",
+            f"{quoted_name(cfg.namespace)} is not a branch of its repository's trunk: only "
+            "such a branch takes the trunk's readers",
             reason="inherit_not_allowed",
             why="trunk",
         )

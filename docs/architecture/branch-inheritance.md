@@ -167,8 +167,9 @@ the check reads the trunk's own.
 refused (`inherit_alone`), so one call never both widens a branch's own access and gives it
 its trunk's readers.
 
-- On a trunk, or on an entry whose repository has no trunk, the call answers 422
-  `inherit_not_allowed` with `why: trunk`.
+- On an entry that is no branch of its repository's trunk (the trunk itself, another
+  entry on `master` or `main`, a branch registered before its trunk, or an entry whose
+  repository has no trunk), the call answers 422 `inherit_not_allowed` with `why: trunk`.
 - Turning it off narrows who reads the branch: the branch's admin does it in one call.
 - Turning it on is refused while the branch could not take the readers anyway, with `why`
   set to `classification` or `join_policy`, and answers 503 when either join rule cannot
