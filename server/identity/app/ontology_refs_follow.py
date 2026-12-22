@@ -69,11 +69,12 @@ MIRROR_LIMITS: Final = MirrorLimits(
 
 def prints_of(file: code.FileAt, d: Definition, def_kind: str) -> Prints:
     """`d`'s prints, as one repository file read gives them: the tree-sitter parse's where
-    the path's language has a grammar (members only for a container), else
+    the path's language has a grammar (its head without the fields or methods a Go type
+    lists, which its members print holds; members only for a container), else
     `symbol_prints` over the file's lines."""
     if has_grammar(d.path):
         members = d.members_sig if def_kind == "container" else ""
-        return Prints(d.sig_hash, d.doc_blind_hash, d.own_hash, d.body_hash, members)
+        return Prints(d.head_hash, d.doc_blind_hash, d.own_hash, d.body_hash, members)
     return symbol_prints(d, file.defs, file.lines, language(d.path))
 
 

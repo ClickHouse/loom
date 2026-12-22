@@ -11,14 +11,18 @@ skips its strings, and the prints are read from what is left:
 - `doc_blind`: the text without comments, every run of whitespace one space, so a comment
   edit, a reflow or a reindent leaves it;
 - `sig`: its head (`_head`: its attributes, the line naming it with a wrapped parameter
-  list's lines, up to its body), the definition's name written `_`, so a rename is a
-  rename and not a change of its head;
+  list's lines, up to its body);
 - `own`: `doc_blind`'s text with each direct child definition (a method, a nested type, a
   SQL column) written as its name and head, so a child's body edit leaves it while a
   child added, removed, renamed or retyped, or a line of the container's own (a proto
   field, a C# auto-property, which the index does not list) moves it;
 - `members_sig`: the direct children's names and heads alone ('' with none), the print a
   tree-sitter lane takes from `Definition.members_sig`.
+
+Every print but `body` writes the definition's own name `_`, so a definition the follow
+finds renamed reads renamed, not changed. In a language whose whitespace beside
+punctuation is layout (`_FREE_SPACING`), every print but `body` also drops that
+whitespace outside strings, so `id : ID!` prints as `id: ID!`.
 
 A language with no comment syntax here (Markdown, plain text) only has its whitespace
 folded: a comment edit there is a change. Memory links and document anchors do not read
@@ -35,9 +39,10 @@ from typing import Final, NamedTuple
 from server.code.domain.anchor import Definition, bare_name
 from server.code.domain.anchor_state import fingerprint
 
-# Bump with any rule below and with any change to the prints a row holds: rows printed
-# under another version are printed again. Version 1 holds members_sig.
-PRINTS_VERSION: Final = 1
+# Bump with any rule below and with any change to the prints a row holds (a tree-sitter
+# lane's `Definition.head_hash` included): rows printed under another version are
+# printed again.
+PRINTS_VERSION: Final = 2
 
 
 class Prints(NamedTuple):
@@ -90,24 +95,56 @@ COMMENT_SYNTAX: Final[Mapping[str, CommentSyntax]] = {
 }
 
 
+# The languages whose lexer splits tokens at punctuation, so whitespace beside it is
+# layout: `id : ID!` is `id: ID!`. Ruby and the shell are not among them (a space there
+# separates a call's arguments: `f -1` is not `f - 1`), nor Swift (it decides whether an
+# operator is prefix, postfix or infix), YAML (`key:value` is no pair) or markup, whose
+# text keeps its spaces.
+_FREE_SPACING: Final = frozenset(
+    {
+        "sql",
+        "proto",
+        "thrift",
+        "prisma",
+        "flatbuffers",
+        "graphql",
+        "csharp",
+        "kotlin",
+        "scala",
+        "php",
+        "jsonnet",
+        "hcl",
+    }
+)
+
+
+def _strings(syntax: CommentSyntax) -> str:
+    """The pattern of a string: from its quote to the closing one or the end of its line,
+    so a stray quote cannot hide the comments of the lines after it."""
+    return "|".join(f"{q}(?:\\\\.|[^{q}\\\\\\n])*{q}?" for q in map(re.escape, syntax.quotes))
+
+
 def _scanner(syntax: CommentSyntax) -> re.Pattern[str]:
     """One left-to-right pass: code that starts like a comment, comments (the `comment`
     group) and strings (the `string` group), in that order where two start at one place,
-    and a block before a line comment (Lua's `--[[` is no `--`). A string ends at its
-    closing quote or at the end of its line, so a stray quote cannot hide the comments of
-    the lines after it; an unclosed block comment runs to the end."""
+    and a block before a line comment (Lua's `--[[` is no `--`). An unclosed block comment
+    runs to the end."""
     comments = [
         *(f"{re.escape(a)}(?s:.*?)(?:{re.escape(b)}|\\Z)" for a, b in syntax.block),
         *(f"{re.escape(p)}[^\\n]*" for p in syntax.line),
     ]
-    strings = [f"{q}(?:\\\\.|[^{q}\\\\\\n])*{q}?" for q in map(re.escape, syntax.quotes)]
     code = [re.escape(c) for c in syntax.code]
     return re.compile(
-        "|".join([*code, f"(?P<comment>{'|'.join(comments)})", f"(?P<string>{'|'.join(strings)})"])
+        "|".join([*code, f"(?P<comment>{'|'.join(comments)})", f"(?P<string>{_strings(syntax)})"])
     )
 
 
 _SCANNERS: Final = {language: _scanner(s) for language, s in COMMENT_SYNTAX.items()}
+# over folded text: a string, or a space with punctuation on either side of it
+_LAYOUT: Final = {
+    language: re.compile(f"(?P<string>{_strings(COMMENT_SYNTAX[language])})|(?<!\\w) | (?!\\w)")
+    for language in _FREE_SPACING
+}
 
 
 def _blank(m: re.Match[str]) -> str:
@@ -138,6 +175,20 @@ def _unquoted(text: str, language: str) -> str:
 
 def _folded(text: str) -> str:
     return " ".join(text.split())
+
+
+def _string_kept(m: re.Match[str]) -> str:
+    """A string as written; a space beside punctuation dropped."""
+    return m.group("string") or ""
+
+
+def _printed(text: str, own_name: re.Pattern[str] | None, language: str) -> str:
+    """Folded `text` as a print holds it: the definition's own name (`own_name`) written
+    `_`, and the spaces beside punctuation dropped where `language` makes them layout."""
+    if own_name is not None:
+        text = own_name.sub("_", text)
+    layout = _LAYOUT.get(language)
+    return text if layout is None else layout.sub(_string_kept, text)
 
 
 def clean(text: str, language: str) -> str:
@@ -264,13 +315,16 @@ def symbol_prints(
         at = max(at, end)
     own.extend(bare[at:])
     name = bare_name(d.name)
-    sig = _head(bare, name, language, d.kind)
-    if name:
-        sig = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", "_", sig)
+    own_name = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)") if name else None
+
+    def printed(s: str) -> str:
+        return _printed(s, own_name, language)
+
     return Prints(
-        sig=fingerprint([sig]),
-        doc_blind=fingerprint([_folded("\n".join(bare))]),
-        own=fingerprint([_folded("\n".join(own))]),
+        sig=fingerprint([printed(_head(bare, name, language, d.kind))]),
+        doc_blind=fingerprint([printed(_folded("\n".join(bare)))]),
+        own=fingerprint([printed(_folded("\n".join(own)))]),
         body=fingerprint([text]),
-        members_sig=fingerprint([f"{n}\0{h}" for n, h in heads]),
+        # a child named as its container is renamed with it (a C# constructor)
+        members_sig=fingerprint([f"{printed(n)}\0{printed(h)}" for n, h in heads]),
     )

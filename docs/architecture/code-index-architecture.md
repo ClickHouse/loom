@@ -2122,6 +2122,7 @@ TypeScript, JavaScript, Go, Java, Rust, C and C++):
 | `own_hash`       | a container's tokens, each member as one placeholder       | a member's body edit, a rename or retype of a member |
 | `member_prints`  | each member's name and fingerprint                         | an edit to another member                            |
 | `members_sig`    | each direct member's name and head, in source order        | a member's body edit                                 |
+| `head_hash`      | `sig_hash`, but a Go type's tokens before what it lists    | a body edit, a rename, a Go type's fields or methods |
 
 `member_lines` keeps the line each of those members is named on, for a reviewer. The
 members print also lists members the other prints leave out, as stored links and anchors
@@ -2136,8 +2137,11 @@ every token as its head.
 
 Memory links and document anchors store and compare `body_hash`, `sig_hash`,
 `doc_blind_hash`, `own_hash` and `member_prints`, under the rules `fingerprint_version`
-names. They do not read `members_sig` or `member_lines`, so those change no stored link or
-anchor. `members_sig` tells a container whose member was renamed, retyped or given other
+names. They do not read `members_sig`, `member_lines` or `head_hash`, so those change no
+stored link or anchor. A Go struct or interface has no body, so its `sig_hash` covers the
+fields or methods its type lists; `head_hash` stops before them, so a follower that
+compares it with `members_sig` reads a field renamed as a change of the members, not of
+the head. `members_sig` tells a container whose member was renamed, retyped or given other
 parameters from one whose member bodies changed, which the own print cannot: it writes
 every member as the same placeholder.
 
@@ -2149,9 +2153,13 @@ included, changes its body, head and docstring-blind prints for them.
 anchors do not call it. One scan per language blanks its comments (`COMMENT_SYNTAX`: `--`
 and a dbt model's `{# #}` for SQL, `//` and `/* */` for C#, Kotlin, proto and Prisma, `#`
 for GraphQL and Ruby, …) and skips its strings. The prints come from what is left: the
-text, the text with its whitespace folded, the head with the name written `_`, the text
-with each direct child definition written as its name and head, and those children
-alone. A head runs from the definition's first line through the attribute and annotation
+text, the text with its whitespace folded, the head, the text with each direct child
+definition written as its name and head, and those children alone. Every print but the
+text writes the definition's own name `_`, so a definition renamed with no other edit
+keeps them. Where whitespace beside punctuation is layout (SQL, proto, Thrift, Prisma,
+FlatBuffers, GraphQL, C#, Kotlin, Scala, PHP, Jsonnet, HCL) every print but the text
+drops it outside strings, so `id : ID!` prints as `id: ID!`; Ruby, the shell, Swift, YAML
+and markup keep it, as a space there can separate arguments or change an operator. A head runs from the definition's first line through the attribute and annotation
 lines before the line naming it (`[HttpGet]`, `@Throws(...)`), on through the lines a
 parameter list stays open over, and stops at the body: `{`, `=>`, or `=` after the
 parameter list (`fun total() = a + b`). Where it names, nests and ends is read outside

@@ -897,6 +897,39 @@ def test_members_sig_leaves_every_stored_print_as_it_was(path: str) -> None:
     assert fingerprint([t for d in stored for t in d])[:16] == _STORED_PRINTS[path]
 
 
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        ("a.go", "Owner string", "Owner []byte"),  # a field retyped
+        ("a.go", "Owner string", "Login string"),  # renamed
+        ("a.go", "\tOwner string\n", "\tOwner string\n\tOpen  bool\n"),  # added
+        ("i.go", "Get(id int)", "Get(id int, fresh bool)"),  # a method's parameter
+    ],
+)
+def test_a_go_types_head_print_leaves_out_the_members_it_lists(
+    path: str, old: str, new: str
+) -> None:
+    """A Go type has no body: its fields or methods are in its type, which its head print
+    (`sig_hash`, stored by document anchors) covers. A vocabulary ref compares
+    `head_hash`, which stops where they start, so the change reads as its members'."""
+    was, now = _container(path), _container(path, old, new)
+    assert was.sig_hash != now.sig_hash and was.members_sig != now.members_sig
+    assert was.head_hash == now.head_hash
+
+
+def test_a_go_types_head_print_moves_with_its_head() -> None:
+    was = _container("a.go")
+    now = _container("a.go", "type Account struct", "type Account[T any] struct")
+    assert was.head_hash != now.head_hash
+    assert _container("i.go").head_hash != was.head_hash  # an interface is no struct
+
+
+@pytest.mark.parametrize("path", sorted(p for p in _CONTAINERS if not p.endswith(".go")))
+def test_the_head_print_is_the_signature_print_beside_go(path: str) -> None:
+    d = _container(path)
+    assert d.head_hash == d.sig_hash != ""
+
+
 # The members print of every definition of each file above and of each of its edits
 _MEMBERS_SIGS = {
     "A.java": "000248b6a847b4a5",
