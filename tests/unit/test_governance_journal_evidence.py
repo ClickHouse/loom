@@ -308,13 +308,18 @@ async def test_a_cursor_the_table_no_longer_holds_walks_from_the_oldest(
 
 def test_the_progress_row_keeps_the_walk_and_an_older_row_starts_it_over() -> None:
     """An older build's progress row has neither field: the next walk starts at the oldest
-    checkpoint, and hands records the journal holds again under their ids."""
+    checkpoint, and hands records the journal holds again under their ids. A field held
+    as another JSON type decodes to its own."""
     p = verify.Progress(through=7200, journalled_through=3600, journalled_record="r-1")
     assert verify.decode(json.dumps(verify.encode(p))) == p
     cursor = {"journalled_through", "journalled_record"}
     older = {k: v for k, v in verify.encode(p).items() if k not in cursor}
     decoded = verify.decode(json.dumps(older))
     assert (decoded.journalled_through, decoded.journalled_record) == (None, None)
+    typed = verify.decode(
+        json.dumps({**older, "journalled_through": "3600", "journalled_record": 7})
+    )
+    assert (typed.journalled_through, typed.journalled_record) == (3600, "7")
 
 
 # -- erasure receipts ----------------------------------------------------------------

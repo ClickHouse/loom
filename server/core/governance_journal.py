@@ -85,8 +85,8 @@ BODY_PAGE_IDS: Final = 200
 TEXT_RECORD_MAX: Final = 4096
 # Keys that would carry memory or document text, refused at any depth of a body.
 CONTENT_KEYS: Final = frozenset({"content", "text", "title", "summary", "query", "prompt"})
-# The namespace of the deterministic record ids: a widening change's, and a removal's that
-# may be recorded again (`stable_record_id`).
+# The namespace of the deterministic record ids: a widening change's, a removal's that may
+# be recorded again, and an evidence record's (`stable_record_id`).
 OUTBOX_NS: Final = uuid.UUID("5f0c2e3a-6d4b-5e7f-9a1b-2c3d4e5f6a7b")
 # The records that change nothing and are kept as evidence: a sealed audit checkpoint, an
 # evidence pack's manifest, an erasure's completion and an applied `loom reconcile`.

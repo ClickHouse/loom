@@ -373,8 +373,8 @@ Four record kinds change nothing and are kept as evidence
 (`governance_journal.EVIDENCE_KINDS`): the journal holds them beside the removals, so a
 copy of it can be checked against what the stores hold. Each is `restrictive`, since it
 widens nothing, and a restore never applies one. Each has an id derived from what it
-records (`stable_record_id`), so every attempt at it writes the same id;
-`evidence_change` builds each one.
+records (`stable_record_id`), so every attempt at it writes the same id, and the journal
+keeps the first record written under it; `evidence_change` builds each one.
 
 | Kind                 | Written by                                                                                                              | Filed on                      | Body                                                                                                                                                                                                                                                                                              | Order                                                                                                                                                                                        |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -386,8 +386,11 @@ records (`stable_record_id`), so every attempt at it writes the same id;
 An erasure's receipt follows its request's record (`erasure:` + id) under the id
 `uuid5(OUTBOX_NS, "erasure.receipt:" + erasure_id)`, and names the actor of the
 completed row. It leaves out the requester and the reference, free text the ledger row
-keeps: the journal is append-only. A replay after a restore completes an erasure without
-a second receipt.
+keeps: the journal is append-only. A run that writes the receipt and stops before its
+completed row leaves its own receipt: the run that completes the erasure later writes the
+same id, so the receipt keeps the first run's completion time and steps, a time that can
+be earlier than the ledger row's and the `erasure.completed` audit row's. A replay after
+a restore completes an erasure without a second receipt.
 
 Only the outbox must take a record: with the journal store down, the checkpoint leg,
 the export and the saga go on, and their records wait in the outbox.
