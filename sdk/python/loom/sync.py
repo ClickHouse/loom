@@ -78,6 +78,8 @@ _CLIENT_ATTRS: tuple[str, ...] = (
     "tracker",
     # Tokens that read as a person: `sa.delegation.token_for(person)` blocks.
     "delegation",
+    # Named live operations: `sa.live.query(calls=[...])`.
+    "live",
 )
 
 _P = ParamSpec("_P")
@@ -261,6 +263,7 @@ class SyncAgent:
     decision: _SyncClientProxy
     tracker: _SyncClientProxy
     delegation: _SyncClientProxy
+    live: _SyncClientProxy
 
     def __init__(
         self,

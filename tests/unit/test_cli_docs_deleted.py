@@ -263,19 +263,35 @@ def test_a_character_that_is_not_printable_is_printed_as_its_escape(
 ) -> None:
     """Fails when a tab or an escape character of a stored address, source name or cursor
     is printed as sent: a copied command then holds a terminal's control sequence. Fails
-    too when the restore command, run as printed, names another address than the stored
-    one."""
+    too when the restore or let-back-in command, run as printed, names another address or
+    source than the stored one."""
     printed = _commands(
         wired, capsys, address="drive://a\tb\x1b[2J.md", source="dr\x1bive", cursor="n\x1b1"
     )
-    # The address is sent as JSON, which writes both characters in its own form.
+    # The address and the source name are sent as JSON, which writes each character in its
+    # own form.
     assert printed == [
         "loom call knowledge.restore 'source_uri:=\"drive://a\\tb\\u001b[2J.md\"' --namespace team",
-        "loom call knowledge.source.exclude 'name=dr\\x1bive' "
+        "loom call knowledge.source.exclude 'name:=\"dr\\u001bive\"' "
         "'remove:=[\"drive://a\\tb\\u001b[2J.md\"]' --namespace team",
         "loom docs deleted drive:// --cursor 'n\\x1b1' --namespace team",
     ]
     assert parsed(printed[0]).body == {"source_uri": "drive://a\tb\x1b[2J.md"}
+    assert parsed(printed[1]).body == {"name": "dr\x1bive", "remove": ["drive://a\tb\x1b[2J.md"]}
+
+
+def test_an_address_that_starts_with_at_is_restored_as_written(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the restore command prints such an address as `source_uri=@...`, or the
+    let-back-in command such a source name as `name=@...`, which `loom call` reads as the
+    name of a file to send."""
+    [restore, let_in, _] = _commands(wired, capsys, address="@drive/plan.md", source="@drive")
+    sent = "'source_uri:=\"@drive/plan.md\"'"
+    assert restore == f"loom call knowledge.restore {sent} --namespace team"
+    assert parsed(restore).body == {"source_uri": "@drive/plan.md"}
+    assert let_in.startswith("loom call knowledge.source.exclude 'name:=\"@drive\"' ")
+    assert parsed(let_in).body == {"name": "@drive", "remove": ["@drive/plan.md"]}
 
 
 def test_the_next_page_line_names_the_prefix_as_typed(

@@ -451,6 +451,8 @@
   "learnings.list::reply_item_offset": 1,
   "learnings.list::reply_offset": 1,
   "learnings.list::reply_set": 1,
+  "live.query::audience": 1,
+  "live.query::include_per_item": 1,
   "memory.aggregate::audience": 1,
   "memory.aggregate::include_per_item": 1,
   "memory.aggregate::reply_chars": 1,

@@ -4042,6 +4042,23 @@
         ]
       }
     },
+    "live": {
+      "class": "LiveClient",
+      "methods": {
+        "query": [
+          "calls",
+          "handle",
+          "offset",
+          "limit",
+          "reduce",
+          "deadline_ms",
+          "handle_ttl_s",
+          "max_age_s",
+          "reply_chars",
+          "format"
+        ]
+      }
+    },
     "memory": {
       "class": "MemoryClient",
       "methods": {

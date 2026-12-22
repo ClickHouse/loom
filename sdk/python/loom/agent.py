@@ -41,6 +41,7 @@ from loom.grants import GrantsClient
 from loom.instance import InstanceClient
 from loom.knowledge import KnowledgeClient
 from loom.learnings import LearningsClient
+from loom.live import LiveClient
 from loom.machine import MachineLogin
 from loom.memory import SENTINEL, MemoryClient
 from loom.namespace import NamespaceClient
@@ -227,6 +228,8 @@ class Agent:
         # Tokens that read as a person who approved this bot: a.delegation.token_for.
         # A bot on several replicas replaces it once with its own shared GrantStore.
         self.delegation: DelegationClient = DelegationClient(self)
+        # Named live operations: a.live.query(calls=[...]), the answer as the server sent it.
+        self.live: LiveClient = LiveClient(self)
 
     @property
     def ambient_run_id(self) -> str:
