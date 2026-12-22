@@ -114,16 +114,17 @@ one beginning read apart (`audit.named`). A key URL and a connection's issuer ar
 same way when they hold no userinfo, query or fragment. Those parts can carry a credential:
 a URL with one is stored in that three-key shape, its `text` the scheme, host, port and
 path and its digest the whole URL's (`audit.named_url`). A connection's email domain is
-named as `mail_domains.normalized` spells it, and an entry that is no domain, such as an
-address typed there, is a digest. A list holds what the op's input admits: at most 20
-audiences and 100 email domains. `org.domain.add` stores nothing and writes no row.
+named as `mail_domains.normalized` spells it, and any other entry, such as an address
+typed there or text past 256 characters, is a digest. A list holds what the op's input
+admits: at most 20 audiences and 100 email domains. `org.domain.add` stores nothing and
+writes no row.
 
-The rows of the `org` and `person` ops are filed under the org's `-` namespace. Whoever
-reads those rows, through `audit.list` or SQL on `loom.audit_log`, reads the issuers, key
-URLs, audiences, client ids and domains they name, which `org.issuers.get`, `org.sso.get`
-and `org.domain.list` answer to an org admin only. A domain that one person holds names
-that person: like the principals above, it stays in `loom.audit_log` in clear after an
-erasure.
+The rows of the `org` and `person` ops above are filed under the org's `-` namespace.
+Whoever reads those rows, through `audit.list` or SQL on `loom.audit_log`, reads the
+issuers, key URLs, audiences, client ids and domains they name, which `org.issuers.get`,
+`org.sso.get` and `org.domain.list` answer to an org admin only. A domain that one person
+holds names that person: like the principals above, it stays in `loom.audit_log` in clear
+after an erasure.
 
 ## The row
 
