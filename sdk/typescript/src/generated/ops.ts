@@ -7817,6 +7817,7 @@ export interface CatalogCard {
   missing_fields?: string[];
   rate?: KnowledgeSourceRate | null;
   cost_30d?: CostView | null;
+  live?: LiveCardView | null;
   continued?: boolean;
 }
 
@@ -7965,6 +7966,39 @@ export interface CostView {
   extraction_usd: number;
   includes_mirrors: boolean;
   window_days?: number;
+}
+
+export interface LiveCardView {
+  source_name: string;
+  engine: string;
+  active_spec: string;
+  operations?: LiveOperationView[];
+  schema_cards?: string[];
+  ad_hoc_sql?: boolean;
+}
+
+export interface LiveOperationView {
+  id: string;
+  address: string;
+  kind: string;
+  title: string;
+  description?: string;
+  params?: LiveParamView[];
+  columns?: Array<[string, string]>;
+  probe_state?: "ok" | "failing" | "unknown";
+  probed_at?: string | null;
+  probe_reason?: string;
+  example: NextCall;
+}
+
+export interface LiveParamView {
+  name: string;
+  type: string;
+  required?: boolean;
+  values?: string[];
+  max_range_s?: number | null;
+  pair?: string | null;
+  description?: string;
 }
 
 export interface PushedSet {
@@ -14032,6 +14066,8 @@ export interface LiveOperationCard {
   params?: LiveParamIn[];
   columns?: LiveColumnIn[];
   probe_state?: "ok" | "failing" | "unknown";
+  probed_at?: string | null;
+  probe_reason?: string;
 }
 
 export interface LiveParamIn {
@@ -14136,7 +14172,7 @@ export interface LiveSourceRemoveInput {
   namespace: string;
   /** The source's name in the namespace. */
   name: string;
-  /** Remove it; default false, which only says what would be removed. */
+  /** Remove it and delete every document under `live-card:<name>:` but one a legal hold keeps; default false, which only says what would be removed. */
   apply?: boolean;
 }
 
@@ -14145,6 +14181,8 @@ export interface LiveSourceRemoveOutput {
   dry_run: boolean;
   name: string;
   operations?: number;
+  cards_retired?: number;
+  cards_kept?: number;
   summary: string;
 }
 
@@ -22546,7 +22584,7 @@ export interface CatalogSearchSection {
 }
 
 export interface CatalogSearchHit {
-  type: "source" | "item";
+  type: "source" | "item" | "registration" | "operation";
   name: string;
   namespace: string;
   kind: string;
@@ -22556,6 +22594,7 @@ export interface CatalogSearchHit {
   source_uri?: string;
   ref?: string;
   matched_by?: Array<"literal" | "words" | "meaning" | "key" | "title">;
+  probe_state?: "ok" | "failing" | "unknown" | null;
   evidence?: "discovery";
   next?: NextCall | null;
 }
@@ -25944,7 +25983,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "live.source.approve", group: "live", method: "sourceApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 65000, audit: true, readOnly: false, clientTimeoutMs: 90000 },
   { name: "live.source.check", group: "live", method: "sourceCheck", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000 },
   { name: "live.source.list", group: "live", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "live.source.remove", group: "live", method: "sourceRemove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
+  { name: "live.source.remove", group: "live", method: "sourceRemove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 170000, audit: true, readOnly: false, clientTimeoutMs: 180000 },
   { name: "live.source.rotate", group: "live", method: "sourceRotate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000 },
   { name: "live.source.set_spec", group: "live", method: "sourceSetSpec", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "memory.agents_list", group: "memory", method: "agentsList", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
