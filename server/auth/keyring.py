@@ -1,10 +1,11 @@
 """Token signing keys: the root secret, and the keys in `loom.signing_keys`.
 
-`LOOM_JWT_SECRET` is the one secret an operator carries. It signs and verifies
-as kid `default`, and it seals the private half of every other signing key (as
-it seals every stored credential, `server/core/secrets_at_rest.py`), so a Loom
-that reaches this ClickHouse with the same root secret verifies every token any
-other Loom of the deployment minted.
+`LOOM_JWT_SECRET` is the signing root. It signs and verifies as kid `default`.
+The private half of every other signing key is a stored value, sealed as every
+stored credential is (`server/core/secrets_at_rest.py`): under the sealing root
+once one is configured and every replica opens it, else under `LOOM_JWT_SECRET`.
+So a Loom that reaches this ClickHouse with the same roots verifies every token
+any other Loom of the deployment minted.
 
 Under the Postgres authority the keyring is the Postgres table of that name
 (`server.auth.pg_keyring`, schemas/pg_migrations/080_signing_keys.sql), on the
@@ -26,8 +27,9 @@ The `default` row records an HMAC of the root secret: a process whose
 commands and `loom mint-token` refuse to run there and `/v1/health` and
 `loom doctor` say so. The workers leader (or a keyring command) writes it.
 
-A PEM RSA `LOOM_JWT_SECRET` seals, and signs and verifies RS256 as kid
-`default` unless `default` is retired. A gateway key of kid `default`
+A PEM RSA `LOOM_JWT_SECRET` signs and verifies RS256 as kid `default` unless
+`default` is retired, and seals stored values as any `LOOM_JWT_SECRET` does while
+no sealing root is the target. A gateway key of kid `default`
 (`jwt_public_keys_json`) verifies beside it.
 """
 
@@ -56,7 +58,7 @@ from server.auth import pg_keyring
 from server.core import mode_steps, pg, readiness
 from server.core.errors import BackendUnavailableError, LoomServerError
 from server.core.repo_base import _CHClient
-from server.core.secrets_at_rest import seal, unseal
+from server.core.secrets_at_rest import SealingUnavailable, seal, unseal
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -124,6 +126,12 @@ class _View:
     retired_public: frozenset[bytes] = frozenset()
     # A digest of the root secret this view was opened with.
     opened_with: str = ""
+    # The RS256 kids whose private half waits for the sealing root (`awaiting_root`): kid →
+    # its public PEM, which verifies their tokens meanwhile.
+    public_only: dict[str, str] = dataclasses.field(default_factory=dict)
+    # The kids that may be sealed under the sealing root, which the key manager has not
+    # unwrapped in this process: their tokens wait for it (`awaits_sealing_root`).
+    awaiting_root: frozenset[str] = frozenset()
 
 
 _view = _View()
@@ -417,9 +425,16 @@ def status(rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     }
 
 
+def awaits_sealing_root(kid: str) -> bool:
+    """Whether `kid`'s key does not open here because the key manager has not unwrapped the
+    sealing root it may be sealed under: its tokens are to be retried, not refused."""
+    return kid in _view.awaiting_root
+
+
 def verification_keys(kid: str, algorithm: str) -> list[str]:
     """The keys that may verify a token of `kid` signed with `algorithm`, in
-    order: a keyring key or the root secret, then a gateway's public key of
+    order: a keyring key (an RS256 key's public half while its private half
+    waits for the sealing root) or the root secret, then a gateway's public key of
     that kid (`jwt_public_keys_json`). An RS256 token of kid `default` (the PEM
     root's, or a gateway's without a kid) tries the PEM root and the gateway's
     `default` both. A retire stops this deployment's keys only: the
@@ -431,6 +446,8 @@ def verification_keys(kid: str, algorithm: str) -> list[str]:
     out: list[str] = []
     if key is not None and key.algorithm == algorithm:
         out.append(key.public_pem if algorithm == "RS256" else key.secret)
+    elif key is None and algorithm == "RS256" and kid in _view.public_only:
+        out.append(_view.public_only[kid])  # verifying needs no private half
     gateway = settings.jwt_public_key_map().get(kid) if algorithm == "RS256" else None
     if gateway and not _retired_key(gateway) and _key_id(gateway) not in map(_key_id, out):
         out.append(gateway)
@@ -463,8 +480,10 @@ def _retired_key(public_pem: str) -> bool:
 
 
 def public_keys() -> dict[str, str]:
-    """kid → public PEM of this deployment's RS256 keys, for the JWKS."""
-    return {k.kid: k.public_pem for k in _keys(_view).values() if k.algorithm == "RS256"}
+    """kid → public PEM of this deployment's RS256 keys, for the JWKS, those whose private
+    half waits for the sealing root included."""
+    rsa = {k.kid: k.public_pem for k in _keys(_view).values() if k.algorithm == "RS256"}
+    return _view.public_only | rsa
 
 
 READ_SQL = (
@@ -519,6 +538,7 @@ def _keep_retired(view: _View, seen: _View) -> _View:
     return dataclasses.replace(
         view,
         keys={kid: k for kid, k in view.keys.items() if kid not in retired},
+        public_only={kid: pem for kid, pem in view.public_only.items() if kid not in retired},
         retired=retired,
         retired_public=view.retired_public | seen.retired_public,
     )
@@ -530,6 +550,8 @@ def _parse(rows: list[dict[str, Any]]) -> _View:
     local_now = _now()
     keys: dict[str, SigningKey] = {}
     unsealable: set[str] = set()
+    public_only: dict[str, str] = {}
+    awaiting: set[str] = set()
     root_row = "absent"
     for r in rows:
         kid = str(r["kid"])
@@ -540,7 +562,11 @@ def _parse(rows: list[dict[str, Any]]) -> _View:
             continue
         if r["retired"]:
             continue
-        secret = unseal(_PURPOSE, str(r["sealed_key"]), warn=False)
+        waits = False
+        try:
+            secret = unseal(_PURPOSE, str(r["sealed_key"]), warn=False)
+        except SealingUnavailable:
+            secret, waits = "", True  # opened by the read after the key manager answers
         if not secret and kid in _view.keys and _view.opened_with == _opener():
             # Resealed under a root this process does not hold yet (a rotation
             # under way): the key it already opened still verifies, until this
@@ -549,6 +575,10 @@ def _parse(rows: list[dict[str, Any]]) -> _View:
             continue
         if not secret:
             unsealable.add(kid)
+            if waits:
+                awaiting.add(kid)
+                if r["algorithm"] == "RS256" and r["public_pem"]:
+                    public_only[kid] = str(r["public_pem"])
             continue
         keys[kid] = SigningKey(
             kid, str(r["algorithm"]), secret, str(r["public_pem"]), r["activate_at"]
@@ -565,6 +595,8 @@ def _parse(rows: list[dict[str, Any]]) -> _View:
             _key_id(str(r["public_pem"])) for r in rows if r["retired"] and r["public_pem"]
         ),
         opened_with=_opener(),
+        public_only=public_only,
+        awaiting_root=frozenset(awaiting),
     )
 
 

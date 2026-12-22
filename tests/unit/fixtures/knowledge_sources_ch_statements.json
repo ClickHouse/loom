@@ -1082,7 +1082,7 @@
  "reseal_credentials": [
   [
    "query_all",
-   "SELECT org, namespace, name FROM loom.knowledge_sources FINAL WHERE credential_enc != '' ORDER BY org, namespace, name",
+   "SELECT org, namespace, name, credential_enc FROM loom.knowledge_sources FINAL WHERE credential_enc != '' ORDER BY org, namespace, name",
    "",
    {}
   ]

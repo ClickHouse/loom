@@ -1,9 +1,9 @@
 """What an assistant answer is doing, as steps a person follows: one per tool call, plus
 the host's own steps, each with a phase and a one-line label. A label is built only from
 catalogue source names a search resolved, the title of the document a read returned and
-fixed words per op, never from the model's text or a result's body. A SQL query's step
-also shows the statement it ran, never its rows. Pure: authenticated calls and receipts
-belong to the app layer (docs/architecture/assistant.md#steps)."""
+fixed words per op and per corpus, never from the model's text or a result's body. A SQL
+query's step also shows the statement it ran, never its rows. Pure: authenticated calls
+and receipts belong to the app layer (docs/architecture/assistant.md#steps)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 from server.assistant.domain.citations import statement_ran
-from server.assistant.domain.searched import page_handle
+from server.assistant.domain.searched import page_handle, skips_documents
 
 Phase = Literal[
     "searching", "reading", "querying", "counting", "charting", "answering", "wrapping_up"
@@ -46,6 +46,7 @@ PHASE_BY_OP: Final[Mapping[str, Phase]] = {
     "knowledge.search": "searching",
     "knowledge.list": "searching",
     "knowledge.grep": "searching",
+    "search.query": "searching",
     "code.search": "searching",
     "help.search": "searching",
     "facts.traverse": "searching",
@@ -85,6 +86,7 @@ LABEL_BY_OP: Final[Mapping[str, str]] = {
     "knowledge.search": "Searching documents",
     "knowledge.list": "Listing documents",
     "knowledge.grep": "Searching document lines",
+    "search.query": "Searching documents",
     "code.search": "Searching code",
     "help.search": "Searching Loom's docs",
     "facts.traverse": "Walking the graph",
@@ -134,7 +136,17 @@ HOST_LABEL: Final[Mapping[Phase, str]] = {
 
 # The searches whose `sources` the label names: the op refuses any name that is not an
 # active source the token reads, so each one it served is a catalogue source name.
-_SOURCE_NAMED_OPS: Final = frozenset({"knowledge.search"})
+_SOURCE_NAMED_OPS: Final = frozenset({"knowledge.search", "search.query"})
+
+# The words of each corpus `search.query` reads beside the documents: a call whose
+# `sections` leave the documents out reads no source, so its label names these.
+_CORPUS_WORDS: Final[Mapping[str, str]] = {
+    "memory": "memories",
+    "profile": "the profile",
+    "conversations": "conversations",
+    "tracker": "trackers",
+    "catalog": "the catalogue",
+}
 
 
 def step_of(
@@ -171,6 +183,8 @@ def declaration_step(op: str, *, ok: bool, duration_ms: int) -> Step:
 
 
 def _label(op: str, arguments: Mapping[str, Any], result: Mapping[str, Any]) -> str:
+    if skips_documents(op, arguments) and (corpora := _corpora(arguments["sections"])):
+        return _fit("Searching ", corpora)
     if op in _SOURCE_NAMED_OPS and (names := _source_names(arguments)):
         return _fit("Searching ", names)
     if op == "knowledge.get" and (title := _clean(result.get("title"))):
@@ -185,6 +199,12 @@ def _source_names(arguments: Mapping[str, Any]) -> list[str]:
     if not isinstance(raw, list) or page_handle(arguments):
         return []
     return list(dict.fromkeys(name for s in raw if (name := _clean(s))))
+
+
+def _corpora(sections: list[object]) -> list[str]:
+    """The words of the corpora a search's `sections` name, in order, each once."""
+    named = (s for s in sections if isinstance(s, str) and s in _CORPUS_WORDS)
+    return list(dict.fromkeys(_CORPUS_WORDS[s] for s in named))
 
 
 def _clean(value: object) -> str:

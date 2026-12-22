@@ -30,11 +30,11 @@ from server.identity.app.caller_home import (
     default_and_readable,
     home_subject,
 )
+from server.observability.assistant_call import assistant_call
 from server.operations.base import Operation, Role
 from server.transport import gates
 from server.transport._common import row_takes
 from server.transport.arg_check import names_an_org
-from server.transport.assistant_call import assistant_call
 from server.transport.mcp_config import _DEFAULT_MCP_AGENT
 from server.transport.mcp_runs import CallerSession
 

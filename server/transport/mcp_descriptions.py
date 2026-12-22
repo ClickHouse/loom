@@ -197,6 +197,9 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "Only this span of the text in characters, from 0 with end exclusive; not with lines."
     ),
     ("loom_fetch", "lines"): "Only these lines of the text, from 1, both ends included.",
+    ("loom_fetch", "fresh"): (
+        "Also read each document from its source now, into fresh, never stored; default false."
+    ),
     ("loom_fetch", "revision"): "The document as it was at this published revision (1, 2, ...).",
     ("loom_fetch", "fields"): (
         "Only these answer fields; each answer keeps found, its address and the span it holds."
@@ -207,6 +210,19 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
 # What a search tool's description says of an empty answer, in one wording: its coverage
 # summary says what the search read and left out.
 EMPTY_RESULT_RULE = f"{ABSENCE_SENTENCE} Read coverage.summary before saying nothing exists."
+
+# What the fetch tool's description says of an empty answer. A document read's `coverage`
+# is its extraction report, with no summary to point at, so the rule names `found` instead.
+FOUND_FALSE = "found: false means missing or not readable by you."
+FETCH_ABSENCE_RULE = f"{ABSENCE_SENTENCE} {FOUND_FALSE}"
+
+# How a document hit without `next` is read. The lean pass leaves out a hit's `next` that
+# reads its whole document wherever the connection's profile sends this sentence, so every
+# `loom_search` text such a profile lists carries it (`mcp_call._AdmittedCall.reads_by_address`).
+READ_BY_ADDRESS = (
+    "A document hit without `next` is read whole by knowledge.get of its `source_uri` and "
+    "`namespace`."
+)
 
 # On every text that serves decisions: a meeting or chat decision no person confirmed is a
 # lead, and the person confirms it from the decision itself (a queue page of the default
@@ -3073,9 +3089,39 @@ def every_tag_to_document_search(text: str) -> str:
     )
 
 
+# The typed tools' texts on a listing with a `context` part, by op: WHAT, WHEN, WHEN NOT,
+# RETURNS, LIMITS and EXAMPLE, one line each. WHAT and WHEN fit in the 280 characters the
+# compact and plugin profiles keep, so the purpose and the empty-result rule survive
+# there. The LIMITS placeholders (`{top_k_max}`, `{items_max}`) are filled from the live
+# bounds. No text names a value of the caller's, so every caller reads the same listing.
+CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
+    "search.query": (
+        "WHAT: Search the team's memory, documents, past conversations, issues and source "
+        f"catalogue in one call. {EMPTY_RESULT_RULE}\n"
+        "WHEN: Before answering what the team knows, decided or wrote about a topic.\n"
+        "WHEN NOT: A document whose address you hold is read with knowledge.get; a count of "
+        "documents matching text is insights.query; a catalogue hit's live operation runs "
+        "with live.query.\n"
+        "RETURNS: Each section's hits with ref, evidence, text_range and next; coverage "
+        f"names what was and was not searched. {READ_BY_ADDRESS} {UNCONFIRMED_LEADS}\n"
+        "LIMITS: top_k at most {top_k_max}; past the reply budget, follow cut.next.\n"
+        'EXAMPLE: {"query": "why did the export fail", "contains": "ERR_QUOTA"}'
+    ),
+    "knowledge.get": (
+        f"WHAT: Read documents by address: whole, a span or several. {FETCH_ABSENCE_RULE}\n"
+        "WHEN: A search hit or the user names a document whose text you need.\n"
+        "WHEN NOT: To find documents, search.query; a long one's sections, knowledge.outline.\n"
+        "RETURNS: Text with range and complete; items in the order named, those past the "
+        "budget deferred.\n"
+        "LIMITS: items at most {items_max}; past the reply budget, follow cut.next.\n"
+        'EXAMPLE: {"source_uri": "docs/runbook.md", "lines": {"start": 1, "end": 40}}'
+    ),
+}
+
+
 # Descriptions for the assistant toolset, where the tools these replace point at
-# `loom_search`, `loom_op` or code tools the connection does not carry. Each names only
-# tools the assistant listing has, and says what a citation takes from the result.
+# `loom_op` or code tools the connection does not carry. Each names only tools the
+# assistant listing has, and says what a citation takes from the result.
 ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     # The answer's citation check matches the statement itself, not a digest the answer
     # writes (`_sql_match` in server/assistant/app/evidence.py).
@@ -3217,6 +3263,16 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "and quote the passage you rely on. "
         "`lines: {start, end}` or `chars: {start, end}` returns only that span; a long "
         "text comes a page at a time, and `cut.next` reads on."
+    ),
+    "search.query": (
+        "Search the namespace's memories and documents in one ranked call. A `memory` hit "
+        "carries its `memory_key`, `version`, identity and dates, a `knowledge` hit the "
+        "document's `source_uri`, `section` breadcrumb and `revision`: cite those. For an "
+        "exact string (an error code, an id, a file name) send it as `contains`, with "
+        "`contains_whole: true` to match it only as a whole identifier, in any case. Read a "
+        "hit's item whole with memory.get or knowledge.get. A hit is the nearest passage, "
+        "not an answer, and an empty section means nothing matched there, not that the "
+        "fact is false."
     ),
     "code.search": (
         "Search the shared code index of a repository by concept ('quota enforcement'). "

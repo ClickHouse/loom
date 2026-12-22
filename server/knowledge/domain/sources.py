@@ -1342,6 +1342,13 @@ CUT_REASONS = (CUT_DOCUMENTS, CUT_TIME, CUT_RATE_LIMITED, CUT_READER_BOUND, CUT_
 # A turn's status when the upstream budget store did not answer: nothing more was sent,
 # no item is charged a pass for it, and the next pass tries again.
 BUDGET_UNAVAILABLE = "upstream_budget_unavailable"
+# A turn's status while the deployment's sealing root is not available (its key manager has
+# not answered): the stored credential may be under it, so nothing was read or sent, and the
+# next pass tries again.
+CREDENTIAL_UNAVAILABLE = "credential_unavailable"
+SEALING_UNAVAILABLE = (
+    "the sealing root is not available; the source resumes when the key manager answers"
+)
 # The statuses of a last turn that did not fail, in both modes: `provider_removed` ends
 # only a meet recording source's turn, which the sync does not count as failed, and
 # `upstream_budget_unavailable` a turn that sent nothing while the budget store did not

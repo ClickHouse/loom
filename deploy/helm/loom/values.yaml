@@ -122,7 +122,8 @@ llm:
 
 # Secrets. Either the chart creates one Secret from these values, or name an
 # existing Secret (External Secrets Operator, Sealed Secrets, ...) holding the
-# same keys: LOOM_JWT_SECRET, LOOM_CH_PASSWORD and any provider key.
+# same keys: LOOM_JWT_SECRET, LOOM_SEALING_SECRET, LOOM_CH_PASSWORD and any
+# provider key.
 secrets:
   existingSecret: ""
   jwtSecret: ""
@@ -132,6 +133,19 @@ secrets:
   # it once `loom secrets reseal --check` exits 0. With existingSecret, put
   # LOOM_JWT_SECRET_PREVIOUS in that Secret instead.
   jwtSecretPrevious: ""
+  # The sealing root (LOOM_SEALING_SECRET): stored credentials, signing keys
+  # and the audit key are sealed under it once every pod runs this release, so
+  # a leaked jwtSecret opens none of them. At least 32 characters, different
+  # from jwtSecret. A post-upgrade Job reseals the stored values under it. A key
+  # manager's wrapped root goes in secrets.extra.LOOM_SEALING_KMS_KEY instead,
+  # and its command in env.LOOM_SEALING_KMS_COMMAND. With existingSecret, put
+  # LOOM_SEALING_SECRET in that Secret instead.
+  sealingSecret: ""
+  # The root sealingSecret replaced, or the next one before it seals
+  # (LOOM_SEALING_SECRET_PREVIOUS): it opens what it sealed and seals nothing.
+  # Remove it once `loom secrets reseal --check` exits 0. With existingSecret,
+  # put LOOM_SEALING_SECRET_PREVIOUS in that Secret instead.
+  sealingSecretPrevious: ""
   clickhousePassword: ""
   # The bearer token between the Loom pods and the extractor's
   # (LOOM_DOCUMENT_EXTRACTOR_TOKEN), 16 characters or more; needed with

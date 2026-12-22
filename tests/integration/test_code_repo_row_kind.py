@@ -485,7 +485,7 @@ async def test_a_reseal_clears_a_removed_rows_token_and_seals_an_active_rows_aga
     )
     monkeypatch.setattr(secrets, "_check_previous", _nothing)
     monkeypatch.setattr(secrets, "_refuse_pending_model_change", _nothing)
-    counts, _, _ = await secrets.reseal_all(_default_client(), dry_run=False)
+    counts, *_ = await secrets.reseal_all(_default_client(), dry_run=False)
     # Only this test's rows open with its previous root: both are written.
     assert counts == {"loom.code_repos.github_token_enc": 2}
     live = await CodeRepo().code_repo_row(org, "code-live")

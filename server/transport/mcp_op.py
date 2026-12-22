@@ -54,6 +54,7 @@ from server.operations.toolsets import (
     toolset_parts,
 )
 from server.transport.mcp_config import _TRANSPORT_ERROR_ID, _ok
+from server.transport.mcp_descriptions import EMPTY_RESULT_RULE, HELP_ONLY_ARGS, TOOL_DESCRIPTIONS
 from server.transport.mcp_ledger import emit_token_refusal
 
 LOOM_OP_TOOL_NAME = "loom_op"
@@ -78,8 +79,6 @@ def _stray(args: dict[str, Any], reads: frozenset[str]) -> list[str]:
 def _purpose(op: Any) -> str:
     """The catalog's line for an op: the first sentence of its MCP description, which is
     written for an agent, else of its input model's docstring, else of its handler's."""
-    from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
-
     text = TOOL_DESCRIPTIONS.get(op.name, "")
     if not text:
         for doc in (op.input_model.__doc__, op.handler.__doc__):
@@ -106,7 +105,6 @@ def _row(op: Any, purpose: str | None = None) -> dict[str, Any]:
     The row names every arg the listed schema has, then the hidden ones
     `HELP_ONLY_ARGS` names, so the call after a help call needs no second help."""
     from server.transport.arg_feedback import optional_args, shaped
-    from server.transport.mcp_descriptions import HELP_ONLY_ARGS
 
     model = op.input_model
     row: dict[str, Any] = {"op": op.name, "required": [shaped(model, n) for n in _required(op)]}
@@ -248,16 +246,30 @@ _EXAMPLES: tuple[tuple[str, str], ...] = (
 )
 
 
-def loom_op_description(listed: Set[str], *, writes: bool) -> str:
+def loom_op_description(listed: Set[str], *, writes: bool, read_surface: bool = False) -> str:
     """`loom_op`'s text for a listing whose tool names are ``listed`` and whose
-    `routes_writes` is ``writes``."""
+    `routes_writes` is ``writes``. ``read_surface``: the listing has a `context` part, so
+    the text routes counts of documents matching text to `insights.query` document sets,
+    says issues and releases are read with the typed tools, names the help call and gives
+    a catalogue read as its example, with no memory example and no namespace sentence; the
+    empty-result rule follows the example. It names no write op on either listing."""
+    kind = "op" if writes else "read op"  # a read-only connection routes reads only
+    if read_surface:
+        # compact keeps about the first 280 characters: the routing, the help call and the
+        # example
+        return (
+            f"Run a Loom {kind} by its dotted name. Count documents matching text with "
+            "insights.query doc_sets. Issues and releases are read with loom_search and "
+            'loom_fetch. Unsure? {"op": "help", "query": "<words>"} lists ops.\n'
+            'Example: {"op": "knowledge.catalog", "arguments": {}}. Prefer a listed tool when '
+            f"one fits. {EMPTY_RESULT_RULE}"
+        )
     shown = []
     for name, what in _EXAMPLES:
         op = OPERATIONS_BY_NAME[name]
         if op.mcp_tool_name not in listed and _routed(op, writes):
             shown.append(f"{what} ({name})")
     such_as = f" Also: {'; '.join(shown)}." if shown else ""
-    kind = "op" if writes else "read op"  # a read-only connection routes reads only
     # compact keeps about the first 280 chars, so the help call, the example call and
     # what this connection routes come first.
     return (
