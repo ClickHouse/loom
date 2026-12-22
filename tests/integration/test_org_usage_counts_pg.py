@@ -235,13 +235,6 @@ async def test_the_recount_counts_the_live_heads_and_corrects_the_sum(dsn: str) 
     assert await usage_counts.due(3600, 10) == []  # counted within the interval
     [shard0] = [r for r in await _rows(dsn, "o") if r["shard"] == 0]
     assert shard0["counted_at"] is not None
-    # A head that owes ClickHouse nothing and is dropped: a live one leaves the count.
-    from server.knowledge.store import pg_documents
-
-    await pg_documents.drop_unbacked("o", "ns", "s0", 1)
-    await pg_documents.drop_unbacked("o", "ns", "s3", 1)  # a deleted one was not counted
-    assert await _sum("o", DOCUMENTS) == 2
-    assert await usage_counts.recount("o", DOCUMENTS, timeout_s=10) == 0
 
 
 async def test_the_knowledge_head_sites_apply_their_deltas(

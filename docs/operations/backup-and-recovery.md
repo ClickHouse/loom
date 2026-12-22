@@ -590,6 +590,8 @@ says; then:
    ClickHouse lacks and closes each active ClickHouse record no head holds, after running
    the first boot's record copies if the restore predates them ([storage
    layout](../architecture/storage-layout.md#deliveries)); the dry run counts both.
+   Until the reconcile ended, a document Postgres holds at a version ClickHouse lacks reads
+   as missing and refuses a write of its source with 409; the reconcile publishes it again.
 5. With sign-in on, issue again what step 1 recorded, as
    [after a restore](#connected-account-authority-after-a-restore) says. Start the
    deployment. For a cell step 3 closed, reopen it with

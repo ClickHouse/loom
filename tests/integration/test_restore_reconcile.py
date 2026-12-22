@@ -2112,6 +2112,76 @@ def _ch_put_back(ch_sync: Any, org: str, backup: dict[str, Any]) -> None:
             ch_sync.insert(f"loom.{t}", rows.result_rows, column_names=rows.column_names)
 
 
+async def _head_and_count(org: str, ns: str, uri: str) -> tuple[Any, int]:
+    """The source's head (version, revision, deleted), None without one, and the org's
+    document count."""
+    from server.core import org_quota, pg
+
+    head = await pg.fetchrow(
+        "SELECT version, revision, deleted FROM loom.knowledge_heads "
+        "WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+        org,
+        ns,
+        uri,
+    )
+    counted = await pg.fetchval(org_quota.COUNT_SQL, org, org_quota.DOCUMENTS)
+    return (None if head is None else tuple(head.values())), int(counted)
+
+
+async def test_a_read_before_the_reconcile_leaves_the_head_a_restored_clickhouse_lacks(
+    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
+) -> None:
+    """A document written after the point ClickHouse is restored to: its head owes
+    nothing and ClickHouse holds no row of it. Before the reconcile a full read of it
+    answers as for a missing document and leaves the head and the org's document count,
+    and a write of the source answers 409. The reconcile publishes the head, and the
+    document reads at its version with its text. Fails when the read deletes the head:
+    the reconcile then has nothing to publish and the last read finds no document."""
+    from server.core import pg
+    from tests.integration.test_erasure_legal_holds import _admin, _rows
+
+    org, tag = unique_org("restorechread"), uuid.uuid4().hex[:6]
+    ns, early, late = f"rr-{tag}", f"doc://early-{tag}.md", f"doc://late-{tag}.md"
+    api = _admin(control_plane_url, mint_test_token, org, ns)
+    api.add(early)
+    backup = _ch_copy(ch_client, org, (*_CH_TABLES, *_ch_document_tables()))
+    point = datetime.now(UTC)
+    await asyncio.sleep(1)  # the point is before the write below, at a second's grain
+    api.add(late)
+    written = api.ok("knowledge.get", source_uri=late)
+    assert written["found"] and written["content"]
+    owed = await pg.fetchval(
+        "SELECT count(*) FROM loom.knowledge_deliveries WHERE org = $1 AND NOT settled", org
+    )
+    assert int(owed) == 0  # the write's own publication finished: the head owes nothing
+    before = await _head_and_count(org, ns, late)
+    assert before[0] is not None and before[1] == 2
+    (published,) = _versions(ch_client, org, ns, late)
+
+    _ch_put_back(ch_client, org, backup)
+    assert _rows(ch_client, "loom.documents", org, ns, late) == 0
+    assert _rows(ch_client, "loom.documents", org, ns, early) > 0
+
+    assert not api.ok("knowledge.get", source_uri=late)["found"]
+    assert await _head_and_count(org, ns, late) == before
+    refused = api.call(
+        "knowledge.upsert", source_uri=late, title=late, content="A text written before it."
+    )
+    assert refused.status_code == 409, refused.text[:400]
+    assert await _head_and_count(org, ns, late) == before
+
+    rc = await _reconcile_clickhouse(point, stores, org)
+    assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
+    got = api.ok("knowledge.get", source_uri=late)
+    assert got["found"] and not got.get("superseded")
+    assert {k: got[k] for k in ("doc_id", "revision", "title", "content")} == {
+        k: written[k] for k in ("doc_id", "revision", "title", "content")
+    }
+    assert _newest(_versions(ch_client, org, ns, late)) == published
+    assert await _head_and_count(org, ns, late) == before
+    assert api.live(early)
+
+
 def _holds(api: Any) -> dict[str, tuple[str, list[str]]]:
     """The namespace's holds, released ones too: hold id -> (state, its targets)."""
     listed = api.ok("knowledge.legal_hold.list", include_released=True)

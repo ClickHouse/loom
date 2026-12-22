@@ -674,7 +674,7 @@ def test_the_rewrite_step_follows_the_steps_that_delete_keys_under_postgres_only
     # erasure page runs it in step `pg_memory.delete`, and the decision purge in
     # `pg_memory.delete_pg_memory_keys`, whose caller rewrites the partition before it
     # confirms the purge. A source's (`DROP_KEYS`): step `pg_knowledge.delete` runs it, and
-    # so do a writer's take-back, the drop of an unbacked head and a document purge
+    # so do a writer's take-back and a document purge
     # (`delete_pg_knowledge_by_uris`), which `document_purge.purge_documents` alone calls
     # and follows with the partition's rewrite, whichever erasure, worker or sync runs it. A
     # new caller an erasure runs names its step in KEY_DELETING_STEPS. A replay answer's key

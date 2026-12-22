@@ -3231,8 +3231,8 @@ state is Postgres's, and the boot's copy is the one sequential read of the Click
 table left), the audit verifier's walk (a window it closes holds every row Postgres
 published before the pass;
 [audit](../features/observability/audit.md#the-verifier-worker)), a knowledge delete's
-read after a restore and, under the Postgres authority, four more: the read that drops
-a knowledge head ClickHouse no longer holds, the erasure's read of the document ids it
+read after a restore and, under the Postgres authority, four more: the read that confirms
+a knowledge head ClickHouse does not hold, the erasure's read of the document ids it
 refuses afterwards ([storage authority](storage-authority.md#knowledge-documents)), the
 originals sweep's ClickHouse read after its read of the unpublished commits
 ([knowledge](../features/knowledge.md#replacing-editing-and-deleting)) and a

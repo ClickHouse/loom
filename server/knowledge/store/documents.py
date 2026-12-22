@@ -17,7 +17,7 @@ from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.core import ch_params, governance_journal
+from server.core import ch_params
 from server.core.ch import decision_settings, own_write_reads, plain_reads, sequential_reads
 from server.core.errors import (
     BackendUnavailableError,
@@ -313,7 +313,8 @@ async def get_many_by_uris(
     commit adopts (`pg_documents.commit`). At one version ClickHouse's copy answers,
     with ERASED for a person's name the head holds so (`_erased_names`). A head that owes
     nothing while ClickHouse holds no row at its version, read with sequential
-    consistency, was erased by such a build: it is dropped, not served.
+    consistency, is not served and stays: `loom reconcile --restored clickhouse` publishes
+    it, and an erasure of its scope deletes it.
 
     With `own_write` the read sees the caller's own acknowledged write on any replica
     (`_first_read`), and under the Postgres authority reads again, with sequential
@@ -334,8 +335,7 @@ async def known_uris(
 ) -> set[str]:
     """The sources among `source_uris` that have a document, deleted ones included, as
     `get_many_by_uris` finds them but without reading any text: the version of each row
-    and head is all it reads. A head it finds erased is left in place, as in
-    `revision_heads`: the text read drops it."""
+    and head is all it reads."""
     return set(await _newest(org, namespace, source_uris, True, ch, _SOURCE_VERSION))
 
 
@@ -473,8 +473,8 @@ async def _newest(
     own_write: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Each source's newest row as `get_many_by_uris` finds it. With `columns` a row holds
-    those columns alone (`source_uri` and `version` among them), and a head is never
-    dropped: the text read drops it."""
+    those columns alone (`source_uri` and `version` among them). No read deletes a
+    head."""
     from server.core import pg
 
     if not source_uris:
@@ -490,8 +490,10 @@ async def _newest(
         rows = await _read(org, namespace, source_uris, True, ch, columns)
     newest = {r["source_uri"]: r for r in rows}
     # A head that owes nothing is published: a replica showing nothing at its version is
-    # behind, or a build that keeps no heads erased it (an erasure leaves older writers'
-    # rows). Confirmed with sequential consistency, then dropped.
+    # behind, or ClickHouse holds no row of that version (one restored to an earlier
+    # point, or erased by a build that keeps no heads, which leaves older writers' rows).
+    # Confirmed with sequential consistency, then left out of the answer: the head stays
+    # for the reconcile to publish or an erasure to delete.
     unbacked = [
         u
         for u, h in heads.items()
@@ -510,11 +512,6 @@ async def _newest(
             if got is not None and int(got["version"]) >= int(heads[uri].row["version"]):
                 newest[uri] = got
                 continue
-            if not columns:
-                with governance_journal.not_journalled("erasure.fence"):
-                    await pg_documents.drop_unbacked(
-                        org, namespace, uri, int(heads[uri].row["version"])
-                    )
             heads.pop(uri)
             if got is not None:
                 newest[uri] = got
@@ -1049,8 +1046,9 @@ async def revision_heads(
     Under the Postgres authority the newer of the source's head and its latest
     ClickHouse row answers, as in `get_many_by_uris`, so a commit ClickHouse does not
     have yet counts. A head whose text Postgres keeps in base64 is measured larger than
-    it is. A head that ClickHouse no longer backs is not dropped here: the text read
-    drops it. `own_write` is as in `get_many_by_uris`."""
+    it is. A head is not confirmed against ClickHouse here: one that owes nothing
+    answers though ClickHouse holds no row at its version. `own_write` is as in
+    `get_many_by_uris`."""
     from server.core import pg
 
     if not source_uris:
@@ -1134,9 +1132,9 @@ async def document_heads(
 
     Under the Postgres authority the newer of the source's head and its latest
     ClickHouse row answers, as in `revision_heads`, so a commit ClickHouse does not
-    have yet counts, and Postgres reads the row of such a head alone. A head that
-    ClickHouse no longer backs is not dropped here: the text read drops it. `own_write`
-    is as in `get_many_by_uris`."""
+    have yet counts, and Postgres reads the row of such a head alone. A head is not
+    confirmed against ClickHouse here: one that owes nothing answers though ClickHouse
+    holds no row at its version. `own_write` is as in `get_many_by_uris`."""
     from server.core import pg
 
     if not source_uris:

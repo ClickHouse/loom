@@ -675,8 +675,8 @@ measure kept plain beside its ciphertext. A delivery claimed for publication is 
 its own publish, so one that cannot be opened fails alone. Whatever deletes a source's last
 head and owed delivery deletes the source's key in its transaction, holding the namespace's
 document lock alone, so no commit is between making a key and committing the rows sealed
-under it: the erasure step, a document's purge, a writer taking a commit back
-(`pg_documents.drop_version`) and the drop of a head ClickHouse no longer backs. The erasure
+under it: the erasure step, a document's purge and a writer taking a commit back
+(`pg_documents.drop_version`). The erasure
 step and a purge count the delete on the org's key partition, and a purge rewrites the
 partition after its deletes, before it reports a document done or audits it `purged`
 (`document_purge.purge_documents`), as a decision purge does before its edges. The
@@ -2886,8 +2886,11 @@ writer read, and of two concurrent first commits the second is refused. A head t
 ClickHouse nothing while ClickHouse holds no row at its version (an erasure can leave
 older writers' rows), confirmed by a sequentially consistent read (exact on ClickHouse
 Cloud and a single server; a replicated cluster sends every Loom process to one replica,
-[ClickHouse](clickhouse.md)), was purged by such a build; the read deletes it instead of
-serving it. The retention TTL on `loom.documents` (`LOOM_RETENTION_DOCUMENTS_DAYS`, a
+[ClickHouse](clickhouse.md)), is not served and is kept: no read deletes a head. A write
+of its source is refused with 409 until `loom reconcile --restored clickhouse --apply`
+publishes the head again
+([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)) or an
+erasure of its scope deletes it. The retention TTL on `loom.documents` (`LOOM_RETENTION_DOCUMENTS_DAYS`, a
 namespace's `retention_days`) would delete ClickHouse's copy alone and leave the text in
 the head, so it is not applied under this authority, and the boot refuses the setting.
 A namespace's `retention_days` leaves the document's chunks in `loom.chunks` as well, so
@@ -2960,8 +2963,8 @@ that holds every tenant's owed deliveries cannot serve the scan. The planner sti
 chooses among the indexes that lead with the organization: with statistics taken while
 both tables were empty, a head lookup can read the organization's heads. The read of the
 heads at given addresses (`pg_documents.heads`, behind `get_one` and
-`get_many_by_uris`) and the removal of a head that owes nothing (`drop_unbacked`) keep
-`settled` off their delivery scan the same way: each reads it from the deliveries it
+`get_many_by_uris`) keeps
+`settled` off its delivery scan the same way: it reads it from the deliveries it
 finds by the head's key. `heads` looks each address up on its own, so the length of the
 list is no part of what the planner prices: read in one scan, a list longer than the
 average organization's count of heads costs less through the index by user, which reads

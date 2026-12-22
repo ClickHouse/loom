@@ -508,52 +508,6 @@ async def serving(org: str, sources: Sequence[tuple[str, str]]) -> dict[tuple[st
     }
 
 
-async def _lock_alone_or_give_up(conn: Any, org: str, namespace: str) -> bool:
-    """The namespace's document lock alone, waited for within the transaction's lock
-    timeout: while it waits, the namespace's next commits wait behind it. False when it was
-    not taken."""
-    import asyncpg
-
-    try:
-        async with conn.transaction():  # a savepoint, which a wait past the bound ends alone
-            await conn.execute(
-                f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, namespace
-            )
-    except asyncpg.exceptions.LockNotAvailableError:
-        return False
-    return True
-
-
-async def drop_unbacked(org: str, namespace: str, source_uri: str, version: int) -> None:
-    """Delete the source's head at `version` when it owes ClickHouse nothing: a head whose
-    published row ClickHouse no longer holds was erased by a build that keeps no heads, and
-    must neither serve nor hold back the source's next write. It holds the namespace's
-    document lock alone, as it may delete the source's key (`DROP_KEYS`), and waits for it
-    as a commit waits for a lock (`pg.bound_lock_waits`): past that, the head stays for a
-    later read to drop, and this read leaves it out all the same."""
-    async with pg.transaction() as conn:
-        await pg.bound_lock_waits(conn)
-        if not await _lock_alone_or_give_up(conn, org, namespace):
-            return
-        # `settled` is read from the source's deliveries, never a condition of their scan,
-        # and the organization is bound through a scalar subquery, as in `heads`.
-        live = await conn.fetchval(
-            "DELETE FROM loom.knowledge_heads h WHERE h.org = (SELECT $1::text) "
-            "AND h.namespace = $2 AND h.source_uri = $3 AND h.version = $4 AND NOT COALESCE("
-            "(SELECT bool_or(NOT d.settled) FROM loom.knowledge_deliveries d "
-            "WHERE (d.org, d.namespace, d.source_uri) = (h.org, h.namespace, h.source_uri)), "
-            "false) RETURNING NOT h.deleted",
-            org,
-            namespace,
-            source_uri,
-            version,
-        )
-        if live is not None:
-            await conn.execute(DROP_KEYS, org, [namespace], [source_uri])
-        if live:
-            await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -1, key=source_uri)
-
-
 async def committed_revision(
     org: str, namespace: str, source_uri: str, ingestion_id: str
 ) -> int | None:

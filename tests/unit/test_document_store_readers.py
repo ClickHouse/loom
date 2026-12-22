@@ -221,7 +221,6 @@ NOT_READS: dict[str, frozenset[str]] = {
             "complete_own",
             "decode_row",
             "delete_pg_knowledge_by_uris",
-            "drop_unbacked",
             "drop_version",
             "encode_row",
             "failed",
