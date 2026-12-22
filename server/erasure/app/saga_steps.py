@@ -903,13 +903,13 @@ async def _forget_owner(
 
 
 _Sleep = Callable[[float], Awaitable[None]]
+# The user and namespace sagas' step that erases the scope's originals and deletes its
+# documents: the one a replay after a ClickHouse restore keeps to the restored rows.
+DOCUMENTS_TOMBSTONE_STEP = "documents.tombstone"
 # The user saga's step that rewrites the user's name on other writers' documents. The
 # ledger's `steps_completed` stores the name: renaming it makes a resumed saga's
 # checkpoint name a step no build runs.
 DOCUMENT_PEOPLE_STEP = "document_people.scrub"
-# The user and namespace sagas' step that erases the scope's originals and deletes its
-# documents: the one a replay after a ClickHouse restore keeps to the restored rows.
-DOCUMENTS_STEP = "documents.tombstone"
 # The most rewrites of the names on other writers' documents one run of that step makes:
 # each one after the first answers a write that stored a name back.
 _PEOPLE_PASSES = 3  # not a setting: a run that still finds a name fails, and the saga retries

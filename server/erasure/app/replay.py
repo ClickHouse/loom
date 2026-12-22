@@ -139,7 +139,7 @@ from server.erasure.app.saga_steps import (
     CH_AUTHORITY_STEPS,
     DOCUMENT_PEOPLE_STEP,
     DOCUMENT_STEPS,
-    DOCUMENTS_STEP,
+    DOCUMENTS_TOMBSTONE_STEP,
     HOLD_WAITS_STEP,
     PG_AUTHORITY_STEPS,
     PG_ONLY_STEPS,
@@ -400,7 +400,7 @@ def _on_restored_clickhouse(name: str, step: Any, names_before: datetime) -> Any
     upload record. Every other step runs as in the saga."""
     if name == DOCUMENT_PEOPLE_STEP:
         return partial(step, before=names_before)
-    if name == DOCUMENTS_STEP:
+    if name == DOCUMENTS_TOMBSTONE_STEP:
         return partial(step, rows_only=True)
     return step
 
