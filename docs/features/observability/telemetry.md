@@ -352,7 +352,9 @@ reasons; the request's `exclude` is stored as its count, never the refs.
 An `assistant.ask` row, the op's and the assistant chat route's alike, carries both keys
 for the union of the coverage blocks the answer's searches returned, and
 `out_searched_count`, how many distinct sets of filters its document searches used
-([what an answer searched](../../architecture/assistant.md#what-an-answer-searched)).
+([what an answer searched](../../architecture/assistant.md#what-an-answer-searched)), and
+`out_history_used`, the caller's earlier messages it read, left out and cut, as
+`read/left_out/cut` ([caller history](../../architecture/assistant.md#caller-history)).
 A failed answer's row carries them for the searches it made before it failed. A
 mirrored answer's row is marked and holds none of them.
 

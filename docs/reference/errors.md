@@ -142,7 +142,13 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   the build does not read that cannot all be listed: one is not valid UTF-8, or together
   they pass the bound of [unknown fields](./http-api.md#unknown-and-removed-fields). The
   refusal of such keys names none of them and asks to remove or shorten them. Any other
-  `loom` key the build does not read is named in the answer's `ignored_args` instead.
+  `loom` key the build does not read is named in the answer's `ignored_args` instead. A
+  history the assistant cannot read, on `assistant.ask`'s `history` or in the chat body's
+  `messages`, is a `VALIDATION_FAILED` with `detail.reason` `history_invalid` and outcome
+  `misconfigured`: a `name` over 64 characters, a `speaker` that does not go with its
+  `role`, an earlier message over 20,000 characters, more than 50 messages in `history`,
+  or more than 51 in `messages`, which counts its system messages and the question. Its
+  message names which; its next step names none.
 - A validation failure lists its first 20 errors in `detail.errors`, in the order the
   validation found them. An error holds `type`, `loc` (the path of the field), `msg` and,
   where the check has parameters, `ctx` with those that are a text, a number or a

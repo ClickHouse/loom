@@ -383,7 +383,7 @@ print(OPS["memory.search"].idempotent, OPS["memory.search"].role)
 
 ### The assistant
 
-`agent.assistant.stream(question, history=..., namespace=..., answer_chars=..., turn_key=..., request_id=..., on_behalf_of=..., extra_headers=..., progress=...)`
+`agent.assistant.stream(question, history=..., namespace=..., answer_chars=..., turn_key=..., history_budget_chars=..., request_id=..., on_behalf_of=..., extra_headers=..., progress=...)`
 asks the
 Loom assistant through `POST /v1/assistant/chat/completions` as the Agent's token, about
 the Agent's namespace unless `namespace` names another. It yields an `AssistantText` for
@@ -409,8 +409,15 @@ when no search reported one ([what an answer searched](../architecture/assistant
 `cost_status`, `duration_ms`, `queue_ms`, `usage` (an `AssistantUsage`), `steps`,
 `tool_calls`, `run_id`, `model`, `request_id`, `outcome` and `turn_key_checked`
 ([how an answer ran](../architecture/assistant.md#how-an-answer-ran); None from an older
-server). `answer_chars` asks for about that many characters, a hint the model is told,
-sent in the body's `loom` object; `ignored_args` names the options the server did not
+server), and `history_used`, what the server did with `history` to fit its budget: an
+`AssistantHistoryUsed` with `read`, `left_out` and `cut`, counted over the messages
+that hold text ([caller history](../architecture/assistant.md#caller-history); None from an older
+server). Each `history` item is a mapping with `role` and `content`, and may carry a
+display `name` (at most 64 characters) and a `speaker` (`asker`, `person`, `bot` or
+`assistant`), labels the model reads as data, never identity. The server fits `history`
+into a budget counted in UTF-8 bytes; `history_budget_chars` lowers it, in bytes.
+`answer_chars` asks for about that many characters, a hint the model is told; both are
+sent in the body's `loom` object, and `ignored_args` names the options the server did not
 read. `turn_key` names the question (1 to 128 letters, digits, `.`, `_`, `:` or `-`): a
 repeat with the same key while that answer runs, or after it completed, raises
 `AnswerAlreadyStarted` with `.reason` (`running` or `completed`) and the first answer's
