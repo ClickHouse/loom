@@ -9,11 +9,13 @@ the warnings of a change (`settings_changes.change`), the settings list's `notic
 - `fleet_not_ready`: `audit_reads_required` other than `off` is in force while a live
   process may run a release that ignores it (`setting_gates`), as a value set in a
   process's environment can be, or after a rollback.
-- `advice_unavailable`: the replica layout could not be read, so the first one is unknown.
+- `advice_unavailable`: the replica layout could not be read, or the settings list's
+  reads of the notices failed or ran past their bound, so the first one is unknown.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -84,14 +86,26 @@ async def standing(
     return notices + await _receipt_layout(name, required, ch)
 
 
+async def standing_within(timeout_s: float) -> list[dict[str, Any]]:
+    """`standing` for this process's values, or the `advice_unavailable` notice when its
+    reads raise or run past `timeout_s` while `audit_reads_required` is not "off": a
+    value in force is never shown without a notice because the reads behind it failed."""
+    try:
+        async with asyncio.timeout(timeout_s):
+            return await standing()
+    except Exception as e:  # noqa: BLE001 — an unread notice says so, never fails the list
+        log.info("settings: notices unread: %s", error_summary(e))
+        required = settings.audit_reads_required
+        return [] if required == "off" else [_unread(AUDIT_READS_REQUIRED_SETTING, required)]
+
+
 async def _receipt_layout(name: str, value: Any, ch: _CHClient | None) -> list[dict[str, Any]]:
     """The notice of `audit_reads_required`=`value` on the replica layout read now."""
     try:
         shape = await replica_shape.read_shape(ch or get_client())
     except Exception as e:  # noqa: BLE001 — a notice that cannot be computed says so, never fails
         log.info("settings: replica layout unread: %s", error_summary(e))
-        text = SHAPE_UNREAD_TEXT.format(setting=name, value=value)
-        return [{"code": "advice_unavailable", "setting": name, "text": text}]
+        return [_unread(name, value)]
     if shape.kind != "two_replica_self_hosted":
         return []
     text = REPLICA_DOWN_TEXT.format(
@@ -100,4 +114,11 @@ async def _receipt_layout(name: str, value: Any, ch: _CHClient | None) -> list[d
     return [{"code": "receipts_refused_while_replica_down", "setting": name, "text": text}]
 
 
-__all__ = ["advise", "standing"]
+def _unread(name: str, value: Any) -> dict[str, Any]:
+    """The notice of `name`=`value` when the replica layout was not read, so what one
+    replica's loss means for it is not known."""
+    text = SHAPE_UNREAD_TEXT.format(setting=name, value=value)
+    return {"code": "advice_unavailable", "setting": name, "text": text}
+
+
+__all__ = ["advise", "standing", "standing_within"]

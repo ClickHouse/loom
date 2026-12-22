@@ -15,8 +15,8 @@ release. It runs in the ordinary parts, and CI's `integration-oldest` job runs i
 more (`-m oldest_clickhouse`) on the oldest release Loom runs on.
 
 A test marked `replicated_ch` runs against two or three ClickHouse replicas
-(`two_replica_shape`, `three_replica_shape`) and skips while their compose stack is not
-running.
+(`two_replica_shape`, `two_replica_shape_pg`, `three_replica_shape`) and skips while their
+compose stack is not running.
 
 Prerequisites: an unset LOOM_BASE_URL skips the suite; a set but unhealthy
 one fails it, because a configured server that does not answer is a broken
@@ -69,6 +69,7 @@ from tests.integration._redact import redact
 from tests.integration._replica_shapes import (  # noqa: F401 — fixtures
     three_replica_shape,
     two_replica_shape,
+    two_replica_shape_pg,
 )
 from tests.integration._required_receipts import (  # noqa: F401 — fixtures
     receipts_required,

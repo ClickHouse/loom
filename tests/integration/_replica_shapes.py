@@ -7,19 +7,26 @@ skips its test while its stack does not answer; it never starts one:
     LOOM_BASE_URL=... pytest tests/integration -m replicated_ch
     docker compose -f dev/docker-compose.ch-replicas-2.yml down -v
 
-Once a session, a fixture creates both Loom databases as Replicated on every replica, as a
-replicated deployment does before its first migration, and starts a Loom server on the
-first replica under the ClickHouse authority, whose boot migrates them. It yields the
-layout: the server's URL, a client of each replica, the stop and start of one, and
-another server on the first replica.
+Once a session, a fixture creates its two Loom databases as Replicated on every replica, as
+a replicated deployment does before its first migration, and starts a Loom server on the
+first replica, whose boot migrates them. `two_replica_shape` and `three_replica_shape` run
+it under the ClickHouse authority in `loom`; `two_replica_shape_pg` under the Postgres
+authority, in databases of its own and a Postgres database it creates on LOOM_PG_DSN's
+server and drops afterwards. Each yields the stack: the server's URL, a client of each
+replica, the stop and start of one, another server on the first replica, and `loom
+doctor` run as the server is configured.
 """
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
+import json
+import os
 import subprocess
+import sys
 from collections.abc import Iterator, Mapping
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -28,13 +35,14 @@ import httpx
 import pytest
 
 from tests.integration._eventually import wait_until
+from tests.integration._pg_database import create_database, drop_database
+from tests.integration._redact import redact
 from tests.integration._resources import ch_client_from_env
 from tests.integration._spawn import loom_server
 
 ROOT = Path(__file__).resolve().parents[2]
 # The stacks' dev login (the compose files').
 _USER, _PASSWORD = "loom", "loomdev"
-_DATABASES = ("loom", "loom_telemetry")
 # `replicas` is the stacks' login of the cluster the database makes under its own name
 # (dev/clickhouse-replicas/replica.xml).
 _CREATE = (
@@ -44,15 +52,19 @@ _CREATE = (
 # A migrating boot of a replicated deployment runs every migration through Keeper.
 _BOOT_S = 900.0
 _COMPOSE_S = 120
+# Every doctor line is bounded; together they take well under this.
+_DOCTOR_S = 300
 
 
 @dataclass(frozen=True)
-class ReplicaShape:
+class ReplicaStack:
     """A replica stack and the Loom server on its first replica (`url`)."""
 
     compose: Path
     # Each replica's HTTP port, `ch-1` (the server's) first.
     ports: tuple[int, ...]
+    # The server's database; its telemetry database adds `_telemetry`.
+    database: str = "loom"
     url: str = ""
     # The server's environment over this process's.
     env: Mapping[str, str] = field(default_factory=dict)
@@ -71,6 +83,21 @@ class ReplicaShape:
     def server(self, name: str) -> AbstractContextManager[str]:
         """Another Loom server on the first replica, configured as the fixture's; its URL."""
         return loom_server(name, self.env, ready_timeout=_BOOT_S)
+
+    def doctor(self) -> dict[str, tuple[str, str]]:
+        """`loom doctor --json` run against the stack, configured as the server is: each
+        line's grade and detail, by name."""
+        run = subprocess.run(
+            [sys.executable, "-m", "server.cli", "doctor", "--json"],
+            cwd=ROOT,
+            env={**os.environ, **self.env},
+            capture_output=True,
+            text=True,
+            timeout=_DOCTOR_S,
+        )
+        assert run.stdout.startswith("{"), redact(run.stderr[-2000:])
+        checks = json.loads(run.stdout)["checks"]
+        return {c["name"]: (c["grade"], c["detail"]) for c in checks}
 
     def answers(self, i: int) -> bool:
         try:
@@ -107,7 +134,8 @@ class ReplicaShape:
         try:
             [(active,)] = client.query(
                 "SELECT active_replicas FROM system.replicas"
-                " WHERE database = 'loom' AND table = 'read_receipts'"
+                " WHERE database = {db:String} AND table = 'read_receipts'",
+                parameters={"db": self.database},
             ).result_rows
         finally:
             client.close()
@@ -122,14 +150,23 @@ class ReplicaShape:
         )
 
 
-def _shape(compose: str, ports: tuple[int, ...]) -> Iterator[ReplicaShape]:
-    shape = ReplicaShape(ROOT / compose, ports)
-    if not all(shape.answers(i) for i in range(len(ports))):
+def _stack(
+    compose: str, ports: tuple[int, ...], *, postgres: bool = False
+) -> Iterator[ReplicaStack]:
+    """The stack of `compose`, its server under the Postgres authority with `postgres`,
+    else under ClickHouse's. A deployment records its authority in its ClickHouse
+    database, so the Postgres one has databases of its own."""
+    stack = ReplicaStack(ROOT / compose, ports, database="loom_pg" if postgres else "loom")
+    if not all(stack.answers(i) for i in range(len(ports))):
         pytest.skip(f"the replicated ClickHouse is not running: docker compose -f {compose} up -d")
+    admin = ""
+    if postgres:
+        admin = os.environ.get("LOOM_PG_DSN") or pytest.skip("LOOM_PG_DSN not set")
+    telemetry = f"{stack.database}_telemetry"
     for i in range(len(ports)):
-        client = shape.client(i)
+        client = stack.client(i)
         try:
-            for db in _DATABASES:
+            for db in (stack.database, telemetry):
                 client.command(_CREATE.format(db=db))
         finally:
             client.close()
@@ -138,24 +175,36 @@ def _shape(compose: str, ports: tuple[int, ...]) -> Iterator[ReplicaShape]:
         "LOOM_CH_PORT": str(ports[0]),
         "LOOM_CH_USER": _USER,
         "LOOM_CH_PASSWORD": _PASSWORD,
-        "LOOM_CH_DATABASE": "loom",
-        "LOOM_CH_TELEMETRY_DATABASE": "loom_telemetry",
+        "LOOM_CH_DATABASE": stack.database,
+        "LOOM_CH_TELEMETRY_DATABASE": telemetry,
         "LOOM_CH_SECURE": "false",
         "LOOM_CH_REPLICATED_MERGETREE": "true",
         "LOOM_CH_CLUSTER": "default",
         "LOOM_STORAGE_AUTHORITY": "clickhouse",
     }
-    with loom_server(f"replicas-{len(ports)}", env, ready_timeout=_BOOT_S) as url:
-        yield dataclasses.replace(shape, url=url, env=env)
+    with ExitStack() as cleanup:
+        if postgres:
+            name, dsn = asyncio.run(create_database(admin))
+            cleanup.callback(lambda: asyncio.run(drop_database(admin, name)))
+            env |= {"LOOM_STORAGE_AUTHORITY": "postgres", "LOOM_PG_DSN": dsn}
+        label = f"replicas-{len(ports)}-{env['LOOM_STORAGE_AUTHORITY']}"
+        url = cleanup.enter_context(loom_server(label, env, ready_timeout=_BOOT_S))
+        yield dataclasses.replace(stack, url=url, env=env)
 
 
 @pytest.fixture(scope="session")
-def two_replica_shape() -> Iterator[ReplicaShape]:
+def two_replica_shape() -> Iterator[ReplicaStack]:
     """Two self-hosted replicas: a quorum insert waits for both."""
-    yield from _shape("dev/docker-compose.ch-replicas-2.yml", (28123, 28124))
+    yield from _stack("dev/docker-compose.ch-replicas-2.yml", (28123, 28124))
 
 
 @pytest.fixture(scope="session")
-def three_replica_shape() -> Iterator[ReplicaShape]:
+def two_replica_shape_pg() -> Iterator[ReplicaStack]:
+    """`two_replica_shape` with its server under the Postgres authority."""
+    yield from _stack("dev/docker-compose.ch-replicas-2.yml", (28123, 28124), postgres=True)
+
+
+@pytest.fixture(scope="session")
+def three_replica_shape() -> Iterator[ReplicaStack]:
     """Three replicas: a quorum insert waits for two."""
-    yield from _shape("dev/docker-compose.ch-replicas-3.yml", (28133, 28134, 28135))
+    yield from _stack("dev/docker-compose.ch-replicas-3.yml", (28133, 28134, 28135))

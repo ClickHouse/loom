@@ -158,3 +158,37 @@ async def test_by_default_the_values_are_this_processs(monkeypatch: pytest.Monke
     monkeypatch.setattr(settings, "audit_reads_required", "all")
     [notice] = await setting_notices.standing(object())
     assert notice["text"].startswith(f"{REQUIRED}=all ")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut", ["raises", "slow"])
+async def test_notices_the_list_cannot_read_in_time_say_so(
+    monkeypatch: pytest.MonkeyPatch, cut: str
+) -> None:
+    """Fails when Deployment settings shows a value in force with no notice because the
+    reads behind its notices raised or ran past their bound, or shows one for "off"."""
+    import asyncio
+
+    async def standing(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        if cut == "raises":
+            raise RuntimeError("heartbeats unread")
+        await asyncio.sleep(10)
+        return []
+
+    monkeypatch.setattr(setting_notices, "standing", standing)
+    monkeypatch.setattr(settings, "audit_reads_required", "bots")
+    [notice] = await setting_notices.standing_within(0.01)
+    assert (notice["code"], notice["setting"]) == ("advice_unavailable", REQUIRED)
+    assert notice["text"].startswith(f"{REQUIRED}=bots: ") and "could not be read" in notice["text"]
+    monkeypatch.setattr(settings, "audit_reads_required", "off")
+    assert await setting_notices.standing_within(0.01) == []
+
+
+@pytest.mark.asyncio
+async def test_notices_read_in_time_are_the_standing_ones(monkeypatch: pytest.MonkeyPatch) -> None:
+    _layout(monkeypatch, ReplicaShape("two_replica_self_hosted", 2, 2))
+    _fleet(monkeypatch, at=True)
+    monkeypatch.setattr(settings, "audit_reads_required", "all")
+    monkeypatch.setattr(setting_notices, "get_client", object)
+    [notice] = await setting_notices.standing_within(5.0)
+    assert notice["code"] == "receipts_refused_while_replica_down"

@@ -738,29 +738,23 @@ def _in_force(snapshot: Any, name: str) -> Any:
     return settings_overrides.started_with(name)
 
 
-def _doctor_sources_capped_check() -> tuple[str, str, str]:
-    """The `sources_capped` doctor line: how many mirrored sources assigned to a worker
-    store a `permission_lag_bound_s` above the deployment's cap, so every read applies the
-    cap to them instead, and whether the cap is below the least bound an assignment may
-    set. The cap is the one the server applies, its stored override first, read without
-    adopting the overrides, so every other line grades as it would without this one. A
-    WARN while either holds, never a FAIL: the cap is the narrower bound."""
+def _doctor_overrides_read[T](
+    purpose: str, timeout_s: float, read: Callable[[Any, Any], Awaitable[T]]
+) -> T:
+    """`read(client, snapshot)` on a client of the deployment the doctor checks
+    (`check_authority`), `snapshot` being its stored overrides (`runtime_overrides.load()`)
+    for `_in_force`, all within `timeout_s`. Raises what the read raises, kept when the
+    close raises too."""
     import asyncio
 
     from server.core import runtime_overrides
     from server.core.ch import get_client
-    from server.knowledge.domain.assigned_source import bound_floor_s
-    from server.knowledge.store import sources as source_store
-    from server.settings import PERMISSION_LAG_CAP_SETTING as CAP
 
-    async def read() -> tuple[int, int]:
+    async def go() -> T:
         client = get_client()
         try:
-            await connect_declared(
-                client, org_free=reads("loom doctor counts capped sources"), check_authority=True
-            )
-            cap = int(_in_force(await runtime_overrides.load(ch=client), CAP))
-            return await source_store.count_bound_above(cap, ch=client), cap
+            await connect_declared(client, org_free=reads(purpose), check_authority=True)
+            return await read(client, await runtime_overrides.load(ch=client))
         finally:
             first = sys.exception()
             try:
@@ -769,11 +763,36 @@ def _doctor_sources_capped_check() -> tuple[str, str, str]:
                 if first is None:
                     raise
 
+    return asyncio.run(asyncio.wait_for(go(), timeout=timeout_s))
+
+
+def _not_checked(name: str, e: Exception, timeout_s: float) -> tuple[str, str, str]:
+    """The WARN line `name` answers when its read raised `e` or ran past `timeout_s`."""
+    reason = str(e) or f"no answer within {timeout_s:g} s"
+    return (name, WARN, f"not checked: {type(e).__name__}: {reason}")
+
+
+def _doctor_sources_capped_check() -> tuple[str, str, str]:
+    """The `sources_capped` doctor line: how many mirrored sources assigned to a worker
+    store a `permission_lag_bound_s` above the deployment's cap, so every read applies the
+    cap to them instead, and whether the cap is below the least bound an assignment may
+    set. The cap is the one the server applies, its stored override first, read without
+    adopting the overrides, so every other line grades as it would without this one. A
+    WARN while either holds, never a FAIL: the cap is the narrower bound."""
+    from server.knowledge.domain.assigned_source import bound_floor_s
+    from server.knowledge.store import sources as source_store
+    from server.settings import PERMISSION_LAG_CAP_SETTING as CAP
+
+    async def read(client: Any, snapshot: Any) -> tuple[int, int]:
+        cap = int(_in_force(snapshot, CAP))
+        return await source_store.count_bound_above(cap, ch=client), cap
+
     try:
-        capped, cap = asyncio.run(asyncio.wait_for(read(), timeout=_SOURCES_CAPPED_READ_S))
+        capped, cap = _doctor_overrides_read(
+            "loom doctor counts capped sources", _SOURCES_CAPPED_READ_S, read
+        )
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
-        reason = str(e) or f"no answer within {_SOURCES_CAPPED_READ_S:g} s"
-        return ("sources_capped", WARN, f"not checked: {type(e).__name__}: {reason}")
+        return _not_checked("sources_capped", e, _SOURCES_CAPPED_READ_S)
     held = (
         f"{capped} mirrored source(s) store a permission_lag_bound_s above {CAP} ({cap} s) "
         "and are read at the cap."
@@ -809,34 +828,18 @@ def _doctor_settings_notices_check() -> tuple[str, str, str]:
     stored override first (`_in_force`). A WARN carrying each notice's sentence while any
     holds, such as `audit_reads_required` on a two-replica self-hosted ClickHouse, which
     refuses every read it covers while one replica is down; never a FAIL."""
-    import asyncio
-
-    from server.core import runtime_overrides
-    from server.core.ch import get_client
     from server.insights.app import setting_notices
 
-    async def read() -> list[dict[str, Any]]:
-        client = get_client()
-        try:
-            await connect_declared(
-                client, org_free=reads("loom doctor reads setting notices"), check_authority=True
-            )
-            snapshot = await runtime_overrides.load(ch=client)
-            in_force = functools.partial(_in_force, snapshot)
-            return await setting_notices.standing(client, in_force=in_force)
-        finally:
-            first = sys.exception()
-            try:
-                await disconnect(client)
-            except BaseException:  # keep the diagnostic failure when close also fails
-                if first is None:
-                    raise
+    async def read(client: Any, snapshot: Any) -> list[dict[str, Any]]:
+        in_force = functools.partial(_in_force, snapshot)
+        return await setting_notices.standing(client, in_force=in_force)
 
     try:
-        notices = asyncio.run(asyncio.wait_for(read(), timeout=_SETTINGS_NOTICES_READ_S))
+        notices = _doctor_overrides_read(
+            "loom doctor reads setting notices", _SETTINGS_NOTICES_READ_S, read
+        )
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
-        reason = str(e) or f"no answer within {_SETTINGS_NOTICES_READ_S:g} s"
-        return ("settings_notices", WARN, f"not checked: {type(e).__name__}: {reason}")
+        return _not_checked("settings_notices", e, _SETTINGS_NOTICES_READ_S)
     if not notices:
         return ("settings_notices", PASS, "no notice holds for a value in force")
     return ("settings_notices", WARN, " ".join(n["text"] for n in notices))

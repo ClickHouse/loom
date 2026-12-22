@@ -1103,12 +1103,7 @@ async def admin_settings_list(input: SettingsListInput) -> SettingsListOutput:
         floor=preflight.floor_of(version or ""),
         admitted=None if version is None else preflight.admitted(version),
     )
-    notices: list[dict[str, Any]] = []
-    try:
-        async with asyncio.timeout(settings.readiness_check_timeout_s):
-            notices = await setting_notices.standing(get_client())
-    except Exception as e:  # noqa: BLE001 — the settings list must answer when a notice is unread
-        log.info("settings list: notices unread: %s", error_summary(e))
+    notices = await setting_notices.standing_within(settings.readiness_check_timeout_s)
     return SettingsListOutput(
         settings=[SettingRow(**r) for r in rows],
         clickhouse=clickhouse,

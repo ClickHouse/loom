@@ -1508,7 +1508,9 @@ to run that release. On two self-hosted replicas, a change to `bots` or `all` an
 warning, and Deployment settings and `loom doctor` show it while the value holds
 (`setting_notices`), each naming how many of the receipt table's replicas are active when
 it was read: add a third replica in a third zone, or use shared storage, to keep serving
-through one replica's loss.
+through one replica's loss. A layout that cannot be read, or notices Deployment settings
+cannot read within `readiness_check_timeout_s`, give a notice that says so
+(`advice_unavailable`), never none.
 
 ```bash
 loom settings set audit_reads_required bots

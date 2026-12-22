@@ -20,7 +20,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._replica_shapes import ReplicaShape
+from tests.integration._replica_shapes import ReplicaStack
 from tests.integration._required_receipts import (
     AGENT,
     KEY,
@@ -64,7 +64,7 @@ RATE_SQL = (
 
 
 @contextmanager
-def _replica(shape: ReplicaShape, i: int) -> Iterator[Any]:
+def _replica(shape: ReplicaStack, i: int) -> Iterator[Any]:
     client = shape.client(i)
     try:
         yield client
@@ -97,14 +97,14 @@ async def _load(at: Sequence[Readers], seconds: float) -> list[tuple[float, int]
         return await asyncio.gather(*sent)
 
 
-def _active_parts(shape: ReplicaShape) -> int:
+def _active_parts(shape: ReplicaStack) -> int:
     """The most active parts of one partition of the receipt table on the first replica."""
     with _replica(shape, 0) as ch:
         [(parts,)] = ch.query(PARTS_SQL).result_rows
     return int(parts)
 
 
-async def _with_peak_parts[T](load: Awaitable[T], shape: ReplicaShape) -> tuple[T, int]:
+async def _with_peak_parts[T](load: Awaitable[T], shape: ReplicaStack) -> tuple[T, int]:
     """What `load` answers, and the most active parts of a partition seen while it ran,
     counted every SAMPLE_S."""
     task = asyncio.ensure_future(load)
@@ -115,7 +115,7 @@ async def _with_peak_parts[T](load: Awaitable[T], shape: ReplicaShape) -> tuple[
     return task.result(), peak
 
 
-def _busiest_window(shape: ReplicaShape, i: int, since: int, until: int) -> int:
+def _busiest_window(shape: ReplicaStack, i: int, since: int, until: int) -> int:
     """The most parts inserts wrote into the receipt table on replica `i` in one
     RATE_WINDOW_S window between the epoch seconds `since` and `until`."""
     with _replica(shape, i) as ch:
@@ -130,7 +130,7 @@ def _p95(answers: Sequence[tuple[float, int]]) -> float:
 
 
 def test_covered_reads_of_two_processes_keep_the_part_rate_and_the_latency_bounds(
-    three_replica_shape: ReplicaShape,
+    three_replica_shape: ReplicaStack,
 ) -> None:
     """Fails when two processes' covered reads do not share the buffer's parts (a setting
     that differs between callers, an adaptive wait), when merges fall behind the parts,

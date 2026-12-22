@@ -138,7 +138,7 @@ MIGRATION_V2 = store.MIGRATION_V2
 # Only its log lines report these, so each line carries its total and two lines subtract
 # to the loss between them. Each kind is logged at most once a minute, through the table.
 _unrecorded = 0  # answers, while the replica gate was closed
-_raised = 0  # answers, whose rows could not be built or queued
+_raised = 0  # served answers, whose rows could not be built or queued
 
 # What an answer's items are, from the op's input and output; None for every noted row.
 ItemsOf = Callable[[Any, Any], Iterable[Item] | None]
@@ -595,20 +595,17 @@ def _rows(
 
 
 def _lost(name: str, e: Exception, *, refused: bool = False) -> None:
-    """Count and log an answer whose receipts could not be built or queued, and whether
-    its read was refused for it. Every handler shares the minute: an incident is one line,
-    not one for each op."""
+    """Log an answer whose receipts could not be built or queued, and count it when it was
+    served (`loom.read_receipts.commit_refused` counts a refused read). Every handler
+    shares the minute: an incident is one line, not one for each op."""
     global _raised
-    _raised += 1
+    if refused:
+        detail = "the read was refused"
+    else:
+        _raised += 1
+        detail = f"non-fatal; answers lost this way since the process started: {_raised}"
     if RECEIPTS.log_due("record"):
-        log.warning(
-            "read receipts of %s not recorded (%s; answers lost this way since the "
-            "process started: %d): %s",
-            name,
-            "the read was refused" if refused else "non-fatal",
-            _raised,
-            e,
-        )
+        log.warning("read receipts of %s not recorded (%s): %s", name, detail, e)
 
 
 def as_of_ns(out: Any) -> int:

@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from tests.integration._eventually import wait_until
-from tests.integration._replica_shapes import ReplicaShape
+from tests.integration._replica_shapes import ReplicaStack
 from tests.integration._required_receipts import (
     ALLOW,
     MEMORIES,
@@ -101,7 +101,7 @@ def test_under_bots_a_bots_receipts_are_stored_before_its_reply_and_a_persons_fo
 
 @pytest.mark.replicated_ch
 def test_on_two_replicas_the_receipts_are_on_the_other_replica_once_the_reply_arrived(
-    two_replica_shape: ReplicaShape,
+    two_replica_shape: ReplicaStack,
 ) -> None:
     """Fails when a covered read is answered before both replicas hold its receipts: once
     the replica that took the insert (the server's) is stopped, the other must still hold

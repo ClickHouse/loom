@@ -29,6 +29,8 @@ from server.settings import settings
 from tests.unit.bot_auth_shapes import auth_shapes, person
 
 SHA = "a" * 64
+# The commit through the client, which the `stored` fixture stands in for.
+_INSERT_COMMITTED = store.insert_committed
 _INPUT = SimpleNamespace(org="o", namespace="n", agent="codex")
 BOT_SHAPES = ["own", "agent", "acting_for", "delegation"]
 
@@ -256,6 +258,11 @@ def test_a_read_whose_receipts_are_not_stored_is_refused_and_queues_nothing(
             receipt_commit.NO_QUORUM,
         ),
         ("Code: 241. DB::Exception: Memory limit exceeded", receipt_commit.UNCONFIRMED),
+        # a statement's own timeout, such as the write class's, on any layout
+        (
+            "Code: 159. DB::Exception: Timeout exceeded: elapsed 5.1 seconds",
+            receipt_commit.UNCONFIRMED,
+        ),
     ],
 )
 def test_a_refusal_names_the_quorum_only_for_a_quorum_error(
@@ -273,6 +280,47 @@ def test_a_refusal_names_the_quorum_only_for_a_quorum_error(
     assert f"({cause})" in error.value.message
 
 
+def test_a_quorum_timeout_refuses_the_read_after_one_attempt(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the client sends a commit again after ClickHouse answered that its quorum
+    timed out, once it knows the table's column types: the read would wait out a second
+    quorum, or be served on a block no quorum confirmed."""
+    import server.core.ch as ch_mod
+
+    _read(auth_shapes("b1")["own"])
+    [(_, [row])] = stored.committed
+    attempts: list[dict[str, Any]] = []
+
+    class _Driver:
+        async def insert(self, _table: str, _data: Any, **kw: Any) -> None:
+            attempts.append(kw["settings"])
+            raise RuntimeError(
+                "Code: 319. DB::Exception: Timeout while waiting for quorum. "
+                "(UNKNOWN_STATUS_OF_INSERT)"
+            )
+
+    async def once(_self: Any, _op: str, fn: Any, **_kw: Any) -> Any:
+        return await fn()
+
+    async def no_guard(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    client = ch_mod.CHClient()
+    monkeypatch.setattr(ch_mod.CHClient, "client", property(lambda _self: _Driver()))
+    monkeypatch.setattr(ch_mod.CHClient, "_with_retry", once)
+    monkeypatch.setattr(ch_mod.CHClient, "_guard_schema", no_guard)
+    monkeypatch.setattr("server.core.repo_base._default_client", lambda: client)
+    monkeypatch.setattr(store, "insert_committed", _INSERT_COMMITTED)
+    monkeypatch.setitem(ch_mod._COLUMN_TYPES, store.TABLE, dict.fromkeys(row, "String"))
+    with pytest.raises(ReceiptsUnavailable) as refused:
+        _read(auth_shapes("b1")["own"])
+    assert f"({receipt_commit.NO_QUORUM})" in refused.value.message
+    [sent] = attempts
+    assert sent["insert_quorum"] == "auto"
+    assert stored.queued == [] and stored.refused == [store.TABLE]
+
+
 def test_a_covered_read_is_refused_while_a_replica_cannot_erase_its_receipts(
     stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -288,19 +336,23 @@ def test_a_covered_read_is_refused_while_a_replica_cannot_erase_its_receipts(
 
 
 def test_a_covered_read_whose_receipts_cannot_be_built_is_refused(
-    stored: SimpleNamespace,
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A receipt never fails a read it is optional for; it refuses one it is required for."""
+    """A receipt never fails a read it is optional for; it refuses one it is required for.
+    Fails too when the running total of served answers that lost their receipts counts a
+    refused read, which served nothing."""
 
     def broken(_input: Any, _out: Any) -> list[Item]:
         raise RuntimeError("no items")
 
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
     out = object()
     assert _read(person(), _op(out=out, items_of=broken)) is out
     with pytest.raises(ReceiptsUnavailable) as refused:
         _read(auth_shapes("b1")["own"], _op(items_of=broken))
     assert receipt_commit.UNBUILT in refused.value.message
     assert stored.committed == [] and stored.refused == [store.TABLE]
+    assert rr._raised == 1
 
 
 def test_past_the_rows_waiting_in_this_process_a_read_is_refused_at_once(

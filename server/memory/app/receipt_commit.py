@@ -20,7 +20,6 @@ from typing import Any, Final
 from server.auth import agents
 from server.auth.jwt import AuthInfo
 from server.core import request_work
-from server.core.ch import QUORUM_RETRY_CODES
 from server.core.ch_errors import error_code
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
@@ -39,6 +38,10 @@ BEHIND: Final = "an older replica could not erase them yet"
 UNBUILT: Final = "they could not be built"
 # not a setting: a replica restart outlasts one second, and a caller backs off this long
 _RETRY_AFTER_S: Final = 5
+# The errors of a quorum the replicas could not form: 285 TOO_FEW_LIVE_REPLICAS, and 319
+# UNKNOWN_STATUS_OF_INSERT for a quorum wait that timed out. A 159 TIMEOUT_EXCEEDED is a
+# statement's own timeout.
+_NO_QUORUM_CODES: Final = frozenset({285, 319})
 
 # Rows of this process's commits waiting on their insert, by table.
 _in_flight: dict[str, int] = {}
@@ -86,7 +89,7 @@ async def commit_receipts(queue: read_batch.Table, rows: list[dict[str, Any]]) -
     table past the read batch's bound is refused at once. A failed insert is logged at
     most once a minute for each table, through the table's queue. Its refusal names a
     quorum only for the errors ClickHouse answers a quorum the replicas could not form
-    with."""
+    with (`_NO_QUORUM_CODES`)."""
     table = queue.name
     held = _in_flight.get(table, 0)
     if held + len(rows) > read_batch._MAX_QUEUED_ROWS:
@@ -99,7 +102,7 @@ async def commit_receipts(queue: read_batch.Table, rows: list[dict[str, Any]]) -
         metrics.record_receipt_commit(table, request_work.ms_since(started), refused=True)
         if queue.log_due("commit"):
             log.warning("read receipts not committed to %s: %s", table, error_summary(e))
-        quorum = error_code(e) in QUORUM_RETRY_CODES
+        quorum = error_code(e) in _NO_QUORUM_CODES
         raise ReceiptsUnavailable(NO_QUORUM if quorum else UNCONFIRMED) from e
     finally:
         _in_flight[table] -= len(rows)

@@ -6194,20 +6194,14 @@ settings:
   # `audit_reads_required` covers; stored ones expire by the table's TTL. [live]
   # read_receipts_enabled: true
 
-  # Which reads commit their receipts before the reply: "off" (receipts are queued after
-  # the answer), "bots" (a bot's read, or a read a bot makes for a person) or "all"
-  # (every read with a caller's token). A covered read whose receipts cannot be
-  # committed answers 503 read_receipts_unavailable and serves nothing, whatever
-  # read_receipts_enabled says. On a two-replica self-hosted ClickHouse every covered
-  # read is refused while one replica is down. A value other than "off" is refused until
-  # every live process runs the release that commits receipts. [live]
+  # Which reads commit their receipts before the reply, and are refused when they
+  # cannot: "off" (none), "bots" (a read a bot makes or is behind) or "all" (every read
+  # with a token). [live]
   # audit_reads_required: "off"
 
-  # Milliseconds a covered read's receipts wait in ClickHouse's async-insert buffer,
-  # which every process's covered reads into a receipt table share: the buffer is
-  # written this long after its first read joined it, so no read waits longer. A lower
-  # value adds less latency to each read and writes more parts, at most 1000 / this
-  # value a second per server and table. [live]
+  # Milliseconds a covered read's receipts wait in ClickHouse's shared async-insert
+  # buffer: lower adds less latency and writes more parts (at most 1000 / this value a
+  # second). [live]
   # audit_receipt_commit_ms: 50
 
   # Cosine floor: hits below it are dropped as noise (ANN always returns top_k). The
