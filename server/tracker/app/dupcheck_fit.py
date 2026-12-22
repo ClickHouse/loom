@@ -224,7 +224,7 @@ async def refit_namespace(
     """Refresh one namespace's fit when it is due: gold through the source,
     every query replayed at its filing time, fit, store. Raises only a call the
     model-call switch holds (`customer.HOLDS`) — otherwise the outcome says what
-    happened; the pass counts them. A leg held for its model endpoint, or refused by the
+    happened; the pass counts them. A leg held for its model endpoint, or refused for the
     deployment's configuration, ends the refit at that replay, `held`, with nothing stored."""
     from server.tracker.domain.errors import TrackerUnavailable
 

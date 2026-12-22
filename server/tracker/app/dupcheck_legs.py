@@ -61,7 +61,7 @@ MESSAGES: dict[str, str] = {
         "the model endpoint is plain HTTP or keyless and the scope restricted: nothing was sent"
     ),
     "configuration": (
-        "the deployment's configuration refused the call; only an operator's change ends it"
+        "the call was refused for the deployment's configuration; only an operator's change ends it"
     ),
     "retry_skipped_budget": "not retried: too little of the call's time budget was left",
 }
