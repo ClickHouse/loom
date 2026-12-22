@@ -375,7 +375,7 @@ NO_FEED_RUN: Final = "no feed run recorded"
 REFERENCE_NOTE: Final = "Value, age and rotation are kept in the operator's secret store."
 # A source's row that names its sync-worker profile adds it.
 PROFILE_NOTE: Final = "The profile is replaced in the operator's secret store."
-# How each kind's credential goes: the words of the op reference and of each dashboard row.
+# How each kind's credential goes: the words of the feature page and of each dashboard row.
 REMOVAL_BY_KIND: Final[Mapping[CredentialKind, str]] = {
     "source": "Goes when its source is retired (knowledge.source.remove).",
     "push_source": "Goes when its source is retired (knowledge.source.remove).",
