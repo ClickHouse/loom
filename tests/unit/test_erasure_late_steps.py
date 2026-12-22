@@ -48,6 +48,10 @@ class _StubCH:
     async def query_all(self, sql, params=None):
         if "toStartOfHour(ts) AS h" in sql:  # one hour holds the receipts to mark
             return [{"h": datetime(2026, 12, 1), "n": 1}]
+        # Every mutation is done; any other read, such as of the memories naming a user,
+        # finds no row.
+        if "system.mutations" not in sql:
+            return []
         return [{"mutation_id": "m", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}]
 
 

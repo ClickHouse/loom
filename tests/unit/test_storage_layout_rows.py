@@ -270,8 +270,8 @@ def _erasure_cell(table: str) -> set[str]:
     for step, tables in census.STEP_ONLY_TABLES.items():
         if qualified in tables:
             parts.add(f"step `{step}`")
-    if qualified in census.VERIFIER_RESIDUE.values():
-        parts.add(f"verifier census, `{census._VERIFIER_OWNER}`")
+    if qualified in census.PRINCIPAL_RESIDUE.values():
+        parts.add(f"principal census, `{census._PRINCIPAL_OWNER}`")
     if qualified in census.CANONICAL_OWNER_TABLES:
         parts.add(f"canonical-owner census, `{census.CANONICAL_OWNER_TABLES[qualified]}`")
     if qualified in census.NO_MEMORY_CONTENT:

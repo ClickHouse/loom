@@ -15655,6 +15655,38 @@ in ClickHouse as before.
      `tests/unit/test_mcp_starts_no_wide_erasure.py` check N's refusals; the mixed-version
      gate does not check this rule.
 
+685. **A user erasure rewrites the user as a memory's lock holder, as who settled a
+     conflict over it and as the writer of a memory not their own** (no migration, no
+     stored form): N's user erasure writes `human:<erased>` (`process:<erased>` for a
+     service account) where a memory of any writer names the user, on every version, as
+     its `locked_by`, as the principal of a `resolve:` marker in its `source_trace`, and
+     as its `actor` unless the user or a token they made wrote its first and its
+     current version, in `loom.memory`, `loom.memory_versions` and, under the Postgres
+     authority, the heads and the journal's rows, a journal row's `actor` column with its
+     payload. The lock stays, and a memory of the user's own keeps their name under both
+     builds. One step on each store does this and the verifier rewrite of rule 603:
+     `pg_memory_principals.scrub` and `memory_principals.scrub` replace
+     `pg_verified_by.scrub` and `verified_by.scrub`, and the census counts
+     `locked_by:<table>`, `source_trace:<table>` and `actor:<table>` beside
+     `verified_by:<table>`, each reopening the new steps. N-1 has the old steps only: a
+     user saga it runs while both builds serve completes with the locks, the markers and
+     the writes named, and its census counts none of them. A saga N-1 started and N
+     resumes runs the new steps, which N-1's checkpoint does not list, and rewrites the
+     attestations again, which changes nothing; a saga N started and N-1 resumes runs the
+     old steps, which N's checkpoint does not list, and N-1 ignores the census keys it
+     does not know when it reopens steps. Each build's Postgres step waits out the org's
+     latest delivery fence before its first page, so a page the other build committed and
+     stopped before waiting for is waited for. Every user erasure a build without the new
+     steps completed, during the roll or before it, left the locks, the markers and the
+     writes. Once every server runs N,
+     `loom erasure-re-verify --completed-since <oldest completed user erasure> --resume`
+     rewrites those from before each erasure's census, as for rule 603, with the same
+     bound of 90 days and the same reach of the user id alone. Both builds store rows of
+     one form, and a rollback needs no step. `tests/unit/test_erasure_principal_scrub.py`,
+     `tests/unit/test_erasure_verifier_scrub.py` and
+     `tests/integration/test_erasure_memory_principals.py` check N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -2755,11 +2755,19 @@ windows.
   erasure. The other tables are narrow and keep `ALTER TABLE … DELETE`: its rewrite is
   cheap, and the bytes leave when it finishes. The saga polls each mutation by an embedded
   tag, and a residue census checks the result.
-- **A user erasure's verifier rewrite** (`verified_by.scrub`) is an `ALTER TABLE … UPDATE`
-  of `verified_by` alone on `loom.memory` and `loom.memory_versions`, over the rows of
-  any writer in the org that name the user as their verifier. It keeps each row's
-  version, so a `FINAL` read serves the same row with `<erased>` as its verifier, and the
-  census counts the rows that still name the user.
+- **A user erasure's principal rewrite** (`memory_principals.scrub`) is a set of
+  `ALTER TABLE … UPDATE`s on `loom.memory` and `loom.memory_versions`. One sets
+  `verified_by` and `locked_by` over the rows of any writer in the org that name the user
+  as their verifier or lock holder, each column rewritten only where it names them. The
+  others set `actor` on the versions the user wrote of the memories not their own, and
+  `source_trace` (`replaceRegexpAll`, the rest of the trace kept) on the versions whose
+  `resolve:` marker names them: a mutation takes no subquery, so the step reads those
+  memories from `loom.memory_versions` first (`memory_names`, with the heads and the
+  journal under the Postgres authority) and binds them as `(namespace, memory_id)` pairs,
+  as many to a statement as its URL carries (`ch_params.URL_PARAM_BYTES`: a mutation's
+  parameters ride its URL). Each keeps each row's version, so a `FINAL` read serves the
+  same row with `<erased>` in place of the user, and the census counts the rows that
+  still name the user.
 - **A refused knowledge write's own chunks**: under the Postgres authority, a write
   refused because an erasure removed the document it was built from deletes the chunk
   rows it inserted (lightweight `DELETE FROM loom.chunks` by source and version,
