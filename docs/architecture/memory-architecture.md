@@ -2770,7 +2770,8 @@ run that resumes and ends the saga keeps the `detail` it read, and its row answe
 record rather than the earlier run's. An abandoned row keeps its last run's record,
 restamped, when the record carries that run's end; a record a build N-1 run kept is
 dropped. A resumed saga re-runs the owning step of any table the last census found rows
-in, and always re-runs `verify.residue`.
+in, and always re-runs `verify.residue` and, for a user, `document_people.scrub`, which
+rewrites the user's name on other writers' documents.
 Every step deletes, none tombstones: lightweight
 `DELETE FROM` on the tables in `LIGHTWEIGHT_PURGE_TABLES`, `ALTER TABLE … DELETE` on the
 rest, each mutation tagged and polled to completion, and the census counts every row of the

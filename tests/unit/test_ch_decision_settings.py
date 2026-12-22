@@ -35,7 +35,15 @@ from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import include
 from server.erasure.domain.speaker_match import HashedPerson
-from server.erasure.store import census, speaker_code_rows, steps_principals
+from server.erasure.store import (
+    census,
+    hold_waits,
+    speaker_code_rows,
+    steps_living_documents,
+    steps_memory,
+    steps_pg,
+    steps_principals,
+)
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.predicates import CONSENT_PERSON
 from server.erasure.store.speaker_items import Item, decision_item
@@ -354,6 +362,36 @@ async def _org_deletion_count(client: _SettingsRecorder) -> None:
     assert record.step == org_delete.CLOSE
 
 
+async def _catalog_walk(client: _SettingsRecorder) -> None:
+    """The walk of a held namespace's catalog, which a namespace erasure's step and its
+    census read beside a legal hold: one page of one original with no bytes row, so the
+    walk also reads the namespace's holds and the originals the held heads name."""
+    sha = "a" * 64
+
+    async def page(org: str, namespace: str, after: str, limit: int, root: str) -> list[Any]:
+        return [] if after else [steps_pg.CatalogRow(sha, "", False, datetime(2026, 1, 1))]
+
+    async def no_bytes_row(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        client._record(sql, settings)
+        return [{"sha": sha}] if sql == steps_memory._NO_BYTES_ROW else []
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(steps_pg, "catalog_page", page)
+        patch.setattr(client, "query_all", no_bytes_row)
+        walked = [
+            rows
+            async for _, rows in steps_memory.catalog_rows_without_bytes(
+                "acme",
+                ["held"],
+                ch=client,  # type: ignore[arg-type]
+            )
+        ]
+    assert [[row.sha for row in rows] for rows in walked] == [[sha]]
+    assert len(client.sent) == 3  # the bytes rows, the holds, the held heads' originals
+
+
 async def _provisioning_decision(client: _SettingsRecorder) -> None:
     """A name of a token of `acme` decided in `globex` on a cell that requires
     provisioning, as far as the link-time read, whose row refuses the token."""
@@ -582,6 +620,31 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "hold release residue": _hold_release_residue,
+    "erasure catalog walk": _catalog_walk,
+    "erasure wait rows": lambda c: hold_waits.waiting_addresses(
+        "acme",
+        "00000000-0000-0000-0000-000000000001",
+        [("legal", "doc://held")],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A name rewrite after a completed erasure keeps the held heads this read answers.
+    "held documents naming a user": lambda c: steps_living_documents.held_documents_naming_before(
+        "acme",
+        ["ada"],
+        [("legal", "doc://held")],
+        before=datetime(2026, 1, 1),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # What a re-verify's count of the versions naming a user takes off: those at the
+    # addresses its name rewrite keeps.
+    "named versions at kept addresses": lambda c: steps_living_documents.count_document_people_at(
+        "acme",
+        ["ada"],
+        [("legal", "doc://held")],
+        before=datetime(2026, 1, 1),
+        held={},
+        ch=c,  # type: ignore[arg-type]
+    ),
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     # The grants a widening's confirm hashes.
     "namespace grants": lambda c: direct_roles.namespace_grants("acme", "team"),

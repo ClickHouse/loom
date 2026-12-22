@@ -6704,7 +6704,8 @@ in ClickHouse as before.
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
      lists' copies (rule 460), `heads_copied:record_schemas`, the record schemas' copy (rule
-     487), `heads_copied:records` and `heads_copied:record_fields`, the record heads' and
+     487), `heads_copied:legal_holds`, the legal holds' copy into their record (rule 636),
+     `heads_copied:records` and `heads_copied:record_fields`, the record heads' and
      their field rows' copies (rule 553), `table_copied:instances`, which copies every
      process's heartbeat row, stopped and old ones too, before the first beat and keeps the
      KeeperMap, and last `shared_copy` and `shared_unpartition`, which copy each shared
@@ -14192,6 +14193,119 @@ in ClickHouse as before.
      revoked within the revoke's `effective_within_s`. N-1's refusal of a renewal link has
      no gate check: the gate signs no link, and `tests/unit/test_consent.py` checks that a
      reader of consent links refuses a renewal link's audience.
+
+634. **A user erasure rewrites the user's name on other writers' documents in a step of
+     its own** (`document_people.scrub` in `steps_completed` and among the steps
+     `erasure.request` answers; no migration, no stored form): N's user erasure runs the
+     step after the external backends and every delete but the removal from a
+     `loom authority migrate` pre-copy (`authority_copy.forget`), which follows the step,
+     and before it records its held documents and counts, at every run of the erasure,
+     whatever its checkpoint names. A
+     replay after a ClickHouse restore (`loom reconcile`) runs it too, and rewrites only
+     a name set up to the second the erasure completed in. N, resuming from a checkpoint
+     that names the removal, whichever build wrote it, runs the rewrite and not the
+     removal, unless the erasure's last census counted a row in the copy: the count
+     opens the removal again, and it runs after the rewrite. A build without the step
+     ignores its name in `steps_completed`. An erasure such a build began and N resumes
+     runs the step: where that build's `documents.tombstone` rewrote the names, the step
+     reads them once and finds none. An erasure N began and such a build resumes is
+     completed by that build's own steps. A build whose `documents.tombstone` rewrites
+     the names skips that step where N checkpointed it, counts the versions that name
+     the user in its census, spends that attempt, and rewrites them in the next attempt,
+     which the count reopens, or at a resume once the attempts ran out. A build with no
+     rewrite of these names completes the erasure without one, and
+     `loom erasure-re-verify --completed-since <start of the roll> --resume`, run once
+     every server runs N, rewrites them. A rollback needs no step: the step's name stays
+     in the stored rows of the erasures that ran it, and a build without the step keeps
+     and ignores it. `tests/unit/test_erasure_document_people_step.py`,
+     `tests/unit/test_erasure_resume_reopens_steps.py`,
+     `tests/unit/test_erasure_step_order.py`,
+     `tests/unit/test_erasure_claim_busy_retry.py`, `tests/unit/test_authority_copy.py`
+     and `tests/unit/test_restore_reconcile.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+635. **A replay after a Postgres restore rewrites an erased user's name on the restored
+     heads and owed rows of other writers' documents**
+     (`loom reconcile --restored postgres` and
+     `loom erasure-re-verify --completed-since`; no migration, no stored form, no step
+     name): N's replay of a completed user erasure runs the Postgres side of
+     `document_people.scrub` after the erasure's Postgres steps, whatever the restored
+     ledger row marks. `<erased>` stands in for a name set up to the second the erasure
+     completed in, in the restored heads and owed rows but those of a held document
+     the erasure waits on (one it skipped keeps the name until its release) or that
+     ClickHouse still names the user on, and a name set after that second stays. N's
+     `loom erasure-re-verify --completed-since` counts, for a user erasure under the
+     Postgres authority, the heads and owed rows that name the user with a name set
+     before the erasure's census, less those of the same held documents, beside
+     ClickHouse's versions, and with `--resume` rewrites them when either store counts
+     one. A deployment whose Postgres restore an
+     N-1 build reconciled runs
+     `loom erasure-re-verify --completed-since <a time before the restore point> --resume`
+     once it runs N, while the ledger keeps the erasure: the command counts those rows
+     and rewrites them. It selects an erasure by the time of its census, which precedes
+     its completion, so pass a time well before the point: an earlier time only
+     re-verifies more erasures, oldest first. The reconcile runs on one build with every
+     server stopped, both builds store rows of one form, and a rollback needs no step.
+     `tests/unit/test_restore_reconcile.py`, `tests/unit/test_erasure_holds.py`,
+     `tests/unit/test_held_scope.py`, `tests/unit/test_erasure_census_tail.py`,
+     `tests/integration/test_restore_reconcile.py` and
+     `tests/integration/test_document_drafts.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+636. **The record of the legal holds** (Postgres `loom.legal_holds`, migration
+     `147_legal_holds.sql`; the one-time step `heads_copied:legal_holds`; no ClickHouse
+     migration, no wire field): under the Postgres authority every hold write of N
+     inserts its ClickHouse row and then records it in Postgres, the higher version kept,
+     and every hold read stays on ClickHouse. N's first boot runs the step
+     `heads_copied:legal_holds`, which records each hold's newest ClickHouse row, leaves
+     out the rows of an org whose deletion has passed its Postgres batches, and leaves
+     the ClickHouse rows in place; a hold of an org or namespace whose name Postgres
+     cannot store is left out and logged, and stays read from ClickHouse like every
+     hold. The release leg records the hold of a write whose record write failed: each
+     pass records the newest ClickHouse row of a hold the record lacks or holds at an
+     older version, but for an org whose deletion has left its stop wait. N-1 writes a
+     hold to ClickHouse alone: N is the first release after 1.4, whose upgrade is a full
+     stop, so no N-1 process writes a hold beside N. Under the ClickHouse authority N
+     writes no record and reads none. A missing or older record never moves a hold back:
+     the reconcile inserts into ClickHouse only a recorded row with a higher version
+     than ClickHouse holds. A rollback is the full stop's restore: N-1 ignores the
+     Postgres table.
+     `tests/unit/test_legal_holds_record.py`, `tests/unit/test_hold_release_leg.py`,
+     `tests/unit/test_restore_reconcile.py` and
+     `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+637. **A namespace erasure beside a legal hold deletes the Postgres rows of the originals
+     it erased** (`pg_document_catalog.delete` under the Postgres authority; no migration,
+     no stored form, no step name): in a held namespace of a namespace erasure's scope
+     N's step deletes the catalog row of each original whose bytes are gone and that no
+     held head names, with its upload records, and the upload records older than
+     `document_blob_min_age_seconds` whose original has no catalog row, and N's census
+     counts those rows there. A replay
+     after a Postgres restore runs the same step. An erasure whose step an N-1 replica
+     runs and whose census N runs fails on those rows, and passes when it is resumed on
+     N: `loom erasure-re-verify` lists a failed erasure with what its census counts now,
+     and resumes it with `--resume`. Both builds store rows of one form, and a rollback
+     needs no step. `tests/unit/test_document_catalog_pg.py`,
+     `tests/integration/test_erasure_legal_holds.py`,
+     `tests/integration/test_document_catalog_pg.py` and
+     `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+638. **The time of a knowledge head's first commit** (`first_committed_at` on
+     `loom.knowledge_heads`, Postgres migration `148_knowledge_head_first_commit.sql`):
+     no build writes the column. Each insert of a head names its columns, so a head
+     either build inserts takes the column's default, the time of that insert, and no
+     commit of either build sets it; a head stored before the column reads the time the
+     column was added. N-1 reads a head by named columns and serves on N's schema as
+     before. After a ClickHouse restore N's replay of a completed namespace erasure
+     reads the column to record the held heads a delivery still owes that the erasure
+     covered ([erasures and legal holds](legal-holds.md#erasures-and-legal-holds)). The
+     reconcile runs on one build with every server stopped, and a rollback needs no
+     step. `tests/unit/test_knowledge_pg_commit.py` checks that no insert or commit of
+     a head names the column, and `tests/integration/test_restore_reconcile.py` N's
+     read; `scripts/gates/mixed_version.py` starts no Postgres, so the mixed-version
+     gate does not check this rule.
 
 634. **Required read receipts wait for the whole fleet** (`340_receipt_commit_gate.sql`, no
      statement; `RECEIPT_COMMIT_MIGRATION` in `server/memory/domain/read_receipts.py`). N

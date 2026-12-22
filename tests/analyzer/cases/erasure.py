@@ -254,6 +254,17 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, None if by_user else names, "alice" if by_user else None, ch=ch
     ):
         pass
+    if not by_user:
+        # As a replay after a Postgres restore reads it, under the filter by address:
+        # the statement of a namespace leaves out the addresses the filter keeps.
+        from server.erasure.domain.held_scope import DocFilter
+
+        kept = DocFilter(
+            mode="exclude", docs=tuple((ns, "doc://held") for ns in names), by_address=True
+        )
+        with erasure_mutations.doc_filter_scope(kept):
+            async for _ in steps_pg.documents_in_clickhouse(ORG, names, None, ch=ch):
+                pass
     await steps_graph.count_orphan_row_links(ORG, scope_type, scope_value, verified_at=cut, ch=ch)
     await steps_graph.delete_orphan_row_links(ORG, scope_type, scope_value, verified_at=cut, ch=ch)
     # The receipt step as a re-verify of a completed erasure bounds it, and its count.
@@ -406,7 +417,7 @@ def _held_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     if head.startswith("SELECT DISTINCT version_id FROM loom.chunk_terms"):
         return [{"version_id": 1}]
     if head.startswith("SELECT DISTINCT namespace, sha FROM"):
-        # the held originals, then (bound with `uid`) those only erasable documents name
+        # the held originals, then (bound with `uid`) the erasable originals
         return [{"namespace": "n", "sha": ("b" if "uid" in params else "a") * 64}]
     if "LIMIT {page:UInt32}" in head and "UNION DISTINCT" in head:
         return [_FREE_DOC]
@@ -431,6 +442,7 @@ async def _document_steps(ch: RecordingCH, user: bool, scope: Any) -> None:
     from server.erasure.store import steps_discussion_turns as turns
     from server.erasure.store import steps_living_documents as living
     from server.erasure.store import steps_memory as memory
+    from server.erasure.store.steps_pg import CatalogRow
 
     if user:
         steps: list[Any] = [
@@ -453,6 +465,15 @@ async def _document_steps(ch: RecordingCH, user: bool, scope: Any) -> None:
             functools.partial(memory.delete_document_blobs_by_namespace, ORG, scope),
             functools.partial(memory.stamp_blobs_erased, ORG, scope),
             functools.partial(memory.delete_blob_uploads_by_namespace, ORG, scope),
+            # A page of a held namespace's catalog, which Postgres holds: one row, so
+            # the read of the hashes no bytes row holds renders.
+            functools.partial(
+                memory._without_bytes,
+                ORG,
+                "n",
+                [CatalogRow("a" * 64, "", False, datetime(2026, 1, 1))],
+                "",
+            ),
             functools.partial(memory.delete_ingestions_by_namespace, ORG, scope),
             functools.partial(memory.delete_documents_by_namespace, ORG, scope),
             functools.partial(living.resting_pages_by_namespace, ORG, scope),
@@ -527,10 +548,12 @@ async def _decision_scrub(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A scope with a held namespace: its held namespaces, whether it skips a held
     document, the held scope's four reads, the census's held addresses, a page of
-    erasable documents, a release runner's keys; then the document steps under the
+    erasable documents, a release runner's keys, and for a namespace the originals the
+    held heads name among a catalog page's hashes; then the document steps under the
     `mode` filter (one run excluding the held documents, the run outside the held
     namespaces, an include filter's page or release), the census and the re-verify counts
-    with the held rows left out, and a release runner's document residue."""
+    with the held rows left out, for a user the held documents that still name them,
+    and a release runner's document residue."""
     from server.erasure.store import census as erasure_census
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_held
@@ -557,10 +580,15 @@ async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     ]
     keys = await steps_held.release_keys(ORG, "n", ["doc://b"], user_id=uid, ch=ch)
     await steps_held.released_have_vectors(ORG, "n", ["doc://b"], user_id=uid, ch=ch)
+    if not user:
+        holds = await steps_held.namespace_holds(ORG, "n", ch=ch)
+        await steps_held.held_originals_among(ORG, "n", ["a" * 64], holds, ch=ch)
     filters = {
         "exclude": steps_held.exclusion(held),
         "outside": held.outside(),
-        "include": pages[0],
+        # A user's pages of originals come first and name no document: under one a
+        # document statement's filter is a constant.
+        "include": next(p for p in pages if p.docs),
     }
     with (
         erasure_mutations.saga_scope("erasure-corpus"),
@@ -574,16 +602,28 @@ async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await living.count_drafts_before(ORG, kind, scope, spellings=spellings, verified_at=cut, ch=ch)
     if user:
         await living.count_document_people_before(ORG, spellings, verified_at=cut, ch=ch)
+        await living.held_documents_naming_before(
+            ORG, spellings, [("n", "doc://b")], before=cut, ch=ch
+        )
+        # What the count takes off, with the hold condition and with no held namespace.
+        bound: dict[str, Any] = {}
+        await steps_held.bind_held(bound, ORG, "user_id", "", ch=ch)
+        for held_params in (bound, {}):
+            await living.count_document_people_at(
+                ORG, spellings, [("n", "doc://b")], before=cut, held=held_params, ch=ch
+            )
     await erasure_census.document_residue(ORG, kind, scope, keys, spellings=spellings, ch=ch)
 
 
 async def _hold_waits(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The hold-wait rows: an erasure's stored rows, the release leg's discovery, free
-    rows, expired `done` keys and their delete, the status's grouped counts and its rows
-    at held addresses, the vectors a rebuild left, and the org-wide view's namespaces."""
+    """The hold-wait rows: an erasure's stored rows and the addresses it waits on, the
+    release leg's discovery, free rows, expired `done` keys and their delete, the status's
+    grouped counts and its rows at held addresses, the vectors a rebuild left, and the
+    org-wide view's namespaces."""
     from server.erasure.store import hold_waits
 
     await hold_waits.stored_rows(ORG, "n", _ID, ["doc://a"], ch=ch)
+    await hold_waits.waiting_addresses(ORG, _ID, [("n", "doc://a")], ch=ch)
     await hold_waits.waiting_versions(days=30, ch=ch)
     await hold_waits.free_waiting_rows(ORG, "n", 100, ch=ch)
     await hold_waits.expired_done_keys(ORG, "n", days=30, limit=100, ch=ch)

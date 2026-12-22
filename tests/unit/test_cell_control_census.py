@@ -317,13 +317,15 @@ GENERIC_SQL_EXCLUSIONS = {
     # tables; the suites step, the Postgres regression-suite tables (`suites.PG_TABLES`); a
     # learnings page deletes by key from one of the two learnings tables; the document
     # catalog step, its two tables a page at a time (`_delete_pages`); a user erasure's
-    # batch, its originals' catalog rows (`_CATALOG`, loom.document_catalog); the
-    # document-source registry's retirement, with its retirement queue and exclusion lists,
-    # push setup delete and mirror forget, each on its own table; the knowledge reports' and
-    # the corrections' pages, a delete by namespace, a delete and a clear by user
-    # (`_REPORTS`, loom.knowledge_reports; `_CORRECTIONS`, loom.corrections); a user
-    # erasure's verifier rewrite of the memory heads and journal rows naming the user
-    # (`_VERIFIER_HEADS`, loom.memory_current; `_VERIFIER_JOURNAL`, loom.memory_journal).
+    # batch, its originals' catalog rows (`_CATALOG`, loom.document_catalog), and a
+    # namespace erasure's page of them beside a legal hold with the upload records of its
+    # originals (`_UPLOADERS`, loom.document_uploaders); the document-source registry's
+    # retirement, with its retirement queue and exclusion lists, push setup delete and
+    # mirror forget, each on its own table; the knowledge reports' and the corrections'
+    # pages, a delete by namespace, a delete and a clear by user (`_REPORTS`,
+    # loom.knowledge_reports; `_CORRECTIONS`, loom.corrections); a user erasure's verifier
+    # rewrite of the memory heads and journal rows naming the user (`_VERIFIER_HEADS`,
+    # loom.memory_current; `_VERIFIER_JOURNAL`, loom.memory_journal).
     "server/erasure/store/steps_pg.py": {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
         ("delete_pg_suites_by_namespace", "DELETE FROM", "{table}"): 1,
@@ -331,6 +333,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_delete_pages", "DELETE FROM", "{table}"): 1,
         ("delete_user_catalog_rows", "DELETE FROM", "{_CATALOG}"): 1,
         ("delete_catalog_rows_naming", "DELETE FROM", "{_CATALOG}"): 1,
+        ("delete_catalog_rows_as_read", "DELETE FROM", "{_CATALOG}"): 1,
+        ("delete_catalog_rows_as_read", "DELETE FROM", "{_UPLOADERS}"): 1,
         ("retire_pg_sources_by_namespace", "UPDATE", "{_SOURCES}"): 1,
         ("retire_pg_sources_by_namespace", "DELETE FROM", "{table}"): 1,
         ("delete_pg_source_push_by_namespace", "DELETE FROM", "{_PUSH}"): 1,
