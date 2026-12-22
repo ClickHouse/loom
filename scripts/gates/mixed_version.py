@@ -197,6 +197,9 @@ Then it writes from each build and reads from the other, and checks:
   `loom_knowledge_get`, and answers a call to `loom_knowledge_get` as it answers
   `loom_fetch`; a base build serves `loom_knowledge_get`, and answers
   `loom_fetch` as an unknown tool unless it lists it;
+- N answers a `knowledge.get` whose `items` name two documents with both, in the
+  order named; a base build without `items` refuses it with 422 for want of
+  `source_uri` (a base build with `items` answers as N does);
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is
   not live are stored by neither on N, which answers `outcome: conflict` with
   `current` and the entry `conflict` in `outcomes`; a base build that does not know
@@ -868,6 +871,7 @@ class Scenario:
         self.catalog_cursor_across()
         self.continuation_across()
         self.fetch_tool_rename_across()
+        self.fetch_items_across()
         self.catalog_section_across()
         self.guarded_writes_across()
         self.publication_across()
@@ -3754,6 +3758,43 @@ class Scenario:
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, "each build answers tools/list and tools/call over MCP")
+
+    def fetch_items_across(self) -> None:
+        """`knowledge.get` with `items` naming two documents N added. N answers both, in
+        the order named. A base build without `items` needs `source_uri`, so it refuses
+        the call with 422 and never answers part of it; a base build that has `items`
+        answers as N does."""
+        tree = self.builds["N-1"].tree
+        base_knows = (tree / "server" / "knowledge" / "app" / "fetch_items.py").exists()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        texts = {
+            "gate://fetch-items/a": "The east gate opens at seven.",
+            "gate://fetch-items/b": "The west gate closes at nine.",
+        }
+        try:
+            for uri, text in texts.items():
+                self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text})
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N answers knowledge.add")
+            return
+        body = {**scope, "items": [{"source_uri": uri} for uri in texts]}
+        for label in self.builds:
+            if label == "N-1" and not base_knows:
+                status, _ = self.answer(label, "knowledge.get", body)
+                self.check(status == 422, f"N-1 refuses knowledge.get with items alone ({status})")
+                continue
+            try:
+                out = self.call(label, "knowledge.get", body)
+            except AssertionError as e:
+                print(f"  {e}")
+                self.check(False, f"{label} answers knowledge.get with items")
+                continue
+            items = out.get("items") or []
+            self.check(
+                [str(i.get("content") or "") for i in items] == list(texts.values()),
+                f"{label} answers knowledge.get with both items, in the order named",
+            )
 
     def catalog_section_across(self) -> None:
         """`search.query` over the gate's namespace, and `knowledge.get` of the

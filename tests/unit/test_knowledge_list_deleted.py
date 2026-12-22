@@ -33,12 +33,18 @@ AT = (NOW - timedelta(days=2)).replace(tzinfo=None)
 
 
 def doc(
-    uri: str, *, at: datetime = AT, tags: tuple[str, ...] = (), doc_id: str = ""
+    uri: str,
+    *,
+    at: datetime = AT,
+    tags: tuple[str, ...] = (),
+    doc_id: str = "",
+    source_class: str = "",
 ) -> dict[str, Any]:
     return {
         "namespace": "eng",
         "source_uri": uri,
         "title": uri.removesuffix(".md"),
+        "source_class": source_class,
         "description": "",
         "tags": list(tags),
         "ingested_at": at - timedelta(days=1),
@@ -162,6 +168,17 @@ async def test_a_persons_delete_names_them_to_a_writer_only(world: _World) -> No
     world.writer = False
     (row,) = (await world.page()).rows
     assert row["deleted_by"] == ""
+
+
+async def test_a_copied_deleted_document_names_its_class(world: _World) -> None:
+    """Fails when a deleted document copied from outside Loom is listed with no class, so
+    the MCP fence cannot reach its title and preview."""
+    world.rows = [doc("q4.md", source_class="imported"), doc("notes.md")]
+    rows = (await world.page()).rows
+    assert {r["source_uri"]: r["source_class"] for r in rows} == {
+        "q4.md": "imported",
+        "notes.md": "",
+    }
 
 
 async def test_a_moved_document_offers_no_decisions_to_restore(world: _World) -> None:

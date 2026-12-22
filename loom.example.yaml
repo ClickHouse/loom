@@ -1573,6 +1573,11 @@ settings:
   # platform_admin). False: each op's own role decides. [restart]
   # code_self_service_platform_admin_only: false
 
+  # Directories a path given to code.repo.add may sit under on a single-user server:
+  # comma-separated, absolute or `~/`, the outer of nested ones kept; empty refuses all.
+  # [restart]
+  # code_local_roots: ""
+
   # Where the code ingest worker clones a self-service entry's bare mirror (one per
   # repository of an org, shared by its branches) and keeps its compiler-tier checkout
   # (one per entry). [restart]
@@ -3665,6 +3670,10 @@ settings:
   # How many passage authors, 1 to 200, a search hit's `locator.authors` lists;
   # `locator.authors_total` counts them all. [live]
   # knowledge_hit_authors_max: 20
+
+  # The most documents, 1 to 200, one knowledge.get names in `items`; a call naming more
+  # is refused with 422 `limit_exceeded`, which names this setting. [live]
+  # knowledge_fetch_max_items: 20
 
   # The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived
   # source's or namespace's hit score by; a namespace's archived_down_rank_factor
