@@ -97,36 +97,56 @@ export function readJsonFile(file, fallback = {}) {
  *  written, whose dev and ino tell whether it is still the one at `file`.
  *  Throws, changing nothing, when the path is a symlink, not a regular file, a
  *  hard link, or owned by another user: someone else may have planted it in a
- *  shared tmp dir. */
+ *  shared tmp dir. A file removed, or with a second link, at the check is
+ *  opened again a few times, then throws EREMOVED or ELINKED. */
 export function writePrivateFile(file, text, { append = false } = {}) {
   const c = fs.constants;
   // No O_TRUNC: truncate only after the checks, so a planted hard link to a
   // file of ours is refused before it is emptied. O_NONBLOCK so a planted
   // FIFO fails the open instead of hanging the hook.
   const flags = c.O_WRONLY | c.O_CREAT | (append ? c.O_APPEND : 0) | (c.O_NOFOLLOW ?? 0) | (c.O_NONBLOCK ?? 0);
-  const fd = fs.openSync(file, flags, 0o600);
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) throw new Error(`${file} is not a regular file`);
-    if (st.nlink !== 1) throw Object.assign(new Error(`${file} has other hard links`), { code: "ELINKED" });
-    if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
-      throw new Error(`${file} belongs to another user`);
+  let why = "EREMOVED";
+  for (let tries = 0; tries < 4; tries += 1) {
+    const fd = fs.openSync(file, flags, 0o600);
+    try {
+      const st = fs.fstatSync(fd);
+      if (!st.isFile()) throw new Error(`${file} is not a regular file`);
+      // No links left: the path was removed or renamed over after the open (a
+      // sweep took the file), so a write would go nowhere. Open the path again.
+      if (st.nlink === 0) {
+        why = "EREMOVED";
+        continue;
+      }
+      // A second link may be a writer's temporary name, which it removes in a
+      // moment (lib/write-spool.mjs mergeBack): look again, and refuse a link that stays.
+      if (st.nlink !== 1) {
+        why = "ELINKED";
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+        continue;
+      }
+      if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+        throw new Error(`${file} belongs to another user`);
+      }
+      // An existing file keeps its mode on open; tighten it.
+      fs.fchmodSync(fd, 0o600);
+      if (!append) fs.ftruncateSync(fd, 0);
+      // writeSync may write fewer bytes than given (a full disk): write them all or throw.
+      let done = fs.writeSync(fd, text);
+      const bytes = Buffer.from(text);
+      while (done < bytes.length) {
+        const n = fs.writeSync(fd, bytes, done, bytes.length - done);
+        if (!(n > 0)) throw new Error(`${file} took no more bytes`);
+        done += n;
+      }
+      return st;
+    } finally {
+      fs.closeSync(fd);
     }
-    // An existing file keeps its mode on open; tighten it.
-    fs.fchmodSync(fd, 0o600);
-    if (!append) fs.ftruncateSync(fd, 0);
-    // writeSync may write fewer bytes than given (a full disk): write them all or throw.
-    let done = fs.writeSync(fd, text);
-    const bytes = Buffer.from(text);
-    while (done < bytes.length) {
-      const n = fs.writeSync(fd, bytes, done, bytes.length - done);
-      if (!(n > 0)) throw new Error(`${file} took no more bytes`);
-      done += n;
-    }
-    return st;
-  } finally {
-    fs.closeSync(fd);
   }
+  throw Object.assign(
+    new Error(why === "ELINKED" ? `${file} has other hard links` : `${file} was removed again and again while opened`),
+    { code: why },
+  );
 }
 
 /** The lines of `file`, [] when it is missing or not ours. */

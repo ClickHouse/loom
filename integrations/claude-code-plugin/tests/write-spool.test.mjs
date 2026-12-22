@@ -1018,7 +1018,7 @@ test("a replay that cannot put its lines back leaves its claim, and the next one
     seed(tmp, [{ key: "kept", ts_ms: now - 1000 }]);
     const spool = spoolFile(tmp);
     const planted = path.join(tmp, "planted");
-    // The spool's path becomes a hard link, which writePrivateFile refuses.
+    // The spool's path becomes a hard link: the put-back claims it, cannot read it, and gives up.
     const post = async () => {
       fs.writeFileSync(planted, "");
       fs.linkSync(planted, spool);
@@ -1026,10 +1026,12 @@ test("a replay that cannot put its lines back leaves its claim, and the next one
     };
     const out = await replayWrites({ tmp, now, post, isOff: () => false });
     assert.equal(out.kept, 1);
-    const [claim] = named(tmp, CLAIM_RE);
+    assert.equal(fs.existsSync(spool), false, "the link was moved out of the spool's path");
+    const claims = named(tmp, CLAIM_RE).map((f) => path.join(tmp, f));
+    const [claim] = claims.filter((f) => /"key":"kept"/.test(fs.readFileSync(f, "utf8")));
     assert.ok(claim, "the claim stays");
-    assert.match(fs.readFileSync(path.join(tmp, claim), "utf8"), /"key":"kept"/);
-    fs.unlinkSync(spool);
+    // The planted link's claim is not ours to read: a person removes it.
+    for (const f of claims) if (f !== claim) fs.unlinkSync(f);
     const s = server();
     await replayWrites({ tmp, now: now + 11 * 60 * 1000, post: s.post, isOff: () => false });
     assert.deepEqual(
@@ -1066,6 +1068,24 @@ test("sweepExpiredSpools removes drop counts a day old, by ts or by mtime, and k
     assert.equal(spoolBacklog({ tmp, now }).drops.evicted, 1);
     assert.ok(fs.existsSync(dropsOf("old2")));
     assert.equal(spoolBacklog({ tmp, now }).drops.expired, 1);
+  }));
+
+test("each reason's drop count is forgotten a day after its own last drop, and the file goes when all are", () =>
+  inTmp(async ({ tmp }) => {
+    const t0 = Date.now();
+    const replay = (at, isOff) => replayWrites({ tmp, now: at, post: server().post, isOff });
+    seed(tmp, [{ key: "planted", op: "memory.delete", ts_ms: t0 }]);
+    await replay(t0, () => false);
+    seed(tmp, [{ key: "private", ts_ms: t0 + 23 * HOUR }]);
+    await replay(t0 + 23 * HOUR, () => true);
+    const at = (h) => spoolBacklog({ tmp, now: t0 + h * HOUR }).drops;
+    assert.deepEqual([at(23.5).refused, at(23.5).off_record], [1, 1]);
+    // 25 h: the refusal is a day and an hour old; the off-record drop, two hours.
+    assert.deepEqual([at(25).refused, at(25).off_record], [0, 1]);
+    assert.equal(sweepExpiredSpools({ tmp, now: t0 + 25 * HOUR }), 0);
+    assert.equal(named(tmp, DROPS_RE).length, 1, "one reason is still inside its day");
+    sweepExpiredSpools({ tmp, now: t0 + 48 * HOUR });
+    assert.deepEqual(named(tmp, DROPS_RE), []);
   }));
 
 test("a drop count is renamed into place from a temporary file, which never stays", (t) =>
@@ -1320,3 +1340,173 @@ test("sweepExpiredSpools leaves a claim whose ctime is young to its owner, whate
     assert.deepEqual(named(tmp, CLAIM_RE), []);
     assert.equal(spoolBacklog({ tmp, now }).drops.expired, 1);
   }));
+
+test("a replay that puts a write back behind one appended while its post was in flight keeps the spool oldest first, and the sweep finds the old line", () =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    assert.equal(appendWrite(write({ key: "a", ts_ms: now - 23 * HOUR }), { tmp, now }), true);
+    // B lands in a new spool while A's post is in flight, and the post then fails.
+    const post = async () => {
+      assert.equal(appendWrite(write({ key: "b", ts_ms: now }), { tmp, now }), true);
+      return RETRY;
+    };
+    const out = await replayWrites({ tmp, now, post, isOff: () => false });
+    assert.equal(out.kept, 1);
+    assert.deepEqual(keys(tmp), ["a", "b"]);
+    assert.deepEqual(named(tmp, CLAIM_RE), []);
+    assert.deepEqual(fs.readdirSync(tmp).sort(), ["home", path.basename(spoolFile(tmp))], "no temporary file stays");
+    // Two hours on, A is past its day: the file's first line says so, and B stays.
+    const later = now + 2 * HOUR;
+    assert.equal(sweepExpiredSpools({ tmp, now: later }), 1);
+    assert.deepEqual(keys(tmp), ["b"]);
+    assert.equal(spoolBacklog({ tmp, now: later }).drops.expired, 1);
+  }));
+
+test("a put-back that fails after one complete write leaves no line twice: the next replay keeps every write once", (t) =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    const items = Array.from({ length: MAX_EVENTS }, (_, i) => ({ key: `k-${i}`, ts_ms: now - 5000 + i }));
+    seed(tmp, items);
+    const spool = spoolFile(tmp);
+    const real = fs.writeSync;
+    const realLink = fs.linkSync;
+    let first = true;
+    // The put-back's first write completes; then the disk fails, and the link into place with it.
+    const post = async () => {
+      t.mock.method(fs, "writeSync", (...args) => {
+        if (first) {
+          first = false;
+          return real(...args);
+        }
+        throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+      });
+      t.mock.method(fs, "linkSync", (from, to) => {
+        if (to === spool) throw Object.assign(new Error("input/output error"), { code: "EIO" });
+        return realLink(from, to);
+      });
+      return RETRY;
+    };
+    await replayWrites({ tmp, now, post, isOff: () => false });
+    t.mock.restoreAll();
+    assert.equal(claimText(tmp).split("\n").filter(Boolean).length, MAX_EVENTS, "the claim holds every line");
+    assert.ok(!fs.readdirSync(tmp).some((f) => f.endsWith(".tmp")), "no temporary file stays");
+    // Restored disk, a stale claim, and the server still down.
+    await replayWrites({ tmp, now: now + 11 * 60 * 1000, post: server(() => RETRY).post, isOff: () => false });
+    assert.deepEqual(
+      keys(tmp),
+      items.map((i) => i.key),
+    );
+    assert.equal(spoolBacklog({ tmp, now }).drops.evicted, 0);
+    assert.deepEqual(named(tmp, CLAIM_RE), []);
+  }));
+
+test("a replay posts a write once when the spool and a stale claim both hold it", () =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    const item = (key, i) => ({ key, ts_ms: now - 3000 + i });
+    seed(tmp, [item("a", 0), item("b", 1)]);
+    claimFile(spoolFile(tmp), { kind: "write-spool-claim", ext: ".writes.jsonl", tmp });
+    seed(tmp, [item("a", 0)]);
+    const s = server();
+    const out = await replayWrites({ tmp, now: now + 11 * 60 * 1000, post: s.post, isOff: () => false });
+    assert.deepEqual(
+      s.calls.map((c) => c.key),
+      ["a", "b"],
+    );
+    assert.equal(out.sent, 2);
+    assert.deepEqual(fs.readdirSync(tmp), ["home"]);
+  }));
+
+/** Make every open of `spool` for writing find the path removed once the open is done, `times` times. */
+const removeAfterOpen = (t, spool, times) => {
+  const real = fs.openSync;
+  let left = times;
+  t.mock.method(fs, "openSync", (...args) => {
+    const fd = real(...args);
+    if (left > 0 && args[0] === spool && typeof args[1] === "number" && args[1] & fs.constants.O_WRONLY) {
+      left -= 1;
+      fs.unlinkSync(spool);
+    }
+    return fd;
+  });
+};
+
+test(
+  "an append whose file a sweep removed after the open opens the path again",
+  { skip: process.platform === "win32" },
+  (t) =>
+    inTmp(({ tmp }) => {
+      const now = Date.now();
+      seed(tmp, [{ key: "old", ts_ms: now - 25 * HOUR }]);
+      removeAfterOpen(t, spoolFile(tmp), 1);
+      assert.equal(appendWrite(write({ key: "new", ts_ms: now }), { tmp, now }), true);
+      t.mock.restoreAll();
+      assert.deepEqual(keys(tmp), ["new"]);
+      assert.deepEqual(named(tmp, CLAIM_RE), []);
+    }),
+);
+
+test(
+  "an append that finds its file removed on every try fails and leaves no spool",
+  { skip: process.platform === "win32" },
+  (t) =>
+    inTmp(({ tmp }) => {
+      const now = Date.now();
+      seed(tmp, [{ key: "old", ts_ms: now - 25 * HOUR }]);
+      removeAfterOpen(t, spoolFile(tmp), Infinity);
+      assert.equal(appendWrite(write({ key: "new", ts_ms: now }), { tmp, now }), false);
+      t.mock.restoreAll();
+      assert.deepEqual(named(tmp, SPOOL_RE), []);
+    }),
+);
+
+test("a writer that creates a fresh spool before a put-back publishes its merge keeps its line, and every line stays oldest first", (t) =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    const spool = spoolFile(tmp);
+    assert.equal(appendWrite(write({ key: "a", ts_ms: now - 2000 }), { tmp, now }), true);
+    // As the put-back publishes its merge of A, a hook appends B to a spool it creates.
+    let armed = true;
+    for (const name of ["linkSync", "renameSync"]) {
+      const real = fs[name];
+      t.mock.method(fs, name, (from, to) => {
+        if (armed && to === spool) {
+          armed = false;
+          assert.equal(appendWrite(write({ key: "b", ts_ms: now - 1000 }), { tmp, now }), true);
+        }
+        return real(from, to);
+      });
+    }
+    await replayWrites({ tmp, now, post: server(() => RETRY).post, isOff: () => false });
+    t.mock.restoreAll();
+    assert.equal(armed, false, "the writer ran before the publish");
+    assert.deepEqual(keys(tmp), ["a", "b"]);
+    assert.deepEqual(fs.readdirSync(tmp).sort(), ["home", path.basename(spool)], "no claim or temporary file stays");
+  }));
+
+test(
+  "an append that opens the spool while a temporary name still links it waits and writes",
+  { skip: process.platform === "win32" },
+  (t) =>
+    inTmp(({ tmp }) => {
+      const now = Date.now();
+      seed(tmp, [{ key: "old", ts_ms: now - 1000 }]);
+      const spool = spoolFile(tmp);
+      const extra = path.join(tmp, "extra-name");
+      fs.linkSync(spool, extra);
+      const real = fs.openSync;
+      let opens = 0;
+      // The other name goes away before the second open, as a put-back unlinks its temporary file.
+      t.mock.method(fs, "openSync", (...args) => {
+        if (args[0] === spool && typeof args[1] === "number" && args[1] & fs.constants.O_WRONLY) {
+          opens += 1;
+          if (opens === 2) fs.unlinkSync(extra);
+        }
+        return real(...args);
+      });
+      assert.equal(appendWrite(write({ key: "new", ts_ms: now }), { tmp, now }), true);
+      t.mock.restoreAll();
+      assert.equal(opens, 2);
+      assert.deepEqual(keys(tmp), ["old", "new"]);
+    }),
+);

@@ -1597,9 +1597,10 @@ def _spool(
 
 
 def _drops(tmp: Path, age_s: float = 60, **counts: int) -> None:
-    body = {"evicted": 0, "expired": 0, "refused": 0, "conflict": 0, "off_record": 0, **counts}
+    """A drop count file; `age_s` is the age of every reason's last drop."""
+    ts = int((NOW - age_s) * 1000)
     (tmp / "loom-write-spool-0123456789ab.drops.json").write_text(
-        json.dumps({**body, "ts": int((NOW - age_s) * 1000)})
+        json.dumps({key: {"n": n, "ts": ts} for key, n in counts.items()})
     )
 
 
@@ -1661,6 +1662,23 @@ def test_write_spool_check_ignores_drop_counts_older_than_a_day(tmp_path: Path) 
     assert (tmp_path / "loom-write-spool-0123456789ab.drops.json").exists(), "the doctor reads only"
 
 
+def test_write_spool_check_forgets_each_reason_a_day_after_its_own_last_drop(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "loom-write-spool-0123456789ab.drops.json").write_text(
+        json.dumps(
+            {
+                "refused": {"n": 2, "ts": int((NOW - 25 * 3600) * 1000)},
+                "off_record": {"n": 1, "ts": int((NOW - 2 * 3600) * 1000)},
+            }
+        )
+    )
+    name, grade, detail = dc.write_spool_check(tmp_path, NOW)
+    assert grade == "WARN"
+    assert "1 dropped (off record 1)" in detail
+    assert "refused" not in detail
+
+
 def test_write_spool_check_ignores_lines_older_than_a_day(tmp_path: Path) -> None:
     _spool(tmp_path, 24 * 3600 + 5, 25 * 3600)
     name, grade, detail = dc.write_spool_check(tmp_path, NOW)
@@ -1695,6 +1713,10 @@ def test_node_tmpdir_follows_the_rules_of_each_platform() -> None:
         "C:\\Windows\\temp"
     )
     assert node({"windir": "D:\\w"}, windows=True) == Path("D:\\w\\temp")
+    # os.environ copied to a dict on Windows holds the names in upper case.
+    upper = {"SYSTEMROOT": "C:\\Windows", "WINDIR": "C:\\Windows"}
+    assert node(upper, windows=True) == Path("C:\\Windows\\temp")
+    assert node({"WINDIR": "D:\\w"}, windows=True) == Path("D:\\w\\temp")
     assert str(node({"TEMP": "C:\\t\\"}, windows=True)) == str(Path("C:\\t"))
     assert str(node({"TEMP": "C:\\"}, windows=True)) == str(Path("C:\\"))
 
@@ -1734,7 +1756,17 @@ def test_write_spool_check_skips_what_it_cannot_read(tmp_path: Path) -> None:
     )
     (tmp_path / "loom-write-spool-ba9876543210.writes.jsonl").write_bytes(b"\xff\xfe\x00")
     (tmp_path / "loom-write-spool-111111111111.drops.json").write_text("{not json")
-    (tmp_path / "loom-write-spool-222222222222.drops.json").write_text('{"ts": 1, "evicted": "x"}')
+    (tmp_path / "loom-write-spool-222222222222.drops.json").write_text(
+        json.dumps(
+            {
+                "evicted": {"n": "x", "ts": int(NOW * 1000)},
+                "expired": {"n": 3},
+                "refused": {"n": True, "ts": int(NOW * 1000)},
+                "conflict": {"n": 2, "ts": "soon"},
+                "off_record": 4,
+            }
+        )
+    )
     (tmp_path / "loom-write-spool-333333333333.drops.json").write_text("[1]")
     (tmp_path / "loom-write-spool-444444444444.writes.jsonl").mkdir()
     name, grade, detail = dc.write_spool_check(tmp_path, NOW)

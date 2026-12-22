@@ -2041,9 +2041,9 @@ def write_spool_check(tmp: Path, now: float) -> Check:
     """Writes the hooks kept for a server that did not answer (`observe.record`,
     `cost.record_turns`; `loom-write-spool-<h>.writes.jsonl` and its claims) and what the
     spool dropped (`loom-write-spool-<h>.drops.json`), from the files themselves. A line older
-    than a day counts for nothing, and so does a drop count last added to over a day ago (each
-    drop restarts its day), as in the hooks. A warning when the oldest write waits over an
-    hour or any was dropped; no body, header or key is shown."""
+    than a day counts for nothing, and so does a reason's drop count last added to over a day
+    ago (each drop restarts the day of its own reason only), as in the hooks. A warning when
+    the oldest write waits over an hour or any was dropped; no body, header or key is shown."""
     name = "client:write-spool"
     now_ms = now * 1000
     max_ms = WRITE_SPOOL_MAX_AGE_S * 1000
@@ -2073,13 +2073,17 @@ def write_spool_check(tmp: Path, now: float) -> Check:
     for path in _own_files(tmp, _DROPS_RE):
         try:
             counts = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-            ts = counts["ts"]
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-        if isinstance(ts, bool) or not isinstance(ts, int | float) or now_ms - ts > max_ms:
+            if not isinstance(counts, dict):
+                continue
+        except (OSError, ValueError):
             continue
         for key in dropped:
-            n = counts.get(key)
+            drop = counts.get(key)
+            if not isinstance(drop, dict):
+                continue
+            n, ts = drop.get("n"), drop.get("ts")
+            if isinstance(ts, bool) or not isinstance(ts, int | float) or now_ms - ts > max_ms:
+                continue
             if isinstance(n, int) and not isinstance(n, bool) and n > 0:
                 dropped[key] += n
     lost = sum(dropped.values())
@@ -2324,7 +2328,9 @@ def _node_tmpdir(env: Mapping[str, str], windows: bool = os.name == "nt") -> Pat
     """Where Node's `os.tmpdir()` puts the hooks' files, from `env`, by the rules of each
     platform (the first non-empty variable; one trailing separator is removed)."""
     if windows:
-        root = env.get("SystemRoot") or env.get("windir") or ""
+        # Windows names are case-insensitive; os.environ copied to a dict has them in upper case.
+        env = {key.upper(): value for key, value in env.items()}
+        root = env.get("SYSTEMROOT") or env.get("WINDIR") or ""
         path = env.get("TEMP") or env.get("TMP") or f"{root}\\temp"
         if len(path) > 1 and path.endswith("\\") and not path.endswith(":\\"):
             path = path[:-1]

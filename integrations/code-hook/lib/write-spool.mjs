@@ -9,7 +9,7 @@
 // as lib/code-events.mjs keeps its events):
 //   loom-write-spool-<h>.writes.jsonl         the spool, one JSON line a write
 //   loom-write-spool-claim-<h>.writes.jsonl   lines a replayer or a trim took
-//   loom-write-spool-<h>.drops.json           what was dropped, by reason
+//   loom-write-spool-<h>.drops.json           what was dropped: {reason: {n, ts}}
 // The two extensions keep them out of the day-old sweep of lib/tmp-state.mjs
 // (STATE_FILE_RE takes one): this module expires lines itself, by their
 // ts_ms, after MAX_AGE_MS.
@@ -17,6 +17,7 @@
 // A line holds the request's body and its non-secret headers, never the
 // bearer. A token with no `jti` has no spool: its write is lost, as it was.
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
@@ -53,8 +54,8 @@ const LINES_EXT = ".writes.jsonl";
 const SPOOL_RE = /^loom-write-spool-[0-9a-f]{12}\.writes\.jsonl$/;
 const CLAIM_RE = /^loom-write-spool-claim-[0-9a-f]{12}\.writes\.jsonl$/;
 const DROPS_RE = /^loom-write-spool-[0-9a-f]{12}\.drops\.json$/;
-// The temporary file addDrops renames into place, left by a process that stopped before the rename.
-const DROPS_TMP_RE = /^loom-write-spool-[0-9a-f]{12}\.drops\.json\.\d+\.[0-9a-f]{6}\.tmp$/;
+// The temporary file addDrops renames, or mergeBack links, into place, left by a process that stopped before.
+const SPOOL_TMP_RE = /^loom-write-spool-[0-9a-f]{12}\.(?:drops\.json|writes\.jsonl)\.\d+\.[0-9a-f]{6}\.tmp$/;
 const TMP_STALE_MS = 60 * 1000;
 const DROP_KEYS = ["evicted", "expired", "refused", "conflict", "off_record"];
 // Headers a line never keeps: nothing in it may let another process act as the token.
@@ -132,14 +133,22 @@ function claimLines(file) {
   }
 }
 
-/** Add `counts` ({reason: n}) to the drop counts of one server and token. A
- *  count older than MAX_AGE_MS is forgotten, so a doctor warning ends. */
+/** The {n, ts} of one reason in a drops file; zeros for a missing or malformed one. */
+const dropOf = (v) => ({ n: Number(v?.n) || 0, ts: Number(v?.ts) || 0 });
+
+/** Add `counts` ({reason: n}) to the drop counts of one server and token, each
+ *  reason with the time of its last drop. A reason's count older than
+ *  MAX_AGE_MS is forgotten, so a doctor warning ends a day after its last drop,
+ *  whatever else was dropped since; a reason not in `counts` is left as it was. */
 function addDrops(srv, tid, counts, { tmp, now }) {
   const file = dropsPath(srv, tid, tmp);
   const old = readJsonFile(file, {});
-  const base = Number(old.ts) > now - MAX_AGE_MS ? old : {};
-  const next = { ts: now };
-  for (const k of DROP_KEYS) next[k] = (Number(base[k]) || 0) + (counts[k] || 0);
+  const next = {};
+  for (const k of DROP_KEYS) {
+    const was = dropOf(old[k]);
+    if (counts[k]) next[k] = { n: (was.ts > now - MAX_AGE_MS ? was.n : 0) + counts[k], ts: now };
+    else if (was.n) next[k] = was;
+  }
   // The rename keeps a reader from seeing a half-written file; two counters at
   // the same instant can still lose one update (the counts only feed the doctor).
   writeDurable(file, next);
@@ -168,7 +177,8 @@ function endsMidLine(file) {
  *  may have read it before the line landed. A line it did read is posted twice
  *  under one Idempotency-Key, which the server stores once. A fragment an
  *  earlier failed append left gets a newline first, so it stays one unparseable
- *  line (settle skips it) and does not swallow this write. */
+ *  line (settle skips it) and does not swallow this write. Throws when every
+ *  try finds the file moved: the caller keeps what it holds. */
 function appendLines(file, text) {
   for (let tries = 0; tries < 4; tries += 1) {
     const written = writePrivateFile(file, endsMidLine(file) ? `\n${text}` : text, { append: true });
@@ -179,19 +189,33 @@ function appendLines(file, text) {
       if (e?.code !== "ENOENT") throw e;
     }
   }
+  throw Object.assign(new Error(`${file} was moved again and again while appended`), { code: "EMOVED" });
+}
+
+/** `list` without a second copy of a write (one Idempotency-Key of one server
+ *  and token), the first kept: a failed put-back can leave a line both in the
+ *  spool and in the claim it came from. */
+function distinct(list) {
+  const seen = new Set();
+  return list.filter((l) => {
+    const id = `${l.line.srv}|${l.line.tid}|${l.line.key}`;
+    return !seen.has(id) && seen.add(id);
+  });
 }
 
 /** Drop what is expired, then the oldest lines past `events` or `bytes`:
  *  {keep, expired, evicted}, `keep` oldest first. */
 function settle(lines, now, { events = MAX_EVENTS, bytes: maxBytes = MAX_BYTES } = {}) {
   let expired = 0;
-  const keep = lines
-    .map(parsed)
-    .filter((l) => {
-      if (l && now - l.ts > MAX_AGE_MS) expired += 1;
-      return l && now - l.ts <= MAX_AGE_MS;
-    })
-    .sort((a, b) => a.ts - b.ts);
+  const keep = distinct(
+    lines
+      .map(parsed)
+      .filter((l) => {
+        if (l && now - l.ts > MAX_AGE_MS) expired += 1;
+        return l && now - l.ts <= MAX_AGE_MS;
+      })
+      .sort((a, b) => a.ts - b.ts),
+  );
   let bytes = keep.reduce((n, l) => n + l.bytes, 0);
   let evicted = 0;
   while (keep.length > events || bytes > maxBytes) {
@@ -261,21 +285,64 @@ function trim(srv, tid, { tmp, now }) {
     events: Math.floor(MAX_EVENTS * share),
     bytes: Math.floor(MAX_BYTES * share),
   });
-  if (keep.length) appendLines(file, keep.map((l) => `${l.raw}\n`).join(""));
+  mergeBack(file, keep, { tmp });
   removeFile(taken);
   addDrops(srv, tid, { expired, evicted }, { tmp, now });
 }
 
-/** Append `lines` ({raw, line}) to the spools their identities name, then
- *  trim each of those. */
-function put(lines, { tmp, now }) {
+/** Write `lines` (parsed, taken from a spool or a claim, so possibly older
+ *  than what was appended since) back into the spool at `file`, oldest first,
+ *  as one temporary file linked into place: a reader never sees half of it, a
+ *  failure leaves the spool as it was, and trim's and the sweep's first-line
+ *  age check stays right. What was appended meanwhile is claimed and merged in.
+ *  A writer whose append lands in a claim, or in a file claimed since, is
+ *  appended again by appendLines (its dev and ino check); one that creates a
+ *  fresh spool before the link makes the link fail (EEXIST), and that spool is
+ *  claimed and merged too, a few times over. Throws, leaving every claim it
+ *  took for a later replay to take over once stale, when it cannot read one or
+ *  write the result; the caller keeps its own claims. */
+function mergeBack(file, lines, { tmp }) {
+  if (!lines.length) return;
+  const claims = [];
+  let all = lines;
+  for (let tries = 0; tries < 4; tries += 1) {
+    const taken = claimOf(file, tmp);
+    if (taken) {
+      claims.push(taken);
+      const read = claimLines(taken);
+      if (!read) throw new Error(`${taken} cannot be read`);
+      all = [...all, ...read.map(parsed).filter(Boolean)];
+    }
+    const merged = distinct([...all].sort((a, b) => a.ts - b.ts));
+    const part = `${file}.${process.pid}.${crypto.randomBytes(3).toString("hex")}.tmp`;
+    let linked = false;
+    try {
+      writePrivateFile(part, merged.map((l) => `${l.raw}\n`).join(""));
+      fs.linkSync(part, file);
+      linked = true;
+    } catch (e) {
+      if (e?.code !== "EEXIST") throw e;
+    } finally {
+      removeFile(part);
+    }
+    if (linked) {
+      for (const c of claims) removeFile(c);
+      return;
+    }
+  }
+  throw new Error(`${file} was created again and again while written back`);
+}
+
+/** Write `lines` (parsed) back into the spools their identities name, in
+ *  order, then trim each of those. */
+function restore(lines, { tmp, now }) {
   const ids = new Map();
   for (const l of lines) {
-    const id = [l.line.srv, l.line.tid];
-    ids.set(id.join("|"), id);
-    appendLines(spoolPath(...id, tmp), `${l.raw}\n`);
+    const id = `${l.line.srv}|${l.line.tid}`;
+    ids.set(id, { srv: l.line.srv, tid: l.line.tid, lines: [...(ids.get(id)?.lines ?? []), l] });
   }
-  for (const [srv, tid] of ids.values()) trim(srv, tid, { tmp, now });
+  for (const { srv, tid, lines: group } of ids.values()) mergeBack(spoolPath(srv, tid, tmp), group, { tmp });
+  for (const { srv, tid } of ids.values()) trim(srv, tid, { tmp, now });
 }
 
 /**
@@ -313,7 +380,9 @@ export function appendWrite(line, { tmp = os.tmpdir(), now = Date.now(), bearer 
       addDrops(line.srv, line.tid, { evicted: 1 }, { tmp, now });
       return false;
     }
-    put([parsed(raw)], { tmp, now });
+    const { srv, tid } = line;
+    appendLines(spoolPath(srv, tid, tmp), `${raw}\n`);
+    trim(srv, tid, { tmp, now });
     return true;
   } catch {
     return false; // an unwritable tmp or an unresolvable server: the write is lost, as before
@@ -323,8 +392,8 @@ export function appendWrite(line, { tmp = os.tmpdir(), now = Date.now(), bearer 
 /** What waits and what was dropped, over this user's spool and claim files
  *  of every server and token: `events` and `bytes` of the lines not older
  *  than MAX_AGE_MS, `oldestMs` the ts_ms of the oldest (0 for none), `drops`
- *  the counts by reason, each forgotten MAX_AGE_MS after its last change
- *  (sweepExpiredSpools removes the file). It only reads, and the hooks do not
+ *  the counts by reason, each forgotten MAX_AGE_MS after the last drop of that
+ *  reason (sweepExpiredSpools removes the file once all are). It only reads, and the hooks do not
  *  call it: it is the read the tests check the spool through (`loom doctor`
  *  reads the files itself). Never throws. */
 export function spoolBacklog({ tmp = os.tmpdir(), now = Date.now() } = {}) {
@@ -340,8 +409,10 @@ export function spoolBacklog({ tmp = os.tmpdir(), now = Date.now() } = {}) {
     }
     for (const { file } of ownFiles(tmp, DROPS_RE)) {
       const d = readJsonFile(file, {});
-      if (!(Number(d.ts) > now - MAX_AGE_MS)) continue;
-      for (const k of DROP_KEYS) out.drops[k] += Number(d[k]) || 0;
+      for (const k of DROP_KEYS) {
+        const e = dropOf(d[k]);
+        if (e.ts > now - MAX_AGE_MS) out.drops[k] += e.n;
+      }
     }
   } catch {
     /* a listing that fails reads as nothing waiting */
@@ -431,7 +502,7 @@ export async function replayWrites({
     try {
       const back = [...kept, ...entries.slice(at)];
       sum.kept = back.length;
-      put(back, { tmp, now });
+      restore(back, { tmp, now });
       for (const { srv, tid, ...counts } of drops.values()) addDrops(srv, tid, counts, { tmp, now });
     } catch {
       return; // tmp not writable: the claims stay, and the next replay takes them over once stale
@@ -461,10 +532,13 @@ export async function replayWrites({
       claims.push(c);
       read.push(...got);
     }
-    entries = read
-      .map(parsed)
-      .filter(Boolean)
-      .sort((a, b) => a.ts - b.ts);
+    // One post a key: a failed put-back can leave a line in a claim and in the spool.
+    entries = distinct(
+      read
+        .map(parsed)
+        .filter(Boolean)
+        .sort((a, b) => a.ts - b.ts),
+    );
     const started = Date.now();
     const tally = (l, reason) => {
       const id = `${l.line.srv}|${l.line.tid}`;
@@ -570,9 +644,9 @@ export function startReplay({
  * (the files of another token or server are never replayed from here, so
  * nothing else would end them), the other lines go back to their spools, and
  * only the claim is removed, so a line appended meanwhile is never lost. A drop
- * count file whose `ts` (its mtime when it has none) is older than MAX_AGE_MS is
- * removed, as spoolBacklog forgets it, and so is a drop count's temporary file
- * a minute old. A claim younger than CLAIM_STALE_MS (by ctime) is left to its
+ * count file whose every reason's `ts` (its mtime when none is readable) is
+ * older than MAX_AGE_MS is removed, as spoolBacklog forgets it, and so is a
+ * temporary file of a drop count or of a write-back a minute old. A claim younger than CLAIM_STALE_MS (by ctime) is left to its
  * owner, as replayWrites leaves it. A file written within that time is taken
  * too when its first line is older (a spool of another token mixes ages): its old
  * lines are counted and its fresh ones stay. One directory listing and a stat
@@ -585,10 +659,11 @@ export function sweepExpiredSpools({ tmp = os.tmpdir(), now = Date.now() } = {})
   try {
     // Before the loop, so a count it writes now (ts = now) is never taken for old.
     for (const { file, st } of ownFiles(tmp, DROPS_RE)) {
-      const ts = Number(readJsonFile(file, {}).ts);
+      const d = readJsonFile(file, {});
+      const ts = Math.max(0, ...DROP_KEYS.map((k) => dropOf(d[k]).ts));
       if ((ts > 0 ? ts : st.mtimeMs) <= now - MAX_AGE_MS) removeFile(file);
     }
-    for (const { file, st } of ownFiles(tmp, DROPS_TMP_RE)) {
+    for (const { file, st } of ownFiles(tmp, SPOOL_TMP_RE)) {
       if (now - st.mtimeMs >= TMP_STALE_MS) removeFile(file);
     }
     for (const { name, file, st } of ownFiles(tmp, SPOOL_RE, CLAIM_RE)) {
@@ -611,7 +686,7 @@ export function sweepExpiredSpools({ tmp = os.tmpdir(), now = Date.now() } = {})
         const id = `${l.line.srv}|${l.line.tid}`;
         ids.set(id, { srv: l.line.srv, tid: l.line.tid, n: (ids.get(id)?.n ?? 0) + 1 });
       }
-      put(fresh, { tmp, now });
+      restore(fresh, { tmp, now });
       for (const { srv, tid, n } of ids.values()) addDrops(srv, tid, { expired: n }, { tmp, now });
       if (removeFile(taken)) removed += 1;
     }
