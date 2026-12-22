@@ -4,61 +4,97 @@
     "org": "acme",
     "calls": [
       {
-        "op": "team/events/daily"
-      },
-      {
-        "op": "team/events/daily"
-      },
-      {
-        "op": "team/events/daily"
-      },
-      {
-        "op": "team/events/daily"
-      },
-      {
-        "op": "team/events/daily"
-      },
-      {
-        "op": "team/events/daily"
-      },
-      {
-        "op": "team/events/daily"
-      },
-      {
-        "op": "team/events/daily"
-      },
-      {
-        "op": "team/events/daily"
-      },
-      {
-        "op": "team/events/daily"
-      },
-      {
-        "op": "team/events/daily"
-      },
-      {
-        "op": "team/events/daily"
-      },
-      {
-        "op": "team/events/daily"
-      },
-      {
-        "op": "team/events/daily"
-      },
-      {
-        "op": "team/events/daily"
-      },
-      {
-        "op": "team/events/daily"
-      },
-      {
-        "op": "team/events/daily"
+        "id": "c0",
+        "op": "team/parity/count_by_service",
+        "params": {
+          "service": "api",
+          "since": "2026-01-01T00:00:00Z"
+        },
+        "format": "table"
       }
     ]
   },
-  "refusal": {
-    "status": 422,
-    "code": "VALIDATION_FAILED",
-    "why": "The test registers no live source, so the vector sends one call more than live_query_max_calls allows (16), which is refused before any call is resolved."
-  }
+  "answer": {
+    "coverage": {
+      "complete": true,
+      "legs": [
+        {
+          "leg": "live:team/parity",
+          "state": "searched",
+          "hits": 1,
+          "ms": 383
+        }
+      ],
+      "sources": [],
+      "withheld": {},
+      "trimmed": {},
+      "summary": "Searched live source team/parity."
+    },
+    "applied": [],
+    "truncated": false,
+    "cut": null,
+    "ignored_args": null,
+    "namespaces_unread_count": null,
+    "set_changed": null,
+    "request_id": "b85ff2c4-096c-40d5-9823-be43f3346d48",
+    "calls": [
+      {
+        "id": "c0",
+        "op": "team/parity/count_by_service",
+        "source": {
+          "namespace": "team",
+          "name": "parity",
+          "engine": "clickhouse",
+          "credential_mode": "service",
+          "mode": "live"
+        },
+        "status": "ok",
+        "reason": null,
+        "retry_after_s": null,
+        "columns": [["service", "String"], ["n", "UInt64"]],
+        "rows": [["api", 3]],
+        "constants": null,
+        "row_count": 1,
+        "rows_total": 1,
+        "rows_total_at_least": null,
+        "truncated": false,
+        "cut": null,
+        "handle": null,
+        "as_of": "2026-12-22T09:45:47.946036Z",
+        "complete_through": null,
+        "provisional": false,
+        "stats": {
+          "elapsed_ms": 383,
+          "upstream_calls": 2,
+          "rows_read": null,
+          "bytes_read": null,
+          "cancel_confirmed": null
+        },
+        "estimate": {
+          "rows": null,
+          "marks": null,
+          "parts": null,
+          "ceiling": 1000000000,
+          "estimable": true,
+          "counts_withheld": true
+        },
+        "hint": null,
+        "operation_digest": "9b1bf23dcdd000c768168e0c8b8bd2935ba65ed9d0d9241d99aa919f16ca8ae6",
+        "statement_digest": null,
+        "generated": false,
+        "rewrite": null,
+        "receipt": {
+          "digest": "62894622bd689987202cefe8ceb84109f6196c967f6b73600751ad65205dac1b",
+          "op": "team/parity/count_by_service",
+          "params": {
+            "service": "api",
+            "since": "2026-01-01T00:00:00Z"
+          },
+          "params_digest": "2dd5cdeb0e02e3b518b6a097a16739422fec1ffed25403ddfc053765f69655ef",
+          "rows": 1
+        }
+      }
+    ]
+  },
+  "volatile": ["/calls/0/as_of", "/calls/0/stats/elapsed_ms", "/coverage/legs/0/ms", "/request_id"]
 }

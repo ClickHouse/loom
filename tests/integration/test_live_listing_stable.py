@@ -22,7 +22,7 @@ from tests.integration.fixtures_live import (  # noqa: F401 — fixture reuse
     NAME,
     NAMESPACE,
     OPERATION,
-    as_admin,
+    admin_token,
     live_app,
     registered,
     spec_file,
@@ -111,13 +111,13 @@ async def test_twenty_operations_leave_every_listing_byte_identical(
     from server.operations.registry import OPERATIONS_BY_NAME
 
     org = unique_org("live-listing")
-    admin = as_admin(live_app, mint_test_token, org)
+    admin = admin_token(mint_test_token, org)
     ops = len(OPERATIONS_BY_NAME)
     before = await _listings(live_app, admin)
 
     twenty = _twenty(spec_file(live_targets))
     source = await registered(
-        live_app, org, NAMESPACE, name=NAME, spec=twenty, targets=live_targets
+        live_app, admin, org, NAMESPACE, name=NAME, spec=twenty, targets=live_targets
     )
     assert len(source["operations"]) == OPERATIONS
     after = await _listings(live_app, admin)

@@ -21,7 +21,7 @@ from tests.integration.fixtures_live import (  # noqa: F401 — fixture reuse
     API_ERRORS,
     NAME,
     NAMESPACE,
-    as_admin,
+    admin_token,
     live_app,
     registered,
 )
@@ -44,9 +44,15 @@ async def test_one_search_and_one_query_answer_the_rows(
     from server.observability import events
 
     org = unique_org("live-journey")
-    as_admin(live_app, mint_test_token, org)
+    admin = admin_token(mint_test_token, org)
     source = await registered(
-        live_app, org, NAMESPACE, name=NAME, spec="spec_parity.json", targets=live_targets
+        live_app,
+        admin,
+        org,
+        NAMESPACE,
+        name=NAME,
+        spec="spec_parity.json",
+        targets=live_targets,
     )
     [address] = [op["address"] for op in source["operations"]]
     viewer = token(mint_test_token, org, NAMESPACE, "viewer")

@@ -31,7 +31,7 @@ from tests.integration.fixtures_live import (  # noqa: F401 — fixture reuse
     NAMESPACE,
     OPERATION,
     PARAMS,
-    as_admin,
+    admin_token,
     in_thread,
     live_app,
     registered,
@@ -52,9 +52,9 @@ async def _parity_source(
     """The parity source, registered in a new org: the org, the address of its operation
     and a viewer's token."""
     org = unique_org("live-parity")
-    as_admin(app, mint, org)
+    admin = admin_token(mint, org)
     source = await registered(
-        app, org, NAMESPACE, name=NAME, spec="spec_parity.json", targets=targets
+        app, admin, org, NAMESPACE, name=NAME, spec="spec_parity.json", targets=targets
     )
     [address] = [op["address"] for op in source["operations"]]
     return org, address, token(mint, org, NAMESPACE, "viewer")

@@ -3,12 +3,11 @@ process (`_in_process.served`), and the Python SDK and the `loom` CLI pointed at
 synced page a fresh read re-reads from its source.
 
 `registered` adds a live source over the run's error events, stores its spec and approves
-it through a client that carries a namespace admin's person token (`as_admin`), so its
-operations serve: by default the parity source `team/parity`, whose one operation
-`count_by_service` takes two typed parameters (`tests/fixtures/live/spec_parity.json`).
-The SDK and the CLI reach the app through `_cli_in_process.answer_here` and `served_by`,
-each in a thread of its own (`in_thread`), since each request it sends is answered on the
-test's loop.
+it with a namespace admin's person token (`admin_token`), so its operations serve; the
+tests register the parity source `team/parity` (`name=NAME, spec="spec_parity.json"`),
+whose one operation `count_by_service` takes two typed parameters. The SDK and the CLI
+reach the app through `_cli_in_process.answer_here` and `served_by`, each in a thread of
+its own (`in_thread`), since each request it sends is answered on the test's loop.
 
 `fresh_item` serves the application with a namespace whose page source holds one page,
 and the source's synced copy of it."""
@@ -30,6 +29,7 @@ import pytest_asyncio
 
 from tests.integration import _in_process
 from tests.integration._live_targets import LiveTargets, host
+from tests.integration._resources import past_rate_limit
 
 ROOT = Path(__file__).resolve().parents[2]
 SPECS = ROOT / "tests" / "fixtures" / "live"
@@ -60,35 +60,35 @@ async def live_app(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.Async
         yield client
 
 
-def as_admin(
-    client: httpx.AsyncClient, mint: Callable[..., str], org: str, namespace: str = NAMESPACE
-) -> str:
-    """Make `client` carry the person token of `ADMIN`, an admin and writer of
-    `namespace`, as `registered` needs; the token. A request that sends a token of its own
-    is still made as that token's caller."""
-    bearer = mint(
+def admin_token(mint: Callable[..., str], org: str, namespace: str = NAMESPACE) -> str:
+    """The person token of `ADMIN`, an admin and writer of `namespace`, which `registered`
+    sends."""
+    return mint(
         org=org,
         namespaces=[namespace],
         roles=["admin", "writer"],
         subject=ADMIN,
         is_service_account=False,
     )
-    client.headers["Authorization"] = f"Bearer {bearer}"
-    return bearer
 
 
-def _errors(targets: LiveTargets) -> None:
-    """The run database's error events, `_ERRORS`."""
-    db = targets.database
+def _errors(targets: LiveTargets) -> str:
+    """The run database's table of error events, `_ERRORS`: made and filled at the first
+    call for `targets`, then read as it is, so every source of the run reads the same
+    rows."""
+    table = f"{targets.database}.errors"
+    if int(targets.ch.command(f"EXISTS TABLE {table}")):
+        return table
     targets.ch.command(
-        f"CREATE TABLE {db}.errors (id UInt64, ts DateTime64(3, 'UTC'), service String, "
+        f"CREATE TABLE {table} (id UInt64, ts DateTime64(3, 'UTC'), service String, "
         "level String, message String) ENGINE = MergeTree ORDER BY (service, ts)"
     )
     rows = ", ".join(
         f"({i}, '{ts}', '{service}', '{level}', '{message}')"
         for i, ts, service, level, message in _ERRORS
     )
-    targets.ch.command(f"INSERT INTO {db}.errors (id, ts, service, level, message) VALUES {rows}")
+    targets.ch.command(f"INSERT INTO {table} (id, ts, service, level, message) VALUES {rows}")
+    return table
 
 
 def spec_file(targets: LiveTargets, name: str = "spec_parity.json") -> dict[str, Any]:
@@ -102,6 +102,7 @@ def spec_file(targets: LiveTargets, name: str = "spec_parity.json") -> dict[str,
 
 async def registered(
     client: httpx.AsyncClient,
+    bearer: str,
     org: str,
     namespace: str,
     *,
@@ -110,27 +111,29 @@ async def registered(
     targets: LiveTargets,
 ) -> dict[str, Any]:
     """A live source `name` of `namespace` over the run's error events: added, its spec
-    stored and approved through `client`, which carries a namespace admin's person token
-    (`as_admin`), then waits for the card run the approval started. `spec` names a spec
-    file of `tests/fixtures/live`, or is the spec itself. The admin's `live.source.list`
-    row of the source."""
+    stored and approved through `client` with `bearer`, a namespace admin's person token
+    (`admin_token`), then waits for the card run the approval started in this process.
+    `spec` names a spec file of `tests/fixtures/live`, or is the spec itself. The admin's
+    `live.source.list` row of the source."""
     from server.core import background
 
-    _errors(targets)
+    errors = _errors(targets)
     user = targets.user(
         f"live_{name}".replace("-", "_"), grants=["GRANT SELECT ON {db}.errors TO {user}"]
     )
     where = {"org": org, "namespace": namespace, "name": name}
+    headers = {"Authorization": f"Bearer {bearer}"}
 
     async def sent(op: str, body: dict[str, Any]) -> dict[str, Any]:
-        r = await client.post(f"/v1/{op}", json=body, timeout=60.0)
+        r = await past_rate_limit(
+            lambda: client.post(f"/v1/{op}", json=body, headers=headers, timeout=60.0)
+        )
         assert r.status_code == 200, f"{op}: {r.text[:800]}"
         answer: dict[str, Any] = r.json()
         return answer
 
     raw = spec_file(targets, spec) if isinstance(spec, str) else spec
-    objects = [*user["objects"], f"{targets.database}.errors"]
-    await sent("live.source.add", {**where, **user, "objects": objects})
+    await sent("live.source.add", {**where, **user, "objects": [*user["objects"], errors]})
     stored = await sent("live.source.set_spec", {**where, "spec": raw})
     approved = await sent("live.source.approve", {**where, "digest": stored["digest"]})
     assert approved["check_state"] == "ready", approved

@@ -119,8 +119,8 @@ def row_lines(row: Mapping[str, Any], *, namespace: str, session: Sequence[str])
     uri = str(row["source_uri"])
     listed = option("--namespace", namespace)
     if reason == "excluded":
-        remove = "remove:=" + json.dumps([uri])
-        command = ["loom", "call", "knowledge.source.exclude", f"name={source}", remove, *listed]
+        exclude = [token("name", source), token("remove", [uri])]
+        command = ["loom", "call", "knowledge.source.exclude", *exclude, *listed]
         return [
             f"{head}  {words}",
             CLI_TEXT["cli.deleted.let_in"].format(command=printed_command(command, session)),

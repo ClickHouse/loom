@@ -722,18 +722,19 @@ when any call answers no rows. `--json` prints the answer.
 ## Every surface answers alike
 
 `live.query` answers the same on every surface: MCP `loom_query`, `POST /v1/live.query`,
-`agent.live.query` and `agent.call("live.query", ...)` in the Python SDK, and
-`loom live query` and `loom call live.query`. Every surface returns the same rows, the
-same receipt digest and, for a refused call, the same `reason` and `rewrite`. A reader
+`agent.live.query` and `agent.call("live.query", ...)` in the Python SDK, the `live.query`
+calls of the TypeScript, Go, Rust and Ruby SDKs, and `loom live query` and
+`loom call live.query`. Every surface returns the same rows, the same receipt digest and,
+for a refused call, the same `reason` and `rewrite`. A reader
 of another namespace or another org reads no operation on any of them: its call answers
 as one whose address names nothing. Against a server that does not serve the op,
 `agent.live.query` raises the SDK's `NotFound` (status 404), and `loom live query` says the
 server does not support the op and exits 1, with nothing read.
 
 Registering operations never changes the tool listing; agents find operations through
-search. The MCP `initialize` answer and the `tools/list` of every toolset and schema
-profile are the same bytes before a live source exists and once its operations serve:
-an operation is a catalogue hit of `loom_search`, whose `next` runs it on `loom_query`,
+search. Registering a live source or approving its operations changes neither the MCP
+`initialize` answer nor the `tools/list` of any toolset on any schema profile: an
+operation is a catalogue hit of `loom_search`, whose `next` runs it on `loom_query`,
 never a tool of its own.
 
 A fresh read of a stored document answers alike too. `loom_fetch` with `fresh` on a
