@@ -79,12 +79,10 @@ async def _abandoned_row(repo: Any, org: str, ns: str) -> AsyncIterator[str]:
 
 
 def _with_cursor(row: str, raw: str) -> str:
-    """`raw` first. One the row holds already (its commit came back and left again at the
-    same count) gets another text: a settler that read the row before must not take it out."""
-    cursors = [c for c in row.split(";") if c]
-    others = [c for c in cursors if c.partition("@")[0] != raw]
-    first = raw if len(others) == len(cursors) else f"{raw}@{time.time_ns()}"
-    return ";".join([first, *others])
+    """`raw` first, stamped, in place of an earlier one of the same text: a commit that came
+    back and left again at the same count is not one a settler read before."""
+    others = [c for c in row.split(";") if c and c.partition("@")[0] != raw]
+    return ";".join([f"{raw}@{time.time_ns()}", *others])
 
 
 async def drop_settled(repo: Any, org: str, ns: str, settled: Collection[str]) -> str:

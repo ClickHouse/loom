@@ -284,6 +284,29 @@ async def test_a_settle_whose_own_write_fails_reads_the_round_again(tmp_path: Pa
     assert await _row(store) == ""
 
 
+@pytest.mark.asyncio
+async def test_a_commit_that_left_again_after_the_row_was_cleared_stays(tmp_path: Path) -> None:
+    """A backfill reads the cursor, the settle clears the row, and the commit comes back,
+    writes and leaves again at the same count. The backfill's clear must not take it out."""
+    store, work, a, b = await _a_then_b(tmp_path)
+
+    async def leave() -> None:
+        store.fail_inserts_into = "code_files"
+        await _round_of(store, work, a, b)
+        await _abandon(store, a, f"{a}..{b}:1")
+
+    await leave()
+    opened = await _row(store)
+    await _settle(store, work, a)
+    assert await _row(store) == ""
+    await leave()
+    await code_backfill._clear_abandoned(_backfill_run(store, work, a, abandoned=opened), "")
+    assert await _row(store) != ""
+    assert _live(store) != await _fresh(work, a, A)
+    await _settle(store, work, a)
+    assert _live(store) == await _fresh(work, a, A)
+
+
 class _Budget:
     """A pass budget with time for one round of the heal and, once `spent`, none."""
 

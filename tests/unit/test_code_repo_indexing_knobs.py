@@ -116,6 +116,11 @@ def _claims(monkeypatch: pytest.MonkeyPatch) -> None:
     memory_claims(monkeypatch)
 
 
+def _bare(row: str) -> str:
+    """The cursors of `abandoned_slice` without the stamp each was added with."""
+    return ";".join(c.partition("@")[0] for c in row.split(";"))
+
+
 def _Entry(**kw: Any) -> Any:
     return repo_config(**{"org": "o", "namespace": "n", "scip_producer": "", **kw})
 
@@ -344,7 +349,7 @@ async def test_a_commit_that_replaces_an_abandoned_cursor_keeps_it_for_the_settl
     stream._ctx = {}
     assert await stream.step() is True
     assert state["git_head"] == c and state[pass_stream.SLICE_KEY] == ""
-    assert state.get(ABANDONED, "") == f"{'e' * 40}..{'f' * 40}:5"
+    assert _bare(state.get(ABANDONED, "")) == f"{'e' * 40}..{'f' * 40}:5"
 
 
 @pytest.mark.asyncio
@@ -381,7 +386,7 @@ async def test_a_pass_with_nothing_to_ingest_clears_the_landed_cursor_and_keeps_
     state[pass_stream.SLICE_KEY] = f"{c}..{d}:5"
     await ingest_pass._run_repo(cfg, CodeIngestResult())
     assert state[pass_stream.SLICE_KEY] == ""
-    assert state.get(ABANDONED, "") == f"{c}..{d}:5"
+    assert _bare(state.get(ABANDONED, "")) == f"{c}..{d}:5"
 
 
 @pytest.mark.asyncio
@@ -432,7 +437,7 @@ async def test_a_commit_that_failed_before_its_first_round_and_left_the_branch_l
     await ingest_pass._run_repo(cfg, CodeIngestResult())
     assert state["git_head"] == head
     assert state[pass_stream.SLICE_KEY] == ""
-    assert state.get(ABANDONED, "") == f"{a}..{b}:0"
+    assert _bare(state.get(ABANDONED, "")) == f"{a}..{b}:0"
 
 
 async def _rewound_entry(
@@ -493,7 +498,7 @@ async def test_a_rewind_after_a_flushed_round_keeps_the_index_unsettled(
 
     _, _, state, a, b = await _rewound_entry(tmp_path, monkeypatch)
     assert state[pass_stream.SLICE_KEY] == ""
-    assert state.get(ABANDONED, "") == f"{a}..{b}:1"
+    assert _bare(state.get(ABANDONED, "")) == f"{a}..{b}:1"
 
 
 def _manifest(live: dict[str, str]) -> Any:
@@ -570,7 +575,7 @@ async def test_the_settle_reads_again_only_the_paths_the_abandoned_commit_left_w
     assert writes == ["owe x.py,new.py", "heal"]
     assert heal.await_args.args[2:4] == (a, ["x.py"])
     if partial:
-        assert state[ABANDONED] == f"{a}..{b}:1" and gone.await_count == 0
+        assert _bare(state[ABANDONED]) == f"{a}..{b}:1" and gone.await_count == 0
     else:
         assert gone.await_args.args[2:4] == (a, ["new.py"])
         assert state[ABANDONED] == ""
@@ -590,7 +595,7 @@ async def test_the_settle_reads_the_paths_of_every_abandoned_commit(
     _rewind(tmp_path, a)
     state[pass_stream.SLICE_KEY] = f"{a}..{c}:2"
     await ingest_pass._run_repo(cfg, CodeIngestResult())
-    assert state[ABANDONED] == f"{a}..{c}:2;{a}..{b}:1"
+    assert _bare(state[ABANDONED]) == f"{a}..{c}:2;{a}..{b}:1"
     live = {
         "new.py": _blob(tmp_path, f"{b}:new.py"),
         "other.py": _blob(tmp_path, f"{c}:other.py"),
@@ -650,7 +655,7 @@ async def test_a_cursor_added_while_the_settle_reads_stays(
     cursor it read and leaves the one added since."""
     other = "c" * 40
     row, a, _ = await _settle_while_the_row_changes(tmp_path, monkeypatch, f"{{a}}..{other}:2")
-    assert row == f"{a}..{other}:2"
+    assert _bare(row) == f"{a}..{other}:2"
 
 
 @pytest.mark.asyncio
@@ -692,7 +697,7 @@ async def test_two_writers_of_the_row_lose_no_cursor() -> None:
         code_backfill._clear_abandoned(run, ""),
         pass_stream.settle_slice(repo, "o", "n", head),
     )
-    assert repo.state[ABANDONED] == new
+    assert _bare(repo.state[ABANDONED]) == new
 
 
 @pytest.mark.asyncio
@@ -706,13 +711,13 @@ async def test_an_abandoned_commit_the_mirror_lacks_waits_for_a_full_backfill(
 
     lost = f"{'1' * 40}..{'9' * 40}:3"
     cfg, repo, state, a, _ = await _rewound_entry(tmp_path, monkeypatch, cursor=lost)
-    assert state[ABANDONED] == lost
+    assert _bare(state[ABANDONED]) == lost
     repo.file_manifest.side_effect = _manifest({})
     heal = AsyncMock()
     monkeypatch.setattr(reconcile, "heal", heal)
     result = CodeIngestResult()
     await ingest_pass._settle_abandoned(repo, cfg, a, result)
-    assert state[ABANDONED] == lost and heal.await_count == 0
+    assert _bare(state[ABANDONED]) == lost and heal.await_count == 0
     assert "loom code backfill" in result.note
 
 
@@ -826,7 +831,7 @@ async def test_the_settle_keeps_the_row_until_the_mirror_reads_the_blob_at_the_h
     obj.unlink()
     result = CodeIngestResult()
     await ingest_pass._settle_abandoned(repo, cfg, a, result)
-    assert state[ABANDONED] == f"{a}..{b}:1"
+    assert _bare(state[ABANDONED]) == f"{a}..{b}:1"
     assert read == [] and result.errors == []
     assert "no blob in the mirror" in result.note
     obj.write_bytes(kept)
