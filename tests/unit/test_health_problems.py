@@ -224,9 +224,9 @@ def test_keyed_embedder_without_key(monkeypatch: pytest.MonkeyPatch) -> None:
         (
             False,
             False,
-            "the configuration saved in Settings → Models & keys serves instead, which does "
-            "not open with LOOM_JWT_SECRET or LOOM_JWT_SECRET_PREVIOUS, so whether its "
-            "embedder embeds is not checked",
+            "the configuration saved in Settings → Models & keys serves instead, which no "
+            "root this environment holds (LOOM_JWT_SECRET, LOOM_JWT_SECRET_PREVIOUS, a sealing "
+            "root) opens, so whether its embedder embeds is not checked",
         ),
         (
             None,
@@ -1280,6 +1280,34 @@ def test_a_saved_configuration_that_saves_its_key_empty_is_named_on_health(
         "The configuration saved in Settings → Models & keys serves text-embedding-3-large, "
         "which needs OPENAI_API_KEY, and that configuration saves an empty OPENAI_API_KEY"
     )
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["applied", "held-sealed"])
+def test_a_configuration_held_sealed_grades_the_environments_embedder_as_unread(
+    health_client: TestClient, monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """A server whose committed configuration is held sealed, as the key manager has not
+    unwrapped its sealing root, started without the embedder check, and that configuration
+    may serve another embedder once it opens: the environment's missing key is a warn
+    naming why which serves is not known, as `loom doctor` grades that answer, not the
+    error of a process that refuses to start. Fails with the hold left out of the graded
+    state."""
+    from server.core.secrets_at_rest import SealingUnavailable
+    from server.insights.app import provider_runtime
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-small")
+    monkeypatch.setattr("server.embedding.embedder.provider_key", lambda p: "")
+    monkeypatch.setattr("server.embedding.embedder.gateway.keyless", lambda: False)
+    monkeypatch.setattr(provider_runtime, "_sealed_held", "c2" if held else "")
+    body = health_client.get("/v1/health").json()
+    [missing] = [p for p in body["problems"] if p["code"] == "embedder_key_missing"]
+    assert missing["severity"] == ("warn" if held else "error")
+    unread = (
+        "whether a configuration saved in Settings → Models & keys serves instead could not "
+        f"be read ({SealingUnavailable()})"
+    )
+    assert (unread in missing["message"]) == held
 
 
 def test_health_lists_out_of_date_gaps_as_counts_at_info(

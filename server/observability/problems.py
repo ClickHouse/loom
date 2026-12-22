@@ -239,15 +239,16 @@ class HealthState:
     # Saved keys take precedence over the environment, including explicit empty keys.
     saved_keys: Mapping[str, bool] = field(default_factory=saved_key_presence)
     # Whether the model settings and keys graded here are the ones the deployment serves:
-    # True in a server process, which grades what it loaded. The doctor grades the
-    # environment's: True when no configuration saved in Settings → Models & keys is
-    # active, and when one is but the gateway check refuses it (`refused_configuration`),
-    # as a server then keeps the environment's; False when one is active and the doctor
-    # opened it and the gateway check accepts it, or when the doctor cannot open it;
-    # None when it could not read which.
+    # True in a server process, which grades what it loaded, or None while the committed
+    # configuration is held sealed (`provider_runtime.sealed_configuration_unread`). The
+    # doctor grades the environment's: True when no configuration saved in Settings →
+    # Models & keys is active, and when one is but the gateway check refuses it
+    # (`refused_configuration`), as a server then keeps the environment's; False when one
+    # is active and the doctor opened it and the gateway check accepts it, or when the
+    # doctor cannot open it; None when it could not read which.
     models_served: bool | None = True
     # Where `models_served` is None, why the doctor could not read which configuration
-    # serves (`doctor._read_failure`, or what is not set).
+    # serves (`doctor._read_failure`, or what is not set), or why a server does not know it.
     models_unread: str = ""
     # The embedder of the configuration saved in Settings → Models & keys that serves: in
     # a server, the one it applied (`embedder.applied_saved_embedder`); in the
@@ -341,12 +342,10 @@ def _saved_serves(state: HealthState) -> str:
     saved embedder embeds is graded on its own line (`_saved_embedder_problem`)."""
     if state.models_served is False:
         if state.saved_embedder is None:
-            from server.core.secrets_at_rest import root_names
-
             return (
                 "the configuration saved in Settings → Models & keys serves instead, which "
-                f"does not open with {root_names()}, so whether its embedder embeds is not "
-                "checked"
+                "no root this environment holds (LOOM_JWT_SECRET, LOOM_JWT_SECRET_PREVIOUS, "
+                "a sealing root) opens, so whether its embedder embeds is not checked"
             )
         return (
             "the configuration saved in Settings → Models & keys serves "

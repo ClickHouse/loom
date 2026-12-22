@@ -475,17 +475,16 @@ SESSION_BUILD_COMMANDS = (
 )
 
 
-def unopened_gap() -> tuple[str, str]:
-    """Where the saved configuration serves and does not open: what the session line says,
-    naming the roots tried (`secrets_at_rest.root_names`)."""
-    from server.core.secrets_at_rest import root_names
-
-    return (
-        "not checked: session search by meaning — the configuration saved in Settings → "
-        f"Models & keys serves, and it does not open with {root_names()}",
-        "run loom doctor with the root that configuration was sealed under, which a server "
-        "needs to start too",
-    )
+# Where the saved configuration serves and no root opens it: what the session line says.
+# The configuration may be sealed under a signing root or a sealing root, current or
+# previous, so the line names them all.
+UNOPENED_GAP = (
+    "not checked: session search by meaning — the configuration saved in Settings → Models "
+    "& keys serves, and no root this environment holds (LOOM_JWT_SECRET, "
+    "LOOM_JWT_SECRET_PREVIOUS, a sealing root) opens it",
+    "run loom doctor with the root that configuration was sealed under, which a server "
+    "needs to start too",
+)
 
 
 # Where which configuration serves could not be read and the settings read here embed:
@@ -516,7 +515,7 @@ def _meaning_gap(
         _, cause, fix = gap
         return f"unavailable: session search by meaning — {cause}", fix
     if models_served is False:
-        return unopened_gap()
+        return UNOPENED_GAP
     found = _no_meaning()
     if models_served is None:
         why = f": {unread}" if unread else ""
@@ -625,12 +624,22 @@ async def session_search_checks(
 
 async def _served_session_search_checks(ch: Any) -> list[OpsHealthCheck]:
     """`session_search_checks` for the model configuration this server applied: the saved
-    one's embedder (`applied_saved_embedder`), and why the gateway check refuses it."""
+    one's embedder (`applied_saved_embedder`), why the gateway check refuses it, and,
+    while the committed one is held sealed, that which serves is not known
+    (`sealed_configuration_unread`)."""
     from server.embedding.embedder import applied_saved_embedder
-    from server.insights.app.provider_runtime import refused_configuration
+    from server.insights.app.provider_runtime import (
+        refused_configuration,
+        sealed_configuration_unread,
+    )
 
+    unread = sealed_configuration_unread()
     return await session_search_checks(
-        ch, saved_embedder=applied_saved_embedder(), refused=refused_configuration()
+        ch,
+        models_served=None if unread else True,
+        saved_embedder=applied_saved_embedder(),
+        models_unread=unread,
+        refused=refused_configuration(),
     )
 
 

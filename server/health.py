@@ -139,6 +139,7 @@ def _health_provider_fields(
     from server.workers import leader as _leader
 
     fake_embedding = no_semantic_embedder()
+    sealed_unread = provider_runtime.sealed_configuration_unread()
     fake_llm = llm_is_fake()
     provider_status = provider_health.status()
     probed_dim = effective_embedding_dim()
@@ -192,6 +193,10 @@ def _health_provider_fields(
             stale_participants=provider_barrier.stale_participants(),
             carry_pinned=tuple(rmt_carry.pinned_overdue()),
             refused_configuration=provider_runtime.refused_configuration(),
+            # Unknown while the committed configuration is held sealed, as the doctor
+            # grades it: the process started, and that configuration may serve instead.
+            models_served=None if sealed_unread else True,
+            models_unread=sealed_unread,
             # A saved configuration's embedder that cannot embed is named as the doctor
             # names it: the environment's key does not replace one it saves empty.
             saved_embedder=applied_saved_embedder(),

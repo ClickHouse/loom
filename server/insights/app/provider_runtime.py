@@ -204,8 +204,8 @@ def apply_configuration(setup: ProviderSetupInput) -> None:
 def committed_setup(active: dict[str, Any]) -> ProviderSetupInput | None:
     """The setup of the committed configuration `active`, opened from its envelope; None
     for a reset to the environment's. A RuntimeError where the server refuses to start on
-    it: an envelope LOOM_JWT_SECRET (or LOOM_JWT_SECRET_PREVIOUS) does not open, or a reset
-    whose embedding space differs from the environment's. SealingUnavailable for an
+    it: an envelope no root this process holds opens, or a reset whose embedding space
+    differs from the environment's. SealingUnavailable for an
     envelope sealed under a sealing root the key manager has not unwrapped in this process.
     The load, `served_settings` and the boot's embedder check before enrolling
     (`boot.require_embedder_before_enrolling`) read it."""
@@ -230,6 +230,15 @@ def sealed_configuration_held() -> str:
     applies it once the root opens, so which embedder serves is not known before; the
     boot's embedder check after the load (`boot.require_embedder`) skips meanwhile."""
     return _sealed_held
+
+
+def sealed_configuration_unread() -> str:
+    """Why which configuration serves is not known here while the committed one is held
+    sealed (`sealed_configuration_held`), as `loom doctor` words it; '' otherwise.
+    `/v1/health` and `ops.health` grade the embedder as the doctor grades that answer: a
+    process held so has started, and the saved configuration may serve another
+    embedder once it opens."""
+    return str(SealingUnavailable()) if _sealed_held else ""
 
 
 def _hold_admission(config_id: str, refusal: str = "") -> None:

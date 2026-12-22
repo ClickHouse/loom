@@ -212,6 +212,40 @@ def test_ops_health_reports_an_embedder_that_cannot_embed_with_its_problems_fix(
     assert "sets LOOM_EMBEDDING_MODEL" not in check.detail + check.repair
 
 
+@pytest.mark.parametrize("held", [False, True], ids=["applied", "held-sealed"])
+def test_ops_health_reads_a_configuration_held_sealed_as_unread(
+    monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """While the committed configuration is held sealed, the line says search by meaning
+    is not checked, naming why which configuration serves is not known, with the fix of
+    the environment's embedder problem `/v1/health` lists, as the doctor's line does for
+    that answer. Fails with the line graded on the environment's embedder alone."""
+    import server.core.ch as ch_module
+    from server.core.secrets_at_rest import SealingUnavailable
+    from server.insights.app import provider_runtime
+
+    monkeypatch.setattr(settings, "extraction_queue_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
+    monkeypatch.setattr(settings, "embedding_provider", "")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr("server.llm.gateway.keyless", lambda: False)
+    monkeypatch.setattr(provider_runtime, "_sealed_held", "c2" if held else "")
+    monkeypatch.setattr(ch_module, "get_client", lambda: _OpsCH())
+
+    out = asyncio.run(ops_mod.handle_ops_health(OpsHealthInput(org="o")))
+
+    [check] = [c for c in out.checks if c.name == "session_search"]
+    if held:
+        assert (check.status, check.detail, check.repair) == (
+            "warn",
+            "not checked: session search by meaning — which model configuration serves "
+            f"could not be read: {SealingUnavailable()}",
+            "see the problem:embedder_key_missing line",
+        )
+    else:
+        assert check.detail.startswith("unavailable: session search by meaning — ")
+
+
 @pytest.mark.parametrize("llm", [True, False], ids=["with-llm", "embedding-only"])
 def test_ops_health_names_the_saved_configuration_its_server_applied(
     monkeypatch: pytest.MonkeyPatch, apply_saved_configuration: Callable[..., None], llm: bool
@@ -293,7 +327,7 @@ async def test_where_a_saved_configuration_serves_its_embedder_decides_the_gap(
         )
         assert gap.repair == problem.fix
     [unopened] = await ops_mod.session_search_checks(_CH(), models_served=False)
-    assert (unopened.status, unopened.detail, unopened.repair) == ("warn", *ops_mod.unopened_gap())
+    assert (unopened.status, unopened.detail, unopened.repair) == ("warn", *ops_mod.UNOPENED_GAP)
     [unread] = await ops_mod.session_search_checks(_CH(), models_served=None)
     assert (unread.name, unread.status) == ("session_search", "warn")
     assert unread.detail == (
@@ -323,7 +357,7 @@ async def test_the_fake_embedders_gap_follows_which_configuration_serves(
     [saved] = await ops_mod.session_search_checks(_CH(), models_served=False, saved_embedder=embeds)
     assert (saved.status, saved.detail) == ("ok", _BY_MEANING)
     [unopened] = await ops_mod.session_search_checks(_CH(), models_served=False)
-    assert (unopened.status, unopened.detail, unopened.repair) == ("warn", *ops_mod.unopened_gap())
+    assert (unopened.status, unopened.detail, unopened.repair) == ("warn", *ops_mod.UNOPENED_GAP)
     [unread] = await ops_mod.session_search_checks(_CH(), models_served=None)
     assert (unread.status, unread.detail) == (
         "warn",

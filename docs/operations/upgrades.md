@@ -376,9 +376,10 @@ Every Loom server and workers process refuses to boot when the embedder it serve
 key it does not have: `text-embedding-3-*` without `OPENAI_API_KEY` (and no keyless
 inference gateway), or `gemini-embedding-001` without `GEMINI_API_KEY` or
 `GOOGLE_API_KEY`, neither in its environment nor in the configuration saved in Settings →
-Models & keys, except while the gateway check refuses the saved configuration, whose hold
-stops model work. The Helm chart's default embedder is `text-embedding-3-large`. An older
-build served such a process with the fake n-gram embedder and wrote its vectors under
+Models & keys, except while model work is held: the gateway check refuses the saved
+configuration, or the key manager has not unwrapped the sealing root it is sealed under.
+The Helm chart's default embedder is `text-embedding-3-large`. An older build served such
+a process with the fake n-gram embedder and wrote its vectors under
 `fake-ngram-<LOOM_EMBEDDING_DIM>`, while its code-index reads asked for the configured
 model's label and found none of them
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 683).
