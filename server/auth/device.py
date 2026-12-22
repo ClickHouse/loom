@@ -412,9 +412,13 @@ async def device_approve(request: Request) -> Response:
         ):
             return _expired_page()
         via = Via.from_session(device)
-        # The org connection it signed in through may have changed since: then it mints nothing.
+        # The org connection it signed in through may have changed since: then it mints
+        # nothing, and is saved denied with no token. So is a record whose IdP token does
+        # not open. A rotated root secret leaves none here: the user code that finds the
+        # record is keyed with that secret.
         if approved and (
-            await scim.refuses_subject(
+            device.get("upstream_lost")
+            or await scim.refuses_subject(
                 device["subject"],
                 org=device["org"],
                 verified_email=device.get("verified_email", ""),

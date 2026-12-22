@@ -904,6 +904,17 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_setting="knowledge_source_sync_max_pass_seconds",
     ),
     _Worker(
+        "knowledge_source_probes",
+        "server.knowledge.workers.source_probes",
+        "knowledge_source_sync_enabled",
+        # A fixed pass interval: each pass reads source_probe_interval_seconds, which a
+        # runtime update changes, and probes the sources it makes due; it reads the
+        # candidates only once one of them can be due.
+        60,
+        # probes start for 45 s and each ends within the probe timeout's ceiling
+        max_pass_attr="MAX_PASS_S",
+    ),
+    _Worker(
         "knowledge_source_retire",
         "server.knowledge.workers.source_retirements",
         None,
@@ -1563,6 +1574,12 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.knowledge.app.store_check.run_lane",
     ),
     "knowledge_source_requests": _picks("server.knowledge.app.source_requests.run_once"),
+    # probes upstreams with an org's credentials: the pass takes `refused`, and each source
+    # is checked with org_registry.takes_work when the candidates are read
+    "knowledge_source_probes": _picks(
+        "server.knowledge.app.scheduled_probes.run_once",
+        "server.knowledge.app.scheduled_probes._candidates",
+    ),
     "knowledge_vector_index": _picks("server.core.vectors.index.build.run_once"),
     "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),
     "memory_vector_index": _picks("server.core.vectors.index.build.run_once"),
