@@ -928,21 +928,28 @@ async def test_a_clickhouse_that_records_another_authority_refuses_before_its_ro
 
 
 @pytest.mark.asyncio
-async def test_under_postgres_an_unreachable_postgres_leaves_the_check_to_its_load(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize(
+    ("raised", "logged"),
+    [("unreachable", "PostgresUnavailableError status 503"), ("malformed DSN", "ValueError")],
+)
+async def test_under_postgres_an_unreadable_postgres_leaves_the_check_to_its_load(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, raised: str, logged: str
 ) -> None:
     """Without the step record, which store holds the rows is unknown: as for ClickHouse
     rows that cannot be read, `require_embedder` decides once the configuration loads, and
     `start_postgres` refuses a Postgres that does not answer. The unread rows are logged
-    with the error's type, never its text, which can quote the DSN's password. Here the
-    deployment check passes, as where ClickHouse records none."""
+    with the error's type and status, never its text, which a malformed DSN's error can
+    fill with its password. Here the deployment check passes, as where ClickHouse records
+    none."""
     from server.core import mode_steps, pg
 
     monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
     reads = _postgres_holding(monkeypatch, copied=False, postgres=[])
 
     async def open_steps(steps: list[str]) -> list[str]:
-        raise pg.PostgresUnavailableError("postgresql://loom:hunter2@pg/loom did not answer")
+        if raised == "unreachable":
+            raise pg.PostgresUnavailableError("Postgres did not answer")
+        raise ValueError("invalid DSN: postgresql://loom:hunter2@pg/loom")
 
     monkeypatch.setattr(mode_steps, "open_steps", open_steps)
     with caplog.at_level(logging.WARNING, logger=boot.__name__):
@@ -950,7 +957,7 @@ async def test_under_postgres_an_unreachable_postgres_leaves_the_check_to_its_lo
     assert reads == ["deployment"]
     assert [r.getMessage() for r in caplog.records if r.name == boot.__name__] == [
         "embedder check before enrolling: saved configurations unread "
-        "(PostgresUnavailableError status 503); the check after enrolling decides"
+        f"({logged}); the check after enrolling decides"
     ]
 
 

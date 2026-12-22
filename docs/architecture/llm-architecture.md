@@ -70,14 +70,14 @@ Settings → Models & keys or in the environment, raises `EmbedderKeyMissing`, a
 `PROVIDER_REFUSED`; an OpenAI model behind a keyless inference gateway needs none. Nothing
 else is built in its place. `boot.require_embedder` runs right after the saved
 configuration loads, in the server's lifespan and in the workers child, so such a process
-refuses to start and logs the key; it refuses a `local` model without `fastembed` the same
-way (`local_embedder_extra_missing` in `/v1/health` and `loom doctor`). Where it applied a
-saved configuration, with an LLM in it or without one (`settings.dashboard_embedding()`),
-the refusal, an embedding call's `EmbedderKeyMissing` (in a server and in an embedding
-command such as `loom reembed`), `/v1/health` and the `session_search` line of
-`ops.health` name that configuration with the cause and fix `loom doctor` prints
-(`embedder.applied_saved_embedder`), as the environment's key does not replace a key it
-saves empty.
+refuses to start and names the missing key; it refuses a `local` model without `fastembed`
+the same way (`local_embedder_extra_missing` in `/v1/health` and `loom doctor`). Where it
+applied a saved configuration, with an LLM in it or without one
+(`settings.dashboard_embedding()`), the refusal, an embedding call's `EmbedderKeyMissing`
+(in a server and in an embedding command such as `loom reembed`), `/v1/health` and the
+`session_search` line of `ops.health` name that configuration with the cause and fix
+`loom doctor` prints (`embedder.applied_saved_embedder`), as the environment's key does
+not replace a key it saves empty.
 
 Where the environment's embedder cannot embed, the server reads the configurations before
 it enrolls as a provider participant and refuses there with what
