@@ -409,9 +409,10 @@ An answer names the call that reads more in a `next`, which a client makes as it
   never parked: one live handle holds them, each under the namespace of its source, and `cut.next_live` is the
   `live.query` call that pages it (`loom_query` on a `context` connection, through `loom_op` where that routes it). Live
   hits continue through `cut.next_live` until the handle expires (`LOOM_LIVE_HANDLE_TTL_S`, 900 seconds by default), and
-  only the caller who made the cut reads it. A cut whose handle is not stored, past the org's handle bytes or on a
-  failed write, keeps its counts with no `cut.next_live`, and its `degraded` says so (`<op>: live_handle_unstored`)
-  ([live queries](live-queries.md#handles-from-a-search)).
+  only the caller who made the cut reads it. A cut whose handle is not stored, past the org's handle bytes
+  (`LOOM_LIVE_HANDLE_MAX_BYTES_PER_ORG`), while the fleet is still upgrading, when the write fails, or when no hit's
+  source names a namespace the handle can file it under, keeps its counts with no `cut.next_live`, and its `degraded`
+  says so (`<op>: live_handle_unstored`) ([live queries](live-queries.md#handles-from-a-search)).
 - `memory.cut.next`: `memory.search` ranked more hits than the memory section served. Its page continues the home
   search alone (`sections: ["memory"]`) and counts its matches only.
 - `knowledge.cut.next`: a search [ordered by date](#an-empty-query-and-the-order-by-date) found more documents than

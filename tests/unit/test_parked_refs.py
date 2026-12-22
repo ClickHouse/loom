@@ -600,8 +600,8 @@ async def test_live_hits_a_cut_left_out_are_stored_as_one_handle_of_the_callers(
     """Each left-out live hit is a row filed under its source's namespace, ranked by its
     place in the answer's live list and of the `external` class its page is fenced by, in
     a handle only the caller's principal set pages; the call that pages it is `live.query`
-    over that handle, within the search's budget and as a table when the search asked for
-    one."""
+    over that handle, within the search's budget and as objects though the search asked
+    for a table, since every build of a rolling upgrade fences a page of objects."""
     from server.settings import settings
 
     hits = [
@@ -620,7 +620,6 @@ async def test_live_hits_a_cut_left_out_are_stored_as_one_handle_of_the_callers(
             "offset": 0,
             "limit": 3,
             "reply_chars": 2_000,
-            "format": "table",
         },
     )
     [stored] = stored_handles

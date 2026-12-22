@@ -550,21 +550,26 @@ class _Fit:
         )
 
     async def next_call(
-        self, dropped: list[Any], kept: int, clipped: int | None = None
+        self, items: list[Any], is_live: Sequence[bool], k: int, clipped: int | None = None
     ) -> NextCall | None:
-        """The call that reads what a cut leaves out after the first `kept` items, the last
-        clipped to `clipped` characters when it was: a parker's, else the resume's; rows
-        have none. An answer continued by offset reads on inside a clipped item."""
-        if self.shape.kind == "rows":
+        """The call that reads the stored items a cut that keeps the first `k` of `items`
+        leaves out, `is_live` marking the live ones, the last kept clipped to `clipped`
+        characters when it was: a parker's, given those items and the count of stored items
+        kept, else the resume's from that count. Rows have none, and nor has a cut that
+        leaves out live items alone, which only `next_live` reads. An answer continued by
+        offset reads on inside a clipped item."""
+        stored = [item for item, live in zip(items[k:], is_live[k:], strict=True) if not live]
+        if self.shape.kind == "rows" or (not stored and any(is_live[k:])):
             return None
+        kept = k - sum(is_live[:k])
         if self.park is not None:
-            return await self.park(dropped, kept)
+            return await self.park(stored, kept)
         if self.offset is not None:
             if clipped is not None:
                 return self.replay_from(
                     self.offset.items_at, self.offset.resumed.item_offset + clipped
                 )
-            return self.replay_from(self.offset.items_at + kept) if dropped else None
+            return self.replay_from(self.offset.items_at + kept) if stored else None
         if callable(self.shape.resume):
             return self.shape.resume(self.args, self.result, kept)
         return None
@@ -1093,23 +1098,19 @@ async def _cut_items(
     (`CUT_NEXT_DROPPED`), and is not tried again by the cut's later steps."""
     payload = _shortened(fit, lists, items, k, clipped is not None)
     cut = Cut(reason=fit.reason, dropped=len(items) - k, clipped=None if clipped is None else 1)
-    stored = [item for item, flag in zip(items[k:], is_live[k:], strict=True) if not flag]
-    live_left_out = len(items) - k - len(stored)
-    kept_stored = k - sum(is_live[:k])
     next_call = next_live = None
-    if stored or not live_left_out:
-        if fit.park is None:
-            next_call = await fit.next_call(stored, kept_stored, clipped)
-        elif fit.park_error is None:
-            try:
-                next_call = await fit.next_call(stored, kept_stored, clipped)
-            except Exception as e:  # noqa: BLE001 — a failed page store must not fail the cut reply
-                log.warning("%s reply cut page not stored (fail-open): %s", fit.op, e)
-                fit.park_error = e
+    if fit.park is None:
+        next_call = await fit.next_call(items, is_live, k, clipped)
+    elif fit.park_error is None:
+        try:
+            next_call = await fit.next_call(items, is_live, k, clipped)
+        except Exception as e:  # noqa: BLE001 — a failed page store must not fail the cut reply
+            log.warning("%s reply cut page not stored (fail-open): %s", fit.op, e)
+            fit.park_error = e
     if fit.park_error is not None:
         payload = degradations.noted(payload, fit.op, CUT_NEXT_DROPPED, fit.park_error)
     else:
-        next_live = fit.live_placeholder(live_left_out)
+        next_live = fit.live_placeholder(sum(is_live[k:]))
     return fit.with_cut(payload, cut, next_call, next_live), cut
 
 
@@ -1176,7 +1177,7 @@ async def _least_reply(
     cut = Cut(reason=fit.reason, dropped=len(flat) - 1, clipped=None if key is None else 1)
     next_call, next_live = fit.placeholders(is_live, 1)
     if fit.park is None:
-        next_call = await fit.next_call(flat[1:], 1, None if key is None else 0)
+        next_call = await fit.next_call(flat, is_live, 1, None if key is None else 0)
     return fit.measure.whole(fit.with_cut(payload, cut, next_call, next_live))
 
 

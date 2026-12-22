@@ -1002,7 +1002,7 @@ async def _plan(
     """`out` with each call that read rows filled in, fitted to the reply budget.
 
     A call's need is what its rows add to the reply, from the sizes measured as they were
-    read and, for a reply sent fenced, what the fence adds to each (`_fence_sizes`). The
+    read and, for a reply sent fenced, what the fence adds to each (`_add_fences`). The
     reply with no rows at all (the skeleton) is measured once, with each call that can
     store its rows answered as a cut whose handle and `next` are as long as any it is
     given, so the cuts never take the reply past the budget, and with the line that says
@@ -1022,18 +1022,16 @@ async def _plan(
         for d in done:
             d.inline = len(d.table.rows)
         return await asyncio.to_thread(_fill, out, done, reason)
-    fenced = False
     for d in done:
         if d.fmt == "csv":
             sizes = await asyncio.to_thread(formats.row_sizes, d.table, d.fmt, d.constants)
         else:
             sizes = formats.row_sizes(d.table, d.fmt, d.constants)
-        # A csv text names no class, so the transport sends it as written.
-        if budget.fences_copied_text and d.fmt != "csv":
-            if fences := await asyncio.to_thread(_fence_sizes, d):
-                sizes = [size + fence for size, fence in zip(sizes, fences, strict=True)]
-                fenced = True
         d.prefix = list(itertools.accumulate(sizes, initial=0))
+    fenced = False
+    # A csv text names no class, so the transport sends it as written.
+    if budget.fences_copied_text and (sent := [d for d in done if d.fmt != "csv"]):
+        fenced = await asyncio.to_thread(_add_fences, sent, budget.chars)
     # The transport names what set every budget it binds; one that names nothing is the
     # call's, never a planner that raises.
     bound_by = budget.bound_by or "call"
@@ -1109,23 +1107,39 @@ def _measure(out: LiveQueryOutput, budget: ReplyBudget, *, noted: bool = False) 
     return units.reply_chars(payload) + note
 
 
-def _fence_sizes(d: _Done) -> list[int]:
-    """The characters the transport's fence (`prompt_fence.fence_untrusted`) adds to each
-    of `d`'s rows as its answer writes them; [] when it fences no cell of the call."""
-    rendered = formats.render(d.table, d.fmt, len(d.table.rows), d.constants)
-    # The cells a table's fence reads, as `_entry` writes them.
-    cells = {
-        "columns": list(d.table.columns),
-        "constants": rendered.constants,
-        "rows": rendered.rows,
-    }
-    fenced, count = prompt_fence.fence_untrusted(cells, prompt_fence.new_nonce())
-    if not count:
-        return []
-    return [
-        0 if new is row else units.reply_chars(new) - units.reply_chars(row)
-        for new, row in zip(fenced["rows"], rendered.rows, strict=True)
-    ]
+def _add_fences(done: Sequence[_Done], chars: int) -> bool:
+    """Add to each call's row sizes (`_Done.prefix`) what the transport's fence
+    (`prompt_fence.fence_untrusted`) adds to its rows as its answer writes them; whether
+    it fences a cell of any call. A fence only adds, so a row whose unfenced prefix passes
+    `chars` is never inlined and keeps its unfenced size: only the rows before it are
+    written and fenced to be measured, and always the first, whose size a refusal names.
+    A call whose rows can hold no fenced cell (`prompt_fence.may_fence_rows`) is not
+    written at all."""
+    fenced = False
+    for d in done:
+        reach = max(1, bisect.bisect_right(d.prefix, chars) - 1)
+        names = [name for name, _ in d.table.columns]
+        held = itertools.islice(d.table.rows, reach)
+        if not d.table.rows or not prompt_fence.may_fence_rows(names, held):
+            continue
+        rendered = formats.render(d.table, d.fmt, reach, d.constants)
+        # The cells a table's fence reads, as `_entry` writes them.
+        cells = {
+            "columns": list(d.table.columns),
+            "constants": rendered.constants,
+            "rows": rendered.rows,
+        }
+        out, count = prompt_fence.fence_untrusted(cells, prompt_fence.new_nonce())
+        if not count:
+            continue
+        fenced = True
+        adds = (
+            0 if new is row else units.reply_chars(new) - units.reply_chars(row)
+            for new, row in zip(out["rows"], rendered.rows, strict=True)
+        )
+        added = list(itertools.accumulate(adds, initial=0))
+        d.prefix = [size + added[min(k, reach)] for k, size in enumerate(d.prefix)]
+    return fenced
 
 
 def _fill(

@@ -900,7 +900,7 @@ One approved live operation, named as a catalogue hit shows it:
 <!-- example: tool=loom_query toolset=context -->
 
 ```json
-{ "calls": [{ "op": "team/shop-db/orders_by_day", "params": { "since": "now-1d" } }] }
+{ "calls": [{ "op": "analytics/events/errors_by_service", "params": { "start": "now-1d" } }] }
 ```
 
 On a union an option that neither roster's `loom_search` lists stays hidden, and is
@@ -956,9 +956,9 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 | `readonly`, `standard`                         |    47 |  53,172 |  53.2 | 13,293 |
 | `assistant`, `standard`                        |    36 |  57,103 |  57.1 | 14,275 |
 | `all`, `standard`                              |    80 | 113,757 | 113.8 | 28,439 |
-| `context`, `standard`                          |     4 |  11,878 |  11.9 |  2,969 |
-| `core+context`, `standard`                     |    11 |  28,233 |  28.2 |  7,058 |
-| `coding+context`, `standard`                   |    26 |  50,167 |  50.2 | 12,541 |
+| `context`, `standard`                          |     4 |  11,886 |  11.9 |  2,971 |
+| `core+context`, `standard`                     |    11 |  28,241 |  28.2 |  7,060 |
+| `coding+context`, `standard`                   |    26 |  50,175 |  50.2 | 12,543 |
 
 `compact` and `full` keep a roster's tools and change the schemas. On the toolsets
 without a `compact` row, `compact` is `atomic` 17,423 bytes, `tasks` 14,165,
@@ -984,7 +984,7 @@ What selects the array:
   `loom_code_symbol`, `loom_code_callers`, `loom_code_grep`, `loom_code_enclosing`,
   `loom_code_outline` and `loom_code_context_pack` to `core`. `all` becomes 98 tools,
   138,107 bytes, 34,526 tokens, `readonly` 64 tools, 75,957 bytes, 18,989 tokens, and
-  `core+context` 19 tools, 42,098 bytes, 10,524 tokens. `coding` and `tracker` already
+  `core+context` 19 tools, 42,106 bytes, 10,526 tokens. `coding` and `tracker` already
   list their code tools, and `context` alone lists none.
 - `LOOM_MCP_CODE_UPLOAD_TOOLS=true` adds `loom_code_scip_ingest` and
   `loom_code_scip_status` to `all` when code tools are listed (100 tools, 139,142

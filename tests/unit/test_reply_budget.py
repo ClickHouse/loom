@@ -1396,6 +1396,26 @@ async def test_every_stored_item_before_live_items_is_measured_without_the_store
     assert fitted.payload["results"] == _hits(2, 30) and "next" not in fitted.payload["cut"]
 
 
+async def test_a_least_reply_without_a_parker_names_no_next_for_live_items_alone():
+    """Fails when the least reply a refusal names counts a `next` the cut never names:
+    without a parker, the cut that keeps the one stored item, clipped, before live items
+    leaves out live items alone and names no resume call, so the least is that reply."""
+    resumed = NextCall(op="search.query", arguments={"cursor": "c" * 400})
+    shape = dataclasses.replace(LIVE, resume=lambda args, result, kept: resumed)
+    payload = {"results": _hits(1, 5_000), "live": {"results": _live(3)}}
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        await _fit(payload, 20, shape, op="search.query")
+    least = {
+        "results": [{"key": "k00", "content": CLIP_MARKER}],
+        "live": {"results": []},
+        "truncated": True,
+        "cut": {"reason": "reply_budget", "dropped": 3, "clipped": 1},
+    }
+    assert refused.value.extra["min_reply_chars"] == HTTP_MEASURE.whole(least) + MIN_MARGIN_CHARS
+    fitted = await _fit(payload, 2_000, shape, op="search.query")
+    assert "next" not in fitted.payload["cut"] and fitted.payload["cut"]["clipped"] == 1
+
+
 async def test_a_connection_that_cannot_page_a_live_handle_stores_none():
     """A connection whose listing reaches no `live.query` gets no `next_live`, and no
     handle is stored for it: the cut counts the live items as not held."""

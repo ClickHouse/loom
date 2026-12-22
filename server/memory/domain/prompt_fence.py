@@ -36,7 +36,7 @@ import hashlib
 import hmac
 import re
 import secrets
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Any, Final
 
 from server.core.ifc import UNTRUSTED_CLASSES
@@ -237,6 +237,17 @@ def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
     class. Pure: a part that fences nothing is the same object, and only the containers
     above a fenced field are copied."""
     return _fence(value, nonce, False, "")
+
+
+def may_fence_rows(names: Collection[str], rows: Iterable[Sequence[Any]]) -> bool:
+    """Whether `fence_untrusted` can fence a cell of `rows`, items with the fields `names`
+    in that order, held under no untrusted record and written as objects or as a table: a
+    field names the item's class or is fenced on an item of any class
+    (`UNTRUSTED_ANY_CLASS_FIELDS`), or a cell holds a record or a list, which can name
+    either. False when fencing them changes nothing."""
+    if "source_class" in names or not UNTRUSTED_ANY_CLASS_FIELDS.isdisjoint(names):
+        return True
+    return any(isinstance(cell, Mapping | list | tuple) for row in rows for cell in row)
 
 
 def _fence(value: Any, nonce: str, untrusted: bool, under: str) -> tuple[Any, int]:

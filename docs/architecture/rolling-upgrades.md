@@ -14937,12 +14937,11 @@ in ClickHouse as before.
      handles N stored stay readable by N-1 until their TTL drops them, and erasure covers
      them as rule 591 says. Each row of such a handle holds its hit's `source_class`,
      `external`, and N fences each row's title and excerpt on the `loom_query` page, in
-     objects or in a table, and plans the page against its budget fenced. N-1 fences a
-     page of objects the same way, but reads a `live.query` table's columns, [name, type]
-     pairs, as no table: an N-1 replica serves a `format: table` page of such a handle
-     unfenced until every replica runs N. N-1 plans a page of objects unfenced too, so
-     over MCP one that fills its budget can come out over it there and be refused with
-     `reply_budget_too_small`; the same call served by N answers.
+     objects or in a table, and plans the page against its budget fenced. The
+     `cut.next_live` call pages objects whatever the search's `format`, which N-1 fences
+     the same way. N-1 plans a page of objects unfenced, so over MCP one that fills its
+     budget can come out over it there and be refused with `reply_budget_too_small`; the
+     same call served by N answers.
      `tests/unit/test_reply_budget.py`, `tests/unit/test_parked_refs.py`,
      `tests/unit/test_untrusted_fence.py` and `tests/unit/test_tool_names_unique.py`
      check N's side, and the mixed-version gate checks the listing and the former name

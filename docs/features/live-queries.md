@@ -384,21 +384,24 @@ A `search.query` or `knowledge.search` reply cut to its budget never parks the l
 it leaves out with the rest: it stores them as one handle and names, in `cut.next_live`,
 the page read that returns them,
 `{"org": ..., "handle": ..., "offset": 0, "limit": <every row>}`, with the search's
-`reply_chars` when it sent one and `"format": "table"` when it asked for tables. Each row
-is one hit: `rank` (its place in the answer's live list), `id`, `title`, `url`,
-`provider`, `content`, `source_class`, `source_namespace` and `source_name`. Its
-`source_class` is `external`, so an MCP reply fences each row's title and excerpt as the
-search reply does ([copied text](provenance.md#copied-text-reaching-a-model)), in rows of
-objects or in a table. Such a page is fitted to its budget as it is sent, fences and the
-line before the text that says what they mean included, so the call `cut.next_live` names
-answers within the search's `reply_chars`. Rows are filed under the namespace of each
-hit's source, so a page lists one namespace's rows before the next and `rank` gives the
-answer's order. The handle lives `live_handle_ttl_s` seconds, under the caller's identity
-and principal set, and a namespace or user erasure deletes its rows as any handle's. Past
-`live_handle_max_bytes_per_org`, while the fleet is still upgrading, or when the handle's
-write fails, the cut keeps its counts with no `cut.next_live`, and its `degraded` says so
-(`<op>: live_handle_unstored`). On an MCP connection whose tools reach no `live.query`,
-the cut keeps its counts with no `cut.next_live` and stores no handle.
+`reply_chars` when it sent one. It pages objects whatever the search's `format`; a later
+page read may send `"format": "table"`. Each row is one hit: `rank` (its place in the
+answer's live list), `id`, `title`, `url`, `provider`, `content`, `source_class`,
+`source_namespace` and `source_name`. Its `source_class` is `external`, so an MCP reply
+fences each row's title and excerpt as the search reply does
+([copied text](provenance.md#copied-text-reaching-a-model)), in rows of objects or in a
+table. Such a page is fitted to its budget as it is sent, fences and the line before the
+text that says what they mean included, so the call `cut.next_live` names answers within
+the search's `reply_chars`. Rows are filed under the namespace of each hit's source, so a
+page lists one namespace's rows before the next and `rank` gives the answer's order. The
+handle lives `live_handle_ttl_s` seconds, under the caller's identity and principal set,
+and a namespace or user erasure deletes its rows as any handle's. Past
+`live_handle_max_bytes_per_org`, while the fleet is still upgrading, when the handle's
+write fails, or when no hit's source names a namespace the handle can file it under (an
+`@me` source of a caller who is not an end user), the cut keeps its counts with no
+`cut.next_live`, and its `degraded` says so (`<op>: live_handle_unstored`). On an MCP
+connection whose tools reach no `live.query`, the cut keeps its counts with no
+`cut.next_live` and stores no handle.
 
 ## Reduce a result
 

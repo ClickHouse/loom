@@ -801,7 +801,7 @@ CORE_CODE_CEILING = 8_769
 # 1,800, and the listing may reach its parent's ceiling less the parent's own `loom_search`
 # and `loom_op` (1,242 and 223 tokens on core, 877 and 216 on coding), plus the whole
 # context listing and 200 for the union. The texts measure `loom_search` at 1,232 tokens on
-# `context` and 1,544 on `core+context`, `loom_fetch` at 635, `loom_query` at 870 and
+# `context` and 1,544 on `core+context`, `loom_fetch` at 635, `loom_query` at 872 and
 # `loom_op` at 230 and 228.
 CONTEXT_CEILING_END = 3_500
 CONTEXT_SEARCH_END = 1_600

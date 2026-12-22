@@ -150,7 +150,7 @@ LIVE_HIT_COLUMNS: Final = (
     "source_name",
 )
 # The arguments of a cut search that the read of its live handle repeats (`live_next`).
-_LIVE_CONTINUED: Final = frozenset({"org", "reply_chars", "format"})
+_LIVE_CONTINUED: Final = frozenset({"org", "reply_chars"})
 # The call arguments a parked list leaves out: the page itself, and the budget, which each
 # page call sends again.
 _NOT_CONTINUED: Final = frozenset({"page", "reply_chars"})
@@ -736,16 +736,16 @@ def _live_namespace(auth: AuthInfo | None, org: str, named: str) -> str:
 
 def live_next(call: Mapping[str, Any], handle: str, rows: int) -> NextCall:
     """The `live.query` call that reads the `rows` rows of the live handle `handle`, for the
-    search whose arguments as sent are `call`: all of them, in its org, within its
-    `reply_chars` when it sent one, and as a table when it asked for tables. The parker and
-    the transport's placeholder (`reply_budget`) both build it here."""
+    search whose arguments as sent are `call`: all of them, in its org and within its
+    `reply_chars` when it sent one. It pages objects, the default, whatever the search's
+    `format`: each build of a rolling upgrade fences a page of objects by its rows' class
+    (rolling upgrades, rule 657). The parker and the transport's placeholder
+    (`reply_budget`) both build it here."""
     arguments: dict[str, Any] = {"handle": handle, "offset": 0, "limit": rows}
     if org := call.get("org"):
         arguments = {"org": org, **arguments}
     if (reply_chars := call.get("reply_chars")) is not None:
         arguments["reply_chars"] = reply_chars
-    if call.get("format") == "table":
-        arguments["format"] = "table"
     return NextCall(op="live.query", arguments=arguments)
 
 

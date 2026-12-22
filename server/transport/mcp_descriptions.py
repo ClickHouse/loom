@@ -3146,8 +3146,8 @@ CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "rows read at as_of; cite the operation and as_of with a figure.\n"
         "LIMITS: calls at most {calls_max}; a call's rows at most {result_mib} MiB; a handle "
         "lasts at most {handle_ttl_s} s; past the reply budget, follow a call's cut.next.\n"
-        'EXAMPLE: {"calls": [{"op": "team/shop-db/orders_by_day", "params": {"since": '
-        '"now-1d"}}]}'
+        'EXAMPLE: {"calls": [{"op": "analytics/events/errors_by_service", "params": '
+        '{"start": "now-1d"}}]}'
     ),
 }
 
