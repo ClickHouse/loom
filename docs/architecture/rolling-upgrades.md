@@ -14168,7 +14168,7 @@ in ClickHouse as before.
      gate checks the refusal while N-1 serves, N-1's copy, N's decision and the read once
      N-1 stops.
 
-632. **People list, revoke and renew their consents** (no migration): `delegation.list` and
+633. **People list, revoke and renew their consents** (no migration): `delegation.list` and
      `delegation.revoke` read and write `loom.delegation_consents`, which N-1 reads, and
      N-1 answers both ops 404. A revoke writes its revocation, which every replica's
      revocation list reads within `jwt_revocation_cache_ttl_seconds`, before the consent's
@@ -14327,10 +14327,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the migration);
 - this build answers a signed-in person's `delegation.list` with their consents, none
   there, and a base build that does not declare the op answers it 404
-  (`delegation_list_across`, rule 632; skipped where the base build declares it);
+  (`delegation_list_across`, rule 633; skipped where the base build declares it);
 - a consent the person revokes through this build stops a base build taking a token
   whose parents name it within the `effective_within_s` the revoke answers
-  (`consent_revoke_across`, rule 632);
+  (`consent_revoke_across`, rule 633);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and
