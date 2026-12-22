@@ -4158,7 +4158,7 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.oauth_state": (
         "registered OAuth clients, sessions' refresh grants (who signed in, to which "
-        "namespaces, an identity provider token sealed with the root secret, optional "
+        "namespaces, a sealed identity provider token, optional "
         "verified sign-in email metadata) and owed revocations; swept past expiry, no "
         "memory content."
     ),
@@ -4179,8 +4179,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "they are deleted with the org."
     ),
     "loom.signing_keys": (
-        "token signing keys sealed with the root secret, and the root secret's own record; "
-        "no tenant data."
+        "sealed token signing keys and the signing root's own record; no tenant data."
+    ),
+    "loom.audit_keys": (
+        "Ed25519 audit keys, the private part sealed; deployment-wide, no subject data."
     ),
     "loom.tenancy": (
         "the orgs this cell holds, by name and since when; no memory content, and kept "

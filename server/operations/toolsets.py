@@ -509,22 +509,26 @@ MCP_TOOLSETS: tuple[str, ...] = (
 # CURATED_TOOLSETS and NOT a value of the `op_toolsets` catalogue facet — it is
 # a URL-selected view for a read-only registration, not a membership tier.
 # Ops MCP serves through a hand-written synthetic descriptor listed on every
-# toolset instead of the registry-derived one: the transport's listing skips
-# their registry entry (the synthetic descriptor carries the tool name, text
-# and schema clients already hold). The curated rosters above name only
-# registry-listed ops; `op_toolsets` counts these on every listing.
+# toolset but `assistant` instead of the registry-derived one: the transport's
+# listing skips their registry entry (the synthetic descriptor carries the tool
+# name, text and schema clients already hold). The curated rosters above name only
+# registry-listed ops; `op_toolsets` counts these on every listing. The assistant
+# listing lists an op of its roster from its registry entry.
 SYNTHETIC_TOOL_OPS: frozenset[str] = frozenset({"search.query"})
 
 # `assistant` is the connection a chat client investigates Loom through on a person's
-# behalf: a small fixed set of reads, and nothing else is callable on it (`loom_op` and
-# `loom_search` included), whatever the token would allow. It is not a curated roster:
-# it never joins a `+` union, since a union would add another roster's writes. It carries
-# the plane searches: `memory.search`, which the other listings hide in favour of
-# `loom_search`, and `knowledge.search`, which the curated listings leave to `loom_op`.
-# An investigation needs one plane's results at a time. On it every call
+# behalf: a small fixed set of reads, and nothing else is callable on it (`loom_op`
+# included), whatever the token would allow. It is not a curated roster: it never joins
+# a `+` union, since a union would add another roster's writes. It carries the plane
+# searches: `memory.search`, which the other listings hide in favour of `loom_search`,
+# and `knowledge.search`, which the curated listings leave to `loom_op`, for one plane's
+# results at a time. It also carries `search.query`, listed as its tool `loom_search`
+# with the op's registry schema, the read an answer in a namespace with documents
+# searches through (`server/assistant/domain/corpus.py`). On it every call
 # names consumer `loom-assistant` (a token whose `consumer` claim names another keeps its
 # claim), so usage reports leave the assistant's own reads out, and the reads that record
-# usage as a side effect are told not to (`ASSISTANT_FORCED_ARGS`).
+# usage as a side effect are told not to (`ASSISTANT_FORCED_ARGS`); `search.query`, which
+# takes no such argument, reads the connection instead (`assistant_call`).
 ASSISTANT_TOOLSET = "assistant"
 MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
     {
@@ -564,6 +568,8 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
         "knowledge.get",
         "knowledge.list",
         "knowledge.grep",
+        # Memory and documents in one ranked search.
+        "search.query",
         "code.search",
         "code.symbol",
         # Read-only SQL over the analysis allowlist, held to the namespace by ClickHouse.
@@ -593,7 +599,19 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
         "draft_entity_types": False,
         "sources": ["memories"],
     },
+    # The answer's own namespace alone, and no per-hit score breakdown: `namespaces`, which
+    # the listing hides and a call may still send, would name the set in place of the scope.
+    "search.query": {"namespace_scope": "this", "namespaces": [], "explain": False},
 }
+
+
+def namespace_from_connection(op_name: str) -> bool:
+    """Whether the connection, not the call, sets `op_name`'s `namespace`: `search.query`.
+    The transport drops a `namespace` a `loom_search` call sends and names it in
+    `ignored_args` (`mcp_auth._screen_tool_call`), the assistant listing offers none, and
+    an answer sends none, each by this predicate."""
+    return op_name == "search.query"
+
 
 # Per op, the list arguments an assistant call bounds, with the most values each takes:
 # a worklist call lists one kind's rows.
@@ -604,12 +622,40 @@ ASSISTANT_LIST_CAPS: dict[str, dict[str, int]] = {"namespace.worklist": {"kinds"
 # these, forced and dropped arguments aside, and the op's own input model bounds each. A
 # document search offers its filters, so an answer can search one source, kind, tag,
 # folder or date range; a SQL query offers named document sets, so an answer can count
-# documents by what their text holds, and no other op is sent them.
+# documents by what their text holds, and no other op is sent them. `search.query` and
+# `knowledge.get` offer the options the agent read surface lists for `loom_search` and
+# `loom_fetch` that their input takes and an answer may choose, plus the literal and
+# prefix filters an identifier or a repository needs. `_WITHHELD` in
+# `tests/unit/test_assistant_corpus.py` names each option left out, with its reason.
 ASSISTANT_OP_INPUTS: dict[str, frozenset[str]] = {
     "knowledge.search": frozenset(
         {"query", "top_k", "kinds", "sources", "tags", "uri_prefix", "since", "until", "date"}
     ),
     "insights.query": frozenset({"sql", "limit", "doc_sets"}),
+    "search.query": frozenset(
+        {
+            "query",
+            "top_k",
+            "contains",
+            "contains_whole",
+            "match",
+            "order",
+            "since",
+            "until",
+            "date",
+            "tags",
+            "page",
+            "sources",
+            "kinds",
+            "sections",
+            "exclude",
+            "collapse_documents",
+            "bodies",
+            "literal",
+            "uri_prefix",
+        }
+    ),
+    "knowledge.get": frozenset({"source_uri", "chars", "lines", "revision"}),
 }
 
 
@@ -678,6 +724,7 @@ ASSISTANT_CITABLE_OPS: frozenset[str] = frozenset(
         "knowledge.get",
         "knowledge.list",
         "knowledge.grep",
+        "search.query",
         "code.search",
         "code.symbol",
         "insights.query",
@@ -708,6 +755,8 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     "knowledge.list": ("rows", "prefixes"),
     "knowledge.grep": ("lines",),
     "knowledge.inspect": ("listed",),
+    # Its memory and document hits.
+    "search.query": ("memory.results", "knowledge.results"),
     "code.search": ("results",),
     # A fuzzy candidate is no find; a presence answer is.
     "code.symbol": ("definitions", "presence"),
@@ -851,7 +900,10 @@ def op_toolsets(name: str) -> list[str]:
     if name in _MCP_HIDDEN_OPS:
         return [ASSISTANT_TOOLSET] if name in MCP_ASSISTANT_OPS else []
     if name in SYNTHETIC_TOOL_OPS:
-        return sorted({"all", *CURATED_TOOLSETS})
+        listed = {"all", *CURATED_TOOLSETS}
+        if name in MCP_ASSISTANT_OPS:
+            listed.add(ASSISTANT_TOOLSET)
+        return sorted(listed)
     out: set[str] = set()
     if listed_under_all(op):
         out.add("all")

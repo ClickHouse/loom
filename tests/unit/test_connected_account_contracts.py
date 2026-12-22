@@ -1030,3 +1030,55 @@ async def test_an_owners_deletion_deletes_its_worker_rows_inside_its_journal_pat
         until = asyncio.get_running_loop().time() + 5
         with pytest.raises(governance_journal.GovernanceBypass):
             await credentials.revoke_for_owner("team", "person", before=None, until=until)
+
+
+async def test_a_reseal_leases_only_the_accounts_not_under_the_current_seal_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reseal runs on every chart upgrade once a sealing root is set: an account the page
+    holds under the current seal root is neither leased nor read again, and one under the
+    root it replaced is resealed from its re-read under the lease."""
+    from server.core.secrets_at_rest import seal
+
+    old = seal(CREDENTIAL_PURPOSE, "old-token")
+    monkeypatch.setattr(accounts.settings, "jwt_secret_previous", accounts.settings.jwt_secret)
+    monkeypatch.setattr(accounts.settings, "jwt_secret", "a-replacement-root-of-enough-length-01")
+    moved = ConnectedAccount("team", "ana", "gdrive", "c-1", credential_enc=old)
+    kept = ConnectedAccount(
+        "team", "bo", "gdrive", "c-2", credential_enc=seal(CREDENTIAL_PURPOSE, "current-token")
+    )
+    pages = [[moved, kept], []]
+    leased: list[tuple[str, str, str]] = []
+    written: list[ConnectedAccount] = []
+
+    async def page(after: Any, *, ch: Any = None) -> list[ConnectedAccount]:
+        return pages.pop(0)
+
+    @asynccontextmanager
+    async def lease(org: str, subject: str, kind: str, *, ch: Any = None) -> AsyncIterator[None]:
+        leased.append((org, subject, kind))
+        yield
+
+    async def get(org: str, subject: str, kind: str, *, ch: Any = None) -> ConnectedAccount:
+        return {"ana": moved, "bo": kept}[subject]
+
+    async def fenced(account: ConnectedAccount, *, ch: Any = None) -> bool:
+        return True
+
+    async def put(account: ConnectedAccount, *, ch: Any = None) -> None:
+        written.append(account)
+
+    monkeypatch.setattr(accounts.store, "page", page)
+    monkeypatch.setattr(accounts.store, "get", get)
+    monkeypatch.setattr(accounts.store, "put", put)
+    monkeypatch.setattr(accounts, "account_lease", lease)
+    monkeypatch.setattr(accounts, "_fence_current", fenced)
+    found = await accounts.reseal_registry(
+        "credential_enc", CREDENTIAL_PURPOSE, dry_run=False, ch=None
+    )
+    assert found == (1, [])
+    assert leased == [("team", "ana", "gdrive")]
+    (resealed,) = written
+    assert resealed.subject == "ana" and unseal(CREDENTIAL_PURPOSE, resealed.credential_enc) == (
+        "old-token"
+    )

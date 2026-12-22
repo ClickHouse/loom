@@ -20,7 +20,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
-from server.core import pg
+from server.core import pg, secrets_at_rest
 from server.core.ch_errors import error_code
 from server.core.provider_keys import saved_key_presence
 from server.core.vectors import code_tables
@@ -87,6 +87,12 @@ class HealthState:
     revocation_age_s: float | None = None
     # `server.auth.keyring.status()`; None = not a server process.
     keyring: Mapping[str, Any] | None = None
+    # The sealing root's state in this process (`secrets_at_rest.sealing_state()`): `ready`,
+    # `unavailable` (the key manager has not unwrapped it) or `none`; None = not read.
+    sealing_state: str | None = None
+    # Why this process refuses its sealing configuration (`sealing.configuration_refusal()`),
+    # a root the key manager unwrapped after the startup gate passed included; '' = none.
+    sealing_refusal: str = ""
     # Whether repository jobs run inside the sandbox (code/app/index/sandbox.py):
     # None = not probed yet in this process.
     repo_sandbox: bool | None = None
@@ -492,15 +498,28 @@ def _keyring_problems(state: HealthState) -> list[Problem]:
                 source="runtime",
             )
         )
-    if k.get("unsealable"):
+    if k.get("unsealable") and state.sealing_state == "unavailable":
         out.append(
             Problem(
                 "signing_keys_unsealable",
                 "warn",
-                f"Signing key(s) {', '.join(k['unsealable'])} do not unseal with this "
-                "LOOM_JWT_SECRET: their tokens are refused here.",
-                "Run this process with the LOOM_JWT_SECRET the keys were sealed under, or "
-                "retire a key nothing signs with (`loom signing-key retire <kid>`).",
+                f"Signing key(s) {', '.join(k['unsealable'])} open here once the key manager "
+                "unwraps the sealing root: until then their HS256 tokens answer 503.",
+                "Fix the `sealing_root` problem; the keyring is read again once the key "
+                "manager answers.",
+                source="runtime",
+            )
+        )
+    elif k.get("unsealable"):
+        roots = secrets_at_rest.root_names()
+        out.append(
+            Problem(
+                "signing_keys_unsealable",
+                "warn",
+                f"Signing key(s) {', '.join(k['unsealable'])} do not unseal with {roots} "
+                "here: their tokens are refused, and none of them signs here.",
+                f"Run this process with the {roots} the keys were sealed under, or retire a "
+                "key nothing signs with (`loom signing-key retire <kid>`).",
                 source="runtime",
             )
         )
@@ -517,6 +536,46 @@ def _keyring_problems(state: HealthState) -> list[Problem]:
             )
         )
     return out
+
+
+def _sealing_problems(settings: Any, state: HealthState) -> list[Problem]:
+    """A sealing configuration this process refuses, a sealing root the key manager has not
+    unwrapped, and an auth-on deployment that seals stored credentials under its signing
+    root."""
+    if state.sealing_refusal:
+        return [
+            Problem(
+                "sealing_root",
+                "error",
+                f"The sealing configuration is refused: {state.sealing_refusal}.",
+                "Correct the sealing settings it names, then restart the replicas.",
+            )
+        ]
+    if state.sealing_state == "unavailable":
+        return [
+            Problem(
+                "sealing_root",
+                "error",
+                "The key manager has not unwrapped LOOM_SEALING_KMS_KEY: every stored "
+                "credential sealed under the sealing root answers 503 sealing_unavailable.",
+                "Check LOOM_SEALING_KMS_COMMAND and the key manager; stored credentials do "
+                "not open until it answers.",
+                source="runtime",
+            )
+        ]
+    if settings.auth_actually_required() and not secrets_at_rest.configured(settings):
+        return [
+            Problem(
+                "sealing_root",
+                "warn",
+                "No sealing root is set: stored credentials, signing keys and the audit key "
+                "are sealed under LOOM_JWT_SECRET, so whoever holds the signing root opens "
+                "them.",
+                f"Set a sealing root in two rolls: {secrets_at_rest.FIRST_SET}. The next "
+                "release does not start without it.",
+            )
+        ]
+    return []
 
 
 def _auth_problems(settings: Any) -> list[Problem]:
@@ -1713,6 +1772,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _llm_problems(settings, st)
         + _runtime_problems(st)
         + _auth_problems(settings)
+        + _sealing_problems(settings, st)
         + _exposure_problems(settings)
         + _revocation_problems(settings, st)
         + _keyring_problems(st)

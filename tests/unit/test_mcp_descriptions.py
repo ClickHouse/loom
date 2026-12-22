@@ -47,7 +47,7 @@ def test_loom_search_carries_it() -> None:
     assert _search_text().endswith(UNCONFIRMED_LEADS)
 
 
-@pytest.mark.parametrize("toolset", ["core", "coding", "atomic"])
+@pytest.mark.parametrize("toolset", ["core", "coding", "atomic", "context"])
 def test_every_listing_with_loom_search_serves_it(toolset: str) -> None:
     tools = asyncio.run(mcp_tools._tools_descriptor(toolset=toolset))
     search = next(t for t in tools if t["name"] == "loom_search")

@@ -15736,6 +15736,7 @@ type MemoryForFileHit struct {
 	SupersedesKind   *string                  `json:"supersedes_kind,omitempty"`
 	MatchedFiles     *[]string                `json:"matched_files,omitempty"`
 	SourceResourceID *string                  `json:"source_resource_id,omitempty"`
+	SourceClass      *string                  `json:"source_class,omitempty"`
 	Verification     *string                  `json:"verification,omitempty"`
 	CodeState        json.RawMessage          `json:"code_state,omitempty"`
 	UseGuidance      Optional[UseGuidance]    `json:"use_guidance,omitempty"`
