@@ -95,6 +95,7 @@ CODE_NO_CONTENT: Mapping[str, str] = {
     "code.reindex": "answers the head commit before and after",
     "code.repo.add": "answers the repository's names, remote and index stage",
     "code.repo.add_branch": "answers the repository's names, remote and index stage",
+    "code.repo.pin": "answers the store the branch left, the chunk rows copied and its routing flags",
     "code.repo.remote_branches": "answers the remote's branch names",
     "code.repo.remove": "answers what was removed and the erasure id",
     "code.repo.remove_all": "answers each branch removed or refused, by name and error code",
