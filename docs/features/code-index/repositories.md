@@ -990,12 +990,13 @@ found and how the gate decides is in
 #### Changing a repository's access
 
 A change of classification or join rule on the trunk applies to the trunk and to every
-branch that takes its readers, in one `code.repo.set_access` call. The answer names the
-changed branches in `applied_to` and, of those `code.repos` lists to you, the ones that
-keep their own readers in `left_unchanged`. A narrowing change writes the branches before
-the trunk, so a call that stops part way leaves no branch wider than its trunk; repeat it.
-A call that finds the trunk's access changed while it ran answers 503 `GRANT_BUSY`; send
-it again.
+branch that takes its readers, in one `code.repo.set_access` call. Of the branches
+`code.repos` lists to you, the answer names the changed ones in `applied_to` and those
+that keep their own readers in `left_unchanged`. A branch that stops taking the trunk's
+readers while the call runs keeps its own access too. A narrowing change writes the
+branches before the trunk, so a call that stops part way leaves no branch wider than its
+trunk; repeat it. A call that finds the trunk's access changed while it ran answers 503
+`GRANT_BUSY`; send it again.
 
 `code.repos` names each row's trunk in `trunk_namespace`: the row's own namespace on the
 trunk, and empty where the repository has no trunk. In the card's Settings, the trunk's

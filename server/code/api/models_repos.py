@@ -567,15 +567,17 @@ class CodeRepoSetAccessOutput(BaseModel):
     directory_updated: bool
     # every process re-reads the access row within this many seconds
     effective_within_s: int
-    # Whether the branch takes its trunk's readers, as stored after this call; null on a
-    # trunk, and for an entry whose value is not set.
+    # Whether the namespace takes its trunk's readers, as stored or configured after this
+    # call; null for an undecided value.
     inherits_trunk_access: bool | None = None
     # This call's access change set the branch apart from its trunk (classified otherwise,
     # or a stricter join policy), so it no longer takes the trunk's readers.
     inheritance_turned_off: bool = False
-    # A call on a trunk: the branches that take its readers, which got the same access.
+    # A call on a trunk: the branches that take its readers and got the same access, of
+    # those `code.repos` lists to the caller.
     applied_to: list[str] = Field(default_factory=list)
-    # A call on a trunk: its other branches, which keep their own readers and access.
+    # A call on a trunk: its other branches that `code.repos` lists to the caller, which
+    # keep their own readers and access.
     left_unchanged: list[str] = Field(default_factory=list)
     # A dry run's answer, and a confirm's counts as it applied: who reads the branch then.
     preview: InheritancePreview | None = None

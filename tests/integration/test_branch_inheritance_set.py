@@ -124,6 +124,33 @@ class Suite:
         )
         await revocation.refresh()
 
+    async def missing(self, token: str, namespace: str) -> bool:
+        """Whether a code read of `namespace` gets the answer a namespace of the org that
+        does not exist gets, the name aside."""
+        ghost = f"code-ghost-{uuid.uuid4().hex[:6]}"
+        hidden, unknown = await self.read(token, namespace), await self.read(token, ghost)
+        return (hidden.status_code, hidden.text.replace(namespace, ghost)) == (
+            unknown.status_code,
+            unknown.text,
+        )
+
+    async def refused(self, token: str, namespace: str, trunk: str) -> bool:
+        """Whether a code read of the standard repository namespace `namespace` is refused
+        as one the caller holds no grant on, in words that never name its `trunk`."""
+        r = await self.read(token, namespace)
+        detail = r.json()["detail"]
+        return (r.status_code, detail["reason"]) == (403, "NO_REPO_ACCESS") and (
+            trunk not in detail["message"].replace(namespace, "")
+        )
+
+    async def read(self, token: str, namespace: str) -> httpx.Response:
+        """A code read of `namespace`: its index status."""
+        return await self.client.post(
+            "/v1/code.index_status",
+            json={"org": self.org, "namespace": namespace},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
     async def stored(self, namespace: str) -> dict[str, Any]:
         """The namespace's registry row as stored now."""
         from server.code.store.index import CodeRepo
@@ -205,6 +232,20 @@ async def suite(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Suite]:
         await client.disconnect()
 
 
+@pytest.fixture
+def applied(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every process runs the release: the gate reads a branch through its trunk."""
+    from server.code.app.index import inheritance_state
+
+    monkeypatch.setattr(inheritance_state, "_applied", True)
+
+
+async def _trunk_reader(suite: Suite, repo: Repository) -> str:
+    """A token that names only the trunk, for a reader with a grant there."""
+    await suite.grant(repo.trunk, "tia", "viewer")
+    return suite.token("tia", [repo.trunk], ["viewer"])
+
+
 async def test_a_trunk_change_reaches_the_branches_that_take_its_readers(suite: Suite) -> None:
     """Fails when a classification change on the trunk leaves B3, which takes its readers,
     standard under a restricted trunk, changes B1, which keeps its own, or goes unrecorded."""
@@ -229,32 +270,44 @@ async def test_a_trunk_change_reaches_the_branches_that_take_its_readers(suite: 
     assert (subject["applied_to"], subject["inheritance_turned_off"]) == ([repo.b3], False)
 
 
-async def test_a_restricted_branch_stops_taking_its_trunk_readers(suite: Suite) -> None:
-    """Fails when B3, set restricted under a standard trunk, keeps its value: a later
-    change could give it the trunk's readers again without a call of its own."""
+async def test_a_restricted_branch_stops_taking_its_trunk_readers(
+    suite: Suite, applied: None
+) -> None:
+    """Fails when B3, set restricted under a standard trunk, keeps its value, so a later
+    change could give it the trunk's readers again without a call of its own; or when a
+    reader of the trunk still reads it, or can tell it from a name that does not exist."""
     repo = await suite.repository("standard", ("open", "open", "open"))
     await suite.grant(repo.b3, "bea", "admin")
     bea = suite.token("bea", [repo.b3], ["admin"])
+    tia = await _trunk_reader(suite, repo)
+    assert (await suite.read(tia, repo.b3)).status_code == 200
 
     out = await suite.ok(bea, repo.b3, classification="restricted", join_policy="approval")
     assert (out["inheritance_turned_off"], out["inherits_trunk_access"]) == (True, False)
     assert (await suite.stored(repo.b3))["inherits_trunk_access"] == inheritance.NO
+    assert await suite.missing(tia, repo.b3)
     restrictive = _fields(await suite.records(repo.b3), "restrictive")
     assert {"inherits_trunk_access", "classification"} <= restrictive
     (subject,) = await suite.audit(1)
     assert subject["inheritance_turned_off"] is True
 
 
-async def test_a_stricter_join_policy_stops_it_and_keeps_it_off(suite: Suite) -> None:
-    """Fails when an approval rule on B3 under an open trunk leaves its value on, or when
-    turning it on again is taken while the rule stays stricter."""
+async def test_a_stricter_join_policy_stops_it_and_keeps_it_off(
+    suite: Suite, applied: None
+) -> None:
+    """Fails when an approval rule on B3 under an open trunk leaves its value on, or a
+    reader of the trunk reading it, or when turning it on again is taken while the rule
+    stays stricter."""
     repo = await suite.repository("standard", ("open", "open", "open"))
     await suite.grant(repo.b3, "bea", "admin")
     bea = suite.token("bea", [repo.b3], ["admin"])
+    tia = await _trunk_reader(suite, repo)
+    assert (await suite.read(tia, repo.b3)).status_code == 200
 
     out = await suite.ok(bea, repo.b3, join_policy="approval")
     assert (out["classification"], out["inheritance_turned_off"]) == ("standard", True)
     assert (await suite.stored(repo.b3))["inherits_trunk_access"] == inheritance.NO
+    assert await suite.refused(tia, repo.b3, repo.trunk)
     assert "inherits_trunk_access" in _fields(await suite.records(repo.b3), "restrictive")
     refused = await suite.call(bea, repo.b3, inherits_trunk_access=True)
     assert refused.status_code == 422, refused.text[:300]
@@ -262,21 +315,29 @@ async def test_a_stricter_join_policy_stops_it_and_keeps_it_off(suite: Suite) ->
     assert (detail["reason"], detail["why"]) == ("inherit_not_allowed", "join_policy")
 
 
-async def test_a_standard_branch_admin_turns_it_on_and_off_in_one_call(suite: Suite) -> None:
-    """Fails when turning B1's trunk readers on asks for a preview, is not stored, or is not
-    recorded as a widening after the write; and turning them off as a restriction."""
+async def test_a_standard_branch_admin_turns_it_on_and_off_in_one_call(
+    suite: Suite, applied: None
+) -> None:
+    """Fails when turning B1's trunk readers on asks for a preview, is not stored, is not
+    recorded as a widening after the write, or leaves a token that names only the trunk
+    unable to read B1; and when turning them off is not a restriction after which such a
+    token is refused B1 again."""
     repo = await suite.repository("standard", ("approval", "approval", "approval"))
     await suite.grant(repo.b1, "bea", "admin")
     bea = suite.token("bea", [repo.b1], ["admin"])
+    tia = await _trunk_reader(suite, repo)
+    assert await suite.refused(tia, repo.b1, repo.trunk)
 
     on = await suite.ok(bea, repo.b1, inherits_trunk_access=True)
     assert (on["inherits_trunk_access"], on["preview"]) == (True, None)
     assert (await suite.stored(repo.b1))["inherits_trunk_access"] == inheritance.YES
     assert "inherits_trunk_access" in _fields(await suite.records(repo.b1), "widening")
+    assert (await suite.read(tia, repo.b1)).status_code == 200
     off = await suite.ok(bea, repo.b1, inherits_trunk_access=False)
     assert off["inherits_trunk_access"] is False
     assert (await suite.stored(repo.b1))["inherits_trunk_access"] == inheritance.NO
     assert "inherits_trunk_access" in _fields(await suite.records(repo.b1), "restrictive")
+    assert await suite.refused(tia, repo.b1, repo.trunk)
 
 
 async def test_a_branch_classified_otherwise_cannot_take_its_trunk_readers(suite: Suite) -> None:
@@ -308,12 +369,16 @@ async def _restricted(suite: Suite) -> tuple[Repository, str]:
 
 
 async def test_a_restricted_branch_takes_its_trunk_readers_through_a_confirmed_preview(
-    suite: Suite,
+    suite: Suite, applied: None
 ) -> None:
     """Fails when the dry run writes, counts a holder the branch already has, or lets a
-    confirm land after a grant on the trunk changed; or when the confirm is not stored,
-    recorded as a widening or audited with the count."""
+    confirm land after a grant on the trunk changed; when the confirm is not stored,
+    recorded as a widening or audited with the count; or when B1 is told apart from a name
+    that does not exist by a token that names only the trunk before the confirm, or
+    refused to it after."""
     repo, alice = await _restricted(suite)
+    bob = suite.token("bob", [repo.trunk], ["viewer"])
+    assert await suite.missing(bob, repo.b1)
     dry = await suite.ok(alice, repo.b1, inherits_trunk_access=True, dry_run=True)
     preview = dry["preview"]
     assert (preview["trunk"], preview["direct_grant_holders"]) == (repo.trunk, 1)
@@ -336,6 +401,7 @@ async def test_a_restricted_branch_takes_its_trunk_readers_through_a_confirmed_p
     assert (out["inherits_trunk_access"], out["preview"]) == (True, fresh)
     assert (await suite.stored(repo.b1))["inherits_trunk_access"] == inheritance.YES
     assert "inherits_trunk_access" in _fields(await suite.records(repo.b1), "widening")
+    assert (await suite.read(bob, repo.b1)).status_code == 200
     # The two dry runs and the confirm; the refused confirm leaves no audit row.
     subjects = await suite.audit(3)
     assert [subject.get("direct_grant_holders") for subject in subjects] == [1, 2, 2]
@@ -382,7 +448,12 @@ async def test_only_an_org_admin_with_a_direct_grant_turns_it_on_when_restricted
 
     root = suite.token("root", ["*"], ["platform_admin"])
     refused = await suite.call(root, repo.b1, **asked)
-    assert refused.status_code in (403, 404), refused.text[:300]
+    detail = refused.json()["detail"]
+    assert (refused.status_code, detail["code"], detail["reason"]) == (
+        403,
+        "AUTH_INSUFFICIENT",
+        "NO_REPO_ACCESS",
+    ), refused.text[:300]
     assert (await suite.stored(repo.b1))["inherits_trunk_access"] == inheritance.NO
     assert suite.audits == []
 

@@ -201,17 +201,24 @@ from one the branch's own access blocks.
 every branch that takes its readers, in the same call. The branches are the ones
 `trunk_branches` (`server/identity/app/directory.py`) finds before the first write: a
 branch the gate does not let inherit, by its value, classification or join rule, keeps its
-own access. The changed branches are named in `applied_to`, and those left as they are in
-`left_unchanged`, which holds only the branches `code.repos` lists to the caller. The set
-does not wait for the fleet gate, since the trunk's readers are what the branches would
-take. The trunk is the one `branch_trunk` names, grouped by repository as the gate groups
+own access. The answer names the changed branches in `applied_to` and those left as they
+are in `left_unchanged`, each holding only the branches `code.repos` lists to the caller,
+so it never names a restricted branch the listing hides; the call's audit row names every
+branch it changed (`request_work.note_audit`). The set does not wait for the fleet gate,
+since the trunk's readers are what the branches would take. The trunk is the one `branch_trunk` names, grouped by repository as the gate groups
 entries; `code.repos` lists it on each row as `trunk_namespace` (`access_trunk`), which is
 how the card knows which row's controls reach the others.
 
 The trunk's access, read once before any claim, fills a classification or join rule the
-call leaves out and decides the order. If it changed by the time the trunk's own write
-holds its claims, the call answers 503 `GRANT_BUSY` and writes nothing more; sent again,
-it reads the new access.
+call leaves out and decides the order. Each write checks it again under its own claims
+(`_hold_to`):
+
+- The trunk's directory row must be as the call read it, or, after the trunk's own write,
+  as that write left it. Otherwise the call answers 503 `GRANT_BUSY` and writes nothing
+  more; sent again, it reads the new access.
+- A branch must still take the trunk's readers by the access the call read. One whose
+  value was turned off, or that was set apart, since the call found the branches keeps
+  its own access and is named in `left_unchanged`: the trunk's `confirm` never opens it.
 
 The writes run one target at a time, each under its own account claim, in the order that
 never leaves a branch wider than its trunk:

@@ -124,30 +124,34 @@ async def test_a_whole_row_writer_keeps_the_decided_value(world: Any) -> None:
 
 
 async def test_an_access_change_sets_the_value_only_when_it_names_one(world: Any) -> None:
-    """A maintainer turning inheritance off lands on the row, and a later access change
-    that names no value keeps it."""
+    """A maintainer's access change writes a new version of the whole row with its
+    classification, join policy, author and, where it names one, the value; a later change
+    that names no value keeps the stored one. Every other column is copied as it was."""
     from server.code.app.index import repo_registry as reg
     from server.code.domain import inheritance
 
     repo, org, tag = world
     ns = f"code-inherit-set-{tag}"
     await _add(org, ns, inherits_trunk_access=inheritance.YES)
-    cfg = await _read(repo, org, ns)
-    await reg.upsert_access(
-        cfg,
-        classification="standard",
-        join_policy="open",
-        created_by="test",
-        current=await repo.code_repo_row(org, ns),
-        inherits_trunk_access=inheritance.NO,
+    changes: tuple[dict[str, Any], ...] = (
+        {
+            "classification": "restricted",
+            "join_policy": "closed",
+            "created_by": "maintainer-a",
+            "inherits_trunk_access": inheritance.NO,
+        },
+        {"classification": "standard", "join_policy": "approval", "created_by": "maintainer-b"},
     )
-    assert (await _read(repo, org, ns)).inherits_trunk_access is False
-    await reg.upsert_access(
-        await _read(repo, org, ns),
-        classification="standard",
-        join_policy="approval",
-        created_by="test",
-        current=await repo.code_repo_row(org, ns),
-    )
+    for change in changes:
+        before = await repo.code_repo_row(org, ns)
+        await reg.upsert_access(await _read(repo, org, ns), current=before, **change)
+        after = await repo.code_repo_row(org, ns)
+        assert _unstamped(after) == {**_unstamped(before), **change}
+        assert after["version"] > before["version"]
     kept = await _read(repo, org, ns)
-    assert (kept.public, kept.inherits_trunk_access) == (False, False)
+    assert (kept.classification, kept.inherits_trunk_access) == ("standard", False)
+
+
+def _unstamped(row: dict[str, Any]) -> dict[str, Any]:
+    """A registry row without the stamps every new version sets."""
+    return {k: v for k, v in row.items() if k not in ("updated_at", "version")}

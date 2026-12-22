@@ -1990,10 +1990,10 @@ A maintainer sets a repository's access — its classification (`standard` | `re
 | `previous_join_policy` | `str` | The directory row's join policy before this call (when it had none: `open` for a public entry, else `approval`). |
 | `directory_updated` | `bool` | True when the namespace's directory row got the new access too, a branch added from the page with no row yet getting its first one; False for an operator entry with no directory row. |
 | `effective_within_s` | `int` | every process re-reads the access row within this many seconds |
-| `inherits_trunk_access` | `bool \| None` | Whether the branch takes its trunk's readers, as stored after this call; null on a trunk, and for an entry whose value is not set. |
+| `inherits_trunk_access` | `bool \| None` | Whether the namespace takes its trunk's readers, as stored or configured after this call; null for an undecided value. |
 | `inheritance_turned_off` | `bool` | This call's access change set the branch apart from its trunk (classified otherwise, or a stricter join policy), so it no longer takes the trunk's readers. |
-| `applied_to` | `list[str]` | A call on a trunk: the branches that take its readers, which got the same access. |
-| `left_unchanged` | `list[str]` | A call on a trunk: its other branches, which keep their own readers and access. |
+| `applied_to` | `list[str]` | A call on a trunk: the branches that take its readers and got the same access, of those `code.repos` lists to the caller. |
+| `left_unchanged` | `list[str]` | A call on a trunk: its other branches that `code.repos` lists to the caller, which keep their own readers and access. |
 | `preview` | `InheritancePreview \| None` | A dry run's answer, and a confirm's counts as it applied: who reads the branch then. |
 
 ## `code.repo.set_documents`
