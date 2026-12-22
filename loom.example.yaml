@@ -1350,6 +1350,11 @@ settings:
   # sends none. [live]
   # auth_delegation_renew_notice_days: 7
 
+  # Membership checks one caller may make: a burst of this many, then this many a
+  # minute, split across server copies (at least one each); past it 429. An unreadable
+  # limiter refuses. [live]
+  # identity_members_in_per_minute: 60
+
   # --- timeouts, budgets and caches ---
 
   # Seconds a machine issuer's discovery document (its JWKS URL) is cached. [live]

@@ -103,6 +103,8 @@ Register a ClickHouse or Postgres database for live reads, or re-add one to chan
 | `attested_objects` | `list[str] \| None` |  |
 | `value_columns` | `list[str] \| None` |  |
 | `required_filters` | `dict[str, str] \| None` |  |
+| `hop_grant_public_key` | `str \| None` | On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the grant each call sends; null on any other source and for readers who are not namespace admins. |
+| `hop_grant_issuer` | `str \| None` | On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
 | `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
 | `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |
@@ -157,6 +159,8 @@ Approve a live source's pending spec by its digest.
 | `attested_objects` | `list[str] \| None` |  |
 | `value_columns` | `list[str] \| None` |  |
 | `required_filters` | `dict[str, str] \| None` |  |
+| `hop_grant_public_key` | `str \| None` | On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the grant each call sends; null on any other source and for readers who are not namespace admins. |
+| `hop_grant_issuer` | `str \| None` | On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
 | `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
 | `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |
@@ -210,6 +214,8 @@ Run a live source's checklist again with its stored credential, and store what i
 | `attested_objects` | `list[str] \| None` |  |
 | `value_columns` | `list[str] \| None` |  |
 | `required_filters` | `dict[str, str] \| None` |  |
+| `hop_grant_public_key` | `str \| None` | On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the grant each call sends; null on any other source and for readers who are not namespace admins. |
+| `hop_grant_issuer` | `str \| None` | On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
 | `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
 | `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |
@@ -312,6 +318,8 @@ Replace a live source's credential.
 | `attested_objects` | `list[str] \| None` |  |
 | `value_columns` | `list[str] \| None` |  |
 | `required_filters` | `dict[str, str] \| None` |  |
+| `hop_grant_public_key` | `str \| None` | On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the grant each call sends; null on any other source and for readers who are not namespace admins. |
+| `hop_grant_issuer` | `str \| None` | On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
 | `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
 | `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |

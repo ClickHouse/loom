@@ -53,18 +53,20 @@ ISSUER = ORIGIN
 
 @pytest_asyncio.fixture
 async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
-    """The consent tests' server, with `/v1/whoami`, a fixed issuer, so a key's client
-    assertion names this token endpoint, `FRONT_DOOR` a trusted caller, and the outermost
-    middleware the server's op routes run under, which commits what a read of a mirrored
-    copy defers before its answer."""
+    """The consent tests' server, with `/v1/whoami`, MCP, the org admins' bot listing, a
+    fixed issuer, so a key's client assertion names this token endpoint, `FRONT_DOOR` a
+    trusted caller, and the outermost middleware the server's op routes run under, which
+    commits what a read of a mirrored copy defers before its answer."""
     from fastapi import FastAPI
 
     from server.auth import oauth, revocation, routes
     from server.auth.context import set_current_auth
     from server.core.request_tail import RequestTailMiddleware
+    from server.identity.app.admin_account_routes import org_router
     from server.identity.app.admin_account_routes import router as admin_router
     from server.settings import settings
     from server.transport import http as http_transport
+    from server.transport import mcp as mcp_transport
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
@@ -78,6 +80,8 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
         app = FastAPI()
         app.include_router(http_transport.build_router())
         app.include_router(admin_router)
+        app.include_router(org_router)
+        mcp_transport.attach(app)
         routes.attach(app)
         oauth.attach(app)
         app.add_middleware(RequestTailMiddleware)

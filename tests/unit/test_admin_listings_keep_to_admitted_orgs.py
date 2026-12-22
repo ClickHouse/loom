@@ -34,11 +34,13 @@ from fastapi.testclient import TestClient
 
 from server.auth import login, machines, revocation, scim, tenancy
 from server.auth.jwt import AuthInfo, mint_token
+from server.auth.org_view import OrgWideView
 from server.code.app import memory_links as code
 from server.code.domain.index.state import StateEntry
 from server.core.errors import register_exception_handler
 from server.core.principals import org_of_end_user_revocation
-from server.identity.app import admin_account_routes
+from server.identity.app import admin_account_routes, bot_view
+from server.identity.store import bot_use
 from server.insights.app import admin_routes
 from server.knowledge.app import anchor_pass
 from server.knowledge.domain.anchor_check import PASS_KEY, PassDetail
@@ -80,7 +82,16 @@ def auth_on(monkeypatch: pytest.MonkeyPatch) -> None:
     async def listed() -> list[dict[str, Any]]:
         return [_bot(name, org) for name, org in _BOTS]
 
+    async def view_for(info: Any, org: str) -> OrgWideView:
+        return OrgWideView(hidden=frozenset(), readable=None)
+
+    async def use_in_view(org: str, bots: Any, **_: Any) -> dict[str, Any]:
+        return {}
+
     monkeypatch.setattr(machines, "listed", listed)
+    # The bots listing cuts nothing here: what it lists is the orgs' rows.
+    monkeypatch.setattr(bot_view, "view_for", view_for)
+    monkeypatch.setattr(bot_use, "use_in_view", use_in_view)
     monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
     _refusing(monkeypatch)
 
@@ -105,6 +116,7 @@ def _refusing(
 def _client() -> TestClient:
     app = FastAPI()
     app.include_router(admin_account_routes.router)
+    app.include_router(admin_account_routes.org_router)
     app.include_router(admin_routes.admin_router)
     register_exception_handler(app)
     return TestClient(app)

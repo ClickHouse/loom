@@ -597,7 +597,7 @@ def test_a_replace_names_each_flag_it_would_drop_as_it_is_passed() -> None:
         "--redirect-uri https://a.example/cb",
         "--redirect-uri https://b.example/cb",
         "--reads-as support",
-        f"--audience-groups group:eng {_LATER}",
+        "--audience-groups group:eng",
     )
     assert bot_flags.dropped(old, old) == ()
     other = BotFlags(

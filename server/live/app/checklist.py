@@ -138,10 +138,18 @@ class Candidate:
         }
 
 
+def upstream(c: Candidate | SourceRow) -> tuple[Any, ...]:
+    """Which upstream a source connects to, and as whom: what verifies an `obo` source's
+    grants, so a re-add that changes it gets a new key. TLS is not part of it: the same
+    upstream verifies the grants either way."""
+    return (c.host, c.port, c.login, tuple(sorted(c.replica_hosts)))
+
+
 def target(c: Candidate | SourceRow) -> tuple[Any, ...]:
     """Where, and as whom, a stored secret goes: a credential-less re-add may not change
-    it."""
-    return (c.engine, c.host, c.port, c.secure, c.login, tuple(sorted(c.replica_hosts)))
+    it. The credential mode is part of it: an `obo` source's stored key is never another
+    mode's secret."""
+    return (c.engine, c.credential_mode, c.secure, *upstream(c))
 
 
 def candidate_of(row: SourceRow) -> Candidate:

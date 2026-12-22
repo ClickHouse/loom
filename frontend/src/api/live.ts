@@ -156,6 +156,8 @@ export interface LiveSourceRow {
   attested_objects?: string[] | null;
   value_columns?: string[] | null;
   required_filters?: Record<string, string> | null;
+  hop_grant_public_key?: string | null;
+  hop_grant_issuer?: string | null;
   ad_hoc_sql_stored?: boolean | null;
   ad_hoc_sql_off?: "deployment" | "role" | null;
   pending?: LivePendingSpec | null;
@@ -164,6 +166,7 @@ export interface LiveSourceRow {
   outcomes_24h?: Record<string, number> | null;
   org_cap?: number | null;
   rate?: KnowledgeSourceRate | null;
+  audience?: string;
 }
 
 /** What `live.source.add` takes: a first add, or a re-add that sends only what changed,

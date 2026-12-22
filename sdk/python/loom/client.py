@@ -1679,6 +1679,25 @@ class HypothesisOps:
         )
 
 
+class IdentityOps:
+    """The `identity.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def members_in(
+        self, body: _ops.IdentityMembersInBody | None = None, /, **options: Any
+    ) -> _ops.IdentityMembersInOutput:
+        """`identity.members_in`."""
+        return cast(
+            "_ops.IdentityMembersInOutput",
+            await self._agent.call("identity.members_in", body, **options),
+        )
+
+
 class InboxOps:
     """The `inbox.*` operations."""
 
@@ -5440,6 +5459,7 @@ _GROUPS: dict[str, Any] = {
     "grants": GrantsOps,
     "help": HelpOps,
     "hypothesis": HypothesisOps,
+    "identity": IdentityOps,
     "inbox": InboxOps,
     "insights": InsightsOps,
     "instance": InstanceOps,
@@ -5503,6 +5523,7 @@ class OpsClient:
     grants: GrantsOps
     help: HelpOps
     hypothesis: HypothesisOps
+    identity: IdentityOps
     inbox: InboxOps
     insights: InsightsOps
     instance: InstanceOps

@@ -9686,6 +9686,23 @@ type IdentityEntry struct {
 	Decision     Optional[IdentityDecisionRef] `json:"decision,omitempty"`
 }
 
+// IdentityMembersInInput is the request to identity.members_in.
+type IdentityMembersInInput struct {
+	Org     *string  `json:"org,omitempty"`
+	Group   string   `json:"group"`
+	Persons []string `json:"persons"`
+}
+
+// IdentityMembersInOutput is the response from identity.members_in.
+type IdentityMembersInOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	AllMembers  bool               `json:"all_members"`
+	Unresolved  int64              `json:"unresolved"`
+}
+
 // InboxCount is a model used by Loom operations.
 type InboxCount struct {
 	Inbox     string           `json:"inbox"`
@@ -14626,86 +14643,90 @@ type LiveSourceRotateOutput = LiveSourceRowHTTPResponse
 
 // LiveSourceRow is a model used by Loom operations.
 type LiveSourceRow struct {
-	Audience        Optional[string]              `json:"audience,omitempty"`
-	Name            *string                       `json:"name,omitempty"`
-	SourceID        *string                       `json:"source_id,omitempty"`
-	Engine          *string                       `json:"engine,omitempty"`
-	CredentialMode  *string                       `json:"credential_mode,omitempty"`
-	Generation      *int64                        `json:"generation,omitempty"`
-	CheckState      *string                       `json:"check_state,omitempty"`
-	Serving         *string                       `json:"serving,omitempty"`
-	CheckedAt       Optional[string]              `json:"checked_at,omitempty"`
-	CheckOkAt       Optional[string]              `json:"check_ok_at,omitempty"`
-	CheckExpiresAt  Optional[string]              `json:"check_expires_at,omitempty"`
-	Objects         *[]string                     `json:"objects,omitempty"`
-	ClusterReads    *bool                         `json:"cluster_reads,omitempty"`
-	ActiveSpec      *string                       `json:"active_spec,omitempty"`
-	PendingSpec     *string                       `json:"pending_spec,omitempty"`
-	Operations      *[]LiveOperationCard          `json:"operations,omitempty"`
-	AdHocSQL        *bool                         `json:"ad_hoc_sql,omitempty"`
-	Checks          Optional[[]LiveCheckItem]     `json:"checks,omitempty"`
-	Host            Optional[string]              `json:"host,omitempty"`
-	Login           Optional[string]              `json:"login,omitempty"`
-	Port            Optional[int64]               `json:"port,omitempty"`
-	Secure          Optional[bool]                `json:"secure,omitempty"`
-	Database        Optional[string]              `json:"database,omitempty"`
-	ReplicaHosts    Optional[[]string]            `json:"replica_hosts,omitempty"`
-	Limits          Optional[LiveLimits]          `json:"limits,omitempty"`
-	AttestedObjects Optional[[]string]            `json:"attested_objects,omitempty"`
-	ValueColumns    Optional[[]string]            `json:"value_columns,omitempty"`
-	RequiredFilters Optional[map[string]string]   `json:"required_filters,omitempty"`
-	AdHocSQLStored  Optional[bool]                `json:"ad_hoc_sql_stored,omitempty"`
-	AdHocSQLOff     Optional[string]              `json:"ad_hoc_sql_off,omitempty"`
-	Pending         Optional[LivePendingSpec]     `json:"pending,omitempty"`
-	Breaker         Optional[string]              `json:"breaker,omitempty"`
-	OpenedAt        Optional[string]              `json:"opened_at,omitempty"`
-	Outcomes24H     Optional[map[string]int64]    `json:"outcomes_24h,omitempty"`
-	OrgCap          Optional[int64]               `json:"org_cap,omitempty"`
-	Rate            Optional[KnowledgeSourceRate] `json:"rate,omitempty"`
+	Audience          Optional[string]              `json:"audience,omitempty"`
+	Name              *string                       `json:"name,omitempty"`
+	SourceID          *string                       `json:"source_id,omitempty"`
+	Engine            *string                       `json:"engine,omitempty"`
+	CredentialMode    *string                       `json:"credential_mode,omitempty"`
+	Generation        *int64                        `json:"generation,omitempty"`
+	CheckState        *string                       `json:"check_state,omitempty"`
+	Serving           *string                       `json:"serving,omitempty"`
+	CheckedAt         Optional[string]              `json:"checked_at,omitempty"`
+	CheckOkAt         Optional[string]              `json:"check_ok_at,omitempty"`
+	CheckExpiresAt    Optional[string]              `json:"check_expires_at,omitempty"`
+	Objects           *[]string                     `json:"objects,omitempty"`
+	ClusterReads      *bool                         `json:"cluster_reads,omitempty"`
+	ActiveSpec        *string                       `json:"active_spec,omitempty"`
+	PendingSpec       *string                       `json:"pending_spec,omitempty"`
+	Operations        *[]LiveOperationCard          `json:"operations,omitempty"`
+	AdHocSQL          *bool                         `json:"ad_hoc_sql,omitempty"`
+	Checks            Optional[[]LiveCheckItem]     `json:"checks,omitempty"`
+	Host              Optional[string]              `json:"host,omitempty"`
+	Login             Optional[string]              `json:"login,omitempty"`
+	Port              Optional[int64]               `json:"port,omitempty"`
+	Secure            Optional[bool]                `json:"secure,omitempty"`
+	Database          Optional[string]              `json:"database,omitempty"`
+	ReplicaHosts      Optional[[]string]            `json:"replica_hosts,omitempty"`
+	Limits            Optional[LiveLimits]          `json:"limits,omitempty"`
+	AttestedObjects   Optional[[]string]            `json:"attested_objects,omitempty"`
+	ValueColumns      Optional[[]string]            `json:"value_columns,omitempty"`
+	RequiredFilters   Optional[map[string]string]   `json:"required_filters,omitempty"`
+	HopGrantPublicKey Optional[string]              `json:"hop_grant_public_key,omitempty"`
+	HopGrantIssuer    Optional[string]              `json:"hop_grant_issuer,omitempty"`
+	AdHocSQLStored    Optional[bool]                `json:"ad_hoc_sql_stored,omitempty"`
+	AdHocSQLOff       Optional[string]              `json:"ad_hoc_sql_off,omitempty"`
+	Pending           Optional[LivePendingSpec]     `json:"pending,omitempty"`
+	Breaker           Optional[string]              `json:"breaker,omitempty"`
+	OpenedAt          Optional[string]              `json:"opened_at,omitempty"`
+	Outcomes24H       Optional[map[string]int64]    `json:"outcomes_24h,omitempty"`
+	OrgCap            Optional[int64]               `json:"org_cap,omitempty"`
+	Rate              Optional[KnowledgeSourceRate] `json:"rate,omitempty"`
 }
 
 // LiveSourceRowHTTPResponse is a model used by Loom operations.
 type LiveSourceRowHTTPResponse struct {
-	IgnoredArgs     *[]string                     `json:"ignored_args,omitempty"`
-	DidYouMean      *map[string]string            `json:"did_you_mean,omitempty"`
-	Mirrored        *bool                         `json:"mirrored,omitempty"`
-	Degraded        *[]string                     `json:"degraded,omitempty"`
-	Audience        Optional[string]              `json:"audience,omitempty"`
-	Name            *string                       `json:"name,omitempty"`
-	SourceID        *string                       `json:"source_id,omitempty"`
-	Engine          *string                       `json:"engine,omitempty"`
-	CredentialMode  *string                       `json:"credential_mode,omitempty"`
-	Generation      *int64                        `json:"generation,omitempty"`
-	CheckState      *string                       `json:"check_state,omitempty"`
-	Serving         *string                       `json:"serving,omitempty"`
-	CheckedAt       Optional[string]              `json:"checked_at,omitempty"`
-	CheckOkAt       Optional[string]              `json:"check_ok_at,omitempty"`
-	CheckExpiresAt  Optional[string]              `json:"check_expires_at,omitempty"`
-	Objects         *[]string                     `json:"objects,omitempty"`
-	ClusterReads    *bool                         `json:"cluster_reads,omitempty"`
-	ActiveSpec      *string                       `json:"active_spec,omitempty"`
-	PendingSpec     *string                       `json:"pending_spec,omitempty"`
-	Operations      *[]LiveOperationCard          `json:"operations,omitempty"`
-	AdHocSQL        *bool                         `json:"ad_hoc_sql,omitempty"`
-	Checks          Optional[[]LiveCheckItem]     `json:"checks,omitempty"`
-	Host            Optional[string]              `json:"host,omitempty"`
-	Login           Optional[string]              `json:"login,omitempty"`
-	Port            Optional[int64]               `json:"port,omitempty"`
-	Secure          Optional[bool]                `json:"secure,omitempty"`
-	Database        Optional[string]              `json:"database,omitempty"`
-	ReplicaHosts    Optional[[]string]            `json:"replica_hosts,omitempty"`
-	Limits          Optional[LiveLimits]          `json:"limits,omitempty"`
-	AttestedObjects Optional[[]string]            `json:"attested_objects,omitempty"`
-	ValueColumns    Optional[[]string]            `json:"value_columns,omitempty"`
-	RequiredFilters Optional[map[string]string]   `json:"required_filters,omitempty"`
-	AdHocSQLStored  Optional[bool]                `json:"ad_hoc_sql_stored,omitempty"`
-	AdHocSQLOff     Optional[string]              `json:"ad_hoc_sql_off,omitempty"`
-	Pending         Optional[LivePendingSpec]     `json:"pending,omitempty"`
-	Breaker         Optional[string]              `json:"breaker,omitempty"`
-	OpenedAt        Optional[string]              `json:"opened_at,omitempty"`
-	Outcomes24H     Optional[map[string]int64]    `json:"outcomes_24h,omitempty"`
-	OrgCap          Optional[int64]               `json:"org_cap,omitempty"`
-	Rate            Optional[KnowledgeSourceRate] `json:"rate,omitempty"`
+	IgnoredArgs       *[]string                     `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string            `json:"did_you_mean,omitempty"`
+	Mirrored          *bool                         `json:"mirrored,omitempty"`
+	Degraded          *[]string                     `json:"degraded,omitempty"`
+	Audience          Optional[string]              `json:"audience,omitempty"`
+	Name              *string                       `json:"name,omitempty"`
+	SourceID          *string                       `json:"source_id,omitempty"`
+	Engine            *string                       `json:"engine,omitempty"`
+	CredentialMode    *string                       `json:"credential_mode,omitempty"`
+	Generation        *int64                        `json:"generation,omitempty"`
+	CheckState        *string                       `json:"check_state,omitempty"`
+	Serving           *string                       `json:"serving,omitempty"`
+	CheckedAt         Optional[string]              `json:"checked_at,omitempty"`
+	CheckOkAt         Optional[string]              `json:"check_ok_at,omitempty"`
+	CheckExpiresAt    Optional[string]              `json:"check_expires_at,omitempty"`
+	Objects           *[]string                     `json:"objects,omitempty"`
+	ClusterReads      *bool                         `json:"cluster_reads,omitempty"`
+	ActiveSpec        *string                       `json:"active_spec,omitempty"`
+	PendingSpec       *string                       `json:"pending_spec,omitempty"`
+	Operations        *[]LiveOperationCard          `json:"operations,omitempty"`
+	AdHocSQL          *bool                         `json:"ad_hoc_sql,omitempty"`
+	Checks            Optional[[]LiveCheckItem]     `json:"checks,omitempty"`
+	Host              Optional[string]              `json:"host,omitempty"`
+	Login             Optional[string]              `json:"login,omitempty"`
+	Port              Optional[int64]               `json:"port,omitempty"`
+	Secure            Optional[bool]                `json:"secure,omitempty"`
+	Database          Optional[string]              `json:"database,omitempty"`
+	ReplicaHosts      Optional[[]string]            `json:"replica_hosts,omitempty"`
+	Limits            Optional[LiveLimits]          `json:"limits,omitempty"`
+	AttestedObjects   Optional[[]string]            `json:"attested_objects,omitempty"`
+	ValueColumns      Optional[[]string]            `json:"value_columns,omitempty"`
+	RequiredFilters   Optional[map[string]string]   `json:"required_filters,omitempty"`
+	HopGrantPublicKey Optional[string]              `json:"hop_grant_public_key,omitempty"`
+	HopGrantIssuer    Optional[string]              `json:"hop_grant_issuer,omitempty"`
+	AdHocSQLStored    Optional[bool]                `json:"ad_hoc_sql_stored,omitempty"`
+	AdHocSQLOff       Optional[string]              `json:"ad_hoc_sql_off,omitempty"`
+	Pending           Optional[LivePendingSpec]     `json:"pending,omitempty"`
+	Breaker           Optional[string]              `json:"breaker,omitempty"`
+	OpenedAt          Optional[string]              `json:"opened_at,omitempty"`
+	Outcomes24H       Optional[map[string]int64]    `json:"outcomes_24h,omitempty"`
+	OrgCap            Optional[int64]               `json:"org_cap,omitempty"`
+	Rate              Optional[KnowledgeSourceRate] `json:"rate,omitempty"`
 }
 
 // LiveSourceSetSpecInput is the request to live.source.set_spec.

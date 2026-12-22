@@ -1333,6 +1333,8 @@ def _rewrite(name: str, r: LegResult) -> dict[str, Any] | None:
         return {"text": outcomes.BREAKER_OPEN.format(name=name, retry_after_s=wait)}
     if r.reason == "registration_refused":
         return {"text": outcomes.REGISTRATION_REFUSED.format(name=name)}
+    if r.reason == "credential":
+        return {"text": outcomes.CREDENTIAL_UNREADABLE.format(name=name)}
     return None
 
 
