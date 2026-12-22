@@ -439,7 +439,8 @@ after its hold is released, until an erasure requested after the release reaches
 Another writer's head that names the user since before is recorded whenever its text
 was written, and the release leg stands `<erased>` in for the name and leaves the text.
 Another writer's head that does not name the user is recorded, whatever its times, where
-ClickHouse stores a row of the user's at its address: the release erases the user's
+ClickHouse stores a row of the user's at its address, or Postgres a delivery of the
+user's that is not yet settled: the release erases the user's
 rows there and leaves the head.
 The cases with no row are for addresses the restored ClickHouse does not list. A
 document it lists is recorded whatever its head's times, and the release then erases at
@@ -542,7 +543,8 @@ while the rows that name them are stored. A page of erasable documents then carr
 the originals its documents name, only erasable ones, and leaves out the address of a
 held document whose head is committed in Postgres and not yet published: for a
 namespace's scope every such head, for a user's scope one the user wrote or that names
-the user, and any other writer's at whose address ClickHouse stores a row of the user's.
+the user, and any other writer's at whose address ClickHouse stores a row of the user's,
+or Postgres a delivery of the user's that is not yet settled.
 A kept original has no wait row of its own: the held document's row stands for
 it, and the release leg erases it with the document where the held document holds a row
 of the user's and a version stored at the release names the original. The release leg

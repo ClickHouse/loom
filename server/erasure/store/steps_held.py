@@ -7,7 +7,8 @@ published is read from Postgres, and what ClickHouse stores at its address is re
 that address.
 
 SELECTs only, so they carry the hold subqueries a mutation cannot (`HELD_DOCUMENTS_SQL`).
-Every read is sequentially consistent, and any failure is `HoldsUnreadable`: an erasure
+Every read is sequentially consistent and a decision read (`ch.decision_reads`: a short
+answer would leave a held document out), and any failure is `HoldsUnreadable`: an erasure
 that cannot read the holds keeps every document (the saga fails and runs again). A user
 scope takes the user's spellings, lower-cased (`saga_steps.folded_spellings`).
 """
@@ -20,7 +21,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.core import pg
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_params import chunks, one_of
 from server.core.naming import is_mirror_name
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -158,7 +159,7 @@ async def _read(
 ) -> list[dict[str, Any]]:
     client = ch or _default_client()
     try:
-        with sequential_reads():
+        with sequential_reads(), decision_reads():
             if sliced:
                 return await query_all_sliced(client, sql, params, sliced)
             return await client.query_all(sql, params=params)
@@ -415,13 +416,15 @@ class Unpublished(NamedTuple):
 
     # The scope's: every head, or for a user those they wrote or that name them; under a
     # replay's bound, of those only the heads its erasure covered. For a user also
-    # another writer's head that does not name them, whatever its times, where
-    # ClickHouse stores a row of the user's at its address.
+    # another writer's head that does not name them, whatever its times, where a row of
+    # the user's is stored at its address: a row in ClickHouse, or in Postgres a
+    # delivery of the user's not yet settled.
     mine: list[_Head]
     # The rest: for a user the other writers' that do not name the user, at an address
     # with no row of the user's, and under a replay's bound the heads its erasure did
-    # not cover. None of the scope's documents: the originals they name, and those the
-    # versions ClickHouse stores at their addresses name, are kept all the same.
+    # not cover. None of the scope's documents: the originals they name are kept all the
+    # same, and so are those the head ClickHouse stores at their addresses names, and
+    # for a user those every version stored there names.
     others: list[_Head]
 
 
@@ -463,9 +466,10 @@ async def _unpublished(
     (`held_unpublished_heads`): those of `spellings`, and with `before`, a replay's
     bound, only the ones its erasure covered. The two lists are its rows split by that.
     For a user, another writer's head that does not name them (the read's `theirs`) is
-    the scope's too where ClickHouse stores a row of the user's at its address
-    (`_users_rows_at`, read only when the answer holds such a head): the user's steps
-    skip the rows there, and the release of the document's wait row erases them.
+    the scope's too where a row of the user's is stored at its address: in Postgres a
+    delivery of the user's not yet settled (the read's `owed`), or a row in ClickHouse
+    (`_users_rows_at`, asked only about such heads with no such delivery). The user's
+    steps skip the rows there, and the release of the document's wait row erases them.
     `sets`: the `held_sets` of `held_ns`, when the caller read them."""
     if not pg.enabled() or not held_ns:
         return Unpublished([], [])
@@ -492,6 +496,7 @@ async def _unpublished(
         raise HoldsUnreadable(type(e).__name__) from e
     out = Unpublished([], [])
     theirs: set[tuple[str, str]] = set()
+    owed: set[tuple[str, str]] = set()
     for r in rows:
         ns, uri, head_tags = str(r["namespace"]), str(r["source_uri"]), list(r["tags"] or [])
         held = sets.get(ns)
@@ -506,10 +511,10 @@ async def _unpublished(
                 )
             )
             if r["theirs"]:
-                theirs.add((ns, uri))
-    if not (spellings and theirs):
+                (owed if r["owed"] else theirs).add((ns, uri))
+    if not (spellings and (theirs or owed)):
         return out
-    at = await _users_rows_at(org, held_ns, spellings, theirs, owners=owners, ch=ch)
+    at = owed | await _users_rows_at(org, held_ns, spellings, theirs, owners=owners, ch=ch)
     return Unpublished(
         [*out.mine, *(h for h in out.others if h[:2] in at)],
         [h for h in out.others if h[:2] not in at],
@@ -706,7 +711,8 @@ async def held_scope(
     stored version there, for a namespace the head stored there, kept also where an
     erasable head names the same bytes. For a user, another writer's such head that does
     not name them is a held document of the scope where ClickHouse stores a row of the
-    user's at its address (`_unpublished`). A
+    user's at its address, or Postgres a delivery of the user's not yet settled
+    (`_unpublished`). A
     user's scope names the user: TypeError with no `user_id`, as with no spellings.
     `holders`: the scope's `scope_holders`, when the caller already read them.
     `before`: a replay's bound, for its record after a ClickHouse restore, where every
@@ -968,8 +974,9 @@ async def erasable_pages(
     no head committed in Postgres and not yet published: a page leaves out the addresses
     of the held documents (`HeldScope.docs`, which hold such a head's), and its filter
     carries, of the originals its documents name, only erasable ones
-    (`HeldScope.erasable_blobs`), so never one such a head names, nor one a version
-    stored at such a head's address names. A page whose lists
+    (`HeldScope.erasable_blobs`), so never one such a head names, nor one the head
+    ClickHouse stores at such a head's address names, nor for a user one any version
+    stored there names. A page whose lists
     overflow one filter is halved."""
     user = _user(scope_type)
     if user:

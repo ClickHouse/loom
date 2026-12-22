@@ -86,7 +86,8 @@ kept document the user wrote, or any of a namespace's, is recorded however often
 a commit followed. A head whose text was written from the bound on gets no row, at an
 address the erasure kept too, unless another writer wrote it and either it names the
 user since before the bound (the release rewrites the name alone) or it does not name
-the user and ClickHouse stores a row of the user's at its address, whatever the head's
+the user and a row of the user's is stored at its address, in ClickHouse or as a
+delivery not yet settled in Postgres, whatever the head's
 times (the release erases the user's rows there and leaves the head). A text stored again
 unchanged takes the time of that write (a metadata edit with `reindex`, an unguarded
 write of the same text), so its head gets none either, nor does a document moved into
@@ -473,8 +474,8 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
         # which a commit that stores no text leaves as they were, but a name it sets.
         # A head whose text was written, or stored again unchanged, from the bound on
         # gets no row, but another writer's that names the user since before it, or
-        # that does not name the user where ClickHouse stores a row of the user's at its
-        # address.
+        # that does not name the user where a row of the user's is stored at its
+        # address, in ClickHouse or as a delivery not yet settled in Postgres.
         steps.append(
             (
                 HOLD_WAITS_STEP,

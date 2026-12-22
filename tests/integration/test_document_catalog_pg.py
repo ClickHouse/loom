@@ -575,7 +575,9 @@ async def test_a_users_read_of_the_held_heads_not_yet_published_answers_every_wr
     of any writer with its original, and says which are the user's: those they wrote and
     those that name them. With no user every head is the scope's. A head whose delivery
     settled is published, and is not among them. It also says which are another writer's
-    that name nobody of the user's: the third head for the user, and none with no user."""
+    that name nobody of the user's: the third head for the user, and none with no user.
+    And at which a delivery not yet settled is the user's: the head the user wrote, and
+    none with no user."""
     org = unique_org("catalog-pg")
     heads = {
         "doc://written.md": ("ana", {}, False),
@@ -623,9 +625,72 @@ async def test_a_users_read_of_the_held_heads_not_yet_published_answers_every_wr
         "doc://named.md": False,
         "doc://theirs.md": True,
     }
+    assert {r["source_uri"]: r["owed"] for r in of_user} == {
+        "doc://written.md": True,
+        "doc://named.md": False,
+        "doc://theirs.md": False,
+    }
     of_scope = await steps_pg.held_unpublished_heads(org, [NS], [], sorted(heads), [])
     assert {r["source_uri"]: r.get("mine") for r in of_scope} == dict.fromkeys(owed, True)
     assert {r["source_uri"]: r["theirs"] for r in of_scope} == dict.fromkeys(owed, False)
+    assert {r["source_uri"]: r["owed"] for r in of_scope} == dict.fromkeys(owed, False)
+
+
+async def test_a_users_delivery_not_yet_settled_at_another_writers_held_head_holds_the_document(
+    ch: Any,
+) -> None:
+    """Two commits at one address with no publication between them: a user's, then
+    another writer's under a held source, which names nobody. ClickHouse stores no row
+    at the address and Postgres holds both deliveries, not yet settled. The read of the
+    held heads not yet published says a delivery there is the user's, and not a third
+    user's; the head is a held document of the user's scope and of no third user's; and
+    the user's Postgres step, under the filter that leaves the held documents out, keeps
+    both deliveries and the head."""
+    from server.erasure.store import mutations, steps_held
+    from server.knowledge.store import pg_documents
+
+    org, uri = unique_org("catalog-pg"), "doc://made-up/one"
+
+    def version(number: int, writer: str, tags: list[str]) -> dict[str, Any]:
+        row = {"org": org, "namespace": NS, "source_uri": uri, "doc_id": f"{number:032d}"}
+        return {**row, "version": number, "revision": number, "user_id": writer, "tags": tags}
+
+    await pg_documents.commit([version(1, "u1", [])], over={}, targets={uri: 1})
+    await pg_documents.commit([version(2, "u2", ["source:plans"])], over={uri: 1}, targets={uri: 1})
+    now, by = datetime.now(UTC).replace(tzinfo=None), "human:u2@example.com"
+    hold = {"org": org, "namespace": NS, "hold_no": 1, "state": "active", "reason": "M"}
+    hold |= {"targets": [("source", "plans", "")], "placed_by": by, "placed_at": now}
+    hold |= {"updated_by": by, "updated_at": now, "version": 1}
+    await ch.insert("loom.legal_holds", [hold], settings={"async_insert": 0})
+
+    async def stored(table: str) -> list[tuple[int, str]]:
+        rows = await pg.fetch(
+            f"SELECT version, user_id FROM loom.{table} WHERE org = $1 ORDER BY version", org
+        )
+        return [(r["version"], r["user_id"]) for r in rows]
+
+    async def held_for(user: str) -> tuple[list[dict[str, Any]], Any]:
+        heads = await steps_pg.held_unpublished_heads(
+            org, [NS], ["source:plans"], [], [], spellings=[user]
+        )
+        scope = await steps_held.held_scope(
+            org, "user_id", user, user_id=user, spellings=[user], ch=ch
+        )
+        return [{k: r[k] for k in ("source_uri", "mine", "theirs", "owed")} for r in heads], scope
+
+    assert await stored("knowledge_deliveries") == [(1, "u1"), (2, "u2")]
+    head = {"source_uri": uri, "mine": False, "theirs": True}
+    heads, held = await held_for("u1")
+    assert heads == [{**head, "owed": True}]
+    assert held.docs == ((NS, uri, "plans"),)
+    heads, of_another = await held_for("u3")
+    assert heads == [{**head, "owed": False}]
+    assert of_another.docs == ()
+
+    with mutations.doc_filter_scope(steps_held.exclusion(held)):
+        await steps_pg.delete_pg_knowledge_by_user(org, "u1")
+    assert await stored("knowledge_deliveries") == [(1, "u1"), (2, "u2")]
+    assert await stored("knowledge_heads") == [(2, "u2")]
 
 
 async def test_the_postgres_delete_of_rows_naming_a_deleted_object_deletes_only_those(

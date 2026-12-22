@@ -329,7 +329,14 @@ def test_a_users_unpublished_held_heads_are_read_with_every_other_writers(
         head = {"namespace": NS, "tags": [], "artifact_sha256": ""}
         return [
             {**head, "source_uri": own, "blob_path": "a" * 64, "mine": True, "theirs": False},
-            {**head, "source_uri": theirs, "blob_path": "b" * 64, "mine": False, "theirs": True},
+            {
+                **head,
+                "source_uri": theirs,
+                "blob_path": "b" * 64,
+                "mine": False,
+                "theirs": True,
+                "owed": False,
+            },
         ]
 
     async def held_sets(org: str, namespaces: Any, **_: Any) -> dict[str, HeldSet]:
@@ -1266,7 +1273,7 @@ def _other_writers_heads(
     async def owed(org: str, namespaces: Any, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
         assert (org, list(namespaces)) == (ORG, [NS])
         head = {"namespace": NS, "tags": ["source:plans"], "artifact_sha256": ""}
-        answered = {"mine": not theirs, "theirs": theirs}
+        answered = {"mine": not theirs, "theirs": theirs, "owed": False}
         return [{**head, "source_uri": u, "blob_path": _sha(u), **answered} for u in uris]
 
     async def held_sets(org: str, namespaces: Any, **_: Any) -> dict[str, HeldSet]:
@@ -1371,9 +1378,11 @@ def test_the_versions_stored_at_an_unpublished_held_heads_address_are_read_after
     exactly those addresses: every stored version for a user, with one text for the
     three, and the head ClickHouse stores for a namespace's held scope. The originals
     that read answers are kept: one the user's upload record names is among the held
-    uploads and not among the erasable originals, and the count's list holds it."""
+    uploads and not among the erasable originals, the count's list holds it, and for a
+    namespace one an erasable head also names is not among the erasable originals."""
     owed, original, stored = "doc://owed.md", "a" * 64, "b" * 64
     order: list[str] = []
+    of_erasable_heads = steps_held._originals_sql(held=False)
 
     async def unpublished(*_: Any, **__: Any) -> steps_held.Unpublished:
         order.append("unpublished")
@@ -1385,6 +1394,8 @@ def test_the_versions_stored_at_an_unpublished_held_heads_address_are_read_after
             return [
                 {"namespace": ns, "source_uri": uri, "sha": stored} for ns, uri in params["pairs"]
             ]
+        if sql == of_erasable_heads:
+            return [{"namespace": NS, "sha": stored}]  # an erasable head names the bytes too
         return _one_held_namespace(sql, params)
 
     _under_postgres(monkeypatch, [(NS, stored)])
@@ -1418,7 +1429,7 @@ def test_the_versions_stored_at_an_unpublished_held_heads_address_are_read_after
 
     of_namespace, held = stored_at(lambda ch: steps_held.held_scope(ORG, "namespace", NS, ch=ch))  # type: ignore[arg-type]
     assert _OF_HEADS in of_namespace and _OF_STORED not in of_namespace
-    assert held.keeps_object(NS, stored)
+    assert held.erasable_blobs == () and held.keeps_object(NS, stored)
 
 
 @pytest.mark.legal_holds
@@ -1441,3 +1452,63 @@ def test_an_unread_address_of_an_unpublished_held_head_fails_the_held_scope(
 
     with pytest.raises(steps_held.HoldsUnreadable):
         _user_scope(_Recording(answer))
+
+
+@pytest.mark.legal_holds
+def test_another_writers_unpublished_held_head_is_a_users_where_their_delivery_is_not_settled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read of the held heads not yet published says, for a user, at which of them a
+    delivery not yet settled is the user's: a column the statement computes from the
+    deliveries at the head's address under the user's spellings, in no condition on the
+    rows, the same with a replay's bound and without, and `false` with no user. Another
+    writer's head that names nobody of the user's is a held document of the user's scope
+    where that column is true, and ClickHouse is asked only about the other such heads."""
+    from datetime import datetime
+
+    from server.core import pg
+    from server.erasure.store import steps_pg
+    from server.knowledge.domain.legal_holds import HeldSet
+
+    owed, bare = "doc://owed.md", "doc://bare.md"
+    sent: list[str] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append(sql)
+        head = {"namespace": NS, "tags": ["source:plans"], "blob_path": "", "artifact_sha256": ""}
+        head |= {"mine": False, "theirs": True}
+        return [
+            {**head, "source_uri": owed, "owed": True},
+            {**head, "source_uri": bare, "owed": False},
+        ]
+
+    async def held_sets(org: str, namespaces: Any, **_: Any) -> dict[str, HeldSet]:
+        return {NS: HeldSet({"plans": (1,)}, {})}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(steps_held, "held_sets", held_sets)
+    ch = _Recording(lambda _sql, _params: [])  # ClickHouse stores no row of the user's
+    found = asyncio.run(steps_held._unpublished(ORG, [NS], ["Ana"], owners={}, ch=ch))  # type: ignore[arg-type]
+    assert found == ([(NS, owed, "plans", "", "")], [(NS, bare, "plans", "", "")])
+    [(sql, params)] = ch.statements
+    assert sql == steps_held.scope_addresses_sql(user=True, among=True)
+    assert params["pairs"] == [(NS, bare)]
+
+    def column(statement: str) -> str:
+        select, where = statement.split(" FROM loom.knowledge_heads h WHERE ")
+        assert " AS owed" not in where
+        return select.split(" AS theirs, ")[1].split(" AS owed, ")[0]
+
+    of_user = column(sent[0])
+    assert of_user == (
+        "EXISTS (SELECT 1 FROM loom.knowledge_deliveries u WHERE u.org = h.org "
+        "AND u.namespace = h.namespace AND u.source_uri = h.source_uri AND NOT u.settled "
+        "AND lower(u.user_id) = ANY($6::text[]))"
+    )
+    read = steps_pg.held_unpublished_heads
+    asyncio.run(
+        read(ORG, [NS], ["source:plans"], [], [], spellings=["ana"], before=datetime(2026, 3, 1))
+    )
+    asyncio.run(read(ORG, [NS], ["source:plans"], [], []))
+    assert [column(statement) for statement in sent[1:]] == [of_user, "false"]

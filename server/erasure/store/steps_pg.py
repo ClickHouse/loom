@@ -1011,8 +1011,9 @@ async def held_unpublished_heads(
 ) -> list[dict[str, Any]]:
     """Heads of `namespaces` that a delivery still owes ClickHouse, tagged with one of
     `tags`, at one of `uris` or at an address under one of `prefixes` (a repository's
-    document set): (namespace, source_uri, tags, blob_path, artifact_sha256, mine). A held
-    document committed here whose loom.documents row is not published yet is among them.
+    document set): (namespace, source_uri, tags, blob_path, artifact_sha256, theirs, owed,
+    mine). A held document committed here whose loom.documents row is not published yet
+    is among them.
     `mine` is true of every head with no `spellings`; with them, of the heads those users
     wrote or that name one of them in `PERSON_COLUMNS`, as a user's document steps
     reach them. With `before` (UTC), a replay's bound, of those only the heads its
@@ -1031,8 +1032,10 @@ async def held_unpublished_heads(
     Each row also carries `theirs`: false with no `spellings`; with them, true of every
     head those users did not write and that names none of them, whatever its times,
     since `before` is no part of it. Such a head is a held document of a user's scope
-    where ClickHouse stores a row of the user's at its address
-    (`steps_held._unpublished`)."""
+    where ClickHouse stores a row of the user's at its address, or where `owed` is true:
+    a delivery not yet settled at the head's address is one of those users', a version
+    of theirs that Postgres may hold alone (`steps_held._unpublished`). `owed` is false
+    with no `spellings`, and `before` is no part of it."""
     if not pg.enabled() or pg.unstorable(org):
         return []
     names = [n for n in namespaces if not pg.unstorable(n)]
@@ -1040,10 +1043,16 @@ async def held_unpublished_heads(
         return []
     args: list[Any] = [org, names, list(tags), list(uris), list(prefixes)]
     mine, theirs, wrote = "true", "false", "lower(h.user_id) = ANY($6::text[])"
+    owed = "false"
     if spellings:
         # A head that names nobody compares NULL, which is not the user's.
         mine = f"COALESCE({wrote} OR {pg_document_person('$6')}, false)"
         theirs = f"NOT {mine}"  # before the bound joins `mine`: the bound is in no part of it
+        owed = (
+            "EXISTS (SELECT 1 FROM loom.knowledge_deliveries u WHERE u.org = h.org "
+            "AND u.namespace = h.namespace AND u.source_uri = h.source_uri AND NOT u.settled "
+            "AND lower(u.user_id) = ANY($6::text[]))"
+        )
         args.append([s for s in spellings if not pg.unstorable(s)])
     if before is not None:
         # In the column, not a condition on the rows: a head the erasure did not cover is
@@ -1069,7 +1078,7 @@ async def held_unpublished_heads(
         "ARRAY(SELECT jsonb_array_elements_text(COALESCE(h.row->'tags', '[]'::jsonb))) AS tags, "
         "COALESCE(h.row->>'blob_path', '') AS blob_path, "
         "COALESCE(h.row->>'artifact_sha256', '') AS artifact_sha256, "
-        f"{theirs} AS theirs, {mine} AS mine "
+        f"{theirs} AS theirs, {owed} AS owed, {mine} AS mine "
         "FROM loom.knowledge_heads h WHERE h.org = $1 AND h.namespace = ANY($2::text[]) "
         "AND ((h.row->'tags') ?| $3::text[] OR h.source_uri = ANY($4::text[]) "
         "OR EXISTS (SELECT 1 FROM unnest($5::text[]) AS p WHERE starts_with(h.source_uri, p))) "
