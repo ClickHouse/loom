@@ -489,3 +489,25 @@ def test_the_owner_of_a_config_is_the_innermost_package_pathlib_holds_it_in(
             assert rewrite.owner(config, packages) == holder
         assert [p[0] for p in rewrite.received(top / "src", packages)] == ["lib", "lib-x"]
     assert rewrite.owner(Path("src"), [("lib", tmp_path, {})]) is None
+
+
+def test_a_package_json_with_a_byte_order_mark_is_a_scope_as_the_compiler_reads_it(
+    tmp_path: Path,
+) -> None:
+    """The compiler reads a `package.json` past a UTF-8 byte order mark, and as UTF-16
+    after a UTF-16 one, either byte order (`sys.readFile`): each is a package scope and
+    names its package, for the rewrite and the converter alike."""
+    rewrite = _load("scip_ts_paths")
+    data = {"name": "@x/lib", "imports": {"#feature": "./src/index.js"}}
+    text = json.dumps(data)
+    marked = {
+        "be": b"\xfe\xff" + text.encode("utf-16-be"),
+        "le": b"\xff\xfe" + text.encode("utf-16-le"),
+        "utf8": b"\xef\xbb\xbf" + text.encode(),
+    }
+    for name, raw in marked.items():
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "package.json").write_bytes(raw)
+    scopes = [(n, d.name, got) for n, d, got in rewrite.package_scopes(tmp_path)]
+    assert scopes == [("@x/lib", name, data) for name in sorted(marked)]
+    assert [d.name for _n, d, _ in rewrite.workspace_packages(tmp_path)] == sorted(marked)

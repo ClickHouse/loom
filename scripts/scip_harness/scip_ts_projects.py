@@ -179,23 +179,19 @@ def strip_jsonc(text: str) -> str:
     return "".join(out)
 
 
-def _decoded(data: bytes) -> str:
-    """A file's bytes as TypeScript's `sys.readFile` reads a config or a `package.json`: a
-    UTF-16 byte order mark, big- or little-endian, selects that encoding, a UTF-8 one is
-    dropped, and the rest is UTF-8, a byte that is none read as U+FFFD, as Node decodes
-    it."""
-    if data[:2] in (b"\xfe\xff", b"\xff\xfe"):
-        codec = "utf-16-be" if data[:2] == b"\xfe\xff" else "utf-16-le"
-        # Node drops an odd last byte and keeps an unpaired surrogate, as a JavaScript
-        # string does.
-        return data[2 : len(data) & ~1].decode(codec, "surrogatepass")
-    return data.removeprefix(b"\xef\xbb\xbf").decode("utf-8", "replace")
+def _rewrite() -> Any:
+    """The workspace `paths` rewrite (`scip_ts_paths.py`, beside this file), whose reads of
+    a config's and a `package.json`'s bytes the checks share."""
+    if str(_HERE) not in sys.path:
+        sys.path.insert(0, str(_HERE))
+    return importlib.import_module("scip_ts_paths")
 
 
 def load_tsconfig(path: Path, raw: bytes | None = None) -> dict:
     """The JSON object in the file at `path`, or in `raw`, the file's bytes at a commit,
-    read as TypeScript reads it (`_decoded`), with comments and trailing commas."""
-    text = _decoded(path.read_bytes() if raw is None else raw)
+    read as TypeScript reads it (`scip_ts_paths.decoded`), with comments and trailing
+    commas."""
+    text = _rewrite().decoded(path.read_bytes() if raw is None else raw)
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
@@ -1456,12 +1452,8 @@ def _is_workspace(root: Path) -> bool:
 def _workspace_package_dirs(root: Path) -> list[str]:
     if not _is_workspace(root):
         return []
-    if str(_HERE) not in sys.path:
-        sys.path.insert(0, str(_HERE))
-    from scip_ts_paths import workspace_packages
-
     dirs = set()
-    for _name, directory, _data in workspace_packages(root):
+    for _name, directory, _data in _rewrite().workspace_packages(root):
         if (directory / "tsconfig.json").is_file():
             dirs.add(posix_path(str(directory.relative_to(root))) or ".")
     dirs.discard(".")
@@ -1840,11 +1832,8 @@ def workspace_moved(checkout: Path, commit: str, paths: Iterable[str]) -> bool:
 
 def _names_a_package(data: bytes) -> bool:
     """Whether a `package.json`'s bytes hold a non-empty `name`, read as
-    `scip_ts_paths.workspace_packages` reads one."""
-    try:
-        manifest = json.loads(data.decode("utf-8", "replace"))
-    except (ValueError, RecursionError):
-        return False
+    `scip_ts_paths.workspace_packages` reads one (`scip_ts_paths.manifest`)."""
+    manifest = _rewrite().manifest(data)
     name = manifest.get("name") if isinstance(manifest, dict) else None
     return isinstance(name, str) and bool(name)
 
@@ -2084,15 +2073,6 @@ def _alias_fields(data: object) -> tuple[str, ...]:
     return tuple(json.dumps(fields.get(field)) for field in _ALIAS_FIELDS)
 
 
-def _manifest_at(data: bytes) -> object:
-    """A `package.json` as the rewrite reads it: JSON, a byte that is not UTF-8 replaced;
-    None when it is no JSON."""
-    try:
-        return json.loads(data.decode("utf-8", "replace"))
-    except (ValueError, RecursionError):
-        return None
-
-
 def exports_moved(checkout: Path, base: str | None, paths: Iterable[str]) -> bool:
     """Whether a window that changes `paths` moves an import of a member through a
     package's manifest: one changes, adds or deletes a `package.json` the workspace
@@ -2131,12 +2111,13 @@ def exports_moved(checkout: Path, base: str | None, paths: Iterable[str]) -> boo
     sizes = _sizes_at(checkout, list(asked))
     if any(size > _BASE_CONFIG_LIMIT for size in sizes.values()):
         return True
+    read = _rewrite().manifest  # as the rewrite reads a manifest
     before: dict[str, object] = {}
     for oid, data in _read_blobs(checkout, list(asked)):
-        before.update(dict.fromkeys(asked[oid], _alias_fields(_manifest_at(data))))
+        before.update(dict.fromkeys(asked[oid], _alias_fields(read(data))))
     for path in wanted:
         try:
-            head = _manifest_at((checkout / path).read_bytes())
+            head = read((checkout / path).read_bytes())
         except OSError:  # deleted at the head, or no file there
             head = None
         if _alias_fields(head) != before.get(path, _alias_fields(None)):
@@ -2242,9 +2223,7 @@ def sources_moved_for(
     relinked = _relinked_at(checkout, base, changed | deleted)
     if not added and not deleted and not relinked:
         return SourcesMoved(False, frozenset())
-    if str(_HERE) not in sys.path:
-        sys.path.insert(0, str(_HERE))
-    rewrite = importlib.import_module("scip_ts_paths")
+    rewrite = _rewrite()
     root = checkout.resolve()
     scopes = rewrite.package_scopes(root)
     packages = [package for package in scopes if package[0]]  # `workspace_packages`

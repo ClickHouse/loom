@@ -111,6 +111,28 @@ def _source_for(pkg_dir: Path, target: str, files: Files = _ON_DISK) -> Path | N
     return None
 
 
+def decoded(data: bytes) -> str:
+    """A file's bytes as TypeScript's `sys.readFile` reads a config or a `package.json`: a
+    UTF-16 byte order mark, big- or little-endian, selects that encoding, a UTF-8 one is
+    dropped, and the rest is UTF-8, a byte that is none read as U+FFFD, as Node decodes
+    it."""
+    if data[:2] in (b"\xfe\xff", b"\xff\xfe"):
+        codec = "utf-16-be" if data[:2] == b"\xfe\xff" else "utf-16-le"
+        # Node drops an odd last byte and keeps an unpaired surrogate, as a JavaScript
+        # string does.
+        return data[2 : len(data) & ~1].decode(codec, "surrogatepass")
+    return data.removeprefix(b"\xef\xbb\xbf").decode("utf-8", "replace")
+
+
+def manifest(data: bytes) -> Any:
+    """A `package.json`'s bytes as the rewrite reads them: JSON, decoded as the compiler
+    decodes the file (`decoded`); None where they hold no JSON."""
+    try:
+        return json.loads(decoded(data))
+    except (ValueError, RecursionError):
+        return None
+
+
 def workspace_packages(root: Path) -> list[tuple[str, Path, dict]]:
     """(name, directory, package.json) for every named package.json under
     `root` outside node_modules and dot-directories, sorted by path so every
@@ -123,7 +145,8 @@ def package_scopes(root: Path) -> list[tuple[str, Path, dict]]:
     """(name, directory, package.json) for every package.json under `root` outside
     node_modules and dot-directories that holds an object, its name "" where it names
     none, sorted by path: the package scopes the compiler finds a file's nearest
-    `package.json` in, whose `imports` a `#` import resolves by, named or not."""
+    `package.json` in, whose `imports` a `#` import resolves by, named or not. Each is
+    read as the compiler decodes it (`manifest`), past a byte order mark."""
     found = []
     for top, dirs, files in os.walk(root):
         # the walk does not go into what the list leaves out
@@ -133,8 +156,8 @@ def package_scopes(root: Path) -> list[tuple[str, Path, dict]]:
     out = []
     for pj in sorted(found):
         try:
-            data = json.loads(pj.read_text(encoding="utf-8", errors="replace"))
-        except (OSError, ValueError):
+            data = manifest(pj.read_bytes())
+        except OSError:
             continue
         if isinstance(data, dict):
             name = data.get("name")

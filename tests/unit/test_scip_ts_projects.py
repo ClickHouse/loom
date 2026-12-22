@@ -3115,6 +3115,29 @@ def test_exports_moved_reads_a_reordered_condition_and_not_a_version_bump(tmp_pa
     assert _MOD.exports_moved(tmp_path, base, changed) is True
 
 
+def test_the_manifest_checks_read_a_package_json_past_its_byte_order_mark(tmp_path: Path) -> None:
+    """`packages/b`'s `package.json`, beside its `tsconfig.json`, starts with a UTF-8 byte
+    order mark, which the compiler and the rewrite read past (`scip_ts_paths.manifest`):
+    a window that bumps its version moves nothing, one that retargets its `exports` moves
+    an import of the package, and one that drops its name drops the workspace member."""
+    _write(tmp_path, "package.json", json.dumps({"name": "root", "workspaces": ["packages/*"]}))
+    _write(tmp_path, "packages/b/tsconfig.json", json.dumps({"include": ["."]}))
+    path, changed = tmp_path / "packages/b/package.json", ["packages/b/package.json"]
+
+    def manifest(**fields: Any) -> None:
+        path.write_bytes(b"\xef\xbb\xbf" + json.dumps(fields).encode())
+
+    manifest(name="b", version="1.0.0", exports="./dist/a.js")
+    base = _commit(tmp_path, "base")
+    manifest(name="b", version="1.0.1", exports="./dist/a.js")
+    assert not _MOD.exports_moved(tmp_path, base, changed)
+    assert not _MOD.workspace_moved(tmp_path, base, changed)
+    manifest(name="b", version="1.0.0", exports="./dist/b.js")
+    assert _MOD.exports_moved(tmp_path, base, changed)
+    manifest(version="1.0.0", exports="./dist/a.js")
+    assert _MOD.workspace_moved(tmp_path, base, changed)
+
+
 @pytest.mark.parametrize(
     "field",
     [{"typings": "./src/two.ts"}, {"typesVersions": {"*": {"*": ["./src/two.ts"]}}}],
@@ -4363,6 +4386,37 @@ def test_a_hash_import_reads_the_imports_of_a_package_scope_with_no_name(
     _write(tmp_path, "src/lib.native.ts", "export const f = 2;\n")
     _commit(tmp_path, "native")
     assert _MOD.sources_moved(tmp_path, base, ["src/lib.native.ts"], [], projects, paths=False)
+
+
+@pytest.mark.parametrize(
+    "mark",
+    [b"", b"\xef\xbb\xbf", b"\xff\xfe"],
+    ids=["unmarked", "utf8-byte-order-mark", "utf16-byte-order-mark"],
+)
+def test_a_hash_import_reads_a_package_json_after_its_byte_order_mark(
+    tmp_path: Path, mark: bytes
+) -> None:
+    """`packages/lib`'s `package.json` maps `#feature` to `./src/index.js` behind a UTF-8
+    byte order mark, a UTF-16 one or none, and its NodeNext config, the project the pass
+    names, sets `[".native", ""]`: the compiler reads the manifest past the mark, so
+    adding `src/index.native.ts` moves `src/use.ts`'s import of `#feature`, which the
+    config check counts."""
+    text = json.dumps({"name": "@x/lib", "imports": {"#feature": "./src/index.js"}})
+    raw = mark + text.encode("utf-16-le" if mark == b"\xff\xfe" else "utf-8")
+    (tmp_path / "packages/lib").mkdir(parents=True)
+    (tmp_path / "packages/lib/package.json").write_bytes(raw)
+    options = {"module": "NodeNext", "moduleResolution": "NodeNext"}
+    options["moduleSuffixes"] = [".native", ""]
+    config = {"compilerOptions": options, "include": ["src"]}
+    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/lib/src/index.ts", "export const f = 1;\n")
+    use = 'import { f } from "#feature";\nexport { f };\n'
+    _write(tmp_path, "packages/lib/src/use.ts", use)
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "packages/lib/src/index.native.ts", "export const f = 2;\n")
+    _commit(tmp_path, "native")
+    added = "packages/lib/src/index.native.ts"
+    assert _run("has-config", tmp_path, added, "--base", base, "packages/lib").returncode == 0
 
 
 @pytest.mark.parametrize("hoisted", [False, True], ids=["unlinked", "hoisted-link"])
