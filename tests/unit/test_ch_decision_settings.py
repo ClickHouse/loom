@@ -718,6 +718,7 @@ _ENTRY = SimpleNamespace(org="acme", namespace="code-app", source="config")
 async def _registry_snapshot(client: _SettingsRecorder) -> None:
     """The read of the registry's rows into the snapshot a process serves."""
     with pytest.MonkeyPatch.context() as patch:
+        # Set to itself, so the context restores the stamp the read writes.
         patch.setattr(repo_registry, "_LOADED_AT", repo_registry._LOADED_AT)
         assert await repo_registry.read_registry(client)
 
@@ -755,6 +756,7 @@ REGISTRY_READS: dict[str, tuple[Callable[[_SettingsRecorder], Awaitable[Any]], b
     # needs it current reads it under its own `sequential_reads()`.
     "snapshot": (_registry_snapshot, False),
     # A short answer leaves a repository listed whose namespace the removal then erases.
+    # The removal's account claim makes both statements current.
     "retirement of a page entry": (_page_entry_retirement, False),
     # A host's sweeps remove the mirror, checkouts and caches of an entry it leaves out.
     "active rows a sweep keeps": (lambda c: mirrors._active_entries("mirror sweep"), False),
