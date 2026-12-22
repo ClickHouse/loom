@@ -56,7 +56,10 @@ def _client(monkeypatch: pytest.MonkeyPatch, *, authed: bool) -> TestClient:
     return TestClient(app)
 
 
-@pytest.mark.parametrize("toolset", ["core", "coding", "tracker", "tasks", "atomic", "readonly"])
+@pytest.mark.parametrize(
+    "toolset",
+    ["core", "coding", "tracker", "tasks", "atomic", "readonly", "context", "core+context"],
+)
 def test_every_roster_lists_loom_op(toolset: str) -> None:
     names = {t["name"] for t in asyncio.run(_tools_descriptor(toolset=toolset))}
     assert "loom_op" in names, toolset
@@ -434,6 +437,10 @@ def test_a_readonly_connection_routes_reads_only() -> None:
         _call("tracker.flaky", {"test_name": "t"}), toolset="readonly", auth=None
     )
     assert early is None and rewritten["params"]["name"] == "loom_tracker_flaky"
+    # the refusal of a write says which connection routes it
+    _, early = mcp_op.route(_call("memory.set", {"value": "x"}), toolset="context", auth=None)
+    assert early is not None
+    assert "?toolset=core+context" in early["result"]["structuredContent"]["error"]
 
 
 def test_a_readonly_connection_routes_the_report_queue() -> None:
@@ -559,7 +566,8 @@ def test_the_description_stays_small() -> None:
 
 
 @pytest.mark.parametrize(
-    "toolset", ["core", "coding", "atomic", "tasks", "tracker", "readonly", "all"]
+    "toolset",
+    ["core", "coding", "atomic", "tasks", "tracker", "readonly", "all", "context", "core+context"],
 )
 def test_loom_op_text_is_built_for_its_listing(
     toolset: str, monkeypatch: pytest.MonkeyPatch
@@ -583,7 +591,7 @@ def test_loom_op_text_is_built_for_its_listing(
     for op in named:
         assert OPERATIONS_BY_NAME[op].mcp_tool_name not in names, (toolset, op)
         assert mcp_op.reachable(OPERATIONS_BY_NAME[op], toolset), (toolset, op)
-    assert ("Run a Loom read op" in text) == (toolset == "readonly")
+    assert ("Run a Loom read op" in text) == (toolset in ("readonly", "context"))
     # both examples are reads that `all` and `readonly` list as tools
     expected = {"all": set(), "readonly": set()}.get(toolset, {"memory.evidence", "memory.digests"})
     assert named - {"memory.related"} == expected, toolset

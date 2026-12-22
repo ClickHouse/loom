@@ -313,7 +313,7 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.files.replaced_unreadable": (
         "loom docs cat: {address}: replaced by a document you cannot read"
     ),
-    "cli.files.turns_alone": "loom docs cat: --turns takes no --lines or -n",
+    "cli.files.turns_alone": "loom docs cat: --turns takes no --lines, -n or --fresh",
     "cli.files.turns_one_address": "loom docs cat: --turns reads one address",
     "cli.files.cat_orgs": (
         "loom docs cat: the addresses are in more than one org ({orgs}); read each org's "
@@ -328,6 +328,10 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.files.cut_short": "the server cut its answer and names no call that reads on",
     "cli.files.changed": "the document changed between two pages, which do not join; read it again",
     "cli.files.unsupported": "this server does not support {field}",
+    # What --fresh says of each document printed, after the documents: `outcome` is
+    # changed or unchanged, or the state of one no longer present at its source.
+    "cli.files.fresh": "{address}: fresh: read {read_at}, {outcome}",
+    "cli.files.fresh_unavailable": "{address}: fresh unavailable: {reason}",
     "cli.files.no_turns": "loom docs cat: {address}: no turns (time_precision: {precision})",
     "cli.files.not_discussion": "loom docs cat: {address}: not a meeting or chat document",
     "cli.files.grep_stopped": (

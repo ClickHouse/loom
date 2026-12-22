@@ -157,6 +157,7 @@ def test_coding_roster_is_the_six_memory_verbs_plus_the_code_tools():
     assert curated_roster("readonly", code_tools=True) is None
     # `tasks` is the fourth curated roster (the task inbox plane)
     # `qa` is the fifth curated roster (tracker record, bisect, pr_check, impact)
+    # `context` is the sixth: the typed read tools, joinable with any other
     assert MCP_TOOLSETS == (
         "core",
         "coding",
@@ -166,8 +167,9 @@ def test_coding_roster_is_the_six_memory_verbs_plus_the_code_tools():
         "readonly",
         "assistant",
         "all",
+        "context",
     )
-    assert CURATED_TOOLSETS == {"core", "coding", "atomic", "tasks", "tracker"}
+    assert CURATED_TOOLSETS == {"core", "coding", "atomic", "tasks", "tracker", "context"}
 
 
 def test_coding_listing_is_its_roster_plus_the_code_tools_regardless_of_the_flag():

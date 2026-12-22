@@ -517,6 +517,11 @@ Latency, throughput and storage at scale.
   with the per-stage breakdown and event-loop lag every response carries.
   Point it at an isolated server from the branch under test, never at a
   shared process.
+- **`search_reply_chars.py`** — reply characters of a search at the server's
+  default bodies: `loom_search` over MCP and `memory.search` over HTTP at `top_k`
+  10 and 50, each question of a kept `longmemeval.py` run sent to its namespace.
+  It prints the median and p95 per call, explanation characters apart, under a
+  `--build` label, so one run per build compares a default change.
 - **`write_rate.py`** — writes at a fixed rate (`memory.set` and
   `conversation.append` against a server, or the append's inserts in-process:
   batched by default, as `ch_batched_inserts` sends them, and committed with
