@@ -408,8 +408,8 @@ REMOVAL_BY_KIND: Final[Mapping[CredentialKind, str]] = {
         "runs loom bot disable."
     ),
     "sign_in_connection": (
-        "Goes when an org admin deletes the sign-in connection (org.sso.delete, from the API "
-        "or an SDK: loom call org.sso.delete connection_id=<id>); no dashboard page holds it."
+        "Goes when an org admin deletes the sign-in connection (org.sso.delete with its "
+        "connection_id, from the API, an SDK or loom call); no dashboard page holds it."
     ),
     "signing_key": "Rotated or replaced only, by a platform admin or the operator.",
     "model_provider": "Rotated or replaced only, by a platform admin or the operator.",
