@@ -1002,8 +1002,10 @@ def test_a_redaction_run_again_on_a_restored_head_records_then_scrubs_inside_mem
     outside `governance_journal.removal("memory.redact", ...)`: no record is written
     before the scrub, or the scrub's delete of the staged vectors and the scrub of the
     publishing correction's plan item read another path than `memory.redact` or make no
-    quorum writes. The scrub's store call is a stand-in that hands that delete to the
-    guard as the pool's query logger hands it a pooled connection's statement."""
+    quorum writes. Fails too when the read of the profile keys runs inside a path, or
+    when the record's actor is not the writing principal. The scrub's store call is a
+    stand-in that hands that delete to the guard as the pool's query logger hands it a
+    pooled connection's statement."""
     from types import SimpleNamespace
 
     import server.memory.store as memory_repo
@@ -1033,11 +1035,15 @@ def test_a_redaction_run_again_on_a_restored_head_records_then_scrubs_inside_mem
         return SimpleNamespace(redacted=False)
 
     async def no_profiles(*_: Any) -> list[Any]:
+        events.append(("read", inside()))
         return []
 
     async def record(changes: Any, **_: Any) -> list[str]:
         events.extend(changes)
         return []
+
+    def writing_principal(*_: Any) -> str:
+        return "ci"
 
     async def redact_versions(*_: Any, **__: Any) -> list[int]:
         events.append(("scrub", inside()))
@@ -1052,13 +1058,16 @@ def test_a_redaction_run_again_on_a_restored_head_records_then_scrubs_inside_mem
     monkeypatch.setattr(governance_journal, "record", record)
     monkeypatch.setattr(memory_repo, "find_history_target", find)
     monkeypatch.setattr(curation, "redact_version", refused_head)
+    monkeypatch.setattr(curation, "writer_actor", writing_principal)
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", no_profiles)
     monkeypatch.setattr(memory_repo, "redact_versions", redact_versions)
     monkeypatch.setattr(corrections, "redact_item", redact_item)
     entry = {"org": "org-a", "memory_id": "m1", "version": 7, "redaction_reason": "leak|ci"}
     assert asyncio.run(restore_reconcile.replay_redaction(entry, "postgres")) == "redacted"
-    change, scrub, item = events
+    read, change, scrub, item = events
+    assert read == ("read", (frozenset(), False))
     assert (change.kind, change.effect) == ("memory.redact", "restrictive")
+    assert change.actor == "ci"
     assert change.body == {"ids": ["m1"], "version": 7}
     identity = (change.org, change.namespace, change.agent, change.user_id, change.session_id)
     assert identity == ("org-a", "team", "a1", "ci", "s1")
@@ -3054,17 +3063,25 @@ def test_a_replayed_step_runs_inside_the_erasure_request_path_as_quorum_writes(
 ) -> None:
     """Fails when `replay._run_steps` runs a step of an erasure of the scope type outside
     `governance_journal.journalled_by("erasure.request")`: the step then reads no removal
-    path, or its writes are no quorum writes."""
+    path, or its writes are no quorum writes, or the path entered has another id."""
     from server.core import ch, governance_journal
 
     seen: list[tuple[frozenset[str], bool]] = []
+    entered: list[str] = []
+    enter = governance_journal.journalled_by
+
+    def journalled_by(path: str) -> Any:
+        entered.append(path)
+        return enter(path)
 
     async def step(*a: Any, **k: Any) -> int:
         seen.append((governance_journal.scope_tables(), ch.quorum_writes_var.get()))
         return 0
 
+    monkeypatch.setattr(governance_journal, "journalled_by", journalled_by)
     _run_steps_of(monkeypatch, scope_type, step)
     assert seen == [(frozenset({governance_journal.ALL}), True)]
+    assert entered == ["erasure.request"]
 
 
 class _Sent:
@@ -3129,7 +3146,7 @@ class _Stop(Exception):
 
 @pytest.mark.parametrize("run", ["replay", "requeue"])
 @pytest.mark.parametrize("restored", ["clickhouse", "postgres"])
-def test_a_reconcile_writes_an_erasures_record_before_its_first_write_of_the_erasure(
+def test_replay_and_requeue_write_an_erasures_record_before_their_first_write(
     monkeypatch: pytest.MonkeyPatch, run: str, restored: str
 ) -> None:
     """Fails when `replay` or `requeue` writes anything of an erasure before the erasure's

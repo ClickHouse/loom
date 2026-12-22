@@ -191,11 +191,26 @@ async def test_the_answer_cache_drop_deletes_inside_the_erasure_request_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when one of the three deletes of the cached answers runs outside
-    `governance_journal.journalled_by("erasure.request")`, or when the write-mark bump
-    runs inside it."""
+    `governance_journal.journalled_by("erasure.request")`, when the path entered has
+    another id, when the write-mark bump runs inside it, or when the drop writes a
+    governance record."""
     from server.core import governance_journal
 
+    entered: list[str] = []
+    recorded: list[Any] = []
+    enter = governance_journal.journalled_by
+
+    def journalled_by(path: str) -> Any:
+        entered.append(path)
+        return enter(path)
+
+    async def record(changes: Any, **_: Any) -> list[str]:
+        recorded.append(changes)
+        return []
+
     seen = _cache_drop(monkeypatch)
+    monkeypatch.setattr(governance_journal, "journalled_by", journalled_by)
+    monkeypatch.setattr(governance_journal, "record", record)
     await speaker_saga._drop_answer_caches("org-a", ["team"])
     path = (frozenset({governance_journal.ALL}), True)
     assert seen == {
@@ -204,6 +219,8 @@ async def test_the_answer_cache_drop_deletes_inside_the_erasure_request_path(
         "code_answers": path,
         "bump": (frozenset(), False),
     }
+    assert entered == ["erasure.request"]
+    assert recorded == []
 
 
 async def test_the_answer_cache_drops_delete_is_inside_its_removal_path(

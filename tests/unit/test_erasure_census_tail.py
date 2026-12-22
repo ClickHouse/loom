@@ -2699,12 +2699,25 @@ async def test_re_verify_completed_reads_and_resumes_inside_the_erasure_request_
     """Fails when a check of a completed erasure runs outside
     `governance_journal.journalled_by("erasure.request")`: with `resume` it deletes or
     rewrites what it finds, and it then reads no removal path, or its writes are no quorum
-    writes."""
+    writes, or the path entered has another id. Fails too when the re-verify writes a
+    governance record."""
     import contextlib
 
     from server.cli import hygiene
     from server.core import ch as core_ch
     from server.core import governance_journal
+
+    entered: list[str] = []
+    recorded: list[Any] = []
+    enter = governance_journal.journalled_by
+
+    def journalled_by(path: str) -> Any:
+        entered.append(path)
+        return enter(path)
+
+    async def record(changes: Any, **_: Any) -> list[str]:
+        recorded.append(changes)
+        return []
 
     checks = (
         "_orphan_row_links_left",
@@ -2738,6 +2751,8 @@ async def test_re_verify_completed_reads_and_resumes_inside_the_erasure_request_
         monkeypatch.setattr(hygiene, name, reading(name))
     monkeypatch.setattr(saga_steps, "erased_scope", erased_scope)
     monkeypatch.setattr(hygiene, "_spellings_or_none", spellings)
+    monkeypatch.setattr(governance_journal, "journalled_by", journalled_by)
+    monkeypatch.setattr(governance_journal, "record", record)
     row = _ledger_row(
         id="e1",
         org="org-a",
@@ -2748,6 +2763,8 @@ async def test_re_verify_completed_reads_and_resumes_inside_the_erasure_request_
     )
     assert await hygiene._re_verify_completed(object(), row, resume=True) == 0
     assert seen == dict.fromkeys(checks, (frozenset({governance_journal.ALL}), True))
+    assert entered == ["erasure.request"]
+    assert recorded == []
 
 
 def _purge_args(*, resume: bool) -> argparse.Namespace:

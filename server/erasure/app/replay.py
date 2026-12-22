@@ -405,9 +405,9 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
     written first (`record_erasure_again`); one that cannot be written ends the entry
     before any other write."""
     input, row = _request(entry)
-    await record_erasure_again(input, str(entry["id"]), REPLAY_ACTOR)
-    await _retain_mark(row)
     erasure_id = str(entry["id"])
+    await record_erasure_again(input, erasure_id, REPLAY_ACTOR)
+    await _retain_mark(row)
     completed_at = to_naive_utc(entry["completed_at"])
     # A name set after the second the erasure completed in is a write it did not cover.
     # After a ClickHouse restore Postgres may hold one, and ClickHouse a version published
