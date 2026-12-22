@@ -8,7 +8,7 @@ import { compliancePack, compliancePlan, type ComplianceExportOutput } from "../
 import { ApiError } from "../../lib/errors";
 import { ROLLOUT_LINE } from "../../lib/errorWords";
 import { openFileSink, SinkTooLarge, type FileSink } from "../../lib/fileSink";
-import { AuditEvidencePack, ESTIMATING, INCOMPLETE } from "./AuditEvidencePack";
+import { AuditEvidencePack, ESTIMATING, INCOMPLETE, NOT_OPENED } from "./AuditEvidencePack";
 
 vi.mock("../../api/compliance", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/compliance")>()),
@@ -282,6 +282,22 @@ describe("Evidence pack: Export", () => {
     );
     expect(signal?.aborted).toBe(true);
     expect(aborted()).toBe(true);
+  });
+
+  it("says a file that cannot be opened was not written, and sends nothing", async () => {
+    // A save picker's file can refuse a writer, as a file another program locked does.
+    vi.mocked(openFileSink).mockRejectedValueOnce(new DOMException("locked", "NoModificationAllowedError"));
+    render(<AuditEvidencePack org="acme" />);
+    setDay("From", "2026-01-01");
+    setDay("To", "2026-01-31");
+    await check();
+    await screen.findByRole("region", { name: "Estimate" });
+    await userEvent.click(exportButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      `${NOT_OPENED} Choose another file, or run loom compliance export --from 2026-01-01 --to 2026-01-31`,
+    );
+    expect(compliancePack).not.toHaveBeenCalled();
+    expect(exportButton()).toBeEnabled();
   });
 
   it("keeps the window fixed while a download runs", async () => {

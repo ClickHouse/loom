@@ -31,6 +31,9 @@ STREAM_READ_TIMEOUT_S: Final = 300.0
 # A pack ends in a zip's end-of-central-directory record: 22 bytes, no archive comment.
 _END_RECORD: Final = 22
 _END_SIGNATURE: Final = b"PK\x05\x06"
+# Each write takes this many bytes of the stream: one thread hop per MiB, not one per
+# socket read.
+_WRITE_BYTES: Final = 1 << 20
 
 
 class PackIncomplete(LoomError):
@@ -148,7 +151,7 @@ class ComplianceClient:
                     read_timeout_s=STREAM_READ_TIMEOUT_S,
                     accept="application/zip",
                 ) as resp:
-                    chunks = resp.aiter_bytes()
+                    chunks = resp.aiter_bytes(chunk_size=_WRITE_BYTES)
                     while True:
                         try:
                             chunk = await anext(chunks)

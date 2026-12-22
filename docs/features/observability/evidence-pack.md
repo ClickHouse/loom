@@ -137,9 +137,11 @@ entry stays in every later pack, so a key pinned once still verifies the packs i
 
 ## Metrics
 
-`loom.compliance.exports` counts exports and plans by `result` (`ok`, `refused`,
-`failed`); `loom.compliance.export_bytes` and `loom.compliance.export_duration` record each
-pack's size and time ([telemetry](./telemetry.md)).
+`loom.compliance.exports` counts packs sent whole (`result` `ok`), and exports and plans
+refused with a 4xx (`refused`) or failed with a 5xx or a stream that stopped short
+(`failed`): a plan answered is not counted. `loom.compliance.export_bytes` and
+`loom.compliance.export_duration` record each pack's size and time
+([telemetry](./telemetry.md)).
 
 ## Where to use it
 

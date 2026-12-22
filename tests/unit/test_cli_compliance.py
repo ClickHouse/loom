@@ -286,6 +286,46 @@ async def test_a_pack_is_written_under_session_protection(env, monkeypatch, tmp_
     assert not family.protected
 
 
+async def test_a_pack_sent_in_small_pieces_is_written_a_mib_at_a_time(env, monkeypatch) -> None:
+    """Each write takes a MiB of the stream, not one socket read: a write is a thread hop."""
+    pack = PACK[:4] + b"\x00" * (3 << 20) + PACK[-22:]
+
+    class Pieces(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for at in range(0, len(pack), 4096):
+                yield pack[at : at + 4096]
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/compliance.export":
+            return httpx.Response(200, json=_plan(json.loads(request.content)))
+        return httpx.Response(200, stream=Pieces(), headers={"content-type": "application/zip"})
+
+    sizes: list[int] = []
+    private_file = compliance._private_file
+
+    class Counted:
+        def __init__(self, path: str) -> None:
+            self._out = private_file(path)
+
+        def write(self, data: bytes) -> int:
+            sizes.append(len(data))
+            return self._out.write(data)
+
+        def __enter__(self) -> Counted:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            self._out.close()
+
+    monkeypatch.setattr(compliance, "_private_file", Counted)
+    since, until = window_of("2026-01-01", "2026-01-31")
+    async with Agent("acme", base_url=SERVER, api_key=_jwt("acme")) as agent:
+        agent.transport._client._transport = httpx.MockTransport(respond)
+        out = await agent.compliance.export("pack.zip", since=since, until=until)
+    assert out["bytes"] == len(pack) and (env / "pack.zip").read_bytes() == pack
+    assert sizes == [1 << 20] * 3 + [len(pack) - (3 << 20)]
+
+
 def test_a_file_that_cannot_be_written_exits_1_saying_so(env, monkeypatch, capsys) -> None:
     """A full disk is the local file's failure, not a cut stream."""
 

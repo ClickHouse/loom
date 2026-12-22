@@ -202,8 +202,8 @@ class ValidationError(LoomServerError):
     window that ends at or before it starts once `until` is clamped to now,
     `window_too_wide` with `days` and `max_days` for one longer than
     `compliance_export_max_window_days`, and `pack_too_large` with `sections` and
-    `max_bytes` when the estimate passes `compliance_export_max_bytes`, and the route for a
-    pack that grows past it while it streams: narrow the window or drop sections.
+    `max_bytes` when the estimate passes `compliance_export_max_bytes`: narrow the window or
+    drop sections. A pack that grows past it while it streams stops there instead.
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or its text through its first

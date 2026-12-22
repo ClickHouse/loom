@@ -28,12 +28,13 @@ import {
 } from "../../lib/compliance";
 import { ApiError, errorRequestId } from "../../lib/errors";
 import { humanizeError, isRolloutIncomplete, ROLLOUT_LINE } from "../../lib/errorWords";
-import { openFileSink, SinkTooLarge } from "../../lib/fileSink";
+import { openFileSink, SinkTooLarge, type FileSink } from "../../lib/fileSink";
 import { isOpAbsent } from "../../lib/opAbsent";
 
 export const EMPTY_LINE = "Choose a window to export what your reads show for it.";
 export const ESTIMATING = "Estimating…";
 export const INCOMPLETE = "The export stopped before it finished; the file is incomplete and will not verify.";
+export const NOT_OPENED = "This browser couldn't open that file to write the pack.";
 const BAD_WINDOW = "Choose a start day on or before the end day.";
 const SECTION_LABELS: Record<Section, string> = {
   audit: "Audit log",
@@ -128,7 +129,14 @@ export function AuditEvidencePack({ org }: { org: string }) {
   const runExport = async (plan: ComplianceExportOutput) => {
     const filename = packFilename(plan.org, plan.since, plan.until);
     const command = cliCommand(days.from, days.to);
-    const sink = await openFileSink(filename, { cliCommand: command, type: "application/zip" });
+    let sink: FileSink | null;
+    try {
+      sink = await openFileSink(filename, { cliCommand: command, type: "application/zip" });
+    } catch {
+      // The picker failed, or the file chosen cannot be written (locked, or not allowed).
+      setExported({ state: "failed", message: `${NOT_OPENED} Choose another file, or run ${command}` });
+      return;
+    }
     if (!sink) return;
     const ctrl = new AbortController();
     writing.current = ctrl;
