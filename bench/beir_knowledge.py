@@ -29,8 +29,8 @@ A search over a namespace that does not hold exactly this corpus, embedded with
 the server's current model, fails the run, and so does one that finds nothing.
 `--param KEY=VALUE` sets one ranking knob of `knowledge.search`, as
 `knowledge_retrieval.py` does, except `collapse_sections`, which the harness
-holds: false on `knowledge.search`, whose hits it scores by document, and at
-`search.query`'s default on that op; filters, scope, depth and order are refused.
+holds: false on `knowledge.search`, and at `search.query`'s default on that op, which
+is judged as an agent gets the section; filters, scope, depth and order are refused.
 `--setting NAME` records the value in force of a runtime setting in the report, as
 `knowledge_retrieval.py` does, for an arm set through `loom settings set`. An arm that
 names no reranker runs with `rerank="none"`, whatever the deployment default. A run
@@ -301,8 +301,8 @@ def search(
 
 def arm_params(pairs: list[str], op: Op = "knowledge.search") -> dict:
     """`parse_params`, refusing `collapse_sections` too: the harness holds it, false on
-    `knowledge.search`, whose hits it scores by document, and at `search.query`'s default
-    on that op."""
+    `knowledge.search`, and at `search.query`'s default on that op, which is judged as an
+    agent gets the section."""
     params = parse_params(pairs, op)
     if "collapse_sections" in params:
         held = "false" if op == "knowledge.search" else f"{op}'s default"

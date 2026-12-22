@@ -452,10 +452,10 @@ def test_loom_search_output_schema_declares_all_returned_sections() -> None:
     loom_search = next(d for d in descriptors if d["name"] == "loom_search")
     schema = loom_search["outputSchema"]
     sections = {"memory", "knowledge", "profile", "conversations"}
-    # Strict clients must also accept the optional connected-source section, `applied`,
-    # sent only when a request option was served other than as asked, `abstain_code`,
-    # sent only when a page is no longer served, `set_changed`, sent only on a later
-    # page of a search ordered by date, the `catalog` section of catalogue card hits, and
+    # Strict clients must also accept the optional connected-source section; `applied`,
+    # sent only when a request option was served other than as asked; `abstain_code`,
+    # sent only when a page is no longer served; `set_changed`, sent only on a later
+    # page of a search ordered by date; the `catalog` section of catalogue card hits; and
     # `namespaces_unread_count`, sent only when the request names namespaces.
     assert set(schema["properties"]) == sections | {
         "live",
