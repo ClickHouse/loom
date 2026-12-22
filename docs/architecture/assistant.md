@@ -297,9 +297,10 @@ server accepted, never from the answer's text:
 
 - `searched`: one entry per distinct set of filters among the answer's document searches
   (`knowledge.search`, `knowledge.grep` and, in corpus mode, `search.query`), in the
-  order they first ran, each search named by the filters its op takes. An entry is the
-  sources the search named, joined by ", ", else `all sources`, then its other filters
-  in one pair of parentheses: each
+  order they first ran, each search named by the filters its op takes. A `search.query`
+  whose `sections` leave `knowledge` out reads no document and adds no entry. An entry
+  is the sources the search named, joined by ", ", else `all sources`, then its other
+  filters in one pair of parentheses: each
   kind, each tag, each path prefix after `under`, and the date window by the date it
   compares, as UTC days, such as `team-wiki (kind wiki; created since 2026-01-01)`; a
   `date` without a window compares nothing and is not named. A list's values are named
@@ -443,6 +444,8 @@ label. The label is one line of at most 80 characters, built only from:
   reads. A page of a search's hits resolves no source, so it names none;
 - the title of the document a read returned ("Reading Release checklist"), with control
   and format characters dropped and whitespace collapsed, never otherwise rewritten;
+- the fixed words of each corpus a `search.query` whose `sections` leave the documents
+  out searched ("Searching memories, trackers"): it reads no source, so it names none;
 - the op's fixed words ("Searching memories") for any other call, and the phase's for a
   failed one ("A read failed"), such as a call the tool refused and answered with what to
   do instead (a reply past its budget, an expired page).
@@ -663,23 +666,25 @@ returns `complete: false`, and to cite only the hits and reads of this answer.
 `source_uri`, `chars`, `lines` and `revision`, in both modes, so an answer outside
 corpus mode also reads a long document a page at a time and the revision a citation
 names. An option the read surface lists that the op does not take is not offered. The
-model is never offered a namespace, the reply budget, a live read, `fields`, `format` or
-`snippet_chars` (the citation check reads results whole), `loom_fetch`'s `items` (it
-checks one document a reply), or the link and facet options, and a call that
-names one is refused as outside the tool's schema. `reply_chars` is one exception: a
-reply's `cut.next` names it, and the host replaces it. `loom_search`'s `namespaces` is
-the other: it is replaced with none. The host sends `loom_search` no namespace; the
-connection forces `namespace_scope: "this"`, an empty `namespaces` and `explain: false`,
-so the search reads the connection's default namespace alone, which for an answer's
-token, `viewer` on one namespace, is the answer's. Its memory section records no recall
-usage and no served row. Its tracker section reads trackers beyond that namespace: those
-the token may read, up to `LOOM_TRACKER_DUPCHECK_FANOUT_NAMESPACES` and at most 8. The
-answer's later turns are judged by the trackers the search read, or as text of no single
-namespace when the call named none, as on a later page ([model endpoint
-posture](security.md#model-endpoint-posture)). Every call that takes `reply_chars` is
-sent the bound on one tool result less 512 characters, the most the MCP transport adds
-after it fits a reply (`ignored_args`, a request id, a degraded note), so a long
-document comes back cut within the bound with the call that reads on.
+model is never offered a namespace, the reply budget, a live read (`loom_search`'s
+`live`, `loom_fetch`'s `fresh`), `fields`, `format` or `snippet_chars` (the citation
+check reads results whole), `loom_fetch`'s `items` (it checks one document a reply), or
+the link and facet options, and a call that names one is refused as outside the tool's
+schema, but for three. `reply_chars`: a reply's `cut.next` names it, and the host
+replaces it. `loom_search`'s `namespaces`: it is replaced with none. A `namespace`: the
+answer's own is accepted, set again by the host or, on `loom_search`, dropped, and any
+other is refused as a change of the answer's scope. The host sends `loom_search` no
+namespace; the connection forces `namespace_scope: "this"`, an empty `namespaces` and
+`explain: false`, so the search reads the connection's default namespace alone, which
+for an answer's token, `viewer` on one namespace, is the answer's. Its memory section
+records no recall usage and no served row. Its tracker section reads trackers beyond
+that namespace: those the token may read, up to `LOOM_TRACKER_DUPCHECK_FANOUT_NAMESPACES`
+and at most 8. The answer's later turns are judged by the trackers the search read, or
+as text of no single namespace when the call named none, as on a later page ([model
+endpoint posture](security.md#model-endpoint-posture)). Every call that takes
+`reply_chars` is sent the bound on one tool result less 512 characters, the most the
+MCP transport adds after it fits a reply (`ignored_args`, a request id, a degraded
+note), so a long document comes back cut within the bound with the call that reads on.
 
 A `search.query` hit verifies a citation from its own section only: a memory citation
 from a `memory` hit with its key and version, a document citation from a `knowledge` hit

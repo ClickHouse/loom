@@ -52,6 +52,7 @@ _WITHHELD: dict[str, dict[str, str]] = {
     },
     "knowledge.get": {
         "namespace": "the answer reads its own namespace alone",
+        "fresh": "a live read is the request's option, not the model's",
         "fields": "the citation check reads the document whole",
         "items": "the citation check reads one document a reply",
         "links": "an answer cites a document or a memory, never a link between them",
