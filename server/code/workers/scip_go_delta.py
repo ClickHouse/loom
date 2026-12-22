@@ -539,9 +539,15 @@ async def _answered(
     `dirs`: in a window, each it changed, each module or workspace file that is a link
     whose read reaches one of those (`_linked_module_files`), and each a module it removed
     handed on (`_handed_on`); in a full run (`base` ""), each the tier holds a compiler row for, a
-    symbol or an edge alone (`live_scip_rowed_paths`)."""
+    symbol or an edge alone (`live_scip_rowed_paths`), read under the pass's claim on the
+    tier's rows (`claim_tier_rows`): a pass that held them before can have written the
+    first rows of a file and stopped before its move, at the watermark's own commit an
+    apply no claim marks. A full run reads them once its harness ran (`_apply_run`,
+    `_build`), so the claim lands a little before its first apply would take it."""
     if not base:
-        return await repo.live_scip_rowed_paths(cfg.org, cfg.namespace)
+        await claim_tier_rows(repo, cfg.org, cfg.namespace)
+        with own_write_reads():
+            return await repo.live_scip_rowed_paths(cfg.org, cfg.namespace)
     changed = await _changed_paths(checkout, base, target)
     changed += await _linked_module_files(checkout, changed, dirs, base)
     return {*changed, *await _handed_on(checkout, changed, dirs)}
@@ -724,6 +730,8 @@ async def _keep_owed_whole(
     cfg: RepoConfig,
     checkout: Path,
     dirs: list[str],
+    answers: dict[str, set[str]],
+    target: str,
     built: list[tuple[str, set[str]]],
     owed_whole_by_others: set[str],
 ) -> set[str]:
@@ -736,16 +744,14 @@ async def _keep_owed_whole(
     module it did not build (`_mark_unbuilt`), and the move ends none of its marks
     (`_run_repo`), so a mark that stands, but a revision mark, is kept: that pass can have
     stopped in its apply after it wrote the rows and before it ended their marks
-    (`apply_delta`). The files are read under the pass's claim, after the other pass's
-    rows landed, not from a read of the pass's runs before it (`_answers_of`): those rows
-    can be the first of a file. A full run of the module applies each of those files or
-    ends its mark (`_end_unbuilt`)."""
+    (`apply_delta`). The files are those the pass read under its claim (`_answers_of`),
+    once the other pass's rows landed: those rows can be the first of a file. A full run of
+    the module applies each of those files or ends its mark (`_end_unbuilt`)."""
     whole = {m for base, modules in built if not base for m in modules}
     if not (unbuilt := owed_whole_by_others - whole):
         return unbuilt
-    with own_write_reads():
-        rowed = await repo.live_scip_rowed_paths(cfg.org, cfg.namespace)
-    await _mark_unbuilt(repo, cfg, checkout, dirs, rowed, "", unbuilt)
+    reached = await _answers_of(answers, repo, cfg, checkout, ("", target), dirs)
+    await _mark_unbuilt(repo, cfg, checkout, dirs, reached, "", unbuilt)
     return unbuilt
 
 
@@ -1105,7 +1111,9 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     await _retire(repo, cfg, target, unowned)
     owed = await _retire_owed(repo, cfg, kept, batch_commit, target)
     owing_retry = await _owe_before_move(repo, cfg, known, still_failing, owed_whole_by_others)
-    kept_whole = await _keep_owed_whole(repo, cfg, checkout, dirs, built, owed_whole_by_others)
+    kept_whole = await _keep_owed_whole(
+        repo, cfg, checkout, dirs, answers, target, built, owed_whole_by_others
+    )
     await _move_watermark(repo, cfg, target, stamp, kept, owed, past)
     for base, modules in built:
         await _end_unbuilt(repo, cfg, dirs, base, target, modules - kept_whole)

@@ -15297,7 +15297,8 @@ in ClickHouse as before.
      next move, and a Go batch at the target loses its batch id, so the next N pass reads it
      as a native one and does not run every module. An N native pass, a worker's or a
      `loom code scip-full` run's, holds its tier's compiler rows of the entry from its first
-     apply, or from before its first read of the marks when it applies nothing, to the end
+     apply (a Go full run's from before its read of the files with compiler rows, after
+     its build), or from before its first read of the marks when it applies nothing, to the end
      of its run, and an N batch from its apply through its move, through the lease
      `scip_rows:<watermark>:<org>/<namespace>` (a key of the lease store, no migration),
      each take a holder of its own, so in any N process on any host: a batch that finds them

@@ -3368,7 +3368,8 @@ the batch's watermark as it is. In such a full run a module this host cannot bui
 as one whose private dependency only the uploading producer can fetch, has every file with
 compiler rows marked stale until its next batch applies. A native pass and a batch of its
 tier never write the entry's compiler rows at once, on one host or on two: from its first
-apply, or from before its first read of the marks when it applies nothing, or, when it
+apply (a Go full run's from before its read of the files with compiler rows, after its
+build), or from before its first read of the marks when it applies nothing, or, when it
 finds its tier current and no batch of the tier waiting to move, from before its restamp
 writes, to the end of its run the pass holds them, through the lease
 `scip_rows:<watermark>:<org>/<namespace>` (a key of `loom._migration_lock`, or a

@@ -557,12 +557,13 @@ async def test_a_module_owed_in_full_for_another_pass_s_rows_marks_a_file_that_p
     """The watermark is at `b`, `lib` owed in full and `svc` from `a`, whose build left
     `svc/x.go` out. Two passes run at once: one at `b`, one at `d`, which puts `a`'s
     `svc/go.mod` back. Each runs `lib` in full first, which reads every path with compiler
-    rows. The first applies `lib`, holding the tier's rows, while the second has read those
-    paths and waits for them; it then runs `svc` from `a`, owes it in full, applies `b`'s
-    build of `x.go`, the file's first compiler rows, and stops before its move. The second
+    rows. The first applies `lib`, holding the tier's rows, while the second, past its
+    build of `lib`, waits for them; it then runs `svc` from `a`, owes it in full, applies
+    `b`'s build of `x.go`, the file's first compiler rows, and stops before its move. The second
     builds `lib`, finds nothing to build in `svc` from `a`, and finds `svc` owed in full:
     the paths it marks are read under its claim, so `x.go`, whose rows hold `b`'s build, is
     marked and reads stale at `d` until the next full run of `svc`."""
+    from server.code.app.index import entry_lock
     from server.code.app.index.entry_lock import tier_rows
 
     org, ns = unique_org("scip-go-overlap-rows"), "code-go-overlap-rows"
@@ -576,7 +577,7 @@ async def test_a_module_owed_in_full_for_another_pass_s_rows_marks_a_file_that_p
     key = go_worker.WATERMARK
     await _tiers_ran(repo, org, ns, _ago(120), [key], monkeypatch, commit=b)
     await repo.set_state(org, ns, go_worker.RETRY, json.dumps({"lib": "", "svc": a}))
-    first_holds, second_read = asyncio.Event(), asyncio.Event()
+    first_holds, second_waits = asyncio.Event(), asyncio.Event()
     overlap = True
     runs: list[tuple[str, str, list[str]]] = []
 
@@ -584,7 +585,7 @@ async def test_a_module_owed_in_full_for_another_pass_s_rows_marks_a_file_that_p
         runs.append((base, head, list(modules)))
         if overlap and head == b and modules == ["svc"]:  # the first pass holds the rows
             first_holds.set()
-            await asyncio.wait_for(second_read.wait(), 30)
+            await asyncio.wait_for(second_waits.wait(), 30)
         (module,) = modules
         if module == "lib":
             paths = [lib]
@@ -601,13 +602,22 @@ async def test_a_module_owed_in_full_for_another_pass_s_rows_marks_a_file_that_p
     async def changed(co: Path, base: str, head: str, *, deleted_only: bool = False) -> list[str]:
         return [] if deleted_only else windows[base, head]
 
-    rowed = repo.live_scip_rowed_paths
+    def second_task() -> bool:
+        task = asyncio.current_task()
+        return task is not None and task.get_name() == "second"
+
+    rowed, take_rows = repo.live_scip_rowed_paths, entry_lock._take_rows
 
     async def read_rowed(org: str, ns: str) -> set[str]:
         paths = await rowed(org, ns)
-        if (task := asyncio.current_task()) is not None and task.get_name() == "second":
-            second_read.set()
+        if second_task():  # read before its claim, as a release that did so
+            second_waits.set()
         return paths
+
+    async def take(key: tuple[str, str, str]) -> Any:
+        if second_task():  # it waits for the rows the first holds
+            second_waits.set()
+        return await take_rows(key)
 
     monkeypatch.setattr(go_worker, "_resolve_paths", lambda cfg: (tmp_path, tmp_path, None))
     monkeypatch.setattr(go_worker, "git", AsyncMock())
@@ -617,6 +627,7 @@ async def test_a_module_owed_in_full_for_another_pass_s_rows_marks_a_file_that_p
     monkeypatch.setattr(go_worker, "_changed_paths", changed)
     monkeypatch.setattr(go_worker, "_tracked_files", AsyncMock(return_value=[mod, old, x]))
     monkeypatch.setattr(repo, "live_scip_rowed_paths", read_rowed)
+    monkeypatch.setattr(entry_lock, "_take_rows", take)
     cfg = repo_config(org=org, namespace=ns, scip_producer="go")
 
     async def native_pass(head: str) -> bool:
@@ -653,6 +664,117 @@ async def test_a_module_owed_in_full_for_another_pass_s_rows_marks_a_file_that_p
     assert await repo.get_state(org, ns, go_worker.RETRY) == ""
     assert await repo.scip_stale_marks(org, ns, "go") == set()
     assert await repo.scip_stale_paths(org, ns, [old, x, lib]) == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second", ["leaves-out", "fails"])
+async def test_a_full_run_reads_the_files_with_rows_under_its_claim(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, second: str
+) -> None:
+    """The watermark is at `b`, `lib` and `svc` owed in full, and `svc/x.go` holds no
+    compiler row. Two passes run both in full at once: one at `b`, one at `d`. The first
+    applies `lib`, holding the tier's rows, and waits until the second has read which
+    files hold rows or waits for those rows; it then applies `b`'s build of `svc`, the
+    first compiler rows of `x.go`, and stops before its move, an apply of the watermark's
+    own commit, which no claim marks. At `d` the build of `svc` leaves `x.go` out, or
+    fails. The second pass reads the files with rows under its claim, so `x.go`, whose
+    rows hold `b`'s build, is marked at `d` as a skipped document, or as a module the full
+    run did not build, and reads stale."""
+    from server.code.app.index import entry_lock, scip_delta
+    from server.code.app.index.entry_lock import tier_rows
+
+    org, ns = unique_org("scip-go-full-claim"), "code-go-full-claim"
+    repo = await _repo()
+    b, d = "b" * 40, "d" * 40
+    old, x, lib = "svc/old.go", "svc/x.go", "lib/y.go"
+    _fast_tier_writes(ch_client, org, ns, [old, x, lib], _ago(180))
+    files = [_symbol_file(old, "old.a"), _symbol_file(lib, "y.a")]
+    await apply_delta(repo, org, ns, ScipDelta(commit="a" * 40, files=files), tier="go")
+    key = go_worker.WATERMARK
+    await _tiers_ran(repo, org, ns, _ago(120), [key], monkeypatch, commit=b)
+    await repo.set_state(org, ns, go_worker.RETRY, json.dumps({"lib": "", "svc": ""}))
+    first_holds, second_waits = asyncio.Event(), asyncio.Event()
+
+    async def harness(co: Path, base: str, head: str, out: Path, modules: list[str], cfg: Any):
+        assert (base, sorted(modules)) == ("--full", ["lib", "svc"])
+        built = {"lib": [lib], "svc": [old, x] if head == b else [old]}
+        if head == d and second == "fails":
+            del built["svc"]
+        for m, paths in built.items():
+            files = [_symbol_file(p, f"{Path(p).stem}.{head[0]}").model_dump() for p in paths]
+            delta = {"delta_version": 1, "commit": head, "files": files}
+            (out / f"{m}.json").write_text(json.dumps(delta))
+        log = "".join(f"done {m}\n" for m in built)
+        return Unmasked((log if "svc" in built else f"{log}skip svc: scip-go failed: x\n").encode())
+
+    def second_task() -> bool:
+        task = asyncio.current_task()
+        return task is not None and task.get_name() == "second"
+
+    rowed, take_rows, apply = repo.live_scip_rowed_paths, entry_lock._take_rows, apply_delta
+
+    async def read_rowed(org: str, ns: str) -> set[str]:
+        paths = await rowed(org, ns)
+        if second_task():
+            second_waits.set()
+        return paths
+
+    async def take(key: tuple[str, str, str]) -> Any:
+        if second_task():
+            second_waits.set()
+        return await take_rows(key)
+
+    async def applied(repo: CodeRepo, org: str, ns: str, delta: ScipDelta, **kw: Any) -> Any:
+        if delta.commit == b and x in delta.paths:  # the first pass, holding the rows
+            first_holds.set()
+            await asyncio.wait_for(second_waits.wait(), 30)
+        return await apply(repo, org, ns, delta, **kw)
+
+    monkeypatch.setattr(go_worker, "_resolve_paths", lambda cfg: (tmp_path, tmp_path, None))
+    monkeypatch.setattr(go_worker, "git", AsyncMock())
+    monkeypatch.setattr(go_worker, "_run_harness", harness)
+    monkeypatch.setattr(go_worker, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
+    monkeypatch.setattr(go_worker, "_workspace_dirs", AsyncMock(return_value=[]))
+    monkeypatch.setattr(go_worker, "_changed_paths", AsyncMock(return_value=[]))
+    monkeypatch.setattr(repo, "live_scip_rowed_paths", read_rowed)
+    monkeypatch.setattr(entry_lock, "_take_rows", take)
+    monkeypatch.setattr(scip_delta, "apply_delta", applied)
+    cfg = repo_config(org=org, namespace=ns, scip_producer="go")
+
+    async def native_pass(head: str) -> bool:
+        await repo.set_state(org, ns, "git_head", head)
+        async with tier_rows(key, org, ns):  # as `run_tier` runs each entry
+            return await go_worker._run_repo(repo, cfg, go_worker.CodeScipGoDeltaResult())
+
+    move = go_worker._move_watermark
+
+    async def stopped(repo: CodeRepo, cfg: Any, target: str, *args: Any) -> None:
+        if target == b:  # the first pass stops after its apply
+            raise TimeoutError("move")
+        await move(repo, cfg, target, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(go_worker, "_move_watermark", stopped)
+        first = asyncio.create_task(native_pass(b), name="first")
+        await asyncio.wait_for(first_holds.wait(), 30)  # it applied `lib`
+        later = asyncio.create_task(native_pass(d), name="second")
+        with pytest.raises(TimeoutError, match="move"):
+            await first
+        assert await _names(repo, org, ns, x) == {"x.b"}
+        if second == "fails":
+            with pytest.raises(TierDegraded):
+                await later
+        else:
+            assert await later
+    assert await repo.get_state(org, ns, key) == d
+    owed = json.dumps({"svc": ""}) if second == "fails" else ""
+    assert await repo.get_state(org, ns, go_worker.RETRY) == owed
+    assert await _names(repo, org, ns, x) == {"x.b"}
+    assert await repo.scip_stale_paths(org, ns, [x]) == {x}
+    if second == "fails":  # every file of `svc` with rows holds `b`'s build
+        assert await repo.scip_stale_marks(org, ns, "go", value="unbuilt:") == {old, x}
+    else:
+        assert await repo.scip_stale_marks(org, ns, "go", value=d) == {x}
 
 
 @pytest.mark.asyncio
