@@ -147,6 +147,11 @@ BASELINE = {
     # A rule's BAD_CONFIG, Loom-written and quoting the caller's own value, named by its index.
     "server/knowledge/app/source_set_rules.py": 1,
     "server/knowledge/app/source_sync.py": 5,
+    # PermissionRefused.names, the installation's permissions beyond read, which the turn's
+    # failure names: each a name of the client's checked shape (any other reads
+    # `unrecognised_permission`) and at most 16 characters of its level, and none of the
+    # answer's other text.
+    "server/knowledge/app/source_sync_github.py": 1,
     "server/knowledge/app/source_sync_notion.py": 1,
     "server/knowledge/app/source_sync_recording.py": 3,
     "server/knowledge/app/sources.py": 5,

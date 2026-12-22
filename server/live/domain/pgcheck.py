@@ -36,6 +36,7 @@ COLUMNS_READ_MAX: Final = 20_000
 # A checklist item whose statement failed for a reason its item does not judge.
 _UNREAD: Final = "the catalog could not be read"
 # The connection limit a fix sets: half the most allowed, so the owner has room.
+# not a setting: the registration guide's checklist names the same statement
 _FIX_CONNECTION_LIMIT: Final = 16
 # The settings items 4 and 11 judge.
 _READ_ONLY: Final = "default_transaction_read_only"
