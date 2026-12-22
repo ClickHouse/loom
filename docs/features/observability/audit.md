@@ -91,7 +91,8 @@ out. Grant `loom.audit_log` like the data it describes.
 
 The ops that change how an org's people and services sign in, and a live source's removal,
 declare an `audit_subject` that names the configuration the call changed in clear and the
-call's outcome as the op's answer names it. A person and an email address are digests.
+call's outcome as the op's answer names it. The person and the address of an alias are
+digests.
 
 | Op                    | Its row names                                                                                                                                                                                                                                         |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -113,11 +114,11 @@ kept whole up to 256 characters; a longer one is `{"text", "sha256", "chars"}`, 
 one beginning read apart (`audit.named`). A key URL and a connection's issuer are kept the
 same way when they hold no userinfo, query or fragment. Those parts can carry a credential:
 a URL with one is stored in that three-key shape, its `text` the scheme, host, port and
-path and its digest the whole URL's (`audit.named_url`). A connection's email domain is
-named as `mail_domains.normalized` spells it, and any other entry, such as an address
-typed there or text past 256 characters, is a digest. A list holds what the op's input
-admits: at most 20 audiences and 100 email domains. `org.domain.add` stores nothing and
-writes no row.
+path, cut at the same bound, and its digest the whole URL's (`audit.named_url`). A
+connection's email domain is named as `mail_domains.normalized` spells it, and any other
+entry, such as an address typed there or text past 256 characters, is a digest. A list
+holds what the op's input admits: at most 20 audiences and 100 email domains.
+`org.domain.add` stores nothing and writes no row.
 
 The rows of the `org` and `person` ops above are filed under the org's `-` namespace.
 Whoever reads those rows, through `audit.list` or SQL on `loom.audit_log`, reads the
