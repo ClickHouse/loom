@@ -1626,10 +1626,10 @@ async def _hold(
     the service's return: the job waits for as long as its route stays down, and holds no
     other route's work meanwhile (`dependency_holds.service_held`). The workers pass over
     a queued job whose route is held with no lease, read or write
-    (`ingest_jobs.passed_over`), so only a run that called the service comes here, about
-    one a hold, and a run that read its job before its route's hold began (`_route_held`
-    in `run`): that one took the job's lease and read it, its publish and its cancel, and
-    writes it back here once."""
+    (`ingest_jobs.passed_over`), so of a held route's jobs only a run that called its
+    service comes here, about one a hold, and a run that read its job before the hold
+    began (`_route_held` in `run`): that one took the job's lease and read it, its publish
+    and its cancel, and writes it back here once."""
     await _retire_unpublished(job)
     until = to_naive_utc(hold.until)
     await _save(
@@ -1802,8 +1802,8 @@ def route_of(job: dict[str, Any]) -> str:
 
 
 def _route_held(job: dict[str, Any]) -> dependency_holds.Hold | None:
-    """The hold of the extractor service the job's original goes to (`route_of`), while
-    one runs."""
+    """The hold of the extractor service the job's next run calls (`route_of`), while one
+    runs."""
     url = route_of(job)
     return dependency_holds.service_held(url) if url else None
 

@@ -35,11 +35,11 @@ _ORG_REFUSED: tuple[type[Exception], ...] = (*customer.HOLDS, CredentialsRefused
 async def down(dep: Dependency, *, src: KnowledgeSource | None = None) -> bool:
     """Whether `dep`, the embedder, the stores or the upstream, does not answer now (an
     extractor service is asked by its URL: `services_down`; `extractor` here raises
-    ValueError). The embedder: a probe of the
-    deployment's embedder goes unanswered (`Outage.probe`). A store: ClickHouse, Postgres
-    when it is the authority, or the document bucket when one is configured does not
-    answer a trivial request within `_STORE_CHECK_S`, so a statement that fails on its own
-    input (a write past its deadline) is the item's. The upstream: the kind's probe of
+    ValueError). The embedder: a probe of the deployment's embedder goes unanswered
+    (`Outage.probe`). A store: ClickHouse, Postgres when it is the authority, or the
+    document bucket when one is configured does not answer a trivial request within
+    `_STORE_CHECK_S`, so a statement that fails on its own input (a write past its
+    deadline) is the item's. The upstream: the kind's probe of
     `src` with its stored credential gets no answer (`SourceUnreachable.unanswered`); a
     source with no stored credential or no probe of its kind is not confirmed down.
 
