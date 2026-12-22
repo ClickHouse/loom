@@ -14,13 +14,7 @@ import pytest
 from starlette.responses import JSONResponse, Response
 
 from server.assistant.app import ledger_facts, outcomes, tools
-from server.assistant.domain.recoverable import (
-    MESSAGE_MAX,
-    Recoverable,
-    classify,
-    list_cap_refusal,
-    schema_refusal,
-)
+from server.assistant.domain.recoverable import MESSAGE_MAX, Recoverable, classify
 from server.core.errors import (
     AssistantUpstreamError,
     AuthInsufficientError,
@@ -111,14 +105,6 @@ def test_the_model_reads_the_code_and_message_alone() -> None:
     assert SECRET not in json.dumps(result)
 
 
-def test_the_host_refusals_name_what_the_tool_takes() -> None:
-    assert schema_refusal(["query", "top_k"]).message == (
-        "This tool takes only these arguments: query, top_k."
-    )
-    assert list_cap_refusal("kinds", 1).message == "`kinds` takes at most 1 value in an answer."
-    assert list_cap_refusal("tags", 3).message == "`tags` takes at most 3 values in an answer."
-
-
 def _replying(monkeypatch: pytest.MonkeyPatch, reply: tools.Reply) -> list[dict[str, Any]]:
     sent: list[dict[str, Any]] = []
 
@@ -193,19 +179,19 @@ def test_a_recoverable_call_counts_against_the_tool_budget_and_leaves_no_receipt
     assert (native.calls_used, native.receipts, counted) == (1, [], ["VALIDATION_FAILED"])
 
 
-def test_an_argument_the_tool_does_not_offer_is_refused_unsent(
+def test_an_argument_the_tool_does_not_offer_ends_the_answer_unsent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """An input outside the tool's schema is outside the answer's plan, as copied text may
+    name one: nothing is sent or counted, and the answer ends under fixed text."""
     sent = _replying(monkeypatch, {"results": []})
     native = tools.Tools("acme", "acme-handbook", "t", "r")
-    refused = asyncio.run(
-        tool_call(native, SEARCH, {"query": "q", "rerank_model": SECRET}, origin="model_tool")
-    )
-    assert (refused.outcome, refused.code, sent) == ("recoverable", "VALIDATION_FAILED", [])
-    assert SECRET not in json.dumps(refused.result) and "rerank_model" not in json.dumps(
-        refused.result
-    )
-    assert native.calls_used == 1
+    with pytest.raises(AssistantUpstreamError) as ended:
+        asyncio.run(
+            tool_call(native, SEARCH, {"query": "q", "rerank_model": SECRET}, origin="model_tool")
+        )
+    assert (ended.value.extra["reason"], sent, native.calls_used) == ("tool_outside_plan", [], 0)
+    assert SECRET not in str(ended.value)
 
 
 def _transported(result: dict[str, Any]) -> dict[str, Any]:

@@ -1440,16 +1440,14 @@ def test_inventory_read_preserves_token_scope_and_private_members(native_row_rea
         for changed in ({"org": "other"}, {"namespace": "outside"}):
             with pytest.raises(AssistantUpstreamError, match="this answer"):
                 await tool_call(native, "loom_namespace_inventory", changed, origin="model_tool")
-        # An input the tool does not offer is refused before any request.
+        # An input the tool does not offer is outside the plan: refused before any request.
         for changed in (
             {"read_scope": "namespace"},
             {"roles": ["admin"]},
             {"population_limit": 200},
         ):
-            refused = await tool_call(
-                native, "loom_namespace_inventory", changed, origin="model_tool"
-            )
-            assert (refused.outcome, refused.code) == ("recoverable", "VALIDATION_FAILED")
+            with pytest.raises(AssistantUpstreamError, match="outside its bounded schema"):
+                await tool_call(native, "loom_namespace_inventory", changed, origin="model_tool")
         state.grant = None
         with pytest.raises(AuthInsufficientError):
             await tool_call(

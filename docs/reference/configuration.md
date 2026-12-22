@@ -96,6 +96,7 @@ Native assistant admission, tool and model budgets.
 | `LOOM_ASSISTANT_TURN_KEY_WINDOW_S` | `int` | `3600` | live | Seconds a completed answer's turn key keeps refusing a repeat of its question, at most the idempotency store's 24 h row lifetime, so its marker expires with the row. |
 | `LOOM_ASSISTANT_CATALOG_CHARS` | `int` | `12000` | live | Characters of the source catalogue in a corpus answer's system block; past it, item descriptions, then item names, then counts and dates are left out, and a line says so. |
 | `LOOM_ASSISTANT_GUIDE_CHARS` | `int` | `8000` | live | Characters of the namespace guide in a corpus answer's system block, its heading and fence included, cut at a line break with a note when longer; 0, or a bound too small to hold the heading and the fence, leaves the guide out. |
+| `LOOM_ASSISTANT_WRAP_UP_SHARE` | `float` | `0.8` | live | Share of each hard answer budget (model steps, tool calls, tokens, context, cost, time) past which the answer is asked to finish from the evidence it holds; the budgets themselves still end it. |
 | `LOOM_ANSWER_JUDGE_MAX_INPUT_TOKENS` | `int` | `32000` | live | The online answer judge's input token budget, which its fingerprint names (`answer_judge.fingerprint_in_force`). |
 
 ## Auth

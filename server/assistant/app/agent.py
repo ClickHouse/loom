@@ -94,9 +94,8 @@ class State:
     catalogue: CatalogueRead | None = None
     corpus: bool = False
     planned: list[str] = field(default_factory=list)
-    # Every tool call in call order, and the calls the tool budget counts: those sent and
-    # those the host refused itself (`Tools.calls_used`), never a repeat or a call after
-    # the wrap-up.
+    # Every tool call in call order, and the calls the tool budget counts: those sent
+    # (`Tools.calls_used`), never a repeat or a call after the wrap-up.
     calls: list[CallRecord] = field(default_factory=list)
     calls_used: int = 0
     # Whether the answer was asked to finish from what it holds, and the budget that asked

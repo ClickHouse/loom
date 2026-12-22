@@ -7,7 +7,7 @@ spend and configuration refusals end the answer. Pure
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -66,23 +66,9 @@ def _message(body: Mapping[str, Any], text: str) -> str:
     return one_line(message if isinstance(message, str) and message.strip() else text, MESSAGE_MAX)
 
 
-def schema_refusal(offered: Iterable[str]) -> Recoverable:
-    """The refusal of a call naming an input the tool does not offer."""
-    said = f"This tool takes only these arguments: {', '.join(offered)}."
-    return Recoverable("VALIDATION_FAILED", one_line(said, MESSAGE_MAX))
-
-
-def list_cap_refusal(name: str, cap: int) -> Recoverable:
-    """The refusal of a call whose list `name` holds more than its `cap` values."""
-    values = "value" if cap == 1 else "values"
-    return Recoverable("VALIDATION_FAILED", f"`{name}` takes at most {cap} {values} in an answer.")
-
-
 __all__ = [
     "MESSAGE_MAX",
     "PAGE_EXPIRED_CODE",
     "Recoverable",
     "classify",
-    "list_cap_refusal",
-    "schema_refusal",
 ]

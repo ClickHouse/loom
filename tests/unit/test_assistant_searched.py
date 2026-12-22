@@ -25,7 +25,7 @@ from server.assistant.domain.searched import (
 )
 from server.code.domain.index.repo_documents import ADDRESS_ROOT
 from server.core import request_work
-from server.core.errors import unknown_source
+from server.core.errors import AssistantUpstreamError, unknown_source
 from server.core.read_envelope import (
     Coverage,
     CoverageNotes,
@@ -683,8 +683,8 @@ def _calls(monkeypatch: pytest.MonkeyPatch) -> tuple[tools.Tools, list[dict[str,
 def test_a_search_input_outside_its_row_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     tool, sent = _calls(monkeypatch)
     call = {"query": "freeze", "lexical_weight": 0.5}
-    refused = asyncio.run(tool_call(tool, SEARCH, call, origin="model_tool"))
-    assert (refused.outcome, refused.code) == ("recoverable", "VALIDATION_FAILED")
+    with pytest.raises(AssistantUpstreamError, match="outside its bounded schema"):
+        asyncio.run(tool_call(tool, SEARCH, call, origin="model_tool"))
     assert sent == []
 
 

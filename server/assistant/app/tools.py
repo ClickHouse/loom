@@ -15,13 +15,7 @@ import httpx
 
 from server.assistant.domain import context
 from server.assistant.domain.budgets import WRAPPED_UP_CODE, WRAPPED_UP_TEXT
-from server.assistant.domain.recoverable import (
-    PAGE_EXPIRED_CODE,
-    Recoverable,
-    classify,
-    list_cap_refusal,
-    schema_refusal,
-)
+from server.assistant.domain.recoverable import PAGE_EXPIRED_CODE, Recoverable, classify
 from server.assistant.domain.repeat import (
     WIDEN_FIELD,
     hit_ids,
@@ -49,7 +43,6 @@ from server.operations.base import Operation
 from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
-    ASSISTANT_LIST_CAPS,
     ASSISTANT_OP_INPUTS,
     assistant_ops,
     cap_assistant_lists,
@@ -205,7 +198,7 @@ class Tools:
         # Every call in call order, and the receipts of those that answered.
         self.calls: list[CallRecord] = []
         self.receipts: list[Receipt] = []
-        # The calls the tool budget counts: those sent, and those the host refused itself.
+        # The calls the tool budget counts: those sent.
         self.calls_used = 0
         # Each request's repeat key, mapped to the call that sent it first. A key is held
         # from the moment its call passes its checks; a call the op refused as the model
@@ -283,21 +276,18 @@ class Tools:
     def prepare(
         self, call_id: str, name: str, raw: dict[str, Any], *, origin: str, wrapped: bool
     ) -> Prepared | CallRecord:
-        """The call checked, in this order, without awaiting: an unknown tool ends the
-        answer; once the answer is `wrapped` up the call is refused, uncounted; a change of
-        the answer's scope ends it; an input outside the tool's schema and a list over its
-        cap are refused as the model can correct, counted, with no request made; a repeat
-        of a call already sent is answered with that call's id, uncounted; past the tool
-        budget the answer ends. A call that passes holds its repeat key and is counted.
-        Returns the call to send, or the record of one that is not sent."""
+        """The call checked, in this order, without awaiting. A call outside the answer's
+        plan ends it: an unknown tool, a change of the answer's scope, an input outside the
+        tool's schema and a list over its cap. Once the answer is `wrapped` up any other
+        call is refused, uncounted; a repeat of a call already sent is answered with that
+        call's id, uncounted; past the tool budget the answer ends. A call that passes holds
+        its repeat key and is counted. Returns the call to send, or the record of one that
+        is not sent."""
         op = self.operations.get(name)
         if op is None:
             raise AssistantUpstreamError(
                 "this answer cannot call that tool", reason="tool_outside_plan"
             )
-        record = CallRecord(call_id, op.name, raw, origin, "ok")
-        if wrapped:
-            return _refused(record, "wrapped_up", Recoverable(WRAPPED_UP_CODE, WRAPPED_UP_TEXT))
         code = op.name.startswith("code.")
         # A call a reply's `cut.next` named is sent with every argument it carries, which the
         # server built from a call this answer made (what the input's validators set
@@ -316,22 +306,28 @@ class Tools:
                 "a tool cannot change this answer's scope", reason="tool_outside_plan"
             )
         inputs = ASSISTANT_OP_INPUTS.get(op.name, _INPUTS)
-        if (
-            not handed
-            and set(raw) - inputs - (_CONTINUED & op.input_model.model_fields.keys()) - _hidden(op)
-        ):
-            offered = _offered(op, op.input_model.model_json_schema())
-            return self._host_refused(record, schema_refusal(offered))
+        continued = _CONTINUED & op.input_model.model_fields.keys()
+        # An input the schema does not offer is outside the plan: copied text can name one
+        # as readily as a tool.
+        if not handed and set(raw) - inputs - continued - _hidden(op):
+            raise AssistantUpstreamError(
+                "a tool requested an input outside its bounded schema", reason="tool_outside_plan"
+            )
         args = {k: v for k, v in raw.items() if k not in dropped}
         if _connection_namespace(op.name):
             args.pop("namespace", None)
         if code:
             # Code estimates four characters per token. Leave half the result for metadata.
             args["token_budget"] = settings.assistant_max_tool_result_chars // 8
-        # A list the call left out is sent as an empty one, so the receipt records it.
-        if (over := cap_assistant_lists(op.name, args)) is not None:
-            cap = ASSISTANT_LIST_CAPS[op.name][over]
-            return self._host_refused(record, list_cap_refusal(over, cap))
+        # A list the call left out is sent as an empty one, so the receipt records it. More
+        # values than the schema offers are outside the plan too.
+        if cap_assistant_lists(op.name, args) is not None:
+            raise AssistantUpstreamError(
+                "a tool requested an input outside its bounded schema", reason="tool_outside_plan"
+            )
+        record = CallRecord(call_id, op.name, raw, origin, "ok")
+        if wrapped:
+            return _refused(record, "wrapped_up", Recoverable(WRAPPED_UP_CODE, WRAPPED_UP_TEXT))
         # A long answer comes back cut within the result bound, with the call that reads
         # on. The bound replaces any `reply_chars` the call names, a `cut.next`'s
         # included, so the model never raises it.
@@ -366,13 +362,6 @@ class Tools:
         self.seen[key] = Sent(call_id, search)
         self.calls_used += 1
         return Prepared(record, name, key, search, width_key, narrower)
-
-    def _host_refused(self, record: CallRecord, refusal: Recoverable) -> CallRecord:
-        """`record` refused by the host before any request, as the model can correct:
-        counted like a call that was sent."""
-        self.calls_used += 1
-        metrics.record_assistant_recoverable(refusal.code)
-        return _refused(record, "recoverable", refusal)
 
     async def dispatch(self, p: Prepared) -> CallRecord:
         """Send a prepared call and fill its record: a receipt of what it answered (with

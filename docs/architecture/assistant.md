@@ -588,9 +588,8 @@ The document search offers the model `query`, `top_k` and its filters: `sources`
 `kinds`, `tags`, `uri_prefix`, `since`, `until` and `date`. An op's row in
 `ASSISTANT_OP_INPUTS` (`server/operations/toolsets.py`) lists the inputs the model is
 offered and may send, hidden ones included; an op without a row offers the common
-inputs its schema shows. An input outside them is refused before the call is sent, as
-a [result the model can correct](#recoverable-results) that names the inputs the tool
-takes.
+inputs its schema shows. An input outside them is outside the answer's plan: the
+answer ends with `tool_outside_plan` before the call is sent.
 The search's description tells the model to name only a source a hit's
 `synced_from.name` gave: the search refuses any other as `unknown_source`, a refusal the
 model reads with the readable names nearest to it, and never the name it sent. A
@@ -624,8 +623,8 @@ array of at most one name. A call that names no kind is sent with an empty list 
 answers the totals alone, which is what the host's first call of a "what waits" question
 reads; the model lists a kind with a second call that names it. A call that names two
 kinds is refused before the handler: over MCP with `VALIDATION_FAILED`, ledgered under
-the assistant's consumer, and in the built-in chat as a result the model can correct,
-"`kinds` takes at most 1 value in an answer."
+the assistant's consumer, and in the built-in chat as outside the answer's plan, which
+ends it with `tool_outside_plan` before the call is sent.
 The worklist tool is offered on every question, so one the rule misses can still read it.
 The op has no citation form: a row carries a key and a version and no value, so the
 instructions have the model name it by key and version in plain words, and a memory
@@ -655,7 +654,8 @@ follows the turn's results.
 
 Once the answer is wrapping up, each call the model asks for is answered with
 `{"error": {"code": "WRAPPED_UP", "message": "This answer is wrapping up: answer from the
-evidence you hold."}}`, unsent and uncounted. After two turns of such calls the next turn
+evidence you hold."}}`, unsent and uncounted, unless it is outside the answer's plan,
+which still ends it with `tool_outside_plan`. After two turns of such calls the next turn
 is sent with tools switched off where the route has a switch (`tool_choice` `none` on the
 Anthropic and OpenAI routes, function calling mode `NONE` on Vertex); the tool list is the
 same on every turn, so the provider's cached prefix stays warm. The hard budgets still end
@@ -681,11 +681,11 @@ refusal is recoverable when its category is `input`: a field the op refused, a s
 the database refused, an empty date range, a cursor that is not the search's, a missing
 row, a reply past its budget, and an expired page of a search's hits, which carries no
 error code, so the assistant names it `PAGE_EXPIRED`, and which also frees that search
-and its pages to run again. The host refuses the same way,
-before sending, a call naming an input the tool does not offer and a list over its cap.
-Such a call counts against the tool budget and its step is failed; it leaves no receipt,
-so its text verifies no citation and backs no claim. `loom.assistant.recoverable` counts
-them by code. A tool result over `assistant_max_tool_result_chars` still ends the answer
+and its pages to run again. A call naming an input the tool does not offer, or a list
+over its cap, is outside the answer's plan instead, and ends it with `tool_outside_plan`
+before it is sent. A recoverable call counts against the tool budget and its step is
+failed; it leaves no receipt, so its text verifies no citation and backs no claim.
+`loom.assistant.recoverable` counts them by code. A tool result over `assistant_max_tool_result_chars` still ends the answer
 with `result_bound`, so an oversized or truncated result never enters the model's
 context.
 
@@ -706,8 +706,7 @@ counted: the model reads `{"repeat_of": "<call id>"}`, naming the call that ran,
 result it holds. A call the op refused as the model can correct holds instead the key of
 its arguments exactly as sent, nothing folded or left out: the key above leaves out values
 the search refuses, a blank `since` or a `date` it does not take, so sending the refused
-call again repeats the refusal, and its correction runs. One the host refused before
-sending holds no key, so it is refused and counted again.
+call again repeats the refusal, and its correction runs.
 
 A `search.query`, `memory.search` or `knowledge.search` call that names no `top_k`
 searches at the op's default and is keyed at it, so it repeats one that names the

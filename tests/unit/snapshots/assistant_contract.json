@@ -2947,6 +2947,7 @@
           "run_id": "<run_id>",
           "steps": 2,
           "tool_calls": 3,
+          "turn_key_checked": null,
           "usage": {
             "cache_read": 0,
             "cache_write": 0,

@@ -19,6 +19,7 @@ from server.settings import settings
 from server.transport.mcp_outcome import PAGE_EXPIRED_TEXT, page_expired_result
 from tests.unit._assistant_script import tool_call
 
+
 def _reply_chars() -> int:
     """The reply budget every read is sent: the result bound less the transport's headroom."""
     return settings.assistant_max_tool_result_chars - tools.RESULT_HEADROOM_CHARS
@@ -210,8 +211,8 @@ def test_a_page_is_refused_on_a_tool_that_takes_none(
     would also run the same search again under another repeat key."""
     sent = _sent(monkeypatch)
     tool = tools.Tools("acme", "team", "token", "run")
-    record = asyncio.run(tool_call(tool, name, {"query": "x", "page": "page/x@0"}, origin="model"))
-    assert (record.outcome, record.code) == ("recoverable", "VALIDATION_FAILED")
+    with pytest.raises(AssistantUpstreamError, match="outside its bounded schema"):
+        asyncio.run(tool_call(tool, name, {"query": "x", "page": "page/x@0"}, origin="model"))
     assert sent == []
 
 
