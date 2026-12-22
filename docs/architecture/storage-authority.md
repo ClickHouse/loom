@@ -3279,15 +3279,18 @@ A ClickHouse-authority server opens no Postgres connection. Two tests hold this:
   by its statement, so another FINAL read of its table is flagged. Each flag must match
   an entry of `tests/mode_shapes.py` for the op of its request: `P_ALLOWED` names the
   change that takes the statement off the path and the release it lands in, `P_KEPT` a
-  statement kept for good, with its reason. A flag no entry names fails, an entry no
-  request of its op matches fails, so the change that takes a statement off the path
-  deletes its entry, and an entry whose release the build has reached fails. An entry
-  for a read a process caches, or for a step only some writes reach, is not held to
-  every request: whichever request finds the cache cold sends it, whatever its op. It
-  fails when no request of the whole run matches it, unless it is for a step a race
-  between two writes decides. Under the ClickHouse authority `memory.set` must show its
-  insert fences, which shows the flags see a KeeperMap statement; CI's ClickHouse server
-  has no `LOOM_PG_DSN`, so a Postgres statement on one of these paths fails its request.
+  statement kept for good, with its reason. An entry for a sequential read of every
+  table a registry lists, such as the census a name's first write reads to decide its
+  owner, names every table its site reads but those whose rows Postgres answers for in
+  the in-use check. A flag no entry names fails, an entry no request of its op matches
+  fails, so the change that takes a statement off the path deletes its entry, and an
+  entry whose release the build has reached fails. An entry for a read a process
+  caches, or for a step only some writes reach, is not held to every request: whichever
+  request finds the cache cold sends it, whatever its op. It fails when no request of
+  the whole run matches it, unless it is for a step a race between two writes decides.
+  Under the ClickHouse authority `memory.set` must show its insert fences, which shows
+  the flags see a KeeperMap statement; CI's ClickHouse server has no `LOOM_PG_DSN`, so a
+  Postgres statement on one of these paths fails its request.
 - `tests/unit/test_pg_down_no_fallback.py` refuses every Postgres connection: each op it
   sends answers 503 `POSTGRES_UNAVAILABLE` and writes ClickHouse nothing but a lease.
   Every other memory and knowledge op is exempt with its reason.
