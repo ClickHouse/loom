@@ -796,6 +796,7 @@ does.
 | `formats`            | hidden | Only documents in these formats.                                                                  |
 | `block_types`        | hidden | Only document passages of these block types.                                                      |
 | `brute_force`        | hidden | Rank documents by brute force where an index is on.                                               |
+| `body_budget_tokens` | hidden | Tokens of whole memory values under `bodies: unit`.                                               |
 | `include_per_item`   | hidden | Per-item content: `false` serves none, `own` the rows you wrote, `true` all your access admits.   |
 
 #### `loom_fetch` on `context`
@@ -807,6 +808,7 @@ does.
 | `items`              | yes    | Several documents in one call.                                                                  |
 | `chars`              | yes    | A span of the text in characters.                                                               |
 | `lines`              | yes    | A range of the text's lines.                                                                    |
+| `fresh`              | yes    | Also each document as its source holds it now, stored nowhere.                                  |
 | `revision`           | yes    | The document at this published revision.                                                        |
 | `fields`             | yes    | Only these answer fields.                                                                       |
 | `reply_chars`        | hidden | At most this many characters in the reply.                                                      |
@@ -868,14 +870,14 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 | `readonly`, `standard`                         |    47 |  53,172 |  53.2 | 13,293 |
 | `assistant`, `standard`                        |    35 |  53,385 |  53.4 | 13,346 |
 | `all`, `standard`                              |    80 | 113,757 | 113.8 | 28,439 |
-| `context`, `standard`                          |     3 |   8,251 |   8.3 |  2,062 |
-| `core+context`, `standard`                     |    10 |  24,606 |  24.6 |  6,151 |
-| `coding+context`, `standard`                   |    25 |  46,540 |  46.5 | 11,635 |
+| `context`, `standard`                          |     3 |   8,390 |   8.4 |  2,097 |
+| `core+context`, `standard`                     |    10 |  24,796 |  24.8 |  6,199 |
+| `coding+context`, `standard`                   |    25 |  46,751 |  46.8 | 11,687 |
 
 `compact` and `full` keep a roster's tools and change the schemas. On the toolsets
 without a `compact` row, `compact` is `atomic` 17,423 bytes, `tasks` 14,165,
-`tracker` 13,866, `readonly` 40,736, `assistant` 42,306, `all` 83,746, `context` 6,962,
-`core+context` 16,804 and `coding+context` 35,221. `full` on `all` is 459,588 bytes
+`tracker` 13,866, `readonly` 40,736, `assistant` 42,306, `all` 83,746, `context` 7,101,
+`core+context` 16,958 and `coding+context` 35,384. `full` on `all` is 459,588 bytes
 (114,897 tokens).
 
 What selects the array:
