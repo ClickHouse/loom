@@ -336,6 +336,25 @@ def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict
     return arguments
 
 
+def _messages(
+    instructions: str, history: list[dict[str, str]], asker: str, options: AskOptions | None
+) -> list[dict[str, Any]]:
+    """The prefix every answer shares, which the provider caches: the tools, then the system
+    block of instructions alone. What differs per caller or question follows it, so the
+    asker line opens the question and a length hint ends it."""
+    asked = history[-1]
+    content = f"Caller context: {asker}\n\n{asked['content']}"
+    if options is not None and options.answer_chars is not None:
+        # Clamped to the output bound, so a large hint never steers the answer past it.
+        hint = min(options.answer_chars, settings.assistant_max_output_chars)
+        content += f"\n\nWrite about {hint} characters."
+    return [
+        {"role": "system", "content": instructions},
+        *history[:-1],
+        {**asked, "content": content},
+    ]
+
+
 async def run(
     org: str,
     namespace: str,
@@ -365,20 +384,7 @@ async def run(
     definition = service.current_definition()
     state.model, state.price_verified = definition.model, definition.has_verified_price()
     sends_search_results = definition.provider in models.SEARCH_RESULT_PROVIDERS
-    # The prefix every answer shares, which the provider caches: the tools, then the system
-    # block of instructions alone. What differs per caller or question follows it, so the
-    # asker line opens the question.
-    asked = history[-1]
-    content = f"Caller context: {asker}\n\n{asked['content']}"
-    if options is not None and options.answer_chars is not None:
-        # Clamped to the output bound, so a large hint never steers the answer past it.
-        hint = min(options.answer_chars, settings.assistant_max_output_chars)
-        content += f"\n\nWrite about {hint} characters."
-    messages: list[dict[str, Any]] = [
-        {"role": "system", "content": definition.instructions},
-        *history[:-1],
-        {**asked, "content": content},
-    ]
+    messages = _messages(definition.instructions, history, asker, options)
     plan = context.initial([m["content"] for m in history if m["role"] == "user"])
     # Built once and sent unchanged on every turn: the same tools in the same order.
     descriptors = tools.descriptors(context.ROSTER)
