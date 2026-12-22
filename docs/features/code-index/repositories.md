@@ -219,6 +219,8 @@ Rules:
   tiers (`scip_producer`, `scip_extra_producers`, `scip_excluded_producers`,
   `scip_ts_projects`), what it takes in (`include_contrib`, `include_contrib_paths`,
   `ignore_file`), `depends_on` and `forge`.
+  The ignore file is a path from the root of the repository. `./.loomignore` and
+  `/.loomignore` both name `.loomignore`, and a path outside the repository honours none.
   A tier switched off on the entry stays off on its branches; a later change to the
   entry's rules does not reach its branches. The row says all of it. Where a worker of
   an earlier build bootstraps the branch first under fewer rules, a current worker's

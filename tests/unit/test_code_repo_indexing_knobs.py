@@ -1469,3 +1469,25 @@ async def test_code_reindex_publishes_the_tree_before_the_head(
     assert repo.unknown == []
     assert await pi.worker_owns(repo, cfg, "typescript") is False
     assert await pi.worker_owns(repo, cfg, "go") is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name", ["./.loomignore", ".//.loomignore", "/.loomignore", "d/../.loomignore"]
+)
+async def test_an_ignore_file_is_read_however_its_name_is_spelled(tmp_path: Any, name: str) -> None:
+    """The tree lists `.loomignore`. Its rules hold under every spelling of that path: the
+    tiers leave out what it refuses, and a commit that changes it lists the tree again."""
+    work = tmp_path / "work"
+    work.mkdir()
+    a = _commit(work, {"go.mod": "module x\n", "gen/go.mod": "module g\n", ".loomignore": ""})
+    b = _commit(work, {".loomignore": "go.mod\ngen/\n"})
+    cfg = repo_config(git_dir=str(work / ".git"), scip_producer="", ignore_file=name)
+    assert cfg.ignore_file == ".loomignore"
+    assert [await pi.commit_producers(cfg, sha) for sha in (a, b)] == [["go"], []]
+    assert await pi._tree_inputs_changed(cfg, a, b)
+
+
+@pytest.mark.parametrize("name", ["", ".", "..", "../x", "/", "d/../../x"])
+def test_an_ignore_file_name_that_leaves_the_tree_honours_none(name: str) -> None:
+    assert repo_config(ignore_file=name).ignore_file == ""
