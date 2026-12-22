@@ -169,7 +169,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `audit_checkpoints` | `MergeTree` | `window_start` |  |  |  |
 | `audit_keys` | `ReplacingMergeTree(version)` | `kid` |  |  |  |
 | `audit_log` | `MergeTree` | `(org, namespace, event_type, ts)` | `toYYYYMM(ts)` |  | 1 skip index (bloom_filter) |
-| `audit_removal_markers` | `MergeTree` | `(stream, reason, record_ts, record_hash)` | `toYYYYMM(record_ts)` | `drop_after WHERE (reason = 'erased') AND (drop_after > toDateTime(0))` |  |
+| `audit_removal_markers` | `MergeTree` | `(stream, reason, record_ts, record_hash)` | `toYYYYMM(record_ts)` | `drop_after WHERE (reason IN ('erased', 'revoked')) AND (drop_after > toDateTime(0))` |  |
 | `auth_attempts` | `MergeTree` | `(kind, key_sha256, at)` |  | `toDateTime(at) + toIntervalDay(1)` |  |
 | `authority_copy` | `MergeTree` | `tuple()` |  |  |  |
 | `blacklist` | `ReplacingMergeTree(created_at)` | `(org, namespace, pattern_id)` |  |  |  |

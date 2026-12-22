@@ -464,14 +464,14 @@ CREATE TABLE IF NOT EXISTS loom.audit_removal_markers
     `reason` LowCardinality(String),
     `record_ts` DateTime64(3, 'UTC'),
     `record_hash` String DEFAULT '',
-    `erasure_id` String DEFAULT '',
+    `removal_id` String DEFAULT '',
     `drop_after` DateTime DEFAULT toDateTime(0),
     `created_at` DateTime64(3, 'UTC') DEFAULT now64(3)
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(record_ts)
 ORDER BY (stream, reason, record_ts, record_hash)
-TTL drop_after WHERE (reason = 'erased') AND (drop_after > toDateTime(0))
+TTL drop_after WHERE (reason IN ('erased', 'revoked')) AND (drop_after > toDateTime(0))
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
 -- loom.auth_attempts

@@ -210,10 +210,12 @@ def _json(r: dict[str, Any]) -> str:
 def test_the_receipt_digest_is_over_every_bucket_in_order() -> None:
     empty = "".join(f"{b}:{svc.EMPTY_DIGEST}\n" for b in chain.BUCKETS)
     assert chain.receipts_digest({}) == hashlib.sha256(empty.encode()).hexdigest()
-    obs = chain.receipt_obs([("3", 2, 1, "x"), ("a", 1, 1, "y")])
-    assert (obs.count, obs.erased_seen) == (3, 1)
+    obs = chain.receipt_obs([("3", 2, 1, "x", ["revoked"]), ("a", 1, 1, "y", [])])
+    assert (obs.count, obs.removed_seen, obs.reasons) == (3, 1, frozenset({"revoked"}))
     assert obs.digest == chain.receipts_digest({"3": "x", "a": "y"})
     assert chain.receipt_obs([]) == chain.ReceiptObs(0, chain.receipts_digest({}), 0)
+    # a reason no build writes is not a lawful removal
+    assert chain.receipt_obs([("3", 2, 1, "x", ["purged"])]).reasons == frozenset()
 
 
 def test_contiguous_windows_share_a_statement_up_to_the_bound() -> None:
@@ -291,8 +293,14 @@ def test_each_stream_is_classified_against_its_own_seal() -> None:
 
 
 def test_an_erased_receipt_is_lawful_and_retention_makes_fewer_lawful() -> None:
-    erased = _verdict(receipts=chain.ReceiptObs(3, "r", erased_seen=1))
+    erased = _verdict(receipts=chain.ReceiptObs(3, "r", 1, frozenset({"erased"})))
     assert (erased.state, erased.removals) == ("verified", frozenset({"erased"}))
+    # a receipt a revocation purge removed is lawful too, and named as such
+    revoked = _verdict(receipts=chain.ReceiptObs(3, "r", 1, frozenset({"revoked"})))
+    assert (revoked.state, revoked.removals) == ("verified", frozenset({"revoked"}))
+    # a marker of a receipt still live names no removal
+    live = _verdict(receipts=chain.ReceiptObs(3, "r", 0, frozenset({"revoked"})))
+    assert (live.state, live.removals) == ("verified", frozenset())
     end = T0 + timedelta(hours=1)
     expired = _verdict((0, ""), chain.ReceiptObs(0, "q"), coverage={"audit": end, "receipts": end})
     assert (expired.state, expired.removals) == ("verified", frozenset({"expired"}))

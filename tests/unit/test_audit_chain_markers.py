@@ -1,7 +1,9 @@
-"""Every receipt delete writes the audit chain's erased markers first, with the delete's
-own predicate, so a recount of a sealed window reads the removal as an erasure; the
-verifier's expired markers advance each stream's coverage at most once per pass and never
-back. The statements run on clickhouse-local when the binary is installed."""
+"""Every receipt delete writes the audit chain's markers first, with the delete's own
+predicate: an erasure's and an org deletion's `erased`, a revocation purge's `revoked`, so
+a recount of a sealed window reads the removal as lawful, while a delete with no marker
+reads as a deletion; the verifier's expired markers advance each stream's coverage at most
+once per pass and never back. The statements run on clickhouse-local when the binary is
+installed."""
 
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from server.erasure.app import receipt_markers
 from server.erasure.store import org_scope, removal_markers
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.insights.domain import audit_chain as chain
@@ -61,7 +64,8 @@ def _calls(fn: Any) -> set[str]:
 
 def test_every_receipt_delete_goes_through_the_marking_helper() -> None:
     """No step deletes a receipt but through `_delete_receipts`, which marks first; the
-    org deletion marks its receipt tables itself."""
+    org deletion marks its receipt tables itself, and each delete of the memory store's
+    receipt module runs the marker writer it takes before its statement."""
     source = Path(ledger_steps.__file__).read_text()
     deleters = [
         n.name
@@ -80,6 +84,21 @@ def test_every_receipt_delete_goes_through_the_marking_helper() -> None:
     assert "delete_scoped" in _calls(ledger_steps._delete_receipts)
     assert "removal_markers.mark_erased" in marking
     assert "mark_erased" in _calls(org_scope.delete_orgs)
+    store = Path(read_receipts.__file__).read_text()
+    deletes = [
+        n
+        for n in ast.parse(store).body
+        if isinstance(n, ast.AsyncFunctionDef) and "DELETE FROM" in ast.unparse(n)
+    ]
+    assert {n.name for n in deletes} == {"delete_for_source", "delete_for_addresses"}
+    for fn in deletes:
+        # `mark` is required, and runs before the statement that deletes
+        names = [a.arg for a in fn.args.kwonlyargs]
+        assert "mark" in names and fn.args.kw_defaults[names.index("mark")] is None, fn.name
+        body = ast.unparse(fn)
+        assert body.index("await mark(table, where, params, client)") < body.index("DELETE FROM"), (
+            fn.name
+        )
 
 
 class _Recorder:
@@ -89,7 +108,8 @@ class _Recorder:
     checks after the inserts find `unmarked` receipts of their slice with no marker in
     turn, the last count ever after, as a retry whose first blocks were dropped as a cut
     attempt's would leave them; `dedup` holds whether each insert was sent with a
-    deduplication token, and `bounds` each insert's slice."""
+    deduplication token, `bounds` each insert's slice and `marked` its reason and removal
+    id."""
 
     def __init__(
         self,
@@ -104,6 +124,7 @@ class _Recorder:
         self.reads: list[str] = []
         self.dedup: list[bool] = []
         self.bounds: list[tuple[datetime, datetime]] = []
+        self.marked: list[tuple[str, str]] = []
 
     async def execute(self, sql: str, params: Any = None, **kw: Any) -> None:
         marker = "audit_removal_markers" in sql
@@ -113,6 +134,7 @@ class _Recorder:
         if marker:
             self.dedup.append(kw.get("dedup", True))
             self.bounds.append((params["marker_from"], params["marker_to"]))
+            self.marked.append((params["marker_reason"], params["marker_removal"]))
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
         self.reads.append(sql)
@@ -212,6 +234,57 @@ def test_an_org_deletion_marks_its_receipts_with_its_own_predicate() -> None:
         assert f"FROM {table} WHERE (org IN {{orgs:Array(String)}} AND " in markers[0]
 
 
+REVOKED = receipt_markers.revoked("s-1", T0 - timedelta(hours=1))
+# A revocation purge's receipt deletes, as the purge runs them: by its copies' addresses and
+# by its source id.
+PURGE_DELETES = {
+    "by address": lambda ch: read_receipts.delete_for_addresses(
+        "acme", "team", ["drive/a"], mark=REVOKED, ch=ch
+    ),
+    "by source": lambda ch: read_receipts.delete_for_source(
+        "acme", "team", "s-1", mark=REVOKED, ch=ch
+    ),
+}
+
+
+@pytest.mark.parametrize("delete", PURGE_DELETES.values(), ids=PURGE_DELETES)
+def test_a_revocation_purges_receipt_delete_marks_each_store_first(delete: Any) -> None:
+    """Each receipt store's delete runs after its slices' `revoked` markers, written under
+    the source's id and learned time, with the delete's own predicate."""
+    ch = _Recorder()
+    asyncio.run(delete(ch))
+    inserts = _inserts(ch)
+    assert len(inserts) == 4  # two slices, two tables
+    assert [c.split(" WHERE ")[0].split()[:3] for c in ch.commands] == [
+        ["INSERT", "INTO", "loom.audit_removal_markers"],
+        ["INSERT", "INTO", "loom.audit_removal_markers"],
+        ["DELETE", "FROM", "loom.read_receipts"],
+        ["INSERT", "INTO", "loom.audit_removal_markers"],
+        ["INSERT", "INTO", "loom.audit_removal_markers"],
+        ["DELETE", "FROM", "loom.read_receipts_private"],
+    ]
+    assert set(ch.marked) == {("revoked", "s-1@2026-12-01T09:00:00")}
+    for insert, delete_sql in ((inserts[0], ch.commands[2]), (inserts[2], ch.commands[5])):
+        where = delete_sql.split(" WHERE ", 1)[1].removesuffix(
+            " SETTINGS lightweight_deletes_sync = 2"
+        )
+        assert f"WHERE ({where}) AND ts >= {{marker_from:DateTime}}" in insert
+
+
+@pytest.mark.parametrize("delete", PURGE_DELETES.values(), ids=PURGE_DELETES)
+def test_a_revocation_purges_receipt_delete_fails_closed(delete: Any) -> None:
+    """A marker insert that fails, or a ledger that names no start for the receipt stream,
+    leaves every receipt in place: no delete is sent."""
+    ch = _Recorder(fail=True)
+    with pytest.raises(RuntimeError, match="insert failed"):
+        asyncio.run(delete(ch))
+    assert ch.commands == []
+    ch = _Recorder(start=None)
+    with pytest.raises(removal_markers.ReceiptStreamUnknown):
+        asyncio.run(delete(ch))
+    assert ch.commands == []
+
+
 def test_consecutive_hours_share_a_slice_up_to_the_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -270,7 +343,7 @@ def _receipt(minutes: int, **kw: Any) -> dict[str, Any]:
 
 async def _markers(ch: KeptCH) -> list[dict[str, Any]]:
     return await ch.query_all(
-        "SELECT stream, reason, record_ts, record_hash, erasure_id, drop_after "
+        "SELECT stream, reason, record_ts, record_hash, removal_id, drop_after "
         "FROM loom.audit_removal_markers ORDER BY record_ts"
     )
 
@@ -282,7 +355,7 @@ async def test_an_erasure_marks_what_it_deletes_and_the_recount_matches_the_seal
 ) -> None:
     # a marker outlives the longest retention, whatever the retention is now
     monkeypatch.setattr(settings, "retention_read_receipts_days", 120)
-    keep = timedelta(days=receipt_retention_cap_days()) + chain.ERASED_KEEP_MARGIN
+    keep = timedelta(days=receipt_retention_cap_days()) + chain.REMOVED_KEEP_MARGIN
     ch = _kept(tmp_path)
     await ch.insert("loom.read_receipts", [_receipt(5), _receipt(40, namespace="other")])
     await ch.insert("loom.read_receipts_private", [_receipt(20)])
@@ -296,17 +369,18 @@ async def test_an_erasure_marks_what_it_deletes_and_the_recount_matches_the_seal
         {"at": APPLIED},
     )
     sealed = await audit_markers.receipt_seal(T0, end, expected=0, ch=ch)
-    assert (sealed.count, sealed.erased_seen) == (3, 0)
+    assert (sealed.count, sealed.removed_seen) == (3, 0)
 
     deleted = await ledger_steps.delete_read_receipts_by_namespace("acme", "team", ch=ch)
     assert deleted == 3
     marks = await _markers(ch)
     assert sorted(m["record_hash"] for m in marks) == sorted(h["h"] for h in hashes)
     for m in marks:
-        assert (m["stream"], m["reason"], m["erasure_id"]) == ("receipts", "erased", "")
+        assert (m["stream"], m["reason"], m["removal_id"]) == ("receipts", "erased", "")
         assert m["drop_after"] == m["record_ts"].replace(microsecond=0) + keep
     after = await audit_markers.receipt_seal(T0, end, expected=3, ch=ch)
-    assert (after.count, after.digest, after.erased_seen) == (3, sealed.digest, 2)
+    assert (after.count, after.digest, after.removed_seen) == (3, sealed.digest, 2)
+    assert after.reasons == frozenset({"erased"})
 
 
 @needs_ch
@@ -537,7 +611,7 @@ async def test_an_org_deletion_marks_what_it_deletes_and_the_window_stays_verifi
         await org_scope.delete_orgs(table, "MergeTree", ["o2"], wait_s=5, ch=ch)
     marks = await _markers(ch)
     assert sorted(m["record_hash"] for m in marks) == sorted(r["h"] for r in removed)
-    assert {m["erasure_id"] for m in marks} == {""}  # the org-less table holds no org name
+    assert {m["removal_id"] for m in marks} == {""}  # the org-less table holds no org name
     left = await ch.query_all("SELECT org FROM loom.read_receipts")
     assert [r["org"] for r in left] == ["acme"]
     many = await audit_markers.receipt_stats_many([cp], ch=ch)
@@ -545,14 +619,100 @@ async def test_an_org_deletion_marks_what_it_deletes_and_the_window_stays_verifi
     assert (verdict.state, verdict.removals) == ("verified", frozenset({"erased"}))
 
 
+async def _sealed_window(ch: KeptCH) -> svc.Checkpoint:
+    """The checkpoint of the hour from T0, its receipts sealed as they stand."""
+    end = T0 + timedelta(hours=1)
+    obs = await audit_markers.receipt_seal(T0, end, expected=0, ch=ch)
+    return replace(
+        svc.seal(T0, end, 0, "", ""), receipt_count=obs.count, receipts_digest=obs.digest
+    )
+
+
+async def _recount(ch: KeptCH, cp: svc.Checkpoint) -> chain.Verdict:
+    many = await audit_markers.receipt_stats_many([cp], ch=ch)
+    return chain.classify_window(cp, (0, svc.EMPTY_DIGEST), many[T0], {}, "ok")
+
+
+def _copy(minutes: int, uri: str, **kw: Any) -> dict[str, Any]:
+    """A receipt of a source's copy at `uri`: fetched (`source_copy`, naming the source)
+    unless `kw` says otherwise."""
+    return _receipt(
+        minutes,
+        **{"kind": "source_copy", "item_key": uri, "operation": "knowledge.get", **kw},
+    )
+
+
 @needs_ch
 @pytest.mark.asyncio
-async def test_a_retention_drop_reads_as_expired_and_drops_the_erased_markers(
+async def test_a_revocation_purge_marks_what_it_deletes_and_the_window_stays_verified(
+    tmp_path: Path,
+) -> None:
+    """A revocation purge deletes a source's copies' receipts after their window was sealed,
+    by address (a recalled document's receipt names no source) and by source id: its
+    `revoked` markers, under the source's id and learned time, name exactly the receipts it
+    deletes, and the window recounts as sealed, a lawful removal named `revoked`."""
+    ch = _kept(tmp_path)
+    recalled = {"kind": "document", "operation": "knowledge.search", "source_id": ""}
+    await ch.insert(
+        "loom.read_receipts",
+        [_copy(5, "drive/a", **recalled), _copy(6, "drive/b", source_id="s-1"), _receipt(7)],
+    )
+    await ch.insert("loom.read_receipts_private", [_copy(8, "drive/c", source_id="s-1")])
+    cp = await _sealed_window(ch)
+    assert cp.receipt_count == 4
+    removed = await ch.query_all(
+        f"SELECT {chain.RECEIPT_HASH_SQL} AS h FROM loom.read_receipts WHERE minute(ts) != 7 "
+        f"UNION ALL SELECT {chain.RECEIPT_HASH_SQL} AS h FROM loom.read_receipts_private"
+    )
+    await read_receipts.delete_for_addresses("acme", "team", ["drive/a"], mark=REVOKED, ch=ch)
+    await read_receipts.delete_for_source("acme", "team", "s-1", mark=REVOKED, ch=ch)
+    marks = await _markers(ch)
+    assert sorted(m["record_hash"] for m in marks) == sorted(r["h"] for r in removed)
+    assert {(m["reason"], m["removal_id"]) for m in marks} == {
+        ("revoked", "s-1@2026-12-01T09:00:00")
+    }
+    left = await ch.query_all("SELECT item_key FROM loom.read_receipts")
+    assert [r["item_key"] for r in left] == ["k7"]
+    verdict = await _recount(ch, cp)
+    assert (verdict.state, verdict.removals, verdict.breaks) == (
+        "verified",
+        frozenset({"revoked"}),
+        (),
+    )
+
+
+@needs_ch
+@pytest.mark.asyncio
+async def test_a_receipt_deleted_with_no_marker_reads_as_a_deletion(tmp_path: Path) -> None:
+    """A receipt removed from a sealed window by a statement that wrote no marker is a
+    deletion, even beside one a revocation purge removed with its marker: a marker excuses
+    only the receipt it names."""
+    ch = _kept(tmp_path)
+    await ch.insert(
+        "loom.read_receipts", [_copy(5, "drive/a", source_id="s-1"), _receipt(6), _receipt(7)]
+    )
+    cp = await _sealed_window(ch)
+    await read_receipts.delete_for_source("acme", "team", "s-1", mark=REVOKED, ch=ch)
+    assert (await _recount(ch, cp)).state == "verified"
+    await ch.execute(
+        "DELETE FROM loom.read_receipts WHERE item_key = 'k6' SETTINGS lightweight_deletes_sync = 2"
+    )
+    verdict = await _recount(ch, cp)
+    assert verdict.state == "deletion"
+    assert [(b["stream"], b["sealed_count"], b["observed_count"]) for b in verdict.breaks] == [
+        ("receipts", 3, 2)
+    ]
+
+
+@needs_ch
+@pytest.mark.asyncio
+async def test_a_retention_drop_reads_as_expired_and_drops_the_removal_markers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The verifier's expired marker covers a window a day before retention drops it, and
-    the erased markers there go: once the receipts' parts are dropped, the recount reads
-    fewer records as lawful, and no window outside coverage loses a marker."""
+    the removed receipts' markers there go: once the receipts' parts are dropped, the
+    recount reads fewer records as lawful, and no window outside coverage loses a
+    marker."""
     monkeypatch.setattr(settings, "retention_read_receipts_days", 30)
     monkeypatch.setattr(settings, "retention_audit_log_days", 0)
     ch = _kept(tmp_path)
@@ -587,7 +747,7 @@ async def test_a_retention_drop_reads_as_expired_and_drops_the_erased_markers(
     coverage = await audit_markers.expiry_coverage(ch=ch)
     through = (await audit_markers.write_expired(now, H, coverage, ch=ch))["receipts"]
     assert through == T0 + timedelta(hours=1)
-    assert await audit_markers.drop_covered_erased(through, ch=ch) == 1
+    assert await audit_markers.drop_covered_removed(through, ch=ch) == 1
     erased = [m["record_ts"] for m in await _markers(ch) if m["reason"] == "erased"]
     assert erased == [T0 + timedelta(minutes=65)]
     # retention drops the first window's receipts, forced here by a TTL at its end

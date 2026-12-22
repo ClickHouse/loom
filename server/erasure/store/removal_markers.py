@@ -1,8 +1,11 @@
-"""The audit chain's erased markers (`loom.audit_removal_markers`): before any statement
-deletes read receipts (a namespace's, a reader's, a person's, an org's), it writes one
-marker per receipt it will remove, with the receipt's time and record hash
-(`audit_chain.RECEIPT_HASH_SQL`). A recount of a sealed window then reads the removal as
-an erasure, never as a deletion. Only receipts from the receipt stream's start
+"""The audit chain's markers of removed receipts (`loom.audit_removal_markers`): before any
+statement deletes read receipts, it writes one marker per receipt it will remove, with the
+receipt's time and record hash (`audit_chain.RECEIPT_HASH_SQL`), its reason and the id of
+what removed it: `erased` under the erasure's saga id for an erasure's step (a
+namespace's, a reader's, a person's) and for an org's deletion (`mark_erased`), `revoked`
+under the source's id and learned time for a revocation purge
+(`server/erasure/app/receipt_markers.py`). A recount of a sealed window then reads the
+removal as lawful, never as a deletion. Only receipts from the receipt stream's start
 (`RECEIPTS_FROM_SQL`) are marked: no seal holds an earlier one. A step run again writes
 the markers again, which the recount's distinct set absorbs. The verifier drops a marker
 once expiry covers its window; its TTL, past the longest receipt retention the setting
@@ -30,10 +33,12 @@ from server.core.datetimes import to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import current_saga
 from server.insights.domain.audit_chain import (
-    ERASED_KEEP_MARGIN,
     MARKERS,
     RECEIPT_HASH_SQL,
     RECEIPTS_FROM_SQL,
+    REMOVED_KEEP_MARGIN,
+    REMOVED_SQL,
+    RemovedReason,
     stream_start,
 )
 from server.settings.catalog import receipt_retention_cap_days
@@ -56,8 +61,8 @@ class ReceiptStreamUnknown(RuntimeError):
 
 
 class MarkersShort(RuntimeError):
-    """A slice's receipts that the delete removes include one no erased marker names after
-    the slice's last attempt: no receipt is deleted while one of them has no marker."""
+    """A slice's receipts that the delete removes include one no marker names after the
+    slice's last attempt: no receipt is deleted while one of them has no marker."""
 
 
 def _hours_sql(table: str, where: str) -> str:
@@ -100,35 +105,36 @@ def _key(record_hash: str) -> str:
 
 def _unmarked(scope: str) -> str:
     """The condition that a receipt of `scope`, one slice's `FROM ... WHERE` clause, is one
-    no erased marker of the slice's hours (a range of the markers' key) names, whatever
-    duplicates a retried step wrote. The markers read are those of the scope's receipts, so
-    the set it holds is bounded by the slice, not by every erasure's markers of its hours."""
+    no marker of a removed receipt (either reason) of the slice's hours (a range of the
+    markers' key) names, whatever duplicates a retried step wrote. The markers read are
+    those of the scope's receipts, so the set it holds is bounded by the slice, not by
+    every removal's markers of its hours."""
     return (
         f"{_key(RECEIPT_HASH_SQL)} NOT IN (SELECT {_key('record_hash')} FROM {MARKERS} "
-        "WHERE stream = 'receipts' AND reason = 'erased' "
+        f"WHERE {REMOVED_SQL} "
         "AND record_ts >= {marker_from:DateTime} AND record_ts < {marker_to:DateTime} "
         f"AND {_key('record_hash')} IN (SELECT {_key(RECEIPT_HASH_SQL)} {scope}))"
     )
 
 
 def _insert_sql(table: str, where: str, *, retry: bool) -> str:
-    """The markers of the receipts of one slice of `table` that `where` takes, on a retry
-    only those of the receipts still unmarked, each dropped by TTL at its `drop_after`,
-    `marker_keep_days` past the receipt."""
+    """The markers of the receipts of one slice of `table` that `where` takes, under the
+    removal's reason and id, on a retry only those of the receipts still unmarked, each
+    dropped by TTL at its `drop_after`, `marker_keep_days` past the receipt."""
     scope = _slice_sql(table, where)
     if retry:
         scope += f" AND {_unmarked(scope)}"
     return (
-        f"INSERT INTO {MARKERS} (stream, reason, record_ts, record_hash, erasure_id, drop_after) "
-        f"SELECT 'receipts', 'erased', toDateTime64(ts, 3, 'UTC'), {RECEIPT_HASH_SQL}, "
-        "{marker_erasure:String}, ts + toIntervalDay({marker_keep_days:UInt32}) "
-        f"{scope}"
+        f"INSERT INTO {MARKERS} (stream, reason, record_ts, record_hash, removal_id, drop_after) "
+        f"SELECT 'receipts', {{marker_reason:String}}, toDateTime64(ts, 3, 'UTC'), "
+        f"{RECEIPT_HASH_SQL}, {{marker_removal:String}}, "
+        f"ts + toIntervalDay({{marker_keep_days:UInt32}}) {scope}"
     )
 
 
 def _unmarked_sql(table: str, where: str) -> str:
-    """How many receipts of one slice of `table` that `where` takes no erased marker
-    names."""
+    """How many receipts of one slice of `table` that `where` takes no marker of a removed
+    receipt names."""
     scope = _slice_sql(table, where)
     return f"SELECT count() AS unmarked {scope} AND {_unmarked(scope)}"
 
@@ -157,15 +163,31 @@ async def _mark_slice(ch: _CHClient, table: str, where: str, piece: dict[str, An
 async def mark_erased(
     table: str, where: str, params: dict[str, Any], *, ch: _CHClient | None = None
 ) -> None:
-    """One erased marker per receipt of `table` that the delete of `where` (its whole
-    predicate, `org` included, as the delete runs it) under `params` removes, written
-    before it, a slice at a time: consecutive hours from the stream's start holding at most
-    `MARK_SLICE_MAX` receipts, an hour past it alone, the last slice running to the time
-    its first insert begins. Each slice is one quorum insert and its check, each under the
-    delete's deadline class, so the marking of a large scope is bounded by its largest
-    hour. A receipt stamped after the last slice lies in a window no seal holds yet, as a
-    window is sealed `audit_checkpoint_grace_seconds` after it closes, so the delete may
-    take it unmarked, and a reader still active cannot keep the step from finishing.
+    """The `erased` markers, under the running erasure's saga id ('' outside one, as for an
+    org's deletion), of the receipts of `table` that the delete of `where` under `params`
+    removes (`mark`)."""
+    await mark(table, where, params, reason="erased", removal_id=current_saga()[0], ch=ch)
+
+
+async def mark(
+    table: str,
+    where: str,
+    params: dict[str, Any],
+    *,
+    reason: RemovedReason,
+    removal_id: str,
+    ch: _CHClient | None = None,
+) -> None:
+    """One marker, of `reason` under `removal_id`, per receipt of `table` that the delete
+    of `where` (its whole predicate, `org` included, as the delete runs it) under `params`
+    removes, written before it, a slice at a time: consecutive hours from the stream's
+    start holding at most `MARK_SLICE_MAX` receipts, an hour past it alone, the last slice
+    running to the time its first insert begins. Each slice is one quorum insert and its
+    check, each under the delete's deadline class, so the marking of a large scope is
+    bounded by its largest hour. A receipt stamped after the last slice lies in a window
+    no seal holds yet, as a window is sealed `audit_checkpoint_grace_seconds` after it
+    closes, so the delete may take it unmarked, and a reader still active cannot keep the
+    step from finishing.
 
     Each statement decides which receipts are marked, so none reads the query condition
     cache. After each insert, a sequentially consistent read checks the slice's receipts:
@@ -183,8 +205,9 @@ async def mark_erased(
         bound = {
             **params,
             "marker_from": start,
-            "marker_erasure": current_saga()[0],
-            "marker_keep_days": receipt_retention_cap_days() + ERASED_KEEP_MARGIN.days,
+            "marker_reason": reason,
+            "marker_removal": removal_id,
+            "marker_keep_days": receipt_retention_cap_days() + REMOVED_KEEP_MARGIN.days,
         }
         hours = await ch.query_all(_hours_sql(table, where), params=bound)
         if not hours:

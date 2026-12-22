@@ -1627,16 +1627,17 @@ answers are private and their rows are in `loom.read_receipts_private`.
 A namespace erasure and a user erasure each take both stores in one `read_receipts.delete`
 step over `RECEIPT_TABLES` (`server/insights/domain/audit_chain.py`), and each store has a
 census row in each scope. A person erasure takes its receipts in `speaker.receipts`
-([a person erasure](#a-person-erasure)). Each of these deletes writes the audit chain's
-erased markers first ([the audit chain](#the-audit-chain)). The purge of a rolling source
-whose credential was revoked deletes the receipts of the source's copies by their
-addresses and those that name the source, and once the release of a hold that kept a copy
-removes it, the purge's next pass deletes the copy's receipts
+([a person erasure](#a-person-erasure)). The purge of a rolling source whose credential
+was revoked deletes the receipts of the source's copies by their addresses and those that
+name the source, and once the release of a hold that kept a copy removes it, the purge's
+next pass deletes the copy's receipts
 ([revocation of a rolling source](source-governance.md#revocation-of-a-rolling-source)).
 A recalled document's receipt names no source, so for a copy in a mirror they also delete
 the recalled documents' receipts at the address the copy is answered under in the source's
 namespace, except where the namespace holds a document of its own at that address: such a
-receipt cannot say which of the two it read, and it is kept. A user erasure:
+receipt cannot say which of the two it read, and it is kept. Every receipt delete writes
+the audit chain's markers first, `erased` for an erasure and `revoked` for the purge
+([the audit chain](#the-audit-chain)). A user erasure:
 
 ```mermaid
 flowchart LR
@@ -1841,13 +1842,15 @@ receipt removed, altered or moved across windows after its window closed is a br
   until every live process lists it.
 - **The seal** (`audit_markers.receipt_seal`) is, per hash bucket (the hash's first hex
   digit), the number and a SHA-256 over the sorted distinct hashes of the window's
-  receipts in both stores together with the window's erased markers; the window's digest
-  is a SHA-256 over the 16 bucket digests. One grouped statement digests up to 2,000,000
-  records (some 555 MiB of hashes in memory); a window is read one bucket at a time when
-  the seal before it held more, when there is none to go by, or when its read in one
-  statement failed. The recount (`audit_markers.receipt_stats_many`) gives each recounted
-  window the seal's figures, in one statement per run of contiguous windows whose sealed
-  counts fit that bound, so a pass hashes each record once.
+  receipts in both stores together with the window's `erased` and `revoked` markers; the
+  window's digest is a SHA-256 over the 16 bucket digests. One grouped statement digests
+  up to 2,000,000 records (some 555 MiB of hashes in memory); a window is read one bucket
+  at a time when the seal before it held more, when there is none to go by, or when its
+  read in one statement failed. The recount (`audit_markers.receipt_stats_many`) gives
+  each recounted window the seal's figures, in one statement per run of contiguous
+  windows whose sealed counts fit that bound, so a pass hashes each record once. Each
+  bucket row also carries the reasons of its markers, from which a verified window names
+  its lawful removals.
 - **The receipt chain** (`audit_chain.receipts_chain`) is a SHA-256 over a window's
   receipt seal and the newest receipt chain before it, stored with the checkpoint and
   signed in its note, so a later note vouches for every earlier receipt seal as
@@ -1866,12 +1869,17 @@ receipt removed, altered or moved across windows after its window closed is a br
   window sealed, 16 times for a window read by bucket: the steady state seals the window
   just closed, but a pass that catches up seals up to
   `audit_checkpoint_max_seal_per_pass` windows.
-- **Erased markers before every delete.** A namespace's, a user's, a person's
-  (`speaker.receipts`) and an org's receipt delete each first writes one `erased` marker
-  per receipt it removes into `loom.audit_removal_markers`, with the delete's own
-  predicate and parameters (`server/erasure/store/removal_markers.py`). A step writes them
-  between its count and its delete, only when the count finds a receipt, so a bounded
-  re-verify that finds none reads nothing more. A read counts the scope's receipts by
+- **Markers before every delete.** Every receipt delete first writes one marker per
+  receipt it removes into `loom.audit_removal_markers`, with the delete's own predicate
+  and parameters (`removal_markers.mark` in `server/erasure/store/removal_markers.py`):
+  a namespace's, a user's, a person's (`speaker.receipts`) and an org's delete an
+  `erased` marker under the erasure's id, the revocation purge's deletes by address and
+  by source a `revoked` marker under `<source id>@<learned_at>`. The memory store's
+  receipt deletes take the marker writer as a required argument and run it before each
+  store's statement; the purge hands them `receipt_markers.revoked` from
+  `server/erasure/app/receipt_markers.py`. An erasure step writes them between its count
+  and its delete, only when the count finds a receipt, so a bounded re-verify that finds
+  none reads nothing more. A read counts the scope's receipts by
   hour, and the markers are written a slice of consecutive hours at a time, each holding
   at most 2,000,000 receipts (`MARK_SLICE_MAX`), an hour holding more a slice of its own:
   the first slice starts at the receipt stream's start and the last runs to the time its
@@ -1883,11 +1891,11 @@ receipt removed, altered or moved across windows after its window closed is a br
   names each block by its index, so a retry after a cut attempt would drop as many of its
   own blocks, whatever rows they hold, while without one the retry writes every marker
   again and the recount's distinct set absorbs the duplicates. After each insert a read
-  counts the slice's receipts in the scope whose hash no `erased` marker of the slice's
-  hours holds. It reads the tables, not the insert's rows written, which Loom Lite's
+  counts the slice's receipts in the scope whose hash no `erased` or `revoked` marker of
+  the slice's hours holds. It reads the tables, not the insert's rows written, which Loom Lite's
   engine does not report, and only the markers of the scope's receipts, keyed by each
   hash's first 128 bits, so the sets it holds grow with the slice, not with what other
-  erasures marked in its hours. A receipt stamped after the last slice lies in a window no
+  removals marked in its hours. A receipt stamped after the last slice lies in a window no
   seal holds yet (a window is sealed `audit_checkpoint_grace_seconds` after it closes),
   and the delete may take it unmarked, so a reader still active cannot keep the step from
   finishing. The read is sequentially consistent: on SharedMergeTree and a single server
@@ -1898,9 +1906,9 @@ receipt removed, altered or moved across windows after its window closed is a br
   receipt an async insert landed after the insert before it without writing the slice's
   markers again, and its check finds the markers on such a replica. A failed insert, a
   count above zero after the slice's last run, or a ledger that names no start for the
-  receipt stream fails the step before the delete. Only
-  receipts from the receipt stream's start (migration 350's apply time, bound as a value)
-  are marked. The verifier deletes a marker once the `expired` marker covers its window;
+  receipt stream fails the step, or the purge's pass, before the delete. Only receipts
+  from the receipt stream's start (migration 350's apply time, bound as a value) are
+  marked. The verifier deletes a marker once the `expired` marker covers its window;
   its TTL, two days past the longest retention `retention_read_receipts_days` accepts, is
   the outer bound, so the `expired` marker covers its window first whatever the retention
   is later raised to.
@@ -2092,7 +2100,8 @@ and the rows an older build wrote stay as they are.
 - `server/erasure/store/predicates.py` (`RECEIPT_READER`, `SPEAKER_RECEIPT_SQL`,
   `SPEAKER_EVENT_SQL`), `server/erasure/store/steps_ledgers.py` (the receipt steps,
   `speaker_values`), `server/erasure/store/removal_markers.py`
-  (`mark_erased`) and `server/erasure/app/speaker_saga.py`
+  (`mark`, `mark_erased`), `server/erasure/app/receipt_markers.py` (`revoked`: the
+  revocation purge's markers) and `server/erasure/app/speaker_saga.py`
   (`step_receipts`), with `aliases.held_by_loom_principal` in `server/auth/aliases.py`
 - `server/memory/store/read_receipts.py` (`insert_cursor` and `cursor_watermark`, with
   `catch_up_watermark` and `note_catch_up` in `server/memory/app/read_receipts.py`: the

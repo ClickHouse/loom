@@ -1362,7 +1362,10 @@ there go too, except where the namespace holds a document of its own at that add
 a receipt cannot say whether it read the copy or that document, and it is kept. Then those
 that name the source (a fetched or listed copy's, of a copy the walk did not reach too).
 The governance record of each delete names the source and, for one by address, the
-addresses' SHA-256. Each home where a record was purged then has its vector purge window
+addresses' SHA-256. Each delete first writes the audit chain's `revoked` marker of every
+receipt it takes, under `<source id>@<learned_at>`, and is not sent when a marker cannot
+be written, so a sealed window's recount reads the removal as lawful
+([the audit chain](read-receipts.md#the-audit-chain)). Each home where a record was purged then has its vector purge window
 pulled in to close by the entry's `due_by`: the document purge worker takes `removed`
 records of every cause, and while an unfinished mutation held the leg back it can have
 purged some of the source's, its own window closing hours later. One

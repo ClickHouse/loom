@@ -2,9 +2,10 @@
 
 A checkpoint (`audit_checkpoints`) seals a closed window of the audit log. It also seals
 the window's read receipts, both receipt tables, as a count and a digest over record
-hashes, and the hashes of the erased markers present at seal time: an erasure writes one
-marker per receipt it deletes, before the delete, so the set a recount reads is the set
-the seal read. The verifier writes an expired marker per stream one day before retention
+hashes, and the hashes of the removed receipts' markers present at seal time: every
+receipt delete writes one marker per receipt it removes, before the delete (`erased` for an
+erasure, `revoked` for a revocation purge), so the set a recount reads is the set the
+seal read. The verifier writes an expired marker per stream one day before retention
 drops a window's records; a window ending at or before it is covered, and a recount there
 reads fewer records as lawful. Once every live process runs `AUDIT_CHAIN_MIGRATION` and
 the audit key is loaded, each checkpoint carries a signed note over its fields and its
@@ -15,13 +16,13 @@ receipt seals the same way, so a note vouches for both streams of every window b
 Pure helpers: the record hash and the receipt seal's digest (their SQL mirrors), the note
 text, how a recount is classified and how a recount is split into statements. Statements
 live in `server/insights/store/audit_markers.py` and `server/insights/store/audit.py`, the
-erased-marker insert in `server/erasure/store/removal_markers.py`.
+removed receipts' marker insert in `server/erasure/store/removal_markers.py`.
 """
 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final, Literal
@@ -30,7 +31,7 @@ from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.insights.domain.audit_checkpoints import EMPTY_DIGEST, Checkpoint, recomputes
 
 AUDIT_CHAIN_MIGRATION: Final = 350
-# Both receipt stores, which the chain seals and every erasure step deletes from, and the
+# Both receipt stores, which the chain seals and every receipt delete takes from, and the
 # removal markers' table. Literals: neither the erasure nor the insights store may import
 # the memory store; a unit test ties them to `read_receipts.TABLE` and `PRIVATE_TABLE`.
 RECEIPT_TABLES: Final = ("loom.read_receipts", "loom.read_receipts_private")
@@ -128,10 +129,11 @@ RECOUNT_MAX_RUNS: Final = 4
 # not a setting: an expired marker is written this long before retention may drop the
 # window's first part, so coverage always precedes the drop
 EXPIRY_LEAD: Final = timedelta(days=1)
-# not a setting: an erased marker's TTL outlives the longest receipt retention the setting
-# accepts by this much, past the expired marker that covers its window; the verifier
-# drops it sooner, once that marker is written (`audit_markers.drop_covered_erased`)
-ERASED_KEEP_MARGIN: Final = timedelta(days=2)
+# not a setting: the TTL of a removed receipt's marker outlives the longest receipt
+# retention the setting accepts by this much, past the expired marker that covers its
+# window; the verifier drops it sooner, once that marker is written
+# (`audit_markers.drop_covered_removed`)
+REMOVED_KEEP_MARGIN: Final = timedelta(days=2)
 # The hash buckets a receipt digest is built from: a record's bucket is its hash's first
 # hex digit.
 BUCKETS: Final = "0123456789abcdef"
@@ -150,7 +152,22 @@ WindowState = Literal[
     "chain",
     "signature",
 ]
-Removal = Literal["erased", "expired"]
+# The reasons of a removed receipt's marker, each written before its delete with the
+# receipt's time and hash: `erased` by an erasure or an org's deletion, under the erasure's
+# id; `revoked` by the purge of a rolling source whose credential was revoked, under the
+# source's id and the time the revocation was learned. The seal and the recount read the
+# hashes of both with the live receipts as one set. `expired` is the verifier's coverage.
+RemovedReason = Literal["erased", "revoked"]
+REMOVED_REASONS: Final[tuple[RemovedReason, ...]] = ("erased", "revoked")
+REMOVED_SQL: Final = (
+    "stream = 'receipts' AND reason IN (" + ", ".join(f"'{r}'" for r in REMOVED_REASONS) + ")"
+)
+Removal = Literal["erased", "revoked", "expired"]
+# Writes the markers of the receipts of a table that a delete of a WHERE clause under its
+# parameters takes, through the client the delete runs on (table, where, params, client),
+# and raises unless every one is written: a receipt delete outside an erasure takes one and
+# runs it before each statement (`server/erasure/app/receipt_markers.py`).
+MarkRemoved = Callable[[str, str, dict[str, Any], Any], Awaitable[None]]
 BREAK_STATES: Final = frozenset({"deletion", "modification", "late_insert", "chain", "signature"})
 
 
@@ -195,22 +212,27 @@ def receipts_digest(bucket_digests: Mapping[str, str]) -> str:
 @dataclass(frozen=True)
 class ReceiptObs:
     """A window's receipt stream as read: the distinct record hashes of both tables and of
-    the erased markers there, their digest, and how many are markers alone."""
+    the removed receipts' markers there, their digest, how many are markers alone, and the
+    reasons the window's markers give."""
 
     count: int
     digest: str
-    erased_seen: int = 0
+    removed_seen: int = 0
+    reasons: frozenset[RemovedReason] = frozenset()
 
 
-def receipt_obs(buckets: Iterable[tuple[str, int, int, str]]) -> ReceiptObs:
-    """A window's figures from its bucket rows (bucket, records, live records, digest)."""
+def receipt_obs(buckets: Iterable[tuple[str, int, int, str, Iterable[str]]]) -> ReceiptObs:
+    """A window's figures from its bucket rows (bucket, records, live records, digest, the
+    reasons of its markers)."""
     n = live = 0
     digests: dict[str, str] = {}
-    for bucket, records, live_records, digest in buckets:
+    reasons: set[RemovedReason] = set()
+    for bucket, records, live_records, digest, marked in buckets:
         n += int(records)
         live += int(live_records)
         digests[bucket] = digest
-    return ReceiptObs(n, receipts_digest(digests), n - live)
+        reasons.update(r for r in REMOVED_REASONS if r in marked)
+    return ReceiptObs(n, receipts_digest(digests), n - live, frozenset(reasons))
 
 
 def seal_bucketed(expected: int | None) -> bool:
@@ -387,8 +409,9 @@ def classify_window(
     if cp.receipts_digest and rcpt_obs is not None:
         observed = (rcpt_obs.count, rcpt_obs.digest)
         streams.append(("receipts", (cp.receipt_count, cp.receipts_digest), observed))
-        if rcpt_obs.erased_seen > 0:
-            removals.add("erased")
+        if rcpt_obs.removed_seen > 0:
+            # A record present as a marker alone: the reasons the window's markers give.
+            removals.update(rcpt_obs.reasons)
     for stream, sealed, observed in streams:
         covered = is_covered(cp.window_end, coverage.get(stream))
         kind, expired = _stream_break(sealed, observed, covered)

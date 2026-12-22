@@ -60,6 +60,7 @@ from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_reserved_name, named
 from server.core.past_time import record_bound_ns
 from server.core.read_envelope import SERVED_STATES, Coverage, continues, current_budget
+from server.insights.domain.audit_chain import MarkRemoved
 from server.knowledge.app import live_search
 from server.memory.app import read_batch, recall_credit, receipt_commit
 from server.memory.app.served_reads import reader, stack_keys
@@ -1126,16 +1127,23 @@ def stack_items(input: Any, out: Any) -> list[Item]:
     return rows + [e._document for e in out.entries if e._document is not None]
 
 
-async def delete_for_source(org: str, namespace: str, source_id: str) -> None:
+async def delete_for_source(org: str, namespace: str, source_id: str, *, mark: MarkRemoved) -> None:
     """Delete the receipts of both stores that name one source's items in `namespace`,
-    inside the caller's delete path: the items are copies the source derived."""
-    await store.delete_for_source(org, namespace, source_id)
+    inside the caller's delete path: the items are copies the source derived. `mark`
+    writes the audit chain's markers of each store's receipts before its delete."""
+    await store.delete_for_source(org, namespace, source_id, mark=mark)
 
 
 async def delete_for_addresses(
-    org: str, namespace: str, uris: Sequence[str], *, recalled_only: bool = False
+    org: str,
+    namespace: str,
+    uris: Sequence[str],
+    *,
+    mark: MarkRemoved,
+    recalled_only: bool = False,
 ) -> None:
     """Delete the receipts of both stores that name a document at one of `uris` in
     `namespace`, inside the caller's delete path: a recalled document's receipt names its
-    address and no source (`store.delete_for_addresses`)."""
-    await store.delete_for_addresses(org, namespace, uris, recalled_only=recalled_only)
+    address and no source (`store.delete_for_addresses`). `mark` writes the audit chain's
+    markers of each store's receipts before its delete."""
+    await store.delete_for_addresses(org, namespace, uris, mark=mark, recalled_only=recalled_only)

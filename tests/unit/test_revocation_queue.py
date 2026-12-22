@@ -281,6 +281,16 @@ async def test_a_name_tag_walk_leaves_what_an_earlier_registration_retired(
     assert [uri for uri, _ in restorable] == ["drive/retired"]
 
 
+def _marking(marked: list[str]) -> Any:
+    """A marker writer that notes each table it is run for; the audit chain's markers are
+    `test_audit_chain_markers.py`'s."""
+
+    async def mark(table: str, where: str, params: dict[str, Any], ch: Any) -> None:
+        marked.append(table)
+
+    return mark
+
+
 async def test_the_receipts_delete_takes_one_sources_rows_from_both_tables(
     tmp_path: Path,
 ) -> None:
@@ -300,7 +310,9 @@ async def test_the_receipts_delete_takes_one_sources_rows_from_both_tables(
                 for ns, key, sid in ((NS, "a", "s-1"), (NS, "b", "s-2"), (MIRROR, "c", "s-1"))
             ],
         )
-    await read_receipts.delete_for_source(ORG, NS, "s-1", ch=ch)
+    marked: list[str] = []
+    await read_receipts.delete_for_source(ORG, NS, "s-1", mark=_marking(marked), ch=ch)
+    assert marked == [read_receipts.TABLE, read_receipts.PRIVATE_TABLE]
     for table in (read_receipts.TABLE, read_receipts.PRIVATE_TABLE):
         rows = await ch.query_all(f"SELECT namespace, item_key FROM {table} ORDER BY item_key")
         assert [(r["namespace"], r["item_key"]) for r in rows] == [(NS, "b"), (MIRROR, "c")]
@@ -327,9 +339,11 @@ async def test_the_receipts_delete_by_address_takes_a_copys_receipts_whatever_th
     columns = ("namespace", "kind", "item_key", "operation", "source_id")
     for table in (read_receipts.TABLE, read_receipts.PRIVATE_TABLE):
         await ch.insert(table, [{"org": ORG, **dict(zip(columns, r, strict=True))} for r in reads])
+    marked: list[str] = []
     await read_receipts.delete_for_addresses(
-        ORG, NS, ["drive/a"], recalled_only=recalled_only, ch=ch
+        ORG, NS, ["drive/a"], mark=_marking(marked), recalled_only=recalled_only, ch=ch
     )
+    assert marked == [read_receipts.TABLE, read_receipts.PRIVATE_TABLE]
     gone = reads[:1] if recalled_only else reads[:3]
     for table in (read_receipts.TABLE, read_receipts.PRIVATE_TABLE):
         rows = await ch.query_all(f"SELECT {', '.join(columns)} FROM {table}")

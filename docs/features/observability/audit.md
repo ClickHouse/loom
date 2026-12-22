@@ -226,30 +226,35 @@ the pass: the receipt stream never holds up the audit chain.
 `loom compliance verify-chain` names a window from the receipt stream's start that holds
 no receipt seal `unsealed`: no seal protects its receipts.
 
-Receipts leave lawfully in two ways, and each leaves a marker in
+Receipts leave lawfully in three ways, and each leaves a marker in
 `loom.audit_removal_markers`:
 
-- **`erased`**: every statement that deletes receipts (a namespace's, a user's, a
-  person's, an org's) first writes one marker per receipt it removes, with the receipt's
-  time and record hash, after the step's count found any: one insert per slice of
-  consecutive hours holding at most 2,000,000 such receipts, an hour holding more a slice
-  of its own. The seal and the recount read the live receipts and those hashes as one
-  set, so an erasure leaves the window's figures as they were sealed. A failed marker
-  insert, a receipt stamped before its slice's first insert that the read after the
-  slice's last insert (of up to three, seconds apart) still finds with no marker, or a
-  migration ledger that names no start for the receipt stream, fails the step before
-  anything is deleted.
+- **`erased`** and **`revoked`**: every statement that deletes receipts first writes one
+  marker per receipt it removes, with the receipt's time and record hash, its reason and
+  the id of what removed it (`removal_id`). An erasure's step (a namespace's, a user's, a
+  person's) and an org's deletion write `erased`, under the erasure's id, after the
+  step's count found any; the purge of a rolling source whose credential was revoked
+  writes `revoked`, under the source's id and the time the revocation was learned
+  (`<source id>@<learned_at>`), as its `knowledge.source.copies_purged` row names them.
+  Each writes one insert per slice of consecutive hours holding at most 2,000,000 such
+  receipts, an hour holding more a slice of its own. The seal and the recount read the
+  live receipts and those hashes as one set, so a removal leaves the window's figures as
+  they were sealed. A failed marker insert, a receipt stamped before its slice's first
+  insert that the read after the slice's last insert (of up to three, seconds apart)
+  still finds with no marker, or a migration ledger that names no start for the receipt
+  stream, fails the step or the purge pass before anything is deleted.
 - **`expired`**: each pass writes, per stream whose retention is set
   (`LOOM_RETENTION_AUDIT_LOG_DAYS`, `LOOM_RETENTION_READ_RECEIPTS_DAYS`), a marker at the
   last sealed window end at or before one day past its retention's cut. A window ending
   at or before the newest one is covered: retention may drop its records, so a recount
   that finds fewer reads as lawful.
 
-The verifier deletes the erased markers of the windows the receipt stream's expiry
-coverage has reached, as it advances the coverage: a recount there reads fewer records as
-lawful without them. Otherwise, with the verifier off, a marker stays until its TTL, the
-longest retention `LOOM_RETENTION_READ_RECEIPTS_DAYS` accepts plus two days. A marker is
-one row of some 100 bytes per erased receipt. An expired marker is kept.
+The verifier deletes the `erased` and `revoked` markers of the windows the receipt
+stream's expiry coverage has reached, as it advances the coverage: a recount there reads
+fewer records as lawful without them. Otherwise, with the verifier off, a marker stays
+until its TTL, the longest retention `LOOM_RETENTION_READ_RECEIPTS_DAYS` accepts plus two
+days. A marker is one row of some 100 bytes per removed receipt. An expired marker is
+kept.
 
 ### Signed checkpoints
 
@@ -283,7 +288,8 @@ each stream on its own:
 | `late_insert`  | more records than sealed: a backfill or a very late async insert                                             | not by itself; reported |
 
 A window with none of these is `verified`, with the lawful removals it holds (`erased`,
-`expired`), or `unsigned`; `verify-chain` also names a window `covered` or `unsealed`
+`revoked`, `expired`; when a sealed receipt is present as its marker alone, the reasons
+the window's markers give), or `unsigned`; `verify-chain` also names a window `covered` or `unsealed`
 (above). An empty window is sealed too, with the digest of the empty string, so a row
 inserted into it later is a mismatch.
 
@@ -548,7 +554,7 @@ All settings are in the [configuration reference](../../reference/configuration.
   those windows read `unsigned`, and `covered` once the next window is signed, where an
   earlier report named them `verified`.
 - **Markers are Loom's own record.** A removal marker is a row Loom writes in ClickHouse,
-  so `erased` and `expired` report what Loom recorded; a writer with ClickHouse write
+  so `erased`, `revoked` and `expired` report what Loom recorded; a writer with ClickHouse write
   access could add one. With a retention shorter than the recounted windows (a
   `LOOM_RETENTION_AUDIT_LOG_DAYS` of 1 under hourly windows), expiry coverage reaches
   recounted windows, and a deletion there reads as `expired`.
@@ -561,13 +567,13 @@ All settings are in the [configuration reference](../../reference/configuration.
   raise keeps parts from dropping at the old expiry.
 - **Marking is bounded by an hour of a scope's receipts.** Each slice's marker insert and
   the read that checks it run under the DDL deadline (`LOOM_CH_TIMEOUT_DDL_S`, 300 s by
-  default). A slice holds at most 2,000,000 receipts unless one hour of the erased scope
-  holds more, and an hour too large to mark within the deadline fails the step before
-  anything is deleted, on every retry, until the deadline is raised. A slice's statements
+  default). A slice holds at most 2,000,000 receipts unless one hour of the deleted scope
+  holds more, and an hour too large to mark within the deadline fails the step or the
+  purge pass before anything is deleted, on every retry, until the deadline is raised. A slice's statements
   read the scope's receipts of the months it touches, so a scope whose month holds many
   slices is read once per slice.
 - **A rollback deletes unmarked.** After a rollback to a build without the markers, its
-  erasures delete receipts with no marker; once rolled forward, a recount reports those
+  erasures and revocation purges delete receipts with no marker; once rolled forward, a recount reports those
   windows `deletion (receipts)`.
 - **A late insert is not tampering.** A backfill into an old window is reported as
   `late_insert`.

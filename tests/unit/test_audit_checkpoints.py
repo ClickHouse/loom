@@ -121,8 +121,9 @@ class _CH:
             ]
             return max(chained, key=lambda c: c["window_start"], default=None)
         if "FROM loom.audit_removal_markers" in sql:
-            erased = [m for m in self.markers if m["reason"] == "erased"]
-            return {"n": len([m for m in erased if m["record_ts"] < params["through"]])}
+            assert "reason IN ('erased', 'revoked')" in sql, sql
+            removed = [m for m in self.markers if m["reason"] in ("erased", "revoked")]
+            return {"n": len([m for m in removed if m["record_ts"] < params["through"]])}
         if "min(ts)" in sql:
             return {"first_ts": min((t for t, _ in self.rows), default=None), "n": len(self.rows)}
         if "FROM loom.audit_log" in sql:
@@ -640,22 +641,24 @@ async def test_a_failed_receipt_recount_classifies_on_the_audit_rows_and_still_s
 
 
 @pytest.mark.asyncio
-async def test_an_advance_of_the_receipt_coverage_drops_the_covered_erased_markers(
+async def test_an_advance_of_the_receipt_coverage_drops_the_covered_removal_markers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Once the receipt stream's expiry coverage advances, the pass deletes the erased
-    markers of the windows it now reaches, in one lightweight delete. A delete that fails
-    is a failure of the pass, and the leg still completes."""
+    """Once the receipt stream's expiry coverage advances, the pass deletes the removed
+    receipts' markers, `erased` and `revoked`, of the windows it now reaches, in one
+    lightweight delete. A delete that fails is a failure of the pass, and the leg still
+    completes."""
     from server.insights.workers.audit_verifier import AuditVerifierResult, run_checkpoints
 
     monkeypatch.setattr("server.settings.settings.retention_read_receipts_days", 90)
     monkeypatch.setattr("server.settings.settings.retention_audit_log_days", 0)
     rows = [(T0 + timedelta(minutes=m), _hash(m)) for m in (1, 61)]
     erased = {"stream": "receipts", "reason": "erased", "record_ts": T0 + timedelta(minutes=5)}
+    revoked = {**erased, "reason": "revoked"}
     # retention cuts at now - 90 days, and coverage leads it by a day: through 12:00
     now = T0 + timedelta(days=89, hours=2, minutes=20)
     ch = _CH(rows)
-    ch.markers.append(erased)
+    ch.markers.extend([erased, revoked])
     res = AuditVerifierResult()
     with pass_context.ensure_pass("audit_verifier") as ctx:
         await run_checkpoints(_cfg(), res, ch=ch, now=now)
@@ -664,6 +667,7 @@ async def test_an_advance_of_the_receipt_coverage_drops_the_covered_erased_marke
     ]
     [delete] = ch.executed
     assert delete.startswith("DELETE FROM loom.audit_removal_markers WHERE")
+    assert "reason IN ('erased', 'revoked')" in delete
     assert delete.endswith("SETTINGS lightweight_deletes_sync = 0") and ctx.count == 0
     failed = _CH(rows)
     failed.markers.append(erased)
@@ -672,15 +676,15 @@ async def test_an_advance_of_the_receipt_coverage_drops_the_covered_erased_marke
     with pass_context.ensure_pass("audit_verifier") as ctx:
         await run_checkpoints(_cfg(), res, ch=failed, now=now)
     assert res.windows_sealed == 48 and len(failed.checkpoints) == 48
-    assert ctx.count == 1 and ctx.first() == ("erased marker drop", "TimeoutError", "")
+    assert ctx.count == 1 and ctx.first() == ("removal marker drop", "TimeoutError", "")
 
 
 @pytest.mark.asyncio
 async def test_a_failed_expiry_marker_write_still_returns_the_recount(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An expired marker insert that fails is a failure of the pass and drops no erased
-    marker, and the leg still returns, its recounts with it, so the pass merges them into
+    """An expired marker insert that fails is a failure of the pass and drops no removed
+    receipt's marker, and the leg still returns, its recounts with it, so the pass merges them into
     the row check's queue."""
     from server.insights.workers.audit_verifier import AuditVerifierResult, run_checkpoints
 

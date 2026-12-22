@@ -1,8 +1,8 @@
 """The audit chain's receipt stream and its removal markers (`loom.audit_removal_markers`):
 the receipt seal of a window, the recount of many, the expiry coverage and the expired
-markers the verifier writes. The erased markers are written by every receipt delete
-(`server/erasure/store/removal_markers.py`); the rules are in
-`server/insights/domain/audit_chain.py`.
+markers the verifier writes. The removed receipts' markers (`erased`, `revoked`) are
+written by every receipt delete before it runs (`server/erasure/store/removal_markers.py`);
+the rules are in `server/insights/domain/audit_chain.py`.
 
 Neither the seal nor the recount names an org, and neither receipt table is ordered by
 time: a statement prunes by the monthly partition, by each part's `ts` range, which
@@ -38,32 +38,35 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-_ERASED = "stream = 'receipts' AND reason = 'erased'"
 _IN_RANGE = "ts >= {ws:DateTime} AND ts < {we:DateTime}"
 _MARKER_IN_RANGE = "record_ts >= {ws:DateTime} AND record_ts < {we:DateTime}"
 # Each record of [ws, we) with its window, the 1-based index of the first of `ends` after
-# it: the live records of both tables and the erased markers' hashes, as one distinct set.
+# it: the live records of both tables and the removed receipts' markers' hashes, as one
+# distinct set, a marker with its reason.
 _RECORDS = " UNION ALL ".join(
     [
         *(
             "SELECT arrayFirstIndex(e -> ts < e, {ends:Array(DateTime)}) AS w, "
-            f"{chain.RECEIPT_HASH_SQL} AS h, 1 AS live FROM {table} PREWHERE {_IN_RANGE}"
+            f"{chain.RECEIPT_HASH_SQL} AS h, 1 AS live, '' AS reason FROM {table} "
+            f"PREWHERE {_IN_RANGE}"
             for table in chain.RECEIPT_TABLES
         ),
         "SELECT arrayFirstIndex(e -> record_ts < e, {ends:Array(DateTime)}) AS w, "
-        f"record_hash AS h, 0 AS live FROM {chain.MARKERS} WHERE {_ERASED} AND {_MARKER_IN_RANGE}",
+        "record_hash AS h, 0 AS live, CAST(reason AS String) AS reason "
+        f"FROM {chain.MARKERS} WHERE {chain.REMOVED_SQL} AND {_MARKER_IN_RANGE}",
     ]
 )
 
 
 def _stats_sql(where: str) -> str:
-    """Each window's bucket rows (records, live records, digest) over `_RECORDS`, of the
-    records the `where` clause keeps ('' for all)."""
+    """Each window's bucket rows (records, live records, digest, the reasons its markers
+    give) over `_RECORDS`, of the records the `where` clause keeps ('' for all)."""
     return (
         f"WITH recs AS ({_RECORDS}) "
         "SELECT w, substring(h, 1, 1) AS b, length(groupUniqArray(h)) AS n, "
         "uniqExactIf(h, live = 1) AS n_live, "
-        "lower(hex(SHA256(arrayStringConcat(arraySort(groupUniqArray(h)))))) AS d "
+        "lower(hex(SHA256(arrayStringConcat(arraySort(groupUniqArray(h)))))) AS d, "
+        "groupUniqArrayIf(reason, live = 0) AS reasons "
         f"FROM recs {where} GROUP BY w, b ORDER BY w, b"
     )
 
@@ -74,7 +77,7 @@ _STATS_BUCKET = _stats_sql("WHERE substring(h, 1, 1) = {b:String}")
 
 async def _stats(
     params: dict[str, Any], *, bucketed: bool, ch: _CHClient
-) -> dict[int, list[tuple[str, int, int, str]]]:
+) -> dict[int, list[tuple[str, int, int, str, list[str]]]]:
     """The bucket rows of each window of one statement's range, by window index: in one
     statement, or with `bucketed` one statement per hash bucket."""
     if bucketed:
@@ -85,9 +88,10 @@ async def _stats(
         ]
     else:
         rows = await ch.query_all(_STATS, params=params)
-    out: dict[int, list[tuple[str, int, int, str]]] = defaultdict(list)
+    out: dict[int, list[tuple[str, int, int, str, list[str]]]] = defaultdict(list)
     for r in rows:
-        out[int(r["w"])].append((str(r["b"]), int(r["n"]), int(r["n_live"]), str(r["d"])))
+        reasons = [str(x) for x in r.get("reasons") or ()]
+        out[int(r["w"])].append((str(r["b"]), int(r["n"]), int(r["n_live"]), str(r["d"]), reasons))
     return out
 
 
@@ -196,13 +200,14 @@ async def write_expired(
     return due
 
 
-async def drop_covered_erased(through: datetime, *, ch: _CHClient | None = None) -> int:
-    """Delete the erased markers of the windows the receipt stream's expiry coverage has
-    reached (`through`, a sealed window end): a recount there reads fewer records as lawful
-    without them, so each is kept only until then, not for its TTL. A lightweight delete,
-    sent only when there is one (a read by the table's key); the markers counted."""
+async def drop_covered_removed(through: datetime, *, ch: _CHClient | None = None) -> int:
+    """Delete the removed receipts' markers (`erased`, `revoked`) of the windows the receipt
+    stream's expiry coverage has reached (`through`, a sealed window end): a recount there
+    reads fewer records as lawful without them, so each is kept only until then, not for its
+    TTL. A lightweight delete, sent only when there is one (a read by the table's key); the
+    markers counted."""
     ch = ch or _default_client()
-    where = f"{_ERASED} AND record_ts < {{through:DateTime64(3)}}"
+    where = f"{chain.REMOVED_SQL} AND record_ts < {{through:DateTime64(3)}}"
     params = {"through": through}
     row = await ch.query_one(
         f"SELECT count() AS n FROM {chain.MARKERS} WHERE {where}", params=params

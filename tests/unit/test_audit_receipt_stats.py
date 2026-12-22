@@ -65,7 +65,8 @@ def _receipt(at: datetime, key: str) -> dict[str, Any]:
 
 async def _fill(ch: KeptCH) -> None:
     """Uneven windows: three receipts in the first, none in the second, a receipt and an
-    erased marker in the third, and a receipt and a marker on the fourth's opening second."""
+    erased marker in the third, and a receipt and a revoked marker on the fourth's opening
+    second."""
     await ch.insert(
         "loom.read_receipts",
         [_receipt(_at(0, 5), "a"), _receipt(_at(0, 50), "b"), _receipt(_at(2, 10), "c")],
@@ -84,7 +85,7 @@ async def _fill(ch: KeptCH) -> None:
             },
             {
                 "stream": "receipts",
-                "reason": "erased",
+                "reason": "revoked",
                 "record_ts": _at(3),
                 "record_hash": "b" * 64,
             },
@@ -130,7 +131,13 @@ async def test_one_statement_recounts_contiguous_windows_as_each_was_sealed(
             cp.receipt_count,
             cp.receipts_digest,
         )
-    assert [many[cp.window_start].erased_seen for cp in cps] == [0, 0, 1, 1]
+    assert [many[cp.window_start].removed_seen for cp in cps] == [0, 0, 1, 1]
+    assert [many[cp.window_start].reasons for cp in cps] == [
+        frozenset(),
+        frozenset(),
+        frozenset({"erased"}),
+        frozenset({"revoked"}),
+    ]
 
 
 @pytest.mark.asyncio

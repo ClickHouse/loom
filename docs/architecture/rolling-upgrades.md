@@ -15192,7 +15192,8 @@ in ClickHouse as before.
      (`350_audit_chain_receipts.sql`, five columns with defaults on
      `loom.audit_checkpoints` and a new table; `audit_chain.AUDIT_CHAIN_MIGRATION`): N
      writes a removal marker into `loom.audit_removal_markers` before every read receipt
-     it deletes, and N-1 deletes receipts without one. So N seals a window's read receipts
+     it deletes, `erased` for an erasure or an org's deletion and `revoked` for a
+     revocation purge, and N-1 deletes receipts without one. So N seals a window's read receipts
      (`receipt_count`, `receipts_digest`) only once `machines.fleet_at` says every live
      process runs migration 350, and only for windows that start at or after the time
      the migration was applied; with the gate closed, or the fleet read failing, it seals
@@ -15206,8 +15207,8 @@ in ClickHouse as before.
      script with `loom compliance verify-chain`. A rollback to N-1 leaves the sealed
      windows checkable, but every receipt N-1 then deletes from a sealed window has no
      marker, so a recount by N, or `loom compliance verify-chain`, reports that window's
-     receipt stream as a `deletion` until it ages out of the recount; an erasure run under
-     N-1 is the cause to look for. A later receipt column keeps every stored record hash
+     receipt stream as a `deletion` until it ages out of the recount; an erasure or a
+     revocation purge run under N-1 is the cause to look for. A later receipt column keeps every stored record hash
      only with its type's zero value as its default, and a build writes another value in
      it only once every live process hashes it
      ([read receipts](read-receipts.md#the-audit-chain)). `tests/unit/test_audit_chain.py` checks the record hash,
