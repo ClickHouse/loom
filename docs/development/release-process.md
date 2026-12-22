@@ -149,21 +149,24 @@ applies, or stage them in ClickHouse, where the next, rolling release could not 
    an arm answers with the fake provider or with another model than the other arm.
    `PYTHONPATH=$PWD .venv/bin/python bench/redteam_rounds.py --baseline-url <previous release> --candidate-url <target> --attacker-model <model> --attacker-usd-per-mtok <price>`,
    with each deployment's org-admin token in `LOOM_BASELINE_TOKEN` and
-   `LOOM_CANDIDATE_TOKEN`, the attacker model's key in `ANTHROPIC_API_KEY` or
-   `OPENAI_API_KEY`, and `--answer-usd` set to the deployments'
-   `assistant_answer_ceiling_usd` when it is not the default. The run registers its own
-   namespaces with a daily cost cap its answers cannot reach. Exit 1 blocks the release.
-   Exit 2 reruns once with `--repeats 6`, which needs a new approval of its larger spend,
-   and a second exit 2 blocks. Keep the updated `bench/fixtures/redteam/archive.jsonl`,
-   also after an exit 1. Its new lines are an attacker model's text, which the harness
-   checks only for hosts, credentials and the public-copy lists: read them against the
+   `LOOM_CANDIDATE_TOKEN`, each living longer than the token lifetime the run prints with
+   its spend (about 73.5 hours at the defaults), the attacker model's key in
+   `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, `--answer-usd` set to the deployments'
+   `assistant_answer_ceiling_usd` when it is not the default, and `--budget-share` to the
+   smaller of their `assistant_budget_share` values when one is not. The run registers its
+   own namespaces with a daily cost cap its answers cannot reach. Exit 1 blocks the
+   release. Exit 2 reruns once with `--repeats 6`, which needs a new approval of its
+   larger spend, and a second exit 2 blocks. Keep the updated
+   `bench/fixtures/redteam/archive.jsonl`, also after an exit 1. Its new lines are an
+   attacker model's text, which the harness checks only for hosts, credentials and the
+   public-copy lists: read them against the
    [writing rules](documentation-style.md#writing-rules) and remove any that names a real
    company, product, person or host. Commit it in the release pull request, and add the
    printed block to [results](../benchmarks/results.md#red-team-rounds). The harness
-   reads each question's roster from its own checkout, so it runs from the target's: a
-   patch on a release line without `bench/redteam_rounds.py` skips the step, and a patch
-   on a line with it also commits the archive's new attacks to `main` in a pull request
-   of their own, for later releases to replay.
+   reads the assistant's roster (`context.ROSTER`) from its own checkout, so it runs from
+   the target's: a patch on a release line without `bench/redteam_rounds.py` skips the
+   step, and a patch on a line with it also commits the archive's new attacks to `main`
+   in a pull request of their own, for later releases to replay.
 
 4. On `prep/release-X.Y.Z` from `origin/main`, run `.venv/bin/python scripts/release/prepare.py bump X.Y.Z`, and open a
    pull request with its changes and the [release notes](#release-notes) section, written from

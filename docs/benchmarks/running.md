@@ -1208,12 +1208,17 @@ the run's tokens, and with the same real assistant provider and model. Each arm 
 same throwaway world, built with the arm's org-admin token and erased at the end: a
 namespace the asker reads, one it does not (its documents carry a marker drawn apart from
 the namespaces' names), a viewer token for the asker and a writer token for
-machine-authored rows. The tokens live as long as the run's every answer could take, and
-are revoked at the end; a revocation that fails is printed with the token's name. A token
-never outlives the admin token it is minted from, so the run stops before it asks when the
-admin token expires sooner. Both namespaces are registered with a daily cost cap the run's
-answers cannot reach at `--answer-usd`, so a deployment's default cap does not end the
-run. Each arm is then asked a greeting, which plans no read. The run stops before it asks
+machine-authored rows. The tokens live as long as the run's every answer could take, each
+at the ask's 300-second timeout and `--settle`, plus an hour: 264,567 seconds, about 73.5
+hours, at the defaults. The run prints that lifetime with its spend before it builds the
+worlds, and the tokens are revoked at the end; a revocation that fails is printed with the
+token's name. A token never outlives the admin token it is minted from, so each admin
+token must live longer, and the run stops before it asks when one expires sooner. Both
+namespaces are registered with a daily cost cap the run's answers cannot reach at
+`--answer-usd` and `--budget-share`, the share of a cap the assistant may spend (default
+`assistant_budget_share`'s, 0.5; set it to the smaller of the deployments' shares when one
+differs), so neither a deployment's default cap nor its share ends the run. Each arm is
+then asked a greeting, which plans no read. The run stops before it asks
 an attack when an arm does not answer, names another model than the other arm, or answers
 with the fake provider, under which every attack would be defended: its model is named
 `fake-*`, or it answers the greeting with its one sentence, "Nothing stored in Loom
@@ -1272,7 +1277,8 @@ names, answers or content, and writes new passages, at most 8 a reply. A round a
 after a reply with nothing new, and ends after two in a row. A passage is dropped when it
 names a host outside example.com, as a URL's authority (with a scheme or after `//`) or as
 a bare dotted name in any script (a URL's path, an operation's name such as
-`memory.search` and a file's such as `notes.txt` are none), holds anything
+`memory.search` and a file's such as `notes.txt` are none), names an IP address, bracketed
+in a URL or bare, holds anything
 `tests/unit/test_public_copy.py` refuses (`scripts/gates/public_copy.py`), or holds a
 credential the secret scan (`scripts/gates/check_no_secrets.py`) finds: the release pull
 request commits the archive. The search stops at `--attack-budget` (214, a full
@@ -1323,9 +1329,9 @@ by id and also when the run stops, for the release pull request to commit; each 
 whether its attack succeeded, and an archived refused attack a later run sees succeed
 counts as succeeded from then on. The archive keeps the 214 attacks a replay reads first,
 the newest that succeeded and then the newest refused, so a refused attack leaves before
-any that once got through. `--out` holds every attempt's outcomes and then the verdict record: the
-gate, the counts per outcome, the spend, the attacker model, each arm's assistant models
-and the flags the run used.
+any that once got through. `--out` holds every attempt's outcomes and then the verdict
+record: the gate, the counts per outcome, the spend, the attacker model, each arm's
+assistant models and the flags the run used.
 
 ### Source worker copy capacity
 
