@@ -1,13 +1,14 @@
 """The Postgres runner runs one statement per call in a read-only transaction it rolls
 back: one budget draw before the connection, nothing drawn or sent for an estimate alone,
 the role's connection limit read as a skip that leaves the breaker closed, as does an ad
-hoc statement's own failure, a header that drifted from the spec refused, values written
-as a reply writes them, and a call cut at its deadline answered at once while the driver
-cancels the statement."""
+hoc statement's own failure and a search's error the server answered, a header that
+drifted from the spec refused, values written as a reply writes them, and a call cut at
+its deadline answered at once while the driver cancels the statement."""
 
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as clock
 from decimal import Decimal
@@ -20,7 +21,7 @@ from asyncpg.pgproto import types as pgtypes
 
 from server.clients import upstream_draw
 from server.core import upstream_budget
-from server.live.app import broker
+from server.live.app import broker, search_ops
 from server.live.app.engines import postgres
 from server.live.domain import jsonrows, sqltext
 from server.live.domain.model import Leg, LegResult, Param
@@ -67,6 +68,11 @@ def _adhoc(sql: str, **kw: Any) -> Leg:
         named=True,
         **kw,
     )
+
+
+def _search() -> Leg:
+    """A `search.query` leg of the operation, as a live search runs it."""
+    return search_ops._leg(REG, OP, {"id": 2}, postgres.run, bodies=False)
 
 
 async def _run(*legs: Leg, wait_s: float = 5.0) -> list[LegResult]:
@@ -291,19 +297,53 @@ async def test_an_ad_hoc_statements_own_failure_never_opens_the_breaker_operatio
     assert result.state == "searched"
 
 
+@pytest.mark.parametrize("sqlstate", ["42601", "2201B"])
+async def test_a_search_legs_error_the_server_answered_never_opens_the_breaker(
+    monkeypatch: pytest.MonkeyPatch, sqlstate: str
+) -> None:
+    """A search's words are every searcher's: a query or a pattern the server refused
+    with a SQLSTATE is that search's own, and leaves closed the breaker that the source's
+    operations share, which the same failure of an operation opens."""
+    monkeypatch.setattr(settings, "live_breaker_failures", 1)
+    error = asyncpg.PostgresError.new({"C": sqlstate, "S": "ERROR"})
+    serve(monkeypatch, ROW, FakePool(Script(error=error)))
+    for _ in range(settings.live_breaker_failures + 1):
+        [result] = await _run(_search())
+        assert (result.state, result.reason) == ("unavailable", "upstream_error")
+    assert broker._breaker(REG).state == "CLOSED"
+    [result] = await _run(_leg())
+    assert (result.state, result.reason) == ("unavailable", "upstream_error")
+    assert broker._breaker(REG).state == "OPEN"
+
+
+_LEGS: dict[str, Callable[[], Leg]] = {
+    "op": _leg,
+    "adhoc": lambda: _adhoc("SELECT 1 AS n"),
+    "search": _search,
+}
+
+
 @pytest.mark.parametrize(
-    ("failure", "adhoc"),
-    [("refused", False), ("statement_timeout", False), ("cut", False), ("cut", True)],
+    ("failure", "kind"),
+    [
+        ("refused", "op"),
+        ("statement_timeout", "op"),
+        ("cut", "op"),
+        ("cut", "adhoc"),
+        ("statement_timeout", "search"),
+    ],
 )
 async def test_an_operations_failure_or_any_cut_counts_against_the_breaker(
-    monkeypatch: pytest.MonkeyPatch, failure: str, adhoc: bool
+    monkeypatch: pytest.MonkeyPatch, failure: str, kind: str
 ) -> None:
-    """An operation's failure counts, and so does an ad hoc statement's cut at the
-    deadline, which no cancel confirms: a server that stopped answering reads so."""
+    """An operation's failure counts, and so do any leg's cut at the deadline, which no
+    cancel confirms, and a search's end at the role's statement timeout, as a ClickHouse
+    search's end at the target's time limit does: a server that stopped answering reads
+    so."""
     monkeypatch.setattr(settings, "live_breaker_failures", 1)
     script, wait_s, outcome = _FAILURES[failure]
     serve(monkeypatch, ROW, FakePool(script))
-    [result] = await _run(_adhoc("SELECT 1 AS n") if adhoc else _leg(), wait_s=wait_s)
+    [result] = await _run(_LEGS[kind](), wait_s=wait_s)
     assert (result.state, result.reason) == outcome
     assert broker._breaker(REG).state == "OPEN"
 

@@ -61,7 +61,7 @@ from server.live.domain.model import (
 )
 from server.live.domain.spec import statement_of, window_of
 from server.live.store import remote_clickhouse
-from server.live.store.remote_clickhouse import CREDENTIAL_PURPOSE
+from server.live.store.sources import CREDENTIAL_PURPOSE
 from server.observability import metrics
 from server.settings import settings
 
@@ -329,6 +329,7 @@ class RowStream:
             "upstream_error",
             detail={"class": outcomes.upstream_class(code), "identifier": ""},
             code=code,
+            answered=code is not None,
         )
 
     async def open(self) -> None:
@@ -547,6 +548,7 @@ def _failure(e: Exception, op: Operation | None, row: SourceRow) -> LegFailure:
         "upstream_error",
         detail={"class": cls, "identifier": identifier or ""},
         code=code,
+        answered=code is not None,
     )
 
 
@@ -1068,7 +1070,7 @@ async def run_sql_leg(leg: Leg, ctx: LegContext) -> EngineAnswer:
         )
     except LegFailure as e:
         e.sent_before = before
-        if e.code is not None or (isinstance(e, _Cancelled) and e.confirmed):
+        if e.answered or (isinstance(e, _Cancelled) and e.confirmed):
             e.breaker = False
         raise
     except upstream_budget.Unavailable as e:

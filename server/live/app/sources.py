@@ -85,7 +85,7 @@ from server.live.domain.checks import CheckResult
 from server.live.domain.model import SYSTEM_ACTOR, Limits, SourceRow, Spec, instant
 from server.live.store import sources
 from server.live.store import specs as spec_store
-from server.live.store.remote_clickhouse import CREDENTIAL_PURPOSE
+from server.live.store.sources import CREDENTIAL_PURPOSE
 from server.live.store.specs import ActiveOp
 from server.memory.app.provenance import acting_actor, writer_actor
 from server.memory.domain.provenance import source_class_for
@@ -624,7 +624,8 @@ def _not_judged(why: str, row: SourceRow) -> ValidationError | checklist.Connect
     )
     if why == _BUSY:
         return checklist.ConnectionsInUse(
-            f"The login's connection limit is in use, so the checklist did not run; {stands}"
+            "The login's connection limit is in use, so the checklist did not run; "
+            f"{stands} {checklist.ZERO_LIMIT}"
         )
     return ValidationError(
         f"The checklist did not finish within {CHECKLIST_S:.0f} seconds; {stands}",

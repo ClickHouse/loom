@@ -64,7 +64,7 @@ from tests.fixtures.live.remote import FakeTarget
 from tests.unit.clock_fake import ManualClock
 
 ROOT = Path(__file__).resolve().parents[2]
-PURPOSE = remote_clickhouse.CREDENTIAL_PURPOSE
+PURPOSE = sources.CREDENTIAL_PURPOSE
 PUBLIC = "203.0.113.10"
 
 

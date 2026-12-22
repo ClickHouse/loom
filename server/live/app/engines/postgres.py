@@ -72,7 +72,7 @@ from server.live.domain.model import (
     estimate_ceiling,
 )
 from server.live.domain.spec import Bound, bind, statement_of
-from server.live.store.remote_clickhouse import CREDENTIAL_PURPOSE
+from server.live.store.sources import CREDENTIAL_PURPOSE
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -360,7 +360,9 @@ def _failure(e: BaseException, row: SourceRow, op: Operation | None) -> LegFailu
     role's statement timeout included, is the statement's own and frees the breaker's
     probe: a reader's statements never open the breaker that the source's named
     operations share. A dropped connection, one that did not open, and the broker's cut
-    at the deadline, which no cancel confirms, still count."""
+    at the deadline, which no cancel confirms, still count. For any leg, an error with a
+    SQLSTATE other than the statement timeout's is `answered`: a search leg reads it as
+    the search's own (`search_ops`), as it reads a ClickHouse error with a code."""
     if isinstance(e, LegFailure):
         return e
     if isinstance(e, asyncpg.TooManyConnectionsError):
@@ -388,6 +390,7 @@ def _failure(e: BaseException, row: SourceRow, op: Operation | None) -> LegFailu
         "upstream_error",
         detail={"class": error_class(e), "identifier": _identifier(e, row, op)},
         breaker=False if op is None and state else None,
+        answered=bool(state) and state != _QUERY_CANCELED,
     )
 
 

@@ -301,7 +301,8 @@ async def test_a_postgres_login_at_its_connection_limit_writes_nothing(
     assert (e.value.extra["reason"], e.value.extra["retry_after_s"]) == ("connections_in_use", 10)
     assert e.value.message == (
         "The login's connection limit is in use, so the checklist did not run; the last "
-        "passing check stands until 2026-01-02 05:04 UTC."
+        "passing check stands until 2026-01-02 05:04 UTC. A connection limit of 0 refuses "
+        "every login: set it to 1 to 32."
     )
     assert store.rows == [before] and told == Told()
     assert failures == ["connections_in_use"]

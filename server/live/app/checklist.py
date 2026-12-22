@@ -60,7 +60,6 @@ from server.live.store import remote_clickhouse
 from server.live.store.remote_clickhouse import (
     COLUMNS_READ_MAX,
     COLUMNS_SQL,
-    CREDENTIAL_PURPOSE,
     ENABLED_ROLES_SQL,
     GRANTS_SQL,
     MODE_SQL,
@@ -71,6 +70,7 @@ from server.live.store.remote_clickhouse import (
     SETTINGS_SQL,
     TABLES_SQL,
 )
+from server.live.store.sources import CREDENTIAL_PURPOSE
 from server.settings import settings
 from server.tracker.app.onboarding import review_grants
 
@@ -79,19 +79,25 @@ log = logging.getLogger(__name__)
 # not a setting: how long a check refused at the login's connection limit asks a client to
 # wait, as long as a few calls take
 CONNECTIONS_IN_USE_RETRY_S: Final = 10
+# A limit of 0 refuses every login, the check's too, so no check reads the limit it fails
+# on: each refusal at the limit says so.
+ZERO_LIMIT: Final = (
+    f"A connection limit of 0 refuses every login: set it to 1 to {checks.PG_CONNECTION_LIMIT_MAX}."
+)
 
 
 class ConnectionsInUse(BackendUnavailableError):
     """The target refused a check's login because every connection the login may hold is
     in use, and the check either found none of them idle in this process to run on, or
     passed on one, which proves no new login: no verdict on the registration. Nothing was
-    stored; resend once a connection is free."""
+    stored; resend once a connection is free. A limit of 0 is always in use
+    (`ZERO_LIMIT`)."""
 
     def __init__(
         self,
         message: str = (
             "The login's connection limit is in use, so the check could not log in; nothing was "
-            "stored. Try again shortly."
+            f"stored. Try again shortly. {ZERO_LIMIT}"
         ),
     ) -> None:
         super().__init__(

@@ -37,9 +37,11 @@ GRANT SELECT ON public.orders, public.order_items TO loom_live_reader;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 ```
 
-- The connection limit must be 1 to 32. Each Loom process keeps up to the source's
-  `limits.max_in_flight` connections and closes one left unused for a minute, and the
-  role's limit caps the connections of every process together. Set the limit, or the
+- The connection limit must be 1 to 32. A limit of 0 refuses every login, the check's
+  too, so the check never reads it: an add, a rotate or a check answers 503
+  `connections_in_use` until the limit is raised. Each Loom process keeps up to the
+  source's `limits.max_in_flight` connections and closes one left unused for a minute,
+  and the role's limit caps the connections of every process together. Set the limit, or the
   source's `max_in_flight`, so that the processes' pools together leave one connection
   free for a check's login: a rotate logs in with the new password, and no pooled
   connection can stand in for it. A call the limit refuses reads `skipped: budget`, and
@@ -195,7 +197,9 @@ refuses, as `pg_refused_name`, a statement that names `pg_stat_activity`,
 `pg_stat_get_activity`, a `pg_stat_get_backend_` function, `pg_cancel_backend` or
 `pg_terminate_backend`, or a function that runs a query written in a string or reads a
 table named in one (`query_to_xml`, `table_to_xml`, `cursor_to_xml`, `schema_to_xml` and
-`database_to_xml` with their variants, `ts_stat` and `ts_rewrite`). That list is a
+`database_to_xml` with their variants, `ts_stat` and `ts_rewrite`). A `U&"…"` name is read
+with its Unicode escapes, and one whose `UESCAPE` is not a string of one plain character
+is refused as `syntax`. That list is a
 second line, not a boundary: turn ad hoc SQL on only for readers trusted with the other
 callers' statements and the source's availability.
 

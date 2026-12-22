@@ -345,7 +345,9 @@ async def test_an_error_the_words_cause_never_opens_the_breaker(
 
     def failure(code: int | None) -> Callable[[], LegFailure]:
         detail = {"class": "other", "identifier": ""}
-        return lambda: LegFailure("unavailable", "upstream_error", detail=detail, code=code)
+        return lambda: LegFailure(
+            "unavailable", "upstream_error", detail=detail, code=code, answered=code is not None
+        )
 
     async def outcome() -> tuple[str, str | None]:
         _, [leg] = await search_ops.search("acme", ["team"], "disk full", top_k=5)

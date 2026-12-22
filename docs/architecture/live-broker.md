@@ -320,8 +320,9 @@ statement thus never opens the breaker that the source's named operations share.
 estimate statement cut at the deadline, a kill the target did not confirm, a dropped
 connection and a client timeout still count: they are how a hung target answers. A
 `search.query` leg of a live source's search operation frees the probe on an error the
-target answered with a code, which the search's words can cause (a needle or a pattern the
-statement refuses); its cut at the deadline still counts.
+target answered with a code, or on Postgres with a SQLSTATE, which the search's words can
+cause (a needle or a pattern the statement refuses); its end at the target's time limit
+and its cut at the deadline still count.
 
 Outside [private work](#private-work), each transition is written as a `live.breaker`
 audit row with its `from` and `to` states, under the registration's name and namespace as
@@ -749,7 +750,8 @@ parser and the ad hoc path lex with (`sqltext.lex(text, dialect)`).
   stored, and an add or a rotate it passes stores nothing and answers 503
   `connections_in_use`. With none idle, the check does not run: add, rotate, check and
   approve answer 503 `connections_in_use` and store nothing, and the worker tries again
-  on its next pass. A re-add that changes `database` moves the source, as another host
+  on its next pass. A limit of 0 refuses every login, so no check reads it, and the 503's
+  message says to raise it. A re-add that changes `database` moves the source, as another host
   does: the database decides which tables a connection sees.
 - **Calls.** A pool per (org, source id, generation, host) and process, at most 64, up
   to `limits.max_in_flight` connections each, opened as calls need them and closed after

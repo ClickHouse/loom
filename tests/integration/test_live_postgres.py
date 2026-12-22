@@ -25,7 +25,12 @@ import pytest
 from server.live.domain.pgcheck import pg_ident as ident
 from tests.fixtures.live.canary import assert_canary_absent
 from tests.integration._eventually import eventually
-from tests.integration._live_pg import LivePg, live_pg, pg_served  # noqa: F401 — fixture reuse
+from tests.integration._live_pg import (  # noqa: F401 — fixture reuse
+    WORK_MEM,
+    LivePg,
+    live_pg,
+    pg_served,
+)
 from tests.integration._live_targets import (  # noqa: F401 — fixture reuse
     head,
     post,
@@ -338,16 +343,26 @@ async def test_a_statement_followed_by_a_write_is_refused_and_the_table_is_uncha
     assert await live_pg.fetchval(rows) == 3
 
 
-async def test_a_session_lock_does_not_reach_the_next_call(
+async def test_a_session_setting_or_lock_does_not_reach_the_next_call(
     pg_served: Any, live_pg: LivePg, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A session advisory lock outlives the call's rolled-back transaction: only the
-    reset on release drops it. One connection serves both calls."""
+    """A session parameter a call sets is back at the role's default for the next call. A
+    session advisory lock outlives the call's rolled-back transaction: only the reset on
+    release drops it. One connection serves every call."""
     org, admin, _ = await _ready(
         pg_served, mint_test_token, live_pg, "live-pg-session", limits={"max_in_flight": 1}
     )
     await _ad_hoc_on(pg_served, admin, org, monkeypatch)
     viewer = token(mint_test_token, org, NS, "viewer")
+    setting = "SELECT set_config('work_mem', '77MB', false) AS v, pg_backend_pid() AS backend"
+    reading = "SELECT current_setting('work_mem') AS v, pg_backend_pid() AS backend"
+
+    [changed] = await _ask(pg_served, viewer, org, {"source": SOURCE, "sql": setting})
+    assert changed["status"] == "ok" and changed["rows"][0]["v"] == "77MB", changed
+    [after] = await _ask(pg_served, viewer, org, {"source": SOURCE, "sql": reading})
+    assert after["status"] == "ok", after
+    assert after["rows"] == [{"v": WORK_MEM, "backend": changed["rows"][0]["backend"]}]
+
     lock = "SELECT pg_try_advisory_lock(42) AS locked, pg_backend_pid() AS backend"
     held = (
         "SELECT count(*) AS held, pg_backend_pid() AS backend FROM pg_locks AS l "

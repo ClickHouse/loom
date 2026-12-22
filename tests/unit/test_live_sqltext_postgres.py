@@ -89,6 +89,9 @@ def test_a_statement_that_breaks_a_rule_is_refused(sql: str, rule: str, subject:
         # A name written with Unicode escapes is read as Postgres reads it.
         ('SELECT * FROM U&"pg_s\\0074at_activity"', "pg_stat_activity"),
         ("SELECT * FROM U&\"pg_s!+000074at_activity\" UESCAPE '!'", "pg_stat_activity"),
+        ("SELECT * FROM U&\"pg_s!0074at_activity\" UESCAPE E'!'", "pg_stat_activity"),
+        ('SELECT * FROM U&"pg_s!0074at_activity" UESCAPE $$!$$', "pg_stat_activity"),
+        ('SELECT U&"pg_t!0065rminate_backend" UESCAPE $t$!$t$ (1)', "pg_terminate_backend"),
     ],
 )
 def test_a_name_that_reaches_the_roles_sessions_or_runs_a_string_is_refused(
@@ -101,10 +104,22 @@ def test_a_name_that_reaches_the_roles_sessions_or_runs_a_string_is_refused(
     assert (found.rule, found.subject) == ("pg_refused_name", subject)
 
 
+@pytest.mark.parametrize("escape", ["E'\\041'", "'!'\n''", "'!!'", "''", "x", "U&'!'", ""])
+def test_a_uescape_the_guard_cannot_read_as_one_plain_character_is_refused(escape: str) -> None:
+    """Postgres reads an `E''` string's escapes after UESCAPE, and joins a string
+    continued on the next line: the escaped name could stand for any name."""
+    sql = f'SELECT * FROM U&"pg_s!0074at_activity" UESCAPE {escape}'
+    found = _check(sql)
+    assert isinstance(found, GuardRefusal)
+    assert (found.rule, found.subject) == ("syntax", "a UESCAPE that is not one plain character")
+    assert found.pos == sql.index("UESCAPE")
+
+
 @pytest.mark.parametrize(
     "sql",
     [
         "SELECT 'pg_stat_activity' AS t",
+        'SELECT 1 AS U&"d!0061y" UESCAPE $$!$$',
         'SELECT 1 FROM "PG_STAT_ACTIVITY"',
         'SELECT * FROM U & "pg_s\\0074at_activity"',
     ],

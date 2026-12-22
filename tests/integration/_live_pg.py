@@ -2,7 +2,7 @@
 schema with one table of three rows, and login roles of it, each configured as a test
 asks. By default a role passes every item of the Postgres checklist: it logs in, reads
 the table alone, runs read-only transactions by default, and has a statement timeout and
-a connection limit of its own.
+a connection limit of its own. Each role also has a `work_mem` of its own.
 
 The database and every role carry the run's suffix and are dropped by their exact names
 afterwards. A test that uses it skips when LOOM_PG_DSN is not in the environment.
@@ -26,9 +26,11 @@ from server.live.domain.pgcheck import pg_ident as ident
 from tests.integration._pg_database import create_database, drop_database
 
 # What each role is created with: a statement timeout and a connection limit of its own,
-# within what the checklist passes.
+# within what the checklist passes, and a session parameter's default that a call may
+# change for its own session.
 STATEMENT_TIMEOUT = "30s"
 CONNECTION_LIMIT = 8
+WORK_MEM = "4MB"
 
 
 def _host(dsn: str) -> tuple[str, int]:
@@ -103,6 +105,7 @@ class LivePg:
             f"CREATE ROLE {role} LOGIN PASSWORD '{password}' CONNECTION LIMIT {connection_limit}",
             f"ALTER ROLE {role} SET default_transaction_read_only = on",
             f"ALTER ROLE {role} SET statement_timeout = '{STATEMENT_TIMEOUT}'",
+            f"ALTER ROLE {role} SET work_mem = '{WORK_MEM}'",
             f"GRANT USAGE ON SCHEMA {ident(self.schema)} TO {role}",
             *([f"GRANT SELECT ON {table} TO {role}"] if table_select else []),
             *(g.format(role=role, table=table) for g in grants),

@@ -892,10 +892,43 @@ def _pg_unescaped(m: re.Match[str]) -> str:
     return chr(code) if code <= 0x10FFFF else "\ufffd"
 
 
-def _pg_name(tokens: Sequence[Token], at: int) -> str:
+def _pg_plain_string(t: Token) -> str | None:
+    """The value of a string token that holds no escape: a standard string, an `E''` one
+    without a backslash, or a dollar quote; None for any other token."""
+    if t.kind != "string":
+        return None
+    text = t.text
+    if text[0] == "$":
+        tag = text.index("$", 1) + 1
+        return text[tag:-tag]
+    if text[0] in "eE":
+        if "\\" in text:
+            return None
+        text = text[1:]
+    return text[1:-1].replace("''", "'")
+
+
+def _pg_escape(tokens: Sequence[Token], at: int) -> str | GuardRefusal:
+    """The escape character of the `U&"…"` name at `at`: a backslash, or the one the
+    string after `UESCAPE` holds. Postgres also reads an `E''` string's escapes there and
+    joins a string continued on the next line, so a string this cannot read as one plain
+    character is refused, as is any other token after `UESCAPE`: the name it escapes
+    could then stand for any name."""
+    if at + 1 >= len(tokens) or tokens[at + 1].upper != "UESCAPE":
+        return "\\"
+    escape = _pg_plain_string(tokens[at + 2]) if at + 2 < len(tokens) else None
+    continued = at + 3 < len(tokens) and tokens[at + 3].kind == "string"
+    if escape is None or len(escape) != 1 or continued:
+        return GuardRefusal(
+            "syntax", "a UESCAPE that is not one plain character", pos=tokens[at + 1].pos
+        )
+    return escape
+
+
+def _pg_name(tokens: Sequence[Token], at: int) -> str | GuardRefusal:
     """The name the word or quoted name at `at` stands for, as Postgres reads it: a word
     in lower case, and a `U&"…"` name with its Unicode escapes read: the escape character
-    (a backslash, or the one `UESCAPE` gives) then 4 hex digits, a `+` and 6, or itself."""
+    (`_pg_escape`) then 4 hex digits, a `+` and 6, or itself."""
     t = tokens[at]
     if t.kind == "word":
         return t.text.lower()
@@ -905,21 +938,22 @@ def _pg_name(tokens: Sequence[Token], at: int) -> str:
         return name
     if tokens[at - 2].pos + 2 != t.pos:
         return name
-    escape = "\\"
-    if at + 2 < len(tokens) and tokens[at + 1].upper == "UESCAPE":
-        escape = tokens[at + 2].text[1:-1]
-    if len(escape) != 1:
-        return name  # the server refuses the statement
+    escape = _pg_escape(tokens, at)
+    if isinstance(escape, GuardRefusal):
+        return escape
     e = re.escape(escape)
     return re.sub(rf"{e}(?:({e})|\+([0-9A-Fa-f]{{6}})|([0-9A-Fa-f]{{4}}))", _pg_unescaped, name)
 
 
 def _pg_refused_name(tokens: Sequence[Token]) -> GuardRefusal | None:
     """The first name the statement holds, wherever it stands, that shows or ends the
-    role's sessions or runs a query written in a string (`_PG_REFUSED_NAMES`)."""
+    role's sessions or runs a query written in a string (`_PG_REFUSED_NAMES`), or the
+    refusal of a `U&"…"` name whose escape character cannot be read (`_pg_escape`)."""
     for i, t in enumerate(tokens):
         if t.kind in _NAMES:
             name = _pg_name(tokens, i)
+            if isinstance(name, GuardRefusal):
+                return name
             if name in _PG_REFUSED_NAMES or name.startswith(_PG_REFUSED_PREFIXES):
                 return GuardRefusal("pg_refused_name", name, pos=t.pos)
     return None
