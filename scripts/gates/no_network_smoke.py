@@ -1,15 +1,17 @@
 """A server under the settings of docs/operations/run-with-no-network.md, started here
 and asked with no token over loopback: memories and documents are written and found by
 questions that share no content word with them, a checkout added by its path is indexed
-and answers a search, a definition and its callers, a webhook to a hosted provider's
-default host is refused, Health counts that one unlisted host, and the ledger of a
-server from source names no other.
+and answers a search, a definition and its callers, the server says its outbound host
+check is enforced, and a webhook to a hosted provider's default host is refused. Health
+counts no unlisted host before that call and one after it, and the ledger of a server
+from source holds no row before it and one row after it.
 
     python scripts/gates/no_network_smoke.py --server source --work <new dir> --models <dir>
 
 `--server source` starts this checkout's server on the ClickHouse the caller's
 `LOOM_CH_*` variables name, an empty one: the server applies the migrations as it
-starts, so the tables get the local model's width. `--server lite` starts
+starts, so the tables get the local model's width. It needs `LOOM_CH_HOST` and
+`LOOM_CH_PORT`: the script reads that ClickHouse too. `--server lite` starts
 `clickhouse-loom-lite --ephemeral` from PATH. Neither gets another `LOOM_*` variable of
 the caller's. `--work` is a directory this run makes; `--models` holds the local
 embedding model's files, which neither start fetches. `--fence-gid` is the group
@@ -23,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import http.client
 import json
 import os
 import re
@@ -80,6 +83,8 @@ DOCUMENTS = {
     "handbook/parking.md": "Visitors leave their cars behind the east gate.",
 }
 DOCUMENT_QUESTION = "how soon is money spent on a business journey reimbursed"
+# What a document's write says embedded it: the local model, at its width.
+EMBEDDER = {"embedding_model": "local", "embedding_dim": 384}
 # The fixture repository. `welcome` calls `greet` in the file that defines it: a first
 # index resolves a file's calls against the names indexed before its round, so a call
 # into another file of the same round can stay unbound.
@@ -90,8 +95,9 @@ FIXTURE = {
     ),
     "farewell.py": 'def farewell(name: str) -> str:\n    return "Goodbye " + name\n',
 }
-# The default host of an endpoint setting: listed while the implicit listing is on, so
-# its refusal shows the listing is off. The secret is never read: the check comes first.
+# The default host of an endpoint setting (`openai_base_url`): listed while the implicit
+# listing is on, so its refusal shows the listing is off. The secret is never read: the
+# check comes first.
 UNLISTED = "api.openai.com"
 SECRET_REF = "LOOM_WEBHOOK_SECRET_DEV__HOOK"
 # What Health says, to a caller with no token, of the hour's calls to unlisted hosts.
@@ -101,6 +107,9 @@ INDEX_WAIT_S = 600
 # A server process reads the hour's refusal rows for Health at most once a minute, so an
 # answer given later than this after a send comes from a read made after it.
 HEALTH_READ_S = 65
+# How long Health is asked again after the refused call while it counts none: a read of
+# the rows made before that call's row landed is kept a minute.
+HEALTH_WAIT_S = 130
 POLL_S = 2
 # The most sends of one call while the server answers 5xx and calls it retryable.
 SENDS = 5
@@ -275,14 +284,16 @@ def in_group(gid: int, pid: int) -> None:
 
 def memories_and_documents(url: str) -> None:
     """Each written text is the first hit of the question that shares no content word
-    with it."""
+    with it, and a document's write names the local model at its width."""
     where = {"namespace": NAMESPACE, "agent": "smoke"}
     for key, value in MEMORIES.items():
         op(url, "memory.set", **where, memory_key=key, value=value)
     hits = op(url, "memory.search", **where, query=MEMORY_QUESTION)["results"]
     assert [hit["memory_key"] for hit in hits][:1] == ["deploys"], hits
     for uri, text in DOCUMENTS.items():
-        op(url, "knowledge.add", namespace=NAMESPACE, source_uri=uri, content=text)
+        added = op(url, "knowledge.add", namespace=NAMESPACE, source_uri=uri, content=text)
+        embedder = {key: added.get(key) for key in EMBEDDER}
+        assert embedder == EMBEDDER, f"knowledge.add of {uri} embedded with {embedder}"
     hits = op(url, "knowledge.search", namespace=NAMESPACE, query=DOCUMENT_QUESTION)["results"]
     assert [hit["source_uri"] for hit in hits][:1] == ["handbook/expenses.md"], hits
 
@@ -322,39 +333,79 @@ def code_answers(url: str, namespace: str) -> None:
     assert any(edge["from_symbol"].endswith("welcome") for edge in edges), edges
 
 
-def refused_and_counted(url: str) -> None:
+def enforced(url: str) -> None:
+    """The server says its outbound host check refuses: `enforced`, and not `pending`,
+    which it says while a live process runs no check or still lists endpoint hosts."""
+    egress = op(url, "ops.capabilities").get("egress")
+    assert egress == "enforced", f"ops.capabilities answers egress {egress!r}"
+
+
+def health_refusals(url: str) -> list[str] | None:
+    """What Health tells a caller with no token of the hour's calls to unlisted hosts,
+    one sentence a problem; None when it did not answer."""
+    with contextlib.suppress(OSError, http.client.HTTPException, ValueError, LookupError):
+        status, said = answer(f"{url}/v1/health")
+        if status == 200:
+            problems = json.loads(said)["problems"]
+            return [p["message"] for p in problems if p["code"] == "egress_refused"]
+    return None
+
+
+def ledger(since: float) -> list[tuple[str, int]]:
+    """The hosts of the outbound host check's ledger rows written since `since`, each
+    with its number of rows, read from the ClickHouse the caller's variables name; the
+    user and the password default as the server's do. A process writes a host it
+    refuses one row a minute, however many calls it refused."""
+    query = (
+        "SELECT args['host'] AS host, count() FROM loom.agent_events WHERE org = '' "
+        "AND kind = 'egress' AND ts >= fromUnixTimestamp({since:UInt32}) "
+        "GROUP BY host ORDER BY host FORMAT TSV"
+    )
+    sent = {
+        "user": os.environ.get("LOOM_CH_USER", "loom"),
+        "password": os.environ.get("LOOM_CH_PASSWORD", "loomdev"),
+        "param_since": int(since),
+        "query": query,
+    }
+    clickhouse = f"http://{os.environ['LOOM_CH_HOST']}:{os.environ['LOOM_CH_PORT']}"
+    status, said = answer(f"{clickhouse}/?{urllib.parse.urlencode(sent)}")
+    assert status == 200, f"ClickHouse answered {status}: {said}"
+    return [(host, int(rows)) for host, rows in (line.split("\t") for line in said.splitlines())]
+
+
+def nothing_refused(url: str, since: float | None) -> None:
+    """Before the check's own refused call Health counts no unlisted host, and the
+    ledger of a server from source holds no row since `since`, the run's start: the one
+    host counted afterwards is then that call's, not a sender's of Loom to the same
+    host. Health is asked late enough that its answer comes from a read of the rows made
+    after the last step."""
+    time.sleep(HEALTH_READ_S)
+    counted = health_refusals(url)
+    assert counted == [], f"Health counts {counted} before the refused call"
+    if since is not None:
+        rows = ledger(since)
+        assert rows == [], f"the ledger holds {rows} before the refused call"
+
+
+def refused_and_counted(url: str, since: float | None) -> None:
     """A webhook to `UNLISTED` is refused by the outbound host check, and Health, read
-    after that refusal's row, counts one unlisted host: the check met no other."""
+    after that refusal's row, counts one unlisted host. Health is asked again while it
+    counts none or does not answer, and what it then counts must be that one. The ledger
+    of a server from source holds one row since `since`: the row one refused call
+    writes."""
     hook = {"org": ORG, "namespace": NAMESPACE, "secret_ref": SECRET_REF}
     status, said = answer(f"{url}/v1/webhook.register", {**hook, "url": f"https://{UNLISTED}/hook"})
     refusal = f"{UNLISTED} is not on the outbound host allowlist"
     assert status == 422 and refusal in said, f"webhook.register answered {status}: {said}"
     time.sleep(HEALTH_READ_S)
-    problems = json.loads(answer(f"{url}/v1/health")[1])["problems"]
-    counted = [p["message"] for p in problems if p["code"] == "egress_refused"]
+    deadline = time.monotonic() + HEALTH_WAIT_S
+    while not (counted := health_refusals(url)):
+        assert time.monotonic() < deadline, f"Health counts no unlisted host: {counted}"
+        time.sleep(POLL_S)
     assert counted == [ONE_HOST], f"Health counts {counted}"
-
-
-def ledger_hosts(since: float) -> set[str]:
-    """The hosts of the outbound host check's ledger rows written since `since`, read
-    from the ClickHouse the caller's variables name."""
-    host, port, user, password = (
-        os.environ.get(f"LOOM_CH_{name}", default)
-        for name, default in (
-            ("HOST", "localhost"),
-            ("PORT", "8123"),
-            ("USER", "loom"),
-            ("PASSWORD", "loomdev"),
-        )
-    )
-    query = (
-        "SELECT DISTINCT args['host'] FROM loom.agent_events WHERE org = '' "
-        "AND kind = 'egress' AND ts >= fromUnixTimestamp({since:UInt32})"
-    )
-    sent = {"user": user, "password": password, "param_since": int(since), "query": query}
-    status, said = answer(f"http://{host}:{port}/?{urllib.parse.urlencode(sent)}")
-    assert status == 200, f"ClickHouse answered {status}: {said}"
-    return set(said.split())
+    if since is not None:
+        rows = ledger(since)
+        assert rows == [(UNLISTED, 1)], f"the ledger holds {rows} after the refused call"
 
 
 def main() -> None:
@@ -364,14 +415,19 @@ def main() -> None:
     parser.add_argument("--models", type=Path, required=True)
     parser.add_argument("--fence-gid", type=int)
     args = parser.parse_args()
+    from_source = args.server == "source"
+    if from_source and not (os.environ.get("LOOM_CH_HOST") and os.environ.get("LOOM_CH_PORT")):
+        parser.error("--server source needs LOOM_CH_HOST and LOOM_CH_PORT set")
     if args.fence_gid is not None:
         in_group(args.fence_gid, os.getpid())
     # Resolved: a path is added as written under the listed directory as the server holds it.
     work = args.work.resolve()
     work.mkdir(parents=True)
     repo = fixture(work / "src")
-    launch = source() if args.server == "source" else lite(work / "lite.json")
-    since = time.time()
+    launch = source() if from_source else lite(work / "lite.json")
+    # The start of the ledger read: only a server from source keeps its ledger where
+    # this script reads it.
+    since = time.time() if from_source else None
     with served(launch, work, args.models.expanduser().resolve()) as (url, pid):
         if args.fence_gid is not None:
             in_group(args.fence_gid, pid)
@@ -379,13 +435,12 @@ def main() -> None:
         namespace = added_by_path(url, repo)
         first_index(url, namespace)
         code_answers(url, namespace)
-        refused_and_counted(url)
-        if args.server == "source":
-            hosts = ledger_hosts(since)
-            assert hosts == {UNLISTED}, f"the ledger names {sorted(hosts)}"
+        nothing_refused(url, since)
+        enforced(url)
+        refused_and_counted(url, since)
     print(
         f"PASS no network ({args.server}): memories, documents and a checkout added by "
-        f"path are found, {UNLISTED} is refused and no other unlisted host was called"
+        f"path are found, {UNLISTED} is refused and no refused call is counted before it"
     )
 
 

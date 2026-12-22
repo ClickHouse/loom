@@ -1,0 +1,531 @@
+"""The no-network check (scripts/gates/no_network_smoke.py) fails where it must: on a
+memory or a document a paraphrase does not find first, on a document another embedder
+embedded, on an entry the path add did not name by its path, on a first index that ends
+in an error or never ends, on a search, a definition or a caller that is not the
+fixture's, on a server that does not say its outbound host check is enforced, on a
+refused call counted before the check's own, on a webhook that is not refused and on a
+Health or a ledger that counts more or less than that one call. Its `op` sends again
+only what the server calls retryable, and its stop reaches a server that leads a
+session of its own."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+from scripts.gates import no_network_smoke as smoke
+from server.settings import ENDPOINT_SETTINGS, Settings
+from tests.unit.clock_fake import ManualClock
+
+URL = "http://127.0.0.1:1"
+REFUSAL = json.dumps(
+    {
+        "detail": f"url refused: {smoke.UNLISTED} is not on the outbound host allowlist "
+        "(outbound_hosts_mode=enforce)"
+    }
+)
+TWO_HOSTS = "Calls to 2 unlisted hosts in the last hour; some were refused."
+BUSY = {"detail": {"code": "OVERLOADED", "retry_after_s": 5, "retryable": True}}
+ENTRY = {"repo": "local/0123456789/fixture", "branch": "main", "namespace": "code-fixture"}
+# When a run starts, on the check's clock.
+START = 1000.0
+# What the check asks from its wait before the refused call to its end.
+LAST_ASKED = ["health", "ledger", "ops.capabilities", "webhook.register", "health", "ledger"]
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    """The check's clock, which moves only when the check sleeps."""
+    clock = ManualClock(t=START)
+    monkeypatch.setattr(smoke.time, "time", clock.time)
+    monkeypatch.setattr(smoke.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(smoke.time, "sleep", clock.sleep)
+    return clock
+
+
+@pytest.fixture
+def server(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> dict[str, Any]:
+    """A server and its ClickHouse that answer as the check expects. An op's answer is a
+    body, a status and a text, or a list of those for its successive calls. `health` and
+    `ledger` are the successive reads of Health's unlisted-host sentences and of the
+    ledger's rows; a read of Health that is an exception is not answered. The last of a
+    list is repeated. `asked` names each call, and `clickhouse` holds the address the
+    ledger was last read at. A case changes one answer."""
+    state: dict[str, Any] = {
+        "memory.search": {"results": [{"memory_key": "deploys"}, {"memory_key": "harbour"}]},
+        "knowledge.add": dict(smoke.EMBEDDER),
+        "knowledge.search": {"results": [{"source_uri": "handbook/expenses.md"}]},
+        "code.repo.add": ENTRY,
+        "code.repos": {"repos": [{"namespace": "code-fixture", "stage": "ready"}]},
+        "code.search": {"results": [{"symbol": "greeting::greet"}, {"symbol": "farewell"}]},
+        "code.symbol": {"definitions": [{"path": "greeting.py"}]},
+        "code.callers": {"edges": [{"from_symbol": "greeting::welcome"}]},
+        "ops.capabilities": {"egress": "enforced"},
+        "webhook.register": (422, REFUSAL),
+        "health": [[], [smoke.ONE_HOST]],
+        "ledger": [[], [(smoke.UNLISTED, 1)]],
+        "asked": [],
+    }
+
+    def read(reads: list[Any]) -> Any:
+        return reads.pop(0) if len(reads) > 1 else reads[0]
+
+    def answer(url: str, body: dict[str, Any] | None = None) -> tuple[int, str]:
+        if not url.startswith(URL):
+            state["asked"].append("ledger")
+            state["clickhouse"] = url
+            return 200, "".join(f"{host}\t{rows}\n" for host, rows in read(state["ledger"]))
+        name = url.removeprefix(f"{URL}/v1/")
+        state["asked"].append(name)
+        if name == "health":
+            counted = read(state["health"])
+            if isinstance(counted, BaseException):
+                raise counted
+            problems = [{"code": "egress_refused", "message": said} for said in counted]
+            return 200, json.dumps({"problems": [{"code": "fake_llm", "message": ""}, *problems]})
+        said = state.get(name, {})
+        said = read(said) if isinstance(said, list) else said
+        return said if isinstance(said, tuple) else (200, json.dumps(said))
+
+    monkeypatch.setattr(smoke, "answer", answer)
+    monkeypatch.setenv("LOOM_CH_HOST", "clickhouse.invalid")
+    monkeypatch.setenv("LOOM_CH_PORT", "8123")
+    return state
+
+
+def check(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, launcher: str = "source") -> None:
+    """`main` against the fixture's server: nothing is started and no repository is made."""
+
+    @contextlib.contextmanager
+    def served(*_: Any) -> Iterator[tuple[str, int]]:
+        yield URL, 1
+
+    monkeypatch.setattr(smoke, "served", served)
+    monkeypatch.setattr(smoke, "fixture", lambda src: src / "fixture")
+    work = ["--work", str(tmp_path / "work"), "--models", str(tmp_path)]
+    monkeypatch.setattr(sys, "argv", ["no_network_smoke.py", "--server", launcher, *work])
+    smoke.main()
+
+
+def test_a_server_that_answers_as_the_page_says_passes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    server: dict[str, Any],
+    clock: ManualClock,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    check(monkeypatch, tmp_path)
+    assert "PASS no network (source)" in capsys.readouterr().out
+    # Health is asked once before the refused call and once after it, each a wait after
+    # the step before it, and the ledger beside each.
+    assert server["asked"][-len(LAST_ASKED) :] == LAST_ASKED
+    assert clock.sleeps == [smoke.HEALTH_READ_S, smoke.HEALTH_READ_S]
+
+
+def test_the_ledger_is_read_from_the_clickhouse_the_caller_names_since_the_start_of_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, server: dict[str, Any]
+) -> None:
+    check(monkeypatch, tmp_path)
+    asked = urlsplit(server["clickhouse"])
+    sent = {name: value for name, (value,) in parse_qs(asked.query).items()}
+    assert asked.netloc == "clickhouse.invalid:8123"
+    # The start is a bound parameter of the statement, which counts each host's rows.
+    assert sent.pop("param_since") == str(int(START))
+    statement = sent.pop("query")
+    assert "{since:UInt32}" in statement and "count()" in statement
+    # With no variable for them, the user and the password are the server's defaults.
+    fields = Settings.model_fields
+    assert sent == {"user": fields["ch_user"].default, "password": fields["ch_password"].default}
+
+
+def test_loom_lite_is_checked_without_the_ledger_and_without_a_clickhouse_address(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, server: dict[str, Any]
+) -> None:
+    monkeypatch.delenv("LOOM_CH_HOST")
+    monkeypatch.delenv("LOOM_CH_PORT")
+    check(monkeypatch, tmp_path, "lite")
+    last = [name for name in LAST_ASKED if name != "ledger"]
+    assert server["asked"][-len(last) :] == last
+    assert "ledger" not in server["asked"]
+
+
+@pytest.mark.parametrize("missing", ["LOOM_CH_HOST", "LOOM_CH_PORT"])
+def test_a_server_from_source_is_not_started_without_its_clickhouse_address(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    server: dict[str, Any],
+    capsys: pytest.CaptureFixture[str],
+    missing: str,
+) -> None:
+    """The server's default address is another ClickHouse than the caller meant."""
+    monkeypatch.delenv(missing)
+    with pytest.raises(SystemExit) as stopped:
+        check(monkeypatch, tmp_path)
+    assert stopped.value.code == 2
+    said = capsys.readouterr().err
+    assert said.startswith("usage: ") and "needs LOOM_CH_HOST and LOOM_CH_PORT" in said
+    assert server["asked"] == [] and not (tmp_path / "work").exists()
+
+
+@pytest.mark.parametrize(
+    ("op", "answered", "said"),
+    [
+        ("memory.search", {"results": [{"memory_key": "harbour"}]}, "harbour"),
+        ("memory.search", {"results": []}, r"\[\]"),
+        ("knowledge.add", {"embedding_model": "fake", "embedding_dim": 384}, "embedded with"),
+        ("knowledge.add", {"embedding_model": "local", "embedding_dim": 768}, "embedded with"),
+        ("knowledge.add", {}, "embedded with"),
+        ("knowledge.search", {"results": [{"source_uri": "handbook/parking.md"}]}, "parking"),
+        ("code.repo.add", {**ENTRY, "repo": "acme/fixture"}, "acme/fixture"),
+        ("code.repo.add", {**ENTRY, "branch": "trunk"}, "trunk"),
+        ("code.repo.add", (422, '{"detail":{"code":"SANDBOX_UNAVAILABLE"}}'), "answered 422"),
+        (
+            "code.search",
+            {"results": [{"symbol": "greeting::welcome"}, {"symbol": "greeting::greet"}]},
+            "greeting::welcome",
+        ),
+        ("code.symbol", {"definitions": [{"path": "farewell.py"}]}, "farewell.py"),
+        ("code.symbol", {"definitions": []}, r"\[\]"),
+        ("code.callers", {"edges": [{"from_symbol": "farewell::farewell"}]}, "farewell"),
+        ("code.callers", {"edges": []}, r"\[\]"),
+        ("ops.capabilities", {"egress": "pending"}, "egress 'pending'"),
+        ("ops.capabilities", {}, "egress None"),
+        ("webhook.register", (200, '{"webhook":{}}'), "webhook.register answered 200"),
+        (
+            "webhook.register",
+            (422, REFUSAL.replace(smoke.UNLISTED, "other.example")),
+            "webhook.register answered 422",
+        ),
+    ],
+)
+def test_the_check_fails_on_one_answer_that_is_not_the_expected_one(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    server: dict[str, Any],
+    op: str,
+    answered: Any,
+    said: str,
+) -> None:
+    server[op] = answered
+    with pytest.raises(AssertionError, match=said):
+        check(monkeypatch, tmp_path)
+    # Nothing is asked past the answer that fails the check.
+    assert server["asked"][-1] == op
+
+
+@pytest.mark.parametrize(
+    ("reads", "said"),
+    [
+        ({"health": [[smoke.ONE_HOST]]}, r"Health counts \['Calls to 1 .* before the refused"),
+        ({"health": [OSError("reset")]}, "Health counts None before the refused call"),
+        ({"ledger": [[(smoke.UNLISTED, 1)]]}, r"the ledger holds \[.*, 1\)\] before the refused"),
+        ({"health": [[], [TWO_HOSTS]]}, r"Health counts \['Calls to 2 "),
+        ({"health": [[], [smoke.ONE_HOST, TWO_HOSTS]]}, r"Health counts \['Calls to 1 .*, 'Calls"),
+        ({"health": [[], []]}, r"Health counts no unlisted host: \[\]"),
+        ({"health": [[], OSError("reset")]}, "Health counts no unlisted host: None"),
+        (
+            {"ledger": [[], [(smoke.UNLISTED, 2)]]},
+            r"the ledger holds \[.*, 2\)\] after the refused",
+        ),
+        ({"ledger": [[], []]}, r"the ledger holds \[\] after the refused call"),
+        (
+            {"ledger": [[], [(smoke.UNLISTED, 1), ("other.example", 1)]]},
+            r"the ledger holds \[.*other.example.*\] after the refused call",
+        ),
+    ],
+    ids=[
+        "a host counted before",
+        "no Health before",
+        "a row before",
+        "two hosts after",
+        "two sentences after",
+        "none counted after",
+        "no Health after",
+        "two rows after",
+        "no row after",
+        "another host's row after",
+    ],
+)
+def test_the_check_fails_unless_its_own_refused_call_is_the_one_counted(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    server: dict[str, Any],
+    clock: ManualClock,
+    reads: dict[str, list[Any]],
+    said: str,
+) -> None:
+    """A sender of Loom refused on the same host leaves the same one host: only a count
+    of none before the check's call, and one row after it, tell the two apart."""
+    server.update(reads)
+    with pytest.raises(AssertionError, match=said):
+        check(monkeypatch, tmp_path)
+    assert sum(clock.sleeps) <= 2 * smoke.HEALTH_READ_S + smoke.HEALTH_WAIT_S + smoke.POLL_S
+
+
+def test_health_is_asked_again_while_it_counts_none_or_does_not_answer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, server: dict[str, Any], clock: ManualClock
+) -> None:
+    """A read of the rows made before the refusal's row landed is kept a minute."""
+    server["health"] = [[], [], OSError("reset"), [], [smoke.ONE_HOST]]
+    check(monkeypatch, tmp_path)
+    assert clock.sleeps == [smoke.HEALTH_READ_S, smoke.HEALTH_READ_S, *[smoke.POLL_S] * 3]
+
+
+def test_a_first_index_is_waited_for(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, server: dict[str, Any], clock: ManualClock
+) -> None:
+    indexing = {"repos": [{"namespace": "code-fixture", "stage": "indexing"}]}
+    server["code.repos"] = [{"repos": []}, indexing, server["code.repos"]]
+    check(monkeypatch, tmp_path)
+    assert clock.sleeps == [smoke.POLL_S, smoke.POLL_S, smoke.HEALTH_READ_S, smoke.HEALTH_READ_S]
+
+
+def test_a_first_index_that_ends_in_an_error_fails_at_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, server: dict[str, Any], clock: ManualClock
+) -> None:
+    error = {"namespace": "code-fixture", "stage": "error", "stage_detail": "no clone"}
+    server["code.repos"] = {"repos": [error]}
+    with pytest.raises(AssertionError, match="no first index of code-fixture: error no clone"):
+        check(monkeypatch, tmp_path)
+    assert clock.sleeps == [] and server["asked"][-1] == "code.repos"
+
+
+@pytest.mark.parametrize(
+    ("listed", "stage"),
+    [
+        ([{"namespace": "code-fixture", "stage": "indexing"}], "indexing"),
+        ([{"namespace": "code-other", "stage": "ready"}], "not listed"),
+        ([], "not listed"),
+    ],
+    ids=["still indexing", "another entry ready", "no entry"],
+)
+def test_a_first_index_that_never_ends_fails_at_its_bound(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    server: dict[str, Any],
+    clock: ManualClock,
+    listed: list[dict[str, str]],
+    stage: str,
+) -> None:
+    server["code.repos"] = {"repos": listed}
+    with pytest.raises(AssertionError, match=f"no first index of code-fixture: {stage}"):
+        check(monkeypatch, tmp_path)
+    assert smoke.INDEX_WAIT_S <= sum(clock.sleeps) <= smoke.INDEX_WAIT_S + smoke.POLL_S
+
+
+def sent(monkeypatch: pytest.MonkeyPatch, answers: list[tuple[int, Any]]) -> list[int]:
+    """The statuses `op` was answered, one for each send, from the head of `answers`."""
+    statuses: list[int] = []
+
+    def answer(url: str, body: dict[str, Any] | None = None) -> tuple[int, str]:
+        status, said = answers.pop(0)
+        statuses.append(status)
+        return status, said if isinstance(said, str) else json.dumps(said)
+
+    monkeypatch.setattr(smoke, "answer", answer)
+    return statuses
+
+
+@pytest.mark.parametrize("status", [503, 504])
+def test_op_sends_again_what_the_server_calls_retryable(
+    monkeypatch: pytest.MonkeyPatch, clock: ManualClock, status: int
+) -> None:
+    unnamed_wait = {"detail": {"retryable": True}}
+    statuses = sent(monkeypatch, [(status, BUSY), (status, unnamed_wait), (200, {"ok": 1})])
+    assert smoke.op(URL, "memory.set") == {"ok": 1}
+    assert statuses == [status, status, 200]
+    # The wait the answer names, and the check's own where it names none.
+    assert clock.sleeps == [5, smoke.POLL_S]
+
+
+def test_op_stops_at_its_last_send(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
+    statuses = sent(monkeypatch, [(503, BUSY)] * (smoke.SENDS + 3))
+    with pytest.raises(AssertionError, match="memory.set answered 503"):
+        smoke.op(URL, "memory.set")
+    assert len(statuses) == smoke.SENDS == 5
+    assert clock.sleeps == [5] * (smoke.SENDS - 1)
+
+
+@pytest.mark.parametrize(
+    ("status", "said"),
+    [
+        (503, {"detail": {"code": "OVERLOADED", "retryable": False}}),
+        (500, {"detail": {"code": "INTERNAL"}}),
+        (503, {"detail": {"code": "OVERLOADED", "retryable": "true"}}),
+        (503, {"detail": "the store is down"}),
+        (503, "<html>busy</html>"),
+        (503, [1]),
+        (422, {"detail": {"code": "BAD_REPO", "retryable": True}}),
+    ],
+    ids=["not retryable", "unnamed", "a word", "a text detail", "not JSON", "a list", "no 5xx"],
+)
+def test_op_fails_at_once_on_an_answer_the_server_does_not_call_retryable(
+    monkeypatch: pytest.MonkeyPatch, clock: ManualClock, status: int, said: Any
+) -> None:
+    statuses = sent(monkeypatch, [(status, said), (200, {})])
+    with pytest.raises(AssertionError, match=f"code.repo.add answered {status}"):
+        smoke.op(URL, "code.repo.add")
+    assert statuses == [status] and clock.sleeps == []
+
+
+@pytest.mark.parametrize(
+    ("gids", "passes"),
+    [
+        ("1001\t1001\t1001\t1001", True),
+        ("1000\t1001\t1001\t1001", False),
+        ("1001\t1000\t1001\t1001", False),
+        ("1001\t1001\t1000\t1001", False),
+        ("1001\t1001\t1001\t1000", False),
+    ],
+    ids=["all four", "real", "effective", "saved", "file system"],
+)
+def test_a_process_is_in_the_fenced_group_only_with_all_four_of_its_group_ids(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, gids: str, passes: bool
+) -> None:
+    """A process that kept another saved group could take it back."""
+    status = tmp_path / "status"
+    status.write_text(f"Name:\tpython\nUid:\t7\t7\t7\t7\nGid:\t{gids}\nGroups:\t4 1000\n")
+    monkeypatch.setattr(smoke, "Path", lambda path: status if path == "/proc/42/status" else None)
+    if passes:
+        smoke.in_group(1001, 42)
+    else:
+        with pytest.raises(AssertionError, match="process 42 runs in groups .* not in 1001"):
+            smoke.in_group(1001, 42)
+
+
+class _Started:
+    """A started server that does not end when asked: its stop is recorded."""
+
+    pid = 4242
+    returncode: int | None = None
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def terminate(self) -> None:
+        self.calls.append("terminate")
+
+    def wait(self, timeout: float | None = None) -> int:
+        self.calls.append(f"wait {timeout}")
+        if timeout is not None:
+            raise subprocess.TimeoutExpired("server", timeout)
+        return 0
+
+
+@pytest.fixture
+def started(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> tuple[_Started, list[int]]:
+    """The server `served` starts, and the process groups it then kills. A group that is
+    already gone is no error."""
+    process, killed = _Started(), []
+
+    def killpg(leader: int, _: int) -> None:
+        killed.append(leader)
+        raise ProcessLookupError
+
+    monkeypatch.setattr(smoke.subprocess, "Popen", lambda *_, **__: process)
+    monkeypatch.setattr(smoke.os, "killpg", killpg)
+    return process, killed
+
+
+@pytest.mark.parametrize(
+    ("server_pid", "groups"),
+    [(4242, [4242]), (777, [777, 4242])],
+    ids=["a server from source", "Loom Lite"],
+)
+def test_the_stop_kills_the_group_of_the_started_process_and_of_the_server_it_names(
+    tmp_path: Path, started: tuple[_Started, list[int]], server_pid: int, groups: list[int]
+) -> None:
+    """Loom Lite's server leads a session of its own: its supervisor's group does not
+    hold it, so the stop kills it by the process id the ready file gave."""
+    process, killed = started
+    launch = smoke.Launch(["server"], {}, lambda _: (URL, server_pid))
+    with smoke.served(launch, tmp_path, tmp_path) as found:
+        assert found == (URL, server_pid) and process.calls == [] and killed == []
+    assert process.calls == ["terminate", "wait 60", "wait None"]
+    assert sorted(killed) == groups
+
+
+def test_a_server_that_ends_before_it_serves_fails_and_is_stopped(
+    tmp_path: Path, started: tuple[_Started, list[int]]
+) -> None:
+    process, killed = started
+    process.returncode = 1
+    launch = smoke.Launch(["server"], {}, lambda _: None)
+    with pytest.raises(AssertionError, match="the server exited with 1"):
+        smoke.served(launch, tmp_path, tmp_path).__enter__()
+    assert process.calls == ["terminate", "wait 60", "wait None"] and killed == [4242]
+
+
+def test_a_server_that_never_serves_fails_at_its_bound_and_is_stopped(
+    tmp_path: Path, clock: ManualClock, started: tuple[_Started, list[int]]
+) -> None:
+    process, killed = started
+    launch = smoke.Launch(["server"], {}, lambda _: None)
+    with pytest.raises(AssertionError, match=f"no server after {smoke.START_WAIT_S} s"):
+        smoke.served(launch, tmp_path, tmp_path).__enter__()
+    assert smoke.START_WAIT_S <= sum(clock.sleeps) <= smoke.START_WAIT_S + smoke.POLL_S
+    assert process.calls == ["terminate", "wait 60", "wait None"] and killed == [4242]
+
+
+def test_the_refused_host_is_the_default_of_an_endpoint_setting() -> None:
+    """The implicit listing reads `ENDPOINT_SETTINGS`: the host of one is listed while the
+    listing is on, so its refusal shows the listing is off. A default that moves to
+    another host fails here, and the check's host moves with it."""
+    assert "openai_base_url" in ENDPOINT_SETTINGS
+    assert urlsplit(Settings.model_fields["openai_base_url"].default).hostname == smoke.UNLISTED
+
+
+def test_the_check_starts_its_server_under_the_four_lines_the_page_gives() -> None:
+    page = (smoke.ROOT / "docs/operations/run-with-no-network.md").read_text()
+    _, _, after = page.partition("Four lines go in the startup settings of every Loom process:")
+    block = after.split("```dotenv\n", 1)[1].split("```", 1)[0]
+    lines = dict(line.split("=", 1) for line in block.split())
+    assert len(lines) == 4
+    assert lines.items() <= smoke.SETTINGS.items()
+    # The one line the check adds is no setting of the page: a short pass interval.
+    assert set(smoke.SETTINGS) - set(lines) == {"LOOM_CODE_INGEST_INTERVAL_SECONDS"}
+
+
+def test_a_server_gets_the_settings_and_no_other_loom_variable_of_the_caller(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A variable of the caller's would change what the check shows: an allowlist entry,
+    another embedder."""
+    for name in [name for name in os.environ if name.startswith("LOOM_")]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("LOOM_OUTBOUND_HOSTS_ALLOWLIST", smoke.UNLISTED)
+    monkeypatch.setenv("LOOM_EMBEDDING_MODEL", "fake")
+    monkeypatch.setenv("LOOM_CH_HOST", "127.0.0.1")
+    monkeypatch.setenv("LOOM_CH_PORT", "8123")
+    monkeypatch.setenv("PATH", "/usr/bin")
+    work, models = tmp_path / "work", tmp_path / "models"
+    directories = {
+        "LOOM_LOCAL_EMBEDDING_MODEL_DIR": str(models),
+        "LOOM_CODE_LOCAL_ROOTS": str(work / "src"),
+    }
+
+    def loom(launch: smoke.Launch) -> dict[str, str]:
+        env = smoke.environment(launch, work, models)
+        assert env["PATH"] == "/usr/bin"
+        return {name: value for name, value in env.items() if name.startswith("LOOM_")}
+
+    clickhouse = {"LOOM_CH_HOST": "127.0.0.1", "LOOM_CH_PORT": "8123"}
+    assert loom(smoke.source()) == {
+        **smoke.SETTINGS,
+        **smoke.SOURCE_SETTINGS,
+        **directories,
+        **clickhouse,
+    }
+    assert loom(smoke.lite(tmp_path / "ready")) == {**smoke.SETTINGS, **directories}

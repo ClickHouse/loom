@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The network fence of CI's no-network check. It changes the host's firewall and has no
-# command that takes the change back: it is for a runner that is thrown away. `up`
-# refuses anywhere but under GitHub Actions unless LOOM_NO_NETWORK_FENCE_THIS_HOST=1.
+# command that takes the change back: it is for a runner that is thrown away, and `up`
+# refuses anywhere but on a GitHub-hosted runner (RUNNER_ENVIRONMENT=github-hosted).
 #
 # One group is fenced. In iptables and in ip6tables a chain rejects, and counts, what a
 # process sends on a socket made with that group as its primary one: every DNS packet,
@@ -12,11 +12,13 @@
 #
 #   no_network_fence.sh up                create the group, the chain and its rules
 #   no_network_fence.sh gid               print the group's id
-#   no_network_fence.sh run COMMAND...    run a command in the group, as the caller
+#   no_network_fence.sh run COMMAND...    run a command in the group, as the caller,
+#                                         with no way to more privileges
 #   no_network_fence.sh probe PYTHON      attempts made through `run` fail, and the
 #                                         rules they meet count them
 #   no_network_fence.sh assert-clean      fail unless the jump into the chain is in
-#                                         place and every rule counted nothing
+#                                         place and every rule counted nothing: no
+#                                         packet of the group was rejected
 #
 # `probe` zeroes the counters once it passes, so `assert-clean` after a `run` answers
 # for that run. Its attempts meet the three IPv4 rules and, on `::1`, the two DNS rules
@@ -60,17 +62,22 @@ gid() {
   getent group "$GROUP" | cut -d: -f3
 }
 
-disposable() {
-  if [ "${GITHUB_ACTIONS:-}" != true ] && [ "${LOOM_NO_NETWORK_FENCE_THIS_HOST:-}" != 1 ]; then
-    echo "up changes this host's firewall and nothing takes that back: it runs under" \
-      "GitHub Actions, or with LOOM_NO_NETWORK_FENCE_THIS_HOST=1" >&2
+usage() {
+  echo "usage: $0 up | gid | run COMMAND... | probe PYTHON | assert-clean" >&2
+  exit 2
+}
+
+hosted() {
+  if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
+    echo "up changes this host's firewall and nothing takes that back: it runs on a" \
+      "GitHub-hosted runner only (RUNNER_ENVIRONMENT=github-hosted)" >&2
     exit 2
   fi
 }
 
 up() {
   local tables
-  disposable
+  hosted
   sudo groupadd "$GROUP"
   for tables in iptables ip6tables; do
     sudo "$tables" -w -N "$CHAIN"
@@ -89,9 +96,11 @@ up() {
 run() {
   # sudo gives a command its own PATH, may give it another HOME and drops the loader's
   # library path: the command keeps the caller's. Root then drops to the caller, with
-  # the fenced group as the primary one.
+  # the fenced group as the primary one, and neither the command nor a child of it
+  # gains a privilege again: a setuid or setgid program, sudo among them, runs as the
+  # caller in the fenced group.
   set -- env "PATH=$PATH" "HOME=$HOME" ${LD_LIBRARY_PATH:+"LD_LIBRARY_PATH=$LD_LIBRARY_PATH"} "$@"
-  sudo -E setpriv --reuid "$(id -un)" --regid "$GROUP" --init-groups "$@"
+  sudo -E setpriv --reuid "$(id -un)" --regid "$GROUP" --init-groups --no-new-privs "$@"
 }
 
 listing() {
@@ -140,9 +149,9 @@ assert_clean() {
     if ! sudo "$tables" -w -C OUTPUT -m owner --gid-owner "$GROUP" -j "$CHAIN"; then
       fail "$tables has no jump from OUTPUT into $CHAIN"
     fi
-    counted "$tables" -eq "a process inside the fence tried to leave"
+    counted "$tables" -eq "the fence rejected a packet of its group"
   done
-  echo "Every rule of $CHAIN counted nothing: no process inside the fence tried to leave."
+  echo "Every rule of $CHAIN counted nothing: no packet of the fenced group was rejected."
 }
 
 case "${1:-}" in
@@ -150,12 +159,13 @@ case "${1:-}" in
   gid) gid ;;
   run)
     shift
+    [ $# -gt 0 ] || usage
     run "$@"
     ;;
-  probe) probe "$2" ;;
-  assert-clean) assert_clean ;;
-  *)
-    echo "usage: $0 up | gid | run COMMAND... | probe PYTHON | assert-clean" >&2
-    exit 2
+  probe)
+    [ $# -eq 2 ] || usage
+    probe "$2"
     ;;
+  assert-clean) assert_clean ;;
+  *) usage ;;
 esac

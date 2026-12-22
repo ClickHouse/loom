@@ -532,27 +532,16 @@ jobs:
           bwrap --unshare-user --ro-bind / / true
       - name: Start ClickHouse (loom config + lemmagen dictionary)
         run: bash dev/ci_start_clickhouse.sh
-      # The whole model, kept between runs; a fetch and every load check each file's sha256.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/models
-          key: local-embedding-model-${{ hashFiles('server/embedding/local_models.py') }}
-      # A fetch never replaces a file: one that fails, on a download or on a restored file
-      # whose sha256 differs, is made once more into an empty directory.
+      # Fetched on every run, before the fence: no start inside it fetches a file.
       - name: Fetch the local embedding model
-        env:
-          LOOM_LOCAL_EMBEDDING_MODEL_DIR: ${{ runner.temp }}/models
-        run: |
-          if ! python -m server.embedding.local_models fetch bge-small; then
-            rm -rf "$LOOM_LOCAL_EMBEDDING_MODEL_DIR"
-            python -m server.embedding.local_models fetch bge-small
-          fi
+        run: LOOM_LOCAL_EMBEDDING_MODEL_DIR="$RUNNER_TEMP/models" python -m server.embedding.local_models fetch bge-small
       # Nothing after this step reaches the network from the fenced group, and the probe
       # shows it: a lookup and two connects fail, and each IPv4 rule and the two DNS rules
       # of IPv6 count an attempt. The third IPv6 rule, for what does not leave through
       # `lo`, is installed and not shown to count: a runner with no IPv6 route sends it
       # nothing.
       - name: Fence a group off the network
+        id: fence
         run: |
           bash scripts/gates/no_network_fence.sh up
           bash scripts/gates/no_network_fence.sh probe "$PWD/.venv/bin/python"
@@ -563,7 +552,9 @@ jobs:
           bash scripts/gates/no_network_fence.sh run "$PWD/.venv/bin/python" \
             scripts/gates/no_network_smoke.py --server source \
             --work "$RUNNER_TEMP/no-network" --models "$RUNNER_TEMP/models" --fence-gid "$gid"
-      - name: No process inside the fence tried to leave
+      # After a check that failed too: what a failed run sent is read the same way.
+      - name: The fence rejected no packet of its group
+        if: ${{ always() && steps.fence.outcome == 'success' }}
         run: bash scripts/gates/no_network_fence.sh assert-clean
 
   schema-check:

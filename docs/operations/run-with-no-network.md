@@ -278,8 +278,9 @@ runner. It sets the four lines and leaves the allowlist empty, with the local em
 sign-in off and its ClickHouse on loopback. The server and the script that asks it run
 with one primary group. For a socket a process of that group makes, the runner's
 firewall rejects and counts every packet that does not leave through loopback, and every
-DNS packet, on loopback too (`scripts/gates/no_network_fence.sh`). The job asserts, in
-this order:
+DNS packet, on loopback too (`scripts/gates/no_network_fence.sh`). That script puts its
+rules up on a GitHub-hosted runner only: it changes the host's firewall and takes
+nothing down. The job asserts, in this order:
 
 1. A name lookup and two connects to a public address, made in that group, fail, and
    each IPv4 rule of the fence counts one of them. The two DNS rules of IPv6 count a
@@ -288,17 +289,23 @@ this order:
    no IPv6 route sends it nothing.
 2. `scripts/gates/no_network_smoke.py` runs in the fenced group before it starts
    anything, and the server it starts does before the first write.
-3. With no token, the script writes three memories and three documents. A question that
+3. With no token, the script writes three memories and three documents. Each document's
+   write names the local model, at its width, as what embedded it. A question that
    shares no content word with one memory finds it first, and so does one for a
    document: the local model's vectors find them, not the words.
 4. A checkout added by its path gets its first index. `code.search` answers the function
    asked for first, `code.symbol` its definition and `code.callers` its caller.
-5. A webhook to `api.openai.com`, the default host of an endpoint setting, answers 422
-   with the allowlist's refusal. Health then counts one unlisted host, and the rows the
-   outbound host check records name that host and no other.
-6. After the run the jump into the fence's chain is still in place for IPv4 and for
-   IPv6, and no rule has counted a packet: no process of the group sent a DNS packet or
-   one that leaves loopback.
+5. Nothing has been refused so far: Health counts no unlisted host, and the outbound
+   host check has recorded no row since the run began. Health is read more than a minute
+   after the step before, since a process reads those rows for Health once a minute at
+   most.
+6. `ops.capabilities` answers `enforced` for the outbound host check.
+7. A webhook to `api.openai.com`, the default host of an endpoint setting, answers 422
+   with the allowlist's refusal. Health then counts one unlisted host, and the outbound
+   host check has recorded one row since the run began, for that host.
+8. After the run, a failed one too, the jump into the fence's chain is still in place
+   for IPv4 and for IPv6, and no rule has counted a packet: the fence rejected no packet
+   of the group.
 
 **The offline phase of the standalone stack's smoke**
 (`scripts/gates/docker_quickstart_smoke.py`, in the `docker-smoke` workflow) starts the
@@ -310,19 +317,38 @@ finds a memory that shares no content word with it, a webhook to the host an end
 setting names is refused, Health counts a refused host, and the server still reaches the
 extractor service.
 
-**A step of Loom Lite's smoke**, in the `lite` workflow on Linux x86-64, runs the
-`no-network` job's script inside the same fence against the installed
+**Loom Lite's smoke**, in the `lite` workflow on Linux x86_64 with Python 3.12, puts up
+the same fence and runs the `no-network` job's script inside it against the installed
 `clickhouse-loom-lite --ephemeral`, with the model an earlier start fetched. It sets the
-four lines over Loom Lite's defaults, and asserts what the job asserts, except the read
-of the recorded rows.
+four lines over Loom Lite's defaults, and asserts what the job asserts, except the two
+reads of the recorded rows: Loom Lite keeps them in its own store, which the script does
+not read.
 
 What these checks leave unproven:
 
 - **Processes outside the fence.** The fence matches a socket by the primary group of
   the process that made it. ClickHouse runs outside it, and every installer ran before
   it went up. A repository job runs in a network namespace of its own, where it has no
-  network and the fence counts nothing. A child that changed its group, through `sudo`,
-  a setgid program or `newgrp`, would leave the fence; Loom starts no child that way.
+  network and the fence counts nothing. The script and the server enter the group with
+  `no_new_privs` set, so no child of theirs changes its group through `sudo`, `newgrp`
+  or another setuid or setgid program.
+- **A request handed to a daemon outside the group.** A process of the group keeps the
+  runner user's other groups, and one of them opens the container runtime's unix socket.
+  What that daemon sends for a caller is not the group's, and no check looks for such a
+  request.
+- **An attempt that builds no packet.** The fence counts packets. A connect to a literal
+  IPv6 address on a runner with no IPv6 route fails with `ENETUNREACH` before a packet
+  reaches the firewall's `OUTPUT` chain, and nothing counts it.
+- **A sender's refused call to the same host.** A process records a host it refuses once
+  a minute, however many calls it refused, and every sender of a server process is
+  recorded under one component. A sender refused on `api.openai.com` within a minute of
+  the webhook, before or after it, leaves that one row with it. On Loom Lite, where the
+  script reads no recorded row, that holds from the Health read before the webhook to
+  the one after it.
+- **The steps of this page as written.** No check runs the commands under
+  [start and confirm](#start-and-confirm): the script asks `ops.capabilities` and Health
+  itself. No check starts Loom with a model file missing: the line that start logs has
+  a unit test.
 - **A call into another file.** The checkout's caller and the function it calls share a
   file, so a call into another file of the same first index is not shown.
 - **The reranker.** No check searches with a `builtin:local` reranker.
