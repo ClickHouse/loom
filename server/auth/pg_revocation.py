@@ -2,9 +2,10 @@
 
 `loom.revoked_tokens` holds a row per (kind, key), written in place. A revocation key's NUL
 prefix (`CUTOFF_PREFIX`, `SCIM_PREFIX`, an org admin removal's cutoff, an org SCIM token's
-`ORG_SCIM_PREFIX`) is its `kind` here and the rest its `key`, stored escaped
-(`pg.escape_text`) with the reason and who revoked: every key, reason and name comes back as
-the revocation module wrote it, so its snapshot and readers are the same in both modes.
+`ORG_SCIM_PREFIX`; not a token's sign-out, `_KINDS`) is its `kind` here and the rest its
+`key`, stored escaped (`pg.escape_text`) with the reason and who revoked: every key, reason
+and name comes back as the revocation module wrote it, so its snapshot and readers are the
+same in both modes.
 `folded` holds the key lower-cased by Python, as the readers that fold a subject lower it,
 then escaped: Postgres's lower() folds ASCII letters alone under the column's C collation.
 Owed session revocations are rows of `loom.oauth_state` (`record_type = 'revocation_owed'`,
@@ -29,7 +30,9 @@ from server.auth.revocation import (
 from server.core import governance_journal, pg
 
 # Each prefix and its kind, the longest first: an org admin removal is a cutoff on a key of
-# its own.
+# its own. A token's sign-out (`SIGN_OUT_PREFIX`) has no kind: it stays in the bare key, so a
+# build that does not know the prefix reads it as ClickHouse-only does, a key no token
+# carries, and needs no new kind of row.
 _KINDS = (
     (CUTOFF_PREFIX + ORG_ADMIN_PREFIX, "org_admin"),
     (CUTOFF_PREFIX, "cutoff"),

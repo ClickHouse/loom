@@ -190,17 +190,20 @@ async def _refuse_a_revoked_parent(parent: AuthInfo, issued_at: int, tokens: lis
     yet, and a child minted meanwhile would be dead at the gate but listed live,
     holding its name. `tokens`: its ancestor tokens and itself. A revocation
     landing between this read and the child's save leaves the child dead at the
-    gate but listed live, a window of a few round trips."""
+    gate but listed live, a window of a few round trips. Its own sign-out counts too, read
+    in the same statement; an ancestor's does not, as at the gate."""
     from server.auth import revocation
 
     chain = zip(parent.parent_subjects, parent.parent_iats, strict=True)
     judged = [(parent.subject, issued_at), *chain]
     judged.append((parent.creator or parent.subject, min(iat for _, iat in judged)))
-    cut = await revocation.cutoffs(sorted({s for s, _ in judged} | set(tokens)), org=parent.org)
+    own = [revocation.sign_out_key(parent.token_id)] if parent.token_id else []
+    keys = {s for s, _ in judged} | set(tokens) | set(own)
+    cut = await revocation.cutoffs(sorted(keys), org=parent.org)
     by_subject = any(s in cut and revocation.kills(cut[s], iat) for s, iat in judged)
     # The sign-in session, first-party too (a logout ends it), owed revocations included.
     ended = bool(parent.session_id) and await revocation.revoked_outright(parent.session_id)
-    if by_subject or any(t in cut for t in tokens) or ended:
+    if by_subject or any(t in cut for t in [*tokens, *own]) or ended:
         refused = TokenError(
             f"this token or one it was made from is revoked{REVOKED_PRINCIPAL_NEXT}",
             reason="revoked",

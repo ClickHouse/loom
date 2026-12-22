@@ -169,22 +169,30 @@ export function forgetToken(): void {
   clearToken();
 }
 
-/** Sign out: forget the stored token here at once, and end its session on the server
- *  when it belongs to one (the dashboard's SSO token, or a `loom login` token pasted in).
- *  The revocation is sent without waiting for it: `keepalive` lets it finish across the
- *  page reload that follows, and it gives up after a few seconds. A token with no
- *  sign-in session (a minted one, maybe a CI job's too) is only forgotten here. Returns
- *  false when another person's token is the stored one (another tab signed them in a
- *  moment ago): it is not this page's to end, and the reload that follows opens their page. */
+/** Sign out: forget the stored token here at once, and end it on the server. A sign-in
+ *  session's token (the dashboard's SSO token, or a `loom login` token opened here) ends its
+ *  session at the OAuth revocation endpoint, as `loom logout` ends one; any other token (a
+ *  password sign-in's, a minted one) is signed out at `/v1/auth/logout`, so the server
+ *  refuses it from then on, while the tokens made from it keep working. The request is sent
+ *  without waiting for it: `keepalive` lets it finish across the page reload that follows,
+ *  and it gives up after a few seconds. Returns false when another person's token is the
+ *  stored one (another tab signed them in a moment ago): it is not this page's to end, and
+ *  the reload that follows opens their page. */
 export function signOut(): boolean {
   const t = token();
   if (!ownsToken(t)) return false;
   forgetToken();
-  if (!t || !claimsFromToken(t)?.session) return true;
-  fetch("/oauth/revoke", {
+  if (!t) return true;
+  const session = !!claimsFromToken(t)?.session;
+  const ending: RequestInit = session
+    ? {
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ token: t, client_id: "loom-dashboard" }),
+      }
+    : { headers: authHeader(t) };
+  fetch(session ? "/oauth/revoke" : "/v1/auth/logout", {
+    ...ending,
     method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ token: t, client_id: "loom-dashboard" }),
     keepalive: true,
     signal: AbortSignal.timeout(5000),
   }).catch(() => {

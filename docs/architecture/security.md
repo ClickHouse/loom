@@ -2176,6 +2176,28 @@ tokens, listed ones that never expire included, without touching the refresh tok
 replay detection only covers a stolen refresh token; the owner sees and revokes them in
 their list.
 
+**Signing out of a token with no session.** A password sign-in's token (a year long, no
+`sid`) and a minted one opened in the dashboard have no session to end, so the dashboard's
+**Sign out** sends such a token to `POST /v1/auth/logout` as its bearer, and the route signs
+that token out: a row of `loom.revoked_tokens` keyed by the token's `jti` behind its own NUL
+prefix (`revocation.SIGN_OUT_PREFIX`), kept until the token's own `exp`, so it outlives the
+token. Verification refuses a token whose own `jti` has that row (`jwt._check_not_revoked`)
+and reads it for no other token, so the tokens made from the signed-out one (its `jti` is
+among their `parents`) keep working, as tokens delegated from a session outlive its logout;
+a mint from the signed-out token reads the row from the store, so a replica that has not
+refreshed yet mints nothing from it (`delegation._refuse_a_revoked_parent`). A source the
+token registered loses its stored approval with it, as one a session registered does at
+logout (`source_registration.Approval.validate`). The route ends only its bearer: it reads
+no other token, and a sign-in session's token sent there ends its session as `/oauth/revoke`
+does. No bearer, or one that no longer verifies, is a 401 and writes nothing, as is a 409
+for a token with neither a `jti` nor a session, which no row can end; a process that cannot
+judge the token yet (the revocation list or the keyring not loaded) answers 503, as does a
+row that did not land, so a client is never told a live token ended; `/oauth/revoke` answers
+that 503 too. The row grows the revocation list by one per signed-out token for as long as
+the token lives; signing out the same token again replaces it. An operator's `loom
+revoke-token --jti` writes the `jti`'s own row, which ends the token and every token made
+from it.
+
 **Each credential is spent exactly once.** What a sign-in spends or moves lives in
 `loom.oauth_signin_state`, a KeeperMap table, or a Postgres table under the Postgres
 authority (`server/auth/claims.py`), one key each: a code, a device grant, the id of each
@@ -2328,10 +2350,10 @@ Disabling a bot refuses later proofs and revokes its tokens; no refresh token ex
 outlive it. No revocation waits for a token's expiry: a subject's revocation, a cutoff and
 a parent's revocation refuse a token by its subject and issue time, and are kept for good
 (or until an operator's own `--expires-at`), so a day-long token ends with them; only
-`/oauth/revoke`'s row for one token lapses, at that token's own expiry. The cutoffs an
-operator action writes (a bot replaced or disabled, an account adopted) sit in their own
-revocation row beside the subject's, so an outright revocation written at any moment is
-never replaced by one.
+`/oauth/revoke`'s row for one token and a sign-out's lapse, at that token's own expiry. The
+cutoffs an operator action writes (a bot replaced or disabled, an account adopted) sit in
+their own revocation row beside the subject's, so an outright revocation written at any
+moment is never replaced by one.
 
 **Agents of one trust** (`server/auth/agents.py`). A workload trust with an agent claim
 issues each agent its own subject, `sa:<trust>:<agent>`, and namespace, `<trust>-<agent>`:

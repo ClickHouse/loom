@@ -196,8 +196,11 @@ class Approval:
         }
         _check_not_revoked(decoded)
         _check_org_scim(decoded, claims.org)
-        # The worker checks current storage, not only the request verifier's bounded snapshot.
+        # The worker checks current storage, not only the request verifier's bounded snapshot:
+        # the token's own sign-out too, as `_check_not_revoked` reads it.
         ids = [v for v in (claims.token_id, claims.session_id, *claims.parents) if v]
+        if claims.token_id:
+            ids.append(revocation.sign_out_key(claims.token_id))
         oldest = (
             min([claims.issued_at, *claims.parent_iats]) if claims.issued_at is not None else None
         )

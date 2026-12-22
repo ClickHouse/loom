@@ -1471,6 +1471,7 @@ ROUTES: dict[str, str] = {
     "/v1/assistant/chat/completions POST": "token",
     "/v1/auth/agent-signup POST": "named",
     "/v1/auth/login POST": "password sign-in: the account is this cell's",
+    "/v1/auth/logout POST": "signs out this cell's own bearer token",
     "/v1/auth/org-signup POST": "mails a sign-up link for an org that does not exist yet",
     "/v1/auth/security-events POST": "named",
     "/v1/auth/self-signup POST": "named",

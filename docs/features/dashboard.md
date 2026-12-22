@@ -82,10 +82,14 @@ loads, a refused token shows the sign-in screen saying the session ended. When t
 sign-in session's, with SSO on, the screen starts the sign-in again by itself (once in five
 minutes per tab), so a person still signed in at the identity provider returns to the page they
 were on. A minted token, and a refused `#token=` link, wait for a click instead, since either
-may be the way in while the identity provider is down. **Sign out** forgets the token here, and
-ends the server-side session of a sign-in session's token (the dashboard's SSO token, or a
-`loom login` access token opened with `#token=`). A minted token opened with `#token=` is only
-forgotten here: it may be the one a CLI or CI job uses.
+may be the way in while the identity provider is down. **Sign out** forgets the token here
+and ends it on the server. A sign-in session's token (the dashboard's SSO token, or a
+`loom login` access token opened with `#token=`) ends its session. Any other token, a password
+sign-in's or a minted one opened with `#token=`, is signed out (`POST /v1/auth/logout`): the
+server refuses it until it expires, on every replica within
+`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, so a CLI or CI job that uses the same token stops
+too. The tokens made from it (Settings → Tokens) keep working. A sign-out the server refuses,
+or cannot reach, still signs this browser out.
 
 ## The pages
 

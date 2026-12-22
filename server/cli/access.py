@@ -843,6 +843,7 @@ def _print_revocations(rows: list[dict[str, Any]], *, as_json: bool) -> int:
         "scim": "scim→",
         "org_admin": "org_admin→",
         "org_scim": "org_scim→",
+        "sign_out": "sign_out→",
     }
     for r in rows:
         before = r.get("issued_before")

@@ -48,6 +48,7 @@ async def test_closed_gate_rejects_data_plane_without_running_handler(method, pa
         ("GET", "/v1/health"),
         ("GET", "/v1/whoami"),
         ("POST", "/v1/auth/login"),
+        ("POST", "/v1/auth/logout"),
         ("GET", "/v1/admin/models"),
         ("POST", "/v1/admin/models/reset"),
     ],

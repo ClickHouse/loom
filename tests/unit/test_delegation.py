@@ -1292,6 +1292,9 @@ def test_ttl_days_accepts_an_integral_number() -> None:
         ({"alice": 2**40}, True),  # a cutoff past the parent's issue time
         ({"alice": 1}, False),  # a cutoff before it: the parent was made after
         ({"login-1": None}, True),  # an ancestor token revoked
+        ({revocation.sign_out_key("dl-1"): None}, True),  # this token signed out
+        # An ancestor signed out: the tokens made from it live on, this one with them.
+        ({revocation.sign_out_key("login-1"): None}, False),
         ({}, False),
     ],
 )
@@ -1313,7 +1316,8 @@ async def test_a_mint_reads_the_parents_revocations_from_the_store(
         assert e.value.status_code == 401
     else:
         await _child(_delegated_list(), {"a": None})
-    assert asked == [["alice", "dl-1", "login-1"]]  # the subject, this token, its ancestor
+    # This token's sign-out, the subject, this token, its ancestor.
+    assert asked == [[revocation.sign_out_key("dl-1"), "alice", "dl-1", "login-1"]]
 
 
 async def test_a_mint_judges_each_ancestor_by_its_own_issue_time(world, monkeypatch) -> None:

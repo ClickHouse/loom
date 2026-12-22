@@ -17,7 +17,12 @@ _HEALTH_PATHS = ("/v1/health", "/v1/health/live", "/v1/health/ready", "/v1/healt
 
 def _control_request(scope: Scope) -> bool:
     path = scope.get("path", "").rstrip("/")
-    if path in _HEALTH_PATHS or path in ("/v1/whoami", "/v1/auth/login", "/v1/admin/models"):
+    if path in _HEALTH_PATHS or path in (
+        "/v1/whoami",
+        "/v1/auth/login",
+        "/v1/auth/logout",
+        "/v1/admin/models",
+    ):
         return True
     # The JWKS too: a gateway verifying the identity token of the model calls a
     # model change makes reads it there.

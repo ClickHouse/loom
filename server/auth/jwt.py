@@ -1060,7 +1060,8 @@ REVOKED_PRINCIPAL_NEXT = "; get a new token, or ask an org admin if a new one is
 
 
 def _check_not_revoked(decoded: dict[str, Any]) -> None:
-    """Refuse a token revoked by `jti` (one token), by `sid` (its sign-in
+    """Refuse a token revoked by `jti` (one token), signed out (a sign-out of its own `jti`,
+    which the tokens made from it do not inherit), by `sid` (its sign-in
     session), by `sub` (every token of a principal) or by `sub` with an
     issued-before cutoff (tokens minted before it die, a re-mint after it
     stays valid). A delegated token also
@@ -1069,7 +1070,7 @@ def _check_not_revoked(decoded: dict[str, Any]) -> None:
     minted after the cutoff from an older parent must die with it) and its
     creator's `sub` (judged by the root's `iat`, the oldest in the chain).
     `iat` is required, so the cutoff always has an anchor."""
-    from server.auth.revocation import is_revoked, loaded, snapshot_age_seconds
+    from server.auth.revocation import is_revoked, loaded, signed_out, snapshot_age_seconds
 
     if not loaded():
         raise RevocationUnavailable("token revocation list not loaded yet; retry shortly")
@@ -1078,6 +1079,8 @@ def _check_not_revoked(decoded: dict[str, Any]) -> None:
     jti = decoded.get("jti")
     if jti and is_revoked(str(jti)):
         raise TokenError(f"token jti {jti!r} is revoked{_REVOKED_NEXT}", reason="revoked")
+    if jti and signed_out(str(jti)):
+        raise TokenError(f"this token was signed out{_REVOKED_NEXT}", reason="revoked")
     sid = decoded.get("sid")
     if sid and is_revoked(str(sid)):
         raise TokenError(

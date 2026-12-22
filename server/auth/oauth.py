@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from server.auth import (
@@ -2782,9 +2782,11 @@ async def token(request: Request) -> JSONResponse:
 @router.post("/oauth/revoke")
 async def revoke_token(request: Request) -> Response:
     """RFC 7009 token revocation: `loom logout`. A refresh token ends its whole
-    session, an access token Loom issued ends just that token's session. The
-    answer is 200 whatever the token was (§2.2), so it tells a caller nothing."""
-    from server.auth.jwt import TokenError, verify_token
+    session, an access token Loom issued ends just that token's session, and any other
+    token itself with every token made from it. The answer is 200 whatever the token was
+    (§2.2), so it tells a caller nothing, except a 503 when this process cannot judge the
+    token yet: the token may be live, and the caller retries."""
+    from server.auth.jwt import AuthUnavailable, TokenError, verify_token
 
     f = await form_body(request)
     token_value = f.get("token", "")
@@ -2797,6 +2799,8 @@ async def revoke_token(request: Request) -> Response:
         return Response(status_code=200)
     try:
         info = verify_token(token_value)
+    except AuthUnavailable as e:  # revoking nothing must not answer as if it had
+        raise _unavailable() from e
     except TokenError:
         return Response(status_code=200)  # unknown, expired or already revoked
     from server.auth.gateway import is_end_user
@@ -2860,10 +2864,45 @@ async def _end_for_logout(grant: Grant | Device, reason: str) -> FamilyEnd | Non
         raise _unavailable() from e
 
 
-async def _log_out_access_token(info: AuthInfo) -> None:
+@router.post("/v1/auth/logout")
+async def log_out(request: Request) -> Response:
+    """The dashboard's **Sign out**: end the bearer token this request carries. A sign-in
+    session's token ends its session, as at `/oauth/revoke`; any other token (a password
+    sign-in's, a minted one) is signed out until it expires (`revocation.sign_out`), and the
+    tokens made from it keep working. No bearer is 401, a token that no longer verifies is
+    refused as everywhere (401, nothing left to end) and one this process cannot judge yet
+    is 503, as is a sign-out that did not land: the client retries, and is never told a
+    live token ended. A token without a `jti` and a session, which no row ends, is 409.
+    204 once it did."""
+    import jwt as pyjwt
+
+    from server.auth.bearer import bearer_token, missing_bearer, verify_bearer_header
+
+    authorization = request.headers.get("Authorization")
+    info = await verify_bearer_header(authorization)
+    if info is None:
+        raise missing_bearer()
+    # Verified above. Verification reads a sign-out by the `jti` claim; `info.token_id` of a
+    # token without one is a digest no check reads, so a row would end nothing.
+    claims = pyjwt.decode(bearer_token(authorization) or "", options={"verify_signature": False})
+    if not info.session_id and not claims.get("jti"):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "PRECONDITION_FAILED",
+                "message": "this token carries no jti, so no sign-out can end it; ask an "
+                "operator to revoke its subject",
+            },
+        )
+    await _log_out_access_token(info, alone=True)
+    return Response(status_code=204)
+
+
+async def _log_out_access_token(info: AuthInfo, *, alone: bool = False) -> None:
     """A session's access token ends its whole session; any other token itself,
-    until it expires."""
-    from server.auth.revocation import revoke
+    until it expires: by its `jti`, which ends every token made from it too, or with
+    `alone` (a sign-out) by its sign-out, which ends it alone."""
+    from server.auth.revocation import revoke, sign_out
 
     key = info.session_id or info.token_id
     if not key:
@@ -2877,8 +2916,9 @@ async def _log_out_access_token(info: AuthInfo) -> None:
         until = _row_until(end)
     else:
         until = datetime.fromtimestamp(info.expires_at, UTC) if info.expires_at else None
+    write = sign_out if alone and not info.session_id else revoke
     try:
-        await revoke(key, expires_at=until, reason="logout", revoked_by=info.subject)
+        await write(key, expires_at=until, reason="logout", revoked_by=info.subject)
     except Exception as e:  # not revoked: the client is told to retry, not that it worked
         log.exception("oauth: logout could not revoke %s", key)
         # The key ended all the same: audit the logout now, since the next

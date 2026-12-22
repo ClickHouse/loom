@@ -12,7 +12,8 @@ The table is ReplacingMergeTree ORDER BY jti: the newest row per key governs.
   action's cutoff (adopt, a bot replaced or disabled, a subject revoked up to
   an instant over the admin API) under its own key beside the subject's, so
   neither ever replaces the other; `scim_revoke`
-  writes SCIM's revocation of a subject under another (`SCIM_PREFIX`).
+  writes SCIM's revocation of a subject under another (`SCIM_PREFIX`), and `sign_out` a
+  token's sign-out, which ends that token alone (`SIGN_OUT_PREFIX`).
 - Every process that verifies tokens holds its own snapshot: `load_at_boot`
   fills it, and `start_refresh_loop` re-reads it each
   `jwt_revocation_cache_ttl_seconds`.
@@ -133,6 +134,14 @@ ORG_ADMIN_PREFIX = "\x00org_admin:"
 # the Postgres authority, where org SCIM tokens exist, and only for an org whose name is a
 # DNS label (`scim_org`), so the first `/` ends the org.
 ORG_SCIM_PREFIX = "\x00org_scim:"
+# A token's sign-out (`POST /v1/auth/logout`) is stored under SIGN_OUT_PREFIX + its `jti`,
+# apart from the `jti`'s own row: it refuses the token whose own `jti` it names
+# (`jwt._check_not_revoked`) and no token that names it among its `parents`, so the tokens
+# made from the signed-out one keep working, as those made from a sign-in session outlive
+# its logout. Postgres stores it under the bare kind, prefix and all
+# (`pg_revocation._KINDS`), as ClickHouse does: a build that does not know the prefix
+# reads a key no token carries, in either mode.
+SIGN_OUT_PREFIX = "\x00sign_out:"
 # The kinds of key that name an org, `<org>/<subject>` past the prefix.
 _ORG_KINDS = ((CUTOFF_PREFIX + ORG_ADMIN_PREFIX, "org_admin"), (ORG_SCIM_PREFIX, "org_scim"))
 # Writes folded into the snapshot here, kept a while: every refresh lays them
@@ -301,6 +310,16 @@ def org_admin_key(org: str, subject: str) -> str:
 def org_scim_key(org: str, subject: str) -> str:
     """The key of `org`'s SCIM revocation of `subject`."""
     return f"{ORG_SCIM_PREFIX}{org}/{subject}"
+
+
+def sign_out_key(jti: str) -> str:
+    """The key of the sign-out of the token whose `jti` is `jti`."""
+    return SIGN_OUT_PREFIX + jti
+
+
+def signed_out(jti: str) -> bool:
+    """True if the token whose own `jti` is `jti` was signed out. Sync, hot-path safe."""
+    return bool(jti) and sign_out_key(jti) in _revoked_jtis
 
 
 def scim_org(org: str) -> str:
@@ -620,6 +639,25 @@ async def scim_revoke(
         revoked_by=revoked_by,
         issued_before=issued_before,
         reread=reread,
+    )
+
+
+async def sign_out(
+    jti: str, *, expires_at: datetime | None, reason: str, revoked_by: str
+) -> dict[str, Any]:
+    """Sign out the token whose `jti` is `jti` until `expires_at`, its own `exp` (None: as
+    long as the table can hold it), under `sign_out_key`, and refuse it in this process at
+    once. The tokens made from it are left alone. Raises on a store failure, as `revoke`."""
+    jti = str(jti or "").strip()
+    if not jti or "\x00" in jti:
+        raise ValueError("sign_out: a jti without a NUL character is required")
+    return await _write(
+        sign_out_key(jti),
+        expires_at=expires_at,
+        reason=reason,
+        revoked_by=revoked_by,
+        issued_before=None,
+        reread=False,
     )
 
 
@@ -1100,9 +1138,10 @@ async def list_active(
     every subject an operator or SCIM cut off, whose row never expires. An operator cutoff's
     row says `kind: cutoff`, SCIM's `kind: scim`, an org admin removal's `kind: org_admin`
     and an org SCIM token's `kind: org_scim`, each with its `org`, and each names its
-    subject. With `subject`, only the rows of that subject: its own, an operator cutoff's,
-    SCIM's, its org SCIM revocations in every org, and every org admin removal whose key
-    ends in `/<subject>`, its org read up to the key's first `/` (`ORG_ADMIN_PREFIX`). With
+    subject; a token's sign-out says `kind: sign_out` and names the token's `jti`. With
+    `subject`, only the rows of that subject: its own, an operator cutoff's, SCIM's, its org
+    SCIM revocations in every org, and every org admin removal whose key ends in
+    `/<subject>`, its org read up to the key's first `/` (`ORG_ADMIN_PREFIX`). With
     `since`, only those written since. With `orgs`, the rows that name no org and those that
     name one of them (`_NAMED_ORG`), without the rows of a registered bot, or of its agents,
     of another org (`_NAMED_BOT`: an `sa:` subject the registry holds no row for names no
@@ -1127,6 +1166,8 @@ def _listed(r: dict[str, Any]) -> dict[str, Any]:
         if key.startswith(prefix):
             org, _, subject = key.removeprefix(prefix).partition("/")
             return {**r, "jti": subject, "kind": kind, "org": org}
+    if key.startswith(SIGN_OUT_PREFIX):
+        return {**r, "jti": key.removeprefix(SIGN_OUT_PREFIX), "kind": "sign_out"}
     kind = "revocation"
     if key.startswith(CUTOFF_PREFIX):
         kind = "cutoff"

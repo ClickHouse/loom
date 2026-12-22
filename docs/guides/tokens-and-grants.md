@@ -618,11 +618,12 @@ every token they delegated). An op with no namespace that writes needs the perso
 that role on some namespace of the org. Revoking any ancestor's `jti` or `sub` (the
 dashboard revokes a service account by its `sub`) or the person's `sub` kills the token, its
 children and theirs. Tokens minted from a `loom login` or dashboard SSO session outlive its
-logout and the end of the session for any other reason; they are revoked by subject or one
-by one. Tokens a third-party MCP client's session minted end with that session. A revoke
-with an issued-before cutoff judges each ancestor by its own `iat` and the person by the
-root's, so a child minted after the cutoff from an older token dies with it; a delegated
-token without aligned `parent_iats` is refused. `loom mint-token` signs with the key and is
+logout and the end of the session for any other reason, and those minted from a password
+sign-in outlive its sign-out ([revoke and rotate](#revoke-and-rotate)); they are revoked by
+subject or one by one. Tokens a third-party MCP client's session minted end with that
+session. A revoke with an issued-before cutoff judges each ancestor by its own `iat` and the
+person by the root's, so a child minted after the cutoff from an older token dies with it; a
+delegated token without aligned `parent_iats` is refused. `loom mint-token` signs with the key and is
 not a delegation.
 
 A delegated token is admitted by the person's grant, so that is the grant that matters:
@@ -1224,6 +1225,22 @@ the revocations with `GET /v1/admin/revocations`, narrowed to one subject with
 registered in such an org, or of one of the bot's agents, whether the row's key or its
 revoker names the bot; a revoked service account's row (`sa:<name>-<6 hex>`) names no org
 and is listed. `loom revoke-token --list` on the host lists every row.
+
+**Sign out of one token.** `POST /v1/auth/logout` with the token as its bearer signs that
+token out: the dashboard's **Sign out** sends it for a password sign-in's token and for a
+minted one opened with `/me#token=`. A token with no sign-in session is refused from then on
+until its own `exp` (the row lasts as long as the token, a year for a password sign-in),
+and the tokens made from it keep working; a sign-in session's token ends its session, as
+`/oauth/revoke` does. It answers 204, 401 for a missing or refused bearer, 409
+`PRECONDITION_FAILED` for a token with neither a `jti` nor a session, which no sign-out can
+end, and 503 with `Retry-After` while the server cannot judge the token or record the
+sign-out: retry then, since the token still works. `loom revoke-token --list` shows the row
+as `sign_out→<jti>`. `loom revoke-token --jti` differs: it ends the token and every token
+made from it.
+
+```bash
+curl -X POST -H "Authorization: Bearer $LOOM_TOKEN" https://loom.example.com/v1/auth/logout
+```
 
 Every process that verifies tokens keeps its own copy of the set, loaded at start-up and
 refreshed every `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS` (default 30 s), so a revocation

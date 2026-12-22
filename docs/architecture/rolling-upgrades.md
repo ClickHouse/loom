@@ -14464,6 +14464,23 @@ in ClickHouse as before.
      `tests/unit/test_source_freshness.py` the dating of a state N-1 wrote; the
      mixed-version gate does not check this rule.
 
+644. **A token's sign-out** (`POST /v1/auth/logout` and the revocation key
+     `revocation.SIGN_OUT_PREFIX`; no migration). N-1 serves no `/v1/auth/logout`: the
+     dashboard N serves sends a password sign-in's token, or a minted one, there, and when
+     the request reaches an N-1 replica it answers 404 and the token is only forgotten in the
+     browser, as N-1's own dashboard leaves it. The dashboard sends a sign-in session's token
+     to `/oauth/revoke`, which both builds serve, so that sign-out ends its session on
+     either. N-1 does not read the key (rule 18): a token N signed out still verifies on an
+     N-1 replica until none serves, and after a rollback until it expires or N serves again.
+     An operator ends such a token on every build with `loom revoke-token --jti`, which ends
+     the tokens made from it too. Under Postgres the key keeps its NUL prefix in a
+     `subject_or_jti` row, so N-1 reads it as it does under ClickHouse, a key no token
+     carries, and the table's `kind` check needs no new value. N writes no `jti`'s own row
+     for a sign-out, so the tokens made from a signed-out token keep working on both builds.
+     For a token it cannot judge yet (revocation list or keyring not loaded), N-1's
+     `/oauth/revoke` answers 200 and N's 503. `tests/unit/test_sign_out.py` checks N's side;
+     the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
