@@ -249,6 +249,38 @@ def test_the_row_of_a_dry_run_of_an_op_that_keeps_no_payload_is_built_without_it
     assert rows[0] == rows[1] == rows[2] and "_sha256" in rows[0]
 
 
+@pytest.mark.parametrize(
+    "held",
+    [
+        lambda secret: {"arguments": {"name": "eng", "credential": secret}},
+        lambda secret: {"name": "eng", "label": secret},
+    ],
+    ids=["under-another-name", "beside-the-operation"],
+)
+def test_the_row_of_a_dry_run_keeps_no_argument_the_dry_run_does_not_declare(
+    stored: Callable[[str, dict[str, Any]], dict[str, str]],
+    held: Callable[[str], dict[str, Any]],
+) -> None:
+    """Fails when the row of a `policy.check` call changes with an argument that op does
+    not declare: a judged call sent under another name than `args`, which no input model
+    reads, so its credential would be digested."""
+    own = {"org": "acme", "namespace": "team", "operation": "knowledge.source.rotate"}
+    short, longer = (stored("policy.check", {**own, **held(s)}) for s in (SHORT, LONG))
+    assert short == longer == stored("policy.check", own) and "_sha256" in short
+    assert SHORT not in str(short) and "label" not in short and "name" not in short
+
+
+def test_the_row_of_a_dry_run_whose_call_is_no_object_is_built_without_it(
+    stored: Callable[[str, dict[str, Any]], dict[str, str]],
+) -> None:
+    """Fails when the row of a `policy.check` call that names an op changes with an `args`
+    that is no object: the credential itself can be sent there."""
+    own = {"org": "acme", "namespace": "team", "operation": "knowledge.source.rotate"}
+    rows = [stored("policy.check", {**own, "args": sent}) for sent in (SHORT, LONG, [LONG])]
+    assert rows[0] == rows[1] == rows[2] == stored("policy.check", own)
+    assert "_sha256" in rows[0]
+
+
 def test_the_policy_gate_judges_a_call_by_the_map_without_its_credential() -> None:
     """Fails when the context a rule's leaves read (`$args._sha256`) changes with the
     credential of the call the gate judges."""

@@ -742,6 +742,17 @@ def read_args(raw: dict[Any, Any], model: type[BaseModel] | None) -> dict[Any, A
     }
 
 
+def declared_args(raw: dict[Any, Any], model: type[BaseModel]) -> dict[Any, Any]:
+    """`raw` without every argument `model` does not declare, the keys of `_ANY_OP_KEYS`
+    kept. For a call that holds another call (`policy.check`): what it sends under a name
+    its model does not declare can be that call, credential and all, and no model reads
+    it."""
+    known = known_fields(model, include_forbidden=True)
+    if known is None:
+        return raw
+    return {key: value for key, value in raw.items() if key in known or key in _ANY_OP_KEYS}
+
+
 def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
     """Return the bounded `args` map for one request's arguments.
 
