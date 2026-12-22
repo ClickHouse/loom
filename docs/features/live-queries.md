@@ -740,8 +740,9 @@ never a tool of its own.
 A fresh read of a stored document answers alike too. `loom_fetch` with `fresh` on a
 `context` connection, `knowledge.get` with `fresh` over HTTP and
 `agent.knowledge.get(uri, fresh=True)` read the document from its source at the time of
-the call and answer the same `fresh` state, `changed` flag and status, and the same live
-text once it changed
+the call and answer the same `fresh` state, `changed` flag, status, revision and title,
+before and after the document changes at its source. Over MCP, a copied document's
+revision and title are fenced as its other copied text is
 ([reading a document from its source now](knowledge.md#reading-a-document-from-its-source-now)).
 
 ## Where to use it

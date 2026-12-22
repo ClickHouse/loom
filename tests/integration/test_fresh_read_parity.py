@@ -2,7 +2,7 @@
 process against the stores: `loom_fetch` with `fresh` on the `context` listing and
 `agent.knowledge.get(uri, fresh=True)` give a synced page the same state, change flag and
 status, each read at the time of its own call. Once the page changes upstream, both say
-it changed and serve the same live text."""
+it changed and serve the same revision and title."""
 
 from __future__ import annotations
 
@@ -20,9 +20,9 @@ from tests.integration.fixtures_live import STORED, STORED_REVISION, fresh_item,
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
-MOVED = "The plan moved: the west wing opens first."
+MOVED = "Plan: the west wing opens first"
 # The fields of a fresh answer both surfaces carry alike; `read_at` is checked apart.
-COMPARED = ("state", "changed", "status", "revision", "text")
+COMPARED = ("state", "changed", "status", "revision", "title")
 
 
 def _compared(fresh: dict[str, Any]) -> dict[str, Any]:
@@ -73,21 +73,17 @@ async def test_a_fresh_read_answers_alike_on_mcp_and_the_sdk(
     mint_test_token: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Fails when the two surfaces answer a fresh read of the same page with another
-    state, change flag, status or live text, or a `read_at` outside the call."""
+    state, change flag, status, revision or title, or a `read_at` outside the call."""
     from server.clients import notion
 
     org, ns = unique_org("fresh-parity"), "fresh-parity"
-    upstream = {"edited": STORED_REVISION, "text": STORED}
+    upstream = {"edited": STORED_REVISION, "title": "Plan"}
 
     async def page(token: Any, asked: str) -> dict[str, Any]:
-        return {"last_edited_time": upstream["edited"], "properties": {}}
-
-    async def page_blocks(token: Any, asked: str, **_: Any) -> list[dict[str, Any]]:
-        text = upstream["text"]
-        return [{"type": "paragraph", "paragraph": {"rich_text": [{"plain_text": text}]}}]
+        title = {"type": "title", "title": [{"plain_text": upstream["title"]}]}
+        return {"last_edited_time": upstream["edited"], "properties": {"Name": title}}
 
     monkeypatch.setattr(notion, "page", page)
-    monkeypatch.setattr(notion, "page_blocks", page_blocks)
     async with fresh_item(mint_test_token, monkeypatch, org, ns) as (client, headers, uri):
         bearer = headers["Authorization"].removeprefix("Bearer ")
         answer_here(served_by(client), monkeypatch, tmp_path, token=bearer)
@@ -96,8 +92,8 @@ async def test_a_fresh_read_answers_alike_on_mcp_and_the_sdk(
         assert _compared(same["mcp"]) == _compared(same["python"])
         assert (same["mcp"]["state"], same["mcp"]["changed"]) == ("present", False)
 
-        upstream.update(edited="2026-03-01T09:00:00.000Z", text=MOVED)
+        upstream.update(edited="2026-03-01T09:00:00.000Z", title=MOVED)
         moved = await _both(client, bearer, org, ns, uri)
         assert _compared(moved["mcp"]) == _compared(moved["python"])
         assert (moved["mcp"]["state"], moved["mcp"]["changed"]) == ("present", True)
-        assert MOVED in moved["mcp"]["text"]
+        assert moved["mcp"]["title"] == MOVED
