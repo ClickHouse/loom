@@ -976,6 +976,111 @@ async def test_worker_counts_dependents_and_records_failures(monkeypatch) -> Non
 
 
 @pytest.mark.asyncio
+async def test_a_commit_records_each_round_before_it_writes_and_the_step_runs_from_it(
+    monkeypatch,
+) -> None:
+    """Each round's paths are recorded (`dependents.OWED_KEY`) before the round writes
+    them, the step's delta is what the rows say changed since, and the record is cleared
+    only once the step has run: a failed step keeps it for the next step or reconcile."""
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index import pass_commit as ingest_commit
+    from server.code.app.index import round_reads
+
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    monkeypatch.setattr(settings, "code_closure_repair_enabled", True)
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    repo = _Repo()
+    repo.symbols = {"src/a.cpp": [{"name": "kept", "symbol_id": "idK"}]}
+    seen: list[tuple[str, dict[str, Any]]] = []
+
+    class _Reads:
+        hits = misses = 0
+
+        def __init__(self, *a: Any, **k: Any) -> None:
+            return None
+
+        async def prefetch(self, *a: Any, **k: Any) -> None:
+            return None
+
+        async def flush(self) -> None:
+            return None
+
+    async def nothing(*a: Any, **k: Any) -> None:
+        return None
+
+    async def write_round(reads, org, ns, sha, round_entries, sources, **kw) -> None:
+        for e in round_entries:
+            seen.append((e.path, _owed(repo)))  # what the record held when the write began
+            if e.path == "src/a.cpp":
+                repo.symbols[e.path] = [
+                    {"name": "kept", "symbol_id": "idK"},
+                    {"name": "added", "symbol_id": "idA"},
+                ]
+            kw["changed_paths"].append(e.path)
+
+    class _Git:
+        @staticmethod
+        async def show_file(git_dir, sha, path, max_bytes=0):
+            return b"int x;"
+
+    monkeypatch.setattr(round_reads, "RoundReads", _Reads)
+    monkeypatch.setattr(ingest_commit, "_prefetch_round_models", nothing)
+    monkeypatch.setattr(ingest_commit, "_ingest_round_files", write_round)
+    entries = [SimpleNamespace(path=p, status="M") for p in ("src/a.cpp", "src/b.cpp")]
+    result = ingest_budget.CodeIngestResult()
+    owed: dict[str, Any] = {}
+    await ingest_commit._ingest_commit_files(
+        repo,
+        "o",
+        "n",
+        "/g",
+        SHA,
+        entries,
+        embedder=None,
+        llm=None,
+        describe=False,
+        embed_reuse_from="",
+        denylist=Denylist(),
+        result=result,
+        gitrepo=_Git,
+        ingest_file=object(),
+        tombstone_file=object(),
+        owed=owed,
+    )
+    assert seen == [
+        ("src/a.cpp", {"src/a.cpp": [["kept", "idK"]]}),
+        ("src/b.cpp", {"src/a.cpp": [["kept", "idK"]], "src/b.cpp": []}),
+    ]
+
+    async def fail(*a, **k):
+        raise RuntimeError("ch down")
+
+    step = {
+        "embedding_model": "m",
+        "gitrepo": _Git,
+        "ingest_file": object(),
+        "denylist": Denylist(),
+        "result": result,
+    }
+    with patch("server.code.app.index.dependents.run_for_commit", new=fail):
+        await ingest_commit._resolve_owed(repo, "o", "n", "/g", SHA, owed, **step)
+    assert result.errors == [f"{SHA[:12]} dependents: RuntimeError: ch down"]
+    assert _owed(repo) == owed, "the failed step keeps the record"
+
+    got: dict[str, Any] = {}
+
+    async def fake_run(repo, org, ns, **kw):
+        got.update(kw)
+        return None, None
+
+    with patch("server.code.app.index.dependents.run_for_commit", new=fake_run):
+        await ingest_commit._resolve_owed(repo, "o", "n", "/g", SHA, owed, **step)
+    assert got["delta"].names_added == {"added"} and got["delta"].names_removed == set()
+    assert got["delta"].touched_paths == {"src/a.cpp", "src/b.cpp"}
+    assert _owed(repo) == {}, "cleared once the step has run"
+
+
+@pytest.mark.asyncio
 async def test_reconcile_drains_the_queue_inside_the_heal_budget(monkeypatch) -> None:
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget as ingest_budget

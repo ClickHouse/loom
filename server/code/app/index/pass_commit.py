@@ -72,6 +72,11 @@ async def _ingest_commit(
         )
         entries = entries[: settings.code_ingest_max_files_per_commit]
 
+    owed = None
+    if settings.code_ingest_dependents_enabled or settings.code_closure_repair_enabled:
+        from server.code.app.index.dependents import read_owed
+
+        owed = await read_owed(repo, org, ns)
     changed_paths, changed_symbols, file_stats, done = await _ingest_commit_files(
         repo,
         org,
@@ -91,22 +96,23 @@ async def _ingest_commit(
         skip=skip,
         clock=clock,
         on_round=on_round,
+        owed=owed,
     )
 
-    await resolve_dependents(
-        repo,
-        org,
-        ns,
-        git_dir,
-        sha,
-        file_stats,
-        set(changed_paths),
-        embedding_model=embedder.model_name,
-        gitrepo=gitrepo,
-        ingest_file=ingest_file,
-        denylist=denylist,
-        result=result,
-    )
+    if owed:
+        await _resolve_owed(
+            repo,
+            org,
+            ns,
+            git_dir,
+            sha,
+            owed,
+            embedding_model=embedder.model_name,
+            gitrepo=gitrepo,
+            ingest_file=ingest_file,
+            denylist=denylist,
+            result=result,
+        )
     await _refresh_unit_risk(
         repo, org, ns, embedder.model_name, sha, changed_paths, file_stats, result
     )
@@ -184,6 +190,7 @@ async def _ingest_commit_files(
     skip: int = 0,
     clock: Any = None,
     on_round: Any = None,
+    owed: dict[str, Any] | None = None,
 ) -> tuple[list[str], list[dict[str, Any]], list[Any], int]:
     """The commit's files, in rounds: each round's per-file
     resolution reads are answered from two round-wide statements; the order
@@ -193,7 +200,8 @@ async def _ingest_commit_files(
     commit's files are durable. The first `skip` files landed
     in an earlier pass; a round starts only if `clock` says it can finish
     before the pass deadline, so the pass stops between rounds (each flushed)
-    and never dies holding unsaved work."""
+    and never dies holding unsaved work. With `owed`, each round's paths are
+    recorded there (`reconcile.owe_symbols`) before the round writes them."""
     from server.code.app.index.round_reads import RoundReads, round_size, rounds
 
     changed_paths: list[str] = []
@@ -219,6 +227,10 @@ async def _ingest_commit_files(
                     continue
                 if src is not None:
                     sources[entry.path] = src
+        if owed is not None:
+            from server.code.app.index.reconcile import owe_symbols
+
+            await owe_symbols(repo, org, ns, owed, [e.path for e in round_entries])
         reads = RoundReads(repo, org, ns)
         rules = denylist if denylist is not None else default_denylist()
         if size > 0:
@@ -472,6 +484,34 @@ async def _brief_after_pack(
         result.briefs_failed += 1
         why = f"not done in {left:.0f} s" if cut.expired() else e
         logger.warning("code_ingest: review brief for PR %s failed: %s", pr_number, why)
+
+
+async def _resolve_owed(
+    repo: Any,
+    org: str,
+    ns: str,
+    git_dir: str,
+    sha: str,
+    owed: dict[str, Any],
+    **step: Any,
+) -> None:
+    """The commit's dependents step from `owed`, the `dependents.OWED_KEY` record its
+    rounds wrote before their writes (and whatever an earlier step left): the delta is
+    what the rows say changed since, as the reconcile's `resolve_owed_dependents` takes
+    it, so a worker that died after the writes, a commit sliced across passes and a
+    failed step all leave the record for the next step or reconcile to run. It is
+    cleared once the step has run."""
+    from server.code.app.index.dependents import settle_owed
+    from server.code.app.index.reconcile import changes_since, symbol_keys
+
+    now = await symbol_keys(repo, org, ns, list(owed))
+    try:
+        await resolve_dependents(
+            repo, org, ns, git_dir, sha, changes_since(owed, now), set(owed), **step, reraise=True
+        )
+    except Exception:  # noqa: BLE001 — recorded in result.errors; the record stays
+        return
+    await settle_owed(repo, org, ns, owed)
 
 
 async def resolve_dependents(
