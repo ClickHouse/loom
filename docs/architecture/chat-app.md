@@ -39,9 +39,15 @@ turn id absorbs the redelivery. Acknowledging first would lose the question when
 write fails.
 
 An event starts no turn, and is acknowledged at once, when it is not a mention, a direct
-message or a follow-up in a thread, when a bot posted it, or when it is a system message
-(any subtype but a plain message, a file share or a thread reply also sent to the
-channel).
+message or a follow-up in a thread, when a bot posted it, or when it is a system message.
+The adapter maps its platform's message subtypes to neutral ones: `""` for a plain
+message, `file` for one with a file and `broadcast_reply` for a thread reply also sent to
+the conversation. Any other subtype is a system message.
+
+Every turn row carries the adapter's name as its platform, the name `chat-app forget`
+deletes by: an event that names another platform is logged as `event_refused` and
+acknowledged without a turn, and a replica refuses to start an adapter that names itself
+other than `platform.adapter`.
 
 ## Lifecycle
 
@@ -113,12 +119,12 @@ Every post carries the metadata `{type: "loom_answer", run_id, turn_id, part}`, 
 `part` `answer` for the answer and `note` for any other sentence, and is recorded in the
 turn's `marks.posted`.
 
-A turn picked with more than one attempt first asks the platform for the answer posts of
-the turn at the answer target (`Adapter.find_post`, posts whose `part` is `answer`
-only). When one exists, an earlier attempt posted the answer before it could settle: the
-turn settles `posted` with the reason `found_post`, records the posts, and asks Loom
-nothing. This runs before the admission check, in either pass. A note is never taken for
-the answer.
+A turn picked with more than one attempt, or handed back by a drain, first asks the
+platform for the answer posts of the turn at the answer target (`Adapter.find_post`,
+posts whose `part` is `answer` only). When one exists, an earlier attempt posted the
+answer before it could settle: the turn settles `posted` with the reason `found_post`,
+records the posts, and asks Loom nothing. This runs before the admission check, in
+either pass. A note is never taken for the answer.
 
 Each question carries the turn id as its turn key (`loom.turn_key`; see
 [turn keys](assistant.md#turn-keys)), so Loom runs one answer per turn whichever replica
@@ -149,7 +155,7 @@ the store closes.
 | Mode     | Chosen by                                                  | Replicas    | Notes                                                                                                                                                                                                                            |
 | -------- | ---------------------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Postgres | `store.dsn_file` names a file holding the DSN              | two or more | a pool of `limits.inflight_per_replica` + 4 connections; the DSN is read at start; a connection error is `StoreUnavailable`                                                                                                      |
-| Embedded | no `store.dsn_file`; the SQLite file `store.embedded_file` | exactly one | one connection on one worker thread; each call is one `BEGIN IMMEDIATE` transaction; WAL with `synchronous=FULL`; times are fixed-width ISO-8601 UTC text, so comparing them as strings compares the times; SQLite 3.35 or later |
+| Embedded | no `store.dsn_file`; the SQLite file `store.embedded_file` | exactly one | one connection on one worker thread; each call is one `BEGIN IMMEDIATE` transaction; WAL with `synchronous=FULL`; times are fixed-width ISO-8601 UTC text, so comparing them as strings compares the times; SQLite 3.37 or later |
 
 A store's tables come from the numbered files under
 `chat_app/loom_chat_app/store/migrations/<backend>/`. At start a replica applies each

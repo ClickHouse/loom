@@ -39,8 +39,11 @@ value from the file. The codes are `unreadable`, `not_a_mapping`, `duplicate_key
 | `limits.inflight_per_replica` | 8 (1–256)                    | turns one replica runs at once in each pass                                                   |
 
 The credential is exactly one of `loom.client_id` with `loom.key_file`, or
-`loom.token_file`. Files the config names must exist when it loads, and are read when
-used, so a rotated secret is picked up.
+`loom.token_file`, and it is the only one the app sends: no `LOOM_API_KEY`, `loom login`
+session or other credential of the host is read. Files the config names must exist when
+it loads, and are read when used, so a rotated secret is picked up. While the token file
+is empty or missing, the app keeps the token it last read, and asks nothing before the
+first one.
 
 ```yaml
 loom:

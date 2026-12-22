@@ -26,8 +26,10 @@ The package ships `py.typed` and passes `mypy --strict`.
 
 ## Credentials
 
-The constructor's `profile` names a `loom login` session and its server.
-Otherwise its `base_url` and `api_key` win, and the SDK reads `LOOM_BASE_URL`
+A login the constructor gets as `auth` (`MachineLogin` or `StoredLogin`) is the only
+credential, for `base_url`, else `LOOM_BASE_URL`, else localhost. Otherwise its
+`profile` names a `loom login` session and its server; without either, its `base_url`
+and `api_key` win, and the SDK reads `LOOM_BASE_URL`
 (default `http://localhost:7777`), then `LOOM_API_KEY`, then a bot's
 `LOOM_CLIENT_ID` with its key or workload token (`loom.machine`, tokens of an
 hour, or the bot's shorter maximum, that it renews itself; with `LOOM_DPOP=1` bound to a

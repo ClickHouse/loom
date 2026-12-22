@@ -3,7 +3,8 @@
 A turn key whose answer completed is answered 409 `completed`, one an open stream holds
 409 `running`; any other key is held while the contract's `ok` stream replays. The stream
 waits after its text until the key's gate or the global gate opens. A disconnect
-releases the key, and the stream's end marks it completed.
+releases the key, and the stream's end marks it completed. A bot signs in at the fake's
+token endpoint, which issues a token to any client assertion and records it.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import json
 import socket
 import threading
 import time
+import urllib.parse
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -48,6 +50,8 @@ class FakeLoom:
         self.answers: dict[str, str] = {}  # question -> the answer text to send instead
         self.errors: dict[str, tuple[int, dict[str, Any]]] = {}  # question -> status, detail
         self.requests: list[str] = []  # the turn key of each request, in order
+        self.bearers: list[str] = []  # the Authorization header of each request, in order
+        self.token_forms: list[dict[str, str]] = []  # each token request's form
         self.questions: list[str] = []
         self.completions: Counter[str] = Counter()
         self.disconnects: Counter[str] = Counter()
@@ -104,6 +108,7 @@ class FakeLoom:
         request_id = request.headers.get("X-Request-Id", "")
         with self._lock:
             self.requests.append(key)
+            self.bearers.append(request.headers.get("Authorization", ""))
             self.questions.append(question)
         if question in self.errors:
             status, detail = self.errors[question]
@@ -157,9 +162,23 @@ class FakeLoom:
         finally:
             self._end(key, completed=completed)
 
+    async def _metadata(self, request: Request) -> Response:
+        return JSONResponse({"issuer": self.url, "token_endpoint": f"{self.url}/oauth/token"})
+
+    async def _token(self, request: Request) -> Response:
+        form = dict(urllib.parse.parse_qsl((await request.body()).decode()))
+        with self._lock:
+            self.token_forms.append(form)
+            issued = f"bot-token-{len(self.token_forms)}"
+        return JSONResponse({"access_token": issued, "token_type": "Bearer", "expires_in": 3600})
+
     def start(self) -> FakeLoom:
         app = Starlette(
-            routes=[Route("/v1/assistant/chat/completions", self._chat, methods=["POST"])]
+            routes=[
+                Route("/v1/assistant/chat/completions", self._chat, methods=["POST"]),
+                Route("/.well-known/oauth-authorization-server", self._metadata),
+                Route("/oauth/token", self._token, methods=["POST"]),
+            ]
         )
         sock = socket.socket()
         sock.bind(("127.0.0.1", 0))

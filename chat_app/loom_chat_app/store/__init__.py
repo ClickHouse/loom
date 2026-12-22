@@ -21,7 +21,7 @@ def migration_files(backend: str) -> list[tuple[int, str]]:
 
 def for_config(cfg: ChatAppConfig) -> Store:
     """Postgres when the config names a DSN file, else the embedded file."""
-    # Imported here: each backend module imports `migrations` from this package.
+    # Imported here: each backend module imports `migration_files` from this package.
     from loom_chat_app.store.embedded import EmbeddedStore
     from loom_chat_app.store.postgres import PostgresStore
 

@@ -8,7 +8,7 @@ import uuid
 
 from loom_chat_app import adapters, intake, logs, store
 from loom_chat_app.admission import Admission
-from loom_chat_app.config import ChatAppConfig
+from loom_chat_app.config import ChatAppConfig, ConfigError
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.loom_client import LoomClient
 from loom_chat_app.scheduler import Scheduler
@@ -19,6 +19,12 @@ async def main(cfg: ChatAppConfig) -> None:
     flight get `shutdown_grace_s` to end, and the rest go back to the store."""
     holder = uuid.uuid4().hex  # this process's leases
     adapter = adapters.load(cfg.platform.adapter)(cfg)
+    if adapter.name != cfg.platform.adapter:
+        # Turn rows carry the adapter's name, and `chat-app forget` deletes by the
+        # configured one: the two must agree.
+        raise ConfigError(
+            "unknown_adapter", "platform.adapter", "the adapter names itself otherwise"
+        )
     turns = store.for_config(cfg)
     await turns.open()
     loom = LoomClient(cfg.loom)

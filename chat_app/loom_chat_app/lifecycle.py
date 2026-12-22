@@ -1,7 +1,7 @@
 """One turn's pass: the admission pass checks it, the answering pass asks Loom and posts.
 
-A turn picked again after a lost lease first looks for the answer an earlier attempt
-posted, and settles from it instead of asking again. Every post goes through
+A turn picked again after a lost lease or a drain first looks for the answer an earlier
+attempt posted, and settles from it instead of asking again. Every post goes through
 `Runner.post`, which fences the lease first: a replica whose lease another one took posts
 nothing.
 """
@@ -24,6 +24,9 @@ Part = Literal["answer", "progress", "stopped", "note", "chart", "pointer"]
 # Posted where the answer would go when Loom completed the answer but no post of it is
 # found. Not `typing.Final`: `loom_client.Final` is imported here.
 LOST_ANSWER = "I lost this answer while posting it; please ask again. Request {request_id}."
+# The reason a drain hands a turn back with. Its attempt is not counted, but it may have
+# posted the answer before the drain cancelled it.
+DRAINED = "drained"
 
 
 class LeaseLost(Exception):
@@ -77,7 +80,7 @@ class Runner:
                     turn,
                     "admitted" if turn.was == "admitted" else "stored",
                     counted=False,
-                    reason="drained",
+                    reason=DRAINED,
                     delay_s=0,
                 )
             )
@@ -89,7 +92,7 @@ class Runner:
     async def _attempt(self, turn: Turn) -> None:
         # An earlier attempt may have posted the answer: settle from it, in either pass,
         # before any check or note.
-        if turn.attempts > 1 and await self._resume(turn):
+        if (turn.attempts > 1 or turn.reason == DRAINED) and await self._resume(turn):
             return
         if turn.was == "stored":
             await self._admit(turn)

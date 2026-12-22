@@ -2,11 +2,22 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from conftest import T0, Backend
-from loom_chat_app.store.base import POSTED_MAX, NewTurn, Store, Turn, posted_item, turn_id
+from loom_chat_app.store.base import (
+    POSTED_MAX,
+    NewTurn,
+    Store,
+    StoreUnavailable,
+    Turn,
+    posted_item,
+    turn_id,
+)
+from loom_chat_app.store.embedded import EmbeddedStore
 
 TTL = 30
 
@@ -279,3 +290,12 @@ async def test_counts_report_states_and_the_oldest_due_wait(store: Store, backen
     counts = await store.counts()
     assert dict(counts.by_state) == {"admitted": 1, "stored": 1}
     assert counts.oldest_due_s >= 9
+
+
+async def test_the_embedded_store_refuses_a_sqlite_without_strict_tables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 36, 0))
+    with pytest.raises(StoreUnavailable, match="embedded_sqlite_too_old"):
+        await EmbeddedStore(tmp_path / "turns.db").open()
+    assert not (tmp_path / "turns.db").exists()

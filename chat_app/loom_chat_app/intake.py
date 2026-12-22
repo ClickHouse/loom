@@ -9,8 +9,10 @@ from loom_chat_app import logs, metrics
 from loom_chat_app.adapters.base import Adapter, PlatformEvent
 from loom_chat_app.store.base import EventKind, NewTurn, Store, StoreUnavailable, turn_id
 
-# A plain message, one with a file, and a thread reply also sent to the channel.
-KEPT_SUBTYPES: Final = frozenset({"", "file_share", "thread_broadcast"})
+# The subtypes of a message that asks, in the neutral names an adapter maps its
+# platform's to: a plain message, one with a file, and a thread reply also sent to the
+# conversation. Any other subtype is a system message.
+KEPT_SUBTYPES: Final = frozenset({"", "file", "broadcast_reply"})
 
 
 def skipped(e: PlatformEvent) -> bool:
@@ -27,6 +29,12 @@ async def take(e: PlatformEvent, store: Store, adapter: Adapter, wake: Callable[
     """Store the event's turn, then ack it. A store failure raises before the ack, so the
     platform redelivers the event, and the turn id absorbs the redelivery."""
     if skipped(e):
+        await adapter.ack(e)
+        return
+    if e.platform != adapter.name:
+        # Every row carries the adapter's name, which `chat-app forget` deletes by: a row
+        # under another name could not be forgotten. Redelivery cannot change the name.
+        logs.error("event_refused", reason="platform_mismatch")
         await adapter.ack(e)
         return
     new = NewTurn(

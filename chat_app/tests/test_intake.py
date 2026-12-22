@@ -1,0 +1,65 @@
+"""Which events start a turn, and that every turn carries the configured platform's name."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import replace
+from typing import Any
+
+import pytest
+from conftest import ask
+from loom_chat_app import adapters, app, intake
+from loom_chat_app.adapters.testing import MemoryPlatform
+from loom_chat_app.config import ChatAppConfig, ConfigError
+from loom_chat_app.store.base import Store, turn_id
+
+embedded = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
+
+
+async def stored(store: Store, platform: str = "testing") -> bool:
+    return await store.turn(turn_id(platform, "workspace-1", "channel-1", "m1")) is not None
+
+
+@embedded
+@pytest.mark.parametrize("subtype", ["", "file", "broadcast_reply"])
+async def test_a_question_of_a_kept_subtype_is_stored_then_acked(
+    store: Store, platform: MemoryPlatform, subtype: str
+) -> None:
+    event = replace(ask(platform, "m1"), subtype=subtype)
+    await intake.take(event, store, platform, lambda: None)
+    assert await stored(store)
+    assert platform.acks == [event]
+
+
+@embedded
+@pytest.mark.parametrize(
+    "change", [{"subtype": "member_joined"}, {"from_bot": True}, {"kind": "edit"}]
+)
+async def test_an_event_that_asks_nothing_is_acked_without_a_turn(
+    store: Store, platform: MemoryPlatform, change: dict[str, Any]
+) -> None:
+    event = replace(ask(platform, "m1"), **change)
+    await intake.take(event, store, platform, lambda: None)
+    assert not await stored(store)
+    assert platform.acks == [event]
+
+
+@embedded
+async def test_an_event_naming_another_platform_is_refused(
+    store: Store, platform: MemoryPlatform, capsys: pytest.CaptureFixture[str]
+) -> None:
+    event = replace(ask(platform, "m1"), platform="elsewhere")
+    await intake.take(event, store, platform, lambda: None)
+    assert not await stored(store, "elsewhere")
+    assert platform.acks == [event]
+    assert '"event": "event_refused", "reason": "platform_mismatch"' in capsys.readouterr().err
+
+
+async def test_a_replica_refuses_an_adapter_that_names_itself_otherwise(
+    make_config: Callable[..., ChatAppConfig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(
+        adapters._FACTORIES, "testing", lambda cfg: MemoryPlatform(name="elsewhere")
+    )
+    with pytest.raises(ConfigError, match="unknown_adapter at platform.adapter"):
+        await app.main(make_config())

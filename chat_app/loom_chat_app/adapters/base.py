@@ -56,7 +56,9 @@ class PlatformEvent:
     requester: str
     posted_at: datetime
     from_bot: bool
-    subtype: str  # "" for a plain message
+    # "" for a plain message, "file" for one with a file, "broadcast_reply" for a thread
+    # reply also sent to the conversation; any other value is a system message.
+    subtype: str
     delivery_tag: str  # what `ack` needs
 
     @property

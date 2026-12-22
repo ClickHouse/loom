@@ -101,14 +101,21 @@ class LoomFailure(Exception):
             retry_after_s=float(retry_after) if retry_after else None,
             run_id=text("run_id"),
             # Status 0: no answer came, or the stream ended before its end. The answer
-            # may run once more; at the attempt limit the turn is dead-lettered.
-            retryable=e.retryable or e.status == 0,
+            # may run once more; at the attempt limit the turn is dead-lettered. A
+            # refusal of the app's own credential before any request (`auth`) is not
+            # retried: another attempt sends the same credential.
+            retryable=e.retryable or (e.status == 0 and e.category != "auth"),
         )
 
     @classmethod
     def empty(cls, req: AskRequest) -> LoomFailure:
         """The stream ended with no answer and no error."""
         return cls("NO_ANSWER", status=0, request_id=req.request_id, retryable=True)
+
+    @classmethod
+    def no_token(cls, req: AskRequest) -> LoomFailure:
+        """The token file has held no token since the app started; nothing was sent."""
+        return cls("NO_TOKEN", status=0, request_id=req.request_id, retryable=True)
 
 
 class LoomClient:
@@ -121,21 +128,15 @@ class LoomClient:
             else None
         )
         self._token_seen: tuple[int, int, int] | None = None
-        self._agent = self._build_agent(self._token_changed())
+        # A token file's agent is built at the first question that finds a token.
+        self._agent = self._build_agent(None) if self._login is not None else None
         # Streams open on each agent: an agent replaced by a new token closes after its last.
         self._streams: dict[loom.Agent, int] = {}
 
     def _build_agent(self, bearer: str | None) -> loom.Agent:
+        """An agent on the bot's login, else on `bearer`, which is never blank. Either is
+        the one credential: the SDK reads no other, as it would after a blank bearer."""
         cfg = self._cfg
-        if self._login is not None:
-            return loom.Agent(
-                cfg.org,
-                cfg.namespace,
-                AGENT_NAME,
-                base_url=str(cfg.url),
-                consumer=cfg.consumer,
-                auth=self._login,
-            )
         return loom.Agent(
             cfg.org,
             cfg.namespace,
@@ -143,29 +144,40 @@ class LoomClient:
             base_url=str(cfg.url),
             consumer=cfg.consumer,
             api_key=bearer,
+            auth=self._login,
         )
 
     def _token_changed(self) -> str | None:
-        """The token file's bearer when the file changed since it was last read."""
+        """The token file's new bearer, when the file changed since it last held one.
+        An empty or missing file, as a rotation leaves it for a moment, holds none: the
+        agent keeps the token it has, and the file is read again at the next question."""
         path = self._cfg.token_file
         if path is None:
             return None
-        stat = path.stat()
-        seen = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
-        if seen == self._token_seen:
+        try:
+            stat = path.stat()
+            seen = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+            if seen == self._token_seen:
+                return None
+            bearer = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+        if not bearer:
             return None
         self._token_seen = seen
-        return path.read_text(encoding="utf-8").strip()
+        return bearer
 
     @contextlib.asynccontextmanager
-    async def _agent_now(self) -> AsyncIterator[loom.Agent]:
+    async def _agent_now(self, req: AskRequest) -> AsyncIterator[loom.Agent]:
         """The agent on the current credential, rebuilt when the token file changed."""
         bearer = self._token_changed()
         if bearer is not None:
             retired, self._agent = self._agent, self._build_agent(bearer)
-            if retired not in self._streams:
+            if retired is not None and retired not in self._streams:
                 await retired.close()
         agent = self._agent
+        if agent is None:
+            raise LoomFailure.no_token(req)
         self._streams[agent] = self._streams.get(agent, 0) + 1
         try:
             yield agent
@@ -179,7 +191,7 @@ class LoomClient:
     async def answer(self, req: AskRequest) -> AsyncIterator[Final]:
         """The answer to `req`, once it ended. A cancelled caller closes the stream,
         and Loom then releases the turn key."""
-        async with self._agent_now() as agent:
+        async with self._agent_now(req) as agent:
             try:
                 async for event in agent.assistant.stream(
                     req.question,
@@ -202,4 +214,5 @@ class LoomClient:
                 raise LoomFailure.of(e, req) from e
 
     async def close(self) -> None:
-        await self._agent.close()
+        if self._agent is not None:
+            await self._agent.close()

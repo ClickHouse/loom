@@ -37,15 +37,14 @@ _TIME_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 _TIME_COLUMNS = frozenset(
     {"posted_at", "next_attempt_at", "queued_since", "lease_until", "created_at", "updated_at"}
 )
-# RETURNING needs 3.35.
-_SQLITE_MIN = (3, 35)
+# STRICT tables need 3.37 (RETURNING, 3.35).
+_SQLITE_MIN = (3, 37)
 # The file cannot be reached or written. Any other error, such as a statement SQLite
 # refuses, is a fault of this build and is raised as it is.
 _UNAVAILABLE_CODES = frozenset(
     {
         sqlite3.SQLITE_BUSY,
         sqlite3.SQLITE_LOCKED,
-        sqlite3.SQLITE_NOMEM,
         sqlite3.SQLITE_READONLY,
         sqlite3.SQLITE_IOERR,
         sqlite3.SQLITE_FULL,

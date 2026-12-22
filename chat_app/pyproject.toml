@@ -6,7 +6,7 @@ requires-python = ">=3.12"
 license = { text = "Apache-2.0" }
 dependencies = [
   "asyncpg>=0.30",
-  "clickhouse-loom>=1.4",
+  "clickhouse-loom[machine]>=1.4",
   "opentelemetry-api>=1.45.2",
   "pydantic>=2.9",
   "pyyaml>=6.0",
