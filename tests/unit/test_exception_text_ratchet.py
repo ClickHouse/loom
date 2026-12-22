@@ -112,6 +112,10 @@ BASELINE = {
     "server/insights/app/ops.py": 1,
     "server/insights/app/provider_validation.py": 3,
     "server/insights/store/deploy_delta.py": 1,
+    # A contract change's refusal (`ChoiceRefused`), Loom-written: it names the data set and
+    # rung the caller sent and the source's declared sets, terms and bounds, which the
+    # admin who sent the change reads on the source.
+    "server/knowledge/app/contract_admin.py": 1,
     "server/knowledge/app/conversations.py": 1,
     "server/knowledge/app/document_checks.py": 2,
     "server/knowledge/app/download_routes.py": 2,
