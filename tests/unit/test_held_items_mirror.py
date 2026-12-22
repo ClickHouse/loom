@@ -146,11 +146,12 @@ async def test_a_held_preview_masks_values_in_the_turn_map_too(
 
 
 @pytest.mark.parametrize("date", ["2026-11-03T14:00:00+00:00", "not a date"])
+@pytest.mark.parametrize("as_text", [False, True])
 async def test_a_preview_keeps_the_source_time_when_the_map_has_not_arrived(
-    world: World, monkeypatch: pytest.MonkeyPatch, date: str
+    world: World, monkeypatch: pytest.MonkeyPatch, date: str, as_text: bool
 ) -> None:
-    meta = json.dumps({"source_kind": "slack", "source_modified_at": date})
-    world.labels = {URI: {"revision": 2, "metadata": meta}}
+    meta = {"source_kind": "slack", "source_modified_at": date}
+    world.labels = {URI: {"revision": 2, "metadata": json.dumps(meta) if as_text else meta}}
     world.pages = [[row(first_start=0)]]
 
     async def maps(org: str, keys: Any) -> Any:

@@ -52,13 +52,13 @@ class ItemFacts:
     recording_files: int
 
 
-def _metadata(head: dict[str, Any]) -> dict[str, Any]:
+def head_metadata(head: dict[str, Any]) -> dict[str, Any]:
     raw = head.get("metadata")
     return raw if isinstance(raw, dict) else json_object(str(raw or ""))
 
 
 def _facts(uri: str, head: dict[str, Any], turn: dict[str, Any] | None) -> ItemFacts:
-    metadata = _metadata(head)
+    metadata = head_metadata(head)
     link, _date = source_fields.served(metadata.get(source_fields.LINK_KEY), None)
     turn = turn or {}
     return ItemFacts(
@@ -92,7 +92,7 @@ async def item_facts(org: str, namespace: str, uris: Sequence[str]) -> dict[str,
         uri: source
         for uri, f in facts.items()
         if f.recording_link
-        and (source := link_source_of(namespace, _metadata(heads[uri]))) is not None
+        and (source := link_source_of(namespace, head_metadata(heads[uri]))) is not None
     }
     allowed = await discussion_hits.links_allowed(org, gated.values()) if gated else frozenset()
     for uri, source in gated.items():
@@ -136,4 +136,11 @@ async def document_origins(
     }
 
 
-__all__ = ["ItemFacts", "document_origins", "item_facts", "turn_maps", "turn_texts"]
+__all__ = [
+    "ItemFacts",
+    "document_origins",
+    "head_metadata",
+    "item_facts",
+    "turn_maps",
+    "turn_texts",
+]

@@ -243,7 +243,7 @@ def _preview_span(
     home: str, item: HeldItemOut, head: dict[str, Any], row: dict[str, Any]
 ) -> discussion.CitedSpan | None:
     """Place the first placeholder's window before masking changes its length."""
-    metadata = domain.json_object(head.get("metadata") or "")
+    metadata = discussion_reads.head_metadata(head)
     kind = discussion.discussion_kind(metadata)
     if not kind:
         return None
