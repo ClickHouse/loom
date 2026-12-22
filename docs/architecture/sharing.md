@@ -324,8 +324,8 @@ admits two people: after a failed grant the link opens again only when no grant 
 above its role stands, so a failure after the grant row landed (a lost reply, a step
 after the write) leaves it used. A higher role the caller holds already stands. Its
 accepter opening the link again, as after a reply that was lost, is answered the role
-they hold now and writes nothing, while that role is at least the invitation's, even
-after an admin cancelled the used link. Once the namespace is deleted it is answered as
+they hold now, writes no grant and leaves the op's audit row, while that role is at
+least the invitation's, even after an admin cancelled the used link. Once the namespace is deleted it is answered as
 gone, as a first accept is. A lower role or none is answered as used: the grant failed
 and the link could not be reopened, or it was lowered or revoked since. So is a retry
 that lands while the first accept's grant is still being written, as the grant runs in

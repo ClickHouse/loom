@@ -180,7 +180,7 @@ grants_accept_invite = Operation(
     input_model=GrantsAcceptInviteInput,
     output_model=GrantsAcceptInviteOutput,
     handler=handle_grants_accept_invite,
-    # A second call by its accepter is answered the role they hold, writing nothing,
+    # A second call by its accepter is answered the role they hold, writing no grant,
     # while it is at least the link's, else 404; anyone else's finds the link used and
     # answers 404.
     idempotent=False,

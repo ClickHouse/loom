@@ -14479,11 +14479,12 @@ in ClickHouse as before.
      on N and is 409 `IDEMPOTENT_CONFLICT` on N-1. Those answers of N-1 are for a key
      whose first call reached N-1: a first call on N leaves no claim and no answer, so a
      duplicate or a repeat of it that reaches N-1 runs the handler there, and N-1 stores
-     that call's answer for 24 hours. By default no SDK resends the op
+     that call's answer for 24 hours when it succeeds. By default no SDK resends the op
      after a timeout, as it is not idempotent. Under a policy that resends after every
-     timeout, the Python SDK's resend carries the call's key: N-1 answers it 503
-     `IDEMPOTENT_IN_PROGRESS` or the stored answer, and N runs the handler. An answer
-     N-1 stored expires unread once every replica runs N, and a rollback needs no step.
+     timeout, the Python SDK's resend carries the call's key: where the first attempt
+     reached N-1, N-1 answers it 503 `IDEMPOTENT_IN_PROGRESS` or the stored answer, and
+     N runs the handler. An answer N-1 stored expires unread once every replica runs N,
+     and a rollback needs no step.
      `tests/unit/test_replay_handler_checks.py` and
      `tests/unit/test_idempotency_no_replay_ops.py` check N's side, and the
      mixed-version gate does not check this rule.
