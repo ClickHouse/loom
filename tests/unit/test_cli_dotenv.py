@@ -202,9 +202,8 @@ def cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(tmp_path)
     # The loader writes os.environ itself. setenv first, so monkeypatch records
     # each name's state before the test and restores it after, whatever the
-    # loader added (delenv of an absent name records nothing). A shell's
-    # PYTHON_DOTENV_DISABLED would turn the copy off.
-    for k in ("LOOM_ENV_FILE", "ZZ_DOTENV_A", "ZZ_DOTENV_B", "PYTHON_DOTENV_DISABLED"):
+    # loader added (delenv of an absent name records nothing).
+    for k in ("LOOM_ENV_FILE", "ZZ_DOTENV_A", "ZZ_DOTENV_B"):
         monkeypatch.setenv(k, "")
         monkeypatch.delenv(k)
     return tmp_path
