@@ -335,8 +335,9 @@ process.
   its `params`; `handle=` with `offset=`, `limit=` or `reduce=` reads a stored result
   instead. `format=` writes the rows of each call that sets none, and `deadline_ms=`,
   `handle_ttl_s=`, `max_age_s=` and `reply_chars=` are sent only when given. Exactly one
-  of `calls` and `handle` is sent, else `ValueError` and nothing is sent. The answer is
-  the server's as it came: a refused call answers its `status`, `reason` and `rewrite`,
+  of `calls` and `handle` is sent, else `ValueError` and nothing is sent. The request
+  carries the Agent's identity as `agent.call` sends it, so the request ledger files the
+  call under the Agent. The answer is the server's as it came: a refused call answers its `status`, `reason` and `rewrite`,
   and the rows and receipt digest are the ones `loom_query`, `POST /v1/live.query` and
   `loom live query` answer
   ([live queries](../features/live-queries.md#every-surface-answers-alike)).

@@ -29,6 +29,7 @@ import hashlib
 import json
 import re
 from collections.abc import AsyncIterator, Callable
+from contextlib import closing
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -174,24 +175,25 @@ async def live(control_plane_url: str) -> AsyncIterator[Parity]:
     from server.auth.jwt import mint_token
     from server.live.app.registrations import _HEAD_TTL_S
 
-    targets = LiveTargets(ch_client_from_env())
-    try:
-        org = unique_org("read-parity-live")
-        admin = fixtures_live.admin_token(mint_token, org)
-        async with httpx.AsyncClient(base_url=control_plane_url) as client:
-            await fixtures_live.registered(
-                client,
-                admin,
-                org,
-                NAMESPACE,
-                name=fixtures_live.NAME,
-                spec="spec_parity.json",
-                targets=targets,
-            )
-        await asyncio.sleep(_HEAD_TTL_S)
-        yield _parity(control_plane_url, org, admin)
-    finally:
-        targets.drop()
+    with closing(ch_client_from_env()) as ch:
+        targets = LiveTargets(ch)
+        try:
+            org = unique_org("read-parity-live")
+            admin = fixtures_live.admin_token(mint_token, org)
+            async with httpx.AsyncClient(base_url=control_plane_url) as client:
+                await fixtures_live.registered(
+                    client,
+                    admin,
+                    org,
+                    NAMESPACE,
+                    name=fixtures_live.NAME,
+                    spec="spec_parity.json",
+                    targets=targets,
+                )
+            await asyncio.sleep(_HEAD_TTL_S)
+            yield _parity(control_plane_url, org, admin)
+        finally:
+            targets.drop()
 
 
 async def _run_ingest(org: str, ingestion_id: str) -> None:

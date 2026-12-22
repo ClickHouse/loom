@@ -55,7 +55,8 @@ class LiveClient:
         `rewrite`, and a request it refuses raises."""
         if (calls is None) == (handle is None):
             raise ValueError("pass calls or handle")
-        payload: dict[str, Any] = {"org": self._agent.org}
+        # The identity `agent.call` sends, so the ledger files the call under this Agent.
+        payload: dict[str, Any] = self._agent.identity()
         if calls is not None:
             payload["calls"] = [
                 {**c, "format": format} if format is not None and "format" not in c else c

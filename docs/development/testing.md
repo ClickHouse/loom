@@ -180,9 +180,9 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   in `LOOM_TEST_S3_ENDPOINT` (CI runs a local one, see `.github/workflows/ci.yml`) and
   skips without it.
 - `tests/integration/test_read_op_parity.py` registers a live source on the test's
-  ClickHouse for its `live.*` vectors, at the loopback address `127.0.0.1`: start the
-  server with `LOOM_LIVE_PRIVATE_HOSTS=127.0.0.1`, as CI's job does, or the registration is
-  refused and those cases fail.
+  ClickHouse for its `live.*` vectors, at the host `LOOM_CH_HOST` names (`127.0.0.1` when
+  it is `localhost`): start the server with that host in `LOOM_LIVE_PRIVATE_HOSTS`, as CI's
+  job lists `127.0.0.1`, or the registration is refused and those cases fail.
 - The publishing tests in `tests/integration/test_knowledge_ingest_live.py` run their own
   job, which sends originals to a document extractor: they need one routed for SQL and TOML
   (`LOOM_DOCUMENT_EXTRACTOR_URL` or `LOOM_DOCUMENT_EXTRACTORS_JSON`, with its token; see

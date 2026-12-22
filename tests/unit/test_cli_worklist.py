@@ -1366,7 +1366,7 @@ def test_a_keep_call_prints_each_value_as_the_token_that_sends_it() -> None:
         "to_key": "runbooks/deploy",
         "relation": "depends_on",
         "reaffirm": True,
-        # Fields of `memory.link` a keep call may hold, which today's server leaves out.
+        # Fields of `memory.link` a keep call may hold, which the server leaves out of one.
         "weight": 2,
         "tombstone": False,
     }

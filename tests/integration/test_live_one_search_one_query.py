@@ -1,9 +1,10 @@
 # ruff: noqa: F811 — the fixtures are imported and named in signatures
 """An agent on the `context` listing gets current rows in two calls, through the real MCP
 endpoint in this process, against a registered source on the test's own ClickHouse: one
-`loom_search` finds the operation's catalogue hit, and its `next`, sent to `loom_query`
-as given, answers the seeded rows. The request ledger holds the connection's handshake
-and those two requests of its agent, and nothing else."""
+`loom_search` finds the operation's catalogue hit beside the schema card of the table it
+reads, and its `next`, sent to `loom_query` as given, answers the seeded rows. The request
+ledger holds the connection's handshake and those two requests of its agent, and nothing
+else."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.live.domain.cards import card_address
 from server.transport.mcp_primer import INITIALIZE_OP
 from tests.integration import _catalog
 from tests.integration._eventually import eventually
@@ -38,9 +40,9 @@ CONTEXT = "?toolset=context"
 async def test_one_search_and_one_query_answer_the_rows(
     live_app: httpx.AsyncClient, live_targets: LiveTargets, mint_test_token: Any, ch_client: Any
 ) -> None:
-    """Fails when the search finds no catalogue hit for the operation, when its `next`
-    does not run unchanged on `loom_query`, or when the connection made any other
-    request."""
+    """Fails when the search finds no catalogue hit for the operation or no schema card of
+    its table, when its `next` does not run unchanged on `loom_query`, or when the
+    connection made any other request."""
     from server.observability import events
 
     org = unique_org("live-journey")
@@ -66,6 +68,10 @@ async def test_one_search_and_one_query_answer_the_rows(
     hits = (found.get("catalog") or {}).get("results") or []
     [hit] = [h for h in hits if h.get("type") == "operation" and h.get("name") == address]
     assert hit["next"]["tool"] == "loom_query", hit
+    # The schema card of the table the operation reads is a document of the namespace.
+    card = card_address(NAME, f"{live_targets.database}.errors")
+    documents = [h["source_uri"] for h in (found.get("knowledge") or {}).get("results") or []]
+    assert card in documents, documents
 
     arguments = hit["next"]["arguments"]
     answered = await _catalog.mcp(
