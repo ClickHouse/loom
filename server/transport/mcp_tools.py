@@ -606,14 +606,18 @@ def assistant_connection(requested: str | None) -> bool:
 def _context_description(op_name: str) -> str:
     """A `context` tool's text with its LIMITS line filled from the live bounds, as the
     listing reads every setting: the same bytes for every caller of the deployment. Only
-    the two placeholders are replaced, so the shared sentences and the EXAMPLE JSON the
-    text holds keep their braces as written."""
+    the placeholders are replaced, so the shared sentences and the EXAMPLE JSON the text
+    holds keep their braces as written. A call's byte bound is named in whole MiB, at
+    least 1, which the setting's floor keeps."""
     from server.settings import settings
 
     return (
         CONTEXT_TOOL_DESCRIPTIONS[op_name]
         .replace("{top_k_max}", str(settings.search_top_k_max))
         .replace("{items_max}", str(settings.knowledge_fetch_max_items))
+        .replace("{calls_max}", str(settings.live_query_max_calls))
+        .replace("{result_mib}", str(settings.live_result_max_bytes // 2**20))
+        .replace("{handle_ttl_s}", str(settings.live_handle_ttl_s))
     )
 
 
@@ -1480,7 +1484,8 @@ def _applied_line(applied: Sequence[Mapping[str, Any]]) -> str:
 
 def _cut_line(cut: SearchCut) -> str:
     """The line of a cut answer: what bound it, the hits it left out and clipped, and the
-    call that reads the rest or the fields that narrow the call."""
+    calls that read the rest (the live results through their own) or the fields that
+    narrow the call."""
     reply = cut.cut
     bound = (
         "the transport ceiling mcp_reply_max_chars"
@@ -1490,10 +1495,12 @@ def _cut_line(cut: SearchCut) -> str:
     dropped, clipped = int(reply.get("dropped") or 0), int(reply.get("clipped") or 0)
     line = f"Cut to fit {bound}: {dropped} hit{'' if dropped == 1 else 's'} left out"
     line += f", {clipped} clipped." if clipped else "."
-    steps = []
-    resume = reply.get("next")
-    if isinstance(resume, dict) and resume.get("tool"):
-        steps.append(f"read the rest with {resume['tool']} {json.dumps(resume.get('arguments'))}")
+    reads = [
+        f"{what} with {call['tool']} {json.dumps(call.get('arguments'))}"
+        for what, key in (("the rest", "next"), ("the live results left out", "next_live"))
+        if isinstance(call := reply.get(key), dict) and call.get("tool")
+    ]
+    steps = [f"read {' and '.join(reads)}"] if reads else []
     if cut.narrow:
         steps.append(
             f"narrow the call with {' or '.join(NARROW_HINTS.get(n, n) for n in cut.narrow)}"

@@ -50,13 +50,16 @@ a flag name or value it cannot read, is answered 503 `AUTH_UNAVAILABLE` with
 `reason: bot_flags_pending` and `Retry-After: 30`, here and on every route, so `unknown` is
 always empty in a whoami answer. A SCIM route answers it in SCIM's error form, a 503 whose
 `detail` names the flags, with the same `Retry-After`.
-`acting_for_mode`, when the request acts for a subject, says how: `strict` (the call reads
-only what that subject may read, within the caller's roles) or `attribution`. `ceiling`, for
-a bot's token or one acting strictly that carries namespace roles, lists those roles, which
-bound every call (`[{"namespace", "role"}]`). A delegation token also gets `act`, the bot
-that holds it and reads as the person in `subject` (`sa:<bot>`), `delegation_id`, the
-consent it reads under, and `consent_expires_at`, when that consent ends (null for a token
-minted without it). From `auth_delegation_renew_notice_days` before that end it also gets
+`act` and `acting_for_mode` say who acts in a call sent with this request and how, as the
+op endpoint resolves the token and `X-Loom-On-Behalf-Of`: `""` and `own` for a caller
+reading as itself; for a delegation token the bot that holds it and reads as the person in
+`subject` (`sa:<bot>`) and `delegated`; for a call that acts for a subject the trusted
+caller (`impersonated_by`) and `strict` (the call reads only what that subject may read,
+within the caller's roles) or `attribution`. `ceiling`, for a bot's token or one acting
+strictly that carries namespace roles, lists those roles, which bound every call
+(`[{"namespace", "role"}]`). A delegation token also gets `delegation_id`, the consent it
+reads under, and `consent_expires_at`, when that consent ends (null for a token minted
+without it). From `auth_delegation_renew_notice_days` before that end it also gets
 `renewal_link`, a page where the person extends the consent
 ([bots that read as a person](../architecture/delegation.md#renewal)).
 `sender_constrained` is true for a token bound to a proof key (its `cnf.jkt` claim), which

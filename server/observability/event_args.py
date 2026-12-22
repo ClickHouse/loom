@@ -1038,7 +1038,8 @@ def _answer_fact_columns(work: Any) -> dict[str, str]:
 
 def _reply_columns(work: Any) -> dict[str, str]:
     """`reply_chars`, the reply budget the request ran under, and `cut`, how its reply was
-    cut (`<reason>:<dropped>:<clipped>`); each absent when there is none."""
+    cut (`<reason>:<dropped>:<clipped>`, followed by `:<live>:<true|false>` when it left
+    out live hits, `reply_budget.ledger_cut`); each absent when there is none."""
     out: dict[str, str] = {}
     chars = getattr(work, "reply_chars", None)
     if isinstance(chars, int):

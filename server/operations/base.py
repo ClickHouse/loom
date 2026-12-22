@@ -176,8 +176,8 @@ class Operation:
     # The op reference and `loom call <op> --help` print it beside the maturity.
     contract: int = 0
     # The MCP tool name when it is not derived from `name`: a name clients already
-    # hold (`search.query` is the `loom_search` tool), or a rename, whose former name
-    # `RENAMED_TOOLS` in `server/transport/mcp_op.py` still answers.
+    # hold (`search.query` is the `loom_search` tool), or a rename (`knowledge.get` is
+    # `loom_fetch`). A former name answers as any unknown tool does.
     mcp_tool: str = ""
     # What an `audit=True` row records, from the input and the response; None records
     # the input as `audit.input_subject` shapes it (naming fields as sent, other text

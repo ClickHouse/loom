@@ -273,7 +273,10 @@
        "description": null,
        "dests": [
         "help",
-        "profile"
+        "profile",
+        "server",
+        "on_behalf_of",
+        "audience"
        ]
       }
      ],
@@ -307,8 +310,53 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+       "help": "credentials profile (default: the credential a call sends)",
        "metavar": null
+      },
+      {
+       "option_strings": [
+        "--server"
+       ],
+       "dest": "server",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--on-behalf-of"
+       ],
+       "dest": "on_behalf_of",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": "loom.cli:_header_value",
+       "required": false,
+       "help": "ask as a trusted caller acting for SUBJECT (X-Loom-On-Behalf-Of)",
+       "metavar": "SUBJECT"
+      },
+      {
+       "option_strings": [
+        "--audience"
+       ],
+       "dest": "audience",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": "loom.cli:_header_value",
+       "required": false,
+       "help": "ask for a content read answered for PRINCIPAL (X-Loom-Audience)",
+       "metavar": "PRINCIPAL"
       }
      ]
     },
