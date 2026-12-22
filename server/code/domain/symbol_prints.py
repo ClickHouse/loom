@@ -161,11 +161,12 @@ _SIGNS: Final = frozenset("-+")
 # opens a heredoc, so an edit between `!= -1` and `!=-1`, between `a <-> b` and
 # `a < -> b`, or between `<<-EOT` and `<< -EOT`, reads unchanged.
 _BEFORE_SIGN: Final = frozenset("=<>*/")
-# over the lines before they are folded, so a string ends at its line: a string, and
-# whitespace with punctuation on either side of it, which `_kept` drops or keeps. Each
-# whitespace alternative matches a run only from its first character (`(?<!` before a
-# possessive `\s++`): one free to start inside a run would read the rest of it again from
-# each of its characters, quadratic in a run between two words, which neither matches
+# The layout pass, run over the lines before they are folded, so a string ends at its
+# line: it matches a string, and whitespace with punctuation on either side of it, which
+# `_kept` drops or keeps. Each whitespace alternative matches a run only from its first
+# character (`(?<!` before a possessive `\s++`): one free to start inside a run would read
+# the rest of it again from each of its characters, quadratic in a run between two words,
+# which neither matches.
 _LAYOUT: Final = {
     language: re.compile(
         f"(?P<string>{_strings(COMMENT_SYNTAX[language])})"
@@ -221,7 +222,8 @@ def _kept(m: re.Match[str]) -> str:
 def _printed(text: str, own_name: re.Pattern[str] | None, language: str) -> str:
     """`text`'s lines as a print holds them, folded: the whitespace beside punctuation
     dropped where `language` makes it layout, and the definition's own name (`own_name`)
-    written `_`."""
+    written `_`. The fold reaches inside strings, so `'a  b'` prints as `'a b'` (a known
+    limit)."""
     layout = _LAYOUT.get(language)
     text = _folded(text if layout is None else layout.sub(_kept, text))
     return text if own_name is None else own_name.sub("_", text)

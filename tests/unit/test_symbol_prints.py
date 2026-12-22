@@ -227,6 +227,8 @@ _EDITS = [
     ("db/o.sql", "pos <-> origin", "pos < -> origin", _TEXT),  # and `<->`, `<` before a sign
     ("w.tf", "<<-EOT", "<< -EOT", _TEXT),  # `<< -EOT` opens no heredoc
     ("n.php", "1 . 2", "1.2", _TEXT),  # a concatenation, then a number
+    ("s.graphql", "use # cents", "use  # cents", _TEXT),  # a string's whitespace run folds
+    ("s.graphql", "use # cents", "use\t# cents", _TEXT),  # to one space, a tab's too
     # a comment marker inside a string is text
     ("s.prisma", "http://example.com", "http://example.org", _OWN),
     ("s.graphql", "use # cents", "use # pennies", _OWN),
@@ -241,6 +243,7 @@ _EDITS = [
     ("a.scala", "x + -tol", "x +- tol", _BODY),  # one operator, not `+` and a negation
     ("a.md", "How we bill.", "How we bill .", _OWN),
     ("db/v.sql", "'a ,", "'a,", _OWN),  # the line a string opens on
+    ("db/v.sql", "c' AS t", "c'AS t", _OWN),  # and the code after its closing quote
     ("n.php", "array( 1, 2 )", "array( 1, 3 )", _OWN),
     ("N.cs", "i++ + j", "i + ++j", _BODY),  # two operators, not `i+++j` either way
     ("N.cs", "i - -1", "i --1", _BODY),  # `-` joins a sign after it: `--` is one operator
@@ -477,11 +480,11 @@ _PINNED = {
     "db/o.sql": "7fd7b2d8bbf53fa1",
     "db/schema.sql": "af26d32b4e09f4ea",
     "db/tax.sql": "6d03b8f7bf8c27c2",
-    "db/v.sql": "6b03f9b78cc82672",
+    "db/v.sql": "ef87303eed48e48d",
     "models/orders.sql": "a22f5107f0ae6c07",
     "n.php": "992a55e8a0afb204",
     "q.graphql": "341eca7d72c55525",
-    "s.graphql": "f4c133d93448833c",
+    "s.graphql": "78ed063720a80e9d",
     "s.prisma": "479aa83cd6e906c1",
     "s.thrift": "128151126eaa6c77",
     "t.thrift": "aa0c0fd068bfce96",

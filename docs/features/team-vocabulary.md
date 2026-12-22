@@ -75,6 +75,9 @@ Some spacing edits that change the code flag nothing (known limits):
 - An edit between `x # -1` and `x #-1`, though PostgreSQL reads `#-` as one operator: `#`, `@` and a backtick are not operator characters here, so a space beside one is layout.
 - An edit between PHP's `1 . 2`, a concatenation, and `1.2`, a number.
 - A spacing edit beside punctuation on a later line of a multi-line string or of a PHP heredoc, outside the quotes on that line. A string ends at its line here, so a quote on such a line opens one that runs to the next same quote, or to the line's end when none follows, and the rest of the line is read as code: in `It's late, isn't it , sorry`, the string is `'s late, isn'`, and an edit to `it, sorry` flags nothing.
+- Outside the parsed languages, a change of a whitespace run inside a string, such as two spaces to one or a tab to a space, flags nothing, as each run prints as one space.
+
+One reformat flags: on the line where a multi-line string closes, the code after its closing quote is read as a string to the line's end, so a space added or removed beside punctuation there flags, such as `c' AS t` edited to `c'AS t`.
 
 A change to a definition's head (its parameters, bases, decorators or return type), a member added, removed, renamed or retyped, or a column or field changed flags it. A file ref never reads changed; it reads missing once the file is removed.
 
