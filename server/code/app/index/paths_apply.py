@@ -249,6 +249,8 @@ class _Run:
     digest: int = 0
     # Whether this pass has seen to it that the entry's state names the batch (`_name`).
     named: bool = False
+    # `abandoned_slice` as the pass opened: the commits a complete snapshot settles.
+    abandoned: str = ""
 
     @property
     def cursor(self) -> str:
@@ -775,6 +777,21 @@ async def _keep_chain(run: _Run, state: IndexState) -> None:
         )
 
 
+async def _clear_abandoned(run: _Run) -> None:
+    """Take the commits `abandoned_slice` held as the pass opened out of the row, once a
+    complete snapshot has replaced every row they wrote: no pass or backfill of this
+    deployment does it for the entry. A commit added since stays, as it may have written a
+    row after the snapshot's round (`code_backfill._clear_abandoned`)."""
+    if not run.abandoned:
+        return
+    with sequential_reads():
+        row = str(await run.repo.get_state(run.org, run.ns, ABANDONED_KEY) or "")
+    settled = set(run.abandoned.split(";"))
+    left = ";".join(c for c in row.split(";") if c not in settled)
+    if left != row:
+        await run.repo.set_state(run.org, run.ns, ABANDONED_KEY, left)
+
+
 async def _finish(run: _Run) -> None:
     """The entry's state after a batch whose every record is applied. Each write can be
     repeated after a crash: the shipment row and the chain are written before the head,
@@ -807,9 +824,8 @@ async def _finish(run: _Run) -> None:
     if _recorded(state, "git_head") != header.commit_sha:
         how = "snapshot" if header.complete else f"delta from {header.base_sha[:12]}"
         await repo.set_state(org, ns, "git_head", header.commit_sha, detail=how)
-    if header.complete and _recorded(state, ABANDONED_KEY):
-        # left by a pass here before the entry moved: the snapshot replaced those commits' rows
-        await repo.set_state(org, ns, ABANDONED_KEY, "")
+    if header.complete:
+        await _clear_abandoned(run)
     unfinished = _recorded(state, SHIPMENT_UNFINISHED_KEY)
     if unfinished and (header.complete or unfinished == str(run.batch["batch_id"])):
         await repo.set_state(org, ns, SHIPMENT_UNFINISHED_KEY, "")
@@ -896,6 +912,9 @@ async def _apply(run: _Run) -> Outcome:
         raise ValidationError(path_snapshot.refusal(why))
     if why_waits := await _require_on_base(run):
         return why_waits
+    if run.header.complete:
+        with sequential_reads():
+            run.abandoned = str(await run.repo.get_state(run.org, run.ns, ABANDONED_KEY) or "")
     run.model = get_embedder().model_name
     run.rules = denylist_for(run.cfg)
     run.body = _Body(run.batches, run.org, run.ns, run.batch)

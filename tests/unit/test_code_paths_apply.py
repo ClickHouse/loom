@@ -1522,6 +1522,31 @@ async def test_a_complete_snapshot_settles_the_commits_abandoned_before_the_entr
     assert (state[ABANDONED_KEY][0], state["git_head"][0]) == ("", C)
 
 
+@pytest.mark.parametrize("wrote", [index_state.SHIPMENT_UNFINISHED_KEY, "git_head"])
+async def test_a_commit_abandoned_while_a_complete_snapshot_applies_stays_unsettled(
+    env: Any, monkeypatch: pytest.MonkeyPatch, wrote: str
+) -> None:
+    """A pass of a process that still indexes the entry can add a cursor while the snapshot
+    applies: before its first round, or between the finish's state read and the clear. That
+    commit may have written a row the snapshot never saw, so its cursor stays; the one the
+    apply found as it opened goes."""
+    left, late = f"{A}..{C}:1", f"{B}..{C}:2"
+    await env.store.set_state(ORG, NS, ABANDONED_KEY, left)
+    set_state = env.store.set_state
+    added: list[str] = []
+
+    async def beside(org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        await set_state(org, ns, key, value, detail)
+        if key == wrote and not added:
+            added.append(late)
+            await set_state(org, ns, ABANDONED_KEY, f"{late};{left}")  # as `settle_slice` does
+
+    monkeypatch.setattr(env.store, "set_state", beside)
+    whole = _ship(env, 1, [_file("src/a.py", "f", commit=C)], commit_sha=C)
+    assert await _apply(env, whole) == "applied"
+    assert added and env.store.state_of(ORG, NS)[ABANDONED_KEY][0] == late
+
+
 async def test_a_batch_refused_before_it_begins_leaves_no_name_and_no_cursor(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
