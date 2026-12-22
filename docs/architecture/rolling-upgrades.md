@@ -14644,8 +14644,10 @@ in ClickHouse as before.
      above, and does not retry the paths and documents N parked until their file
      changes. N's keys of the org stay unread, and N-1's code-link pass deletes those
      under `seq/` and `rescan/`.
-     An erasure of either build sends the same statements for an org whose name
-     holds neither character, and reaches the keys the builds share. For an org
+     For an org whose name holds neither character, an erasure of either build
+     sends the same reads of these keys and reaches the keys the builds share. Its
+     writes are the same too, except for a focus item of another org, which N
+     leaves (below). For an org
      whose name holds `/` or `%`, N's erasure reads the `seen/`, `retry/` and
      `rescan/` keys under both spellings of the name, the one N writes and the name
      as it is, each read sent once for each spelling, so it reaches the keys either
