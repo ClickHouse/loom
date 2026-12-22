@@ -179,6 +179,27 @@
           "type": "string",
           "description": "Price-table model used for assistant route aliases (for example a Bedrock inference profile). Empty uses assistant_model, or for the `local` provider on a server off the inference gateway the $0 `local` price. The operator verifies its rate."
         },
+        "assistant_prompt_cache": {
+          "default": true,
+          "type": "boolean",
+          "description": "Mark the answer loop's stable prompt prefix cacheable on the anthropic and bedrock routes; false sends no marker, and no answer waits on another."
+        },
+        "assistant_prompt_cache_ttl": {
+          "default": "5m",
+          "enum": [
+            "1h",
+            "5m"
+          ],
+          "type": "string",
+          "description": "How long the provider keeps a marked prefix: `5m` (its default, sent as no ttl) or `1h`; a model that refused the ttl is sent none."
+        },
+        "assistant_prompt_cache_wait_s": {
+          "default": 10.0,
+          "maximum": 60,
+          "minimum": 0,
+          "type": "number",
+          "description": "Seconds an answer's first model call waits, at most, for the answer writing the same prompt prefix to the provider's cache to begin its response; 0 sends at once."
+        },
         "assistant_provider": {
           "default": "",
           "enum": [
