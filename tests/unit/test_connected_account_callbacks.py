@@ -611,10 +611,36 @@ async def test_start_route_requires_its_own_valid_bearer(world: _World, credenti
 async def test_non_primary_identity_cannot_start_provider_consent(
     world: _World, changed: dict[str, Any]
 ):
-    with pytest.raises(AuthInsufficientError):
+    with pytest.raises(AuthInsufficientError) as refused:
         await accounts.start(_auth(**changed), "gdrive")
+    # The refusal names the sign-in it needs, not a role, so the dashboard words it so.
+    assert refused.value.to_detail()["reason"] == "sign_in_session_required"
+    assert "single sign-on session" in refused.value.message
     assert world.rows == world.keeper == {}
     assert world.requests == [] and world.directory_reads == 0
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        # A password sign-in to the dashboard: a year-long token with no session.
+        {"session_id": "", "first_party": False},
+        {"is_service_account": True},
+        {"creator": "person", "parents": ("delegating-token",)},
+    ],
+    ids=["password_sign_in", "service_token", "acting_for"],
+)
+@pytest.mark.asyncio
+async def test_a_caller_without_its_own_session_is_told_to_sign_in_with_single_sign_on(
+    world: _World, changed: dict[str, Any]
+) -> None:
+    with pytest.raises(AuthInsufficientError) as refused:
+        await accounts.own_subject(_auth(**changed))
+    assert refused.value.to_detail()["reason"] == "sign_in_session_required"
+    assert refused.value.message.startswith(
+        "connected accounts need your own single sign-on session"
+    )
+    assert world.directory_reads == 0
 
 
 @pytest.mark.asyncio

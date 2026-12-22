@@ -530,7 +530,11 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     and with `reason: delegation_not_registered` for a bot that is gone, disabled, not
     registered with `delegation: consented`, or that no longer registers the link's return
     URL. `delegation.grant` answers it with `reason: revoked` when the person is revoked
-    outright, or a cutoff of theirs is later than their sign-in.
+    outright, or a cutoff of theirs is later than their sign-in. The connected-account ops
+    and the connect route answer it with `reason: sign_in_session_required` to a caller
+    with no sign-in session of its own (a password sign-in to the dashboard, a minted or
+    service token, a token acting for another account), and the connect route to an MCP
+    client's sign-in too: the person signs in with single sign-on.
     """
 
     code = "AUTH_INSUFFICIENT"

@@ -8,6 +8,7 @@ import {
   isRolloutIncomplete,
   refusalLine,
   ROLLOUT_LINE,
+  SIGN_IN_SESSION_LINES,
   topKLimit,
 } from "./errorWords";
 
@@ -556,6 +557,32 @@ describe("humanizeError", () => {
       expect(humanizeError(refused("narrowed"), { bare: true })).toBe("This token can't do this — m.");
       expect(humanizeError(refused("x"))).toBe("Your role doesn't allow this: m.");
       expect(humanizeError(refused())).toBe("Your role doesn't allow this: m.");
+    });
+
+    // Fails if a connected account refused for a sign-in that is no single sign-on (a password
+    // sign-in, a token) reads as a missing role, or says to sign out where there is no sign-out.
+    it("tells a person refused a connected account for how they signed in to sign in with single sign-on", () => {
+      const refused = (code = "AUTH_INSUFFICIENT") =>
+        new ApiError({
+          status: 403,
+          code,
+          message: "connected accounts need your own single sign-on session",
+          detail: { reason: "sign_in_session_required", category: "auth", retryable: false },
+        });
+      for (const opts of [{}, { bare: true }, { read: true }])
+        expect(humanizeError(refused(), opts)).toBe(SIGN_IN_SESSION_LINES.signIn);
+      expect(SIGN_IN_SESSION_LINES.signIn).toBe(
+        "Connected accounts need a single sign-on sign-in. Sign out, then sign in with single sign-on; if the sign-in page does not offer it, ask an admin to set it up.",
+      );
+      window.__LOOM_PROXY_AUTH = true;
+      try {
+        expect(humanizeError(refused())).toBe(SIGN_IN_SESSION_LINES.proxy);
+        expect(SIGN_IN_SESSION_LINES.proxy).not.toMatch(/sign out/i);
+      } finally {
+        delete window.__LOOM_PROXY_AUTH;
+      }
+      // The reason alone, under another code, is not this refusal.
+      expect(humanizeError(refused("POLICY_FORBIDDEN"))).not.toBe(SIGN_IN_SESSION_LINES.signIn);
     });
 
     it("leaves a read's retry advice to the server's words when they already give it", () => {
