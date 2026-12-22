@@ -56,11 +56,10 @@ from server.code.domain.index.remote import written_ref
 from server.core import ch, governance_journal, leases, pg, request_work, rmt_carry
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import sequential_reads
-from server.core.ch_errors import is_passing_state, no_answer
+from server.core.ch_errors import retry_may_pass
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms, utc_now
 from server.core.diagnostics import private_work
 from server.core.errors import (
-    BACKEND_NOT_NOW,
     AuthInsufficientError,
     BackendUnavailableError,
     BadConfigError,
@@ -3234,7 +3233,8 @@ async def handle_knowledge_source_remove(
         await source_rules.require_privacy_fleet()
     # The links go first, outside the lease: a large source's retraction outlasts the
     # lease's bound on one write. It is idempotent, and a removal refused after it leaves
-    # the items to the source's next syncs (`_links_left`), as a failed retraction does.
+    # the items to the next sync turns the server runs for the source (`_links_left`), as
+    # a failed retraction does.
     with sequential_reads():
         first = await _source_to_remove(input, name)
     async with (
@@ -3289,6 +3289,7 @@ async def handle_knowledge_source_remove(
 
             await retire(src)
             await _write_removed(retired, queued)
+            await _mark_removed(src, stamp)
             await _drop_exclusions(src)
             await catalog_admin.blank_card(src)
             unsettled = await _drop_governance(src.org, src.namespace, [src])
@@ -3359,25 +3360,19 @@ async def _links_retracted(
         raise
 
 
-def _retry_may_pass(e: Exception) -> bool:
-    """What a retraction meets when the store cannot answer now: ClickHouse down, busy or
-    past the statement's deadline, a socket error, no answer from a server (`no_answer`),
-    or a state of ClickHouse's own that clears by itself (`is_passing_state`)."""
-    return isinstance(e, (*BACKEND_NOT_NOW, OSError)) or is_passing_state(e) or no_answer(e)
-
-
 async def _retract_links(src: KnowledgeSource) -> None:
     """Before anything of a removal is written: the links and aliases the source's items
-    own, tombstoned. A failure a retry may pass (`_retry_may_pass`) answers 503 and
+    own, tombstoned. A failure a retry may pass (`retry_may_pass`) answers 503 and
     leaves the source active; the pages of items the retraction finished read
     `retracted` and the rest `pending`, so the retry starts where it stopped. Until then
-    a sync that marks copies behind (`item_links_write.behind`) derives the items left
-    again at its next turn, and any other sync an item that changes upstream. Any other
-    error, such as a refused statement, raises as it is: no retry would pass it."""
+    every sync turn the server runs for the source takes up the `pending` records left
+    (`item_links_write.catch_up`); a source assigned to a worker subject runs none, and
+    its items wait for their next write. Any other error, such as a refused statement,
+    raises as it is: no retry would pass it."""
     try:
         await item_links_write.retract_source(src)
     except Exception as e:  # re-raised unless a retry may pass it; the source stays active
-        if not _retry_may_pass(e):
+        if not retry_may_pass(e):
             raise
         log.warning("links of a removed source in %s not retracted: %s", src.org, type(e).__name__)
         raise BackendUnavailableError(
@@ -3391,9 +3386,10 @@ async def _links_left(reached: Sequence[KnowledgeSource]) -> None:
     """A removal refused or failed once its retraction may have run: every `current`
     record of each source it reached marked `pending`
     (`item_links_write.mark_source_pending`). A wave that wrote one while the retraction
-    ran may hold it over tombstoned rows, and a pending record reads behind, so the
-    source's next syncs derive the item again. A failure is logged: the removal's own
-    error answers."""
+    ran may hold it over tombstoned rows, and a pending record reads behind, so the next
+    sync turns the server runs for the source derive the item again; a source assigned
+    to a worker subject runs none, and its items wait for their next write. A failure is
+    logged: the removal's own error answers."""
     for src in reached:
         try:
             await item_links_write.mark_source_pending(src)
@@ -3408,12 +3404,39 @@ async def _links_left(reached: Sequence[KnowledgeSource]) -> None:
 LATE_RETRACT_SHARE = 0.9  # not a setting: a bound inside one write
 
 
+async def _mark_removed(src: KnowledgeSource, at: datetime) -> None:
+    """Once the registry row is retired: the removal's mark in the source's sync state
+    (`domain.REMOVAL_MARK`, its id and `at`), the only cause the governance pass's link
+    repair reads. Under the sources lease, as every sync-state write: a turn writes no
+    state for a source no longer registered, and an add of the name starts a new one. A
+    failure is logged: the source is removed, and the repair leaves it alone."""
+    mark = {"source_id": src.source_id, "at": at.isoformat()}
+    try:
+        await _update_state(src, await _read_state(src), {domain.REMOVAL_MARK: mark})
+    except Exception as e:  # noqa: BLE001 — the source is retired; unmarked, the repair leaves what a late wave wrote
+        log.warning("a removed source in %s not marked: %s", src.org, type(e).__name__)
+
+
+async def mark_removal_done(src: KnowledgeSource, at: datetime) -> None:
+    """The governance pass's link repair left removed `src` holding no item, under its
+    turn lease: `done_at` on the removal's mark, so later passes skip it. Under the
+    namespace's sources lease, as every sync-state write; nothing when the state no
+    longer carries this source's mark."""
+    async with sources_lease(src.org, src.namespace):
+        state = await _read_state(src)
+        if domain.removal_mark(state.get("detail", ""), src.source_id) is None:
+            return
+        mark = domain.json_object(state["detail"])[domain.REMOVAL_MARK]
+        await _update_state(src, state, {domain.REMOVAL_MARK: {**mark, "done_at": at.isoformat()}})
+
+
 async def _retract_late_links(src: KnowledgeSource) -> None:
     """Once the registry row is retired: what a sync turn still running wrote after the
     first retraction, tombstoned, within `LATE_RETRACT_SHARE` of what is left of the
     lease's block (`item_links_write.retract_late`). A derive that writes after this reads
     the source retired and retracts its own rows. A failure, a cut pass included, is
-    logged: the source is removed."""
+    logged: the source is removed, and for a day after the governance pass retracts what
+    it left (`source_governance._retired_links`)."""
     try:
         await item_links_write.retract_late(src, share=LATE_RETRACT_SHARE)
     except Exception as e:  # noqa: BLE001 — the source is retired; a derive's own check retracts what a late wave wrote
@@ -4440,6 +4463,7 @@ __all__ = [
     "document_address",
     "document_addresses_in",
     "failing_sources",
+    "mark_removal_done",
     "notice_waiting_sources",
     "retire_sources_of",
     "request_full_sync",

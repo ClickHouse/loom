@@ -217,7 +217,8 @@ and prints the gate's receipts. The gates cover failed requests (no arm over
 `--gate-failure-limit`, 0.05 by default), zero overhead, the index, prompt and file
 budgets, reached share on ambiguous terms, requests under the manifest caps and hook
 parse cost. `--drift` adds the ref drift lane: precision in each lane, recall of removals
-and renames, and each flagged term on the namespace's worklist.
+and renames, each small definition renamed to an unrelated name read as unresolved, and
+each flagged term on the namespace's worklist.
 
 The live run makes no model call and needs no provider key. It needs a loopback server
 started for the run, with the fake LLM, the local embedder and the fixture repository in
@@ -2071,7 +2072,7 @@ skips paths with a `datasets` segment.
 | `bench/fixtures/code_plane_ablation/`                                            | 2 tasks, arm A and arm C transcripts                                            | `code_plane_ablation.py selftest`, `acceptance/plugin.py`               | Synthetic transcripts that prove the scorer                                                               |
 | `bench/acceptance/fixtures/shunt_decisions.json`                                 | 10 cases                                                                        | `acceptance/plugin.py`                                                  | Read / Grep decisions the plugin's code shunt must make                                                   |
 | `bench/code_ask_cache_threshold/pairs.json`                                      | 42 paraphrase, 43 different, 22 different-identifier pairs                      | `code_ask_cache_threshold/measure.py`                                   | Written from a live `code.ask` cache's questions ([results](./results.md#codeask-answer-cache-threshold)) |
-| `bench/vocabulary_delivery/fixture/`                                             | 24 terms, 18 memories, 120 questions, 54 drift cases, a 21-file service         | `vocabulary_delivery`                                                   | Invented service, terms and prompts; gold written by hand                                                 |
+| `bench/vocabulary_delivery/fixture/`                                             | 24 terms, 18 memories, 120 questions, 59 drift cases, a 21-file service         | `vocabulary_delivery`                                                   | Invented service, terms and prompts; gold written by hand                                                 |
 | `bench/skill_eval/tasks/*.md`, `replays/*.jsonl`                                 | 3 briefs, 2 recorded agents                                                     | `skill_eval.py`                                                         | See [skill eval](./skill-eval.md)                                                                         |
 
 Each JSONL fixture opens with `//` lines stating its provenance, how its gold was built and

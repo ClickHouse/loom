@@ -44,6 +44,12 @@ def test_fixture_holds_every_stratum_and_lane() -> None:
     for lane in ("python", "go"):
         ids = {c["id"].split("-", 1)[1] for c in FIXTURE.drift if c["lane"] == lane}
         assert {"member-rename", "member-parameter", "field-retype", "confirm"} <= ids
+    # Each lane without one renames a small definition to a related name and to an
+    # unrelated one, which the follow cannot tell from a removal beside an addition.
+    for lane in ("sql", "proto", "prisma", "graphql", "markdown"):
+        assert {"renamed", "unresolved"} <= {
+            c["expect"] for c in FIXTURE.drift if c["lane"] == lane
+        }
     governed = {g for q in FIXTURE.questions if q.stratum == "governed" for g in q.gold}
     by_id = {arms.entry_id(e): e for e in FIXTURE.entries}
     assert all(by_id[g]["code_refs"] == [] for g in governed)
@@ -464,6 +470,12 @@ def _fail_drift_recall(r: Results) -> Results:
     return served, pairs, cost, unflagged
 
 
+def _fail_drift_unresolved(r: Results) -> Results:
+    served, pairs, cost, steps = r
+    read = [replace(s, state="current") if s.expect == "unresolved" else s for s in steps]
+    return served, pairs, cost, read
+
+
 def _fail_drift_members(r: Results) -> Results:
     served, pairs, cost, steps = r
     at = next(i for i, s in enumerate(steps) if s.flagged)
@@ -508,6 +520,7 @@ def _fail_confirm(r: Results) -> Results:
         (_fail_cost_size, "hook cost"),
         (_fail_drift_lane, "drift"),
         (_fail_drift_recall, "drift"),
+        (_fail_drift_unresolved, "drift"),
         (_fail_drift_members, "drift"),
         (_fail_drift_worklist, "drift"),
         (_fail_confirm, "drift"),
@@ -562,6 +575,28 @@ def test_a_flag_whose_members_are_wrong_scores_as_a_flag_and_fails_on_its_own_re
     assert gate.receipts == (
         "a#4: members_before missing ['RenewsAt'], listed []",
         "b: reads missing, not on the worklist as a stale_term",
+    )
+
+
+def test_an_unrelated_rename_is_scored_apart_from_the_renames() -> None:
+    """Read unresolved, it is a hit that flags nothing; read renamed, a false positive."""
+    steps = [
+        DriftStep("a", "proto", "renamed", "renamed", worklisted=True),
+        DriftStep("b", "proto", "unresolved", "unresolved"),
+        DriftStep("c", "proto", "unresolved", "renamed", worklisted=True),
+    ]
+    scores = scoring.drift_scores(steps)["proto"]
+    assert scores["recall"] == {"renamed": 1.0, "unresolved": 0.5}
+    assert (scores["precision"], scores["false_positives"], scores["missed"]) == (
+        0.5,
+        ["c"],
+        ["c (renamed)"],
+    )
+    gate = scoring.gate_drift(steps)
+    assert not gate.passed
+    assert gate.receipts == (
+        "proto: precision 0.5, flagged ['c']",
+        "unresolved: recall 1/2, missed ['c']",
     )
 
 

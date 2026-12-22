@@ -2455,6 +2455,7 @@ export interface CodePathsStatusOutput {
   extractor_stamp?: string;
   stage_stamps?: Record<string, string>;
   language_stamps?: Record<string, string>;
+  settings?: Record<string, string>;
 }
 
 export interface CodePrCheckInput {

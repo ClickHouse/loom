@@ -178,6 +178,7 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
             "candidates_cancelled",
             "sources",
             "blocked",
+            "retired_links",
             "tags_rewritten",
             "tags_pending",
             "cards_refreshed",
