@@ -201,6 +201,16 @@ def _listing_params(request: Any) -> dict[str, str | None]:
     }
 
 
+def _connection_listing(request: Any) -> tuple[dict[str, str | None], str]:
+    """The URL's selectors (`_listing_params`), read once per request so routing, the
+    screen, the call and its ledger rows agree, and the toolset they resolve to, which
+    names every ledger row of the request."""
+    from server.settings import settings
+
+    listing = _listing_params(request)
+    return listing, resolve_toolset(listing["toolset"], settings.mcp_toolset)
+
+
 def _call_label(params: dict[str, Any]) -> str:
     """A `tools/call` span's label until the call resolves its op (`invocation.name_call`)."""
     name = params.get("name")
@@ -241,25 +251,18 @@ def _version_refusal(payload: dict[str, Any]) -> dict[str, Any] | None:
     return unsupported_version_error(payload.get("id"), version)
 
 
-def _connection_toolset(request: Request) -> str:
-    """The listing the connection's URL names: the label on the ledger row of each of
-    its calls."""
-    from server.settings import settings
-
-    return resolve_toolset(_listing_params(request)["toolset"], settings.mcp_toolset)
-
-
 async def _gate_and_observe(
     payload: Any,
     *,
     headers: Mapping[str, str],
     dispatch: Callable[[Any], Awaitable[dict[str, Any] | None]],
     auth: Any,
-    toolset: str = "",
+    toolset: str,
 ) -> dict[str, Any] | None:
     """A message with no `id` runs nothing; then refuse an id no answer can return, then
     an unsupported protocol version, then dispatch; a `tools/call` runs in its own call
-    span, which names ``toolset``, the connection's listing."""
+    span. ``toolset`` is the connection's listing, which every ledger row the message
+    files names, an `initialize`'s and a primer read's as well as a call's."""
     if not isinstance(payload, dict):
         return await dispatch(payload)
     # A message with no `id` is a notification whatever its method: it gets no answer,
@@ -271,7 +274,8 @@ async def _gate_and_observe(
         return _err(_TRANSPORT_ERROR_ID, INVALID_REQUEST, REQUEST_ID_ERROR)
     refusal = _version_refusal(payload)
     if payload.get("method") != "tools/call":
-        return refusal if refusal is not None else await dispatch(payload)
+        with invocation.bind({"toolset": toolset}):
+            return refusal if refusal is not None else await dispatch(payload)
     params = payload.get("params")
     params = params if isinstance(params, dict) else {}
     operation = _call_label(params)
@@ -971,6 +975,8 @@ def attach(app: FastAPI) -> None:
         ) is not None:
             return refused
 
+        listing, toolset = _connection_listing(request)
+
         async def _dispatch_one(req: Any) -> dict[str, Any] | None:
             nonlocal session_id
             if not isinstance(req, dict):
@@ -984,8 +990,6 @@ def attach(app: FastAPI) -> None:
                 session_id = _opened_session(req, auth, session_id)
                 response.headers["Mcp-Session-Id"] = session_id
             client_name = _resolve_client_name(req, _mcp_runs.caller_session(auth, session_id))
-            # One read of the selectors, so routing, the screen and the call agree.
-            listing = _listing_params(request)
             if (refused := _bound_connection(request, req, method)) is not None:
                 return refused
             set_answer_run(answer_run_of(request, listing["toolset"], auth))
@@ -1002,7 +1006,7 @@ def attach(app: FastAPI) -> None:
                         call,
                         headers=request.headers,
                         auth=auth,
-                        toolset=_connection_toolset(request),
+                        toolset=toolset,
                         dispatch=lambda c: _charged_call(
                             c, auth, partial(_routed, c, client_name, listing)
                         ),
@@ -1034,7 +1038,7 @@ def attach(app: FastAPI) -> None:
             headers=request.headers,
             dispatch=partial(_admitted_entry, run=_dispatch_one),
             auth=auth,
-            toolset=_connection_toolset(request),
+            toolset=toolset,
         )
 
         if isinstance(payload, list):

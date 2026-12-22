@@ -158,8 +158,8 @@ The read tools are opt-in. An entry on `?toolset=coding%2Bcontext` lists `loom_s
 read tools: it lists a second `loom_search` and `loom_op`. Set
 `LOOM_TOOLSET=coding+context` too, so the hooks' requests name the listing in their
 ledger rows' `toolset`, as the entry's calls do; it is a label only, and the entry's URL
-decides what Codex lists. The token, the mode rule and the ledger are as for
-[Claude Code](claude-code.md#the-read-surface-opt-in).
+decides what Codex lists. The entry lists the same tools in every mode. The token and the
+ledger are as for [Claude Code](claude-code.md#the-read-surface-opt-in).
 
 ### Where things live
 

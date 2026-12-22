@@ -465,8 +465,9 @@ def _record_request(event: AgentEvent, error: BaseException | str | None) -> Non
 
 
 def _add_request_facts(args: dict[str, str]) -> None:
-    """What the request adds to its row: its work bag, the MCP listing the call came from
-    (`invocation.mcp_call`, or a hook's declared header), a label cost reports group by and
+    """What the request adds to its row, after its arguments are projected, so a
+    payload-free row keeps it too: its work bag, the MCP listing it came from (the MCP
+    transport's binding, or a hook's declared header), a label cost reports group by and
     never a claim of reach, and the source it proved."""
     from server.observability import invocation
 

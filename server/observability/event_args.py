@@ -144,8 +144,6 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "from_namespace",
         "consumer",
         "traffic_class",
-        # The MCP listing a call came from (`coding+context`), which the ledger sets.
-        "toolset",
         "role",
         "relation",
         "top_k",
@@ -396,11 +394,9 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "api_ms",
         "build",
         "cold",
-        # Who called, in the client's own tag, the class the call ran in, and the listing
-        # it came from.
+        # Who called, in the client's own tag, and the class the call ran in.
         "consumer",
         "traffic_class",
-        "toolset",
         # How much was asked for.
         "limit",
         "offset",

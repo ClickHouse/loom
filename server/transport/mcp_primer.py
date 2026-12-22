@@ -452,9 +452,10 @@ async def _loom_primer_text(
     """The Loom-first-mode primer for the `loom` prompt, the `loom://primer`
     resource and the `loom_activate` tool: the rules, then the caller's profile.
     ``toolset`` and ``schema_profile`` are the connection's ``?toolset=`` and
-    ``?schema_profile=``. A connection that lists the code tools alone gets the
-    code routing its startup instructions carry: the rules route memory through
-    tools it does not list."""
+    ``?schema_profile=``. A connection that lists the code plane
+    (`code_only_listing`) gets the code routing its startup instructions carry: the
+    rules route memory through tools it does not list, and on a toolset with a
+    `context` part the context tools' own descriptions carry their routing."""
     if assistant_connection(toolset):
         return _assistant_primer(await _caller_defaults(auth, assistant=True))
     defaults = await _caller_defaults(auth)
@@ -710,14 +711,15 @@ async def _initialize_instructions(
     code scope, the workspace, then the profile. Coding connections use fixed
     wording for implicit scopes and read usage hints during the session. Other
     connections also get their current mentor hint. A connection that lists the
-    code tools alone (`code_only_listing`) carries no memory, workspace or
-    `loom_op` text, and a coding-agent plugin's (`_plugin_instructions`) one
-    paragraph, since its hooks carry the routing. Clients control display and
-    context limits. ``client_name`` sets the agent the workspace line reports and the
-    mentor line reads, the one the session's writes carry. The profile comes only with a verified
-    bearer: an anonymous probe (discovery_only / open modes) must not read
-    profile content. A plugin's connection in code mode reads no memory at
-    `initialize`, so its paragraph is the whole text (`inlines_profile`).
+    code plane (`code_only_listing`) carries no memory, workspace or `loom_op` text,
+    and a coding-agent plugin's (`_plugin_instructions`) one paragraph, since its
+    hooks carry the routing and the context tools a `context` part keeps carry
+    their own. Clients control display and context limits. ``client_name`` sets
+    the agent the workspace line reports and the mentor line reads, the one the
+    session's writes carry. The profile comes only with a verified bearer: an
+    anonymous probe (discovery_only / open modes) must not read profile content.
+    A plugin's connection in code mode reads no memory at `initialize`, so its
+    paragraph is the whole text (`inlines_profile`).
     """
     from server.settings import settings
 
@@ -852,8 +854,9 @@ def _coding_instructions(
 ) -> str:
     """Code and memory routing for coding clients, including clients without hooks.
     ``schema_profile`` is the URL's own value. A connection that lists the code
-    tools alone (`code_only_listing`) gets the code routing alone, since its
-    listing carries no memory tool and no `loom_op`."""
+    plane (`code_only_listing`) gets the code routing alone: it lists no memory
+    tool, and on a toolset with a `context` part the context tools' own
+    descriptions carry their routing."""
     from server.settings import settings
 
     compact = resolve_toolset(toolset, settings.mcp_toolset) == "coding" and (

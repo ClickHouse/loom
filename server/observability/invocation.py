@@ -17,7 +17,7 @@ from typing import Any, Literal, NamedTuple, cast
 from server.core.diagnostics import codes_only
 from server.core.errors import TIMEOUT_CODES, LoomServerError, error_class
 from server.core.naming import declared_id, org_or_sentinel
-from server.operations.toolsets import canonical_toolset, is_toolset
+from server.operations.toolsets import TOOLSET_MAX_CHARS, canonical_toolset, is_toolset
 
 Transport = Literal["", "http", "mcp"]
 _declared: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
@@ -66,7 +66,7 @@ _TOOL_OBSERVATION = {"langfuse.observation.type": "tool"}
 def _toolset(value: Any) -> str:
     """`value` as the listing names it (`coding context` is `coding+context`) when it
     names one, else ''."""
-    if isinstance(value, str) and len(value) <= 128 and is_toolset(value):
+    if isinstance(value, str) and len(value) <= TOOLSET_MAX_CHARS and is_toolset(value):
         return canonical_toolset(value)
     return ""
 
@@ -180,10 +180,11 @@ def record_outcome(span: Any, value: str) -> None:
 
 @contextlib.contextmanager
 def mcp_call(
-    params: Mapping[str, Any], headers: Mapping[str, str], operation: str, *, toolset: str = ""
+    params: Mapping[str, Any], headers: Mapping[str, str], operation: str, *, toolset: str
 ) -> Iterator[Any]:
     """A `tools/call`'s span. ``toolset`` is the connection's listing, which names the
-    call over any header or `_meta` value: the URL decides what the client lists."""
+    call over any header or `_meta` value: the URL decides what the client lists. ''
+    names none, and the call takes a declared one."""
     meta = params.get("_meta")
     meta = meta if isinstance(meta, dict) else {}
     values = _header_values(headers)

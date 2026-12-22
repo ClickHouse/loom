@@ -513,10 +513,11 @@ loom call cost.agent_summary from_date=<YYYY-MM-DD> to_date=<YYYY-MM-DD> 'group_
 
 ### Spend by MCP listing
 
-Each ledger row of a call names the MCP listing it came from in `args['toolset']`, in
-the spelling the listing uses (`coding+context`). An MCP call takes it from its
-connection's URL (`?toolset=`, else the deployment's `LOOM_MCP_TOOLSET`), and no header
-or `_meta.loom` value changes it. An HTTP request takes it from the `X-Loom-Toolset`
+Each ledger row of a request names the MCP listing it came from in `args['toolset']`, in
+the spelling the listing uses (`coding+context`). An MCP request takes it from its
+connection's URL (`?toolset=`, else the deployment's `LOOM_MCP_TOOLSET`), the
+handshake's `mcp.initialize` row and a `loom` prompt's row as well as a call's, and no
+header or `_meta.loom` value changes it. An HTTP request takes it from the `X-Loom-Toolset`
 header, which the coding-agent plugins' hooks send with the listing their MCP entry
 mounts; a value that names no listing is left out, and so is the key on a request that
 sends none. It is a label for attribution, not a boundary: what the call may read is the

@@ -723,7 +723,9 @@ def _listing(resolved: str, *, plane: str, plugin: bool) -> tuple[list[Operation
             if op.name.startswith("code.") or (keep and op.name in _MCP_CONTEXT_OPS)
         ]
         names = {op.mcp_tool_name for op in ops}
-        return ops, (names | {LOOM_OP_TOOL_NAME, _LOOM_SEARCH_TOOL_NAME}) if keep else names
+        if keep:
+            names |= {LOOM_OP_TOOL_NAME, _LOOM_SEARCH_TOOL_NAME}
+        return ops, names
     if plane == "memory":
         ops = [op for op in ops if not op.name.startswith("code.")]
     names = _tool_names(ops, resolved)

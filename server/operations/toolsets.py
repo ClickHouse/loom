@@ -824,7 +824,8 @@ def canonical_toolset(toolset: str | None) -> str:
     return "+".join(toolset_parts(toolset))
 
 
-# The longest toolset value a token mint takes: a union of every curated roster is shorter.
+# The longest toolset value a token mint or a declared header takes: a union of every
+# curated roster is shorter.
 TOOLSET_MAX_CHARS = 64
 
 

@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,16 +24,15 @@ import httpx
 import jwt as pyjwt
 import pytest
 
-from server.auth.jwt import mint_token
 from tests.integration import _in_process
 from tests.integration._eventually import registry_change_adopted, wait_until
 from tests.integration._resources import (
     auth_on_sync,
+    grant_row,
     grant_rows,
     past_rate_limit_sync,
     unique_org,
 )
-from tests.integration.test_token_mint import _grant_row
 
 TOOLSET = "coding+context"
 MCP_PATH = "/mcp?toolset=coding%2Bcontext&schema_profile=plugin"
@@ -72,9 +71,9 @@ def reach(control_plane_url: str) -> Iterator[_Reach]:
         restricted=f"vault-{tag}",
     )
     grants = [
-        *(_grant_row(r.org, ns, r.person, "writer") for ns in (*r.listed, r.unlisted)),
-        *(_grant_row(r.org, ns, r.person, "viewer") for ns in (r.joined, r.restricted)),
-        _grant_row(r.org, r.listed[1], r.teammate, "viewer"),
+        *(grant_row(r.org, ns, r.person, "writer") for ns in (*r.listed, r.unlisted)),
+        *(grant_row(r.org, ns, r.person, "viewer") for ns in (r.joined, r.restricted)),
+        grant_row(r.org, r.listed[1], r.teammate, "viewer"),
     ]
     repos = ((r.joined, "standard"), (r.restricted, "restricted"))
 
@@ -105,14 +104,13 @@ def reach(control_plane_url: str) -> Iterator[_Reach]:
     _in_process.run(unregister)
 
 
-def _agent_token(c: httpx.Client, r: _Reach) -> str:
+def _agent_token(c: httpx.Client, r: _Reach, mint: Callable[..., str]) -> str:
     """A personal agent token for the engineer, listing two namespaces on `coding+context`,
     minted from a sign-in session as the dashboard mints one."""
-    parent = mint_token(
-        r.person,
-        r.org,
-        list(r.listed),
-        ["writer"],
+    parent = mint(
+        org=r.org,
+        namespaces=list(r.listed),
+        subject=r.person,
         is_service_account=False,
         session_id=f"sign-in-{uuid.uuid4().hex}",
         first_party=True,
@@ -169,14 +167,19 @@ class _Session:
 
 @pytest.mark.parametrize("client", CLIENTS)
 def test_a_plugin_session_reads_its_reach_and_its_ledger_names_the_listing(
-    control_plane_url: str, reach: _Reach, client: str, ch_client: Any
+    control_plane_url: str,
+    reach: _Reach,
+    client: str,
+    ch_client: Any,
+    mint_test_token: Callable[..., str],
 ) -> None:
     """Fails when the listing holds a context tool twice, when the unlisted namespace is
-    read or named, when a hook call is refused, or when a ledger row of the session does
-    not name the plugin's agent and the `coding+context` listing."""
+    read or named, when a hook call is refused, or when a ledger row of the session, its
+    handshake's among them, does not name the plugin's agent and the `coding+context`
+    listing."""
     r = reach
     with httpx.Client(base_url=control_plane_url, timeout=60) as c:
-        token = _agent_token(c, r)
+        token = _agent_token(c, r, mint_test_token)
         s = _Session(c, token, client)
         hello = {"protocolVersion": "2025-11-25", "capabilities": {}}
         s.rpc("initialize", {**hello, "clientInfo": {"name": client, "version": "1"}})
@@ -210,7 +213,13 @@ def test_a_plugin_session_reads_its_reach_and_its_ledger_names_the_listing(
         saved = s.hook("memory.set", rule)
         assert saved.status_code == 200, saved.text[:400]
 
-        teammate = mint_token(r.teammate, r.org, [team], ["viewer"], is_service_account=False)
+        teammate = mint_test_token(
+            org=r.org,
+            namespaces=[team],
+            roles=["viewer"],
+            subject=r.teammate,
+            is_service_account=False,
+        )
         asked = {k: rule[k] for k in ("org", "namespace", "agent", "memory_key")}
 
         def read_by_teammate() -> dict[str, Any] | None:
@@ -223,13 +232,16 @@ def test_a_plugin_session_reads_its_reach_and_its_ledger_names_the_listing(
         assert wait_until(read_by_teammate, description="the teammate reads the rule")
 
     subject = pyjwt.decode(token, options={"verify_signature": False})["sub"]
-    called = {"search.query", "context.pack", "conversation.append", "memory.set"}
+    called = {"mcp.initialize", "search.query", "context.pack", "conversation.append", "memory.set"}
 
     def session_rows() -> list[tuple[str, str, str]] | None:
+        # The rows of the token's calls, and the handshake's, which is filed for the
+        # connection and found by the agent its client names.
         rows = ch_client.query(
             "SELECT operation, agent, args['toolset'] FROM loom.agent_events"
-            " WHERE org = {org:String} AND subject = {subject:String}",
-            parameters={"org": r.org, "subject": subject},
+            " WHERE org = {org:String} AND (subject = {subject:String}"
+            " OR (operation = 'mcp.initialize' AND agent = {agent:String}))",
+            parameters={"org": r.org, "subject": subject, "agent": client},
         ).result_rows
         return rows if called <= {row[0] for row in rows} else None
 
@@ -239,7 +251,7 @@ def test_a_plugin_session_reads_its_reach_and_its_ledger_names_the_listing(
 
 
 def test_a_plugin_token_reads_the_joined_repository_and_not_the_restricted_one(
-    control_plane_url: str, reach: _Reach
+    control_plane_url: str, reach: _Reach, mint_test_token: Callable[..., str]
 ) -> None:
     """Fails when the token cannot read the standard repository its engineer joined, or
     when the restricted repository it does not name answers otherwise than a name nobody
@@ -247,7 +259,7 @@ def test_a_plugin_token_reads_the_joined_repository_and_not_the_restricted_one(
     r = reach
     unknown = f"nowhere-{uuid.uuid4().hex[:8]}"
     with httpx.Client(base_url=control_plane_url, timeout=60) as c:
-        s = _Session(c, _agent_token(c, r), CLIENTS[0])
+        s = _Session(c, _agent_token(c, r, mint_test_token), CLIENTS[0])
 
         def status(namespace: str) -> httpx.Response:
             return s.hook("code.index_status", {"org": r.org, "namespace": namespace})
