@@ -4,12 +4,14 @@ reads, outline, grep and search leave it out, and every statement of theirs over
 or chunks that is not a keyed head read or a corpus statistic tests `reach_removed`. A
 deleted document whose tombstone carries the entry is hidden too, never served from the
 version before it. A memory's list, search, assistant retrieval, owner report, key read,
-read by id and history leave it out, and each of their statements over memory rows tests
-`reach_removed`. A reader who holds the removed namespace, and an org with no removal
-entry, read the plain namespace filter; no reader holds an entry that names an erased
-namespace, and an org whose removal entries cannot all be read hides every row that
-carries one, from every reader (docs/architecture/labels.md). A document set of
-`insights.query` holds the document for the reader who holds the removed namespace alone.
+read by id and history leave it out. Each statement of its list, search, retrieval and
+report over memory rows tests `reach_removed`, and so does one of its key read's and its
+history's; its read by id tests it in the server, on the head the id resolution fetched. A
+reader who holds the removed namespace, and an org with no removal entry, read the plain
+namespace filter; no reader holds an entry that names an erased namespace, and an org whose
+removal entries cannot all be read hides every row that carries one, from every reader
+(docs/architecture/labels.md). A document set of `insights.query` holds the document for
+the reader who holds the removed namespace alone.
 
 Seeds the label columns and the removal entries straight to the store: no op writes them
 yet. A server process adopts the entries within one grant cache TTL. Skips without
@@ -45,6 +47,8 @@ _KEY = "plan_goals"
 _TEXT = "The quarterly plan names three goals for the team."
 _ENTRY = "{removed}#0:default_label"
 _LABELLED = frozenset({"loom.documents", "loom.chunks"})
+# The id resolution's selection of each head's removals, which it tests in the server.
+_SELECTS_REMOVALS = "argMax(reach_removed, version) AS reach_removed"
 
 
 def _skip_under_postgres(base: str) -> None:
@@ -624,9 +628,10 @@ def test_a_lapsed_removal_hides_the_memory_from_its_keyed_and_id_reads(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     """A key read and an id read answer as for a missing row, and the history leaves out
-    the version that carries the entry; each tests the removals where versions are
-    resolved. A reader who holds the removed namespace reads the row under the plain
-    filter."""
+    the version that carries the entry. The key read and the history test the removals
+    where versions are resolved; the id read finds no namespace for the id, since its
+    resolution leaves out the head the scope does not admit, and reads no row by it. A
+    reader who holds the removed namespace reads the row under the plain filter."""
     _skip_under_postgres(control_plane_url)
     org, tag = unique_org("label-lapse-keyed"), uuid.uuid4().hex[:6]
     target, removed = f"t-{tag}", f"r-{tag}"
@@ -653,8 +658,11 @@ def test_a_lapsed_removal_hides_the_memory_from_its_keyed_and_id_reads(
     versions = [row["version"] for row in calls["memory.history"].json()["rows"]]
     assert head["version"] not in versions
     selects = _selects(ch_client, calls)
-    for op, queries in selects.items():
-        assert any(_REMOVALS_TERM.search(q) for q in queries), (op, queries)
+    for op in ("memory.get", "memory.history"):
+        assert any(_REMOVALS_TERM.search(q) for q in selects[op]), (op, selects[op])
+    by_id = selects["memory.get_by_id"]
+    assert all(_SELECTS_REMOVALS in q for q in by_id), by_id
+    assert not any(_REMOVALS_TERM.search(q) for q in by_id), by_id
 
     calls = _keyed_calls(control_plane_url, holding, org, target, memory_id)
     assert _found(calls["memory.get"]) and _found(calls["memory.get_by_id"])

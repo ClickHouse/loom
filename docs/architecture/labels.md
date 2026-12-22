@@ -210,13 +210,17 @@ locate names the namespaces alone, since the located versions already passed the
 condition. A read that resolves versions with `argMax` selects the newest version's label
 columns under their own names (`NEWEST_LABEL`) and tests the condition in its `HAVING`.
 A history reads each version under the condition, so a hidden version is absent from it.
-A Postgres head read puts `where_pg` beside its other terms; a read that loads heads by
-id or by key and filters them in Python (`heads_by_ids`, `live_heads`, the conflict
-check's peer heads) applies `admits` to each head. The conflict check, the dedupe reads
-and the pinned-peer statement take the condition too, so a write is judged only against
-the rows its caller may read, and a hidden row reads as absent to the request. A write
-that holds the ids it rewrites reads them with `written_heads_by_ids`, which leaves no
-row out.
+A statement kept as text marks the whole condition `/*label*/` and the names alone
+`/*names*/`, and `memory.store.sql.with_label` renders both. A Postgres head read puts
+`where_pg` beside its other terms; a read that loads heads by id or by key and filters
+them in Python (`heads_by_ids`, `live_heads`, the conflict check's peer heads) applies
+`admits` to each head. `live_heads` reads the namespaces it is given and their readable
+shadows (`label_scope.names`) under either authority, and judges each head by its
+namespace's target. The conflict check, the dedupe reads and the pinned-peer statement
+take the condition too, so a write is judged only against the rows its caller may read,
+and a hidden row reads as absent to the request; a dedupe read of the rows a search
+pooled scopes each row by its namespace's target. A write that holds the ids it rewrites
+reads them with `heads_by_ids_for_write`, which leaves no row out.
 
 A memory search computes the scope of each namespace it reads once
 (`retrieval.label.labelled`, held as `SearchQuery.label`), and every leg renders that one

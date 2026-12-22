@@ -280,7 +280,7 @@ async def test_activation_settlement_guards_reviewed_heads(
     async def mirror(*args, **kwargs):
         pass
 
-    monkeypatch.setattr(lifecycle, "written_heads_by_ids", read)
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", read)
     monkeypatch.setattr(lifecycle, "insert_versions_over_heads", commit)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
     ids = ["winner", "peer"] if activate_both else ["winner"]

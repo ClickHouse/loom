@@ -18,13 +18,15 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, pg
+from server.core import label_scope, naming, pg
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import conflicts
-from server.memory.store import Identity, conflict_candidates, history, pg_memory
+from server.memory.domain.search_types import RowKey
+from server.memory.store import Identity, conflict_candidates, dedup, history, pg_memory
 from server.memory.store import conflicts as conflicts_repo
 from server.memory.store import reads as memory_reads
+from server.memory.store.sql import with_label
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.memory_rows import projection_row
 
@@ -137,7 +139,7 @@ async def test_heads_read_by_id_leave_out_what_the_scope_hides(
 
     monkeypatch.setattr(memory_reads, "_clickhouse_heads_by_ids", resolved)
     assert list(await memory_reads.heads_by_ids(ORG, NS, [MID, other])) == [other]
-    assert list(await memory_reads.written_heads_by_ids(ORG, NS, [MID, other])) == [MID, other]
+    assert list(await memory_reads.heads_by_ids_for_write(ORG, NS, [MID, other])) == [MID, other]
 
 
 async def test_the_heads_of_an_id_are_judged_by_their_own_namespace(
@@ -158,6 +160,45 @@ async def test_the_heads_of_an_id_are_judged_by_their_own_namespace(
     heads = await memory_reads.live_heads(ORG, [MID], strong=False, ch=ch)
     assert [h.namespace for h in heads] == ["other"]
     assert sorted(hiding) == [(ORG, ("other",)), (ORG, (NS,))]
+
+
+async def test_both_authorities_resolve_an_id_in_the_same_namespaces(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the Postgres heads of an id are read in other namespaces than the
+    ClickHouse statement names, so an id held in a readable shadow resolves under one
+    authority alone."""
+    shadow = naming.shadow_of(NS)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow: (5,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ch = RecordingCH(strict=False)
+    await memory_reads.live_heads(ORG, [MID], [NS], strong=False, ch=ch)
+    (statement,) = ch.calls
+    asked: list[Any] = []
+
+    async def pg_heads(org: str, ids: list[str], namespaces: list[str] | None) -> list[Any]:
+        asked.append(namespaces)
+        return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "live_heads", pg_heads)
+    await memory_reads.live_heads(ORG, [MID], [NS], strong=False)
+    assert asked == [statement.params["lk_n"]] == [[NS, shadow]]
+
+
+async def test_a_pooled_row_is_scoped_by_its_target(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """Fails when a dedupe read of the rows a search pooled scopes a shadow's row by the
+    shadow's name, where a read by id scopes it by its target."""
+    row = RowKey(naming.shadow_of(NS), "bot", "-", "-", "k")
+    ch = RecordingCH(strict=False)
+    await dedup.status_by_rows(ORG, [row], scope=WHOLE_NAMESPACE, ch=ch)
+    await dedup.superseded_successors(ORG, [row], scope=WHOLE_NAMESPACE, ch=ch)
+    assert hiding == [(ORG, (NS,))] * 2
 
 
 async def test_a_history_reads_each_version_under_the_condition(
@@ -192,11 +233,9 @@ def test_every_peer_statement_carries_the_condition_where_versions_are_resolved(
     """Fails when a conflict check's statement keeps a namespace term of its own, or tests
     a removal in a PREWHERE."""
     params: dict[str, Any] = {}
-    stage_a = conflict_candidates.with_label(
-        conflict_candidates._peer_candidates_sql(32), HIDING, params
-    )
-    stage_b = conflict_candidates.with_label(conflict_candidates._PEER_ROWS_SQL, HIDING, params)
-    pinned = conflict_candidates.with_label(conflict_candidates.pinned_peers_sql(), HIDING, params)
+    stage_a = with_label(conflict_candidates._peer_candidates_sql(32), HIDING, params)
+    stage_b = with_label(conflict_candidates._PEER_ROWS_SQL, HIDING, params)
+    pinned = with_label(conflict_candidates.pinned_peers_sql(), HIDING, params)
     for sql in (stage_a, stage_b, pinned):
         assert "/*" not in sql and "{ns:String}" not in sql
     assert TESTS in stage_a

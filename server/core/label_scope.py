@@ -359,9 +359,17 @@ def key_sql(
     if scope.targets is None:
         params[f"{prefix}_r"] = naming.RESERVED_NAME_PATTERN
         return f"NOT match({col}, {{{prefix}_r:String}})"
-    shadows = [shadow for shadow, _ in _readable_shadows(scope, scope.targets)]
-    params[f"{prefix}_n"] = [*scope.targets, *shadows]
+    params[f"{prefix}_n"] = names(scope)
     return f"{col} IN {{{prefix}_n:Array(String)}}"
+
+
+def names(scope: LabelScope) -> list[str]:
+    """The namespaces `key_sql` names for a scope of targets, the targets and their
+    readable shadows, for a read that binds the list itself. A scope of every namespace
+    names no list: a ValueError."""
+    if scope.targets is None:
+        raise ValueError("a scope of every namespace names no list of namespaces")
+    return [*scope.targets, *(shadow for shadow, _ in _readable_shadows(scope, scope.targets))]
 
 
 def pieces(targets: Iterable[str]) -> Iterator[list[str]]:

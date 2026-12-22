@@ -3648,7 +3648,7 @@ async def test_activation_keeps_reviewed_links_safe_under_postgres(
             namespace=ns,
             exact=True,
         )
-    heads = await lifecycle.written_heads_by_ids(org, ns, ids, strong=True)
+    heads = await lifecycle.heads_by_ids_for_write(org, ns, ids, strong=True)
     expected = {mid: heads[mid].content_sha256 for mid in ids}
     changed_value = "Revised"
     changed_hash = sha256_value(changed_value)
@@ -3690,7 +3690,7 @@ async def test_activation_keeps_reviewed_links_safe_under_postgres(
     else:
         assert await settle() == []
 
-    after = await lifecycle.written_heads_by_ids(org, ns, ids, strong=True)
+    after = await lifecycle.heads_by_ids_for_write(org, ns, ids, strong=True)
     for mid, other in (ids, ids[::-1]):
         assert after[mid].status == ("active" if change == "none" else "conflicted")
         assert after[mid].conflict_with == [other]  # kept, as a resolve leaves it
@@ -3765,7 +3765,7 @@ async def test_bulk_write_rechecks_relabelled_guard_under_postgres(
         expected_sha256=str(new_row.content_sha256),
         peer_sha256={old["memory_id"]: str(old_row.content_sha256)},
     )
-    original_heads = lifecycle.written_heads_by_ids
+    original_heads = lifecycle.heads_by_ids_for_write
     relabelled = False
     target = new["memory_id"] if relabel_winner else old["memory_id"]
 
@@ -3784,7 +3784,7 @@ async def test_bulk_write_rechecks_relabelled_guard_under_postgres(
             )
         return await original_heads(*args, **kwargs)
 
-    monkeypatch.setattr(lifecycle, "written_heads_by_ids", relabel_before_guard)
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", relabel_before_guard)
     protected: set[str] = set()
     result = await conflicts_ops._resolve_conflict(
         ConflictsResolveInput(

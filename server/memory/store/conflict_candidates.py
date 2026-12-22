@@ -7,27 +7,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.core.vectors.index.classes import Method
 from server.memory.domain import fact_scope, memory_stage
+from server.memory.store.sql import with_label
 
 # The most peers a conflict check weighs per fact.
 PEER_LIMIT = 10
-
-
-def with_label(sql: str, label: LabelScope, params: dict[str, Any]) -> str:
-    """`sql`, a statement of this module, with `label`'s namespace condition in its places,
-    each value bound in `params`: the whole condition where versions are resolved
-    (`/*label*/` after FINAL, `/*label:m*/` over the alias `m`), and the names alone in a
-    PREWHERE (`/*names*/`), which runs before them."""
-    if "/*label*/" in sql:
-        sql = sql.replace("/*label*/", label_scope.namespaces_sql(label, params))
-    if "/*label:m*/" in sql:
-        sql = sql.replace("/*label:m*/", label_scope.namespaces_sql(label, params, alias="m"))
-    if "/*names*/" in sql:
-        sql = sql.replace("/*names*/", label_scope.key_sql(label, params))
-    return sql
 
 
 def not_renamed_key(params: Mapping[str, Any], alias: str = "") -> str:

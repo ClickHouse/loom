@@ -62,7 +62,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import hash_text, served_row_value
-from server.core.naming import named
+from server.core.naming import named, target_of
 from server.core.numbers import FLOAT32_MAX, float32
 from server.core.pg_lease import lease_deadline
 from server.core.seal import SEALED
@@ -3510,7 +3510,8 @@ async def superseded_heads(org: str, rows: Sequence[RowKey], *, scope: Any) -> l
     if not keys:
         return []
     args: list[Any] = _key_arrays(keys)
-    label = await label_scope.where_pg(args, org=org, targets={ns for _, ns, *_ in keys}, alias="c")
+    targets = {target_of(ns) for _, ns, *_ in keys}
+    label = await label_scope.where_pg(args, org=org, targets=targets, alias="c")
     found = await pg.fetch(
         "SELECT c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
         "coalesce(c.row->>'superseded_by', '') AS superseded_by, "

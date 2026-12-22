@@ -75,8 +75,8 @@ from server.memory.store.conflict_candidates import (
     not_renamed_key,
     peer_candidates,
     pinned_peers_sql,
-    with_label,
 )
+from server.memory.store.sql import with_label
 from server.settings import settings
 
 if TYPE_CHECKING:

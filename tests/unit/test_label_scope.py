@@ -149,7 +149,7 @@ def test_a_readable_shadow_renders_its_label_sets_and_key_sql_names_it() -> None
     assert params == {"ls_t0": "t", "ls_s0": "t~derived", "ls_l0": [5, 9]}
     keys: dict[str, Any] = {}
     assert label_scope.key_sql(scope, keys) == "namespace IN {lk_n:Array(String)}"
-    assert keys == {"lk_n": ["t", "t~derived"]}
+    assert keys == {"lk_n": ["t", "t~derived"]} and label_scope.names(scope) == keys["lk_n"]
     assert label_scope.admits({"namespace": "t~derived", "label_set_id": 9}, scope)
     assert not label_scope.admits({"namespace": "t~derived", "label_set_id": 4}, scope)
 

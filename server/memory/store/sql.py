@@ -1,7 +1,8 @@
 """Statement fragments and the read-your-writes switch shared by the reads
 and writes of the package: the served-value expression, the full-row projection
 over loom.memory FINAL, the reads of heads in one step or by sort key, the
-sequential-consistency suffix, and the identity-key tuple type.
+sequential-consistency suffix, the identity-key tuple type, and the rendering of the
+label scope's condition into a statement's marked places (`with_label`).
 """
 
 from __future__ import annotations
@@ -9,6 +10,9 @@ from __future__ import annotations
 import sys
 import unicodedata
 from typing import Any
+
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 
 
 def _served_value(text: str) -> str:
@@ -150,6 +154,20 @@ ROW_KEY = "agent, user_id, session_id, memory_key"
 NEWEST_LABEL = (
     "argMax(reach_removed, version) AS reach_removed, argMax(label_set_id, version) AS label_set_id"
 )
+
+
+def with_label(sql: str, label: LabelScope, params: dict[str, Any]) -> str:
+    """`sql` with `label`'s namespace condition in its marked places, each value bound in
+    `params`: the whole condition where versions are resolved (`/*label*/` after FINAL or
+    in a HAVING, `/*label:m*/` over the alias `m`), and the names alone where they are not
+    yet (`/*names*/`: a PREWHERE, a read without FINAL, a fetch of located versions)."""
+    if "/*label*/" in sql:
+        sql = sql.replace("/*label*/", label_scope.namespaces_sql(label, params))
+    if "/*label:m*/" in sql:
+        sql = sql.replace("/*label:m*/", label_scope.namespaces_sql(label, params, alias="m"))
+    if "/*names*/" in sql:
+        sql = sql.replace("/*names*/", label_scope.key_sql(label, params))
+    return sql
 
 
 def heads_sql(columns: str, found: str, kept: str) -> str:

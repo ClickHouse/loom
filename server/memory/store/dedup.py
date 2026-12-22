@@ -2,7 +2,9 @@
 orphans, canonicals and successors — and the in-place duplicate-tag clear.
 Under Postgres the canonicals, successors and live ids a read names come from the heads
 (`loom.memory_current`), each read filtered as its ClickHouse statement is. Every read a
-request makes leaves out the rows its label scope does not admit (`label_scope`).
+request makes leaves out the rows its label scope does not admit (`label_scope`): a read of
+the rows a search pooled scopes each by its namespace's target (`naming.target_of`), as a
+read by id does, and the others scope the namespaces they are given.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from typing import Any
 
 from server.core import label_scope, pg
 from server.core.hashing import hash_text
+from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.domain.search_types import RowKey
@@ -378,7 +381,9 @@ async def status_by_rows(
         return []
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "rows": wanted}
-    names = await label_scope.where(params, org=org, targets={r.namespace for r in wanted})
+    names = await label_scope.where(
+        params, org=org, targets={target_of(r.namespace) for r in wanted}
+    )
     in_scope = scope_and(scope, params)
     found = await query_all_sliced(
         ch,
@@ -519,7 +524,9 @@ async def superseded_successors(
         return await _successors_from_heads(org, wanted, scope)
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "rows": wanted}
-    names = await label_scope.where(params, org=org, targets={r.namespace for r in wanted})
+    names = await label_scope.where(
+        params, org=org, targets={target_of(r.namespace) for r in wanted}
+    )
     in_scope = scope_and(scope, params)
     found = await query_all_sliced(
         ch,

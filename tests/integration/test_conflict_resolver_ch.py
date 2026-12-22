@@ -732,7 +732,7 @@ async def test_activation_settlement_fences_conflict_links_in_clickhouse(
     await _pair(ch, org, "old", "new", 153, gap=False)
     rows = await _rows(ch, org)
     ids = [rows[key]["id"] for key in ("old", "new")]
-    heads = await lifecycle.written_heads_by_ids(org, NS, ids, ch=ch, strong=True)
+    heads = await lifecycle.heads_by_ids_for_write(org, NS, ids, ch=ch, strong=True)
     expected = {mid: heads[mid].content_sha256 for mid in ids}
     for mid, peer in (ids, ids[::-1]):
         await lifecycle.write_versions_by_ids(
@@ -786,7 +786,7 @@ async def test_activation_settlement_fences_conflict_links_in_clickhouse(
     else:
         assert await settle() == []
 
-    after = await lifecycle.written_heads_by_ids(org, NS, ids, ch=ch, strong=True)
+    after = await lifecycle.heads_by_ids_for_write(org, NS, ids, ch=ch, strong=True)
     assert all(after[mid].status == ("active" if change == "none" else "conflicted") for mid in ids)
     # A settled row keeps its `conflict_with`, as a resolve leaves it.
     for mid, peer in (ids, ids[::-1]):
@@ -1082,7 +1082,7 @@ async def test_bulk_accept_does_not_retire_a_replaced_pair_member_after_validati
     replaced_session = "s2" if replace_winner else "s1"
 
     if change == "relabel_guard":
-        original_heads = lifecycle.written_heads_by_ids
+        original_heads = lifecycle.heads_by_ids_for_write
         relabelled = False
 
         async def relabel_before_guard(*args: Any, **kwargs: Any) -> Any:
@@ -1100,7 +1100,7 @@ async def test_bulk_accept_does_not_retire_a_replaced_pair_member_after_validati
                 )
             return await original_heads(*args, **kwargs)
 
-        monkeypatch.setattr(lifecycle, "written_heads_by_ids", relabel_before_guard)
+        monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", relabel_before_guard)
     elif replace_winner:
         original_insert = lifecycle.insert_versions_over_heads
         replacing = False

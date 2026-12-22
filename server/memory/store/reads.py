@@ -65,6 +65,7 @@ from server.memory.store.sql import (
     SERVED_VALUE,
     _is_full_row,
     read_your_writes_enabled,
+    with_label,
 )
 from server.observability import degradations
 
@@ -89,7 +90,9 @@ _LOCATE_COLUMNS = "memory_id, version, agent, user_id, session_id, memory_key"
 
 
 # The strong bulk read's fetch — the whole row by its exact (memory_id,
-# version), without FINAL, for a caller that writes from it.
+# version), without FINAL, for a caller that writes from it. The namespace names alone
+# (`/*names*/`): the versions passed the whole condition when they were located, and a
+# fetch without FINAL holds no resolved version to test.
 _BULK_FETCH_WHOLE_SQL = (
     _MEMORY_FINAL_PROJECTION.replace("FROM loom.memory FINAL", "FROM loom.memory")
     + """
@@ -98,13 +101,6 @@ _BULK_FETCH_WHOLE_SQL = (
           AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
         LIMIT 1 BY memory_id, version"""
 )
-
-
-def _fetch_sql(sql: str, label: LabelScope, params: dict[str, Any]) -> str:
-    """`sql`, a fetch of located versions by their exact (memory_id, version), with the
-    namespace names alone bound in `params`: the versions passed the whole condition when
-    they were located, and a fetch without FINAL holds no resolved version to test."""
-    return sql.replace("/*names*/", label_scope.key_sql(label, params))
 
 
 def _reads_a_miss_again() -> bool:
@@ -276,11 +272,7 @@ def _newest_by_ids_sql(
 ) -> str:
     """`sql`, a read of each id's newest version, with its namespace names, read scope and
     label condition bound in `params`."""
-    return (
-        sql.replace("/*names*/", label_scope.key_sql(label, params))
-        .replace("/*scope*/", scope_and(scope, params))
-        .replace("/*label*/", label_scope.namespaces_sql(label, params))
-    )
+    return with_label(sql, label, params).replace("/*scope*/", scope_and(scope, params))
 
 
 async def statuses_by_ids(
@@ -424,7 +416,8 @@ async def derived_sources(
 # deleted leaves the other live, and a restore over a key replaces its id without a
 # delete. An alias named as its column would shadow the column the expression reads, and
 # argMax skips a null argument, so the nullable time is read through a tuple. The answer
-# is bounded by the ids asked and the keys that hold them.
+# is bounded by the ids asked and the keys that hold them. `/*names*/`: the namespaces
+# asked (`with_label`); a read of every namespace of the org drops the term.
 _LIVE_HEADS_SQL = f"""
         SELECT namespace,
                toString(argMax(memory_id, version)) AS id,
@@ -436,7 +429,7 @@ _LIVE_HEADS_SQL = f"""
         WHERE org = {{org:String}}
           AND (namespace, agent, user_id, session_id, memory_key) IN (
               SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory
-              WHERE org = {{org:String}} AND memory_id IN {{ids:Array(UUID)}}/*names*/)
+              WHERE org = {{org:String}} AND memory_id IN {{ids:Array(UUID)}} AND /*names*/)
         GROUP BY namespace, agent, user_id, session_id, memory_key
         HAVING argMax(memory_id, version) IN {{ids:Array(UUID)}}
         ORDER BY namespace, id
@@ -453,11 +446,12 @@ async def live_heads(
 ) -> list[IdHead]:
     """The head of each key of `org` whose newest row carries one of `ids`, deleted,
     rejected and redacted heads included: a namespace that holds an id under two keys
-    answers two. `namespaces`: only heads in these; None reads every namespace of `org`,
-    an empty list none. A head the request's label scope of its namespace leaves out is
-    absent (`_readable`). An id that is no UUID holds no head. `strong`: read with
-    sequential consistency. More than `LIVE_HEADS_IDS_MAX` ids is a ValueError. On
-    ClickHouse the namespaces go a form field a statement."""
+    answers two. `namespaces`: only heads in these and their readable shadows, the same
+    names under either authority; None reads every namespace of `org`, an empty list
+    none. A head the request's label scope of its namespace leaves out is absent
+    (`_readable`). An id that is no UUID holds no head. `strong`: read with sequential
+    consistency. More than `LIVE_HEADS_IDS_MAX` ids is a ValueError. On ClickHouse the
+    namespaces go a form field a statement."""
     if len(ids) > LIVE_HEADS_IDS_MAX:
         raise ValueError(f"live_heads reads at most {LIVE_HEADS_IDS_MAX} ids a call")
     wanted: set[str] = set()
@@ -466,24 +460,20 @@ async def live_heads(
             wanted.add(str(UUID(memory_id)))
         except ValueError:
             continue
-    if not wanted:
+    if not wanted or (namespaces is not None and not namespaces):
         return []
+    label = None if namespaces is None else await label_scope.scope(org, namespaces)
     if pg.enabled():
-        return await _readable(org, await pg_memory.live_heads(org, sorted(wanted), namespaces))
-    if namespaces is not None and not namespaces:
-        return []
+        names = None if label is None else label_scope.names(label)
+        return await _readable(org, await pg_memory.live_heads(org, sorted(wanted), names))
     ch = ch or _default_client()
     sequential = strong and read_your_writes_enabled()
     sql = _LIVE_HEADS_SQL + (_SEQUENTIAL if sequential else "")
     params: dict[str, Any] = {"org": org, "ids": sorted(wanted)}
-    if namespaces is None:
-        rows = await ch.query_all(sql.replace("/*names*/", ""), params=params)
+    if label is None:
+        rows = await ch.query_all(sql.replace(" AND /*names*/", ""), params=params)
     else:
-        # The names of the namespaces and of their readable shadows, sorted, so the slices'
-        # rows join in the statement's own order.
-        label = await label_scope.scope(org, sorted(set(namespaces)))
-        names = label_scope.key_sql(label, params)
-        rows = await query_all_sliced(ch, sql.replace("/*names*/", f" AND {names}"), params, "lk_n")
+        rows = await query_all_sliced(ch, with_label(sql, label, params), params, "lk_n")
     heads = [
         IdHead(
             namespace=str(r["namespace"]),
@@ -654,12 +644,12 @@ async def heads_by_ids(
     its key is absent, and so is a head the namespace's label scope leaves out
     (`label_scope.admits`, after the heads are resolved). `strong` reads with sequential
     consistency, as `get_by_id(strong=True)` does."""
-    heads = await written_heads_by_ids(org, namespace, memory_ids, ch=ch, strong=strong)
+    heads = await heads_by_ids_for_write(org, namespace, memory_ids, ch=ch, strong=strong)
     label = await label_scope.scope(org, [namespace])
     return {given: head for given, head in heads.items() if label_scope.admits(head, label)}
 
 
-async def written_heads_by_ids(
+async def heads_by_ids_for_write(
     org: str,
     namespace: str,
     memory_ids: Sequence[str],
@@ -667,10 +657,11 @@ async def written_heads_by_ids(
     ch: _CHClient | None = None,
     strong: bool = False,
 ) -> dict[str, MemoryRow]:
-    """`heads_by_ids` for a write path, which rewrites every head it names whatever the
-    request may read: each carries its label columns into the version written. On
-    ClickHouse, a statement per slice of ids locates their keys and one per slice of keys
-    reads those keys' heads under FINAL, instead of two per id."""
+    """The heads `heads_by_ids` reads, none left out by the request's label scope: a write
+    path rewrites every head it names, each carrying its label columns into the version
+    written. A read that serves rows calls `heads_by_ids`. On ClickHouse, a statement per
+    slice of ids locates their keys and one per slice of keys reads those keys' heads
+    under FINAL, instead of two per id."""
     canonical: dict[str, str] = {}  # each spelling given -> the id
     for mid in map(str, memory_ids):
         try:
@@ -1203,7 +1194,7 @@ async def kind_heads(
             **({"first": first} if first else {}),
         }
         sql = (
-            _KIND_HEADS_SQL.replace("/*label*/", label_scope.namespaces_sql(label, params))
+            with_label(_KIND_HEADS_SQL, label, params)
             .replace("/*current*/", "" if held else _CURRENT_SQL)
             .replace("/*scope*/", scope_and(scope, params))
             .replace("/*first*/", _FIRST_SQL if first else "")
@@ -1384,7 +1375,7 @@ async def whole_rows(
     }
     label = await label_scope.scope(org, [namespace])
     fetched = await ch.query_all(
-        _fetch_sql(_BULK_FETCH_WHOLE_SQL, label, params) + f"\n        {_SEQUENTIAL}",
+        with_label(_BULK_FETCH_WHOLE_SQL, label, params) + f"\n        {_SEQUENTIAL}",
         params=params,
     )
     return {str(r["memory_id"]): _hydrate(r) for r in fetched}
@@ -1550,7 +1541,7 @@ async def get_many_by_keys(
     async def fetch(heads: list[dict[str, Any]]) -> list[dict[str, Any]]:
         pairs = [(str(r["memory_id"]), int(r["version"])) for r in heads]
         fetch_params: dict[str, Any] = {"org": identity.org, "pairs": pairs}
-        return await ch.query_all(_fetch_sql(fetch_sql, label, fetch_params), params=fetch_params)
+        return await ch.query_all(with_label(fetch_sql, label, fetch_params), params=fetch_params)
 
     async def relocate(keys: list[str]) -> list[dict[str, Any]]:
         # The locate itself, for the keys the fetch left out, sequentially consistent as
@@ -1724,7 +1715,8 @@ def _hydrate_bulk(rows: list[dict[str, Any]], max_value_chars: int | None) -> li
 # not unique in a namespace: the same key lives under several identities, and
 # one write can stamp one version on rows of several identities
 # (apply_entities_batch). memory_id names one identity's key, so a pair names
-# one write and `LIMIT 1 BY` only guards an insert that was retried.
+# one write and `LIMIT 1 BY` only guards an insert that was retried. The namespace
+# names alone, as `_BULK_FETCH_WHOLE_SQL` takes them.
 _BULK_FETCH_SQL = """
         SELECT
             memory_id,

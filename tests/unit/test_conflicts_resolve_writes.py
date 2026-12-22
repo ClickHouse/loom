@@ -169,7 +169,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     async def announce(events: Any) -> None:
         return None
 
-    monkeypatch.setattr(lifecycle, "written_heads_by_ids", heads_from(get_by_id))
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(get_by_id))
     monkeypatch.setattr("server.memory.store.get_by_id", get_by_id)
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
