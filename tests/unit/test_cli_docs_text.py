@@ -107,6 +107,8 @@ KEYS = {
     "cli.files.cut_short",
     "cli.files.changed",
     "cli.files.unsupported",
+    "cli.files.fresh",
+    "cli.files.fresh_unavailable",
     "cli.files.no_turns",
     "cli.files.not_discussion",
     "cli.search.live_sources",

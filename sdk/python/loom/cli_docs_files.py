@@ -2,8 +2,9 @@
 
   loom docs ls [<prefix>] [--tag T ... | --all-tags T ...] [--no-tag T ...] [--since DATE]
       [--until DATE] [--order ingested|recent] [--in NS ...] [-l] [--json]
-  loom docs cat <address>... [--lines A:B | --lines A: | --lines A | --turns] [-n] [--json]
-  loom docs cat <address>... [--chars A:B | --chars A:] [--reply-chars N] [--json]
+  loom docs cat <address>... [--lines A:B | --lines A: | --lines A | --turns] [-n] [--fresh]
+      [--json]
+  loom docs cat <address>... [--chars A:B | --chars A:] [--reply-chars N] [--fresh] [--json]
   loom docs grep <pattern> [<prefix> ...] [-E] [-i] [-C N] [--in NS ...] [--limit N] [--json]
 
 `ls` calls `knowledge.list`, `cat` calls `knowledge.get` and `grep` calls `knowledge.grep`;
@@ -42,6 +43,15 @@ that you cannot read is named on standard error, and one whose read stopped shor
 named with where it stopped; either makes `cat` exit 2, as with one address. The
 addresses are read in one org: a file of a checkout whose repository is in another org
 than the other addresses is refused. --turns reads one address.
+
+`cat --fresh` also reads each document from its source now, through the source's own
+credential, with its first page; it prints and exits as `cat` does without it, and
+several addresses are read in one call. After the stored text it says on standard error,
+for each document, when its source was read and whether the document changed
+(`<address>: fresh: read <time>, changed`), or the state of one no longer present there,
+or why its source was not read (`<address>: fresh unavailable: no_binding` for a
+document no source sync wrote); --json prints each answer's `fresh`. Nothing read from a
+source is stored, and no source's text is printed. --turns takes no --fresh.
 
 `cat --turns` lists a meeting's or chat's turns, each as a header line (speaker, where the
 turn starts in the recording, its UTC time and link) and then its text indented by two
@@ -82,7 +92,7 @@ from loom.cli_docs import (
     resolve_document,
     warn,
 )
-from loom.cli_output import notes, print_note_lines, print_notes
+from loom.cli_output import notes, print_note_lines
 from loom.errors import NotAppliedError, NotFound
 
 if TYPE_CHECKING:
@@ -175,6 +185,12 @@ def add_cat_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         action="store_true",
         help="list a meeting's or chat's turns: speaker, offset, UTC time and link, then the "
         "turn's text (the stored text is unchanged)",
+    )
+    p.add_argument(
+        "--fresh",
+        action="store_true",
+        help="also read each document from its source now and say, after the stored text, "
+        "whether it changed",
     )
     _include_hidden_option(p)
 
@@ -318,12 +334,13 @@ def _ls_line(entry: Mapping[str, Any], *, qualified: bool, long: bool) -> str:
 
 async def run_cat(args: argparse.Namespace, agent: Agent) -> int:
     """The document as stored, with --lines or -n a range of its lines, or with --chars or
-    --reply-chars its characters a page at a time."""
+    --reply-chars its characters a page at a time, and with --fresh what its first page
+    read of its source. Several addresses are read in one call (`_cat_items`)."""
     paged = args.chars is not None or args.reply_chars is not None
     if paged and (args.lines is not None or args.numbered or args.turns):
         warn("cli.files.pages_alone")
         return EXIT_FAILED
-    if args.turns and (args.lines is not None or args.numbered):
+    if args.turns and (args.lines is not None or args.numbered or args.fresh):
         warn("cli.files.turns_alone")
         return EXIT_FAILED
     if len(args.address) > 1:
@@ -337,7 +354,9 @@ async def run_cat(args: argparse.Namespace, agent: Agent) -> int:
     if paged:
         return await _cat_pages(args, agent, target, source_uri)
     if args.lines is None and not args.numbered:
-        doc = await agent.knowledge.get(source_uri, include_hidden=args.include_hidden)
+        doc = await agent.knowledge.get(
+            source_uri, include_hidden=args.include_hidden, fresh=args.fresh
+        )
         if doc is None or not doc.get("found"):
             return _not_found(args, target, doc, namespace=agent.namespace)
         content = str(doc.get("content") or "")
@@ -347,7 +366,7 @@ async def run_cat(args: argparse.Namespace, agent: Agent) -> int:
             if content:
                 text = line(content, keep="\t\n")
                 sys.stdout.write(text + ("" if content.endswith("\n") else "\n"))
-            print_notes(doc)
+            print_note_lines([*_fresh_lines(args, doc, target), *notes(doc)])
         return EXIT_OK if content else EXIT_NEGATIVE
     return await _cat_lines(args, agent, target, source_uri)
 
@@ -360,8 +379,12 @@ async def _cat_lines(args: argparse.Namespace, agent: Agent, target: str, source
     said: list[str] = []
     while True:
         last = at + CAT_PAGE_LINES - 1 if end is None else min(end, at + CAT_PAGE_LINES - 1)
+        first = at == start  # the one page --fresh reads the source with
         doc = await agent.knowledge.get(
-            source_uri, lines=(at, last), include_hidden=args.include_hidden
+            source_uri,
+            lines=(at, last),
+            include_hidden=args.include_hidden,
+            fresh=args.fresh and first,
         )
         if doc is None or not doc.get("found"):
             return _not_found(args, target, doc, namespace=agent.namespace, said=said)
@@ -372,7 +395,7 @@ async def _cat_lines(args: argparse.Namespace, agent: Agent, target: str, source
             return EXIT_OK if lines else EXIT_NEGATIVE
         for k, text in enumerate(lines):
             print(f"{line(target)}:{at + k}:{line(text)}" if args.numbered else line(text))
-        said += notes(doc)
+        said += [*(_fresh_lines(args, doc, target) if first else []), *notes(doc)]
         printed += len(lines)
         at = last + 1
         if at > (count if end is None else min(end, count)):
@@ -401,11 +424,14 @@ async def _cat_pages(args: argparse.Namespace, agent: Agent, target: str, source
                 chars=args.chars,
                 reply_chars=args.reply_chars,
                 include_hidden=args.include_hidden,
+                fresh=args.fresh,
             )
         ) as answers:
             async for doc in answers:
                 if not doc.get("found"):
                     return _not_found(args, target, doc, namespace=agent.namespace, said=said)
+                if not last:  # the first page, which read the source with --fresh
+                    said += _fresh_lines(args, doc, target)
                 if args.json:
                     pages.append(doc)
                 last = doc
@@ -439,13 +465,14 @@ async def _cat_pages(args: argparse.Namespace, agent: Agent, target: str, source
 async def _cat_items(args: argparse.Namespace, agent: Agent, targets: list[str]) -> int:
     """Several documents in one answer (`knowledge.get_many`), each read to its end: each
     found one's text under its `==> address <==` line, each other one named on standard
-    error, in the order named, then what the answers say they are missing. --json prints
-    the array of the documents' answers in place of the text, and names the others on
-    standard error all the same. A read that stopped short (as `_cat_pages` says) is
-    named with where it stopped, and a document the server left unread (`deferred`) as
-    stopped at the start of its span. Exits 2 when a document was not found, a read stopped
-    short or the addresses resolve to more than one org, as `cat` of one address does,
-    else 1 when no document holds text in the range."""
+    error, in the order named, then on standard error what --fresh read of each found one
+    and what the answers say they are missing. --json prints the array of the documents'
+    answers in place of the text, and names the others on standard error all the same. A
+    read that stopped short (as `_cat_pages` says) is named with where it stopped, and a
+    document the server left unread (`deferred`) as stopped at the start of its span.
+    Exits 2 when a document was not found, a read stopped short or the addresses resolve
+    to more than one org, as `cat` of one address does, else 1 when no document holds
+    text in the range."""
     if args.turns:
         warn("cli.files.turns_one_address")
         return EXIT_FAILED
@@ -470,6 +497,7 @@ async def _cat_items(args: argparse.Namespace, agent: Agent, targets: list[str])
         [{"source_uri": uri, "namespace": namespace, **span} for _, namespace, uri in named],
         reply_chars=args.reply_chars,
         include_hidden=args.include_hidden,
+        fresh=args.fresh,
     )
     items = answer.get("items") or []
     if args.json:
@@ -499,7 +527,13 @@ async def _cat_items(args: argparse.Namespace, agent: Agent, targets: list[str])
             _stopped(target, start + len(content), item.get("body_total"), why)
             failed = True
     if not args.json:
-        print_notes(answer)
+        fresh = [
+            note
+            for target, item in zip(targets, items, strict=True)
+            if item.get("found")
+            for note in _fresh_lines(args, item, target)
+        ]
+        print_note_lines([*fresh, *notes(answer)])
     if failed:
         return EXIT_FAILED
     return EXIT_OK if any(item.get("content") for item in items) else EXIT_NEGATIVE
@@ -538,6 +572,28 @@ def _print_item(target: str, item: Mapping[str, Any], *, numbered: bool) -> None
     lines = content.removesuffix("\n").split("\n") if content else []
     for k, text in enumerate(lines):
         print(f"{line(target)}:{first + k}:{line(text)}")
+
+
+def _fresh_lines(args: argparse.Namespace, doc: Mapping[str, Any], target: str) -> list[str]:
+    """With --fresh, the line saying what it read of `doc`, a found document at `target`;
+    nothing without it."""
+    return [_fresh_line(target, doc)] if args.fresh else []
+
+
+def _fresh_line(target: str, item: Mapping[str, Any]) -> str:
+    """What --fresh read of a found document: when, and whether it changed, or the state of
+    one no longer present at its source; or why its source was not read."""
+    live = item.get("fresh")
+    if not live:
+        reason = item.get("fresh_unavailable") or "unavailable"
+        return line(CLI_TEXT["cli.files.fresh_unavailable"].format(address=target, reason=reason))
+    outcome = live.get("state") or ""
+    if outcome == "present":
+        outcome = "changed" if live.get("changed") else "unchanged"
+    text = CLI_TEXT["cli.files.fresh"].format(
+        address=target, read_at=live.get("read_at"), outcome=outcome
+    )
+    return line(text)
 
 
 def _missing(target: str, doc: Mapping[str, Any], *, namespace: str) -> None:

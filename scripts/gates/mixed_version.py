@@ -200,6 +200,10 @@ Then it writes from each build and reads from the other, and checks:
 - N answers a `knowledge.get` whose `items` name two documents with both, in the
   order named; a base build without `items` refuses it with 422 for want of
   `source_uri` (a base build with `items` answers as N does);
+- N answers a `knowledge.get` with `fresh` of a document an agent added with its stored
+  text and `fresh_unavailable: no_binding`, over HTTP and as the MCP fetch tool; a base
+  build without `fresh` serves the same text and names `fresh` in `ignored_args` on
+  both;
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is
   not live are stored by neither on N, which answers `outcome: conflict` with
   `current` and the entry `conflict` in `outcomes`; a base build that does not know
@@ -872,6 +876,7 @@ class Scenario:
         self.continuation_across()
         self.fetch_tool_rename_across()
         self.fetch_items_across()
+        self.fetch_fresh_across()
         self.catalog_section_across()
         self.guarded_writes_across()
         self.publication_across()
@@ -3794,6 +3799,67 @@ class Scenario:
             self.check(
                 [str(i.get("content") or "") for i in items] == list(texts.values()),
                 f"{label} answers knowledge.get with both items, in the order named",
+            )
+
+    def fetch_fresh_across(self) -> None:
+        """`knowledge.get` with `fresh` of a document N added, which no source sync wrote,
+        over HTTP and as the MCP fetch tool (by the name the build lists). N serves its
+        text with `fresh_unavailable: no_binding`; a base build without `fresh` serves the
+        text alone and names the field in `ignored_args`, which the SDKs raise as not
+        applied."""
+        tree = self.builds["N-1"].tree
+        base_knows = (tree / "server" / "knowledge" / "app" / "fresh_reads.py").exists()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        uri, text = "gate://fetch-fresh/a", "The north gate opens at eight."
+        try:
+            self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text})
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N answers knowledge.add")
+            return
+        for label in self.builds:
+            try:
+                out = self.call(label, "knowledge.get", {**scope, "source_uri": uri, "fresh": True})
+            except AssertionError as e:
+                print(f"  {e}")
+                self.check(False, f"{label} answers knowledge.get with fresh")
+                continue
+            self.check(out.get("content") == text, f"{label} serves the stored text with fresh")
+            if label == "N-1" and not base_knows:
+                self.check(
+                    "fresh" in (out.get("ignored_args") or []),
+                    "N-1 names fresh in ignored_args",
+                )
+                continue
+            self.check(
+                out.get("fresh_unavailable") == "no_binding",
+                f"{label} answers fresh_unavailable: no_binding for an added document",
+            )
+        arguments = {"namespace": scope["namespace"], "source_uri": uri, "fresh": True}
+        for label, build in self.builds.items():
+            try:
+                listed = build.mcp(self.token, "tools/list", {}).get("tools") or []
+                names = {str(tool.get("name")) for tool in listed}
+                name = "loom_fetch" if "loom_fetch" in names else "loom_knowledge_get"
+                out = build.mcp(self.token, "tools/call", {"name": name, "arguments": arguments})
+            except AssertionError as e:
+                print(f"  {e}")
+                self.check(False, f"{label} answers the MCP fetch tool with fresh")
+                continue
+            body = out.get("structuredContent") or {}
+            self.check(
+                out.get("isError") is False and text in str(body.get("content") or ""),
+                f"{label} serves the stored text over MCP with fresh",
+            )
+            if label == "N-1" and not base_knows:
+                self.check(
+                    "fresh" in (body.get("ignored_args") or []),
+                    "N-1 names fresh in ignored_args over MCP",
+                )
+                continue
+            self.check(
+                body.get("fresh_unavailable") == "no_binding",
+                f"{label} answers fresh_unavailable: no_binding over MCP",
             )
 
     def catalog_section_across(self) -> None:

@@ -104,7 +104,7 @@ export class LoomMemoryStore {
     const out = await this.agent.recall(query, {
       ...this.scope,
       top_k: topK,
-      // Unpinned, a large top_k serves excerpts (above 15 by default) and drops each hit's explanation.
+      // Pinned: the stored clip with no ranking terms, whatever the namespace's search defaults, and from a server a release behind too.
       bodies: "full",
       explain: false,
       memory_type: this.memoryType,

@@ -165,7 +165,9 @@ in ClickHouse as before.
    rows): N reads the old and the new format, and only N+1 writes the new one. Exception:
    a cursor for a request N-1 answers for `namespace` alone (a `knowledge.list` naming
    `namespaces`) is new in N, and each build refuses the one the other wrote (rule 12); so
-   is the folder cursor of a `knowledge.list` with `delimiter`, a list N-1 answers by time.
+   is the folder cursor of a `knowledge.list` with `delimiter`, a list N-1 answers by time,
+   and the cursor of a `knowledge.source.list_org` page that sends `states` or `kinds`,
+   which N binds to the filters and N-1 refuses, since it binds without them (rule 12).
    The `code_ingest` resume cursor names each cut as `org/namespace` in N; the other
    build finds no entry of that name and serves its entries in configured order for
    that pass. The `knowledge_source_retire` resume cursor carries the copy age scan's
@@ -381,6 +383,12 @@ in ClickHouse as before.
     and an answer without `doc_sets` raises `NotAppliedError` in the SDKs. An N replica
     whose probe has not yet found the form a set takes answers a call with `doc_sets`
     `OVERLOADED` with a retry. A set lives for its one statement, so nothing is stored.
+    `knowledge.source.list_org`'s `states` and `kinds` do not hold on an N-1 replica, which
+    answers the sources of every state and kind, with an unfiltered `next`, and names both
+    in `ignored_args`: `APPLIED_FIELDS` names them, so the SDKs raise `NotAppliedError`,
+    and Health → Sources says the server does not filter by state yet. N-1 refuses the
+    cursor of a filtered page N wrote, so a client paging a filtered list across replicas
+    starts again; N reads N-1's, which binds no filter. Nothing is stored.
     The Python, TypeScript, Ruby, Rust and Go SDKs check every 2xx answer against the
     fields `server/operations/applied_fields.py` names for the op: a field the request
     sent that the answer names in `ignored_args`, or answers without its proof field,
@@ -14671,6 +14679,34 @@ in ClickHouse as before.
      checks N's side, and the mixed-version gate checks that this build serves two items
      and the base build refuses them (`fetch_items_across`).
 
+651. **The `context` toolset** (no migration; no stored shape). `?toolset=context`, and
+     `core+context` and `coding+context`, are toolsets N knows and N-1 does not. N-1
+     answers such a request as any unknown toolset, with the deployment's default
+     listing, so a client on `?toolset=context` that N-1 serves lists write tools, its
+     `loom_op` routes writes and a tool called by name is served by the token's role. N
+     refuses all three on `context`. The read-only routing holds once every replica runs
+     N: an operator who relies on it finishes the upgrade before handing out `context`
+     connections. A `LOOM_MCP_TOOLSET=context` default is set after the upgrade too,
+     since N-1 reads it as unknown and lists `core`. Nothing is written, so a rollback
+     leaves nothing behind. `tests/unit/test_mcp_context_toolset.py` checks N's side;
+     the mixed-version gate does not check this rule.
+
+652. **A document read from its source now** (no migration; wire change). N's
+     `knowledge.get` takes `fresh`, and each document it serves then answers `fresh` or
+     `fresh_unavailable` beside its stored copy. N-1 serves the copy alone and names
+     `fresh` in `ignored_args`, and the Python and TypeScript SDKs raise their
+     not-applied error on such an answer (`fresh` is in `APPLIED_FIELDS`), as
+     `loom docs cat --fresh` does. The `cut.next` of a read of several documents carries
+     `fresh` for the deferred ones, so a continuation an N-1 replica answers serves them
+     without it and names it the same way; a page's `cut.next` carries no `fresh`, as
+     only the first page reads the source. Nothing is stored: a source read writes the
+     broker's `live.leg` audit row, which N-1 already reads, and no new row shape.
+     `knowledge_fetch_fresh_max_items` starts at 10 and bounds only N's calls.
+     `tests/unit/test_knowledge_get_fresh.py` checks N's side, and the mixed-version
+     gate checks that this build answers `no_binding` for a document an agent added and
+     that a base build names the field, over HTTP and the MCP fetch tool
+     (`fetch_fresh_across`).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -14706,6 +14742,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the order named, and a base build without `items` refuses it with 422 because it
   needs `source_uri` (`fetch_items_across`, rule 650; a base build with `items` answers
   as this build does);
+- this build answers a `knowledge.get` with `fresh` of a document an agent added with
+  its text and `fresh_unavailable: no_binding`, over HTTP and the MCP fetch tool, and a
+  base build without `fresh` serves the text and names the field in `ignored_args` on
+  both (`fetch_fresh_across`, rule 652);
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is not
   live are stored by neither on a build that knows `expected_revision`, which answers
   `conflict`; a base build that does not names the field in `ignored_args` on the upsert

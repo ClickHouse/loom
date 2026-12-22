@@ -477,6 +477,18 @@ _MCP_ATOMIC_OPS: frozenset[str] = frozenset(
 )
 
 
+# The "context" toolset: the governed read surface. It lists the typed read tools, each
+# with a fixed set of options (server/transport/mcp_context.py), and `loom_op`, which
+# routes read ops only on a connection whose every part is read-only. Ordered: the listing
+# keeps this order, with `loom_op` last. It joins any curated roster, and `core+context`
+# and `coding+context` keep their parent's tools and route writes by role.
+CONTEXT_TOOLSET = "context"
+_MCP_CONTEXT_OPS: tuple[str, ...] = ("search.query", "knowledge.get")
+# The toolsets whose `loom_op` routes read ops only: a connection routes writes when any
+# part of its toolset is not one of them.
+READ_ONLY_TOOLSETS: frozenset[str] = frozenset({"readonly", CONTEXT_TOOLSET})
+
+
 # Every toolset name `settings.mcp_toolset` and the per-request `?toolset=`
 # override accept. An unknown value is the configured default (the same rule
 # `?schema_profile=` follows — a bad value never widens or narrows silently).
@@ -489,6 +501,7 @@ MCP_TOOLSETS: tuple[str, ...] = (
     "readonly",
     "assistant",
     "all",
+    CONTEXT_TOOLSET,
 )
 # `readonly` is a projection, not a curated roster: it lists the
 # `all` surface minus every write / higher-than-viewer tool, computed in
@@ -723,7 +736,9 @@ def assistant_ops() -> list[Operation]:
 
 
 # The tiers whose roster is a fixed frozenset (everything else is `all`).
-CURATED_TOOLSETS: frozenset[str] = frozenset({"core", "coding", "atomic", "tasks", "tracker"})
+CURATED_TOOLSETS: frozenset[str] = frozenset(
+    {"core", "coding", "atomic", "tasks", "tracker", CONTEXT_TOOLSET}
+)
 
 
 # One MCP entry may list the union of curated rosters — `?toolset=coding+tracker`
@@ -772,7 +787,7 @@ def curated_roster(
     """The op names a curated toolset lists, or ``None`` for ``all``.
 
     ``core`` gains the code tools with the deployment flag; ``coding`` always
-    carries them; ``atomic`` never does. A `+` union lists the union of its
+    carries them; ``atomic`` and ``context`` never do. A `+` union lists the union of its
     parts' rosters. ``hook_ops`` are the ops a coding-agent plugin's hooks run
     (`PLUGIN_HOOK_OPS`), which its connection's ``coding`` roster leaves out.
     """
@@ -789,6 +804,8 @@ def curated_roster(
         return _MCP_TASK_OPS
     if toolset == "tracker":
         return _MCP_TRACKER_OPS
+    if toolset == CONTEXT_TOOLSET:
+        return frozenset(_MCP_CONTEXT_OPS)
     if toolset == "coding":
         return (_MCP_CODING_OPS - hook_ops) | _MCP_CODE_CORE_OPS
     if toolset == "core":
@@ -823,7 +840,7 @@ def op_toolsets(name: str) -> list[str]:
     """Every toolset whose listing carries the op named ``name`` (the
     catalogue's ``toolsets`` facet): ``all`` when `listed_under_all`,
     ``core`` (with the code tools flag for a code op), ``coding``,
-    ``atomic``, ``tasks``, ``tracker``, ``assistant``. A hidden op is on the
+    ``atomic``, ``tasks``, ``tracker``, ``context``, ``assistant``. A hidden op is on the
     assistant roster or nowhere; an unknown op is nowhere. Sorted for a stable
     wire shape."""
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -848,6 +865,8 @@ def op_toolsets(name: str) -> list[str]:
         out.add("tasks")
     if name in _MCP_TRACKER_OPS:
         out.add("tracker")
+    if name in _MCP_CONTEXT_OPS:
+        out.add(CONTEXT_TOOLSET)
     if name in MCP_ASSISTANT_OPS:
         out.add(ASSISTANT_TOOLSET)
     return sorted(out)

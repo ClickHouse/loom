@@ -146,8 +146,8 @@ class LoomMemoryService:
                     user_id=self._user_id,
                     # Read the namespace this service writes to, whatever the deployment's default.
                     namespace_scope="this",
-                    # Pinned so every top_k gets full bodies and no per-hit explanation
-                    # (the server's defaults switch at 15).
+                    # Pinned: the stored clip with no ranking terms, whatever the namespace's
+                    # search defaults, and from a server a release behind too.
                     bodies="full",
                     explain=False,
                 )

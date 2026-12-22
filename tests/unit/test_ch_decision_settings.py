@@ -944,6 +944,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         datetime(2026, 1, 1, tzinfo=UTC),
         ch=c,  # type: ignore[arg-type]
     ),
+    # Of those, the ones whose sync state holds an open removal mark are retracted: the
+    # pass reads the marks, and reads them again under each source's turn lease.
+    "retired sources' removal marks": lambda c: source_store.read_removal_marks(
+        "acme",
+        {("docs", "notes"): "src_1"},
+        ch=c,  # type: ignore[arg-type]
+    ),
     # Whether a source removed in the last day still holds items decides its retraction.
     "retired source's held items": lambda c: item_links.holds_items(
         "acme",
