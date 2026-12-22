@@ -13245,6 +13245,7 @@ in ClickHouse as before.
      no step. `tests/unit/test_erasure_verifier_scrub.py` and
      `tests/integration/test_decision_review.py` check N's side; the mixed-version gate
      does not check this rule.
+
 604. **Searches by source, by creation date and with no query word** (no migration;
      wire change; `search_pages.store_page`). N's `search.query` and `knowledge.search`
      take `sources`, `kinds` and `date`, and `search.query` takes `order` and an empty
