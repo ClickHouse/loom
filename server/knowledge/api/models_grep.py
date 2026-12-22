@@ -11,10 +11,10 @@ from server.core.content_tag import CONTENT
 from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 
-class KnowledgeGrepInput(ReplyChars, PerItemInput):
+class KnowledgeGrepInput(ReplyResume, PerItemInput):
     """Every line of the namespace's documents that matches a pattern, in path and line order."""
 
     org: str

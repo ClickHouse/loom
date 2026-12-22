@@ -15,10 +15,10 @@ from server.knowledge.domain.mark_notes import WriteMode
 from server.knowledge.domain.text_owner import TextOwner
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 
-class KnowledgeCoveringInput(ReplyChars, PerItemInput):
+class KnowledgeCoveringInput(ReplyResume, PerItemInput):
     """The sections that describe one file or one symbol of a repository."""
 
     org: str

@@ -394,10 +394,11 @@ An answer names the call that reads more in a `next`, which a client makes as it
   search alone (`sections: ["memory"]`) and counts its matches only.
 - `knowledge.cut.next`: a search [ordered by date](#an-empty-query-and-the-order-by-date) found more documents than
   `top_k`. Its page lists the next ones, newest first, past `top_k` to the end. A reply cut to its budget names one
-  `cut.next` instead, which reads the hits it left out and then the next documents. A later page answers
-  `set_changed: true` when a document it lists was written, a mirrored copy and one moved or re-tagged into its scope
-  among them, or the sources and namespaces it reads changed, since the first page: the pages may then miss or repeat
-  a document. Write times hold whole seconds, so a write in the second the first page was read counts. A source
+  `cut.next` instead, which reads the hits it left out and then the next documents; when that page cannot be stored,
+  the reply keeps `knowledge.cut.next` and its `degraded` says the hits it left out were not parked. A later page
+  answers `set_changed: true` when a document it lists was written, a mirrored copy and one moved or re-tagged into its
+  scope among them, or the sources and namespaces it reads changed, since the first page: the pages may then miss or
+  repeat a document. Write times hold whole seconds, so a write in the second the first page was read counts. A source
   removed since the first page is no longer listed, and its name is not refused. A page whose search past the last document listed fails names no next page, and its
   coverage names the documents unavailable: run the search again.
 

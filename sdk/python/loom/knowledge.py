@@ -530,10 +530,14 @@ class KnowledgeClient:
 
         `known_as_of` (a datetime with a zone, or ISO 8601 text with an offset) reads
         the document as it was recorded at that instant, and `revision` at that
-        published revision. With either one the whole answer is returned, never None:
-        `as_recorded` says whether it is the current text or an earlier ingestion's
-        `passages`, and `history_coverage` what the read covers. The server refuses the
-        two together, and either one with `include_superseded` or `lines`.
+        published revision. With either one an answer is returned, never None:
+        `as_recorded` says whether it is the text as recorded (`exact`) or an earlier
+        ingestion's `passages` (`identified`), and `history_coverage` what the read
+        covers. `lines` and `chars` serve that span of an exact answer; the server
+        refuses them on passages (`PAST_TIME_UNSUPPORTED`). Under `reply_chars` either
+        answer is served a page at a time, the answer's `cut.next` naming the call that
+        reads on at the same time. The server refuses the two together, and either one
+        with `include_superseded`.
 
         `include_hidden` also returns the passages the original file hid (a person's
         token over HTTP only; anyone else gets a 403).
