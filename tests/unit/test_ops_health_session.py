@@ -15,7 +15,12 @@ from server.embedding import embedder
 from server.insights.api.models_ops import OpsHealthInput
 from server.insights.app import ops as ops_mod
 from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF
-from server.observability.problems import SEALING_ROOT_UNWRAP_FIX, HealthState, collect_problems
+from server.observability.problems import (
+    SEALING_ROOT_UNWRAP_FIX,
+    HealthState,
+    _sealing_problems,
+    collect_problems,
+)
 from server.settings import settings
 
 
@@ -248,6 +253,36 @@ def test_ops_health_names_the_hold_of_a_configuration_held_sealed(
         assert check.status == "ok"
     else:
         assert check.detail.startswith("unavailable: session search by meaning — ")
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    ["", "the root LOOM_SEALING_KMS_KEY unwraps equals LOOM_JWT_SECRET"],
+    ids=["not-unwrapped", "root-refused"],
+)
+def test_the_line_of_a_configuration_held_sealed_gives_the_sealing_root_problems_fix(
+    monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    """The session line of a configuration held sealed gives the fix the `sealing_root`
+    problem gives in the same state: check the key manager while it has not answered, and
+    correct the sealing settings where the root it answered is refused. Fails when the line
+    sends an operator whose root equals LOOM_JWT_SECRET to the key manager."""
+    import server.core.ch as ch_module
+    from server.auth import sealing
+    from server.insights.app import provider_runtime
+
+    monkeypatch.setattr(settings, "extraction_queue_enabled", True)
+    monkeypatch.setattr(provider_runtime, "_sealed_held", "c2")
+    monkeypatch.setattr(sealing, "configuration_refusal", lambda: refusal)
+    monkeypatch.setattr(ch_module, "get_client", lambda: _OpsCH())
+
+    out = asyncio.run(ops_mod.handle_ops_health(OpsHealthInput(org="o")))
+
+    [check] = [c for c in out.checks if c.name == "session_search"]
+    [problem] = _sealing_problems(HealthState(sealing_state="unavailable", sealing_refusal=refusal))
+    assert (check.status, check.repair) == ("warn", problem.fix)
+    assert check.detail.startswith("unavailable: session search by meaning — model work is held ")
+    assert refusal in check.detail
 
 
 @pytest.mark.parametrize("llm", [True, False], ids=["with-llm", "embedding-only"])

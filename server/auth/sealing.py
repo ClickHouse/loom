@@ -61,9 +61,10 @@ async def unwrap_once(*, backoff: bool = True) -> None:
     """Unwrap LOOM_SEALING_KMS_KEY when it is configured and not yet unwrapped here: run
     LOOM_SEALING_KMS_COMMAND with the wrapped value on stdin; exit 0 and at least 32 bytes
     on stdout hold the root. Anything else leaves it unavailable, and the next refresh waits
-    the next step of the backoff; with `backoff=False` the failure is not counted and the
-    next refresh tries at once, for a try ahead of the boot's own
-    (`boot.require_embedder_before_enrolling`). One run at a time per process. Logs the exit
+    the next step of the backoff. With `backoff=False`, for a try ahead of the boot's own
+    (`boot.require_embedder_before_enrolling`), a failure is not counted and the next
+    refresh tries at once, unless the key manager did not answer within the bound: a hung
+    one holds the boot once, not twice. One run at a time per process. Logs the exit
     status only, never the command's output."""
     global _unwrap_lock, _failures, _retry_at
     if settings.sealing_secret or not settings.sealing_kms_key or sealing_root():
@@ -73,7 +74,11 @@ async def unwrap_once(*, backoff: bool = True) -> None:
     async with _unwrap_lock:
         if sealing_root():
             return
-        root = await _unwrapped()
+        try:
+            root, hung = await _unwrapped(), False
+        except TimeoutError:
+            log.warning("the key manager did not answer within %d s", _UNWRAP_TIMEOUT_S)
+            root, hung = "", True
         if root and (clash := _signing_clash(KMS_ROOT, root)):
             _refused[:] = [clash]
             log.error("sealing root refused: %s", clash)
@@ -82,14 +87,15 @@ async def unwrap_once(*, backoff: bool = True) -> None:
         if root:
             _failures = 0
             return
-        if not backoff:
+        if not (backoff or hung):
             return
         _retry_at = time.monotonic() + _BACKOFF_S[min(_failures, len(_BACKOFF_S) - 1)]
         _failures += 1
 
 
 async def _unwrapped() -> str:
-    """The root the key manager answers, '' when it does not."""
+    """The root the key manager answers, '' when it does not; TimeoutError when it does not
+    answer within the bound."""
     try:
         argv = json.loads(settings.sealing_kms_command or "[]")
     except ValueError:
@@ -112,9 +118,6 @@ async def _unwrapped() -> str:
         out, _ = await asyncio.wait_for(
             proc.communicate(str(settings.sealing_kms_key).encode()), timeout=_UNWRAP_TIMEOUT_S
         )
-    except TimeoutError:
-        log.warning("the key manager did not answer within %d s", _UNWRAP_TIMEOUT_S)
-        return ""
     finally:
         # Timed out or cancelled: no command keeps the wrapped root on its stdin.
         if proc.returncode is None:
