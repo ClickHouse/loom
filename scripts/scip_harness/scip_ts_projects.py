@@ -2169,9 +2169,9 @@ def sources_moved_for(
     also import it by its own name, by its `exports`, and a `#` import by its `imports`,
     with no link and no alias, under the resolutions that read them
     (`InEffect.package_scoped`, or where a config's options are unknown), and through a
-    link back to it in a `node_modules` in or above the directory of a config the package
-    holds, or of a package scope inside it, from any of its files, one whose nearest
-    `package.json` is another among them: the configs the package
+    link back to it in a `node_modules` inside the package, or in or above its directory or
+    that of a config it holds, from any of its files, one whose nearest `package.json` is
+    another, or one the compiler reads as `{}`, among them: the configs the package
     holds innermost, whose directory holds it, or whose `include` or `files`, its own or
     those its `extends` chain gives it, reach into it (`_self_named`,
     `_included_elsewhere`), reach it so, each with its own
@@ -2186,7 +2186,8 @@ def sources_moved_for(
         return SourcesMoved(False, frozenset())
     rewrite = _rewrite()
     root = checkout.resolve()
-    scopes = rewrite.package_scopes(root)
+    tree = rewrite.package_tree(root)
+    scopes = tree.scopes
     packages = [package for package in scopes if package[0]]  # `workspace_packages`
     real = {pkg_dir for _name, pkg_dir, _data in packages}
     projects = list(projects)
@@ -2209,8 +2210,8 @@ def sources_moved_for(
     # those configs by the suffixes each tries (None where unknown) and whether it reads an
     # output path as its source (`_emitted`)
     named: dict[Path, tuple[tuple[str, Path, dict[str, Any]], dict[_Tries, set[str]]]] = {}
-    # of those, the ones a link leads back to from the directory of a config they hold
-    # innermost or of a package scope inside them (`_linked`)
+    # of those, the ones a link in a `node_modules` inside them, or in or above their own
+    # directory or that of a config they hold innermost, leads back to (`_linked`)
     linked_back: set[Path] = set()
     # one number for each set of alias keys and suffixes the patched configs have
     shapes: dict[tuple[frozenset[str], tuple[str, ...]], int] = {}
@@ -2235,16 +2236,18 @@ def sources_moved_for(
         for pkg in scopes
         if (pkg[0] and pkg[2].get("exports") is not None) or isinstance(pkg[2].get("imports"), dict)
     ]
-    # the package scopes inside each package, and whether a link from one of them leads
-    # back to it (`_linked`), read once for every config that reaches it
-    nested: dict[Path, list[Path]] = {}
-    for _name, scope_dir, _data in scoped:
-        for parent in scope_dir.parents:
+    # the directories inside each package that hold a `node_modules` (`package_tree`),
+    # and whether a link from one of them, or from the package's own directory or one
+    # above it, leads back to the package (`_linked`), read once for every config that
+    # reaches it
+    inner: dict[Path, list[Path]] = {}
+    for linking in tree.linking:
+        for parent in linking.parents:
             if parent in by_dir:
-                nested.setdefault(parent, []).append(scope_dir)
+                inner.setdefault(parent, []).append(linking)
             if parent == root:
                 break
-    nested_back: dict[Path, bool] = {}
+    links_back: dict[Path, bool] = {}
     # each of `configs`, and each config a reference of one reaches, which the indexer
     # builds under its own options and the rewrite patches only where it is one of them
     todo, visited = list(configs), set[Path]()
@@ -2270,18 +2273,19 @@ def sources_moved_for(
                 for pkg in _self_named(top, rewrite.owner(top, scoped), fielded):
                     reached[pkg[1]] = (pkg, False)
         # a file of the holder, or of a package the config reaches by its own name, whose
-        # nearest `package.json` is another resolves the package's name through a link
-        # from its own directory: one from a package scope inside the package, or for the
-        # holder from the config's directory, leads it back, by the entries its own name
-        # reads where that reaches it too, else by every entry
+        # nearest `package.json` is another, or under a resolution that reads no own name,
+        # resolves the package's name through a `node_modules` from its own directory up:
+        # a link back from a directory inside the package, from the package's own or one
+        # above it, or for the holder from the config's, leads it there, by the entries
+        # its own name reads where that reaches it too, else by every entry
         for pkg_dir in {*reached, *([holder] if holder in by_dir else [])}:
             pkg = reached[pkg_dir][0] if pkg_dir in reached else by_dir[pkg_dir]
             if not pkg[0]:
                 continue
-            if pkg_dir not in nested_back:
-                inner = nested.get(pkg_dir, ())
-                nested_back[pkg_dir] = any(_linked(root, s, pkg[0], pkg_dir, held) for s in inner)
-            if nested_back[pkg_dir] or (
+            if pkg_dir not in links_back:
+                origins = (pkg_dir, *inner.get(pkg_dir, ()))
+                links_back[pkg_dir] = any(_linked(root, o, pkg[0], pkg_dir, held) for o in origins)
+            if links_back[pkg_dir] or (
                 pkg_dir == holder and _linked(root, config, pkg[0], holder, held)
             ):
                 linked_back.add(pkg_dir)

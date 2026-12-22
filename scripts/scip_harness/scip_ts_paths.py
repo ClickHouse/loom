@@ -161,14 +161,33 @@ def workspace_packages(
 def package_scopes(
     root: Path, read: Callable[[bytes], Any] = manifest
 ) -> list[tuple[str, Path, dict]]:
+    """The package scopes under `root` (`package_tree`), each `package.json` read by `read`,
+    by default as the compiler reads it (`manifest`)."""
+    return package_tree(root, read).scopes
+
+
+class PackageTree(NamedTuple):
+    """What a walk of a checkout finds (`package_tree`): its package scopes, and each
+    directory that holds a `node_modules`."""
+
+    scopes: list[tuple[str, Path, dict]]
+    linking: list[Path]
+
+
+def package_tree(root: Path, read: Callable[[bytes], Any] = manifest) -> PackageTree:
     """(name, directory, package.json) for every package.json under `root` outside
-    node_modules and dot-directories that holds an object, its name "" where it names
-    none, sorted by path: the package scopes the compiler finds a file's nearest
-    `package.json` in, whose `imports` a `#` import resolves by, named or not. Each is
-    read by `read`, by default as the compiler reads it (`manifest`), past a byte order
-    mark."""
+    node_modules and dot-directories, its name "" where it names none, sorted by path:
+    the package scopes the compiler finds a file's nearest `package.json` in, whose
+    `imports` a `#` import resolves by, named or not. Each is read by `read`, by default
+    as the compiler reads it (`manifest`), past a byte order mark; one that holds no JSON
+    object reads as `{}`, as the compiler reads one it cannot parse (`readJson`), a scope
+    that names nothing. Also each directory the walk passes that holds a `node_modules`,
+    from which a file below it can resolve a package's name, sorted."""
     found = []
+    linking = []
     for top, dirs, files in os.walk(root):
+        if "node_modules" in dirs:
+            linking.append(Path(top))
         # the walk does not go into what the list leaves out
         dirs[:] = [d for d in dirs if d != "node_modules" and not d.startswith(".")]
         if "package.json" in files:
@@ -179,10 +198,10 @@ def package_scopes(
             data = read(pj.read_bytes())
         except OSError:
             continue
-        if isinstance(data, dict):
-            name = data.get("name")
-            out.append((name if isinstance(name, str) else "", pj.parent, data))
-    return out
+        data = data if isinstance(data, dict) else {}
+        name = data.get("name")
+        out.append((name if isinstance(name, str) else "", pj.parent, data))
+    return PackageTree(out, sorted(linking))
 
 
 def _expand_pattern(

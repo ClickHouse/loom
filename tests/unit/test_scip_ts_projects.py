@@ -4814,6 +4814,62 @@ def test_a_source_under_a_nested_package_json_imports_its_package_through_a_link
     assert out.returncode == (0 if link else 1), out.stderr
 
 
+@pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
+@pytest.mark.parametrize("nested_link", [False, True], ids=["unlinked", "nested-link"])
+@pytest.mark.parametrize(
+    "scope",
+    [None, "// a scope\n", "{'type': 'module'}\n"],
+    ids=["no-package-json", "comment-only", "single-quoted"],
+)
+@pytest.mark.parametrize(
+    ("resolution", "exports"),
+    [("Node10", True), ("NodeNext", False), ("NodeNext", True)],
+    ids=["node10", "nodenext-no-exports", "nodenext"],
+)
+def test_a_link_back_in_any_node_modules_inside_a_package_counts_for_its_own_name(
+    tmp_path: Path,
+    rewrite: bool,
+    nested_link: bool,
+    scope: str | None,
+    resolution: str,
+    exports: bool,
+) -> None:
+    """`@x/lib`'s `test/t.ts` imports `@x/lib`, and `test/node_modules/@x/lib` leads back to
+    `lib`, or nothing does. `test` holds no `package.json`, or one the compiler reads as
+    `{}`, a scope with no name (`readJson`: a comment alone, or single quotes). The compiler
+    resolves the import from `test`'s own directory up, so through that link under Node10,
+    and under NodeNext where the nearest scope reads no own name (tsc 5.9.3): adding
+    `src/index.native.ts` under `[".native", ""]` moves it, with the rewrite or without
+    it. With no link it moves only where `lib`'s own `exports` resolve it, under NodeNext
+    with `test` in `lib`'s scope."""
+    manifest: dict[str, Any] = {"name": "@x/lib", "main": "./src/index.js"}
+    if exports:
+        manifest["exports"] = {".": "./src/index.js"}
+    _write(tmp_path, "packages/lib/package.json", json.dumps(manifest))
+    if scope is not None:
+        _write(tmp_path, "packages/lib/test/package.json", scope)
+    module = "NodeNext" if resolution == "NodeNext" else "CommonJS"
+    options = {"module": module, "moduleResolution": resolution}
+    config = {"compilerOptions": {**options, "moduleSuffixes": [".native", ""]}}
+    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/lib/src/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/lib/test/t.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    if nested_link:
+        (tmp_path / "packages/lib/test/node_modules/@x").mkdir(parents=True)
+        (tmp_path / "packages/lib/test/node_modules/@x/lib").symlink_to("../../..")
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "packages/lib/src/index.native.ts", "export const f = 2;\n")
+    _commit(tmp_path, "native")
+    moves = nested_link or (resolution == "NodeNext" and exports and scope is None)
+    added = ["packages/lib/src/index.native.ts"]
+    moved = _MOD.sources_moved_for(tmp_path, base, added, [], ["packages/lib"], paths=rewrite)
+    assert moved == (False, frozenset({"packages/lib"} if moves else ()))
+    paths = ["--workspace-paths"] if rewrite else []
+    out = _run("has-config", tmp_path, added[0], "--base", base, *paths, "packages/lib")
+    assert out.returncode == (0 if moves else 1), out.stderr
+
+
 @pytest.mark.parametrize("extends", ["@repo/tsconfig/base.json", "./base.json"])
 def test_an_import_by_a_package_s_own_name_under_unknown_suffixes_takes_names_of_its_entries(
     tmp_path: Path, extends: str
