@@ -99,9 +99,12 @@ class EntryLockLost(Exception):
 
 
 def lease_lost() -> bool:
-    """The enclosing fenced block's lease was lost (False outside one)."""
-    lease = _current.get()
-    return lease is not None and not lease.held
+    """A lease of the enclosing fenced blocks was lost (False outside one): every lease the
+    operation holds counts, not only the innermost."""
+    innermost = _current.get()
+    return any(
+        not lease.held for lease in (*_all.get(), *(() if innermost is None else (innermost,)))
+    )
 
 
 def current_holder() -> str:
@@ -111,9 +114,8 @@ def current_holder() -> str:
 
 
 def check_held() -> None:
-    """Raise `EntryLockLost` when the entry lease of the enclosing fenced block
-    (`entry_lock`, `pass_lease`, `fenced`) was lost. No store call; outside a block,
-    nothing."""
+    """Raise `EntryLockLost` when a lease of the enclosing fenced blocks (`entry_lock`,
+    `pass_lease`, `fenced`, a grant) was lost. No store call; outside a block, nothing."""
     if lease_lost():
         raise EntryLockLost("entry lease lost")
 
@@ -143,12 +145,6 @@ async def take_claim(org: str, namespace: str, name: str) -> leases.Lease:
     return await _take_lease(org, namespace, wait=False, name=name)
 
 
-async def take_copy_claim(org: str, namespace: str) -> leases.Lease:
-    """The claim on the index, without waiting and without renewal (`EntryLockHeld` while
-    another holds it): its holder renews it after each batch, and its writes are fenced by it."""
-    return await take_claim(org, namespace, copy_lease_name(org, namespace))
-
-
 def copy_busy(namespace: str) -> Exception:
     """The refusal of an operation that found the index's claim held."""
     from server.core.errors import ValidationError
@@ -158,23 +154,6 @@ def copy_busy(namespace: str) -> Exception:
         "pass over it; retry shortly",
         code="BUSY",
     )
-
-
-@contextlib.asynccontextmanager
-async def copy_claim(org: str, namespace: str) -> AsyncIterator[None]:
-    """Hold the claim on the index for the block, the work of an operation that changes it
-    (`code.repo.remove`, `remove_all`, `set_access`): refused with BUSY, before the block runs,
-    while a copy or a pass over a shared branch holds it, and none starts under the block. An
-    operation that reads conditions its work depends on takes the claim with
-    `grants.granted`."""
-    try:
-        lease = await take_copy_claim(org, namespace)
-    except EntryLockHeld:
-        raise copy_busy(namespace) from None
-    try:
-        yield
-    finally:
-        await leases.release_shielded(lease)
 
 
 async def _acquire(path: Path, *, wait: bool) -> int | None:
@@ -197,9 +176,13 @@ async def _acquire(path: Path, *, wait: bool) -> int | None:
         raise
 
 
-# The lease of the fenced block the current task is in (`fenced`).
+# The lease of the innermost fenced block the current task is in (`fenced`), and every lease
+# of the enclosing ones.
 _current: contextvars.ContextVar[leases.Lease | None] = contextvars.ContextVar(
     "loom_entry_lease", default=None
+)
+_all: contextvars.ContextVar[tuple[leases.Lease, ...]] = contextvars.ContextVar(
+    "loom_entry_leases", default=()
 )
 
 
@@ -224,33 +207,35 @@ async def _take_lease(org: str, namespace: str, *, wait: bool, name: str = "") -
 
 
 @contextlib.contextmanager
-def fenced(lease: leases.Lease | None) -> Iterator[None]:
-    """Run the block with `check_held()` checking `lease`, before every write of the code
-    store included; None fences nothing."""
-    if lease is None:
+def fenced(*held: leases.Lease | None) -> Iterator[None]:
+    """Run the block with `check_held()` checking `held` and every lease of the enclosing
+    fenced blocks, before every write of the code store included; None fences nothing."""
+    mine = tuple(lease for lease in held if lease is not None)
+    if not mine:
         yield
         return
-    token = _current.set(lease)
+    token = _current.set(mine[-1])
+    every = _all.set((*_all.get(), *mine))
     fence = write_fence.set(check_held)
     try:
         yield
     finally:
-        with contextlib.suppress(ValueError):  # reset from another context
-            write_fence.reset(fence)
-        with contextlib.suppress(ValueError):
-            _current.reset(token)
+        for var, back in ((write_fence, fence), (_all, every), (_current, token)):
+            with contextlib.suppress(ValueError):  # reset from another context
+                var.reset(back)  # type: ignore[attr-defined]
 
 
-# The entry leases the running pass holds, by (org, namespace) (`fencing`).
-_held: contextvars.ContextVar[Mapping[tuple[str, str], leases.Lease] | None] = (
-    contextvars.ContextVar("loom_held_entry_leases", default=None)
+# The entry leases the running pass holds, by (org, namespace), in each of its maps (`fencing`).
+_held: contextvars.ContextVar[tuple[Mapping[tuple[str, str], leases.Lease], ...]] = (
+    contextvars.ContextVar("loom_held_entry_leases", default=())
 )
 
 
 @contextlib.contextmanager
-def fencing(held: Mapping[tuple[str, str], leases.Lease]) -> Iterator[None]:
-    """Run the block with `entry_fenced` fencing each entry `held` names by its lease: for
-    a pass that holds the leases of many entries and runs their units in turn."""
+def fencing(*held: Mapping[tuple[str, str], leases.Lease]) -> Iterator[None]:
+    """Run the block with `entry_fenced` fencing each entry by every lease the maps `held`
+    hold for it: for a pass that holds the leases of many entries (its refresh leases, the
+    copy claims of its shared branches) and runs their units in turn."""
     token = _held.set(held)
     try:
         yield
@@ -259,9 +244,8 @@ def fencing(held: Mapping[tuple[str, str], leases.Lease]) -> Iterator[None]:
 
 
 def entry_fenced(org: str, namespace: str) -> contextlib.AbstractContextManager[None]:
-    """`fenced` by the entry's lease the enclosing `fencing` holds; nothing without one."""
-    held = _held.get()
-    return fenced(held.get((org, namespace)) if held else None)
+    """`fenced` by the entry's leases the enclosing `fencing` holds; nothing without one."""
+    return fenced(*(m.get((org, namespace)) for m in _held.get()))
 
 
 @contextlib.asynccontextmanager
