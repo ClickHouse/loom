@@ -245,7 +245,8 @@ async def refresh_db_repos(*, force: bool = False, ch: Any | None = None) -> lis
     return registry_repos()
 
 
-# The rows `_indexer_of` read as external, each logged once per process.
+# (org, namespace, indexer) of each row `_indexer_of` read as external whose warning was
+# logged.
 _unknown_indexer_logged: TtlCache[tuple[str, str, str], bool] = TtlCache(
     math.inf, name="code.unknown_indexer_logged", maxsize=10_000
 )
@@ -254,7 +255,7 @@ _unknown_indexer_logged: TtlCache[tuple[str, str, str], bool] = TtlCache(
 def _indexer_of(r: dict[str, Any]) -> str:
     """`local` or `external` as stored. Any other value, which only a direct write can store,
     reads as `external`: nothing clones a remote no add checked, and an access row keeps
-    restricting its operator entry. Logged once per row."""
+    restricting its operator entry. Logged at the first read of the row."""
     indexer = str(r.get("indexer", "local"))
     if indexer in INDEXER_VALUES:
         return indexer
