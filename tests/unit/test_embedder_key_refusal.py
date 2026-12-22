@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from server import boot
-from server.core import pg_profile
+from server.core import pg, pg_profile
 from server.core.provider_keys import install_provider_keys
 from server.embedding import embedder
 from server.settings import settings
@@ -867,8 +867,6 @@ async def test_under_postgres_another_deployments_postgres_refuses_before_its_ro
     LOOM_PG_DSN naming another deployment's Postgres, copied and holding nothing saved,
     the boot would refuse for the key, which this deployment's saved configuration may
     carry, instead of for the DSN."""
-    from server.core import pg
-
     monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
     reads = _postgres_holding(monkeypatch, copied=True, postgres=[], deployment_checked=False)
 
@@ -902,7 +900,6 @@ async def test_a_clickhouse_that_records_another_authority_refuses_before_its_ro
     ClickHouse authority without its authority record: once the deployment has moved to
     Postgres, those rows are a copy no server reads, and the boot would refuse for the key
     instead of for the authority."""
-    from server.core import pg
     from server.insights.store import provider_configuration
 
     monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
@@ -930,10 +927,20 @@ async def test_a_clickhouse_that_records_another_authority_refuses_before_its_ro
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("raised", "logged"),
-    [("unreachable", "PostgresUnavailableError status 503"), ("malformed DSN", "ValueError")],
+    [
+        (
+            pg.PostgresUnavailableError("Postgres did not answer"),
+            "PostgresUnavailableError status 503",
+        ),
+        (ValueError("invalid DSN: postgresql://loom:hunter2@pg/loom"), "ValueError"),
+    ],
+    ids=["unreachable", "malformed DSN"],
 )
 async def test_under_postgres_an_unreadable_postgres_leaves_the_check_to_its_load(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, raised: str, logged: str
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    raised: Exception,
+    logged: str,
 ) -> None:
     """Without the step record, which store holds the rows is unknown: as for ClickHouse
     rows that cannot be read, `require_embedder` decides once the configuration loads, and
@@ -941,15 +948,13 @@ async def test_under_postgres_an_unreadable_postgres_leaves_the_check_to_its_loa
     with the error's type and status, never its text, which a malformed DSN's error can
     fill with its password. Here the deployment check passes, as where ClickHouse records
     none."""
-    from server.core import mode_steps, pg
+    from server.core import mode_steps
 
     monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
     reads = _postgres_holding(monkeypatch, copied=False, postgres=[])
 
     async def open_steps(steps: list[str]) -> list[str]:
-        if raised == "unreachable":
-            raise pg.PostgresUnavailableError("Postgres did not answer")
-        raise ValueError("invalid DSN: postgresql://loom:hunter2@pg/loom")
+        raise raised
 
     monkeypatch.setattr(mode_steps, "open_steps", open_steps)
     with caplog.at_level(logging.WARNING, logger=boot.__name__):
