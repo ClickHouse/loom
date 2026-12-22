@@ -632,7 +632,7 @@ def test_the_drift_plan_scores_each_step_of_a_confirm_case() -> None:
     assert steps[-1].members_before == ("pause_billing", "renew")
 
 
-def test_usage_errors_exit_2(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+def test_usage_errors_exit_2() -> None:
     for argv in (
         ["--base-url", "http://10.0.0.5:7777"],
         ["--repeats", "0", "--dry"],

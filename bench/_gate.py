@@ -310,7 +310,7 @@ def parse_calibration(spec: str) -> JudgeCalibration | None:
         )
     parts = [x.strip() for x in s.split(",")]
     if len(parts) != 4:
-        # The value, not the flag: a run's file can hold the spec too (goal_records.py).
+        # The value, not the flag: each caller names where the spec came from.
         raise ValueError(f"{s!r} is neither a file nor tpr,fpr,n_pos,n_neg")
     return JudgeCalibration(float(parts[0]), float(parts[1]), int(parts[2]), int(parts[3]))
 
