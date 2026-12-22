@@ -1590,8 +1590,8 @@ answers are private and their rows are in `loom.read_receipts_private`.
 A namespace erasure and a user erasure each take both stores in one `read_receipts.delete`
 step over `RECEIPT_TABLES` (`server/erasure/store/steps_ledgers.py`), and each store has a
 census row in each scope. Every receipt delete writes the audit chain's erased markers
-first ([the audit chain](#the-audit-chain)). A person erasure takes its receipts in `speaker.receipts`
-([a person erasure](#a-person-erasure)). A user erasure:
+first ([the audit chain](#the-audit-chain)). A person erasure takes its receipts in
+`speaker.receipts` ([a person erasure](#a-person-erasure)). A user erasure:
 
 ```mermaid
 flowchart LR
@@ -1790,13 +1790,20 @@ receipt removed, altered or moved across windows after its window closed is a br
 - **The seal** (`audit_markers.receipt_seal`) is, per hash bucket (the hash's first hex
   digit), the number and a SHA-256 over the sorted distinct hashes of the window's
   receipts in both stores together with the window's erased markers; the window's digest
-  is a SHA-256 over the 16 bucket digests. One grouped statement digests a window up to
-  2,000,000 records, and one per bucket above that. The recount
+  is a SHA-256 over the 16 bucket digests. One grouped statement digests up to 2,000,000
+  records (some 650 MB of hashes in memory); a window is read one bucket at a time when
+  the seal before it held more, or when there is none to go by. The recount
   (`audit_markers.receipt_stats_many`) gives each recounted window the seal's figures, in
   one statement per run of contiguous windows whose sealed counts fit that bound, so a
-  pass hashes each record once. Neither statement names an org: each prunes by the
-  monthly partition, by each part's `ts` range and by `ts_minmax_idx`, with the `ts`
-  bounds in PREWHERE.
+  pass hashes each record once.
+- **What they read.** Neither statement names an org: each prunes by the monthly
+  partition, by each part's `ts` range and by `ts_minmax_idx`, with the `ts` bounds in
+  PREWHERE. The window just closed lies in the newest, small parts, so a seal reads
+  little. Once merges have joined a month's parts, the table's key scatters every window
+  over the month, and each statement reads that month's receipts: a recount of the last
+  `audit_checkpoint_verify_windows` windows reads it once per run, which is once while
+  those windows hold at most 2,000,000 receipts (`tests/unit/test_audit_receipt_stats.py`
+  measures it on a merged month).
 - **Erased markers before every delete.** A namespace's, a user's, a person's
   (`speaker.receipts`) and an org's receipt delete each first writes one `erased` marker
   per receipt it removes into `loom.audit_removal_markers`, with the delete's own
@@ -1805,7 +1812,8 @@ receipt removed, altered or moved across windows after its window closed is a br
   with `IN`, so the marker's select uses the same `_lc` indexes as the delete. A failed
   insert fails the step before the delete. Only receipts from the receipt stream's start
   (migration 335's apply time) are marked, and a marker drops by TTL two days past the
-  receipt's own retention, by when an `expired` marker covers its window.
+  longest retention `retention_read_receipts_days` accepts, so an `expired` marker covers
+  its window first whatever the retention is later raised to.
 
 ## Rolling upgrades
 

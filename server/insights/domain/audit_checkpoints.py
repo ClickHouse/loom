@@ -9,8 +9,9 @@ previous checkpoint. One worker computes it once the window can no longer
 receive writes, so the write path needs no coordination, and a later
 recount that comes up short is a deletion made visible.
 
-Pure helpers here (window math, digests, classification); SQL lives in
-insights/store/audit.py and the worker leg in insights/workers/audit_verifier.py.
+Pure helpers here (window math, digests, links); a recount is classified in
+insights/domain/audit_chain.py, SQL lives in insights/store/audit.py and the worker leg
+in insights/workers/audit_verifier.py.
 """
 
 from __future__ import annotations
@@ -120,22 +121,6 @@ def windows_to_seal(
         out.append((start, end))
         start = end
     return out
-
-
-def classify(sealed: Checkpoint, observed_count: int, observed_digest: str) -> str | None:
-    """What a recount says about a sealed window. None = intact.
-    'deletion'      fewer rows than sealed — rows are gone.
-    'modification'  same count, different digest — a row's hash changed.
-    'late_insert'   more rows than sealed — rows landed after the seal
-                    (a backfill or a very late async insert), not tampering
-                    by itself, but the seal no longer describes the window."""
-    if observed_count < sealed.row_count:
-        return "deletion"
-    if observed_count > sealed.row_count:
-        return "late_insert"
-    if (observed_digest or EMPTY_DIGEST) != sealed.rows_digest:
-        return "modification"
-    return None
 
 
 def chain_breaks(checkpoints: list[Checkpoint]) -> list[dict[str, Any]]:

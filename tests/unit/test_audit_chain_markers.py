@@ -8,6 +8,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import inspect
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -17,9 +18,11 @@ import pytest
 from server.erasure.store import org_scope, removal_markers
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.insights.domain import audit_chain as chain
+from server.insights.domain import audit_checkpoints as svc
 from server.insights.store import audit_markers
 from server.memory.store import read_receipts
 from server.settings import settings
+from server.settings.catalog import receipt_retention_cap_days
 from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import KeptCH, ddl, migration
 
@@ -62,7 +65,8 @@ def test_every_receipt_delete_goes_through_the_marking_helper() -> None:
         calls = _calls(fn)
         body = inspect.getsource(fn)
         reads_receipts = "RECEIPT_TABLES" in body or "read_receipts" in body
-        if reads_receipts and calls & {"delete_scoped", "run_lightweight_delete", "run_mutation"}:
+        deletes = {"delete_scoped", "count_then_mutate", "run_lightweight_delete", "run_mutation"}
+        if reads_receipts and calls & deletes:
             raise AssertionError(f"{name} deletes receipts without marking them")
     assert {"mark_erased", "delete_scoped"} <= _calls(ledger_steps._delete_receipts)
     assert "mark_erased" in _calls(org_scope.delete_orgs)
@@ -162,7 +166,9 @@ async def _markers(ch: KeptCH) -> list[dict[str, Any]]:
 async def test_an_erasure_marks_what_it_deletes_and_the_recount_matches_the_seal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # a marker outlives the longest retention, whatever the retention is now
     monkeypatch.setattr(settings, "retention_read_receipts_days", 120)
+    keep = timedelta(days=receipt_retention_cap_days()) + chain.ERASED_KEEP_MARGIN
     ch = _kept(tmp_path)
     await ch.insert("loom.read_receipts", [_receipt(5), _receipt(40, namespace="other")])
     await ch.insert("loom.read_receipts_private", [_receipt(20)])
@@ -175,7 +181,7 @@ async def test_an_erasure_marks_what_it_deletes_and_the_recount_matches_the_seal
         "WHERE namespace = 'team' AND ts >= {at:DateTime}",
         {"at": APPLIED},
     )
-    sealed = await audit_markers.receipt_seal(T0, end, ch=ch)
+    sealed = await audit_markers.receipt_seal(T0, end, expected=0, ch=ch)
     assert (sealed.count, sealed.erased_seen) == (3, 0)
 
     deleted = await ledger_steps.delete_read_receipts_by_namespace("acme", "team", ch=ch)
@@ -184,9 +190,47 @@ async def test_an_erasure_marks_what_it_deletes_and_the_recount_matches_the_seal
     assert sorted(m["record_hash"] for m in marks) == sorted(h["h"] for h in hashes)
     for m in marks:
         assert (m["stream"], m["reason"], m["erasure_id"]) == ("receipts", "erased", "")
-        assert m["drop_after"] == m["record_ts"].replace(microsecond=0) + timedelta(days=122)
-    after = await audit_markers.receipt_seal(T0, end, ch=ch)
+        assert m["drop_after"] == m["record_ts"].replace(microsecond=0) + keep
+    after = await audit_markers.receipt_seal(T0, end, expected=3, ch=ch)
     assert (after.count, after.digest, after.erased_seen) == (3, sealed.digest, 2)
+
+
+@needs_ch
+@pytest.mark.asyncio
+async def test_a_person_erasure_marks_what_it_deletes_and_the_window_stays_verified(
+    tmp_path: Path,
+) -> None:
+    """The person step deletes across the scope's namespaces and their mirrors with its
+    namespace list and spellings; its markers carry the same predicate, so they name
+    exactly the receipts it deletes, and the sealed window recounts as erased."""
+    ch = _kept(tmp_path)
+    mirror = "acl-0123456789abcdef01234567"
+    person = {"person": "unmapped:U123", "actor": "svc:chat-bridge"}
+    await ch.insert(
+        "loom.read_receipts",
+        [_receipt(5, **person), _receipt(6, person="unmapped:U999", actor="svc:chat-bridge")],
+    )
+    await ch.insert("loom.read_receipts_private", [_receipt(7, namespace=mirror, **person)])
+    # another namespace of the org is outside the scope
+    await ch.insert("loom.read_receipts", [_receipt(8, namespace="elsewhere", **person)])
+    end = T0 + timedelta(hours=1)
+    cp = svc.seal(T0, end, 0, "", "")
+    obs = await audit_markers.receipt_seal(T0, end, expected=0, ch=ch)
+    cp = replace(cp, receipt_count=obs.count, receipts_digest=obs.digest)
+    assert obs.count == 4
+    removed = await ch.query_all(
+        f"SELECT {chain.RECEIPT_HASH_SQL} AS h FROM loom.read_receipts WHERE minute(ts) = 5 "
+        f"UNION ALL SELECT {chain.RECEIPT_HASH_SQL} AS h FROM loom.read_receipts_private"
+    )
+    deleted = await ledger_steps.delete_speaker_receipts(
+        "acme", ["team", mirror], ["unmapped:u123"], ch=ch
+    )
+    assert deleted == 2
+    marks = await _markers(ch)
+    assert sorted(m["record_hash"] for m in marks) == sorted(r["h"] for r in removed)
+    many = await audit_markers.receipt_stats_many([cp], ch=ch)
+    verdict = chain.classify_window(cp, (0, svc.EMPTY_DIGEST), many[T0], {}, "ok")
+    assert (verdict.state, verdict.removals) == ("verified", frozenset({"erased"}))
 
 
 @needs_ch

@@ -19,7 +19,7 @@ erased-marker insert in `server/erasure/store/removal_markers.py`.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal
@@ -80,20 +80,22 @@ def _hash_sql() -> str:
 # A receipt's record hash in ClickHouse: SHA-256 over every column's text, each prefixed by
 # its byte length, so no value can move a field boundary. `receipt_hash` is its mirror.
 RECEIPT_HASH_SQL: Final = _hash_sql()
-# When the receipt stream starts: this migration's apply time in the ledger; NULL with no
-# ledger row. No window before it is receipt-sealed and no marker is written for it.
+# When the receipt stream starts: the time the ledger recorded this migration (the
+# migrator records a file once), no row (NULL) until it is applied. No window before it is
+# receipt-sealed and no marker is written for it.
 RECEIPTS_FROM_SQL: Final = (
-    "SELECT minOrNull(applied_at) FROM loom._migrations FINAL "
-    f"WHERE startsWith(filename, '{AUDIT_CHAIN_MIGRATION:03d}_')"
+    "SELECT applied_at FROM loom._migrations "
+    f"WHERE startsWith(filename, '{AUDIT_CHAIN_MIGRATION:03d}_') ORDER BY applied_at LIMIT 1"
 )
-# not a setting: the receipts one grouped statement digests in memory; a window sealed past
-# it is digested one hash bucket at a time
-RECEIPT_ONE_PASS_MAX: Final = 2_000_000
+# not a setting: the record hashes one grouped statement holds in memory, some 330 bytes
+# each (about 650 MB at the bound); a receipt window sealed past it is read one hash bucket
+# at a time
+ONE_PASS_MAX: Final = 2_000_000
 # not a setting: an expired marker is written this long before retention may drop the
 # window's first part, so coverage always precedes the drop
 EXPIRY_LEAD: Final = timedelta(days=1)
-# not a setting: an erased marker outlives retention by this much, past the expired marker
-# that covers its window
+# not a setting: an erased marker outlives the longest receipt retention the setting
+# accepts by this much, past the expired marker that covers its window
 ERASED_KEEP_MARGIN: Final = timedelta(days=2)
 # The hash buckets a receipt digest is built from: a record's bucket is its hash's first
 # hex digit.
@@ -116,14 +118,14 @@ Removal = Literal["erased", "expired"]
 BREAK_STATES: Final = frozenset({"deletion", "modification", "late_insert", "chain", "signature"})
 
 
-def _epoch(ts: datetime) -> int:
+def epoch(ts: datetime) -> int:
     """Unix seconds of `ts`, a naive one read as UTC."""
     return int((ts.replace(tzinfo=UTC) if ts.tzinfo is None else ts).timestamp())
 
 
 def _text(column: str, value: Any) -> str:
     if column == "ts":
-        return str(value if isinstance(value, int) else _epoch(value))
+        return str(value if isinstance(value, int) else epoch(value))
     if column == "audience":
         return "".join(f"{len(a.encode())}:{a}" for a in value)
     return str(value)
@@ -166,25 +168,31 @@ def receipt_obs(buckets: Iterable[tuple[str, int, int, str]]) -> ReceiptObs:
     return ReceiptObs(n, receipts_digest(digests), n - live)
 
 
-def receipt_runs(windows: Sequence[Checkpoint], bound: int) -> list[list[Checkpoint]]:
-    """`windows` (sorted, receipt-sealed) split into runs of contiguous windows whose
-    sealed receipt counts sum to at most `bound`; a window sealed past `bound` is a run of
-    its own. One statement recounts a run, so each record is hashed once."""
-    runs: list[list[Checkpoint]] = []
+def seal_bucketed(expected: int | None) -> bool:
+    """Whether a window is sealed one hash bucket at a time: a window's count is known only
+    once read, so the newest receipt seal before it stands in (`expected`), and with none
+    to go by the window is read by bucket."""
+    return expected is None or expected > ONE_PASS_MAX
+
+
+def runs(
+    windows: Sequence[Checkpoint], bound: int, size: Callable[[Checkpoint], int]
+) -> list[list[Checkpoint]]:
+    """`windows` (sorted) split into runs of contiguous windows whose sealed record counts
+    (`size`) sum to at most `bound`; a window sealed past `bound` is a run of its own. One
+    statement recounts a run, so each record is read once a pass."""
+    out: list[list[Checkpoint]] = []
     total = 0
     for cp in windows:
-        last = runs[-1] if runs else None
-        if (
-            last is not None
-            and last[-1].window_end == cp.window_start
-            and total + cp.receipt_count <= bound
-        ):
+        last = out[-1] if out else None
+        n = size(cp)
+        if last is not None and last[-1].window_end == cp.window_start and total + n <= bound:
             last.append(cp)
-            total += cp.receipt_count
+            total += n
         else:
-            runs.append([cp])
-            total = cp.receipt_count
-    return runs
+            out.append([cp])
+            total = n
+    return out
 
 
 def note_text(cp: Checkpoint, seq: int) -> str:
@@ -193,7 +201,7 @@ def note_text(cp: Checkpoint, seq: int) -> str:
     with no receipt seal reads `-` for its digest, so the text holds no blank line, which
     would end it for a reader that splits a note at its first blank line."""
     return (
-        f"{NOTE_HEADER}\n{_epoch(cp.window_start)}\n{_epoch(cp.window_end)}\n{seq}\n"
+        f"{NOTE_HEADER}\n{epoch(cp.window_start)}\n{epoch(cp.window_end)}\n{seq}\n"
         f"{cp.checkpoint_hash}\n{cp.receipt_count}\n{cp.receipts_digest or '-'}\n"
     )
 
@@ -227,15 +235,20 @@ def recomputes(cp: Checkpoint) -> bool:
 def covered_by_signature(
     chain: Sequence[Checkpoint], signatures: Sequence[Signature]
 ) -> list[bool]:
-    """For each checkpoint of `chain` (in order), whether a later one is signed ('ok') and
-    every link from this one to it holds: a later signature then vouches for its fields."""
+    """For each checkpoint of `chain` (in order), whether a later signed one ('ok') vouches
+    for every field it sealed: each link from this one to it holds, and it sealed no
+    receipts. A note signs its `checkpoint_hash`, which chains the audit fields of every
+    earlier window but not their receipt seals, so only a window's own note vouches for
+    its receipts."""
     out = [False] * len(chain)
     reachable = bool(chain) and signatures[-1] == "ok"  # from the next checkpoint on
     for i in range(len(chain) - 2, -1, -1):
         nxt = chain[i + 1]
-        linked = nxt.prev_checkpoint_hash == chain[i].checkpoint_hash and recomputes(nxt)
-        out[i] = linked and reachable
-        reachable = signatures[i] == "ok" or out[i]
+        linked = (
+            reachable and nxt.prev_checkpoint_hash == chain[i].checkpoint_hash and recomputes(nxt)
+        )
+        out[i] = linked and not chain[i].receipts_digest
+        reachable = signatures[i] == "ok" or linked
     return out
 
 
@@ -288,8 +301,9 @@ def classify_window(
 ) -> Verdict:
     """Classify a recounted window: each stream against its seal (the receipt stream only
     when it was sealed and read), then its note. Outside expiry coverage the audit stream
-    is classified as `audit_checkpoints.classify` does, so builds that recount one window
-    agree. `unchecked` (the key history unreadable) leaves the window `verified`."""
+    is classified on its count and digest alone, as the previous build classifies it, so
+    builds that recount one window agree. `unchecked` (the key history unreadable) leaves
+    the window `verified`."""
     ws = cp.window_start.isoformat()
     breaks: list[dict[str, Any]] = []
     removals: set[Removal] = set()

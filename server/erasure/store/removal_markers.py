@@ -4,7 +4,9 @@ marker per receipt it will remove, with the receipt's time and record hash
 (`audit_chain.RECEIPT_HASH_SQL`). A recount of a sealed window then reads the removal as
 an erasure, never as a deletion. Only receipts from the receipt stream's start
 (`RECEIPTS_FROM_SQL`) are marked: no seal holds an earlier one. A step run again writes
-the markers again, which the recount's distinct set absorbs."""
+the markers again, which the recount's distinct set absorbs. A marker is kept past the
+longest receipt retention the setting accepts, so expiry covers its window first whatever
+the retention is later raised to."""
 
 from __future__ import annotations
 
@@ -18,14 +20,14 @@ from server.insights.domain.audit_chain import (
     RECEIPT_HASH_SQL,
     RECEIPTS_FROM_SQL,
 )
-from server.settings import settings
+from server.settings.catalog import receipt_retention_cap_days
 
 MARKERS: Final = "loom.audit_removal_markers"
 
 
 def _insert_sql(table: str, where: str) -> str:
-    """The markers of the receipts of `table` that `where` takes. A marker drops once its
-    window is covered by expiry, past the receipt's own retention (`drop_after`)."""
+    """The markers of the receipts of `table` that `where` takes, each dropped at its
+    `drop_after`, `marker_keep_days` past the receipt."""
     return (
         f"INSERT INTO {MARKERS} (stream, reason, record_ts, record_hash, erasure_id, drop_after) "
         f"SELECT 'receipts', 'erased', toDateTime64(ts, 3, 'UTC'), {RECEIPT_HASH_SQL}, "
@@ -43,7 +45,7 @@ async def mark_erased(
     statement runs (`scoped_where`), which leaves an org deletion's, run outside any
     step, as it is. Raises when the insert fails, so the delete never runs unmarked."""
     where, params = scoped_where(table, where, params)
-    keep_days = int(settings.retention_read_receipts_days) + ERASED_KEEP_MARGIN.days
+    keep_days = receipt_retention_cap_days() + ERASED_KEEP_MARGIN.days
     bound = {**params, "marker_erasure": current_saga()[0], "marker_keep_days": keep_days}
     with statement_timeout(class_timeout_s("ddl")):
         await (ch or _default_client()).execute(

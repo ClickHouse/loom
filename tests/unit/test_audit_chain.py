@@ -5,6 +5,7 @@ clickhouse-local when the binary is installed."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -17,12 +18,15 @@ from typing import Any
 
 import pytest
 
-from server.core import audit_keys
+from server.core import audit_keys, secrets_at_rest
 from server.insights.app import audit_chain as chain_app
 from server.insights.domain import audit_chain as chain
 from server.insights.domain import audit_checkpoints as svc
+from server.settings import settings
 from tests.unit import clickhouse_local
 from tests.unit.schema_ddl import column_names
+from tests.unit.test_audit_keys import REFRESH_S, SEALING, Table
+from tests.unit.test_audit_keys import table as table  # the fixture
 
 H = 3600
 T0 = datetime(2026, 12, 1, 10, 0, 0)
@@ -78,8 +82,8 @@ def _cp(start: datetime, *, receipts: int = 0, digest: str = "", prev: str = "")
 def test_the_hashed_columns_are_every_column_of_both_receipt_tables() -> None:
     """A column added to a receipt table without its place in the hash would leave its
     value unsealed; one removed would fail every seal."""
-    for table in ("read_receipts", "read_receipts_private"):
-        assert sorted(column_names(table)) == sorted(chain.RECEIPT_COLUMNS), table
+    for name in ("read_receipts", "read_receipts_private"):
+        assert sorted(column_names(name)) == sorted(chain.RECEIPT_COLUMNS), name
 
 
 def test_the_migration_constant_names_its_file() -> None:
@@ -109,17 +113,17 @@ def test_the_record_hash_in_sql_is_the_python_one() -> None:
         _receipt(audience=["ab", "c"], person="Zoë", bot="helper", rows=7, bytes=1024),
         _receipt(item_key="ключ", chunk_idx=4, doc_version=2, audience=[""]),
     ]
-    for table in ("read_receipts", "read_receipts_private"):
-        setup = [clickhouse_local.ddl(table)]
+    for name in ("read_receipts", "read_receipts_private"):
+        setup = [clickhouse_local.ddl(name)]
         for r in rows:
             setup.append(
-                f"INSERT INTO loom.{table} ({', '.join(r)}) SELECT {', '.join(r)} "
+                f"INSERT INTO loom.{name} ({', '.join(r)}) SELECT {', '.join(r)} "
                 f"FROM format(JSONEachRow, $${_json(r)}$$)"
             )
         got = clickhouse_local.run(
-            setup, f"SELECT item_key, {chain.RECEIPT_HASH_SQL} AS h FROM loom.{table}"
+            setup, f"SELECT item_key, {chain.RECEIPT_HASH_SQL} AS h FROM loom.{name}"
         )
-        assert sorted(g["h"] for g in got) == sorted(chain.receipt_hash(r) for r in rows), table
+        assert sorted(g["h"] for g in got) == sorted(chain.receipt_hash(r) for r in rows), name
 
 
 def _json(r: dict[str, Any]) -> str:
@@ -148,9 +152,22 @@ def test_contiguous_windows_share_a_statement_up_to_the_bound() -> None:
     c = _cp(T0 + timedelta(hours=2), receipts=2, digest="x")
     gap = _cp(T0 + timedelta(hours=5), receipts=1, digest="x")
     big = _cp(T0 + timedelta(hours=6), receipts=50, digest="x")
-    assert chain.receipt_runs([a, b, c, gap, big], 10) == [[a, b], [c], [gap], [big]]
-    assert chain.receipt_runs([a, b, c], 11) == [[a, b, c]]
-    assert chain.receipt_runs([], 10) == []
+
+    def receipts(cp: svc.Checkpoint) -> int:
+        return cp.receipt_count
+
+    assert chain.runs([a, b, c, gap, big], 10, receipts) == [[a, b], [c], [gap], [big]]
+    assert chain.runs([a, b, c], 11, receipts) == [[a, b, c]]
+    assert chain.runs([], 10, receipts) == []
+    # the audit rows' runs count the rows each window sealed (2 each here)
+    assert chain.runs([a, b, c, gap], 4, lambda cp: cp.row_count) == [[a, b], [c], [gap]]
+
+
+def test_a_window_is_read_by_bucket_after_a_large_seal_or_with_none_to_go_by() -> None:
+    assert not chain.seal_bucketed(0)
+    assert not chain.seal_bucketed(chain.ONE_PASS_MAX)
+    assert chain.seal_bucketed(chain.ONE_PASS_MAX + 1)
+    assert chain.seal_bucketed(None)
 
 
 def test_a_window_sealed_twice_holds_one_position() -> None:
@@ -217,15 +234,24 @@ def test_an_erased_receipt_is_lawful_and_retention_makes_fewer_lawful() -> None:
     assert _verdict(receipts=chain.ReceiptObs(3, "q"), coverage=covered).state == "modification"
 
 
-def test_a_window_with_no_receipt_seal_classifies_its_audit_rows_as_before() -> None:
-    """Outside coverage the audit stream reads as `audit_checkpoints.classify` reads it,
-    so a build that predates the receipt stream and this one agree on every window."""
-    cp = _cp(T0)
-    for observed in ((2, "d"), (1, "d"), (2, "x"), (3, "d")):
-        verdict = chain.classify_window(cp, observed, chain.ReceiptObs(9, "z"), {}, "none")
-        assert [b["kind"] for b in verdict.breaks] == [
-            k for k in [svc.classify(cp, *observed)] if k
-        ]
+@pytest.mark.parametrize(
+    ("observed", "kinds"),
+    [
+        ((2, "d"), []),
+        ((1, "d"), ["deletion"]),
+        ((2, "x"), ["modification"]),
+        ((3, "d"), ["late_insert"]),
+    ],
+)
+def test_a_window_with_no_receipt_seal_classifies_its_audit_rows_as_before(
+    observed: tuple[int, str], kinds: list[str]
+) -> None:
+    """Outside coverage the audit stream reads on its count and digest alone, as the
+    previous build reads it (fewer rows a deletion, more a late insert, another digest a
+    modification), so that build and this one agree on every window."""
+    verdict = chain.classify_window(_cp(T0), observed, chain.ReceiptObs(9, "z"), {}, "none")
+    assert [b["kind"] for b in verdict.breaks] == kinds
+    assert {b["stream"] for b in verdict.breaks} <= {"audit"}
 
 
 def test_the_checkpoint_hash_leaves_out_the_receipt_seal_and_the_note() -> None:
@@ -245,6 +271,16 @@ def test_a_later_signature_covers_the_windows_chained_to_it() -> None:
     assert chain.covered_by_signature([a, b, broken], ["none", "none", "ok"]) == [False] * 3
     assert chain.covered_by_signature([a, b, c], ["none", "ok", "none"]) == [True, False, False]
     assert chain.covered_by_signature([], []) == []
+
+
+def test_a_later_signature_never_vouches_for_a_receipt_seal() -> None:
+    """A note signs `checkpoint_hash`, which leaves out the receipt seal, so a later note
+    vouches for an unsigned window's audit fields only: a receipt-sealed window is never
+    covered, though the link through it still carries coverage to the windows before."""
+    a = _cp(T0)
+    b = _cp(T0 + timedelta(hours=1), receipts=3, digest="e" * 64, prev=a.checkpoint_hash)
+    c = _cp(T0 + timedelta(hours=2), prev=b.checkpoint_hash)
+    assert chain.covered_by_signature([a, b, c], ["none", "none", "ok"]) == [True, False, False]
 
 
 # ----------------------------------------------------------------------
@@ -338,3 +374,32 @@ async def test_an_unread_key_history_leaves_every_note_unchecked(
 
     monkeypatch.setattr(audit_keys, "public_keys", _fails)
     assert await chain_app.public_keys() is None
+
+
+def _fresh(coro: Any) -> Any:
+    audit_keys._reset_for_tests()  # each call reads the key table as a fresh process would
+    return asyncio.run(coro)
+
+
+def test_notes_verify_after_a_reseal_restore_and_a_rotation(
+    table: Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restore onto new roots reseals the audit key, which keeps its id and public half,
+    and a rotation keeps the retired key's public half: every note of the chain, signed
+    before and after both, still checks under the key history."""
+    first = _fresh(audit_keys.ensure())
+    a = _fresh(chain_app.sign(_cp(T0), 1))
+    # the key resealed under a sealing root, and the signing root replaced, as a restore
+    # onto a deployment with new roots leaves it
+    monkeypatch.setattr(settings, "sealing_secret", SEALING)
+    secrets_at_rest.set_seal_target(True)
+    assert _fresh(audit_keys.reseal(dry_run=False, ch=table)) == (1, [])
+    monkeypatch.setattr(settings, "jwt_secret", "x" * 40)
+    b = _fresh(chain_app.sign(_cp(T0 + timedelta(hours=1), prev=a.checkpoint_hash), 2))
+    second = _fresh(audit_keys.rotate())
+    table.ahead = timedelta(seconds=2 * REFRESH_S + 1)
+    c = _fresh(chain_app.sign(_cp(T0 + timedelta(hours=2), prev=b.checkpoint_hash), 3))
+    assert [cp.key_id for cp in (a, b, c)] == [first, first, second]
+    keys = _fresh(chain_app.public_keys())
+    assert keys is not None and list(keys) == [first, second]
+    assert [chain_app.signature(cp, seq, keys) for seq, cp in enumerate((a, b, c), 1)] == ["ok"] * 3

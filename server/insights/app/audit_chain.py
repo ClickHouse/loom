@@ -81,14 +81,16 @@ async def recount(
     ch: _CHClient | None = None,
 ) -> list[Recounted]:
     """Each of `checkpoints` (in window order, the first at chain position `first_seq`)
-    recounted: its audit rows, its receipt stream when it was sealed (one statement per
-    run of windows, `receipt_stats_many`) and its note."""
+    recounted: its audit rows, its receipt stream when it was sealed (each stream one
+    statement per run of windows, `window_stats_many` and `receipt_stats_many`) and its
+    note."""
     kw = {"ch": ch} if ch is not None else {}
+    audit = await audit_repo.window_stats_many(checkpoints, **kw)
     sealed = [cp for cp in checkpoints if cp.receipts_digest]
     receipts = await audit_markers.receipt_stats_many(sealed, **kw) if sealed else {}
     out = []
     for cp, seq in zip(checkpoints, chain.positions(checkpoints, first_seq), strict=True):
-        audit_obs = await audit_repo.window_stats(cp.window_start, cp.window_end, **kw)
+        audit_obs = audit[cp.window_start]
         rcpt_obs = receipts.get(cp.window_start) if cp.receipts_digest else None
         sig = signature(cp, seq, keys)
         verdict = chain.classify_window(cp, audit_obs, rcpt_obs, coverage, sig)

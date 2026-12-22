@@ -1,7 +1,7 @@
 """Audit checkpoints: a chain over closed windows.
 
-CH-free: the pure window/digest/classification helpers, and the verifier's
-checkpoint leg against a stub client that plays back a log.
+CH-free: the pure window, digest and link helpers, and the verifier's checkpoint
+leg against a stub client that plays back a log.
 """
 
 from __future__ import annotations
@@ -13,6 +13,8 @@ from typing import Any
 import pytest
 
 from server.insights.domain import audit_checkpoints as svc
+from server.observability import metrics
+from server.workers import pass_context
 
 H = 3600
 T0 = datetime(2026, 9, 11, 10, 0, 0)
@@ -80,14 +82,6 @@ def test_seal_chains_and_chain_breaks_detects_tampering_with_the_chain() -> None
     assert [b["reason"] for b in svc.chain_breaks([rehashed, c2])] == ["chain link mismatch"]
 
 
-def test_classify_names_deletion_modification_and_late_insert() -> None:
-    cp = svc.seal(T0, T0 + timedelta(hours=1), 3, "d1", "")
-    assert svc.classify(cp, 3, "d1") is None
-    assert svc.classify(cp, 2, "x") == "deletion"
-    assert svc.classify(cp, 3, "d2") == "modification"
-    assert svc.classify(cp, 4, "d1") == "late_insert"
-
-
 # ----------------------------------------------------------------------
 # Verifier leg against a played-back log
 # ----------------------------------------------------------------------
@@ -122,11 +116,23 @@ class _CH:
         raise AssertionError(sql)
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any):
+        params = params or {}
         if "FROM loom.instances" in sql or "FROM loom.audit_removal_markers" in sql:
             return []
+        if "FROM loom.audit_log" in sql:
+            # each window of a run: the first of `ends` after a row
+            by_window: dict[int, list[str]] = {}
+            for t, h in self.rows:
+                if params["ws"] <= t < params["we"]:
+                    w = next(i for i, end in enumerate(params["ends"], 1) if t < end)
+                    by_window.setdefault(w, []).append(h)
+            return [
+                {"w": w, "n": len(hashes), "digest": svc.rows_digest(hashes)}
+                for w, hashes in by_window.items()
+            ]
         assert "FROM loom.audit_checkpoints" in sql
         rows = sorted(self.checkpoints, key=lambda r: r["window_start"], reverse=True)
-        return rows[: int((params or {}).get("lim") or 10)]
+        return rows[: int(params.get("lim") or 10)]
 
     async def insert(self, table: str, rows: list[dict[str, Any]], settings=None):
         if table == "loom.audit_removal_markers":
@@ -346,6 +352,8 @@ async def test_once_the_fleet_is_upgraded_windows_seal_receipts_and_are_signed(
     async def _public_keys() -> list[tuple[str, str]]:
         return [("kid1", audit_keys.vkey(public))]
 
+    gauges: list[dict[str, int]] = []
+    sealed: list[int] = []
     monkeypatch.setattr(machines, "fleet_at", _true)
     monkeypatch.setattr(audit_keys, "ready", _true)
     monkeypatch.setattr(audit_keys, "active", _active)
@@ -354,12 +362,15 @@ async def test_once_the_fleet_is_upgraded_windows_seal_receipts_and_are_signed(
     monkeypatch.setattr(audit_markers, "receipts_from", _from)
     monkeypatch.setattr(audit_markers, "receipt_seal", _seal)
     monkeypatch.setattr(audit_markers, "receipt_stats_many", _many)
+    monkeypatch.setattr(metrics, "record_audit_recount", lambda **kw: gauges.append(kw))
+    monkeypatch.setattr(metrics, "record_receipts_sealed", sealed.append)
     rows = [(T0 + timedelta(minutes=m), _hash(m)) for m in (1, 61, 125)]
     ch = _CH(rows)
     now = T0 + timedelta(hours=3, minutes=20)
     first = AuditVerifierResult()
     await run_checkpoints(_cfg(), first, ch=ch, now=now)
     assert (first.windows_sealed, first.receipts_sealed) == (3, 6)
+    assert sealed == [2, 2, 2]
     assert {(c["receipt_count"], c["receipts_digest"], c["key_id"]) for c in ch.checkpoints} == {
         (2, "e" * 64, "kid1")
     }
@@ -367,6 +378,21 @@ async def test_once_the_fleet_is_upgraded_windows_seal_receipts_and_are_signed(
     again = AuditVerifierResult()
     await run_checkpoints(_cfg(), again, ch=ch, now=now)
     assert (again.windows_verified, again.windows_unsigned, again.checkpoint_breaks) == (3, 0, [])
+    assert gauges == [
+        {"windows_unsigned": 0, "notes_unchecked": 0},
+        {"windows_unsigned": 0, "notes_unchecked": 0},
+    ]
+    # with the key history unreadable, the notes are counted unchecked, never breaks
+
+    async def _unread() -> Any:
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(audit_keys, "public_keys", _unread)
+    unread = AuditVerifierResult()
+    await run_checkpoints(_cfg(), unread, ch=ch, now=now)
+    assert (unread.notes_unchecked, unread.checkpoint_breaks) == (3, [])
+    assert gauges[-1] == {"windows_unsigned": 0, "notes_unchecked": 3}
+    monkeypatch.setattr(audit_keys, "public_keys", _public_keys)
     # a note moved onto another window no longer verifies
     ch.checkpoints[1]["note"] = ch.checkpoints[0]["note"]
     moved = AuditVerifierResult()
@@ -394,3 +420,87 @@ async def test_while_the_fleet_is_mixed_windows_seal_as_before(
     again = AuditVerifierResult()
     await run_checkpoints(_cfg(), again, ch=ch, now=T0 + timedelta(hours=1, minutes=20))
     assert (again.windows_verified, again.windows_unsigned, again.checkpoint_breaks) == (1, 1, [])
+
+
+@pytest.mark.asyncio
+async def test_a_failed_receipt_seal_seals_the_window_on_its_audit_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The receipt stream never stalls the audit chain: a window whose receipts cannot be
+    read is sealed without them, counted, and the next is read by bucket, having no
+    receipt seal before it to go by."""
+    from server.auth import machines
+    from server.core import audit_keys
+    from server.insights.domain import audit_chain as chain
+    from server.insights.store import audit_markers
+    from server.insights.workers.audit_verifier import AuditVerifierResult, run_checkpoints
+
+    asked: list[int | None] = []
+
+    async def _true(*_: Any, **__: Any) -> bool:
+        return True
+
+    async def _false(*_: Any, **__: Any) -> bool:
+        return False
+
+    async def _from(**_: Any) -> datetime:
+        return T0
+
+    async def _seal(ws: datetime, we: datetime, *, expected: int | None, **_: Any) -> Any:
+        asked.append(expected)
+        if ws == T0 + timedelta(hours=1):
+            raise TimeoutError()
+        return chain.ReceiptObs(5, "e" * 64)
+
+    monkeypatch.setattr(machines, "fleet_at", _true)
+    monkeypatch.setattr(audit_keys, "ready", _false)
+    monkeypatch.setattr(audit_markers, "receipts_from", _from)
+    monkeypatch.setattr(audit_markers, "receipt_seal", _seal)
+    ch = _CH([(T0 + timedelta(minutes=m), _hash(m)) for m in (1, 61, 125, 190)])
+    res = AuditVerifierResult()
+    with pass_context.ensure_pass("audit_verifier") as ctx:
+        await run_checkpoints(_cfg(), res, ch=ch, now=T0 + timedelta(hours=4, minutes=20))
+    assert (res.windows_sealed, res.receipt_seals_failed, res.receipts_sealed) == (4, 1, 15)
+    assert [c["receipts_digest"] for c in ch.checkpoints] == ["e" * 64, "", "e" * 64, "e" * 64]
+    assert [c["row_count"] for c in ch.checkpoints] == [1, 1, 1, 1]
+    assert asked == [None, 5, None, 5]
+    assert ctx.count == 1 and ctx.first() == ("receipt seal", "TimeoutError", "")
+
+
+@pytest.mark.asyncio
+async def test_a_pass_that_skips_the_checkpoint_leg_leaves_the_chain_gauges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gauges describe the last recount: a catch-up pass between two checkpoint legs
+    sets none of them."""
+    import json
+
+    from server.insights.domain import audit_verify as verify
+    from server.insights.workers import audit_verifier as mod
+
+    now = 100 * H
+    progress = json.dumps(verify.encode(verify.Progress(through=now - H, checkpoints_at=now - 60)))
+
+    async def _progress(*_: Any, **__: Any) -> str:
+        return progress
+
+    async def _none(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    async def _emit(*_: Any, **__: Any) -> str:
+        return "h"
+
+    async def _leg(*_: Any, **__: Any) -> None:
+        raise AssertionError("the checkpoint leg ran")
+
+    recorded: list[Any] = []
+    monkeypatch.setattr("server.settings.settings.storage_authority", "clickhouse")
+    monkeypatch.setattr("server.insights.store.audit.latest_progress", _progress)
+    monkeypatch.setattr("server.insights.store.audit.system_rows_since", _none)
+    monkeypatch.setattr("server.insights.store.audit.verify_page", _none)
+    monkeypatch.setattr(mod.audit, "emit_strict", _emit)
+    monkeypatch.setattr(mod, "run_checkpoints", _leg)
+    monkeypatch.setattr(metrics, "record_audit_recount", lambda **kw: recorded.append(kw))
+    with pass_context.ensure_pass("audit_verifier") as ctx:
+        res = await mod.run_pass(_cfg(), now=now)
+    assert res.saved and ctx.count == 0 and recorded == []

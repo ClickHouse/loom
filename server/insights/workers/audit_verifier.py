@@ -31,6 +31,7 @@ import asyncio
 import json
 import logging
 import time
+from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -91,10 +92,12 @@ class AuditVerifierResult:
     # The rows the checkpoint leg counted in each sealed window it recounted, by start.
     recounts: dict[int, int] = field(default_factory=dict)
     # Recounted windows with no signed note, signed notes left unchecked because the
-    # audit key's history could not be read, and the read receipts sealed this pass.
+    # audit key's history could not be read, the read receipts sealed this pass, and the
+    # windows sealed without their receipts because reading them failed.
     windows_unsigned: int = 0
     notes_unchecked: int = 0
     receipts_sealed: int = 0
+    receipt_seals_failed: int = 0
     # Start of the oldest window the walk verified rows of.
     oldest_verified: int | None = None
 
@@ -122,8 +125,11 @@ async def run_checkpoints(
 
     Once every live process runs the chain's migration, no build that deletes receipts
     without marking them is left: a window from the receipt stream's start then seals its
-    receipts too, and, with the audit key loaded, carries a signed note. Each pass also
-    advances the expiry coverage of both streams (`audit_markers.write_expired`)."""
+    receipts too, and, with the audit key loaded, carries a signed note. A window whose
+    receipts cannot be read is sealed on its audit rows alone, so the receipt stream never
+    stalls the audit chain. Each pass also advances the expiry coverage of both streams
+    (`audit_markers.write_expired`). The chain's gauges are set from the recount this leg
+    made, and stand between the passes that skip it."""
     from server.auth import machines
     from server.core import audit_keys
     from server.core.ch import get_client
@@ -150,12 +156,17 @@ async def run_checkpoints(
         result.windows_verified += 1
         result.recounts[int(_epoch(r.cp.window_start))] = r.audit_count
         result.windows_unsigned += r.verdict.state == "unsigned"
-        result.notes_unchecked += bool(r.cp.note) and keys is None
+        result.notes_unchecked += r.signature == "unchecked"
         result.checkpoint_breaks.extend(r.verdict.breaks)
+    metrics.record_audit_recount(
+        windows_unsigned=result.windows_unsigned, notes_unchecked=result.notes_unchecked
+    )
     # --- seal what has closed since ---------------------------------------
     seq = recounted[-1].seq + 1 if recounted else 1
     last_end = chain[-1].window_end if chain else None
     prev_hash = chain[-1].checkpoint_hash if chain else ""
+    # The newest receipt seal, which tells how to read the next window (`seal_bucketed`).
+    expected = chain[-1].receipt_count if chain and chain[-1].receipts_digest else None
     first_ts = None if chain else await audit_repo.earliest_audit_ts(**kw)
     for ws, we in svc.windows_to_seal(
         last_end,
@@ -168,9 +179,21 @@ async def run_checkpoints(
         n, digest = await audit_repo.window_stats(ws, we, **kw)
         cp = svc.seal(ws, we, n, digest, prev_hash)
         if receipts_from is not None and ws >= receipts_from:
-            receipts = await audit_markers.receipt_seal(ws, we, **kw)
-            cp = replace(cp, receipt_count=receipts.count, receipts_digest=receipts.digest)
-            result.receipts_sealed += receipts.count
+            try:
+                receipts = await audit_markers.receipt_seal(ws, we, expected=expected, **kw)
+            except Exception as e:  # noqa: BLE001 — a receipt read never stalls the audit chain
+                log.warning(
+                    "audit chain: window %s sealed without its receipts: %s",
+                    ws.isoformat(),
+                    type(e).__name__,
+                )
+                pass_context.note_failure(e, "receipt seal")
+                result.receipt_seals_failed += 1
+            else:
+                cp = replace(cp, receipt_count=receipts.count, receipts_digest=receipts.digest)
+                result.receipts_sealed += receipts.count
+                metrics.record_receipts_sealed(receipts.count)
+        expected = cp.receipt_count if cp.receipts_digest else None
         if signing:
             cp = await chain_app.sign(cp, seq)
         await audit_repo.insert_checkpoint(
@@ -204,30 +227,20 @@ def break_key(b: dict[str, Any]) -> str:
     return f"row:{b['ts']}:{b['request_id']}:{b.get('row_hash', '')}"
 
 
-def _row_key(r: dict[str, Any]) -> list[Any]:
-    """A row's place in the walk: the sort key, then request_id and row_hash."""
-    return [
-        str(r["org"]),
-        str(r["namespace"]),
-        str(r["event_type"]),
-        round(_epoch(r["ts"]) * 1000),
-        str(r["request_id"]),
-        hash_text(r["row_hash"]),
-    ]
-
-
 def _check_page(
     page: list[dict[str, Any]], window_seconds: int, room: int
 ) -> tuple[list[dict[str, Any]], dict[int, int], int]:
     """The breaks of one page, its rows per window and how many rows it checked: it stops
     after the row of the `room`th break and the rows identical to it, so the walk can
     resume after that row. CPU-bound: run off the loop."""
+    from server.insights.store.audit import row_key
+
     breaks: list[dict[str, Any]] = []
     per_window: dict[int, int] = {}
     used = 0
     last = None  # the key of the `room`th break's row, once it is found
     for r in page:
-        if last is not None and _row_key(r) != last:
+        if last is not None and row_key(r) != last:
             break
         used += 1
         epoch = int(_epoch(r["ts"]))
@@ -246,7 +259,7 @@ def _check_page(
             }
         )
         if len(breaks) >= room:
-            last = _row_key(r)
+            last = row_key(r)
     return breaks, per_window, used
 
 
@@ -262,16 +275,24 @@ async def _walk(
     from server.insights.store import audit as audit_repo
 
     budget = settings.audit_verify_max_rows_per_pass
+
+    def rows() -> int:
+        """The rows the next page may read: none once the budget is spent or `stop_at`
+        passed."""
+        if result.rows_checked >= budget or time.monotonic() >= stop_at:
+            return 0
+        pass_context.check_stop()
+        return min(VERIFY_PAGE_ROWS, budget - result.rows_checked)
+
     while verify.start_span(p, closed_end, cfg.window_seconds, cfg.span_windows):
         assert p.span is not None
         a = p.span[0]
-        while True:
-            if result.rows_checked >= budget or time.monotonic() >= stop_at:
-                return
-            pass_context.check_stop()
-            limit = min(VERIFY_PAGE_ROWS, budget - result.rows_checked)
-            page = await audit_repo.verify_page(p.span, after=p.at, limit=limit)
-            if page:
+        done = False
+        async with aclosing(audit_repo.verify_pages(p.span, rows=rows, after=p.at)) as pages:
+            async for page, last in pages:
+                done = last
+                if not page:
+                    continue
                 room = MAX_BREAK_KEYS - len(result.breaks)
                 breaks, per_window, used = await asyncio.to_thread(
                     _check_page, page, cfg.window_seconds, room
@@ -280,13 +301,13 @@ async def _walk(
                 result.breaks += breaks
                 for w, n in per_window.items():
                     p.span_counts[w] = p.span_counts.get(w, 0) + n
-                p.at = _row_key(page[used - 1])
+                p.at = audit_repo.row_key(page[used - 1])
                 if result.oldest_verified is None or a < result.oldest_verified:
                     result.oldest_verified = a
                 if len(result.breaks) >= MAX_BREAK_KEYS:
                     return
-            if len(page) < limit:
-                break
+        if not done:
+            return
         result.windows_closed += verify.finish_span(p, cfg.window_seconds, cfg.verify_windows)
 
 
@@ -468,10 +489,8 @@ async def run_pass(
             "windows_unsigned": result.windows_unsigned,
             "notes_unchecked": result.notes_unchecked,
             "receipts_sealed": result.receipts_sealed,
+            "receipt_seals_failed": result.receipt_seals_failed,
         }
-    metrics.record_audit_chain(
-        windows_unsigned=result.windows_unsigned, receipts_sealed=result.receipts_sealed
-    )
 
     if result.breaks:
         log.warning(

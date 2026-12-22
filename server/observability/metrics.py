@@ -136,6 +136,7 @@ _llm_response_cache: Any = None
 _worker_passes: Any = None
 _worker_pass_duration: Any = None
 _audit_windows_unsigned: Any = None
+_audit_notes_unchecked: Any = None
 _audit_receipts_sealed: Any = None
 _auth_refusals: Any = None
 _assistant_refusals: Any = None
@@ -1027,12 +1028,17 @@ def _init_worker_instruments(meter: Any) -> None:
 
 def _init_audit_chain_instruments(meter: Any) -> None:
     """The audit checkpoint chain's instruments, counted by the audit verifier's passes."""
-    global _audit_windows_unsigned, _audit_receipts_sealed
+    global _audit_windows_unsigned, _audit_notes_unchecked, _audit_receipts_sealed
     _audit_windows_unsigned = meter.create_gauge(
         name="loom.audit.windows_unsigned",
-        description="Of the audit checkpoint windows the last verifier pass recounted, those "
-        "with no signed note: sealed while a process ran an older build or with no audit key "
-        "loaded",
+        description="Of the audit checkpoint windows the verifier last recounted, those with "
+        "no signed note: sealed while a process ran an older build or with no audit key loaded",
+        unit="1",
+    )
+    _audit_notes_unchecked = meter.create_gauge(
+        name="loom.audit.notes_unchecked",
+        description="Of the audit checkpoint windows the verifier last recounted, the signed "
+        "ones whose note it could not check, the audit key's history being unreadable",
         unit="1",
     )
     _audit_receipts_sealed = meter.create_counter(
@@ -2176,14 +2182,25 @@ def record_worker_pass(name: str, *, success: bool, duration_ms: float) -> None:
 
 
 @public_only
-def record_audit_chain(*, windows_unsigned: int, receipts_sealed: int) -> None:
-    """One audit verifier pass's `loom.audit.windows_unsigned` and
-    `loom.audit.receipts_sealed`. Never raises."""
+def record_audit_recount(*, windows_unsigned: int, notes_unchecked: int) -> None:
+    """The audit verifier's recount of the checkpoint chain: `loom.audit.windows_unsigned`
+    and `loom.audit.notes_unchecked`, which stand until its next recount. Never raises."""
     try:
         if _audit_windows_unsigned is not None:
             _audit_windows_unsigned.set(windows_unsigned)
-        if _audit_receipts_sealed is not None and receipts_sealed:
-            _audit_receipts_sealed.add(receipts_sealed)
+        if _audit_notes_unchecked is not None:
+            _audit_notes_unchecked.set(notes_unchecked)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_receipts_sealed(count: int) -> None:
+    """`loom.audit.receipts_sealed`: the read receipts one new checkpoint sealed. Never
+    raises."""
+    try:
+        if _audit_receipts_sealed is not None and count:
+            _audit_receipts_sealed.add(count)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

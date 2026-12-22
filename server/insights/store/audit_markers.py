@@ -8,7 +8,12 @@ Neither the seal nor the recount names an org, and neither receipt table is orde
 time: a statement prunes by the monthly partition, by each part's `ts` range, which
 ClickHouse keeps for the partition column, and by the ordinary table's `ts` minmax index.
 The `ts` bounds are in PREWHERE, so the hashed columns are read only for granules holding
-a record of the range.
+a record of the range. The window just closed lies in the newest, small parts, so a seal
+reads little; once merges have joined a month's parts, the table's key scatters any
+window over the whole month, and each statement reads the receipts of the months its
+windows touch. A seal is one statement (one per hash bucket after a window sealed past
+`ONE_PASS_MAX`) and a recount one per run, so a pass reads such a month once per
+statement (`tests/unit/test_audit_receipt_stats.py` measures it).
 """
 
 from __future__ import annotations
@@ -54,7 +59,8 @@ def _stats_sql(bucket: str) -> str:
     records `bucket` keeps."""
     return (
         f"WITH recs AS ({_RECORDS}) "
-        "SELECT w, substring(h, 1, 1) AS b, uniqExact(h) AS n, uniqExactIf(h, live = 1) AS n_live, "
+        "SELECT w, substring(h, 1, 1) AS b, length(groupUniqArray(h)) AS n, "
+        "uniqExactIf(h, live = 1) AS n_live, "
         "lower(hex(SHA256(arrayStringConcat(arraySort(groupUniqArray(h)))))) AS d "
         f"FROM recs {bucket} GROUP BY w, b ORDER BY w, b"
     )
@@ -62,16 +68,6 @@ def _stats_sql(bucket: str) -> str:
 
 _STATS = _stats_sql("")
 _STATS_BUCKET = _stats_sql("WHERE substring(h, 1, 1) = {b:String}")
-_COUNT = (
-    "SELECT "
-    + " + ".join(
-        [
-            *(f"(SELECT count() FROM {t} WHERE {_IN_RANGE})" for t in RECEIPT_TABLES),
-            f"(SELECT count() FROM {MARKERS} WHERE {_ERASED} AND {_MARKER_IN_RANGE})",
-        ]
-    )
-    + " AS n"
-)
 
 
 async def _stats(
@@ -94,15 +90,18 @@ async def _stats(
 
 
 async def receipt_seal(
-    window_start: datetime, window_end: datetime, *, ch: _CHClient | None = None
+    window_start: datetime,
+    window_end: datetime,
+    *,
+    expected: int | None,
+    ch: _CHClient | None = None,
 ) -> chain.ReceiptObs:
     """The receipt stream of one window as the seal digests it: one statement, or one per
-    hash bucket when the window holds more than `RECEIPT_ONE_PASS_MAX` records."""
-    ch = ch or _default_client()
+    hash bucket when the newest receipt seal before it (`expected`) held more than
+    `ONE_PASS_MAX` records or there is none (`seal_bucketed`)."""
     params = {"ws": window_start, "we": window_end, "ends": [window_end]}
-    row = await ch.query_one(_COUNT, params=params)
-    bucketed = int((row or {}).get("n") or 0) > chain.RECEIPT_ONE_PASS_MAX
-    return chain.receipt_obs((await _stats(params, bucketed=bucketed, ch=ch)).get(1, []))
+    stats = await _stats(params, bucketed=chain.seal_bucketed(expected), ch=ch or _default_client())
+    return chain.receipt_obs(stats.get(1, []))
 
 
 async def receipt_stats_many(
@@ -110,12 +109,12 @@ async def receipt_stats_many(
 ) -> dict[datetime, chain.ReceiptObs]:
     """The receipt stream of each receipt-sealed window of `windows` (sorted), by window
     start, with each window's figures equal to `receipt_seal`'s: one statement per run of
-    contiguous windows whose sealed counts fit `RECEIPT_ONE_PASS_MAX` (`receipt_runs`), so
-    each record is hashed once; a window sealed past it alone, per hash bucket."""
+    contiguous windows whose sealed counts fit `ONE_PASS_MAX` (`chain.runs`), so each
+    record is hashed once; a window sealed past it alone, per hash bucket."""
     ch = ch or _default_client()
-    bound = chain.RECEIPT_ONE_PASS_MAX
+    bound = chain.ONE_PASS_MAX
     out: dict[datetime, chain.ReceiptObs] = {}
-    for run in chain.receipt_runs(windows, bound):
+    for run in chain.runs(windows, bound, lambda cp: cp.receipt_count):
         params = {
             "ws": run[0].window_start,
             "we": run[-1].window_end,
@@ -133,11 +132,11 @@ async def receipts_from(*, ch: _CHClient | None = None) -> datetime | None:
     row or cannot be read, so a pass seals no receipts rather than a window it cannot
     place."""
     try:
-        row = await (ch or _default_client()).query_one(f"SELECT ({chain.RECEIPTS_FROM_SQL}) AS at")
+        row = await (ch or _default_client()).query_one(chain.RECEIPTS_FROM_SQL)
     except Exception as e:  # noqa: BLE001 — an unread ledger seals no receipts this pass
         log.warning("audit chain: the migration ledger read failed: %s", type(e).__name__)
         return None
-    at = (row or {}).get("at")
+    at = (row or {}).get("applied_at")
     return to_naive_utc(at) if isinstance(at, datetime) else None
 
 

@@ -146,7 +146,9 @@ value prefixed by its length, its time as Unix seconds
 migration `335_audit_chain_receipts.sql` was applied, and only once every live process
 runs it: no older build is left that deletes a receipt without the marker below. A window
 sealed before then has no receipt seal (`receipts_digest` is empty) and is recounted on
-its audit rows alone.
+its audit rows alone. So is a window whose receipts could not be read when it was sealed
+(the pass counts it in `receipt_seals_failed` and logs it as a failure): the receipt
+stream never holds up the audit chain.
 
 Receipts leave lawfully in two ways, and each leaves a marker in
 `loom.audit_removal_markers`:
@@ -162,7 +164,9 @@ Receipts leave lawfully in two ways, and each leaves a marker in
   before the newest one is covered: retention may drop its records, so a recount that
   finds fewer reads as lawful.
 
-An erased marker is dropped once expiry covers its window; an expired marker is kept.
+An erased marker is kept for the longest retention `retention_read_receipts_days`
+accepts, plus two days, so expiry covers its window before it drops whatever the
+retention is later raised to; an expired marker is kept.
 
 ### Signed checkpoints
 
@@ -172,8 +176,13 @@ a note in the signed-note format over its window, its position in the chain, its
 `checkpoint_hash` and its receipt seal, and the id of the key that signed it. Notes
 verify with the key's public half, retired keys included. A window sealed while an older
 build still served, or while the key could not be loaded, has no note: it is `unsigned`,
-and `covered` once a later signed checkpoint chains over it through intact links. A
-failed signing call leaves the window unsigned and never stops sealing.
+and `covered` once a later signed checkpoint chains over it through intact links. A note
+signs its `checkpoint_hash`, which chains the audit fields of every earlier window but not
+their receipt seals, so a later note vouches for an unsigned window's audit rows only: an
+unsigned window that sealed receipts stays `unsigned`. A failed signing call leaves the
+window unsigned and never stops sealing. When the key's history cannot be read, the
+recount leaves every note unchecked, never a break, and counts them in
+`loom.audit.notes_unchecked`.
 
 ### What a recount finds
 
@@ -232,7 +241,7 @@ the watermark passed it.
 
 The pass outcome (`rows_checked`, `breaks`, `windows_sealed`, `windows_verified`,
 `windows_closed`, `checkpoint_breaks`, `new_breaks`, `behind`, `windows_unsigned`,
-`notes_unchecked`, `receipts_sealed`) is recorded in
+`notes_unchecked`, `receipts_sealed`, `receipt_seals_failed`) is recorded in
 `loom.worker_status` like every worker's, with `lag_seconds`, `pending_windows` and
 `windows_closed` kept on a private pass too; see [workers](../../reference/workers.md).
 

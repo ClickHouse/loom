@@ -136,12 +136,19 @@ def test_a_break_exits_one_and_names_the_first(monkeypatch: pytest.MonkeyPatch, 
 
 
 @pytest.mark.parametrize(
-    "outcome",
-    [cli.KeyHistoryUnreadable("unread"), RuntimeError("query failed"), SystemExit(2)],
+    ("outcome", "named"),
+    [
+        (cli.KeyHistoryUnreadable("unread"), "unread"),
+        (RuntimeError("query failed"), "query failed"),
+        (SystemExit(2), "2"),
+        (TimeoutError(), "TimeoutError"),  # no message: its kind is named
+    ],
 )
-def test_an_unread_chain_exits_two(monkeypatch: pytest.MonkeyPatch, capsys, outcome: Any) -> None:
+def test_an_unread_chain_exits_two(
+    monkeypatch: pytest.MonkeyPatch, capsys, outcome: Any, named: str
+) -> None:
     assert _run(monkeypatch, outcome) == 2
-    assert "could not be read" in capsys.readouterr().err
+    assert capsys.readouterr().err.strip().endswith(f"could not be read: {named}")
 
 
 def test_a_bad_range_exits_two_before_any_read(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
@@ -201,8 +208,14 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def _position(ws: datetime, **_: Any) -> int:
         return 1
 
-    async def _stats(ws: datetime, we: datetime, **_: Any) -> tuple[int, str]:
-        return 1, "d"
+    async def _stats(windows: list[svc.Checkpoint], **_: Any) -> dict[datetime, tuple[int, str]]:
+        return {cp.window_start: (1, "d") for cp in windows}
+
+    async def _receipts(windows: list[svc.Checkpoint], **_: Any) -> dict[datetime, Any]:
+        return {
+            cp.window_start: chain.ReceiptObs(cp.receipt_count, cp.receipts_digest)
+            for cp in windows
+        }
 
     async def _page(span: Any, **_: Any) -> list[dict[str, Any]]:
         return list(state["altered"])
@@ -216,7 +229,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(audit_repo, "checkpoints_between", _between)
     monkeypatch.setattr(audit_repo, "latest_checkpoints", _latest)
     monkeypatch.setattr(audit_repo, "chain_position", _position)
-    monkeypatch.setattr(audit_repo, "window_stats", _stats)
+    monkeypatch.setattr(audit_repo, "window_stats_many", _stats)
+    monkeypatch.setattr(audit_markers, "receipt_stats_many", _receipts)
     monkeypatch.setattr(audit_repo, "verify_page", _page)
     monkeypatch.setattr(audit_markers, "expiry_coverage", _coverage)
     monkeypatch.setattr(chain_app, "public_keys", _keys)
@@ -239,6 +253,19 @@ async def test_unsigned_windows_are_covered_by_a_later_signature(store: dict[str
     assert await _states(store) == [("covered", "")] * 3
     store["ahead"] = [d]
     assert await _states(store) == [("unsigned", "")] * 3
+
+
+@pytest.mark.asyncio
+async def test_a_later_signature_never_covers_an_unsigned_windows_receipts(
+    store: dict[str, Any],
+) -> None:
+    """A note signs its checkpoint hash, which chains the audit fields of earlier windows
+    but not their receipt seals: an unsigned window that sealed receipts stays unsigned,
+    and the windows before it are still covered through its link."""
+    a, b, c = _chain(3)
+    b = replace(b, receipt_count=2, receipts_digest="e" * 64)
+    store["cps"] = [a, b, _sign(c, 3, store["private"])]
+    assert await _states(store) == [("covered", ""), ("unsigned", ""), ("verified", "")]
 
 
 @pytest.mark.asyncio

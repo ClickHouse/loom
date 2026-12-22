@@ -3,17 +3,20 @@
 The row_hash is per-row (SHA-256 of the canonical row), not a chain. This repo
 does not compute it — that lives in `server.observability.audit`; appends go
 through the audit writer. Reads here: trace by request_id, recent events by
-(org, namespace), and the audit-verifier worker's span pages.
+(org, namespace), and the span pages the audit verifier and `loom compliance
+verify-chain` walk (`verify_pages`).
 
 Checkpoints (loom.audit_checkpoints) are the one thing this repo writes: the
-verifier seals closed windows through `insert_checkpoint` and recounts them
-through `window_stats`; its progress and requeue rows are audit rows (`audit.emit_strict`).
-The receipt stream a checkpoint also seals is read in `audit_markers`.
+verifier seals closed windows through `insert_checkpoint` and `window_stats`, and
+recounts them through `window_stats_many`; its progress and requeue rows are audit rows
+(`audit.emit_strict`). The receipt stream a checkpoint also seals is read in
+`audit_markers`.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
@@ -21,7 +24,8 @@ from pydantic import BaseModel, ConfigDict
 
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
-from server.insights.domain.audit_checkpoints import Checkpoint
+from server.insights.domain import audit_chain
+from server.insights.domain.audit_checkpoints import EMPTY_DIGEST, Checkpoint, rows_digest_sql
 
 
 class AuditRow(BaseModel):
@@ -287,6 +291,40 @@ async def verify_page(
     )
 
 
+def row_key(r: Mapping[str, Any]) -> list[Any]:
+    """A row's place in a span walk, the keyset `verify_page` reads after: the sort key
+    (`ts` in epoch milliseconds, a naive one read as UTC), then request_id and row_hash."""
+    ts: datetime = r["ts"]
+    return [
+        str(r["org"]),
+        str(r["namespace"]),
+        str(r["event_type"]),
+        round((ts.replace(tzinfo=UTC) if ts.tzinfo is None else ts).timestamp() * 1000),
+        str(r["request_id"]),
+        hash_text(r["row_hash"]),
+    ]
+
+
+async def verify_pages(
+    span: tuple[int, int],
+    *,
+    rows: Callable[[], int],
+    after: list[Any] | None = None,
+    ch: _CHClient | None = None,
+) -> AsyncGenerator[tuple[list[dict[str, Any]], bool]]:
+    """The rows of the span [a, b) (epoch seconds) in sort-key order after the keyset
+    `after`, one `verify_page` at a time, each page with whether it ends the span: a page
+    is at most `rows()` rows, asked before each read, and one shorter than asked is the
+    span's last. A `rows()` of 0 stops the walk before the span ends."""
+    while (limit := rows()) > 0:
+        page = await verify_page(span, after=after, limit=limit, ch=ch)
+        last = len(page) < limit
+        yield page, last
+        if last:
+            return
+        after = row_key(page[-1])
+
+
 async def latest_progress(event_type: str, *, ch: _CHClient | None = None) -> str | None:
     """The subject of the newest `event_type` row under org '-', namespace '-' (the
     verifier's progress); None when there is none."""
@@ -372,8 +410,6 @@ async def window_stats(
 ) -> tuple[int, str]:
     """(row_count, rows_digest) of the log rows in [window_start, window_end).
     The digest is the ClickHouse mirror of insights.domain.audit_checkpoints.rows_digest."""
-    from server.insights.domain.audit_checkpoints import EMPTY_DIGEST, rows_digest_sql
-
     ch = ch or _default_client()
     row = await ch.query_one(
         f"""
@@ -387,6 +423,42 @@ async def window_stats(
     n = int((row or {}).get("n") or 0)
     digest = str((row or {}).get("digest") or "") if n else EMPTY_DIGEST
     return n, digest or EMPTY_DIGEST
+
+
+# Each window's (row_count, rows_digest) over [ws, we): a row's window is the 1-based index
+# of the first of `ends` after it.
+_WINDOWS_STATS = f"""
+    SELECT arrayFirstIndex(e -> ts < e, {{ends:Array(DateTime)}}) AS w, count() AS n,
+           {rows_digest_sql("row_hash")} AS digest
+    FROM loom.audit_log
+    WHERE ts >= toDateTime64({{ws:DateTime}}, 3, 'UTC')
+      AND ts <  toDateTime64({{we:DateTime}}, 3, 'UTC')
+    GROUP BY w
+"""
+
+
+async def window_stats_many(
+    windows: Sequence[Checkpoint], *, ch: _CHClient | None = None
+) -> dict[datetime, tuple[int, str]]:
+    """`window_stats` of each of `windows` (sorted), by window start: one statement per run
+    of contiguous windows whose sealed row counts fit `ONE_PASS_MAX` (`audit_chain.runs`),
+    so a recount reads the log once rather than once a window; a window sealed past it
+    alone."""
+    ch = ch or _default_client()
+    out: dict[datetime, tuple[int, str]] = {}
+    for run in audit_chain.runs(windows, audit_chain.ONE_PASS_MAX, lambda cp: cp.row_count):
+        params = {
+            "ws": run[0].window_start,
+            "we": run[-1].window_end,
+            "ends": [cp.window_end for cp in run],
+        }
+        found = {int(r["w"]): r for r in await ch.query_all(_WINDOWS_STATS, params=params)}
+        for i, cp in enumerate(run, 1):
+            r = found.get(i)
+            out[cp.window_start] = (
+                (int(r["n"]), str(r["digest"]) or EMPTY_DIGEST) if r else (0, EMPTY_DIGEST)
+            )
+    return out
 
 
 _CHECKPOINT_COLUMNS = (

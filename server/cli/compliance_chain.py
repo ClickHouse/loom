@@ -5,7 +5,7 @@ For every checkpoint of the range it recounts both streams as the audit verifier
 the audit key's history and the links between checkpoints, and recomputes each audit
 row's hash, which a rewrite that kept its stored hash would otherwise pass. It prints one
 state per window and never a row count, digest, org, namespace or person. An unsigned
-window is `covered` once a later signed checkpoint chains over it.
+window with no receipt seal is `covered` once a later signed checkpoint chains over it.
 
 Exit codes: 0 every window verified, unsigned or covered; 1 a break, the first named on
 stderr; 2 unreadable input (bad arguments, no database, a failed query, an unreadable key
@@ -37,6 +37,8 @@ DEFAULT_DAYS: Final = 7
 # not a setting: the windows read past the range for a signed checkpoint that covers an
 # unsigned one in it
 COVER_LOOKAHEAD: Final = 10_000
+# not a setting: the audit rows read per page of the walk that recomputes their hashes
+PAGE_ROWS: Final = 10_000
 NEWEST_CHECKPOINT_NOTE: Final = (
     "Deleting the newest checkpoints is detectable only against an earlier report of this command."
 )
@@ -126,17 +128,15 @@ def resolve_range(start: str | None, end: str | None, now: datetime) -> tuple[da
 
 async def _modified(checkpoints: Sequence[Checkpoint], ch: _CHClient) -> set[datetime]:
     """The starts of the windows holding an audit row whose content no longer matches its
-    stored hash: the audit verifier's walk over the range, in sort-key pages."""
+    stored hash, over the range's span walked as the audit verifier walks it
+    (`verify_pages`)."""
     from server.insights.store import audit as audit_repo
-    from server.insights.workers.audit_verifier import VERIFY_PAGE_ROWS, _epoch, _row_key
     from server.observability.audit import row_matches_hash
 
     starts = [cp.window_start for cp in checkpoints]
-    span = (int(_epoch(starts[0])), int(_epoch(checkpoints[-1].window_end)))
+    span = (chain.epoch(starts[0]), chain.epoch(checkpoints[-1].window_end))
     out: set[datetime] = set()
-    after = None
-    while True:
-        page = await audit_repo.verify_page(span, after=after, limit=VERIFY_PAGE_ROWS, ch=ch)
+    async for page, _ in audit_repo.verify_pages(span, rows=lambda: PAGE_ROWS, ch=ch):
         for row in page:
             if row_matches_hash(row):
                 continue
@@ -144,9 +144,7 @@ async def _modified(checkpoints: Sequence[Checkpoint], ch: _CHClient) -> set[dat
             i = bisect_right(starts, ts) - 1
             if i >= 0 and ts < checkpoints[i].window_end:
                 out.add(starts[i])
-        if len(page) < VERIFY_PAGE_ROWS:
-            return out
-        after = _row_key(page[-1])
+    return out
 
 
 async def _ahead_signatures(
@@ -286,7 +284,9 @@ def _cmd_verify_chain(args: argparse.Namespace) -> int:
     try:
         windows = run_connected(lambda ch: check(start, end, ch), org_free=reads(_READS))
     except (Exception, SystemExit) as e:  # noqa: BLE001 — an unread chain is exit 2, never a verdict
-        print(f"  ✗ the audit chain could not be read: {e or type(e).__name__}", file=sys.stderr)
+        print(
+            f"  ✗ the audit chain could not be read: {str(e) or type(e).__name__}", file=sys.stderr
+        )
         return 2
     print(render(start, end, windows, show_all=args.all, as_json=args.json))
     first = next((w for w in windows if w.broken), None)
