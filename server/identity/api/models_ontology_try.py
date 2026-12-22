@@ -73,8 +73,8 @@ class NamespaceTryOntologyInput(ReplyResume, PerItemInput):
     prompt: str = Field(default="", max_length=2000)
     # A repository-relative path an agent reads; empty for none.
     file_path: str = Field(default="", max_length=1000)
-    # The repository of file_path, any form --repo takes; empty: the namespace's one
-    # repository you can read.
+    # The repository of file_path: repo:<id>, owner/name, host/owner/name, a git remote URL
+    # or a code namespace; empty: the namespace's one repository you can read.
     repo: RepoReference = Field(default="", max_length=500)
     # Entry ids ('<kind>/<name>') already delivered in this session, left out of both
     # blocks, at most 200.
