@@ -961,7 +961,7 @@ async def test_the_budget_counts_a_writer_with_many_keys_as_its_groups(
     """Two keys a group: the promoted row costs one, the agent's three keys two. A budget
     of three takes the agent whole; one of two takes only its first keys, and the rest stay
     with the decision."""
-    monkeypatch.setattr(acts, "GROUP_KEYS", 2)
+    monkeypatch.setattr(acts.decision_purge.store, "GROUP_KEYS", 2)
     monkeypatch.setattr(acts, "DERIVED_GROUPS_PER_PASS", budget)
     more = [("acme", NS, "agent-x", "-", "-", k) for k in ("note:x2", "note:x3")]
     terms.edges += [_into(i[5]) for i in more]
@@ -994,14 +994,15 @@ async def test_a_stopped_pass_takes_no_further_row_out_of_reads(
 
 
 @pytest.mark.asyncio
-async def test_a_derived_rows_tombstone_leaves_the_keys_procedure_runs(terms: _Terms) -> None:
-    """A derived procedure leaves reads with a tombstone that keeps the key's run ledger,
-    which names no writer: a row kept at the key (here written before the decision) keeps
-    it, and a key taken whole loses it to the purge."""
+async def test_a_derived_rows_tombstone_leaves_the_run_ledger_to_the_purge(
+    terms: _Terms,
+) -> None:
+    """Each live derived head leaves reads with a tombstone that keeps the key's run
+    ledger, and the purge, which takes the runs, is told the row kept at the key (here
+    written before the decision)."""
     kept = ("acme", NS, "agent-z", "-", "-", "note:x")
     terms.rows.add(kept)
     terms.written = {kept: CREATED - timedelta(days=1)}
-    terms.heads[AGENT_ROW].memory_type = "procedural"
     batch = terms.batch()
     assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == []
     retired = {"version": 5, "op": "decision.cascade", "keep_runs": True}

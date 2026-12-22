@@ -69,9 +69,9 @@ def test_delete_procedure_runs_by_key_scopes_to_one_procedure_and_skips_when_emp
 def test_a_tombstone_that_keeps_runs_leaves_the_procedures_ledger(
     monkeypatch: pytest.MonkeyPatch, keep_runs: bool, deleted: list[str]
 ) -> None:
-    """A procedure's tombstone deletes its key's run ledger, which names no writer; one
-    that keeps runs (a derived row the decision cascade takes out of reads while another
-    row at the key may stay) leaves it to the purge of a key taken whole."""
+    """A procedure's tombstone deletes its key's run ledger; one that keeps runs (a
+    derived row the decision cascade takes out of reads while another row at the key may
+    stay) leaves it to the cascade's purge, which takes the procedure's own runs."""
     import server.memory.store as memory_repo
     from server.memory.app import handlers, set_chunks
 

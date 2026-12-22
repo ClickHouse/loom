@@ -7,13 +7,14 @@ What a statement binds decides whose rows it reaches. Most name the group's iden
 (agent, user and session; the extractor's is `lineage.EXTRACTOR_AGENT` with `'-'` and
 `'-'`) and its literal keys, or every id the purge read for them, so a repeat is a no-op.
 A few tables name less of a writer: a long value's chunks, the reinforcement and entity
-vector rows go by agent, user and key, a transcript chunk's links by agent, session and
-key, each only at a key no row the caller keeps shares those columns at (`kept`). The
-tables that name no writer go by key: the key links and graph rows only for the keys no
-other identity holds live, the cached answers and precedents citing a key, and in the
-derived purge the procedure runs, learning candidates and suggestions of a key it takes
-whole (no row it keeps is there). So the extractor's purge takes no row of another
-writer, and the derived purge none outside the rows it was given and their keys.
+vector rows go by agent, user and key, a transcript chunk's links and a procedure's runs
+by agent, session and key, each only at a key no row the caller keeps shares those
+columns at (`kept`). The tables that name no writer go by key: the key links and graph
+rows only for the keys no other identity holds live, the cached answers and precedents
+citing a key, and in the derived purge the learning candidates and suggestions of a key
+it takes whole (no row it keeps is there). Such a key also loses every procedure run, as
+a procedure's own delete takes its key's ledger. So the extractor's purge takes no row of
+another writer, and the derived purge none outside the rows it was given and their keys.
 `loom.memory_versions`, `entity_edge_rows` and `entity_triple_rows` carry projections, so
 they take a mutation (`ALTER TABLE ... DELETE`): sent only when the table holds a row of
 the group and has no unfinished mutation, never waited for; `residue` says when they are
@@ -202,7 +203,10 @@ DERIVED_PURGE_TABLES: Final = {
         " end or as its target, by fingerprint"
     ),
     "loom.memory_suggestion_rejections": "the rejections of those suggestions, by fingerprint",
-    "loom.procedure_runs": "the run ledger of a procedure at a key taken whole",
+    "loom.procedure_runs": (
+        "a procedure's runs, by agent, session and key, at a key no kept row holds under"
+        " them, and every run at a key taken whole"
+    ),
     "loom.learnings_queue": "the learning candidates at a key taken whole",
 }
 # Tables naming a memory by key or id that the derived purge leaves, and why, for a row of
@@ -309,20 +313,24 @@ GRAPH_PAIRS: Final = (
 )
 
 
-# The tables only a derived row fills, by its identity and key: a transcript chunk's links,
-# which name no user, at the keys no kept row holds under the agent and session
-# (`_partial_keys`), and the corrections.
+# The group's agent and session at the keys no kept row holds under both (`_partial_keys`).
+_BY_SESSION: Final = (
+    _NS + " AND agent = {agent:String} AND session_id = {session:String}"
+    " AND memory_key IN {session_keys:Array(String)}"
+)
+# The tables only a derived row fills, by its identity and key: a transcript chunk's links
+# and a procedure's runs, which name no user (a run names the agent and session that
+# reported it), by agent and session, and the corrections.
 _DERIVED_DELETES: Final = (
-    (
-        "loom.memory_chunk_sources",
-        _NS + " AND agent = {agent:String} AND session_id = {session:String}"
-        " AND memory_key IN {session_keys:Array(String)}",
-    ),
+    ("loom.memory_chunk_sources", _BY_SESSION),
+    ("loom.procedure_runs", _BY_SESSION),
     ("loom.memory_user_corrections", _MINE),
 )
 # The promoted row at a key and its history, which the shared identity's group takes.
 _SHARED_TABLES: Final = ("loom.shared", "loom.shared_versions")
-# The tables that name no writer, which the derived purge takes at a key it takes whole.
+# The tables the derived purge takes at a key it takes whole: the learning candidates,
+# which name no writer, and every procedure run, as a procedure's own delete takes its
+# key's ledger (a run reported through another agent or session names that one).
 _KEY_TABLES: Final = ("loom.procedure_runs", "loom.learnings_queue")
 # The suggestions at a key taken whole: of a row there, or naming it at an end or as the
 # target. No FINAL, so a match on any version counts.
@@ -739,7 +747,7 @@ async def delete_derived(
 ) -> int:
     """The tables only a derived row fills, by its identity and the keys: for the shared
     identity the promoted rows of the keys and their history, for any other its transcript
-    chunk links and corrections. Answers the statements sent."""
+    chunk links, procedure runs and corrections. Answers the statements sent."""
     client = ch or _default_client()
     params = {**_scope(org, namespace, keys, identity), **_partial_keys(keys, identity, kept)}
     deletes = [(t, _NS + _KEYS) for t in _SHARED_TABLES] if identity == SHARED else _DERIVED_DELETES
@@ -784,8 +792,8 @@ async def delete_key_derived(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Once a derived purge call, before its groups: the tables that name no writer at the
-    keys of `whole`, where the call keeps no row, and every version of each
+    """Once a derived purge call, before its groups: the learning candidates and procedure
+    runs at the keys of `whole`, where the call keeps no row, and every version of each
     suggestion `suggestion_prints` finds, with its rejections, by fingerprint (a version
     names only the row of its own write, so deleting the matching versions alone would let
     FINAL serve an older one again). Answers the statements sent."""

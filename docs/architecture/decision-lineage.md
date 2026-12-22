@@ -441,15 +441,16 @@ other privacy cause purges the extractor's decisions only.
   heads an earlier pass already removed included), the namespace's promoted row at the
   key with its history, and under Postgres the authority's memory and shared heads. The
   extractor's row at a key the same call purges is that decision's own and is left to
-  it. Each live row first leaves every read: a memory head by the cascade's tombstone,
-  which leaves the key's procedure runs, a promoted row by a demote under the cascade's
-  actor. `decision_purge.purge_derived` then removes them
+  it. Each live row first leaves every read: a memory head by the cascade's tombstone; a
+  promoted row by a demote under the cascade's actor. The tombstone leaves the key's
+  procedure runs to the purge. `decision_purge.purge_derived` then removes them
   ([the decision purge](#the-decision-purge)). Every other row found at the keys is kept:
-  one not derived, one past the pass's budget, one that did not leave reads. A key where
-  none is kept is taken whole, and only such a key loses its procedure runs, learning
-  candidates and the suggestions naming it. The key links and graph rows go at a key no
-  other row holds live, and the cached answers and precedents citing a key go whatever is
-  kept there.
+  one not derived, one past the pass's budget, one that did not leave reads. A purged
+  procedure's runs go by its agent and session, unless a kept row at the key has both. A
+  key where none is kept is taken whole, and only such a key loses every procedure run,
+  its learning candidates and the suggestions naming it. The key links and graph rows go
+  at a key no other row holds live, and the cached answers and precedents citing a key go
+  whatever is kept there.
 - **Another terms decision.** An extractor decision found as a derived row whose own
   edges carry a terms mark that no delete has acted on yet is left to its own cascade,
   which purges what was derived from it first; the decision derived from it waits for
@@ -810,16 +811,18 @@ reaches:
 - agent, user and key: a long value's chunks (with the session of its `memory.set`,
   `memory.set:<key>`, so a conversation's chunk naming the key as its parent stays), the
   reinforcement rows and the entity vectors; agent, session and key: a transcript chunk's
-  links. Each serves every row of those columns at the key, so it leaves a key where a
-  row the call keeps has them;
+  links and a procedure's runs (a run names the agent and session that reported it).
+  Each serves every row of those columns at the key, so it leaves a key where a row the
+  call keeps has them;
 - the key alone, for a promoted row (identity `_shared`, `-`, `-`): `loom.shared` and its
   history, and under Postgres the authority's shared head by its own id;
 - the key alone where no writer is named: the key links and graph rows for the keys no
   other identity holds live, and the cached answers and precedents citing a key. Once a
-  call, before its groups, the procedure runs and learning candidates of a key taken
-  whole (no row the call keeps is there), and every version of a suggestion of a purged
-  row, or naming a key taken whole at either end or as the target, with that
-  suggestion's rejections, by fingerprint.
+  call, before its groups: the learning candidates of a key taken whole (no row the call
+  keeps is there), with every procedure run there, as a procedure's own delete takes its
+  key's ledger; and every version of a suggestion of a purged row, or naming a key taken
+  whole at either end or as the target, with that suggestion's rejections, by
+  fingerprint.
 
 It writes no lineage edge, and under Postgres rewrites no key partition: the decision
 purge that follows rewrites it before any edge reads `deleted`. Its residue check alone

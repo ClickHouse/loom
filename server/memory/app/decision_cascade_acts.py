@@ -16,8 +16,6 @@ from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from itertools import groupby
-from math import ceil
 from typing import Any, Final
 
 from server.core.ch import decision_reads, sequential_reads
@@ -59,7 +57,7 @@ from server.memory.store import (
 )
 from server.memory.store import decision_sources as store
 from server.memory.store import shared as shared_repo
-from server.memory.store.decision_purge import EXTRACTOR, GROUP_KEYS, SHARED, Held, Identity
+from server.memory.store.decision_purge import EXTRACTOR, SHARED, Held, Identity
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import IdentityKey
 from server.observability import metrics
@@ -185,8 +183,8 @@ async def act(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
 
 async def _tombstone(head: MemoryRow, trace: str, *, keep_runs: bool = False) -> int:
     """The cascade's tombstone of `head`: no content refusal, exact over the head read,
-    then what was derived from it (with `keep_runs`, all but the key's procedure runs),
-    then the event. Answers its version."""
+    then what was derived from it (with `keep_runs`, all but the key's procedure runs,
+    which the caller's purge takes), then the event. Answers its version."""
     from server.memory.app import handlers
 
     version = version_over(head)
@@ -584,20 +582,13 @@ async def _waiting_on(batch: Batch, marked: set[str], memory_keys: Collection[st
 
 
 def _within_budget(batch: Batch, identities: Sequence[IdentityKey]) -> list[IdentityKey]:
-    """The rows the pass's budget of derived purge groups still holds, in identity order: a
-    writer's keys run one group per `GROUP_KEYS` (`decision_purge.purge_derived`), so the
-    last writer taken may give only its first keys. The pass's counts keep what it spent."""
+    """The rows of the purge groups (`decision_purge.groups_of`) the pass's budget still
+    holds, in identity order: a writer with many keys runs several groups, so the last
+    writer taken may give only its first keys. The pass's counts keep what it spent."""
     room = max(0, DERIVED_GROUPS_PER_PASS - batch.counts["derived_groups"])
-    taken: list[IdentityKey] = []
-    for _, rows in groupby(sorted(identities), key=_writer):
-        if not room:
-            break
-        part = list(rows)[: room * GROUP_KEYS]
-        groups = ceil(len(part) / GROUP_KEYS)
-        room -= groups
-        batch.counts["derived_groups"] += groups
-        taken += part
-    return taken
+    chosen = decision_purge.groups_of(identities)[:room]
+    batch.counts["derived_groups"] += len(chosen)
+    return [(batch.org, batch.namespace, *writer, k) for writer, keys in chosen for k in keys]
 
 
 async def _promotion_sources(
@@ -630,11 +621,14 @@ async def _leave_reads(
     """Take each row out of every read before its purge: a live memory head by the
     cascade's tombstone, a live promoted row (`promoted`, by key) by a demote under the
     cascade's actor, which writes the tombstone versions of the shared row and its vector.
-    The tombstone leaves the key's procedure runs, which name no writer, to the purge of a
-    key it takes whole. Answers the rows out of every read; the others, and every row
-    after the pass is asked to stop, wait for the next pass."""
+    The tombstone leaves the key's procedure runs to the purge, which takes the
+    procedure's own and keeps those of a row kept at the key. The head read decides the
+    tombstone: sequential, with the condition cache off. Answers the rows out of every
+    read; the others, and every row after the pass is asked to stop, wait for the next
+    pass."""
     own = [i for i in identities if _writer(i) != SHARED]
-    heads = await memory_rows_by_identity_keys(own, sequential=True, include_tombstoned=True)
+    with decision_reads():
+        heads = await memory_rows_by_identity_keys(own, sequential=True, include_tombstoned=True)
     out: list[IdentityKey] = []
     for ident in identities:
         if pass_context.stop_requested():

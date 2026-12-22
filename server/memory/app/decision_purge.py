@@ -90,8 +90,9 @@ def _groups(keys: Sequence[MemoryKey]) -> dict[str, list[str]]:
     return {ns: sorted(ks) for ns, ks in sorted(out.items())}
 
 
-def _groups_of(identities: Sequence[IdentityKey]) -> list[tuple[store.Identity, list[str]]]:
-    """The groups of one namespace's rows: an identity's keys, at most `GROUP_KEYS` a
+def groups_of(identities: Sequence[IdentityKey]) -> list[tuple[store.Identity, list[str]]]:
+    """The groups of one namespace's rows, as `purge_derived` runs them and the cascade
+    counts them against its pass's budget: an identity's keys, at most `GROUP_KEYS` a
     group, in identity order."""
     by_identity: dict[store.Identity, set[str]] = defaultdict(set)
     for _org, _ns, agent, user_id, session_id, key in identities:
@@ -197,7 +198,7 @@ async def purge_derived(
             org, namespace, sorted(whole), [i[2:] for i in identities if i[5] not in whole]
         )
     confirmed: set[IdentityKey] = set()
-    for identity, group in _groups_of(identities):
+    for identity, group in groups_of(identities):
         if pass_context.stop_requested():
             break  # the rest are found again by the next pass
         try:

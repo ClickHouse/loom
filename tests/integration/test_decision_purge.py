@@ -452,8 +452,9 @@ async def _derived_left(org: str, ns: str, keys: list[str]) -> dict[str, int]:
 async def _write_key_rows(org: str, ns: str) -> tuple[str, str]:
     """What names the person's derived row or its key beside it: a kind suggestion of the
     row with its rejection, one of the same writer's session about `note:kept`, a
-    correction of the row, and at `note:p` and `note:x` a procedure run and a learning
-    candidate. Answers the two suggestions' fingerprints."""
+    correction of the row, at `note:p` and `note:x` a learning candidate and a procedure
+    run of the derived row's agent and session, and at `note:p` a run of another agent's.
+    Answers the two suggestions' fingerprints."""
     from uuid import uuid4
 
     from server.memory.store import link_suggestions
@@ -485,11 +486,15 @@ async def _write_key_rows(org: str, ns: str) -> tuple[str, str]:
             }
         ],
     )
+    runs = [("note:p", "agent-x", "s1"), ("note:x", "agent-x", "-"), ("note:p", "agent-y", "-")]
+    await client.insert(
+        "loom.procedure_runs",
+        [
+            {"org": org, "namespace": ns, "memory_key": k, "agent": a, "session_id": s, "ok": True}
+            for k, a, s in runs
+        ],
+    )
     for key in ("note:p", "note:x"):
-        await client.insert(
-            "loom.procedure_runs",
-            [{"org": org, "namespace": ns, "memory_key": key, "agent": "agent-x", "ok": True}],
-        )
         await client.insert(
             "loom.learnings_queue",
             [
@@ -575,10 +580,11 @@ async def _settle_jobs(org: str) -> None:
 async def test_the_rows_derived_from_a_decision_leave_every_table(org: str) -> None:
     """Every identity at the derived keys is found, the promoted row's included, and
     purged until each reads clean; nothing of them is left, under either authority, with
-    the suggestion of the person's row and its rejection, its correction, and a key's
-    procedure runs and learning candidates where the key is taken whole. A key where
-    another row is kept keeps those, and the namespace's other row, another suggestion of
-    the person's session and a conversation's chunk naming a derived key stay."""
+    the suggestion of the person's row and its rejection, its correction, its procedure
+    runs, and a key's learning candidates where the key is taken whole. A key where
+    another row is kept keeps its candidates and the kept row's runs, and the namespace's
+    other row, another suggestion of the person's session and a conversation's chunk
+    naming a derived key stay."""
     from server.memory.domain.search_types import SHARED_AGENT
 
     ns = "derived"

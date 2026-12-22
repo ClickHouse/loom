@@ -1026,7 +1026,8 @@ async def test_a_kept_row_keeps_what_serves_its_writer_at_the_key(
     """Same agent and user, key k in two sessions, only one purged: the statements that
     name no session (a long value's chunks, the reinforcement and entity vector rows)
     leave k, and those bound to the session still take it. A kept row of the same agent
-    and session under another user keeps the transcript chunk links at its key j."""
+    and session under another user keeps the transcript chunk links and procedure runs at
+    its key j."""
     kept = [("agent-x", "u1", "-", "k"), ("agent-x", "u2", "s1", "j")]
     ch = RecordingCH()
     census_guard(ch)
@@ -1040,7 +1041,8 @@ async def test_a_kept_row_keeps_what_serves_its_writer_at_the_key(
     for table in ("loom.memory_chunks", "loom.memory_reinforcement", "loom.entity_vectors"):
         assert sent[table]["user_keys"] == ["j"], table
     assert sent["loom.memory_chunks"]["sessions"] == ["memory.set:j"]
-    assert sent["loom.memory_chunk_sources"]["session_keys"] == ["k"]
+    for table in ("loom.memory_chunk_sources", "loom.procedure_runs"):
+        assert sent[table]["session_keys"] == ["k"], table
     for table in (
         "loom.memory_doc_stats",
         "loom.decision_proposals",
@@ -1061,6 +1063,7 @@ async def test_a_statement_every_key_of_which_is_kept_is_not_sent() -> None:
         "loom.memory_reinforcement",
         "loom.entity_vectors",
         "loom.memory_chunk_sources",
+        "loom.procedure_runs",
     }
     assert sent == 1 and "loom.memory_user_corrections" in tables
 
@@ -1113,10 +1116,13 @@ async def test_identities_at_reads_every_writer_its_history_and_the_promoted_row
 async def test_the_derived_tables_go_by_the_rows_identity(
     census_guard: Callable[[Any], None],
 ) -> None:
-    """A person's row takes its transcript chunk links and corrections, the promoted row
-    its copies: each bound to the group's identity."""
+    """A person's row takes its transcript chunk links, procedure runs and corrections,
+    the promoted row its copies: each bound to the group's identity."""
     for identity, tables in (
-        (PERSON, ["loom.memory_chunk_sources", "loom.memory_user_corrections"]),
+        (
+            PERSON,
+            ["loom.memory_chunk_sources", "loom.procedure_runs", "loom.memory_user_corrections"],
+        ),
         (store.SHARED, ["loom.shared", "loom.shared_versions"]),
     ):
         ch = RecordingCH()
@@ -1129,6 +1135,22 @@ async def test_the_derived_tables_go_by_the_rows_identity(
         assert all(
             (s.params["agent"], s.params["user"], s.params["session"]) == identity for s in deletes
         )
+
+
+async def test_a_purged_procedures_runs_go_by_its_agent_and_session() -> None:
+    """A run names the agent and session that reported it and no user: the purged row's
+    runs go by those and its keys, at each key no kept row holds under both."""
+    kept = [("agent-x", "u2", "s1", "j"), ("agent-y", "u1", "s1", "k")]
+    ch = RecordingCH()
+    await store.delete_derived(ORG, "team", ["k", "j"], identity=PERSON, kept=kept, ch=ch)
+    (runs,) = ch.statements("loom.procedure_runs", kind="execute")
+    assert (
+        "agent = {agent:String} AND session_id = {session:String}"
+        " AND memory_key IN {session_keys:Array(String)}"
+    ) in runs.sql
+    assert "user_id" not in runs.sql and "lightweight_deletes_sync = 2" in runs.sql
+    assert (runs.params["agent"], runs.params["session"]) == (PERSON[0], PERSON[2])
+    assert runs.params["session_keys"] == ["k"]
 
 
 async def test_the_tables_that_name_no_writer_go_once_for_the_keys_taken_whole(

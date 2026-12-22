@@ -450,7 +450,8 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
 async def _derived_purge_reads(client: _SettingsRecorder) -> None:
     """The reads that decide which rows a provider's terms purge with a decision and how:
     the edges into its key, a derived decision's own terms marks, the edges a wait between
-    decisions is traced along, and whether a promoted row is live to be demoted."""
+    decisions is traced along, whether a promoted row is live to be demoted, and whether a
+    derived memory head is live to be tombstoned."""
     acts = decision_cascade_acts
     c: Any = client
     await shared_repo.promotion_heads("acme", "team", ["note:s"], ch=c)
@@ -464,6 +465,8 @@ async def _derived_purge_reads(client: _SettingsRecorder) -> None:
     ) == {"decision:k"}
     assert await acts._terms_marked(batch, ["decision:e"]) == set()
     assert await acts._waiting_on(batch, {"decision:e"}, ["decision:k"]) == set()
+    row = ("acme", "team", "agent-x", "-", "-", "note:x")
+    assert await acts._leave_reads(batch, [row], {}, "rolling_expired") == [row]
 
 
 # Each decision funnel, driven against the recording client.
