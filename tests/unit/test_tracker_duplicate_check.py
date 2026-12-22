@@ -1657,7 +1657,7 @@ def _refusing_vector_leg(monkeypatch, refusal: BaseException) -> dict[str, int]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("refusal", "code"), CONFIGURATION_REFUSALS)
-async def test_a_vector_leg_the_configuration_refuses_is_tried_once(
+async def test_a_vector_leg_refused_for_its_configuration_is_tried_once(
     monkeypatch, refusal: Callable[[], BaseException], code: str
 ) -> None:
     """A failure only an operator's change ends (a Loom error the errors reference classes
@@ -2098,7 +2098,7 @@ async def test_a_refit_whose_vector_leg_is_held_for_its_endpoint_stops_at_the_fi
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("refusal", "code"), CONFIGURATION_REFUSALS)
-async def test_a_refit_whose_vector_leg_the_configuration_refuses_stops_at_the_first_replay(
+async def test_a_refit_whose_vector_leg_is_refused_for_its_configuration_stops_at_the_first_replay(
     monkeypatch, refusal: Callable[[], BaseException], code: str
 ) -> None:
     """What refuses the replay's embedding until an operator changes it refuses every later

@@ -3,7 +3,7 @@
 A leg's read fails as a `TrackerUnavailable`; the exception chain says what
 happened (our own timeout, a connection error, a ClickHouse code, an upstream
 HTTP status, an open breaker, a refused statement). The vector leg's model call can also
-be held for its endpoint (`ModelEndpointInsecure`) or refused by the deployment's
+be held for its endpoint (`ModelEndpointInsecure`) or refused for the deployment's
 configuration: a Loom error of category `configuration`, such as `GATEWAY_REQUIRED`, or
 the embedder's refused key or unknown model, which the transports answer as
 `PROVIDER_REFUSED`. `classify` turns the failure into a short reason code, a fixed message
