@@ -69,7 +69,13 @@ a connected account. A collection the person reads and the audience does not is 
 as one that does not exist, and dropped from a read over many, such as the search above
 (`namespace_scope` defaults to `all_mine`). Once the audience costs a read a namespace,
 each leg it searched answers `partial` with reason `audience`, so the answer does not
-read as complete, and its summary names nothing the audience may not read.
+read as complete, and its summary names nothing the audience may not read. The documents
+leg, and the memory leg of an `all_mine` search, count instead, in
+`coverage.withheld.audience`, the candidates of the namespaces the audience cut that their
+rankings held ahead of the last result served, and stay `searched` unless the audience
+also cost them what no count covers: mirrored documents, or memories of one user. An
+answer that lost nothing is complete for the audience. The count is for the host; the
+summary never states it ([withheld and trimmed](../reference/read-envelope.md#withheld-and-trimmed)).
 
 The answer echoes the audience it was served for (`audience`): the spelling sent,
 lower-cased and stripped, so `group:Support` answers `group:support`. Compare it with
@@ -154,7 +160,8 @@ the table is a convention of the host, not a disclosure guarantee of the server:
 | 422 `audience_unresolved`            | The audience names no group of the org with a member or no person of the org, or Loom could not read its members, in the same words                                                              | Post nothing to that audience; check the spelling                                         |
 | 403 `audience_user_rows`             | The read names a user's rows (`user_id`, `read_scope` `own_session`), or its token is pinned to one user                                                                                         | Send it without them; for an end-user token, [compute the scope](#with-an-end-user-token) |
 | 403 `audience_unsupported`           | An op such as `live.query`, a route that verifies a bearer token, other than the op endpoint and the download, called with a bound token or the header, or any MCP request that sends the header | Send it without the audience, or through an op or MCP tool call that takes one            |
-| 403 `assistant_audience_unsupported` | `assistant.ask` or the chat route, for any audience, while `ops.capabilities.assistant_audience` reads `unsupported`                                                                             | Ask without one, or again once that field reads `enforced`                                |
+| 403 `assistant_audience_unsupported` | `assistant.ask` with an audience, or the chat route with one or for a bot that must name one, while `ops.capabilities.assistant_audience` reads `unsupported`                                    | Ask without one, or again once that field reads `enforced`; such a bot cannot ask yet     |
+| 400 `audience_required`              | A bot registered with `require_audience` sent a call that answers content (a write such as `memory.set`, and `assistant.ask`, included) and names no audience                                    | Send the audience on every call that answers content                                      |
 | 503 `audience_directory_unread`      | Loom could not read the namespace directory that decides which repositories the audience reads, and served nothing                                                                               | Resend the read after `retry_after_s`; the answer is `retryable`                          |
 
 `ops.capabilities.audience` reads `pending` until every live server process narrows a
@@ -162,6 +169,47 @@ read by its audience, then `enforced`. While it reads `pending`, a replica of th
 previous build may serve a read for the person alone: it names the field in
 `ignored_args`, does not read the header and echoes nothing. Check the echo on every
 answer.
+
+## Clients that carry the audience
+
+The Python and TypeScript SDKs and the CLI send the audience as the `X-Loom-Audience`
+header on every op call and check the echo for you: a content answer that names
+`audience` in `ignored_args`, or that does not echo it, raises `NotAppliedError`
+(`loom call` exits 1), so an answer served for the person alone never reads as one kept
+to the audience. The Ruby, Rust and Go SDKs take no audience option: they check the echo
+the same way for an `audience` field the call sends. A download echoes the audience in
+its `X-Loom-Audience` response header, and the Python SDK and `loom call` check that
+header the same way. An op that answers no content ignores the header, and the routes
+outside the op endpoint that answer no content (accounts, admin routes, health, uploads)
+refuse it, so the clients send it to none of them.
+
+| Client         | Names the audience                                                                    |
+| -------------- | ------------------------------------------------------------------------------------- |
+| Python SDK     | `Agent(..., audience="group:support")`, else `LOOM_AUDIENCE`                          |
+| TypeScript SDK | `new LoomClient({ audience: "group:support" })`, else `LOOM_AUDIENCE`                 |
+| CLI            | `loom call` and `loom docs` with `--audience group:support`, else `LOOM_AUDIENCE`     |
+| MCP            | The `audience` argument of a content tool; MCP refuses the header                     |
+| Raw HTTP       | The `X-Loom-Audience` header, or the op's `audience` field, and the echo checked here |
+
+The listed MCP tool schemas leave `audience` out, so a model does not choose one; the
+host that drives the tools passes it by name, and `loom_op`'s help rows list it.
+
+A raw HTTP client does the SDKs' checks itself: it treats an answer without the echo (for
+a download, the response header), or with `audience` in `ignored_args`, as not served for
+the audience, and reads
+`ops.capabilities.audience` before it relies on a replica narrowing the read.
+
+A bot whose every answer reaches other people is registered with `require_audience`
+(`loom bot create --require-audience`). Its every call that answers content and names no
+audience is refused 400 `audience_required` before anything is read, a write such as
+`memory.set` included, since its answer carries excerpts of related memories. The watch
+stream, which takes no audience, refuses its token 403 `audience_unsupported`. The
+assistant cannot keep its answer to one yet: `assistant.ask` answers 400
+`audience_required` without an audience and 403 `assistant_audience_unsupported` with
+one, and the chat route answers the 403.
+MCP's startup instructions, `loom` prompt, primer resource and `loom_activate` serve the
+bot without its profile. `bots.create` sets the flag once every replica refuses such
+calls; until then it answers 422 naming the migration it waits for.
 
 ## With an end-user token
 

@@ -118,6 +118,12 @@ FAILING_FULL = tier_health.failed(None, "clang_full", "harness exit 1: x", T0).t
             "./objects\nfatal: failed to write object",
             "permission",
         ),
+        # Loom's refusal of an entry's remote
+        (
+            "repository job refused: the entry's remote is not a path on the server or a "
+            "remote code.repo.add takes",
+            "egress",
+        ),
     ],
 )
 def test_an_error_is_classified_into_its_kind(text: str, kind: str) -> None:
@@ -153,6 +159,28 @@ def test_an_egress_fix_names_the_proxy_that_refused(monkeypatch: pytest.MonkeyPa
         assert record.kind == "egress" and record.error.endswith(reason)
         assert record.fix.startswith("Loom refused the job")
         assert tier_health.error_line("egress", record.error).endswith(reason)
+
+
+def test_the_refusal_of_an_entrys_remote_has_a_fix_of_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the record of Loom's refusal of an entry's remote is another kind than
+    `egress`, when its error or error line is another text than the fixed sentence, or
+    when its fix is the allowlist's or a proxy's: it says what the entry's admin and the
+    operator do, with the git proxy set too, where every other `egress` text reads as
+    that proxy's refusal."""
+    from server.code.domain.index.state import UNREAD_REMOTE_REFUSAL
+    from server.settings import settings
+
+    for proxy in ("", "http://proxy.example:3128"):
+        monkeypatch.setattr(settings, "code_git_proxy_url", proxy)
+        record = tier_health.failed(None, "fetch", UNREAD_REMOTE_REFUSAL, T0)
+        assert (record.kind, record.error) == ("egress", UNREAD_REMOTE_REFUSAL)
+        assert tier_health.error_line("egress", record.error) == UNREAD_REMOTE_REFUSAL
+        for named in ("code.repo.add", "git_remote", "github_token", "a path on the server"):
+            assert named in record.fix
+        assert "outbound_hosts_allowlist" not in record.fix and "git proxy" not in record.fix
+        assert tier_health.fix_for("egress", record.error, name_where=False) == record.fix
 
 
 def test_a_harness_exit_that_names_a_network_error_is_a_network_failure() -> None:
@@ -1048,6 +1076,34 @@ async def test_a_failed_clone_records_the_fetch_tier(
     assert await ingest_pass._run_repo(cfg, result) is None
     error = result.tier_outcomes[("o", "code-x", "fetch")]
     assert error.startswith("clone https://github.com/o/r.git: fatal: could not read Username")
+
+
+@pytest.mark.asyncio
+async def test_a_clone_refused_for_the_entrys_remote_records_the_sentence_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the clone step of a pass records, for Loom's refusal of an entry's
+    remote, another text in the `fetch` tier than the fixed sentence: the record holds
+    no part of the remote."""
+    from server.code.app.index import bootstrap, ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.domain.index.state import UNREAD_REMOTE_REFUSAL
+
+    async def refused_clone(*_: Any) -> tuple[bool, str]:
+        return False, UNREAD_REMOTE_REFUSAL
+
+    monkeypatch.setattr(bootstrap, "clone_in_background", refused_clone)
+    cfg = type(
+        "Refused",
+        (_Cfg,),
+        {
+            "git_dir": str(tmp_path / "none.git"),
+            "git_remote": "git+ssh://git@git.example/acme/api.git",
+        },
+    )()
+    result = CodeIngestResult()
+    assert await ingest_pass._run_repo(cfg, result) is None
+    assert result.tier_outcomes[("o", "code-x", "fetch")] == UNREAD_REMOTE_REFUSAL
 
 
 @pytest.mark.asyncio

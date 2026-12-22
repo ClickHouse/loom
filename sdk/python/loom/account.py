@@ -4,6 +4,7 @@ and Sharing views do.
 
 t = await agent.account.create_token()  # reads everything you belong to
 ci = await agent.account.create_token(["support", "docs"], name="ci", role="viewer")
+me = await agent.account.create_token(["app"], toolset="coding+context", personal=True)
 # t["token"] is shown once, with t["clients"] (each MCP client's setup);
 # agent.account.revoke_token("ci") ends it
 """
@@ -11,6 +12,8 @@ ci = await agent.account.create_token(["support", "docs"], name="ci", role="view
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
+
+from loom._not_applied import not_applied_error
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -40,6 +43,8 @@ class AccountClient:
         role: str | None = None,
         ttl_days: int | None = 90,
         saves_to: str | None = None,
+        toolset: str | None = None,
+        personal: bool = False,
     ) -> dict[str, Any]:
         """A token for your tools, agents, scripts or CI, never wider than your
         own grants. `namespaces`: "*" reads every namespace you belong to, now
@@ -53,7 +58,13 @@ class AccountClient:
         a 422 with "*"). `name`: None names it
         `token-<day>-<hex>`. `ttl_days`: None for 90 days, 0 for never. The token
         is in the answer once and never again, with `saves_to` (where calls that
-        name no namespace save) and `clients` (each MCP client's setup)."""
+        name no namespace save) and `clients` (each MCP client's setup).
+        `toolset`: the MCP listing those setups mount, such as "context",
+        "core+context" or "coding+context" (None: the coding toolset for a coding
+        agent, the server's default for any other client); a setup, never a grant.
+        An answer that does not echo it raises `NotAppliedError` whose `answer` holds
+        the token. `personal`: a "My coding agent" token that acts as you, made from
+        the sign-in `loom.login()` stores (a token from elsewhere is refused)."""
         body: dict[str, Any] = {"namespaces": namespaces, "ttl_days": ttl_days}
         if name is not None:
             body["name"] = name
@@ -61,7 +72,15 @@ class AccountClient:
             body["role"] = role
         if saves_to is not None:
             body["saves_to"] = saves_to
-        return await self._post("/v1/me/service_accounts.create", body)
+        if toolset is not None:
+            body["toolset"] = toolset
+        route = "/v1/me/personal_tokens.create" if personal else "/v1/me/service_accounts.create"
+        answer = await self._post(route, body)
+        # A server a release behind mints the token and leaves `toolset` out: the token
+        # stands, and the error hands it back.
+        if toolset is not None and answer.get("toolset") is None:
+            raise not_applied_error("token create", ("toolset",), stored=True, answer=answer)
+        return answer
 
     async def revoke_token(self, name: str) -> dict[str, Any]:
         """End the token `name` now, and the grants it was given."""

@@ -26,6 +26,9 @@ export async function postStreaming(
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
+  /** Who said an earlier message, a label the model reads as data: the person asking, or the
+   *  assistant. Absent on the question. */
+  speaker?: "asker" | "assistant";
 }
 
 /** One citation of a finished answer, as the server checked it against Loom: `ref` is the

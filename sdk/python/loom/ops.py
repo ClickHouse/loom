@@ -9020,12 +9020,15 @@ class AssistantAskInput(TypedDict, total=False):
     history: NotRequired[list["AssistantMessage"]]
     answer_chars: NotRequired[Optional[int]]
     turn_key: NotRequired[Optional[str]]
+    history_budget_chars: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class AssistantMessage(TypedDict, total=False):
     role: Required[Literal["user", "assistant"]]
     content: Required[str]
+    name: NotRequired[str]
+    speaker: NotRequired[Optional[Literal["asker", "person", "bot", "assistant"]]]
 
 
 class AssistantAskBody(TypedDict, total=False):
@@ -9036,6 +9039,7 @@ class AssistantAskBody(TypedDict, total=False):
     history: NotRequired[list["AssistantMessage"]]
     answer_chars: NotRequired[Optional[int]]
     turn_key: NotRequired[Optional[str]]
+    history_budget_chars: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -9052,6 +9056,7 @@ class AssistantAskOutput(TypedDict, total=False):
     coverage: NotRequired[Optional["Coverage"]]
     wrapped_up: NotRequired[bool]
     not_checked: NotRequired[list["AssistantNotChecked"]]
+    history_used: NotRequired["AssistantHistoryUsed"]
     completion: NotRequired[Optional["AssistantCompletion"]]
 
 
@@ -9294,6 +9299,14 @@ class AssistantNotChecked(TypedDict, total=False):
 
     op: Required[str]
     label: Required[str]
+
+
+class AssistantHistoryUsed(TypedDict, total=False):
+    "What the answer did with the caller's earlier messages to fit its history budget."
+
+    read: NotRequired[int]
+    left_out: NotRequired[int]
+    cut: NotRequired[int]
 
 
 class AssistantCompletion(TypedDict, total=False):
@@ -28467,6 +28480,8 @@ class LiveSourceRow(TypedDict, total=False):
     attested_objects: NotRequired[Optional[list[str]]]
     value_columns: NotRequired[Optional[list[str]]]
     required_filters: NotRequired[Optional[dict[str, str]]]
+    hop_grant_public_key: NotRequired[Optional[str]]
+    hop_grant_issuer: NotRequired[Optional[str]]
     ad_hoc_sql_stored: NotRequired[Optional[bool]]
     ad_hoc_sql_off: NotRequired[Optional[Literal["deployment", "role"]]]
     pending: NotRequired[Optional["LivePendingSpec"]]

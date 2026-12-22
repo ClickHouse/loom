@@ -647,9 +647,13 @@ app.include_router(_org_admin_router)
 app.include_router(_cell_admin_router)
 app.include_router(_provider_router)
 
+from server.identity.app.admin_account_routes import (  # noqa: E402
+    org_router as _account_org_router,
+)
 from server.identity.app.admin_account_routes import router as _account_admin_router  # noqa: E402
 
 app.include_router(_account_admin_router)
+app.include_router(_account_org_router)
 
 # The caller API (/v1/me/*); the dashboard page itself attaches last, below.
 from server.identity.app import me_routes as _me_handlers  # noqa: E402

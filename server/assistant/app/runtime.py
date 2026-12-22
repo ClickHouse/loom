@@ -21,6 +21,7 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 import httpx
+import pydantic
 
 from server.assistant.api.models import (
     NO_OPTIONS,
@@ -28,6 +29,8 @@ from server.assistant.api.models import (
     AskOptions,
     AssistantCitation,
     AssistantCompletion,
+    AssistantHistoryUsed,
+    AssistantMessage,
     AssistantNotChecked,
 )
 from server.assistant.app import (
@@ -183,17 +186,28 @@ class Answer:
     completion: AssistantCompletion | None = None
     # The request's options this build does not read, which its last event names.
     ignored_args: list[str] = field(default_factory=list)
+    # What the answer did with the caller's earlier messages to fit its history budget.
+    history_used: AssistantHistoryUsed = field(default_factory=AssistantHistoryUsed)
 
 
-def admitted_messages(messages: Any) -> list[dict[str, str]]:
-    """The caller's `user` and `assistant` messages as text, in order. A `system`
-    message would override the agent's instructions and a tool message is the native runtime's
-    own, so both are dropped, as are files and images; the last message is the
-    question."""
-    if not isinstance(messages, list) or len(messages) > _MAX_MESSAGES:
+def admitted_messages(messages: Any) -> list[dict[str, Any]]:
+    """The caller's `user` and `assistant` messages as text, in order, each with its
+    `name` and `speaker` labels (`AssistantMessage`, the speaker filled by role when the
+    caller set none). A `system` message would override the agent's instructions and a
+    tool message is the native runtime's own, so both are dropped, as are files, images
+    and a message with no text, none of which `history_used` counts; the last message is
+    the question. More messages than a request carries, an earlier one over its length,
+    or labels `AssistantMessage` refuses are the caller's `history_invalid`, named by the
+    message's index in `messages`."""
+    if not isinstance(messages, list):
         raise ValidationError(f"messages must be a list of at most {_MAX_MESSAGES}")
-    kept: list[dict[str, str]] = []
-    for m in messages:
+    if len(messages) > _MAX_MESSAGES:
+        raise ValidationError(
+            f"messages must be a list of at most {_MAX_MESSAGES}", reason="history_invalid"
+        )
+    # Each kept message with its index in `messages`, which an error names.
+    kept: list[tuple[int, dict[str, Any]]] = []
+    for i, m in enumerate(messages):
         if not isinstance(m, dict) or m.get("role") not in ("user", "assistant"):
             continue
         content = m.get("content")
@@ -204,17 +218,32 @@ def admitted_messages(messages: Any) -> list[dict[str, str]]:
                 if isinstance(p, dict) and p.get("type") == "text"
             )
         if isinstance(content, str) and content.strip():
-            kept.append({"role": str(m["role"]), "content": content})
-    over = [i for i, m in enumerate(kept) if len(m["content"]) > MAX_MESSAGE_CHARS]
-    if over and over[-1] == len(kept) - 1 and kept[-1]["role"] == "user":
+            labels = {k: m[k] for k in ("name", "speaker") if m.get(k) is not None}
+            kept.append((i, {"role": m["role"], "content": content, **labels}))
+    over = [i for i, m in kept if len(m["content"]) > MAX_MESSAGE_CHARS]
+    if over and over[-1] == kept[-1][0] and kept[-1][1]["role"] == "user":
         raise ValidationError(
             f"the question is at most {MAX_MESSAGE_CHARS} characters", reason="question_too_long"
         )
     if over:
-        raise ValidationError(f"a message is at most {MAX_MESSAGE_CHARS} characters")
-    if not kept or kept[-1]["role"] != "user":
+        raise ValidationError(
+            f"messages.{over[0]}: a message is at most {MAX_MESSAGE_CHARS} characters",
+            reason="history_invalid",
+        )
+    if not kept or kept[-1][1]["role"] != "user":
         raise ValidationError("send the question as the last message, with role user and some text")
-    return kept
+    return [_labelled(i, m) for i, m in kept]
+
+
+def _labelled(index: int, message: dict[str, Any]) -> dict[str, Any]:
+    """`message`, at `index` in the caller's messages, as `AssistantMessage` reads it;
+    `history_invalid` names that index and the first label it refuses."""
+    try:
+        return AssistantMessage.model_validate(message).model_dump()
+    except pydantic.ValidationError as e:
+        first = e.errors()[0]
+        where = ".".join(str(part) for part in ("messages", index, *first["loc"]))
+        raise ValidationError(f"{where}: {first['msg']}", reason="history_invalid") from e
 
 
 def caller(auth: AuthInfo | None, org: str = "") -> AuthInfo:
@@ -272,15 +301,22 @@ def refuse_self_call(auth: AuthInfo) -> None:
 
 async def authorize(auth: AuthInfo, org: str, namespace: str, *, audience_header: str = "") -> None:
     """The refusals that need no model spend read: no assistant here, a token that may
-    not ask, an audience, a caller without `viewer`. A caller's rate-limit buckets are
-    drawn after these, and the cost checks after them (`open_answer`).
+    not ask, an audience or a bot that requires one, a caller without `viewer`. A
+    caller's rate-limit buckets are drawn after these, and the cost checks after them
+    (`open_answer`).
     `audience_header`: the chat route's `X-Loom-Audience`, which binds no reach."""
     if not settings.assistant_enabled:
         raise AssistantUnavailableError("the native assistant is disabled", reason="not_configured")
     refuse_org_wide(auth)
     refuse_self_call(auth)
-    if reach.narrowed() or auth.aud_principal or audience_header.strip():
-        # An answer's tool calls do not yet keep to an audience, so none is taken.
+    # An answer's tool calls do not yet keep to an audience, so none is taken, and a bot
+    # that must read content under one is not answered.
+    if (
+        reach.narrowed()
+        or auth.aud_principal
+        or audience_header.strip()
+        or auth.bot_flags.require_audience
+    ):
         raise AuthInsufficientError(
             "this server does not answer the assistant under an audience yet; "
             "ops.capabilities reports assistant_audience",
@@ -611,7 +647,7 @@ class _Progress:
 
 async def stream(
     ticket: Ticket,
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     answer: Answer,
     *,
     live: bool = False,
@@ -650,7 +686,7 @@ async def _close_owned(action: Awaitable[None], *, name: str) -> None:
 
 async def _stream(
     ticket: Ticket,
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     answer: Answer,
     *,
     live: bool,
@@ -688,6 +724,8 @@ async def _stream(
                 # However the loop ended: a failed answer's row says what it searched too.
                 answer.searched = searched(state.receipts)
                 answer.coverage = coverage_union(state.receipts)
+                if (used := state.history_used) is not None:
+                    answer.history_used = AssistantHistoryUsed(**asdict(used))
             answer.prompt_tokens, answer.completion_tokens = state.input_tokens, state.output_tokens
             if live:
                 yield _event("loom.text_done", answer.run_id)
@@ -806,8 +844,9 @@ async def _ended(
 async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     """Verify request-owned receipts inside the answer's slot, then emit citations,
     support, what its searches covered (`searched`, `coverage`), whether it wrapped up and
-    what it did not check (`not_checked`), and accumulated tool steps. The slot goes back
-    once the turn key ended (`_ended`), or with the stream on a failed check. A verified
+    what it did not check (`not_checked`), what it did with the caller's history
+    (`history_used`) and accumulated tool steps. The slot goes back once the turn key
+    ended (`_ended`), or with the stream on a failed check. A verified
     citation carries the display fields of the item it matched, completed from its
     document's live row (`citation_rows.fill`). A citation whose source this answer did
     not read, or whose provider span quotes text its result does not hold, is marked with
@@ -837,6 +876,7 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
         coverage=answer.coverage.model_dump(mode="json") if answer.coverage else None,
         wrapped_up=answer.wrapped_up,
         not_checked=[n.model_dump() for n in answer.not_checked],
+        history_used=answer.history_used.model_dump(),
         **steps,
     )
 

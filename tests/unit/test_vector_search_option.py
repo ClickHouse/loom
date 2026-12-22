@@ -24,6 +24,7 @@ from typing import Any
 import pydantic
 import pytest
 
+from server.auth.fanout import AudienceCut
 from server.core import naming
 from server.core.errors import PreconditionFailedError
 from server.core.schema import preflight
@@ -447,6 +448,7 @@ async def test_the_status_plans_for_the_rows_a_default_search_asks_its_vector_le
         knowledge_search._Dropped(),
         rewrite_vec=[],
         fusion=DEFAULT_FUSION,
+        audience_cut=AudienceCut(),
     )
 
     await run([NS])

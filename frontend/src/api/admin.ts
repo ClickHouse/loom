@@ -722,7 +722,7 @@ export async function changeOrgAdmin(org: string, subject: string, admin: boolea
   await post(admin ? "/v1/org.admin.add" : "/v1/org.admin.remove", { org, subject });
 }
 
-// ===== Admin: bot quotas =====
+// ===== Admin: bots =====
 
 /** A bot's own quota as set (`server/core/bot_quota.py`): a null rate (and its null burst)
  *  leaves the bot the subject tier's share, a set rate comes with its burst, and a 0 daily
@@ -736,17 +736,66 @@ export interface BotQuota {
   own: boolean;
 }
 
-/** One registered bot of `/v1/admin/bots.list`, the fields the dashboard reads; `quota` is
- *  absent from a server a release behind. */
+/** A bot's flags as its row holds them (`server/auth/bot_flags.py`); `label` words them. */
+export interface BotFlags {
+  read_only: boolean;
+  grants_only: boolean;
+  grants_only_max_role: string;
+  acting_for: string;
+  require_audience: boolean;
+  /** Flags this build does not know, kept as saved. */
+  unknown: string[];
+  delegation?: string;
+}
+
+/** An identity label the bot declares, with the sources within the reader's view that map it. */
+export interface BotMapping {
+  label: string;
+  sources: { namespace: string; name: string }[];
+}
+
+/** One registered bot of `/v1/admin/bots.list`, the fields the dashboard reads. The mappings
+ *  and use are cut to the reader's view, and the roles to an org admin's: a platform admin's
+ *  list every role the bot is registered with. The optional fields are absent from a server
+ *  a release behind. */
 export interface AdminBotRow {
   name: string;
   org: string;
+  active: boolean;
+  namespace_roles: string[];
+  key: boolean;
+  issuer: string;
+  flags?: BotFlags;
+  label?: string;
+  audience_groups?: string[];
+  reads_as?: BotMapping[];
+  /** False when more sources map its labels than the answer lists. */
+  reads_as_complete?: boolean;
   quota?: BotQuota;
+  /** Its requests and spend over `use_window_s`; null when the ledger could not be read. */
+  use?: { requests: number; cost_usd: number } | null;
 }
 
-/** The registered bots of the orgs the caller may read; a platform admin's read. */
-export async function listBots(signal?: AbortSignal): Promise<{ bots: AdminBotRow[] }> {
+/** The answer of `/v1/admin/bots.list`; the fields beside `bots` are absent from a server a
+ *  release behind. */
+export interface AdminBotsPage {
+  bots: AdminBotRow[];
+  /** `enforced` once every replica enforces the flags a registration sets. */
+  bot_flags?: "pending" | "enforced";
+  use_window_s?: number;
+  use_unread?: boolean;
+}
+
+/** The registered bots the caller may read: an org admin's own org, or every org a platform
+ *  admin is admitted in. */
+export async function adminListBots({ signal }: { signal?: AbortSignal } = {}): Promise<AdminBotsPage> {
   return post("/v1/admin/bots.list", {}, signal);
+}
+
+/** Disable bot `name` (a platform admin's write): its tokens are revoked and its key leaves
+ *  the credential lists. `disabled` is false when no bot the caller reaches holds the name. */
+export async function adminDisableBot({ name }: { name: string }): Promise<{ disabled: boolean }> {
+  return post("/v1/admin/bots.disable", { name });
 }
 
 /** The bounds a quota sets; a field left out adds no bound. */

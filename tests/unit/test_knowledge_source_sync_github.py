@@ -333,6 +333,26 @@ def test_an_installation_that_could_write_fails_the_turn_naming_the_permission(
     assert world.upserts == []
 
 
+def test_a_turn_s_failure_names_no_permission_of_another_shape_and_cuts_a_long_level(
+    world: _World, hub: FakeGitHub
+) -> None:
+    hub.permissions = {"issues": "read", "metadata": "read", "<b>": "write", "contents": "w" * 40}
+    _sync()
+    named = "contents:" + "w" * 16 + ", unrecognised_permission"
+    assert _detail(world)["error"] == "write permission: " + named
+
+
+def test_a_turn_s_failure_of_many_permissions_is_cut_as_a_client_error_is(
+    world: _World, hub: FakeGitHub
+) -> None:
+    """Fails when the stored text grows with the number of permissions the answer names."""
+    many = {f"perm_{chr(97 + i // 26)}{chr(97 + i % 26)}": "write" for i in range(40)}
+    hub.permissions = {"issues": "read", "metadata": "read", **many}
+    _sync()
+    error = _detail(world)["error"]
+    assert error.startswith("write permission: perm_aa:write, perm_ab:write") and len(error) == 200
+
+
 @pytest.mark.parametrize("status", [403, 404])
 def test_an_installation_github_refuses_fails_the_turn_as_a_credential_to_rotate(
     world: _World, hub: FakeGitHub, status: int

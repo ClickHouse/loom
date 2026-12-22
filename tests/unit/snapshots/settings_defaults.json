@@ -17,6 +17,7 @@
  "assistant_concurrent_answers": 2,
  "assistant_enabled": false,
  "assistant_guide_chars": 8000,
+ "assistant_history_share": 0.3,
  "assistant_max_context_bytes": 100000,
  "assistant_max_output_chars": 20000,
  "assistant_max_output_tokens": 2048,

@@ -130,6 +130,16 @@
     "status": 503
   },
   {
+    "code": "VALIDATION_FAILED",
+    "in_stream": false,
+    "next_step": "The request's history is not valid. Fix what the error names and ask again.",
+    "outcome": "misconfigured",
+    "reason": "history_invalid",
+    "retry_after_s": null,
+    "row": "history",
+    "status": 422
+  },
+  {
     "code": "ASSISTANT_SELF_CALL",
     "in_stream": false,
     "next_step": "The assistant is misconfigured; the team has been told.",

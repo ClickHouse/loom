@@ -5,6 +5,7 @@
  "answer_judge_model",
  "assistant_catalog_chars",
  "assistant_guide_chars",
+ "assistant_history_share",
  "assistant_model",
  "assistant_prompt_cache",
  "assistant_prompt_cache_ttl",

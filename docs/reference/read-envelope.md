@@ -126,34 +126,35 @@ leads, and `dropped` when it failed; it is absent when neither applied
 | `refused`      | The caller may not read the leg.                |
 | `not_found`    | The leg names nothing that exists.              |
 
-| Reason                    | Meaning                                                             | Narrows |
-| ------------------------- | ------------------------------------------------------------------- | ------- |
-| `filtered_out`            | The request's filters leave the leg out.                            | yes     |
-| `no_query`                | The leg needs words to search.                                      | yes     |
-| `not_at_record_time`      | The leg has no past-time view.                                      | yes     |
-| `identity`                | The leg needs a user or session.                                    | yes     |
-| `order_recent`            | The leg is not used when ordering by date.                          | yes     |
-| `audience`                | The read lost a namespace to its audience, or does not run for one. | no      |
-| `not_permitted`           | The caller may not read the leg.                                    | no      |
-| `deadline`                | The leg ran out of time.                                            | no      |
-| `timeout`                 | The leg's call timed out.                                           | no      |
-| `hits`, `bytes`, `series` | A result, size or series cap was reached.                           | no      |
-| `breaker_open`            | Paused after repeated failures.                                     | no      |
-| `fanout_limit`            | Too many namespaces; `namespaces` names the readable ones left out. | no      |
-| `scope_ceiling`           | The scope is past its limit.                                        | no      |
-| `namespace_bound`         | A bound trimmed a `searched` leg; `namespaces` names those past it. | no      |
-| `not_configured`          | The leg is not configured.                                          | no      |
-| `sources_unread`          | Source states could not be read.                                    | no      |
-| `cards_unread`            | Source cards could not be read.                                     | no      |
-| `lexical_capped`          | Very common words were ranked over a sample of the chunks.          | no      |
-| `owner`                   | The live source is another person's connected account.              | yes     |
-| `kind`                    | The live source's kind is not searched live.                        | no      |
-| `budget`                  | The org ran too many live legs at once.                             | no      |
-| `source_limit`            | The live source is past the limit of sources one search reads.      | no      |
-| `registration_refused`    | The live registration failed its checks.                            | no      |
-| `reach_unverified`        | The caller's access to the live source could not be verified.       | no      |
-| `upstream_error`          | The live source answered with an error.                             | no      |
-| `mapping_changed`         | The live source's tool changed and needs approval.                  | no      |
+| Reason                    | Meaning                                                                         | Narrows |
+| ------------------------- | ------------------------------------------------------------------------------- | ------- |
+| `filtered_out`            | The request's filters leave the leg out.                                        | yes     |
+| `no_query`                | The leg needs words to search.                                                  | yes     |
+| `not_at_record_time`      | The leg has no past-time view.                                                  | yes     |
+| `identity`                | The leg needs a user or session.                                                | yes     |
+| `order_recent`            | The leg is not used when ordering by date.                                      | yes     |
+| `audience`                | The read lost a namespace to its audience, or does not run for one.             | no      |
+| `not_permitted`           | The caller may not read the leg.                                                | no      |
+| `deadline`                | The leg ran out of time.                                                        | no      |
+| `timeout`                 | The leg's call timed out.                                                       | no      |
+| `hits`, `bytes`, `series` | A result, size or series cap was reached.                                       | no      |
+| `breaker_open`            | Paused after repeated failures.                                                 | no      |
+| `fanout_limit`            | Too many namespaces; `namespaces` names the readable ones left out.             | no      |
+| `scope_ceiling`           | The scope is past its limit.                                                    | no      |
+| `namespace_bound`         | A bound trimmed a `searched` leg; `namespaces` names those past it.             | no      |
+| `not_configured`          | The leg is not configured.                                                      | no      |
+| `sources_unread`          | Source states could not be read.                                                | no      |
+| `cards_unread`            | Source cards could not be read.                                                 | no      |
+| `lexical_capped`          | Very common words were ranked over a sample of the chunks.                      | no      |
+| `owner`                   | The live source is a connected account that only its owner's own session reads. | yes     |
+| `kind`                    | The live source's kind is not searched live.                                    | no      |
+| `budget`                  | The org ran too many live legs at once.                                         | no      |
+| `source_limit`            | The live source is past the limit of sources one search reads.                  | no      |
+| `registration_refused`    | The live registration failed its checks.                                        | no      |
+| `reach_unverified`        | The caller's access to the live source could not be verified.                   | no      |
+| `credential`              | The live source's stored key could not be read.                                 | no      |
+| `upstream_error`          | The live source answered with an error.                                         | no      |
+| `mapping_changed`         | The live source's tool changed and needs approval.                              | no      |
 
 A leg `skipped` for a reason that narrows was left out by the request: it is listed, but
 not selected, so it never makes the answer incomplete. A corpus the request did not ask
@@ -163,10 +164,24 @@ Under an audience ([reading for an audience](../architecture/sharing.md#reading-
 a leg searched whole while the read lost a namespace to the audience is `partial` with
 `audience`. The live leg searches no connected account: it is `skipped` with `audience`,
 or `partial` with `audience` when the live sources' search operations of the namespaces
-read were searched. The marker holds no count and no name, and the summary sentence
-names neither leg, so the answer says nothing of what the audience may not read; it is
-never `complete`. Every content read echoes the audience in
-`audience`, left out when the request sent none: an answer without it was not narrowed.
+read were searched. The documents leg of `knowledge.search`, `loom_search` and
+`context.pack`, and the memory leg of a `memory.search` or `loom_search` over the
+caller's namespaces (`all_mine`), stay `searched`: their reads count what the audience
+cut from their scope in `withheld.audience` ([withheld and trimmed](#withheld-and-trimmed)),
+and a count above zero keeps the answer from being `complete`. Such a leg is `partial`
+with `audience` when its count failed or was not sent, when the audience cut more of its
+scope than the read's namespace limit, which leaves the rest uncounted, or any of the
+scope of a search under a source filter, which counts none of it, when the audience
+cost it what no count covers (mirrored copies, the memories of one user), or on a later
+page of a memory search, which counts nothing. Every leg of a `loom_search` is `partial`
+with `audience` when the audience cut the repository its code scope names, whose
+documents and decisions no count covers, and every leg of one that names its
+`namespaces` is when the request lost any namespace to the audience: no read counts a
+name the audience cut. The marker holds no count and no name, and under an audience the
+summary sentence names neither the marked legs nor the `audience` count, so the answer
+says nothing of what the audience may not read. Every content read echoes the audience
+in `audience`, left out when the request sent none: an answer without it was not
+narrowed.
 
 | `held_back` reason      | Hits held back because                             |
 | ----------------------- | -------------------------------------------------- |
@@ -280,6 +295,44 @@ access list excludes the caller is counted nowhere. The copies of a source whose
 is past that bound are never searched for the answer: each ranked read of mirrored copies
 counts them from one more read of its own, closed at the read's page size, so a source
 that stopped syncing costs that read however many copies it holds.
+
+`audience` counts the candidates of the namespaces the caller reads and the audience does
+not, which a read under that audience serves none of: up to the read's namespace limit of
+those namespaces, of the kinds its fan-out reads, or those inside the collection it
+searches. A search under a source filter (`sources`, `kinds`) counts none of them: the
+sources it selects are those of the namespaces it reads. Each ranked read of the documents
+leg but the exact-key and rewrite ones counts the documents of those namespaces that rank
+ahead of the last row it serves, each once, under `audience` alone, whatever the state of
+their copies. A date ranking, a literal ranking or a keyword
+ranking from text ranks them in the statement that ranks its page. A keyword ranking from
+postings leaves them to one statement of their own beside it that ranks them from their
+text, so the postings read only the namespaces served; when a page is ranked both ways,
+each cut namespace is ranked once and counted against the merged page. The vector leg
+ranks them in a read of their own, as it ranks the namespaces it serves: through the
+vector index of each one whose index the request may read, by a scan of the others. It
+counts those at or nearer than its page's last hit, and the namespaces it serves keep
+their vector index. A search that reads in two passes, the private namespaces first and
+the public ones when the first finds nothing close, ranks those namespaces in each pass
+and counts them once, after the last, against the page the passes serve together. A
+`memory.search` ranks those namespaces' memories with the fact leg of its main vector
+search, scored in the search's own mode, and counts each one that ranks at or above the
+pool's `top_k`-th hit, or every one when the pool is shorter. A count is what those
+statements' windows held, a bound in neither direction: a window can hold more rows than
+the page shows (a fused search, a reranker's head), a search that ranks again to fill its
+page (a deeper fetch past rows it may not serve, a wider search behind a filter, a later
+tier) counts against that deeper page, the keyword scores of the two passes of a
+private-first search each come from their own pass's corpus statistics, the exact-key and
+rewrite legs of a hybrid search read none of those namespaces, and no count reads live
+sources or what a Postgres authority holds beyond the search copies. A count that fails, fails open in
+part, is still running 0.25 seconds after the page it counts for is read, or is not sent
+because the ClickHouse pool has no free slot for each statement it sends at once, leaves
+the page served, names `knowledge: audience_uncounted` or
+`memory.search: audience_uncounted` in `degraded`, and leaves the leg `partial` with
+`audience`. An audience also costs a read what no count covers, and the leg is then
+`partial` with `audience` too: the documents leg, the mirrored copies of the namespaces it
+reads, when one of them holds an active mirrored source and the caller's own read would
+serve mirrored copies; the memory leg, the memories of one user (`user_id` other than
+`-`), when a namespace it reads holds one the search would serve.
 
 | `trimmed` reason | Items a request option left out                  |
 | ---------------- | ------------------------------------------------ |

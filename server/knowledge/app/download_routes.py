@@ -25,7 +25,7 @@ from server.auth.jwt import AuthInfo
 from server.auth.single_user import bind_http_peer
 from server.core import per_item_scope, ratelimit, tenant_slots
 from server.core.ch import sequential_reads
-from server.core.errors import AuthInsufficientError
+from server.core.errors import AudienceRequiredError, AuthInsufficientError
 from server.identity.app.per_item_facts import request_facts
 from server.identity.app.restricted_access import note_restricted_access
 from server.knowledge.app import copy_freshness, document_rules, hidden_reads
@@ -166,12 +166,13 @@ def _gate_refusals() -> Iterator[None]:
 
 async def _reach(request: Request, auth: AuthInfo | None, org: str) -> reach.Reach:
     """The download's reach: the audience the `X-Loom-Audience` header or the token's
-    claim names. An `audience_bound` refusal is counted in `loom.auth.refusals`, as the
-    op endpoint counts it."""
+    claim names. An `audience_bound` refusal, and a bot's missing audience
+    (`audience_required`), are counted in `loom.auth.refusals`, as the op endpoint counts
+    them."""
     header = request.headers.get(reach.AUDIENCE_HEADER)
     try:
         return await reach.resolve(auth, org, field=None, header=header, content=True)
-    except AuthInsufficientError as e:
+    except (AuthInsufficientError, AudienceRequiredError) as e:
         record_auth_refusal(e, transport="http")
         raise
 

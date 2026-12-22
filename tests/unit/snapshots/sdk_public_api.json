@@ -16,7 +16,8 @@
     "profile",
     "session_protection",
     "declare_session_protection",
-    "auth"
+    "auth",
+    "audience"
   ],
   "Agent.methods": {
     "call": [
@@ -115,7 +116,8 @@
     "profile",
     "session_protection",
     "declare_session_protection",
-    "auth"
+    "auth",
+    "audience"
   ],
   "SyncAgent.__init__": [
     "org",
@@ -135,7 +137,8 @@
     "profile",
     "session_protection",
     "declare_session_protection",
-    "auth"
+    "auth",
+    "audience"
   ],
   "clients": {
     "account": {
@@ -146,7 +149,9 @@
           "name",
           "role",
           "ttl_days",
-          "saves_to"
+          "saves_to",
+          "toolset",
+          "personal"
         ],
         "default_namespace": [],
         "revoke_token": [
@@ -168,6 +173,7 @@
           "namespace",
           "answer_chars",
           "turn_key",
+          "history_budget_chars",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -179,6 +185,7 @@
           "namespace",
           "answer_chars",
           "turn_key",
+          "history_budget_chars",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -4035,6 +4042,23 @@
         ]
       }
     },
+    "live": {
+      "class": "LiveClient",
+      "methods": {
+        "query": [
+          "calls",
+          "handle",
+          "offset",
+          "limit",
+          "reduce",
+          "deadline_ms",
+          "handle_ttl_s",
+          "max_age_s",
+          "reply_chars",
+          "format"
+        ]
+      }
+    },
     "memory": {
       "class": "MemoryClient",
       "methods": {
@@ -5355,6 +5379,7 @@
     "AssistantAnswer",
     "AssistantCitation",
     "AssistantCompletion",
+    "AssistantHistoryUsed",
     "AssistantNotChecked",
     "AssistantProgress",
     "AssistantStep",

@@ -445,7 +445,10 @@ async with Agent(org="acme", namespace="agent-nightly-triage", agent="nightly-tr
 ```
 
 `Agent` reads the server from `base_url=` or `LOOM_BASE_URL`, and the token from
-`api_key=`, `LOOM_API_KEY`, then `~/.loom/token`. Other entry points:
+`api_key=`, `LOOM_API_KEY`, then `~/.loom/token`. `audience=` or `LOOM_AUDIENCE` names who
+will read the answers; a bot registered with `--require-audience` must send it
+([clients that carry the audience](audience-scoped-retrieval.md#clients-that-carry-the-audience)).
+Other entry points:
 
 - `agent.tools()` hands a model Loom's verbs (`loom_remember`, `loom_recall`, `loom_ask`,
   `loom_offload`, `loom_read_parked`, `loom_note`) as tool definitions with one

@@ -59,6 +59,7 @@ class Datapack:
         session_protection: SessionProtection | None = None,
         declare_session_protection: bool = False,
         auth: StoredLogin | MachineLogin | None = None,
+        audience: str | None = None,
     ) -> None:
         self.org = org
         self.namespace = namespace
@@ -77,6 +78,7 @@ class Datapack:
             "session_protection": session_protection,
             "declare_session_protection": declare_session_protection,
             "auth": auth,
+            "audience": audience,
         }
 
     def agent(self, name: str, **overrides: Any) -> Agent:

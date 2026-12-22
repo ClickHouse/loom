@@ -567,6 +567,7 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
             "coverage": answer.coverage.model_dump(mode="json") if answer.coverage else None,
             "wrapped_up": answer.wrapped_up,
             "not_checked": [n.model_dump() for n in answer.not_checked],
+            "history_used": answer.history_used.model_dump(),
             "usage": {
                 "prompt_tokens": answer.prompt_tokens,
                 "completion_tokens": answer.completion_tokens,

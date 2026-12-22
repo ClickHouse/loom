@@ -1437,6 +1437,10 @@ settings:
   # budgets themselves still end it. [live]
   # assistant_wrap_up_share: 0.8
 
+  # Share of assistant_max_context_bytes the caller's earlier messages may fill, counted
+  # in UTF-8 bytes; a request's history_budget_chars may only lower it. [live]
+  # assistant_history_share: 0.3
+
   # The online answer judge's input token budget, which its fingerprint names
   # (`answer_judge.fingerprint_in_force`). [live]
   # answer_judge_max_input_tokens: 32000

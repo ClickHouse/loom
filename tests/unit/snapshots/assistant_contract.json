@@ -47,6 +47,7 @@
       "citations",
       "completion",
       "coverage",
+      "history_used",
       "id",
       "model",
       "not_checked",
@@ -70,6 +71,13 @@
               "title": "Content",
               "type": "string"
             },
+            "name": {
+              "default": "",
+              "description": "A display name for who said it, at most 64 characters: an untrusted label the model sees inside the history fence, never identity or authority; '' for none.",
+              "maxLength": 64,
+              "title": "Name",
+              "type": "string"
+            },
             "role": {
               "description": "Who said it: the caller (`user`) or the assistant.",
               "enum": [
@@ -78,6 +86,25 @@
               ],
               "title": "Role",
               "type": "string"
+            },
+            "speaker": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "asker",
+                    "person",
+                    "bot",
+                    "assistant"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Who said it, an untrusted label: asker (the default for user), person, bot, or assistant (the default and only value for assistant).",
+              "title": "Speaker"
             }
           },
           "required": [
@@ -118,13 +145,28 @@
           "title": "Audience"
         },
         "history": {
-          "description": "Earlier turns of the conversation, oldest first, at most 50; empty by default. Loom stores none.",
+          "description": "Earlier turns of the conversation, oldest first, at most 50; empty by default. Loom fits them into a budget of UTF-8 bytes and stores none.",
           "items": {
             "$ref": "#/$defs/AssistantMessage"
           },
           "maxItems": 50,
           "title": "History",
           "type": "array"
+        },
+        "history_budget_chars": {
+          "anyOf": [
+            {
+              "maximum": 1000000,
+              "minimum": 1000,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Most UTF-8 bytes (not characters) of earlier messages the answer keeps; it can only lower the deployment's history share; none by default.",
+          "title": "History Budget Chars"
         },
         "include_per_item": {
           "anyOf": [
@@ -468,6 +510,34 @@
             "outcome"
           ],
           "title": "AssistantCompletion",
+          "type": "object"
+        },
+        "AssistantHistoryUsed": {
+          "description": "What the answer did with the caller's earlier messages to fit its history budget.\n\nThe counts cover the earlier user and assistant messages that hold text: a message\ndropped before fitting, one with no text or on the chat route a system or tool\nmessage, is in no count.",
+          "properties": {
+            "cut": {
+              "default": 0,
+              "description": "Messages read only up to a cut mark.",
+              "minimum": 0,
+              "title": "Cut",
+              "type": "integer"
+            },
+            "left_out": {
+              "default": 0,
+              "description": "Earlier messages with text left out to fit the budget.",
+              "minimum": 0,
+              "title": "Left Out",
+              "type": "integer"
+            },
+            "read": {
+              "default": 0,
+              "description": "Earlier messages with text the model read, whole or cut.",
+              "minimum": 0,
+              "title": "Read",
+              "type": "integer"
+            }
+          },
+          "title": "AssistantHistoryUsed",
           "type": "object"
         },
         "AssistantNotChecked": {
@@ -1596,6 +1666,10 @@
           "default": null,
           "description": "The union of the coverage blocks of the answer's searches; null when it made no search that reports one."
         },
+        "history_used": {
+          "$ref": "#/$defs/AssistantHistoryUsed",
+          "description": "How many earlier messages with text the model read, whole or cut, how many were left out to fit the history budget, and how many it read were cut."
+        },
         "mirrored": {
           "default": false,
           "description": "True when this answer is private to the caller's protected session; false by default.",
@@ -2005,6 +2079,19 @@
       ]
     },
     {
+      "category": "input",
+      "next_step": "The request's history is not valid. Fix what the error names and ask again.",
+      "outcome": "misconfigured",
+      "retryable": false,
+      "row": "history",
+      "when": [
+        [
+          "VALIDATION_FAILED",
+          "history_invalid"
+        ]
+      ]
+    },
+    {
       "category": null,
       "next_step": "The assistant is unavailable right now; try again in a minute.",
       "outcome": "error",
@@ -2224,6 +2311,11 @@
           "summary": "Searched memory. Partly searched: documents (too many namespaces). An empty result is not evidence of absence.",
           "trimmed": {},
           "withheld": {}
+        },
+        "history_used": {
+          "cut": 0,
+          "left_out": 0,
+          "read": 0
         },
         "id": "<run_id>",
         "not_checked": [],
@@ -2534,6 +2626,11 @@
           "summary": "Searched memory, documents.",
           "trimmed": {},
           "withheld": {}
+        },
+        "history_used": {
+          "cut": 0,
+          "left_out": 0,
+          "read": 0
         },
         "id": "<run_id>",
         "not_checked": [],
@@ -2915,6 +3012,11 @@
           "summary": "Searched memory, documents.",
           "trimmed": {},
           "withheld": {}
+        },
+        "history_used": {
+          "cut": 0,
+          "left_out": 0,
+          "read": 0
         },
         "id": "<run_id>",
         "not_checked": [

@@ -7,18 +7,22 @@ new claim. The row-only attributes (`delegation`, `public_client`, `client_id_ur
 not know a key or value of the `bot_flags` claim refuses the token, so each is read from
 the bot's row (`for_subject`).
 
-This build enforces `read_only`, `grants_only` and `acting_for` (`ENFORCED`). A
-read-only bot's token is read with every role at viewer, whichever build minted it
-(`server.auth.jwt.verify_token`). A grants-only bot grants and revokes for persons up
-to its maximum role (`check_grant_change`), its content read is answered as a missing
-namespace, every other op is refused 403 `grants_only` (`refuses_op`, `refusal`), and
-so is every route outside the op endpoint (`refuses`, `route_refusal`). A strict bot
-acting for a person reads only what that person may read, within its own roles
-(`server.auth.gateway.effective_auth`). A token carrying any other flag, or a key or
-value this build cannot read, is refused when it is authenticated with 503
+This build enforces `read_only`, `grants_only`, `acting_for` and `require_audience`
+(`ENFORCED`). A read-only bot's token is read with every role at viewer, whichever build
+minted it (`server.auth.jwt.verify_token`). A grants-only bot grants and revokes for
+persons up to its maximum role (`check_grant_change`), its content read is answered as a
+missing namespace, every other op is refused 403 `grants_only` (`refuses_op`,
+`refusal`), and so is every route outside the op endpoint (`refuses`, `route_refusal`).
+A strict bot acting for a person reads only what that person may read, within its own
+roles (`server.auth.gateway.effective_auth`). A bot that requires an audience is refused
+a call that answers content and names none, 400 `audience_required`
+(`server.auth.reach.resolve`), and 403 `audience_unsupported` on a route outside the op
+endpoint that serves content and cannot take one
+(`server.auth.bearer.verify_bearer_header`). A token carrying any other flag, or a key
+or value this build cannot read, is refused when it is authenticated with 503
 `AUTH_UNAVAILABLE`, reason `bot_flags_pending` (`check_enforced`), so a replica never
 serves a bot wider than its flags allow. No flag is set before every replica enforces
-it (`state`).
+it (`state`, and `REQUIRE_AUDIENCE_MIGRATION` for `require_audience`).
 """
 
 from __future__ import annotations
@@ -40,10 +44,20 @@ if TYPE_CHECKING:
 
 CLAIM: Final = "bot_flags"
 # schemas/migrations/323_bot_flags_gate.sql: once every live replica runs it, every
-# replica enforces the flags in ENFORCED, and a bot may be registered with them.
+# replica enforces read-only, grants-only and strict acting-for bots, and a bot may be
+# registered with those flags.
 BOT_FLAGS_MIGRATION: Final = 323
-# The narrowing flags this build enforces; a token with any other is refused.
-ENFORCED: Final[frozenset[str]] = frozenset({"read_only", "grants_only", "acting_for"})
+# schemas/migrations/349_require_audience_gate.sql: once every live replica runs it, every
+# replica refuses a call that answers content, by a bot that requires an audience, that
+# names none, and a bot may be registered with the flag; an earlier one refuses the bot's
+# tokens with 503.
+REQUIRE_AUDIENCE_MIGRATION: Final = 349
+# The narrowing flags this build enforces; a token with any other is refused. Kept apart
+# from the flags a token carries (`BotFlags.narrowing`) so a flag can be read (and its
+# tokens refused) a release before it is enforced.
+ENFORCED: Final[frozenset[str]] = frozenset(
+    {"read_only", "grants_only", "acting_for", "require_audience"}
+)
 # The `BotFlags` fields `bots.create` and `loom bot create` set in this build. A replace
 # that would drop another names it as a flag a later release sets (`dropped`).
 SETTABLE: Final[frozenset[str]] = frozenset(
@@ -52,6 +66,7 @@ SETTABLE: Final[frozenset[str]] = frozenset(
         "grants_only",
         "grants_only_max_role",
         "acting_for",
+        "require_audience",
         "delegation",
         "redirect_uris",
         "reads_as",
@@ -416,8 +431,10 @@ def flags_out(flags: BotFlags, *, row: bool) -> dict[str, Any]:
 
 async def state() -> Literal["pending", "enforced"]:
     """`enforced` once every live replica runs `BOT_FLAGS_MIGRATION` or later, so each
-    enforces the flags this build sets; `pending` before, and when the fleet cannot be
-    read. Kept `machines.FLEET_CACHE_S` in this process, a failed read for no later call."""
+    enforces read-only, grants-only and strict acting-for bots; `pending` before, and when
+    the fleet cannot be read. Kept `machines.FLEET_CACHE_S` in this process, a failed read
+    for no later call. A bot that requires an audience waits for
+    `REQUIRE_AUDIENCE_MIGRATION` too (`account_admin.create_bot`)."""
     from server.auth import machines
 
     return "enforced" if await machines.fleet_at_cached(BOT_FLAGS_MIGRATION) else "pending"

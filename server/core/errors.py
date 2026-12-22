@@ -213,6 +213,14 @@ class AudienceRequestError(ValidationError):
     status_code = 400
 
 
+class AudienceRequiredError(AudienceRequestError):
+    """400 — a bot registered to require an audience (`require_audience`) sent a call that
+    answers content (a write such as `memory.set` included), or
+    `GET /v1/knowledge.download`, that names none by its field, its `X-Loom-Audience`
+    header or its token (`reason` `audience_required`, `field` `audience`): send the
+    audience. Counted in `loom.auth.refusals` too. The code stays `VALIDATION_FAILED`."""
+
+
 class SelfLinkError(ValidationError):
     """422 — `memory.link` names one key at both ends of an edge, or as its own successor:
     a key never links to itself, and nothing was written. `field` is `to_key` for equal

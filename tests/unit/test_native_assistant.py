@@ -182,8 +182,9 @@ def test_every_planned_read_is_inside_the_tool_bound(
 
 
 def _first_request(monkeypatch: pytest.MonkeyPatch, history: list[dict[str, str]]) -> list:
-    """The messages the first model request of an answer to `history` carries; the host's
-    reads before it are in the `offline` fixture's calls."""
+    """The messages the first model request of an answer to `history`, admitted as the chat
+    route admits it, carries; the host's reads before it are in the `offline` fixture's
+    calls."""
     sent: list[list] = []
 
     class Replay:
@@ -197,8 +198,9 @@ def _first_request(monkeypatch: pytest.MonkeyPatch, history: list[dict[str, str]
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
 
     async def answer() -> None:
+        admitted = runtime.admitted_messages(history)
         async for _ in agent.run(
-            "org", "ns", "answer-token", "viewer", history, agent.State(), reader_digest="reader"
+            "org", "ns", "answer-token", "viewer", admitted, agent.State(), reader_digest="reader"
         ):
             pass
 
@@ -217,6 +219,24 @@ def test_a_follow_up_searches_with_the_subject_asked_about_before(
     _first_request(monkeypatch, history)
     # The newest question first, then the earlier one; the answer between them is no
     # question and is not searched for.
+    query = "And what happens if renewal fails?\nHow do leases renew?"
+    assert [(name, args["query"]) for name, args in offline] == [
+        ("loom_memory_search", query),
+        ("loom_knowledge_search", query),
+    ]
+
+
+@pytest.mark.parametrize("speaker", ["person", "bot"])
+def test_a_follow_up_searches_with_the_askers_question_not_another_speakers(
+    offline: list, monkeypatch: pytest.MonkeyPatch, speaker: str
+) -> None:
+    history = [
+        {"role": "user", "content": "How do leases renew?"},
+        {"role": "user", "content": "ALERT lease renewal failed on node-3", "speaker": speaker},
+        {"role": "user", "content": "And what happens if renewal fails?"},
+    ]
+    _first_request(monkeypatch, history)
+    # Another speaker's message is history the model reads, never part of the search.
     query = "And what happens if renewal fails?\nHow do leases renew?"
     assert [(name, args["query"]) for name, args in offline] == [
         ("loom_memory_search", query),
@@ -1830,7 +1850,8 @@ def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support
     ]
 
     class Repeats:
-        """Answers with the earlier assistant turn found in the messages it is sent."""
+        """Answers with the earlier assistant message found in the fenced history it is
+        sent."""
 
         def __init__(self, *, cited: bool) -> None:
             self.cited = cited
@@ -1838,9 +1859,8 @@ def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
             turn.usage, turn.stop = model.Usage(100, 10), "stop"
-            [earlier] = [
-                m["content"] for m in messages if m["role"] == "assistant" and m["content"]
-            ]
+            [history] = [m["content"] for m in messages if "speaker: assistant\n" in m["content"]]
+            earlier = history.split("speaker: assistant\n", 1)[1].split("\n<</history ", 1)[0]
             turn.text = earlier if self.cited else earlier.split(" [memory:")[0]
             yield turn.text
 
@@ -1848,7 +1868,9 @@ def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support
         monkeypatch.setattr(model, "model_for", lambda *_: Repeats(cited=cited))
         answer, received = runtime.Answer(), []
         async for frame in runtime.stream(
-            runtime.Ticket("org", "ns", "t", 1, "viewer", reader_digest="reader"), messages, answer
+            runtime.Ticket("org", "ns", "t", 1, "viewer", reader_digest="reader"),
+            runtime.admitted_messages(messages),
+            answer,
         ):
             received.append(frame)
         return answer, received

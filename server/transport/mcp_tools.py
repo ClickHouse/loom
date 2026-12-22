@@ -1773,11 +1773,11 @@ def search_answer(
     cut: SearchCut | None = None,
 ) -> dict[str, Any]:
     """The MCP result of `search.query` (the `loom_search` tool): the text
-    summary clients read first — the tracker verdict, the counts, the reply budget's cut,
-    the options served otherwise than sent, a line for each name a person marked not an
-    entity, then each section's hits, those of documents followed by a line when
-    `knowledge.cut.next` lists more — and the lean structured result. `payload` is the
-    op's output as the handler assembled it;
+    summary clients read first — the tracker verdict, the counts, the audience the answer
+    was read for, the reply budget's cut, the options served otherwise than sent, a line
+    for each name a person marked not an entity, then each section's hits, those of
+    documents followed by a line when `knowledge.cut.next` lists more — and the lean
+    structured result. `payload` is the op's output as the handler assembled it;
     `namespace` the one it addressed; `instructions` whether a reader block is preceded
     by the full reading rule rather than its pointer (`reading_rule_due`: the caller marks
     the session once the answer is sent); `reviewed_only` the validated input's flag, which
@@ -1804,6 +1804,9 @@ def search_answer(
         reviewed_only=reviewed_only,
         left_out=cut.left_out if cut is not None else {},
     )
+    # Who the answer was kept to read for; the coverage block counts what that withheld.
+    if audience := payload.get("audience"):
+        lines.append(f"audience: {audience}")
     if cut is not None:
         lines.append(_cut_line(cut))
     if applied := _applied_line(payload.get("applied") or ()):

@@ -451,9 +451,7 @@ async def test_a_bots_flag_refusals_count_under_their_own_reasons(
     from server.transport import gates, http
 
     monkeypatch.setattr(revocation, "_loaded", True)
-    pending = mint_token(
-        "sa:bot", "acme", ["shop"], ["viewer"], bot_flags={"require_audience": True}
-    )
+    pending = mint_token("sa:bot", "acme", ["shop"], ["viewer"], bot_flags={"later": True})
     headers = [(b"authorization", f"Bearer {pending}".encode())]
     with pytest.raises(HTTPException) as e:
         await http._extract_auth(Request({"type": "http", "headers": headers}))

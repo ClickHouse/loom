@@ -40,6 +40,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
 
     from server.auth import machines, revocation
     from server.auth.context import set_current_auth
+    from server.identity.app.admin_account_routes import org_router
     from server.identity.app.admin_account_routes import router as admin_router
     from server.settings import settings
     from server.transport import http as http_transport
@@ -56,6 +57,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
         app = FastAPI()
         http_transport.attach(app)  # the router behind the request tail, as served
         app.include_router(admin_router)
+        app.include_router(org_router)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
             transport=transport, base_url="https://loom.example.com", timeout=60.0
@@ -304,7 +306,11 @@ async def test_a_replace_changes_the_labels_and_ends_the_bots_earlier_tokens(wor
         {},
     )
     [bot] = [b for b in listed.json()["bots"] if b["name"] == w.bot]
-    assert bot["reads_as"] == ["svc", "svy"]
+    assert bot["reads_as"] == [
+        {"label": "svc", "sources": []},
+        {"label": "svy", "sources": [{"namespace": w.docs, "name": "drive"}]},
+    ]
+    assert bot["reads_as_complete"] is True
     after = await w.post(
         earlier,
         "/v1/knowledge.get",

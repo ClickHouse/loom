@@ -24,7 +24,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceUpdateInput,
 )
-from server.knowledge.app import source_probes
+from server.knowledge.app import source_probes, source_sync_github
 from server.knowledge.app import sources as app
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.kinds import github
@@ -380,6 +380,21 @@ def test_a_credential_that_is_not_an_app_s_is_refused_before_any_request(
     assert (refused["code"], refused["reason"]) == ("CREDENTIAL_REFUSED", "credential_form")
     assert "ghp_not-an-app" not in str(refused)
     assert hub.requests == [] and world.store.rows == {}
+
+
+def test_a_credential_s_refusal_is_the_form_s_text_and_none_of_the_parser_s_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the probe's refusal keeps the text of the error the parser raised."""
+
+    def unparsed(_credential: str) -> Any:
+        raise ValueError("no app credential: ghp_not-an-app")
+
+    monkeypatch.setattr(source_sync_github, "application", unparsed)
+    with pytest.raises(source_probes.CredentialRefused) as refused:
+        asyncio.run(source_probes.probe("github", {}, "ghp_not-an-app", items=[]))
+    assert str(refused.value) == github.CREDENTIAL_FORM
+    assert refused.value.detail == {"reason": "credential_form"}
 
 
 def test_a_repository_the_installation_cannot_read_is_named(

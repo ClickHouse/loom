@@ -142,6 +142,12 @@ _SENTENCES: dict[str, tuple[str, str, bool | None, str | None]] = {
         False,
         "input",
     ),
+    "history": (
+        "misconfigured",
+        "The request's history is not valid. Fix what the error names and ask again.",
+        False,
+        "input",
+    ),
     "other": (
         "error",
         "The assistant is unavailable right now; try again in a minute.",
@@ -604,6 +610,9 @@ def test_a_refused_option_is_the_callers_and_another_field_is_not() -> None:
 
     assert reason(["answer_chars"]) == "option_invalid"
     assert reason(["org"]) == ""
+    # A refused earlier message is the history's, as the chat route refuses it.
+    assert reason(["history", 0, "name"]) == "history_invalid"
+    assert reason(["history"]) == "history_invalid"
     # Without the options named, no field reads as one.
     assert outcomes.infer_reason("VALIDATION_FAILED", {"errors": [{"loc": ["answer_chars"]}]}) == ""
     over = {"code": "VALIDATION_FAILED", "errors": [{"loc": ["answer_chars"]}]}

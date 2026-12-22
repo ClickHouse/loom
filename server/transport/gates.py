@@ -125,6 +125,7 @@ from server.code.app.common import (
 )
 from server.core import fail_open, limiter_errors, per_item_scope, request_work
 from server.core.errors import (
+    AudienceRequiredError,
     AuthInsufficientError,
     BackendUnavailableError,
     IdentityIncompleteError,
@@ -486,10 +487,10 @@ async def audience(
     (HTTP's `X-Loom-Audience`; MCP reads the field alone) or its token's claim names, for
     an op that answers content; the caller alone for any other op, which names the field
     in `ignored_args`. A refusal is raised for the transport to answer and ledger, an
-    `AuthInsufficientError` counted in `loom.auth.refusals` too. A token that may not act
-    in the call's org reads for itself: `authorize` refuses it next, and no group or
-    person of an org it has no standing in is looked up, so the answer never tells
-    whether one exists there."""
+    `AuthInsufficientError` or a bot's missing audience (`AudienceRequiredError`) counted
+    in `loom.auth.refusals` too. A token that may not act in the call's org reads for
+    itself: `authorize` refuses it next, and no group or person of an org it has no
+    standing in is looked up, so the answer never tells whether one exists there."""
     from server.auth.authz import may_act_in_org
     from server.operations.content import returns_content
 
@@ -502,7 +503,7 @@ async def audience(
             header=header,
             content=returns_content(op) and (auth is None or may_act_in_org(auth, org)),
         )
-    except AuthInsufficientError as e:
+    except (AuthInsufficientError, AudienceRequiredError) as e:
         record_auth_refusal(e, transport=transport, surface="op")
         raise
 

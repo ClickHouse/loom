@@ -51,6 +51,15 @@ place of filtering on it, reads twice its rows, serves the first rows that are n
 and counts the copies of the held rows ranked ahead of the last row served, so the count
 stays inside the statement's own candidate head. A request that counts nothing sends the
 statement unchanged.
+
+Under an audience a counted search also ranks the namespaces the caller reads and the
+audience does not (`Withheld.audience`): their rows are held, each counted under `audience`
+alone whatever its copy state, and none is served. The ranked text, date and literal
+statements take them in, so the count stays inside their own head; a keyword ranking from
+postings counts them in a statement of its own beside it (`lexical_leg._cut_rows`); and the
+vector leg ranks them in a read of their own, through their vector index where the request
+may read it and by a scan elsewhere (`search._cut_nearest`). Those two reads beside a page
+are bounded (`coverage_tally.count_beside`).
 """
 
 from __future__ import annotations
@@ -318,6 +327,10 @@ class Withheld:
     # clocks rows: each card's source there is in `tagged`, as a clock that cannot be read
     # counts as past its bound, and a strict reader refuses their addresses (`kept`).
     unread_clocks: frozenset[str] = frozenset()
+    # The namespaces the request's audience cut, each one the caller reads: a counted
+    # search reads them beside its own to count their rows, and every row of them is left
+    # out (`search._held_where`).
+    audience: frozenset[str] = frozenset()
 
     def __bool__(self) -> bool:
         """Whether anything is left out."""
@@ -332,6 +345,7 @@ class Withheld:
             | self.unread
             | frozenset(namespace for namespace, _ in self.tagged)
             | self.unread_native
+            | self.audience
         )
 
     @property
@@ -347,9 +361,12 @@ class Withheld:
 
     def hides_address(self, namespace: str, source_uri: str, *, tags: Collection[str]) -> bool:
         """Whether the address is left out, given `tags`, those its document's stored rows
-        carry: a copy address of an unread namespace or under the prefix of a source past
-        the bound; any other, a document of a native source withheld there, or one with a
-        `source:` tag where the withhold cards were not read."""
+        carry: any address of a namespace the audience cut; a copy address of an unread
+        namespace or under the prefix of a source past the bound; any other, a document of
+        a native source withheld there, or one with a `source:` tag where the withhold
+        cards were not read."""
+        if namespace in self.audience:
+            return True
         if is_copy_address(source_uri):
             return namespace in self.unread or (namespace, copy_source_id(source_uri)) in self.pairs
         if namespace in self.unread_native:
@@ -365,29 +382,40 @@ class Withheld:
             decision_reads_var.set(True)
         return term
 
+    def _audience_sql(self, params: dict[str, Any]) -> str:
+        """A row of a namespace the audience cut, bound in `params` as `aud_wh`; ''
+        when it cut none."""
+        if not self.audience:
+            return ""
+        params["aud_wh"] = sorted(self.audience)
+        return "has({aud_wh:Array(String)}, namespace)"
+
     def sql(self, params: dict[str, Any]) -> str:
         """`hides_address` as a WHERE term over `namespace` and `source_uri` alone, its
         values set in `params`: the copies' term (`withheld_sql`) and, while a native
-        withhold applies, `NOT` the native held addresses; '' when nothing is left out.
-        The pairs are bound in parameters that each fit one form field of a ClickHouse
-        request. Build it in the task that sends its statement: a native part marks that
-        task's statements as decision statements."""
+        withhold applies or the audience cut a namespace, `NOT` the native held addresses
+        and `NOT` the cut namespaces' rows; '' when nothing is left out. The pairs are
+        bound in parameters that each fit one form field of a ClickHouse request. Build it
+        in the task that sends its statement: a native part marks that task's statements
+        as decision statements."""
         terms = [withheld_sql(self.pairs, self.unread, params, fields=ch_params.chunks)]
-        if native := self._native_sql(params):
-            terms.append(f"NOT {native}")
+        for held in (self._native_sql(params), self._audience_sql(params)):
+            if held:
+                terms.append(f"NOT {held}")
         return " AND ".join(term for term in terms if term)
 
-    def held_sql(self, params: dict[str, Any]) -> tuple[str, str]:
-        """The two expressions a counted statement selects as `held` and `stale`: a row
-        `sql` leaves out, and of those a copy past the copy age bound. Bound in `params`
-        under the names `sql` binds, so one statement may carry both. A held row of a
-        native withhold is served by no counted statement and counted by none
-        (`count_held`)."""
+    def held_sql(self, params: dict[str, Any]) -> tuple[str, str, str]:
+        """The three expressions a counted statement selects as `held`, `stale` and
+        `aud_held`: a row `sql` leaves out; of those a copy past the copy age bound; a row
+        of a namespace the audience cut, '' when it cut none. Bound in `params` under the
+        names `sql` binds, so one statement may carry all of them. A held row of a native
+        withhold is served by no counted statement and counted by none (`count_held`)."""
         held, stale = held_sql(self.pairs, self.stale, self.unread, params, fields=ch_params.chunks)
-        native = self._native_sql(params)
-        if native:
-            held = native if held == "0" else f"({held}) OR {native}"
-        return held, stale
+        audience = self._audience_sql(params)
+        for term in (self._native_sql(params), audience):
+            if term:
+                held = term if held == "0" else f"({held}) OR {term}"
+        return held, stale, audience
 
 
 @dataclass(frozen=True)
@@ -404,8 +432,9 @@ class Served:
 
 def served_and_held(rows: Sequence[dict[str, Any]], window: int) -> Served:
     """Of the rows of a counted statement, which reads twice `window` with the columns
-    `held` and `stale` (`Withheld.held_sql`): the first `window` rows that are not held,
-    in order, and the held rows ranked before the last of them."""
+    of `Withheld.held_sql`: the first `window` rows that are not held, in order, and the
+    held rows ranked before the last of them. A row of a namespace the audience cut is
+    held, so it is never served."""
     served: list[dict[str, Any]] = []
     held: list[dict[str, Any]] = []
     for row in rows:
@@ -416,20 +445,25 @@ def served_and_held(rows: Sequence[dict[str, Any]], window: int) -> Served:
 
 
 def count_held(rows: Iterable[dict[str, Any]]) -> None:
-    """Count the copies of the held `rows` of a counted statement into the open tally,
-    each address once: a copy past the copy age bound under `stale_copy`, any other
-    under `unverified_copy`. A held document of a native withhold is no copy and is not
-    counted."""
+    """Count the addresses of the held `rows` of a counted statement into the open
+    tally, each once: a row of a namespace the audience cut under `audience` alone,
+    whatever its copy state, so no other count holds what the audience may not read; a
+    copy past the copy age bound under `stale_copy`; any other copy under
+    `unverified_copy`. Any other held document, a native withhold's, is not counted."""
     for row in rows:
-        if not is_copy_address(row["source_uri"]):
+        reason: WithheldReason
+        if row.get("aud_held"):
+            reason = "audience"
+        elif is_copy_address(row["source_uri"]):
+            reason = "stale_copy" if row["stale"] else "unverified_copy"
+        else:
             continue
-        reason: WithheldReason = "stale_copy" if row["stale"] else "unverified_copy"
         coverage_tally.add_withheld(reason, [(row["namespace"], row["source_uri"])])
 
 
-# A ranked statement as `counted_read` sends it: as it is (None), or counting the copies
-# it withholds, selecting the two expressions of `Withheld.held_sql`.
-Read = Callable[[tuple[str, str] | None], Awaitable[list[dict[str, Any]]]]
+# A ranked statement as `counted_read` sends it: as it is (None), or counting the rows it
+# withholds, selecting the three expressions of `Withheld.held_sql`.
+Read = Callable[[tuple[str, str, str] | None], Awaitable[list[dict[str, Any]]]]
 
 
 async def counted_read(
@@ -439,13 +473,14 @@ async def counted_read(
     ranked ahead of the last of them, whose copies the caller counts (`count_held`).
     `read(None)` sends the statement as it is, its WHERE leaving the withheld copies
     out; `read(terms)` sends it without that term, selecting `terms`
-    (`Withheld.held_sql`, bound in `params`) as `held` and `stale` and reading twice the
-    rows. With nothing withheld, or no tally open, only `read(None)` runs and no row is
-    held. The rows served are those `read(None)` returns whenever the held rows leave
-    `window` others in the counted read; otherwise `read(None)` runs as well and its
-    rows are served, beside the first read's held rows. A native withhold alone counts
-    nothing, so only `read(None)` runs for it."""
-    if not held.holds_copies or not coverage_tally.counting():
+    (`Withheld.held_sql`, bound in `params`) as `held`, `stale` and `aud_held` and
+    reading twice the rows. With no copy and no namespace of the audience withheld, or no
+    tally open, only `read(None)` runs and no row is held. The rows served are those
+    `read(None)` returns whenever the held rows leave `window` others in the counted
+    read; otherwise `read(None)` runs as well and its rows are served, beside the first
+    read's held rows. A native withhold alone counts nothing, so only `read(None)` runs
+    for it."""
+    if not (held.holds_copies or held.audience) or not coverage_tally.counting():
         return await read(None), []
     served = served_and_held(await read(held.held_sql(params)), window)
     return (await read(None) if served.short else served.rows), served.held

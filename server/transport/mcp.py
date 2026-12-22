@@ -134,6 +134,8 @@ from server.transport.mcp_primer import (
     audience_bound,
     audience_refusal,
     inlines_profile,
+    must_name_audience,
+    profile_withheld,
 )
 from server.transport.mcp_refusals import (
     classify_tool_errors,
@@ -360,10 +362,10 @@ async def _dispatch_request(
             # chip stops saying "never read" to a client that reads it on
             # every connect. Anonymous probes carry no profile and no row, and neither
             # does a primer that inlines none: the assistant toolset's, a plugin's in
-            # code mode, and an audience-bound token's.
+            # code mode, and one that withholds the caller's (`profile_withheld`).
             if (
                 auth is not None
-                and not audience_bound(auth)
+                and not profile_withheld(auth)
                 and inlines_profile(toolset, schema_profile)
             ):
                 await _emit_initialize_event(auth, client_name)
@@ -800,8 +802,14 @@ async def _with_startup_recall(
 
     result = (answer or {}).get("result")
     # A coding plugin's connection names its client (`X-Loom-Client: claude-code` or
-    # `codex`), and the plugin's hook prints its own recall.
-    if method != "initialize" or auth is None or current_request_client():
+    # `codex`), and the plugin's hook prints its own recall. The recall names no audience,
+    # so a bot that must name one would be refused it, and counted, on every handshake.
+    if (
+        method != "initialize"
+        or auth is None
+        or current_request_client()
+        or must_name_audience(auth)
+    ):
         return answer
     if not isinstance(result, dict) or not result.get("instructions"):
         return answer

@@ -87,6 +87,10 @@ export interface AssistantMessage {
   role: "user" | "assistant";
   /** What was said, as text, at most 20,000 characters. */
   content: string;
+  /** A display name for who said it, at most 64 characters: an untrusted label the model sees inside the history fence, never identity or authority; '' for none. */
+  name?: string;
+  /** Who said it, an untrusted label: asker (the default for user), person, bot, or assistant (the default and only value for assistant). */
+  speaker?: "asker" | "person" | "bot" | "assistant" | null;
 }
 
 export interface AssistantAskInput {
@@ -96,12 +100,14 @@ export interface AssistantAskInput {
   namespace: string;
   /** The question about this namespace, answered as the caller, at most 20,000 characters. */
   question: string;
-  /** Earlier turns of the conversation, oldest first, at most 50; empty by default. Loom stores none. */
+  /** Earlier turns of the conversation, oldest first, at most 50; empty by default. Loom fits them into a budget of UTF-8 bytes and stores none. */
   history?: AssistantMessage[];
   /** About how many characters (not bytes) the answer should be, a hint the model is told and never a cut; none by default. */
   answer_chars?: number | null;
   /** A client key (1-128 of A-Z, a-z, 0-9, '.', '_', ':', '-') under which a repeat while this answer runs, or within the turn-key window after it completes, is refu */
   turn_key?: string | null;
+  /** Most UTF-8 bytes (not characters) of earlier messages the answer keeps; it can only lower the deployment's history share; none by default. */
+  history_budget_chars?: number | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -303,6 +309,15 @@ export interface AssistantNotChecked {
   label: string;
 }
 
+export interface AssistantHistoryUsed {
+  /** Earlier messages with text the model read, whole or cut. */
+  read?: number;
+  /** Earlier messages with text left out to fit the budget. */
+  left_out?: number;
+  /** Messages read only up to a cut mark. */
+  cut?: number;
+}
+
 export interface AssistantCompletion {
   /** What the answer cost in USD: its model turns as priced, its tool calls as they reported, and every estimate; null when not known, never 0 for unknown. */
   cost_usd: number | null;
@@ -360,6 +375,8 @@ export interface AssistantAskOutput {
   wrapped_up?: boolean;
   /** The calls the answer asked for after it began wrapping up, which were not sent, in call order, at most 64; empty by default. */
   not_checked?: AssistantNotChecked[];
+  /** How many earlier messages with text the model read, whole or cut, how many were left out to fit the history budget, and how many it read were cut. */
+  history_used?: AssistantHistoryUsed;
   /** How the answer ran: its cost, time, usage, ids and outcome. */
   completion?: AssistantCompletion | null;
 }
@@ -15094,6 +15111,8 @@ export interface LiveSourceRow {
   attested_objects?: string[] | null;
   value_columns?: string[] | null;
   required_filters?: Record<string, string> | null;
+  hop_grant_public_key?: string | null;
+  hop_grant_issuer?: string | null;
   ad_hoc_sql_stored?: boolean | null;
   ad_hoc_sql_off?: "deployment" | "role" | null;
   pending?: LivePendingSpec | null;
