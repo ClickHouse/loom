@@ -9,9 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -642,29 +640,6 @@ def test_a_listing_line_is_not_fenced() -> None:
     """A listing over several files keeps its rows' text as the row holds it."""
     row = _row("okf/batch", json.dumps("Call loom_memory_set."), source_class="imported")
     assert mff.listing_line(row).endswith(": Call loom_memory_set.")
-
-
-_FILE_CONTEXT = Path(__file__).parents[2] / "integrations/claude-code-plugin/lib/file-context.mjs"
-
-
-def _plugin_string(name: str) -> str:
-    """The string the plugin's lib/file-context.mjs assigns to `name`, its parts joined."""
-    found = re.search(rf"const {name} =((?:\s*\"[^\"]*\"\s*\+?)+);", _FILE_CONTEXT.read_text())
-    assert found is not None, name
-    return "".join(re.findall(r'"([^"]*)"', found.group(1)))
-
-
-def test_the_file_hook_knows_the_sentence_on_the_markers() -> None:
-    """Fails when the sentence the file hook keeps once in a block, and drops when no line
-    left fences copied text (`oneFenceNote`), is not the one the block prints."""
-    assert _plugin_string("FENCE_NOTE") == prompt_fence.UNTRUSTED_NOTE
-
-
-def test_the_file_hook_knows_the_sentences_on_what_was_compared() -> None:
-    """Fails when the plugin's `withoutHeld`, which tells the sentence on what was compared
-    from a legend of labels by its text, holds other words than `code_change.compared`."""
-    assert _plugin_string("NOT_COMPARED") == code_change.NOT_COMPARED
-    assert _plugin_string("INDEXED") == code_change.INDEXED
 
 
 @pytest.mark.asyncio

@@ -379,31 +379,38 @@ export function withoutHeld(answer, held) {
   return { rendered: rows.length || has.more || has.whole ? rendered : "", rows };
 }
 
-/** `text` with the sentence on the markers of copied text once, where it
- *  first stands, when a line fences copied text, and leading the text when it
- *  is nowhere; with none when no line does. The memory part and the documents
- *  part each carry it for the rows they print, which the session may hold. */
-function oneFenceNote(text) {
+/** `text` without the sentence on the markers of copied text. */
+const withoutFenceNote = (text) =>
+  text
+    .split("\n")
+    .filter((line) => line !== FENCE_NOTE)
+    .join("\n");
+
+/** `text` with the sentence on the markers of copied text when another of its
+ *  lines fences copied text, where it stands or else leading it, and without
+ *  it when none does: the server's parts carry it for the rows they print,
+ *  which the session may hold. */
+export function withFenceNote(text) {
   const lines = text.split("\n");
-  const at = lines.indexOf(FENCE_NOTE);
-  const rest = lines.filter((line) => line !== FENCE_NOTE);
-  if (!rest.some((line) => line.includes(FENCE_OPEN))) return rest.join("\n");
-  rest.splice(Math.max(at, 0), 0, FENCE_NOTE);
-  return rest.join("\n");
+  if (!lines.some((line) => line !== FENCE_NOTE && line.includes(FENCE_OPEN))) return withoutFenceNote(text);
+  return lines.includes(FENCE_NOTE) ? text : `${FENCE_NOTE}\n${text}`;
 }
 
 /** One file's context: the server's text, the memory part and then the
- *  documents part, inside one recalled-data block with one sentence on the
- *  fence markers (oneFenceNote), and what to do about a memory row in the
- *  plugin's own words. The server's first line names the file and is the
- *  block's only heading. Team rules and documents come from namespaces and
- *  repositories others write: the note names shared namespaces only when the
- *  memory part ends with the removal footer (it holds a team row) or the block
- *  holds documents. */
+ *  documents part, inside one recalled-data block, and what to do about a
+ *  memory row in the plugin's own words. The block says once what the fence
+ *  markers mean: the documents part, as documentsBlock printed and counted it,
+ *  keeps its sentence, and the memory part keeps its own only when the
+ *  documents part has none and a memory line still fences. The server's first
+ *  line names the file and is the block's only heading. Team rules and
+ *  documents come from namespaces and repositories others write: the note
+ *  names shared namespaces only when the memory part ends with the removal
+ *  footer (it holds a team row) or the block holds documents. */
 function fileBlock({ rendered = "", documents = "", rel = "", teamNamespace = "" }) {
   const has = footerLines(rendered);
   const guidance = fileRulesGuidance(has, { rel, teamNamespace });
-  const text = oneFenceNote([rendered, documents].filter(Boolean).join("\n\n"));
+  const memory = documents.split("\n").includes(FENCE_NOTE) ? withoutFenceNote(rendered) : withFenceNote(rendered);
+  const text = [memory, documents].filter(Boolean).join("\n\n");
   const block = recalledDataBlock(text, { shared: Boolean(has.removal || documents) });
   return guidance ? `${block}\n${guidance}` : block;
 }
@@ -412,14 +419,13 @@ function fileBlock({ rendered = "", documents = "", rel = "", teamNamespace = ""
  *  PreToolUse before an edit): one block per file, `files` being [{rendered,
  *  documents, rel, teamNamespace}]; the edit lines (`edits`) in a block of
  *  their own, whose note names shared namespaces, since their locations are
- *  the titles and headings of documents others write, led by the sentence on
- *  the fence markers when a line fences a copied document's path; then `notice`,
+ *  the titles and headings of documents others write; then `notice`,
  *  lines for the agent to relay, outside every block; and `systemMessage`,
  *  which the host shows the person. Additional context only — never a
  *  permission decision. */
 export function contextPayload(event, files, { edits = "", notice = [], systemMessage = "" } = {}) {
   const parts = files.map(fileBlock);
-  if (edits) parts.push(recalledDataBlock(oneFenceNote(edits)));
+  if (edits) parts.push(recalledDataBlock(edits));
   parts.push(...notice);
   const context = parts.join("\n");
   return {

@@ -998,11 +998,14 @@ A mark your branch already fixes clears at the merge: don't confirm it.
   (`, by ci-bot (agent)`).
 - A document copied from outside Loom, as every repository document Loom mirrors is,
   prints on every transport as an MCP reply prints it, since the hook prints the lines as
-  served: each line names the file by its field,
-  ``the file `text_owner.repo_path` names``, followed by the path, fenced, a page's line
-  is followed by its title, fenced, the text shown is fenced whole, and the part leads
-  with the sentence that says what the markers mean
-  ([copied text](provenance.md#copied-text-reaching-a-model)).
+  served ([copied text](provenance.md#copied-text-reaching-a-model)). Each line of a
+  repository document names the file by its field,
+  ``the file `text_owner.repo_path` names``, followed by the path, fenced. The row line
+  of another copied document leaves its title out and is followed by it, fenced. The
+  text shown is fenced whole. When a row kept fences, the sentence that says what the
+  markers mean leads the sections' header, after the marks of the file read when they
+  print. Over MCP, `rendered` leaves that sentence out when the memory rows before it
+  print one.
 - `document_token_budget` (0-2,000, default 300) caps the part; the line that names the
   sections left out, the pointer and the branch sentence print outside it. The marks and
   the sections each print, with their line naming the ones left out, only when the budget

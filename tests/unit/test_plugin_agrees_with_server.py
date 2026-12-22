@@ -53,6 +53,7 @@ from server.memory.api.models_bulk import _Message
 from server.memory.api.models_context import ContextPackInput
 from server.memory.api.models_crud import MemoryGetOutput, MemorySetOutput
 from server.memory.api.models_decision import DecisionRecordInput
+from server.memory.domain import code_change, prompt_fence
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import Settings
@@ -215,6 +216,28 @@ def _plugin_constant(module: str, name: str) -> int:
     constant = re.search(rf"const {name} = (\d+);", source)
     assert constant, f"lib/{module} no longer defines {name}"
     return int(constant.group(1))
+
+
+def _plugin_text(module: str, name: str) -> str:
+    """The string the plugin's `lib/<module>` defines as `name`, its quoted parts joined."""
+    source = (PLUGIN / "lib" / module).read_text(encoding="utf-8")
+    constant = re.search(rf"const {name} =((?:\s*\"[^\"]*\"\s*\+?)+);", source)
+    assert constant, f"lib/{module} no longer defines {name}"
+    return "".join(re.findall(r'"([^"]*)"', constant.group(1)))
+
+
+def test_the_file_hook_knows_the_sentence_on_the_markers() -> None:
+    """Fails when the sentence the file hook prints once in a file's block, and leaves out
+    when no line left fences copied text (`withFenceNote`), is not the one the server's
+    memory rows and documents header print."""
+    assert _plugin_text("file-context.mjs", "FENCE_NOTE") == prompt_fence.UNTRUSTED_NOTE
+
+
+def test_the_file_hook_knows_the_sentences_on_what_was_compared() -> None:
+    """Fails when the plugin's `withoutHeld`, which tells the sentence on what was compared
+    from a legend of labels by its words, holds other words than `code_change.compared`."""
+    assert _plugin_text("file-context.mjs", "NOT_COMPARED") == code_change.NOT_COMPARED
+    assert _plugin_text("file-context.mjs", "INDEXED") == code_change.INDEXED
 
 
 def test_the_server_takes_a_reference_and_a_lookup_at_the_bounds_the_plugins_hold() -> None:

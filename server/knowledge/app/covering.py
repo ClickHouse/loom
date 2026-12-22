@@ -814,8 +814,9 @@ async def _document_marks(org: str, repo: Repository, path: str) -> list[HookMar
     if not repo_documents.is_markdown(path):
         return []
     key = (repo.code_namespace, repo_documents.address(repo.repo_id, path))
-    # The file hook's read; a mark's lines name the file the request read, as it sent it.
-    doc = (await _read_page(org, repo, [key], fenced=True)).docs.get(key)
+    # A mark's lines name the file the request read, as it sent it, and never fence
+    # (`_mark_row` reads the document's own owner and title).
+    doc = (await _read_page(org, repo, [key], fenced=False)).docs.get(key)
     if doc is None or not doc.marks.marks:
         return []
     return [_mark_row(doc, m) for m in doc.marks.marks]

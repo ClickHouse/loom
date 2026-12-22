@@ -630,21 +630,20 @@ test("a file's block says what the markers mean once, and not once no line fence
   const plainBlock = contextOf([{ rendered: left.rendered }]);
   assert.equal(notes(plainBlock), 0);
   assert.ok(plainBlock.includes(plain.line) && plainBlock.includes(FOOTER));
-  // The memory part and the documents part each print it for their fenced rows: once, where it first stands.
+  // Beside documents that say it (documentsBlock printed and counted them so), the
+  // memory part leaves its own out.
   const docLine =
     "  - text_owner.repo_path › Rounding (covers src/**) (text_owner.repo_path: <<data repo_path 9f8e7d6c>> " +
     "docs/billing.md <</data 9f8e7d6c>>)";
   const documents = [FENCE_NOTE, "Docs covering src/a.py (Loom):", docLine].join("\n");
   const both = contextOf([{ rendered: answer.rendered, documents }]);
   assert.equal(notes(both), 1);
-  assert.ok(both.includes(`${copied.line}\n${FENCE_NOTE}\n${FOOTER}`));
-  assert.ok(both.includes(`${FOOTER}\n\nDocs covering src/a.py (Loom):\n${docLine}`));
-  // Its fenced document rows held, the documents part's header no longer needs it.
-  const trusted = [FENCE_NOTE, "Docs covering src/a.py (Loom):", "  - [specs/x.md] X › Y (covers src/**)"].join("\n");
-  assert.equal(notes(contextOf([{ documents: trusted }])), 0);
-  // An edit line that fences a copied document's path leads its block with the sentence.
-  const edits = contextOf([], { edits: docLine.trim() });
-  assert.ok(edits.includes(`${FENCE_NOTE}\n${docLine.trim()}`));
+  assert.ok(both.includes(`${copied.line}\n${FOOTER}\n\n${documents}`));
+  // Beside documents that do not, it keeps its own.
+  const trusted = ["Docs covering src/a.py (Loom):", "  - [specs/x.md] X › Y (covers src/**)"].join("\n");
+  const own = contextOf([{ rendered: answer.rendered, documents: trusted }]);
+  assert.equal(notes(own), 1);
+  assert.ok(own.includes(`${copied.line}\n${FENCE_NOTE}\n${FOOTER}\n\n${trusted}`));
   // With every row held and no closing line that counts one, nothing is left to send.
   const alone = { rendered: [HEADER, copied.line, FENCE_NOTE].join("\n"), rows: [copied] };
   assert.equal(withoutHeld(alone, () => true).rendered, "");
