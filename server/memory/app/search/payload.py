@@ -546,12 +546,22 @@ async def _copy_reads_high(h: Any, text: str) -> bool:
     return reads_high(text) or value_reads_high(text)
 
 
+# What a reply holds besides the body a larger budget serves: the hit's other fields, the
+# answer's sections and coverage and, over MCP, the reading rule (about 4,300 characters)
+# and the summary's own lines.
+REPLY_REST_CHARS = 8_000
+
+
 def _largest_budget() -> int:
     """The largest body budget a larger-budget call can be served: `SEARCH_BODY_BUDGET_MAX`,
-    or the request's reply budget in tokens (chars / 4, as a body is costed) where lower,
-    since a body the reply cannot hold is cut again by the transport."""
+    or, where lower, what the request's reply budget leaves past `REPLY_REST_CHARS`, in
+    tokens (chars / 4, as a body is costed), since a body the reply cannot hold is cut
+    again by the transport. An estimate: the rest of the reply is not measured, and where
+    it takes more the transport still cuts the body."""
     chars = current_budget().chars
-    return SEARCH_BODY_BUDGET_MAX if chars is None else min(SEARCH_BODY_BUDGET_MAX, chars // 4)
+    if chars is None:
+        return SEARCH_BODY_BUDGET_MAX
+    return min(SEARCH_BODY_BUDGET_MAX, max(chars - REPLY_REST_CHARS, 0) // 4)
 
 
 async def _spend_bodies(bodied: _Bodied, budget: int, input: Any) -> tuple[int, int, int]:

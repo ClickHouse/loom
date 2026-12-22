@@ -203,9 +203,10 @@ class SearchInput(ReplyChars, PerItemInput):
     recipe: Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"] = ""
     # What each hit carries; unset serves each section's stored unit, a memory hit's
     # write-time clip (a `kind:summary` row its head, `next` reads the rest) and a
-    # document's matched passage. `excerpt` (the first `memory_search_excerpt_chars` of a
-    # memory hit; a decision or a constraint as stored), `full` (the stored clip), `none`
-    # (keys and scores only) or `unit` (whole memory values within `body_budget_tokens`).
+    # document's matched passage, whatever the namespace's retrieval defaults set.
+    # `excerpt` (the first `memory_search_excerpt_chars` of a memory hit; a decision or a
+    # constraint as stored), `full` (the stored clip), `none` (keys and scores only) or
+    # `unit` (whole memory values within `body_budget_tokens`).
     bodies: BodiesMode | None = None
     # Tokens `bodies: "unit"` spends on whole memory values, 200 to 32,000; unset spends
     # memory.search's 4,000. A shared row past it keeps its clip and names this search with

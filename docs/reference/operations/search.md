@@ -43,7 +43,7 @@ Search every plane of the caller's Loom content in one call.
 | `kinds` | `list[str]` | *(computed)* | Keep only documents from sources of these kinds (a source's `kind`); with `sources`, both must hold. |
 | `order` | `Literal['relevance', 'recent'] \| None` | `None` | relevance: best first. recent: newest first by last change; the knowledge section reads by words in date order with no reranker and pages past `top_k` by its `cut.next`, conversations list newest first, and memory, profile and tracker are… |
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named `memory.search` preset for the memory leg (`fast`, `balanced`, `quality`, ...); empty = the server's defaults. |
-| `bodies` | `Literal['full', 'excerpt', 'none', 'unit'] \| None` | `None` | What each hit carries; unset serves each section's stored unit, a memory hit's write-time clip (a `kind:summary` row its head, `next` reads the rest) and a document's matched passage. |
+| `bodies` | `Literal['full', 'excerpt', 'none', 'unit'] \| None` | `None` | What each hit carries; unset serves each section's stored unit, a memory hit's write-time clip (a `kind:summary` row its head, `next` reads the rest) and a document's matched passage, whatever the namespace's retrieval defaults set. |
 | `body_budget_tokens` | `int \| None` | `None` | Tokens `bodies: "unit"` spends on whole memory values, 200 to 32,000; unset spends memory.search's 4,000. |
 | `explain` | `bool` | `False` | Every section unwithheld, and the ranking terms of each memory hit. |
 | `live` | `bool` | `False` | Search the asker's connected sources and the search operations of the live sources of the namespaces read, without storing their results; off by default. |

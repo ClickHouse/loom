@@ -1042,17 +1042,21 @@ def test_a_named_bodies_is_kept_over_mcp(bodies: str) -> None:
         (50, 200, True),
         (8000, 8000, False),
         ("8000", 8000, False),
+        (8000.0, 8000, False),
         (99_999, 32_000, True),
+        (99_999.0, 32_000, True),
         ("x", None, False),
         (-5, None, False),
+        (8000.5, None, False),
     ],
 )
 def test_a_body_budget_is_clamped_into_its_bounds_over_mcp(
     sent: Any, served: Any, named: bool
 ) -> None:
     """Over MCP a `body_budget_tokens` past its bounds reads the nearer bound, named as the
-    reply's `applied` entry, and one that is no whole number is dropped, where HTTP would
-    refuse both; `top_k` still clamps."""
+    reply's `applied` entry, a whole number sent as a float or a string reads as one, and
+    one that is no whole number is dropped, where HTTP would refuse both; `top_k` still
+    clamps."""
     from server.core.read_envelope import Applied
     from server.transport.mcp_defaults import coerce_search_arguments
 

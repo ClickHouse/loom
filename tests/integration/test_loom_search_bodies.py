@@ -7,8 +7,8 @@ definition the body budget serves past the MCP reply ceiling is clipped by the t
 memory.search sends each hit's ranking terms only under `explain: true`, and the settings
 hold no `memory_search_excerpt_bodies_k`.
 
-The MCP cases hold at the default `mcp_reply_max_chars`, 48,000 characters (12,000
-tokens of body)."""
+The MCP cases hold at the default `mcp_reply_max_chars`, 48,000 characters: 10,000 tokens
+of body past the 8,000 characters kept for the rest of the reply."""
 
 from __future__ import annotations
 
@@ -173,7 +173,7 @@ async def test_a_definition_past_the_mcp_reply_is_named_no_larger_budget_there(
 ) -> None:
     """A definition of about 15,000 tokens. With no reply budget, HTTP names the larger
     budget that serves it whole, and a budget of 32,000 serves it whole. Over MCP the reply
-    holds 12,000 tokens of body: fails when the cut names a larger budget there, or when
+    holds 10,000 tokens of body: fails when the cut names a larger budget there, or when
     the definition a budget of 32,000 serves is not clipped by the transport, naming no
     larger budget."""
     at, token = _identity(mint_test_token, "bodies-ceiling")

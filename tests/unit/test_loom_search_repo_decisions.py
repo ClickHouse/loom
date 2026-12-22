@@ -1236,15 +1236,32 @@ async def test_merged_decisions_explain_as_the_home_search_does(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("repo_ns", [TRUNK, ""])
-async def test_the_home_search_names_search_query_for_a_larger_budget(monkeypatch, repo_ns) -> None:
-    # A shared row the body budget cuts names the call that serves it whole: under
-    # search.query that is search.query with a larger body_budget_tokens.
-    from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
+async def test_the_home_search_names_search_query_for_a_larger_budget(
+    search_env, monkeypatch, repo_ns
+) -> None:
+    """Through the real memory.search, with and without a repository's decisions merged: a
+    shared row whose copy the body budget leaves out keeps its clip, and its `next` names
+    search.query with a larger body_budget_tokens, the call that serves it whole there."""
+    import json
+    from dataclasses import replace
 
-    calls: list[MemorySearchInput] = []
-    await _leg(monkeypatch, repo_ns, calls, inp=BASE.model_copy())
-    home = next(c for c in calls if c.namespace == "me")
-    assert home._larger_budget_next == SEARCH_QUERY_LARGER_BUDGET_NEXT
+    from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
+    from server.memory.domain.search_types import SHARED_AGENT
+    from server.memory.store import shared as shared_repo
+
+    async def copies(org: str, namespace: str, keys: list[str]) -> dict[str, tuple[str, int]]:
+        return {k: (json.dumps("step " * 4_000), 1) for k in keys}  # 5,000 tokens
+
+    monkeypatch.setattr(shared_repo, "shared_values", copies)
+    shared = _svc_hit("release/checklist", sim=0.9, mtype="semantic")
+    search_env.hits_by_ns["me"] = [replace(shared, identity=(SHARED_AGENT, "-", "-"))]
+    inp = BASE.model_copy(
+        update={"render": "", "tags": [], "namespace_scope": "this", "bodies": "unit"}
+    )
+    out = await repo_decisions.memory_with_repo_decisions(inp, repo_namespace=repo_ns)
+    (row,) = out.results
+    assert (row.memory_key, row.content_excerpt) == ("release/checklist", shared.content_excerpt)
+    assert row.body_truncated is True and row.next == SEARCH_QUERY_LARGER_BUDGET_NEXT
 
 
 @pytest.mark.asyncio

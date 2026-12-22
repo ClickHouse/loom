@@ -44,7 +44,7 @@ from server.operations.reply_shape import ReplyChars, ReplyResume
 
 SEARCH_TOP_K_MAX = 500  # not a setting: the wire bound of memory.search's top_k
 SEARCH_BODY_BUDGET_MIN = 200  # not a setting: the wire bounds of body_budget_tokens
-SEARCH_BODY_BUDGET_MAX = 32000
+SEARCH_BODY_BUDGET_MAX = 32000  # not a setting: the same bounds
 SEARCH_ENTITY_FILTER_MAX = 64  # not a setting: the raw entity-filter input bound
 
 

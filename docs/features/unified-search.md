@@ -128,7 +128,7 @@ that answered, and their matches stay.
 | `tags_every`         | Default false. Keep the rows carrying every one of `tags` instead of any one.                                                                                                                                                                                                                                            |
 | `exclude_tags`       | Up to 64 tags: leave out the memory rows and documents carrying any of them ([tag filters](#tag-filters)).                                                                                                                                                                                                               |
 | `recipe`             | `fast`, `balanced`, `quality`, `verbatim`, `code`, `temporal`, `graph`.                                                                                                                                                                                                                                                  |
-| `bodies`             | What each memory hit carries. Unset: the write-time clip (a summary row its head) at every `top_k`; `excerpt` (200 characters; a decision or constraint row as stored), `full` (the clip), `unit`, `none`. Document hits keep the matched passage.                                                                       |
+| `bodies`             | What each memory hit carries. Unset: the write-time clip (a summary row its head) at every `top_k`, whatever `bodies` the namespace's `retrieval_defaults` set; `excerpt` (200 characters; a decision or constraint row as stored), `full` (the clip), `unit`, `none`. Document hits keep the matched passage.           |
 | `body_budget_tokens` | 200–32,000 tokens `bodies: "unit"` spends on whole values; unset uses `memory.search`'s 4,000. Over MCP it is served but not listed.                                                                                                                                                                                     |
 | `page`               | The `page` of an earlier response's `cut.next`, `memory.cut.next` or `knowledge.cut.next` ([paging](#paging)). A `cut.next` or `knowledge.cut.next` page keeps the first call's filters. A `memory.cut.next` page takes the first call's tag fields or none: another tag filter leaves the memory section `unavailable`. |
 | `explain`            | A `why:` note per memory hit; nothing withheld.                                                                                                                                                                                                                                                                          |
@@ -340,8 +340,10 @@ by its head or a `bodies="unit"` value over the body budget or whose body no rea
 is the `memory.get` that reads that row, naming its namespace, key and agent, and its user and session where they are
 not `-` ([kinds](./memory/search-and-ask.md#kinds)). A shared row, a governed definition included, that the body
 budget left out names `search.query with the same arguments and a larger body_budget_tokens` when that search at the
-largest budget serves it whole: 32,000 tokens, or the reply budget in tokens (its characters / 4) where that is lower.
-Any other shared row served short has no `next` and ends with `[cut here]` alone.
+largest budget serves it whole: 32,000 tokens, or, where that is lower, the reply budget past 8,000 characters kept for
+the rest of the reply, in tokens (its characters / 4). The bound is an estimate: a reply whose other content takes more
+than that still has the body cut by the transport. Any other shared row served short has no `next` and ends with
+`[cut here]` alone.
 
 A definition whose name another live definition of the namespace holds with different text
 ([using retrieved guidance](./memory/history-and-provenance.md#using-retrieved-guidance)) is followed by the other

@@ -628,13 +628,17 @@ def _memory_mode(input: SearchInput) -> dict[str, Any]:
 
 
 def memory_shaping(input: SearchInput) -> dict[str, Any]:
-    """What `input` asks each memory hit to carry, as memory.search takes it: `bodies`,
+    """What `input` asks each memory hit to carry, as memory.search takes it: `bodies`, an
+    unset one pinned to `full`, so every page serves the write-time clip whatever `bodies`
+    the namespace's retrieval defaults set, as memory.ask's leg does; and
     `body_budget_tokens` and a true `explain`, each only when sent, so memory.search's own
-    default serves the rest (the write-time clip, its body budget, no ranking terms)."""
-    asked = {"bodies": input.bodies, "body_budget_tokens": input.body_budget_tokens}
-    return {k: v for k, v in asked.items() if v is not None} | (
-        {"explain": True} if input.explain else {}
-    )
+    default serves the rest (its body budget, no ranking terms)."""
+    shaping: dict[str, Any] = {"bodies": input.bodies or "full"}
+    if input.body_budget_tokens is not None:
+        shaping["body_budget_tokens"] = input.body_budget_tokens
+    if input.explain:
+        shaping["explain"] = True
+    return shaping
 
 
 # The kinds a search with no time field returns and the memory section at another time

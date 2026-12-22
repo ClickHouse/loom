@@ -1,5 +1,6 @@
 """What each memory hit of `search.query` carries: an unset `bodies` serves memory.search's
-own default, the write-time clip, at every `top_k`; `excerpt` cuts it to
+own default, the write-time clip, at every `top_k` and whatever `bodies` the namespace's
+retrieval defaults set, which refuse no `reviewed_only` call; `excerpt` cuts it to
 `memory_search_excerpt_chars`; `unit` serves the stored value whole; a decision row is
 served as stored under every value but `none`; each hit carries its ranking terms only
 under `explain: true`; and over MCP an unset `bodies` leans as `excerpt`, adding no
@@ -122,6 +123,39 @@ def test_an_unset_bodies_serves_the_write_time_clip_as_memory_search_does(stored
     assert len(served["deploy"]) == EXCERPT_LIMIT
     assert served["deploy"] == build_excerpt(VALUE, memory_key="deploy")
     assert served == _memory_searched(top_k=top_k)
+
+
+def _namespace_bodies(monkeypatch: pytest.MonkeyPatch, bodies: str) -> None:
+    """The namespace's retrieval defaults set `bodies`."""
+    from server.memory.app import namespace_retrieval_defaults
+
+    async def defaults(org: str, namespace: str, ch: Any = None) -> dict[str, Any]:
+        return {"bodies": bodies}
+
+    monkeypatch.setattr(namespace_retrieval_defaults, "resolve", defaults)
+
+
+@pytest.mark.parametrize("default", ["excerpt", "none", "unit"])
+def test_an_unset_bodies_serves_the_clip_whatever_the_namespace_default(
+    stored, monkeypatch, default
+):
+    """A namespace's `bodies` default shapes memory.search's unset `bodies`, never
+    search.query's: fails when the default reaches the memory section."""
+    _namespace_bodies(monkeypatch, default)
+    clip = build_excerpt(VALUE, memory_key="deploy")
+    assert _memory_searched()["deploy"] != clip
+    assert _searched()["deploy"] == clip
+
+
+def test_reviewed_only_is_served_where_the_namespace_default_is_unit(stored, monkeypatch):
+    """search.query refuses `reviewed_only` beside a `unit` body only when the call sends
+    it: fails when a namespace's `unit` default refuses a call that sent no `bodies`."""
+    from server.core.errors import ValidationError
+
+    _namespace_bodies(monkeypatch, "unit")
+    _memory_hits(reviewed_only=True)
+    with pytest.raises(ValidationError, match="reviewed_only"):
+        _memory_hits(reviewed_only=True, bodies="unit")
 
 
 def test_an_excerpt_is_cut_to_the_excerpt_length(stored):

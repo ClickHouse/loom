@@ -120,11 +120,14 @@ _LAST_LINE = 2**32 - 1
 
 
 def _whole_number(value: Any) -> int | None:
-    """`value` as an int when it is a non-negative one or up to ten decimal digits,
-    else None. Ten digits hold every line number, and `int()` refuses a string past
-    4,300."""
+    """`value` as an int when it is a non-negative int, a non-negative float with no
+    fractional part (`8000.0`, as a client that writes every number as a float sends it)
+    or up to ten decimal digits, else None. Ten digits hold every line number, and `int()`
+    refuses a string past 4,300."""
     if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
         return value
+    if isinstance(value, float) and value.is_integer() and value >= 0:
+        return int(value)
     if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 10:
         return int(value)
     return None
