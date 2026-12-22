@@ -192,9 +192,13 @@ Commands fall into three kinds:
     `~/.loom/token`: the server package's order, with the bot where an agent there takes
     no saved token. `loom login` reads no stored session, so its `--server` defaults to
     `LOOM_BASE_URL`, then `http://localhost:7777`. `loom logout` acts on the stored
-    session, and `loom whoami` asks with the credential `loom call` would send, at its
-    server. Refused, or answered that the server verifies no one with it (exit 1), it
-    names the `loom login` to run for a session; a key or bot is to be replaced or unset,
+    session, and `loom whoami` asks `/v1/whoami` with the credential `loom call` would
+    send, at its server, sends `--on-behalf-of` and `--audience` as the
+    `X-Loom-On-Behalf-Of` and `X-Loom-Audience` headers, and prints the server's answer
+    as it is, after the credential and the server it asked, so its `act`,
+    `acting_for_mode` and `audience` are the endpoint's own. Refused, or answered that
+    the server verifies no one with it (exit 1), it names the `loom login` to run for a
+    session; a key or bot is to be replaced or unset,
     the named file replaced, deleted or unset, and `~/.loom/config.json` or
     `~/.loom/token` replaced, deleted or outranked by a `loom login`. A call that sent no
     token and is refused for it names, in place of the server's line, `LOOM_API_KEY`, the
@@ -204,7 +208,7 @@ Commands fall into three kinds:
     session: it names the `loom whoami --profile` that asks it and the `loom login` that
     signs in beside it under another profile, and no other of these commands names a
     `loom login` of that profile either. `loom login` refuses that profile's placeholder
-    `<name>`. `loom logout` and `loom whoami` take `--profile` alone;
+    `<name>`. `loom logout` takes `--profile` alone;
     `loom instructions sync` and `loom git-hook` work on local files and take neither.
   - `loom token create|list|revoke` makes, lists and revokes your own tokens for CI and
     agents, and `loom call` reaches any operation or route with the session
@@ -646,7 +650,7 @@ python scripts/codegen/docs_reference.py
 | --- | --- | --- |
 | `loom login` | Sign in to a Loom server on any browser with a one-time code. | `--profile`, `--server`, `--no-browser`, `--org`, `--wait` |
 | `loom logout` | End the stored session on the server and forget it here. | `--profile` |
-| `loom whoami` | Show who the server verifies you as, with the credential a call sends. | `--profile` |
+| `loom whoami` | Show who the server verifies you as, with the credential a call sends. | `--profile`, `--server`, `--on-behalf-of`, `--audience` |
 | `loom call` | Call any operation or API route with the stored session (`loom call --help`). | `--profile`, `--server`, `<target>`, `<fields>`, `--data`, `--org`, `--namespace`, `--method`, `--run-id`, `--show-request-id`, `--list` |
 | `loom token` | Make, list and revoke your own tokens for CI and agents (`loom token --help`). |  |
 | `loom token create` | a token that reads everything you belong to, or only the namespaces named | `--profile`, `--server`, `--name`, `--namespace-role`, `--namespace`, `--saves-to`, `--ttl-days` |

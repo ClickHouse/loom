@@ -222,7 +222,11 @@ async def test_a_consented_bot_reads_as_the_person_within_its_roles(world: World
 
     who = await w.client.get("/v1/whoami", headers={"Authorization": f"Bearer {token}"})
     body = who.json()
-    assert (body["subject"], body["act"]) == (w.ada, f"sa:{bot}"), body
+    assert (body["subject"], body["act"], body["acting_for_mode"]) == (
+        w.ada,
+        f"sa:{bot}",
+        "delegated",
+    ), body
     assert body["delegation_id"] == claims["delegation_id"] and body["impersonated_by"] == ""
 
     assert (await _search(w, token, w.ordinary)).status_code == 200
