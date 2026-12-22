@@ -165,7 +165,9 @@
           ],
           "deletion_lag_action": "flag",
           "qualification": null,
-          "qualify_requested_at": null
+          "qualify_requested_at": null,
+          "link_pattern": null,
+          "revision": null
         },
         "items": [
           {
@@ -384,7 +386,9 @@
           ],
           "deletion_lag_action": "flag",
           "qualification": null,
-          "qualify_requested_at": null
+          "qualify_requested_at": null,
+          "link_pattern": null,
+          "revision": null
         },
         "items": [],
         "pending_notice": [],
@@ -619,7 +623,45 @@
             "ran_at": "2026-12-01T09:30:00Z",
             "requalify": true
           },
-          "qualify_requested_at": "2026-12-01T09:30:00Z"
+          "qualify_requested_at": "2026-12-01T09:30:00Z",
+          "link_pattern": {
+            "pattern": "https://docs.example.com/pages/{id}",
+            "proven": true,
+            "proven_at": "2026-12-01T09:30:00Z",
+            "reason": ""
+          },
+          "revision": {
+            "spec_digest": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "requested_at": "2026-12-01T09:30:00Z",
+            "words": {
+              "listing": {
+                "declared": true,
+                "proven": true,
+                "proven_at": "2026-12-01T09:30:00Z",
+                "reason": ""
+              },
+              "list_changes": {
+                "declared": true,
+                "proven": false,
+                "proven_at": null,
+                "reason": "no_report"
+              }
+            },
+            "link_pattern": {
+              "pattern": "https://docs.example.com/p/{id}",
+              "proven": false,
+              "proven_at": null,
+              "reason": "link_pattern:no_match (fixture e0/page-2.json)"
+            },
+            "qualification": {
+              "stage": "live",
+              "api_version": "v2",
+              "ran_at": "2026-12-01T09:30:00Z",
+              "requalify": false
+            },
+            "approvable": false,
+            "refusal": "link_pattern_failed"
+          }
         },
         "items": [
           {
@@ -869,7 +911,9 @@
           ],
           "deletion_lag_action": "flag",
           "qualification": null,
-          "qualify_requested_at": null
+          "qualify_requested_at": null,
+          "link_pattern": null,
+          "revision": null
         },
         "items": [
           {

@@ -147,6 +147,22 @@ describe("stored conversations", () => {
     expect(back.every((t, i) => t.answer === `a${i}`)).toBe(true);
   });
 
+  it("keeps of a turn's stored steps only those with a label, as an older build stored none", () => {
+    const labelled = {
+      op: "knowledge.search",
+      ok: true,
+      origin: "model_tool",
+      durationMs: 3,
+      phase: "searching",
+      label: "Searching Wiki",
+    };
+    const older = { op: "memory.search", text: "Searched memories", ok: true };
+    saveConversation(conv("c1", [{ ...turn(0), steps: [labelled, older] } as unknown as Turn, turn(1)]));
+    const back = readConversation("c1", alice)?.turns ?? [];
+    expect(back[0].steps).toEqual([labelled]);
+    expect(back[1]).not.toHaveProperty("steps");
+  });
+
   it("keeps a turn saved mid-stream as it is when asked to, for a save to write it back", () => {
     saveConversation(conv("c1", [turn(0), { ...turn(1, "answering"), at: Date.now() }]));
     expect(readConversation("c1", alice, { answering: "kept" })?.turns[1].state).toBe("answering");

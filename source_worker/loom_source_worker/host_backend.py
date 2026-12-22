@@ -130,6 +130,11 @@ class HostBackend:
     async def still_bound(self, binding: SyncBinding) -> bool:
         return self._allowed(binding.ref)
 
+    def link_pattern(self, binding: SyncBinding) -> str:
+        """The link pattern the bound mapping declares; '' for none."""
+        mapping = self._mappings.get(binding.profile_digest)
+        return (mapping.link_pattern or "") if mapping is not None else ""
+
     def declared_contract(self, binding: SyncBinding) -> dict[str, Any] | None:
         """The contract the bound mapping's `conformance` block declares; None for none."""
         mapping = self._mappings.get(binding.profile_digest)
@@ -170,4 +175,5 @@ class HostBackend:
             make_reader=make_reader,
             credential_mode="connected",
             live_ops=tuple(MappedOperation(op, mapping, caller_of) for op in mapping.live_ops),
+            link_pattern=mapping.link_pattern or "",
         )

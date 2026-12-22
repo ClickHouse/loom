@@ -7,14 +7,16 @@ disagree with another.
 
 Built from what each caller has already read: the source, its sync state and the contract
 columns of its card. Only a namespace admin is shown the qualification report, the spec
-digest it judged, why a word is unproven, whether a run lost a word (`requalify`) and a
-qualification asked for that no turn ran yet.
+digest it judged, why a word is unproven, whether a run lost a word (`requalify`), a
+qualification asked for that no turn ran yet, why the link pattern's check failed and the
+revision of the spec that waits for approval, with whether an approval would pass.
 """
 
 from __future__ import annotations
 
 import dataclasses
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import datetime
 from typing import Any
 
 from server.auth import sharing
@@ -22,8 +24,10 @@ from server.knowledge.api.models_catalog import (
     ContractView,
     DataSetView,
     LagBoundsView,
+    LinkPatternView,
     ModeView,
     QualificationView,
+    RevisionView,
     RungView,
     TermsView,
     WordView,
@@ -49,20 +53,23 @@ def mode_flags(src: KnowledgeSource) -> dict[str, bool]:
 
 
 def _read(
-    src: KnowledgeSource, detail: Mapping[str, Any]
+    src: KnowledgeSource, detail: Mapping[str, Any], *, digest: str | None = None
 ) -> tuple[Contract, QualificationReport | None]:
     """The source's declared contract over the deployment's lag bounds for it, and the
-    stored report of its spec, from one read of the report."""
+    stored report of its spec, or of the spec of `digest`, from one read of the report."""
     # catalog_stats reaches the sources module, which imports this one through catalog_admin.
     from server.knowledge.app.catalog_stats import bounds_for
 
-    caps, report = conformance.qualified(src, detail)
+    caps, report = conformance.qualified(src, detail, digest=digest)
     return conformance.contract_for(src, detail, caps, bounds=bounds_for(src)), report
 
 
-def contract_of(src: KnowledgeSource, detail: Mapping[str, Any]) -> Contract:
-    """The source's declared contract over the deployment's lag bounds for it."""
-    return _read(src, detail)[0]
+def contract_of(
+    src: KnowledgeSource, detail: Mapping[str, Any], *, digest: str | None = None
+) -> Contract:
+    """The source's declared contract over the deployment's lag bounds for it: its
+    spec's, or with `digest` that spec's, as `detail` holds them."""
+    return _read(src, detail, digest=digest)[0]
 
 
 def rung_view(rung: modes.Rung) -> RungView:
@@ -111,6 +118,77 @@ def _note(note: str) -> str:
     return "" if note_refusals(note) else note
 
 
+def link_pattern_view(
+    pattern: str, report: object, *, admin: bool, ran_at: datetime | None = None
+) -> LinkPatternView | None:
+    """The link `pattern` a spec declares and the check of it the spec's stored `report`
+    holds; None when it declares none. `report` is None unless it reads under the spec's
+    digest (`conformance.qualified`), the rule by which `conformance.link_pattern_for`
+    serves the pattern. Why a check failed is shown to an admin alone."""
+    if not pattern:
+        return None
+    check = conformance.check_of(report)
+    if check is None:
+        return LinkPatternView(pattern=pattern, proven=False)
+    if check["outcome"] == "passed":
+        return LinkPatternView(pattern=pattern, proven=True, proven_at=ran_at)
+    reason = (
+        f"{check['reason']} (fixture {check['fixture']})" if check["fixture"] else check["reason"]
+    )
+    return LinkPatternView(pattern=pattern, proven=False, reason=reason if admin else "")
+
+
+def _qualification(report: QualificationReport, detail: Mapping[str, Any]) -> QualificationView:
+    return QualificationView(
+        stage=report.stage,
+        api_version=report.api_version,
+        ran_at=report.ran_at,
+        requalify=conformance.requalify_of(detail, report.spec_digest) is not None,
+    )
+
+
+def revision_view(
+    src: KnowledgeSource, detail: Mapping[str, Any], stored: CardContract
+) -> RevisionView | None:
+    """The revision of the source's spec that waits for approval, for a namespace admin:
+    its words and link pattern as its record holds them, nothing proven before one, and
+    whether `knowledge.source.worker_assign` with its digest would pass now, by the
+    checks that call makes (`conformance.revision_refusal`, then
+    `contract_admin.kept_refusal` over the contract the approval carries); None when none
+    waits."""
+    from server.knowledge.app.contract_admin import kept_refusal  # it imports this module
+
+    pending = conformance.pending_revision(detail)
+    if pending is None or pending[0] == conformance.spec_digest(src):
+        return None
+    digest, requested_at = pending
+    refused = conformance.revision_refusal(detail, digest)
+    recorded: dict[str, Any] = {}
+    if (record := conformance.revision_record(detail, digest)) is not None:
+        # One read of what the approval would carry serves the rung check and the view.
+        carried = conformance.approved(detail, digest)
+        contract, report = _read(src, carried, digest=digest)
+        if refused is None:
+            refused = kept_refusal(src, contract, stored)
+        recorded = {
+            "words": word_views(contract.capabilities),
+            "link_pattern": link_pattern_view(
+                str(record.get("link_pattern") or ""),
+                carried[conformance.REPORT_KEY] if report is not None else None,
+                admin=True,
+                ran_at=report.ran_at if report is not None else None,
+            ),
+            "qualification": _qualification(report, carried) if report is not None else None,
+        }
+    return RevisionView(
+        spec_digest=digest,
+        requested_at=requested_at,
+        approvable=refused is None,
+        refusal=refused.reason if refused is not None else "",
+        **recorded,
+    )
+
+
 def view(
     src: KnowledgeSource, detail: Mapping[str, Any], stored: CardContract, *, admin: bool
 ) -> ContractView:
@@ -147,17 +225,15 @@ def view(
         credential_mode=contract.credential_mode,
         data_sets=data_sets,
         deletion_lag_action="withhold" if always_withholds(src) else stored.deletion_lag_action,
-        qualification=(
-            QualificationView(
-                stage=report.stage,
-                api_version=report.api_version,
-                ran_at=report.ran_at,
-                requalify=conformance.requalify_of(detail, report.spec_digest) is not None,
-            )
-            if admin and report is not None
-            else None
-        ),
+        qualification=_qualification(report, detail) if admin and report is not None else None,
         qualify_requested_at=conformance.requested(detail, digest) if digest else None,
+        link_pattern=link_pattern_view(
+            conformance.declared_pattern(src, detail),
+            detail.get(conformance.REPORT_KEY) if report is not None else None,
+            admin=admin,
+            ran_at=report.ran_at if report is not None else None,
+        ),
+        revision=revision_view(src, detail, stored) if digest else None,
     )
 
 

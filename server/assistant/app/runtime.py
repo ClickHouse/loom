@@ -40,7 +40,7 @@ from server.assistant.app import (
 )
 from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
 from server.assistant.domain.searched import coverage_union, searched
-from server.assistant.domain.steps import steps_of
+from server.assistant.domain.steps import host_step
 from server.assistant.domain.support import UNCHECKED
 from server.auth import fail_closed, sharing
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX, is_answer_token
@@ -116,6 +116,9 @@ class Ticket:
     # The `perf_counter()` the request arrived at, which its queue time counts from: taken
     # when the answer opens, since its stream may run in another task.
     received: float = field(default_factory=time.perf_counter)
+    # The `perf_counter()` the answer opened at, the end of `open_answer`, which its first
+    # step's time counts from.
+    opened: float = field(default_factory=time.perf_counter)
 
     def release(self) -> None:
         """Give the answer's slot back; a second call does nothing."""
@@ -513,8 +516,25 @@ def _event(obj: str, run_id: str, **fields: Any) -> bytes:
 
 
 def _steps(answer: Answer) -> list[dict[str, Any]]:
-    receipts = answer.state.receipts if answer.state else []
-    return [asdict(step) for step in steps_of([receipt.op for receipt in receipts])]
+    return [asdict(step) for step in answer.state.steps] if answer.state else []
+
+
+@dataclass
+class _Progress:
+    """A live answer's `loom.step` events, each holding every step so far. The first is
+    timed from the answer's opening (`loom.assistant.first_step_ms`); `writing` is set once
+    the host's answering step is out."""
+
+    ticket: Ticket
+    answer: Answer
+    sent: bool = False
+    writing: bool = False
+
+    def event(self) -> bytes:
+        if not self.sent:
+            self.sent = True
+            metrics.record_assistant_first_step(request_work.ms_since(self.ticket.opened))
+        return _event("loom.step", self.answer.run_id, steps=_steps(self.answer))
 
 
 async def stream(
@@ -581,16 +601,24 @@ async def _stream(
         reads_mirrors=ticket.reads_mirrors,
         options=options,
     )
+    progress = _Progress(ticket, answer)
     try:
         async with asyncio.timeout_at(state.ends):
             try:
                 async with contextlib.aclosing(source):
                     async for frame in source:
                         if live and frame.get("object") in ("loom.context", "loom.tool"):
-                            yield _event("loom.step", state.run_id, steps=_steps(answer))
+                            yield progress.event()
                         for choice in frame.get("choices", []):
                             text = (choice.get("delta") or {}).get("content")
                             if isinstance(text, str):
+                                # The host's own step, sent just before the first text that
+                                # is not blank: a turn that goes on to call tools may stream
+                                # blank text first, and any other text of it fails the answer.
+                                if live and not progress.writing and text.strip():
+                                    progress.writing = True
+                                    state.steps.append(host_step("answering"))
+                                    yield progress.event()
                                 answer.text.append(text)
                         if sum(map(len, answer.text)) > settings.assistant_max_output_chars:
                             raise AssistantUpstreamError(

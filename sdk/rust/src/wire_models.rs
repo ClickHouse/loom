@@ -2992,7 +2992,10 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("discover_org_wide", ""),
         ],
     ),
-    ("knowledge.source.sync_now", &[("qualify", "")]),
+    (
+        "knowledge.source.sync_now",
+        &[("qualify", ""), ("profile_digest", "")],
+    ),
     (
         "knowledge.source.update",
         &[
@@ -44825,6 +44828,34 @@ pub struct QualificationView {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct LinkPatternView {
+    pub pattern: String,
+    pub proven: bool,
+    #[serde(default = "default_link_pattern_view_proven_at")]
+    pub proven_at: Option<String>,
+    #[serde(default = "default_link_pattern_view_reason")]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RevisionView {
+    pub spec_digest: String,
+    pub requested_at: String,
+    #[serde(default = "default_revision_view_words")]
+    pub words: std::collections::HashMap<String, WordView>,
+    #[serde(default = "default_revision_view_link_pattern")]
+    pub link_pattern: Option<LinkPatternView>,
+    #[serde(default = "default_revision_view_qualification")]
+    pub qualification: Option<QualificationView>,
+    #[serde(default = "default_revision_view_approvable")]
+    pub approvable: bool,
+    #[serde(default = "default_revision_view_refusal")]
+    pub refusal: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ContractView {
     #[serde(default = "default_contract_view_version")]
     pub version: ContractViewVersion,
@@ -44844,6 +44875,10 @@ pub struct ContractView {
     pub qualification: Option<QualificationView>,
     #[serde(default = "default_contract_view_qualify_requested_at")]
     pub qualify_requested_at: Option<String>,
+    #[serde(default = "default_contract_view_link_pattern")]
+    pub link_pattern: Option<LinkPatternView>,
+    #[serde(default = "default_contract_view_revision")]
+    pub revision: Option<RevisionView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59073,6 +59108,12 @@ pub struct KnowledgeSourceSyncNowInput {
         deserialize_with = "present_value"
     )]
     pub qualify: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub profile_digest: Option<String>,
 }
 impl KnowledgeSourceSyncNowInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -59084,6 +59125,7 @@ impl KnowledgeSourceSyncNowInput {
             accept_absent: None,
             retry: None,
             qualify: None,
+            profile_digest: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -59112,6 +59154,10 @@ impl KnowledgeSourceSyncNowInput {
     }
     pub fn qualify(mut self, qualify: bool) -> Self {
         self.qualify = Some(qualify);
+        self
+    }
+    pub fn profile_digest(mut self, profile_digest: impl Into<String>) -> Self {
+        self.profile_digest = Some(profile_digest.into());
         self
     }
     pub async fn send(
@@ -60222,6 +60268,8 @@ pub struct KnowledgeSourceWorkerQualify {
     pub reason: KnowledgeSourceWorkerQualifyReason,
     #[serde(default = "default_knowledge_source_worker_qualify_canary")]
     pub canary: Option<KnowledgeSourceWorkerCanary>,
+    #[serde(default = "default_knowledge_source_worker_qualify_revision")]
+    pub revision: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -60366,6 +60414,8 @@ pub enum KnowledgeSourceWorkerCommitOutputQualification {
     Empty,
     #[serde(rename = "stored")]
     Stored,
+    #[serde(rename = "stored_revision")]
+    StoredRevision,
     #[serde(rename = "other_digest")]
     OtherDigest,
     #[serde(rename = "not_last_commit")]
@@ -60964,6 +61014,50 @@ impl DeclaredContract {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceWorkerLinkPatternCheckOutcome {
+    #[serde(rename = "passed")]
+    Passed,
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerLinkPatternCheck {
+    pub outcome: KnowledgeSourceWorkerLinkPatternCheckOutcome,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub fixture: Option<String>,
+}
+impl KnowledgeSourceWorkerLinkPatternCheck {
+    pub fn new(outcome: KnowledgeSourceWorkerLinkPatternCheckOutcome) -> Self {
+        Self {
+            outcome,
+            reason: None,
+            fixture: None,
+        }
+    }
+    pub fn reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
+        self
+    }
+    pub fn fixture(mut self, fixture: impl Into<String>) -> Self {
+        self.fixture = Some(fixture.into());
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceWorkerRateLimitAnswer {
@@ -61102,6 +61196,24 @@ pub struct KnowledgeSourceWorkerCommitInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub link_pattern: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub link_pattern_check: Option<Option<KnowledgeSourceWorkerLinkPatternCheck>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub revision_contract: Option<Option<DeclaredContract>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub budget_want_rps: Option<Option<f64>>,
     #[serde(
         default,
@@ -61132,6 +61244,9 @@ impl KnowledgeSourceWorkerCommitInput {
             qualification: None,
             contract: None,
             canary_put: None,
+            link_pattern: None,
+            link_pattern_check: None,
+            revision_contract: None,
             budget_want_rps: None,
             rate_limit_answers: None,
         }
@@ -61227,6 +61342,33 @@ impl KnowledgeSourceWorkerCommitInput {
     }
     pub fn canary_put(mut self, canary_put: bool) -> Self {
         self.canary_put = Some(canary_put);
+        self
+    }
+    pub fn link_pattern(mut self, link_pattern: impl Into<String>) -> Self {
+        self.link_pattern = Some(Some(link_pattern.into()));
+        self
+    }
+    pub fn link_pattern_null(mut self) -> Self {
+        self.link_pattern = Some(None);
+        self
+    }
+    pub fn link_pattern_check(
+        mut self,
+        link_pattern_check: KnowledgeSourceWorkerLinkPatternCheck,
+    ) -> Self {
+        self.link_pattern_check = Some(Some(link_pattern_check));
+        self
+    }
+    pub fn link_pattern_check_null(mut self) -> Self {
+        self.link_pattern_check = Some(None);
+        self
+    }
+    pub fn revision_contract(mut self, revision_contract: DeclaredContract) -> Self {
+        self.revision_contract = Some(Some(revision_contract));
+        self
+    }
+    pub fn revision_contract_null(mut self) -> Self {
+        self.revision_contract = Some(None);
         self
     }
     pub fn budget_want_rps(mut self, budget_want_rps: f64) -> Self {
@@ -128723,6 +128865,33 @@ fn default_contract_view_qualification() -> Option<QualificationView> {
 fn default_contract_view_qualify_requested_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_link_pattern_view_proven_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_link_pattern_view_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_contract_view_link_pattern() -> Option<LinkPatternView> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_revision_view_words() -> std::collections::HashMap<String, WordView> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_revision_view_link_pattern() -> Option<LinkPatternView> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_revision_view_qualification() -> Option<QualificationView> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_revision_view_approvable() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_revision_view_refusal() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_contract_view_revision() -> Option<RevisionView> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_catalog_card_contract() -> Option<ContractView> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -131854,6 +132023,9 @@ fn default_knowledge_source_worker_qualify_stage() -> KnowledgeSourceWorkerQuali
 }
 fn default_knowledge_source_worker_qualify_canary() -> Option<KnowledgeSourceWorkerCanary> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_worker_qualify_revision() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_worker_turn_qualify() -> Option<KnowledgeSourceWorkerQualify> {
     serde_json::from_str("null").expect("schema default")
