@@ -517,8 +517,10 @@ export function TermDialog({
     if ((d.reason === "alias_taken" || d.reason === "name_taken") && other && otherKind) {
       const listed = entries.find((x) => x.kind === otherKind && x.name === other);
       const holder = { name: other, aliases: listed?.aliases ?? [] };
+      // The index is into the aliases the term serves after the save: those sent, else the
+      // ones it serves now, which a relation that follows the seed takes from the seed.
       const alias = /^aliases\[(\d+)\]$/.exec(str(d.field));
-      const written = alias ? (sent.aliases?.[Number(alias[1])] ?? "") : "";
+      const written = alias ? ((sent.aliases ?? loaded.aliases)[Number(alias[1])] ?? "") : "";
       if (alias && written) {
         const held = heldBy(written, holder);
         const key =

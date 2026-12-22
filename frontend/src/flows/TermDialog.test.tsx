@@ -859,6 +859,32 @@ describe("TermDialog", () => {
       expect(sent()).toEqual({ description: "Ours.", cardinality: "", status: "accepted" });
     });
 
+    // Fails if the refusal of an alias the save did not send is read as one of the name: the
+    // server compares the aliases a seed relation serves when the namespace first stores it.
+    it("puts the server's refusal of a served alias the save did not send on Aliases", async () => {
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(
+        refused({ reason: "alias_taken", field: "aliases[0]", other: "RelatedTo", other_kind: "entity_type" }),
+      );
+      const references = term("relation_verb", "references", {
+        ...RELATION_DEFAULTS,
+        origin: "seed",
+        inverse: "referenced_by",
+        from_types: ["item"],
+        aliases: ["related_to"],
+      });
+      open(references, [term("entity_type", "RelatedTo")]);
+      const description = screen.getByLabelText("Description");
+      await userEvent.type(description, "Ours.");
+      await save();
+      const aliases = screen.getByLabelText("Aliases");
+      await waitFor(() => expect(aliases).toHaveFocus());
+      expect(sent()).not.toHaveProperty("aliases");
+      expect(aliases).toHaveAccessibleDescription(
+        expect.stringContaining("related_to matches the same words as entity type RelatedTo."),
+      );
+      expect(screen.getByLabelText("Status")).not.toHaveAccessibleDescription(expect.stringContaining("RelatedTo"));
+    });
+
     it("follows the seed again by sending the relation fields at their defaults", async () => {
       const { onClose } = open({
         ...seedFixes,
