@@ -1797,11 +1797,11 @@ class KnowledgeSourceEntry(BaseModel):
     # source, whose list is not shown.
     excluded: int = 0
     # Slack only, to a caller shown the items: each channel the caller may see
-    # (docs/features/knowledge.md#channels-per-viewer), with `documents` and
-    # `listing_state`, then each followed one read; [] otherwise. Each has its name,
-    # status, when reading started, its read floor, the oldest day Slack returned and the
-    # copies kept that Slack no longer returns. `follow` counts the other followed
-    # channels, and inspect names them.
+    # (docs/features/knowledge.md#channels-per-viewer), with `documents`,
+    # `listing_state` and, to a caller shown the channel in full, `acl_state`, then each
+    # followed one read; [] otherwise. Each has its name, status, when reading started,
+    # its read floor, the oldest day Slack returned and the copies kept that Slack no
+    # longer returns. `follow` counts the other followed channels, and inspect names them.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # A tracker source of team or workspace items only, to a caller shown the items: each
     # team, in name order, as far as the caller is shown it (a private team in full to a
@@ -2521,10 +2521,10 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         "unless it is resumed and verified first, ISO UTC; '' otherwise.",
     )
     # Slack only: each channel as now stored, as the caller may see it
-    # (docs/features/knowledge.md#channels-per-viewer), with `documents` and
-    # `listing_state`; [] for other kinds. Each has its name, status, when reading
-    # started, its read floor, the oldest day Slack returned and the copies kept that
-    # Slack no longer returns.
+    # (docs/features/knowledge.md#channels-per-viewer), with `documents`,
+    # `listing_state` and, to a caller shown the channel in full, `acl_state`; [] for
+    # other kinds. Each has its name, status, when reading started, its read floor, the
+    # oldest day Slack returned and the copies kept that Slack no longer returns.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # Slack only: how many days before each channel was added its threads are read, as in
     # force after the call; None for other kinds.
@@ -2796,10 +2796,11 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # access admits may know of.
     exclusions: list[KnowledgeSourceExclusion] = Field(default_factory=list)
     # Slack only, to a caller shown the items: each channel the caller may see
-    # (docs/features/knowledge.md#channels-per-viewer), with `documents` and
-    # `listing_state`, then each followed one; [] otherwise. Each has its name, status,
-    # when reading started, its read floor, the oldest day Slack returned and the copies
-    # kept that Slack no longer returns; a followed channel's `follow` names its state.
+    # (docs/features/knowledge.md#channels-per-viewer), with `documents`,
+    # `listing_state` and, to a caller shown the channel in full, `acl_state`, then each
+    # followed one; [] otherwise. Each has its name, status, when reading started, its
+    # read floor, the oldest day Slack returned and the copies kept that Slack no longer
+    # returns; a followed channel's `follow` names its state.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # A tracker source of team or workspace items only, to a caller shown the items: each
     # team, in name order, as far as the caller is shown it (a private team in full to a

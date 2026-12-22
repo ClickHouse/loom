@@ -15340,13 +15340,13 @@ in ClickHouse as before.
      included, where N gives an admin no copy admits the item's type and id alone, so
      until every replica runs N that admin may read a channel's reading position from an
      update N-1 serves. With sign-in off N-1 also gives any caller a mirrored source's
-     name-only entries, which N gives nobody. N-1 neither sends nor reads `documents` and
-     `listing_state`, and an older SDK ignores them. N's catalogue refresh also marks
-     private, in the `item_private` column it already writes, a followed channel that a
-     namespace-read source of private channels left out at the follow limit before it read
-     it; N-1's refresh marks it public, as before, so until every replica runs N a reader
-     may see that channel's name on a card N-1 refreshed last, as on N-1 alone. Nothing
-     else is stored, so a rollback leaves nothing behind.
+     name-only entries, which N gives nobody. N-1 neither sends nor reads `documents`,
+     `listing_state` and `acl_state`, and an older SDK ignores them. N's catalogue refresh
+     also marks private, in the `item_private` column it already writes, a followed
+     channel that a namespace-read source of private channels left out at the follow limit
+     before it read it; N-1's refresh marks it public, as before, so until every replica
+     runs N a reader may see that channel's name on a card N-1 refreshed last, as on N-1
+     alone. Nothing else is stored, so a rollback leaves nothing behind.
      `tests/unit/test_source_items_view.py` and
      `tests/unit/test_slack_private_listing.py` check N's side, and the mixed-version gate
      checks that N-1's list and inspect answers to a platform admin and to a namespace
