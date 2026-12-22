@@ -530,6 +530,34 @@ def test_a_refused_fetch_is_given_up_at_once_and_an_internal_error_waits(
     assert _detail(world)["file_waits"][_doc_id(3)][1:] == [2, "graphql_internal_error"]
 
 
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [(_graphql_error(502, "INTERNAL_ERROR"), "http_502"), (httpx.Response(503), "http_503")],
+    ids=["typed", "untyped"],
+)
+def test_a_tracker_5xx_waits_as_the_upstream_s_whatever_its_error_type(
+    world: _World, tracker: _Tracker, monkeypatch: pytest.MonkeyPatch, answer: Any, reason: str
+) -> None:
+    """A 5xx is the tracker not answering, with a GraphQL error type or none: the wait
+    records `http_<status>`, which reads back as the upstream's, so the turn asks the
+    upstream and, as it answers here, charges the document with class `dependency`."""
+    from server.knowledge.app import dependency_checks
+    from server.knowledge.domain import failures
+
+    asked: list[str] = []
+
+    async def down(dep: str, **_: Any) -> bool:
+        asked.append(dep)
+        return False
+
+    monkeypatch.setattr(dependency_checks, "down", down)
+    tracker.projects[PROJECT] = [_node(1, "2026-01-01T00:00:00.000Z")]
+    tracker.answers[_doc_id(1)] = answer
+    _sync()
+    assert _detail(world)["file_waits"][_doc_id(1)][1:] == [1, reason]
+    assert asked == ["upstream"] and failures.reason_class(reason) == "dependency"
+
+
 def test_the_key_and_the_tracker_s_text_never_reach_the_state(
     world: _World, tracker: _Tracker
 ) -> None:

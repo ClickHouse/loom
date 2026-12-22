@@ -197,7 +197,7 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
     token = tmp_path / "token"
     token.write_text("token-1")
 
-    def make(**store: Any) -> ChatAppConfig:
+    def make(*, ui: dict[str, Any] | None = None, **store: Any) -> ChatAppConfig:
         return ChatAppConfig.model_validate(
             {
                 "loom": {
@@ -208,6 +208,7 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
                 },
                 "platform": {"adapter": "testing"},
                 "store": {"embedded_file": str(tmp_path / "turns.db"), **store},
+                "ui": ui or {},
             }
         )
 
@@ -228,9 +229,14 @@ def make_runner(
     loom_client: LoomClient,
     make_config: Callable[..., ChatAppConfig],
 ) -> Callable[..., Runner]:
-    def make(holder: str = "replica-a", admission: Admission | None = None, **store: Any) -> Runner:
+    def make(
+        holder: str = "replica-a",
+        admission: Admission | None = None,
+        ui: dict[str, Any] | None = None,
+        **store: Any,
+    ) -> Runner:
         return Runner(
-            make_config(**store),
+            make_config(ui=ui, **store),
             backend.store,
             platform,
             loom_client,
@@ -262,7 +268,7 @@ def ask(
     requester: str = "member-1",
     conversation: str = "channel-1",
     thread_key: str | None = None,
-    kind: str = "mention",
+    kind: str = "direct",
     posted_at: datetime = T0,
 ) -> PlatformEvent:
     """A question posted on the platform, and the event that delivers it."""
@@ -271,7 +277,7 @@ def ask(
     )
     return PlatformEvent(
         kind,  # type: ignore[arg-type]
-        "testing",
+        platform.name,
         "workspace-1",
         conversation,
         key,

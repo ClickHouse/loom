@@ -829,12 +829,12 @@ replaces: [docs/billing-v1.md, knowledge:support/billing-faq.md]
 
 Sending the field replaces the list the field declared; omitting it keeps it; `[]` ends
 every link it declared. A link declared in both places is kept while either declares it.
-An entry that names a missing document, one in a namespace you cannot write, a malformed
-address, the document itself or the same address twice is refused with one 422, reason
-`replaces_unknown`, whose text names only the entry (`replaces[1]`,
-`entries[2].replaces[0]`). A frontmatter entry never refuses the write: the document is
-stored and the answer's `link_warnings` says why the entry is not linked, each with its
-`message`:
+An entry that names a missing document, a live source's schema card, one in a namespace
+you cannot write, a malformed address, the document itself or the same address twice is
+refused with one 422, reason `replaces_unknown`, whose text names only the entry
+(`replaces[1]`, `entries[2].replaces[0]`). A frontmatter entry never refuses the write:
+the document is stored and the answer's `link_warnings` says why the entry is not linked,
+each with its `message`:
 
 ```text
 Stored; supersedes: docs/old.md is not linked: it names no document you can write.

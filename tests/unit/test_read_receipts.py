@@ -20,6 +20,7 @@ import pytest
 from server.core import background, instances, request_work
 from server.core.diagnostics import private_work
 from server.core.read_envelope import ReplyBudget, bind_budget
+from server.knowledge.domain.catalog_card import CardType
 from server.memory.app import after_write, read_batch, served_reads
 from server.memory.app import read_receipts as rr
 from server.memory.domain.read_receipts import (
@@ -2894,25 +2895,25 @@ def test_the_match_and_the_receipt_name_one_subject(monkeypatch: pytest.MonkeyPa
 # ------------------------------------------------------------------- catalogue card reads
 
 
-def _card_get(name: str, namespace: str = "n", **over: Any) -> Any:
-    """A receipted `knowledge.get` of the card `name` of `namespace`, of which the reader
-    is shown `chat` alone, not yet awaited: the address of any other is read as a
-    document's, and no document is stored there."""
+def _card_get(name: str, namespace: str = "n", card_type: CardType = "source", **over: Any) -> Any:
+    """A receipted `knowledge.get` of the card `name` of `namespace` at its address of
+    `card_type`, of which the reader is shown `chat` alone, of each type, not yet awaited:
+    the address of any other is read as a document's, and no document is stored there."""
     from server.knowledge.api.models_knowledge import KnowledgeGetInput
     from server.knowledge.app.read_receipts import receipted_knowledge_get
     from server.knowledge.domain.catalog_card import card_uri
 
-    uri = card_uri(namespace, name)
+    uri = card_uri(namespace, name, card_type)
     return receipted_knowledge_get(
         KnowledgeGetInput(org="o", namespace=namespace, source_uri=uri, **over)
     )
 
 
-def _get_card(name: str, namespace: str = "n", **over: Any) -> None:
+def _get_card(name: str, namespace: str = "n", card_type: CardType = "source", **over: Any) -> None:
     """`_card_get`, run with its receipts written."""
 
     async def _go() -> None:
-        await _card_get(name, namespace, **over)
+        await _card_get(name, namespace, card_type, **over)
         await after_write.drain()
 
     asyncio.run(_go())
@@ -2924,10 +2925,13 @@ def chat_card(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.knowledge.app import catalog, source_access
     from server.knowledge.store import documents
 
-    async def full_card(org: str, namespace: str, card: str) -> CatalogCard | None:
+    async def full_card(
+        org: str, namespace: str, card: str, card_type: CardType = "source"
+    ) -> CatalogCard | None:
         if card != "chat":
             return None
         return CatalogCard(
+            type=card_type,
             name="chat",
             namespace=namespace,
             kind="slack",
@@ -2953,6 +2957,14 @@ def test_a_card_knowledge_get_serves_leaves_a_receipt_and_one_it_does_not_none(
     for name in ("chat", "absent"):
         _get_card(name)
     assert _receipts(written) == [_receipt(CATALOG_CARD, "n", "source:chat", 0)]
+
+
+@pytest.mark.usefixtures("chat_card")
+def test_a_typed_cards_receipt_names_its_type(written: list[list[dict[str, Any]]]) -> None:
+    """Fails when a provider's card read at its typed address leaves its receipt under a
+    source's key, which the usage prior would count for a source of the same name."""
+    _get_card("chat", card_type="registration")
+    assert _receipts(written) == [_receipt(CATALOG_CARD, "n", "registration:chat", 0)]
 
 
 @pytest.mark.usefixtures("chat_card")
@@ -2987,9 +2999,9 @@ def test_a_card_read_of_a_mirror_leaves_its_receipt_in_the_private_store(
     _get_card("chat", MIRROR)
     full_card = catalog.full_card
 
-    async def mirrored(org: str, namespace: str, card: str) -> Any:
+    async def mirrored(org: str, namespace: str, card: str, card_type: CardType = "source") -> Any:
         assert request_work.mark_mirrored()
-        return await full_card(org, namespace, card)
+        return await full_card(org, namespace, card, card_type)
 
     monkeypatch.setattr(catalog, "full_card", mirrored)
 

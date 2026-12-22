@@ -241,7 +241,8 @@
         },
         "missing_fields": ["label"],
         "rate": null,
-        "cost_30d": null
+        "cost_30d": null,
+        "live": null
       },
       {
         "type": "source",
@@ -398,7 +399,8 @@
         "probe": null,
         "missing_fields": [],
         "rate": null,
-        "cost_30d": null
+        "cost_30d": null,
+        "live": null
       }
     ],
     "repository_sets": [
@@ -431,7 +433,8 @@
         "probe": null,
         "missing_fields": [],
         "rate": null,
-        "cost_30d": null
+        "cost_30d": null,
+        "live": null
       }
     ],
     "pushed_sets": [
@@ -747,7 +750,8 @@
           "extraction_usd": 0.1,
           "includes_mirrors": true,
           "window_days": 30
-        }
+        },
+        "live": null
       },
       {
         "type": "source",
@@ -953,7 +957,8 @@
           "extraction_usd": 0.0,
           "includes_mirrors": false,
           "window_days": 30
-        }
+        },
+        "live": null
       }
     ],
     "repository_sets": [
@@ -986,7 +991,8 @@
         "probe": null,
         "missing_fields": [],
         "rate": null,
-        "cost_30d": null
+        "cost_30d": null,
+        "live": null
       }
     ],
     "pushed_sets": [
@@ -999,5 +1005,121 @@
     ],
     "summary": ["eng/follow: follows 500 channels"],
     "next": null
+  },
+  "live": {
+    "type": "registration",
+    "name": "events",
+    "namespace": "eng",
+    "kind": "live_clickhouse",
+    "engine": "native",
+    "authority": "unrated",
+    "owner": "namespace",
+    "state": "current",
+    "description": "Error events of the acme services.",
+    "tags": [],
+    "date_kind": "event",
+    "documents": null,
+    "facet_prefixes": [],
+    "mode": {
+      "computed": {
+        "name": "live",
+        "days": null,
+        "ttl_s": null
+      },
+      "capability_ceiling": {
+        "name": "live",
+        "days": null,
+        "ttl_s": null
+      },
+      "terms_ceiling": {
+        "name": "live",
+        "days": null,
+        "ttl_s": null
+      },
+      "admin_choice": null,
+      "missing": []
+    },
+    "quality_tier": "live",
+    "capabilities": {},
+    "clocks": null,
+    "data_sets": [],
+    "contract": null,
+    "items": [],
+    "pending_notice": [],
+    "tags_pending": null,
+    "lifecycle": null,
+    "card_lint": null,
+    "examples": [],
+    "probe": null,
+    "missing_fields": [],
+    "rate": null,
+    "cost_30d": null,
+    "live": {
+      "source_name": "events",
+      "engine": "clickhouse",
+      "active_spec": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "operations": [
+        {
+          "id": "errors_by_service",
+          "address": "eng/events/errors_by_service",
+          "kind": "query",
+          "title": "Errors by service",
+          "description": "Error counts of each service over a window.",
+          "params": [
+            {
+              "name": "start",
+              "type": "datetime",
+              "required": true,
+              "values": [],
+              "max_range_s": 86400.0,
+              "pair": "end",
+              "description": "The window's start, included."
+            },
+            {
+              "name": "level",
+              "type": "enum",
+              "required": false,
+              "values": [
+                "error",
+                "fatal"
+              ],
+              "max_range_s": null,
+              "pair": null,
+              "description": ""
+            }
+          ],
+          "columns": [
+            [
+              "service",
+              "String"
+            ],
+            [
+              "errors",
+              "UInt64"
+            ]
+          ],
+          "probe_state": "failing",
+          "probed_at": "2026-12-01T09:30:00Z",
+          "probe_reason": "TimeoutError",
+          "example": {
+            "op": "live.query",
+            "arguments": {
+              "calls": [
+                {
+                  "op": "eng/events/errors_by_service",
+                  "params": {
+                    "start": "now-1h"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "schema_cards": [
+        "live-card:events:db.errors"
+      ],
+      "ad_hoc_sql": false
+    }
   }
 }

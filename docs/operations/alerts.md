@@ -1302,9 +1302,10 @@ More than a quarter of one kind's live legs over 15 minutes, with at least 20 le
 `unavailable: upstream_error`: the upstream of that kind answers with errors, or cannot be
 reached. A leg's `kind` is its registration's engine, or for a fresh read's `verify` leg
 its source's kind ([fresh reads](../architecture/live-broker.md#fresh-reads)). The live
-metrics count only legs run outside private work; a connected source's search runs under
-it and leaves only audit rows that name the source, with no outcome
-([live broker](../architecture/live-broker.md#private-work)).
+metrics count only callers' legs run outside private work; a connected source's search runs
+under it and leaves only audit rows that name the source, with no outcome
+([live broker](../architecture/live-broker.md#private-work)), and a scheduled probe is
+Loom's own leg, which [`LoomLiveProbeFailing`](#loomliveprobefailing) reports instead.
 
 First step: list the failing legs with `audit.list` for `event_type` `live.leg`; each row
 names the registration (`source_id`, `source_name`), its state and reason, and the request.
@@ -1365,6 +1366,39 @@ the source, which answers the new verdict. A source that stays `stale` while its
 never finish within 40 seconds has a slow target or too many objects; the
 `loom.live.check_failures` counter reads `reason="timeout"` for it. Remove a source that
 should not serve any more with `live.source.remove`.
+
+## LoomLiveProbeFailing
+
+For 30 minutes, at least one approved operation of a ready live source failed its
+golden-parameter probe. The `live_registration_check` worker probes each operation with
+the golden parameters of its approved spec every `source_probe_interval_seconds` (300 s
+by default), and sets the gauge on the workers-lease holder each pass. The other
+operations of the source keep serving.
+
+First step: run `live.source.list` in each namespace that registers live sources; a
+failing operation reads `probe_state` `failing` with its `probed_at` and `probe_reason`.
+The `live.probe` audit rows (`audit.list` with `event_type` `live.probe`) name each
+operation whose probe changed state. A `live.source.notice` row with `state`
+`probe_failing` is written on a pass in which an operation of the source turned failing,
+and names every operation that pass stored failing. The owners' inbox keeps the first
+notice of each source and UTC day, so an operation that turns failing later in the day is
+named in the next day's notice. The reason says what to fix:
+
+- `upstream_error:unknown_identifier`: a table, view or column the operation reads was
+  renamed or dropped on the target;
+- `upstream_error:columns_mismatch`: the operation answers other columns or types than its
+  spec declares;
+- `upstream_error:access_denied`: the source's user lost a grant;
+- `upstream_error:limit` or `estimate_over_budget`: the golden call now reads more than a
+  limit allows;
+- `param_invalid`: the golden parameters no longer bind to the operation's parameters;
+- `deadline`: the golden call ran past the probe's 60-second bound, or the source's
+  `max_execution_s`;
+- `upstream_error:timeout` or `upstream_error:other`: the target timed out or failed.
+
+Restore the column, view or grant on the target, or set a spec that matches the target
+and approve it; the next probe reads `ok`. Golden parameters should answer well inside 60
+seconds.
 
 ## LoomUpstreamThrottled
 

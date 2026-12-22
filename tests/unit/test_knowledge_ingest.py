@@ -30,6 +30,7 @@ from server.core.errors import (
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
+    ProviderUnavailableError,
     ValidationError,
 )
 from server.core.pg import PostgresUnavailableError
@@ -40,7 +41,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeIngestOptions,
     KnowledgeIngestStatusInput,
 )
-from server.knowledge.app import ingest, ingest_run
+from server.knowledge.app import dependency_checks, dependency_holds, extractors, ingest, ingest_run
 from server.knowledge.store import ingestions, pg_jobs, pg_uploads
 from server.knowledge.store.documents import DocumentRow
 from tests.unit.source_claims_fake import heads_from_reads
@@ -581,6 +582,43 @@ def test_an_ingest_names_its_upload_and_carries_its_options_and_authorship(world
     assert job["sha256"] == world.uploads[job["upload_id"]]["sha256"]
 
 
+@pytest.mark.parametrize(
+    ("filename", "content_type", "declared", "stored"),
+    [
+        ("retention.sql", "application/sql", "", "sql"),
+        ("deck", "application/pdf", "", "pdf"),
+        ("table.bin", "application/octet-stream", "csv", "csv"),
+        ("Notes.MD", "text/plain", "", "markdown"),
+        ("call.transcript.json", "application/json", "", ""),
+    ],
+)
+def test_a_queued_job_stores_the_format_its_run_routes_by(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    filename: str,
+    content_type: str,
+    declared: str,
+    stored: str,
+) -> None:
+    """The job an ingest queues stores the format its run sends to the extractor service,
+    and routes to the service that format goes to; '' for a file the server converts,
+    which calls none."""
+    sent: list[tuple[str, str]] = []
+
+    async def extract(data: bytes, *, name: str, media_type: str, declared_format: str, **_: Any):
+        fmt = extractors.format_of(name, media_type, declared_format)
+        sent.append((fmt, extractors.endpoint_for(fmt, media_type)))
+        raise extractors.ExtractionFailed("invalid_source", "not read here")
+
+    monkeypatch.setattr(ingest_run, "extract", extract)
+    upload = _upload(world, filename=filename, content_type=content_type, format="")
+    job_id = _ingest(world, upload, options=KnowledgeIngestOptions(format=declared))
+    job = world.job(job_id)
+    assert job is not None and job["route_format"] == stored
+    _run(world, job_id)
+    assert sent == ([(stored, ingest_run.route_of(job))] if stored else [])
+
+
 def test_an_ingest_refuses_a_missing_foreign_or_expired_upload(world: World) -> None:
     with pytest.raises(NotFoundError):
         _ingest(world, "not-a-uuid")
@@ -713,24 +751,121 @@ def test_an_ingest_reads_stored_vectors_at_its_own_address_once_it_holds_a_docum
     assert seen == [("o", "ns", [], [uri], "ingest"), ("o", "ns", [uri], [uri], "ingest")]
 
 
-def test_an_extractor_that_cannot_be_reached_leaves_the_job_to_retry(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """An outage, not the source: the job goes back with a delay, nothing is
-    published, and the earlier revision keeps serving."""
+_EXTRACTOR = "http://extractor:8790"  # the route every format of these jobs takes
+
+
+def _unreachable_transport() -> Any:
+    """A service that takes no connection: each call fails before its body is read. Its
+    `extractions` counts the extraction calls sent."""
     import httpx
 
+    class Unreachable(httpx.AsyncBaseTransport):
+        extractions = 0
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            self.extractions += request.url.path.endswith("/v1/extract")
+            raise httpx.ConnectError("unreachable", request=request)
+
+    return Unreachable()
+
+
+def _exits_on_upload(reference: Any) -> Any:
+    """The reference service, which an extraction's body knocks out: it reads the body and
+    exits before it answers, and takes no connection until it is `up` again (restarted).
+    Its `extractions` counts the extraction calls sent."""
+    import httpx
+
+    class ExitsOnUpload(httpx.AsyncBaseTransport):
+        extractions = 0
+        up = True
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if not self.up:
+                raise httpx.ConnectError("unreachable", request=request)
+            if not request.url.path.endswith("/v1/extract"):
+                return await reference.handle_async_request(request)
+            self.extractions += 1
+            self.up = False
+            await request.aread()
+            raise httpx.RemoteProtocolError("the server disconnected", request=request)
+
+    return ExitsOnUpload()
+
+
+def _held_until_past(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The holds' clock moved past the end of the jobs' extractor's hold."""
+    held = dependency_holds.service_held(_EXTRACTOR)
+    assert held is not None
+    later = held.until + timedelta(seconds=1)
+    monkeypatch.setattr(dependency_holds, "utc_now", lambda: later)
+
+
+def test_an_extractor_that_cannot_be_reached_holds_the_job(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An outage, not the source: confirmed by a capabilities read that goes unanswered
+    too, the job goes back held until the hold ends, its attempt refunded, since its call
+    never reached the service, and nothing is published. The hold is the service's, never
+    the process's: another job of the route waits for it with no call and no attempt.
+    Once the hold ended and the extractor answers, the job's next run extracts and
+    publishes, and that extraction ends the hold."""
     from server.knowledge.app import extractors
 
-    def unreachable(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("unreachable", request=request)
-
-    monkeypatch.setattr(extractors, "transport", httpx.MockTransport(unreachable))
+    reference = extractors.transport
+    unreachable = _unreachable_transport()
+    monkeypatch.setattr(extractors, "transport", unreachable)
     job_id = _ingest(world, _upload(world))
     assert _run(world, job_id) == "pending"
     job = world.job(job_id)
-    assert job is not None and job["attempts"] == 1 and job["error_code"] == "retrying"
+    assert job is not None and job["attempts"] == 0 and job["error_code"] == "dependency_hold"
+    assert job["failure_class"] == "dependency" and job["next_attempt_at"] > _now()
     assert world.documents == [] and world.chunks == []
+    assert dependency_holds.service_held(_EXTRACTOR) is not None
+    assert dependency_holds.held_shared() is None, "no pass is held"
+
+    other = _ingest(world, _upload(world), source_uri="repo://other.sql")
+    assert _run(world, other) == "pending" and unreachable.extractions == 0
+    waiting = world.job(other)
+    assert waiting is not None and (waiting["attempts"], waiting["error_code"]) == (
+        0,
+        "dependency_hold",
+    )
+    assert waiting["error_message"].startswith("the extractor"), "inspect's extractor class"
+
+    monkeypatch.setattr(extractors, "transport", reference)
+    _held_until_past(monkeypatch)
+    assert _run(world, job_id) == "ready"
+    assert dependency_holds.service_held(_EXTRACTOR) is None
+    assert dependency_holds.recovered_since(None) == {"extractor"}
+
+
+def test_a_job_whose_upload_knocks_its_extractor_out_spends_its_attempts(
+    world: World, monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """A call whose body reached the service before it went down may be what knocked it
+    out: each hold after one keeps the run's attempt, so knowledge_ingest_max_attempts
+    ends the job `retries_exhausted`, class `dependency`, however long the service stays
+    down."""
+    from server.knowledge.app import extractors
+
+    settings_override(knowledge_ingest_max_attempts=2)
+    exits = _exits_on_upload(extractors.transport)
+    monkeypatch.setattr(extractors, "transport", exits)
+    job_id = _ingest(world, _upload(world))
+    for attempts in (1, 2):
+        exits.up = True  # restarted since: its capabilities answer until the upload
+        assert _run(world, job_id) == "pending"
+        job = world.job(job_id)
+        assert job is not None and (job["attempts"], job["error_code"]) == (
+            attempts,
+            "dependency_hold",
+        )
+        _held_until_past(monkeypatch)
+    exits.up = True
+    assert _run(world, job_id) == "failed" and exits.extractions == 2
+    job = world.job(job_id)
+    assert job is not None
+    assert (job["error_code"], job["failure_class"]) == ("retries_exhausted", "dependency")
 
 
 @pytest.mark.parametrize(
@@ -998,7 +1133,7 @@ def test_a_job_whose_holds_cannot_be_read_waits_to_retry(
     job_id = _ingest(world, _upload(world), tags=["team"])
     _hold(monkeypatch, readable=False)
     assert _run(world, job_id) == "pending"
-    assert world.job(job_id)["error_code"] == "retrying"  # type: ignore[index]
+    assert world.job(job_id)["error_code"] == "dependency_hold"  # type: ignore[index]
     assert len(world.documents) == 1
 
 
@@ -1052,11 +1187,23 @@ def test_a_missing_original_fails_original_gone(world: World) -> None:
     assert _run(world, job_id) == "failed" and world.job(job_id)["error_code"] == "original_gone"  # type: ignore[index]
 
 
+def _answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every dependency answers its check: a dependency failure is charged to the job."""
+
+    async def up(dep: str, **_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(dependency_checks, "down", up)
+
+
 def test_a_transient_failure_retries_with_a_growing_delay_then_fails(
-    world: World, settings_override: Any
+    world: World, settings_override: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A dependency failure whose dependency answers its check is the job's own: each
+    attempt is spent, and the last fails the job."""
     settings_override(knowledge_ingest_max_attempts=2)
-    world.fail_embed = BackendUnavailableError("provider down")
+    _answers(monkeypatch)
+    world.fail_embed = ProviderUnavailableError("no answer", provider="openai", model="m")
     job_id = _ingest(world, _upload(world))
     assert _run(world, job_id) == "pending"
     job = world.job(job_id)
@@ -1064,6 +1211,27 @@ def test_a_transient_failure_retries_with_a_growing_delay_then_fails(
     assert _run(world, job_id) == "failed"
     assert world.job(job_id)["error_code"] == "retries_exhausted"  # type: ignore[index]
     assert world.documents == []
+
+
+def test_a_store_failure_whose_store_answers_its_check_is_charged_to_the_job(
+    world: World, settings_override: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store failure past which the stores answer their check is the job's own (a
+    statement only it sends fails): each attempt is spent, the last fails the job, and
+    nothing holds the process."""
+
+    async def answers() -> bool:
+        return True
+
+    monkeypatch.setattr(dependency_checks, "_stores_answer", answers)
+    settings_override(knowledge_ingest_max_attempts=2)
+    world.fail_document = PostgresUnavailableError("lock timeout")
+    job_id = _ingest(world, _upload(world))
+    assert _run(world, job_id) == "pending"
+    assert world.job(job_id)["error_code"] == "retrying"  # type: ignore[index]
+    assert _run(world, job_id) == "failed"
+    assert world.job(job_id)["error_code"] == "retries_exhausted"  # type: ignore[index]
+    assert dependency_holds.held_shared() is None
 
 
 def test_a_defect_fails_the_job_instead_of_stalling_the_queue(
@@ -1861,10 +2029,13 @@ def test_a_rerun_of_a_published_job_after_a_text_write_publishes_nothing_more(
     assert [d["revision"] for d in world.documents][-1] == 2
 
 
-def test_the_retry_delay_stops_doubling_at_an_hour(world: World, settings_override: Any) -> None:
+def test_the_retry_delay_stops_doubling_at_an_hour(
+    world: World, settings_override: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Many attempts never push a retry toward the job row's 30-day TTL."""
     settings_override(knowledge_ingest_max_attempts=30)
-    world.fail_embed = BackendUnavailableError("provider down")
+    _answers(monkeypatch)
+    world.fail_embed = ProviderUnavailableError("no answer", provider="openai", model="m")
     job_id = _ingest(world, _upload(world))
     job = world.job(job_id)
     assert job is not None
@@ -1960,7 +2131,7 @@ def test_a_postgres_refusal_that_committed_nothing_retries_the_job(world: World)
     world.fail_document = PostgresUnavailableError("lock timeout")
     job_id = _ingest(world, _upload(world))
     assert _run(world, job_id) == "pending" and world.left_to_expire == 0
-    assert world.job(job_id)["error_code"] == "retrying"  # type: ignore[index]
+    assert world.job(job_id)["error_code"] == "dependency_hold"  # type: ignore[index]
 
 
 def test_a_cancel_after_an_uncertain_insert_waits_for_the_job_to_settle(world: World) -> None:
@@ -2019,7 +2190,8 @@ def test_a_store_out_of_slots_puts_the_job_back(world: World) -> None:
     world.fail_embed = OverloadedError("no slot")
     job_id = _ingest(world, _upload(world))
     assert _run(world, job_id) == "pending"
-    assert world.job(job_id)["error_code"] == "retrying"  # type: ignore[index]
+    job = world.job(job_id)
+    assert job is not None and (job["error_code"], job["attempts"]) == ("dependency_hold", 0)
 
 
 def test_a_rerun_comes_only_after_an_uncertain_insert_has_settled(world: World) -> None:
@@ -2226,7 +2398,7 @@ def test_a_publish_that_fails_midway_through_a_tables_rows_deletes_them(
     world.fail_dataset_rows = 2  # the first batch lands, the second fails
     job_id = _csv_job(world)
     assert _run(world, job_id) == "pending"
-    assert world.job(job_id)["error_code"] == "retrying"  # type: ignore[index]
+    assert world.job(job_id)["error_code"] == "dependency_hold"  # type: ignore[index]
     # The empty catalog row written first names the dataset, so its rows are found.
     assert world.dataset_rows == [] and world.catalog == []
 
@@ -2550,8 +2722,10 @@ def _fault(name: str, w: World, monkeypatch: pytest.MonkeyPatch, settings_overri
         raise AssertionError(name)
 
 
+# A fault whose dependency does not answer its check holds the job (`dependency_hold`,
+# still pending, its attempt refunded) instead of failing it.
 FAULTS = [
-    ("extractor down", "retries_exhausted"),
+    ("extractor down", "dependency_hold"),
     ("extractor past the timeout", "retries_exhausted"),
     ("service timed the source out", "timeout"),
     ("service has no parser for the format", "format_unavailable"),
@@ -2563,11 +2737,11 @@ FAULTS = [
     ("block marked with a screen reason", "invalid_artifact"),
     ("compressed answer", "retries_exhausted"),
     ("no extractor configured", "format_unavailable"),
-    ("bucket fails the original's read", "retries_exhausted"),
-    ("bucket refuses the artifact's write", "retries_exhausted"),
-    ("embedder down", "retries_exhausted"),
+    ("bucket fails the original's read", "dependency_hold"),
+    ("bucket refuses the artifact's write", "dependency_hold"),
+    ("embedder down", "dependency_hold"),
     ("embedder past its deadline", "retries_exhausted"),
-    ("embedder down after its client's retries", "retries_exhausted"),
+    ("embedder down after its client's retries", "dependency_hold"),
     ("embedder defect", "internal"),
     ("document row refused after the chunks", "internal"),
 ]
@@ -2588,9 +2762,10 @@ def test_a_fault_on_the_next_revision_fails_typed_and_the_earlier_one_keeps_serv
     settings_override(knowledge_ingest_max_attempts=1)
     _fault(fault, world, monkeypatch, settings_override)
     job_id = _ingest(world, _upload(world, SQL + b"SELECT 2;\n"))
-    assert _run(world, job_id) == "failed"
+    state = "pending" if code == "dependency_hold" else "failed"
+    assert _run(world, job_id) == state
     job = world.job(job_id)
-    assert job is not None and (job["state"], job["error_code"]) == ("failed", code)
+    assert job is not None and (job["state"], job["error_code"]) == (state, code)
     assert job["error_message"], "a failed job says why"
     # Revision 1 is the live row, and only its chunks are served.
     assert world.documents == [first]
