@@ -37,6 +37,7 @@ const plan = (body: ComplianceExportInput): ComplianceExportOutput => ({
     { section: "audit", bytes: 4096 },
     { section: "reads_summary", bytes: 2 * 1024 * 1024 },
     { section: "erasures", bytes: 512 },
+    { section: "canaries", bytes: 0 },
   ],
   estimated_bytes: 4096 + 2 * 1024 * 1024 + 512,
   max_bytes: 2 * 1024 ** 3,
@@ -112,7 +113,7 @@ describe("Evidence pack: Check", () => {
       org: "acme",
       since: "2026-01-01T00:00:00.000Z",
       until: "2026-02-01T00:00:00.000Z",
-      sections: ["audit", "reads_summary", "erasures"],
+      sections: ["audit", "reads_summary", "erasures", "canaries"],
       read_rows: false,
     });
     const estimate = await screen.findByRole("region", { name: "Estimate" });
@@ -163,7 +164,7 @@ describe("Evidence pack: Check", () => {
     await check();
     const last = vi.mocked(compliancePlan).mock.calls.at(-1)?.[0];
     expect(last?.read_rows).toBe(true);
-    expect(last?.sections).toEqual(["audit", "reads_summary"]);
+    expect(last?.sections).toEqual(["audit", "reads_summary", "canaries"]);
   });
 
   it("shows the upgrade line while the servers roll out", async () => {

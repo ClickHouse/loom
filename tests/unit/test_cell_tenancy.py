@@ -2058,7 +2058,7 @@ def test_a_winner_elsewhere_is_remembered(cell_pg: _PG, monkeypatch: pytest.Monk
     assert len(calls) == 1
 
 
-def test_placed_elsewhere_reads_each_placement_once(
+def test_placed_elsewhere_reads_another_cells_placement_once(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asked: list[str] = []
@@ -2072,11 +2072,12 @@ def test_placed_elsewhere_reads_each_placement_once(
     assert asyncio.run(tenancy.placed_elsewhere("held")) is False  # this cell holds it
     for _ in range(2):  # a placement never changes: read once
         assert asyncio.run(tenancy.placed_elsewhere("beta")) is True
-    assert asyncio.run(tenancy.placed_elsewhere("gamma")) is False  # no cell holds it
+    for _ in range(2):  # no cell holds it, and one may place it at any time: read each call
+        assert asyncio.run(tenancy.placed_elsewhere("gamma")) is False
     assert asyncio.run(tenancy.placed_elsewhere("delta")) is False
-    assert asked == ["beta", "gamma", "delta"]
+    assert asked == ["beta", "gamma", "gamma", "delta"]
     monkeypatch.setattr(settings, "cell", "")
-    assert asyncio.run(tenancy.placed_elsewhere("gamma")) is False and len(asked) == 3
+    assert asyncio.run(tenancy.placed_elsewhere("gamma")) is False and len(asked) == 4
 
 
 def test_this_cells_name_under_another_deployment_answers_503(

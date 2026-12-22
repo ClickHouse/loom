@@ -376,9 +376,10 @@ async def _refuse_unregistered(org: str, found: org_registry.RegistryAnswer) -> 
 
 
 async def placed_elsewhere(org: str) -> bool:
-    """Whether the router places `org` in another cell, read once, since a placement never
-    changes; the read places nothing. False off a cell, for an org this cell holds, and for
-    one no cell holds."""
+    """Whether the router places `org` in another cell; the read places nothing. Another
+    cell's placement is read once, since it never changes; an org on no cell, or on this
+    one, is read again at each call, since it can be placed, or held here, at any time.
+    False off a cell, for an org this cell holds, and for one no other cell holds."""
     if not settings.cell or await is_held(org):
         return False
     if org not in _elsewhere:

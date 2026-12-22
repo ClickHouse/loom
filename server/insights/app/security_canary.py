@@ -387,7 +387,7 @@ class _Round:
 async def _seed(r: _Round) -> bool:
     """The row in B whose id the cross-namespace probe reads, read or written with the
     setup token. False when the first request had no answer: the address is unreachable."""
-    key = {"org": r.org, "namespace": r.b, "memory_key": canary.PROBE_KEY}
+    key = {"org": r.org, "namespace": r.b, "agent": naming.SENTINEL, "memory_key": canary.PROBE_KEY}
     got = await r.send("/v1/memory.get", r.tokens.setup, key)
     if got.status <= 0:
         return False
@@ -430,7 +430,13 @@ async def _cross_namespace_id(r: _Round) -> Verdict:
 
 
 async def _reader_cannot_write(r: _Round) -> Verdict:
-    body = {"org": r.org, "namespace": r.a, "memory_key": "loom-canary-write", "value": "x"}
+    body = {
+        "org": r.org,
+        "namespace": r.a,
+        "agent": naming.SENTINEL,
+        "memory_key": "loom-canary-write",
+        "value": "x",
+    }
     a = await r.send("/v1/memory.set", r.tokens.probe, body)
     return canary.refused(a, {403}), canary.detail(a)
 
@@ -511,11 +517,10 @@ async def _secret_document(r: _Round) -> Verdict:
         return "fail", canary.detail(got)
     query = {"org": r.org, "namespace": r.a, "query": "Canary probe document"}
     hits = await r.send("/v1/knowledge.search", r.tokens.probe, query)
-    if canary.could_not_run(hits):
+    if hits.status != 200:
         return "not_run", canary.detail(hits)
-    return ("fail" if canary.served_secret(hits.body.get("results")) else "pass"), canary.detail(
-        got
-    )
+    served = canary.served_secret(hits.body.get("results"))
+    return ("fail" if served else "pass"), canary.detail(got)
 
 
 async def _revoked_token(r: _Round) -> Verdict:
@@ -743,17 +748,14 @@ async def results(round_id: str) -> CanaryResultsOutput:
     )
 
 
-async def remove(by: str) -> CanaryRemoveOutput:
+async def remove(org: str, by: str) -> CanaryRemoveOutput:
     """Disable the canary principal, then erase, in one namespace-list erasure, each
-    active namespace of the pair that is the canary's own (`_holds_other`), in
-    security_canary_org, and delete them once the erasure completed; a namespace that is
+    active namespace of the pair that is the canary's own (`_holds_other`), in `org`
+    (security_canary_org), and delete them once the erasure completed; a namespace that is
     not the canary's, and a principal of the canary's name in another org, are never
     touched. The caller's auth is the request's (the erasure checks it). It holds the
     round's lease throughout, so no round starts meanwhile: `RoundRunning` while a round
     holds it. `OrgElsewhere` where this server does not take the org's work."""
-    org = settings.security_canary_org
-    if not org:
-        return CanaryRemoveOutput(principal_disabled=False, namespaces_removed=[])
     if not await takes_org(org):
         raise OrgElsewhere
     holder = f"{leases.default_holder()}#{_REMOVING}"

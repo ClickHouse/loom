@@ -43,6 +43,7 @@ const FILE_LABELS: Record<Section | "reads", string> = {
   reads_summary: "Read receipts, summarized by day",
   reads: "Read receipts, one per line",
   erasures: "Erasures",
+  canaries: "Security canary checks",
 };
 
 function fileLabel(name: string): string {

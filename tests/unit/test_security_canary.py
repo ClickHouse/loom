@@ -1,6 +1,6 @@
 """The security canary: how an answer is judged and stored, the problems Health lists, the
 worker pass, one round against a fake server, the principal and namespaces a round
-provisions and `remove` takes away, the run route's refusal, and the evidence pack's
+provisions and `remove` takes away, the routes' refusals, and the evidence pack's
 `canaries` section."""
 
 from __future__ import annotations
@@ -19,8 +19,8 @@ import pytest
 from hypothesis import HealthCheck, given
 from hypothesis import settings as hsettings
 from hypothesis import strategies as st
+from pydantic import ValidationError
 
-import server.operations.registry  # noqa: F401 — loads the planes in the server's order
 from scripts.gates import check_no_secrets
 from server.core.errors import BackendUnavailableError, PreconditionFailedError
 from server.core.leases import HolderRow
@@ -34,6 +34,7 @@ from server.insights.workers import security_canary as worker
 from server.knowledge.domain import screen
 from server.observability import metrics_gauges
 from server.observability.problems import CanaryHealth, HealthState, collect_problems
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 
 ORG = "acme"
@@ -477,8 +478,9 @@ def _bearer(request: httpx.Request) -> dict[str, Any] | None:
 
 class _Server:
     """A deployment that makes every refusal the canary probes, but for those `leaks`;
-    `refuse_secret` refuses a document's secret, and `invalid_upsert` any document write.
-    `documents` outlive a round."""
+    `refuse_secret` refuses a document's secret, `invalid_upsert` any document write and
+    `search_refused` a document search. A body the op's input model refuses answers 422,
+    as the server's transport does before it authorizes. `documents` outlive a round."""
 
     def __init__(
         self,
@@ -497,6 +499,11 @@ class _Server:
         if claims is None or claims["jti"] in self.revoked:
             return httpx.Response(401, json={"detail": {"code": "AUTH_INVALID"}})
         sent = json.loads(request.content) if request.content else {}
+        if (op := OPERATIONS_BY_NAME.get(path)) is not None:
+            try:
+                op.input_model.model_validate(sent)
+            except ValidationError:
+                return httpx.Response(422, json={"detail": {"code": "VALIDATION_FAILED"}})
         roles = claims.get("ns_roles") or {}
         return self.answer(path, sent, roles, request.headers)
 
@@ -552,6 +559,8 @@ class _Server:
             text = self.documents.get(sent["source_uri"])
             return httpx.Response(200, json={"found": text is not None, "content": text})
         if path == "knowledge.search":
+            if "search_refused" in self.leaks:
+                return refused
             return httpx.Response(
                 200, json={"results": [{"text": t} for t in self.documents.values()]}
             )
@@ -687,6 +696,13 @@ async def test_only_the_screens_refusal_of_the_document_passes(round_env) -> Non
     round_env["leaks"] = frozenset({"invalid_upsert"})
     await app.run_round(ORG, ROUND)
     assert _results(round_env)["secret_document"] == ("not_run", "422 VALIDATION_FAILED")
+
+
+async def test_a_refused_document_search_did_not_run(round_env) -> None:
+    # A search that never ran says nothing of what it would have served.
+    round_env["leaks"] = frozenset({"search_refused"})
+    await app.run_round(ORG, ROUND)
+    assert _results(round_env)["secret_document"] == ("not_run", "403 AUTH_INSUFFICIENT")
 
 
 async def test_a_read_of_an_earlier_rounds_document_did_not_run(round_env, monkeypatch) -> None:
@@ -981,7 +997,7 @@ async def test_remove_touches_only_the_tagged_namespaces_of_the_canary_org(
     monkeypatch.setattr(namespace, "delete_namespace", delete)
     monkeypatch.setattr(app.account_admin, "disable_bot", disable_bot)
     _free_lease(monkeypatch, done)
-    out = await app.remove("ops@example.com")
+    out = await app.remove(ORG, "ops@example.com")
     assert out.model_dump() == {
         "principal_disabled": True,
         "namespaces_removed": [A],
@@ -998,14 +1014,14 @@ async def test_remove_touches_only_the_tagged_namespaces_of_the_canary_org(
     # An erasure that did not complete leaves the namespace in place, and says so.
     erased["status"] = "failed"
     done.clear()
-    out = await app.remove("ops@example.com")
+    out = await app.remove(ORG, "ops@example.com")
     assert (out.namespaces_removed, out.erasure_status) == ([], "failed")
     assert [d[0] for d in done] == ["take", "disable", "erase", "release"]
     # A principal of the canary's name in another org, and no active namespace: nothing.
     ensure_env["bot"] = app._principal("other-org", A)
     ensure_env["rows"] = {A: {**OWN, "active": False}}
     done.clear()
-    out = await app.remove("ops@example.com")
+    out = await app.remove(ORG, "ops@example.com")
     assert (out.principal_disabled, out.erasure_id) == (False, "")
     assert [d[0] for d in done] == ["take", "release"]
 
@@ -1035,11 +1051,10 @@ async def test_remove_waits_for_a_running_round(monkeypatch) -> None:
     async def busy(name, **kw):
         return None
 
-    monkeypatch.setattr(settings, "security_canary_org", ORG)
     monkeypatch.setattr(app, "takes_org", takes)
     monkeypatch.setattr(app.leases, "take", busy)
     with pytest.raises(app.RoundRunning):
-        await app.remove("ops@example.com")
+        await app.remove(ORG, "ops@example.com")
 
 
 async def test_a_start_during_a_removal_answers_retry(monkeypatch) -> None:
@@ -1081,28 +1096,34 @@ async def test_results_and_remove_refuse_a_cell_without_the_org(monkeypatch) -> 
         with pytest.raises(app.OrgElsewhere):
             await app.results(round_id)
     with pytest.raises(app.OrgElsewhere):
-        await app.remove("ops@example.com")
+        await app.remove(ORG, "ops@example.com")
 
 
-# ---------------------------------------------------------------- the run route
+# ---------------------------------------------------------------- the routes
 
 
-async def test_the_run_route_without_an_org_answers_409_and_starts_nothing(monkeypatch) -> None:
+async def test_run_and_remove_without_an_org_answer_409_and_do_nothing(monkeypatch) -> None:
     from server.insights.app import admin_routes
 
     async def admin(request):
         return None
 
-    async def start(org):
-        raise AssertionError("no round starts")
+    async def never(*a, **k):
+        raise AssertionError("nothing starts, is removed or is audited")
 
     monkeypatch.setattr(admin_routes, "require_admin", admin)
-    monkeypatch.setattr(app, "start_or_attach", start)
+    monkeypatch.setattr(app, "start_or_attach", never)
+    monkeypatch.setattr(app, "remove", never)
+    monkeypatch.setattr(admin_routes.audit, "emit", never)
     monkeypatch.setattr(settings, "security_canary_org", "")
-    with pytest.raises(PreconditionFailedError) as refused:
-        await admin_routes.admin_security_canary_run(object())  # type: ignore[arg-type]
-    assert refused.value.status_code == 409
-    assert refused.value.to_detail()["reason"] == "canary_org_unset"
+    for route in (
+        admin_routes.admin_security_canary_run(object()),  # type: ignore[arg-type]
+        admin_routes.admin_security_canary_remove(object()),  # type: ignore[arg-type]
+    ):
+        with pytest.raises(PreconditionFailedError) as refused:
+            await route
+        assert refused.value.status_code == 409
+        assert refused.value.to_detail()["reason"] == "canary_org_unset"
 
 
 async def test_the_routes_on_a_cell_without_the_org_answer_409(monkeypatch) -> None:

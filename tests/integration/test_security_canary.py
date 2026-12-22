@@ -312,7 +312,7 @@ async def test_two_starts_share_a_round_and_removal_waits_for_it(served) -> None
     )
     assert first[0] == second[0] and sorted([first[1], second[1]]) == [False, True]
     with pytest.raises(security_canary.RoundRunning):
-        await security_canary.remove("ops@example.com")
+        await security_canary.remove(org, "ops@example.com")
     await _until_done()
 
     set_current_auth(
@@ -324,7 +324,7 @@ async def test_two_starts_share_a_round_and_removal_waits_for_it(served) -> None
             is_service_account=False,
         )
     )
-    out = await security_canary.remove("ops@example.com")
+    out = await security_canary.remove(org, "ops@example.com")
     assert out.principal_disabled is True
     assert out.namespaces_removed == [A, B] and out.erasure_id
     assert out.erasure_status == "completed"

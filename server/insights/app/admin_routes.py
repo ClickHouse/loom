@@ -142,6 +142,14 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
     return info
 
 
+def _admin_actor(info: AuthInfo | None) -> str:
+    """The actor an admin route records: the verified subject, or with auth off the single
+    user's."""
+    from server.auth.single_user import single_user_subject
+
+    return info.subject if info is not None else (single_user_subject() or "dev-admin")
+
+
 # Router-level dependencies run the gate before every handler, so no admin
 # endpoint can ship unauthenticated by omission. A new endpoint goes on
 # `admin_router` (deployment-wide) unless it acts inside one org only.
@@ -1138,7 +1146,6 @@ async def admin_settings_set(
     this one at once. A change of a copy bound or of the full sync interval also answers
     `warnings`: the sources whose turns arrive less often than the new value, and the
     value to set back."""
-    from server.auth.single_user import single_user_subject
     from server.core.settings_overrides import NOT_GIVEN
     from server.insights.app import settings_changes
 
@@ -1149,7 +1156,7 @@ async def admin_settings_set(
         input.value,
         clear=input.clear,
         expected=input.expected if "expected" in input.model_fields_set else NOT_GIVEN,
-        actor=info.subject if info is not None else (single_user_subject() or "dev-admin"),
+        actor=_admin_actor(info),
     )
     return SettingSetOutput(
         ok=True,
@@ -1758,8 +1765,6 @@ async def admin_namespace_adopt(
     orphaned restricted namespace is an operator's to repair."""
     # Redundant with the router-level dependency; kept because this handler
     # also needs the verified subject as the audit actor.
-    from server.auth.single_user import single_user_subject
-
     info = await require_org_admin(request)
     refuse_unsendable_namespace(input.namespace)
     await admit_org(info, input.org, "adopt a namespace in")
@@ -1774,7 +1779,7 @@ async def admin_namespace_adopt(
                 "admin of it signed in itself, or a platform admin",
             },
         )
-    actor = info.subject if info is not None else (single_user_subject() or "dev-admin")
+    actor = _admin_actor(info)
 
     from server.auth.sharing import is_collection
     from server.identity.app.grants import adopt_namespace
@@ -1838,14 +1843,6 @@ def _canary_org_elsewhere() -> PreconditionFailedError:
     )
 
 
-def _admin_actor(info: Any) -> str:
-    """The audit actor of an admin route: the verified subject, or with auth off the single
-    user's."""
-    from server.auth.single_user import single_user_subject
-
-    return info.subject if info is not None else (single_user_subject() or "dev-admin")
-
-
 @admin_router.post("/v1/admin/security_canary.run")
 async def admin_security_canary_run(request: Request) -> CanaryRunOutput:
     """Start a security canary round, or attach to the one running in the deployment.
@@ -1902,18 +1899,22 @@ async def admin_security_canary_remove(request: Request) -> CanaryRemoveOutput:
     """Disable the security canary's principal and erase and delete its namespaces.
 
     Only the namespaces that carry the canary's tag are touched. 409
-    `PRECONDITION_FAILED` with reason `canary_round_running` while a round or another
-    removal runs, and with reason `canary_org_elsewhere` where this server does not take
-    security_canary_org's work."""
+    `PRECONDITION_FAILED` with reason `canary_org_unset` while security_canary_org is
+    empty, with reason `canary_round_running` while a round or another removal runs, and
+    with reason `canary_org_elsewhere` where this server does not take the org's work;
+    nothing is removed or audited."""
     from server.auth.context import set_current_auth
     from server.insights.app import security_canary
 
     set_query_tag("security_canary.admin")
     info = await require_admin(request)
+    org = settings.security_canary_org
+    if not org:
+        raise PreconditionFailedError(_CANARY_ORG_UNSET, reason="canary_org_unset")
     set_current_auth(info)  # the erasures check the caller
     actor = _admin_actor(info)
     try:
-        out = await security_canary.remove(actor)
+        out = await security_canary.remove(org, actor)
     except security_canary.RoundRunning:
         raise PreconditionFailedError(
             "a security canary round or removal is running; retry after it ends",
@@ -1923,7 +1924,7 @@ async def admin_security_canary_remove(request: Request) -> CanaryRemoveOutput:
         raise _canary_org_elsewhere() from None
     await audit.emit(
         "security_canary.removed",
-        org=settings.security_canary_org or "-",
+        org=org,
         namespace="-",
         actor=actor,
         subject=out.model_dump(),
