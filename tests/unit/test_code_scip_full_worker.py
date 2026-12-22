@@ -21,6 +21,7 @@ from server.code.app.index.disk_reserve import DiskReserveReached
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.scip_delta import ScipApplyStats
 from server.code.workers import crossref, scip_full
+from server.core.ch import sequential_reads_active
 from server.settings import settings
 from tests.unit.code_fixtures import ample_disk_space, repo_config
 
@@ -198,42 +199,99 @@ async def test_a_failed_ownership_read_fails_only_its_crossref_entry(tmp_path, m
     assert result.errors == ["code-a: RuntimeError: manifest read timed out"]
 
 
-@pytest.mark.asyncio
-async def test_crossref_judges_and_records_the_head_it_reads_with_its_tree(tmp_path, monkeypatch):
-    """Go is the entry's tier. Head a's tree calls for Go and clang; the head then moves to
-    b, whose tree calls for Go alone, right after the first read. Crossref judges clang on
-    one read of the head, its tree and its watermark, so it runs for a and records a."""
-    from server.code.app.index.producer_inference import TREE_KEY, tree_scope
-    from server.code.domain.extract import crossref as extract
+_REG = [{"name": "abc", "path": "src/f.cpp"}]
+_USES = [{"test_path": "tests/queries/t.sql", "names": ["abc"]}]
 
-    a, b = "a" * 40, "b" * 40
-    cfg = repo_config(
-        org="o", namespace="code-a", scip_producer="go", git_dir=str(tmp_path / "bare.git")
-    )
-    scope = tree_scope(cfg)
-    before = {"git_head": a, TREE_KEY: f"{a}:{scope}:go,clang"}
-    after = {"git_head": b, TREE_KEY: f"{b}:{scope}:go;{a}:{scope}:go,clang"}
-    reads: list[dict[str, str]] = []
-    written: dict[str, str] = {}
 
-    def now() -> dict[str, str]:
-        reads.append({})
-        return before if len(reads) == 1 else after
+async def _crossref_over(
+    cfg: Any, state: dict[str, str], during: dict[str, str] | None = None
+) -> tuple[Any, AsyncMock, list[bool]]:
+    """A crossref pass over a store whose chunks link t.sql to f.cpp. `during` lands in the
+    state while the pass reads the chunks. The last item: whether each read was sequential."""
+    repo, sequential = AsyncMock(), []
 
-    repo = AsyncMock()
-    repo.get_state.side_effect = lambda _o, _n, key: now().get(key, "")
-    repo.get_states.side_effect = lambda _o, _n, keys: {k: v for k, v in now().items() if k in keys}
-    repo.set_state.side_effect = lambda _o, _n, key, value, detail="": written.__setitem__(
-        key, value
-    )
-    run = AsyncMock(return_value=extract.CrossrefResult())
-    monkeypatch.setattr(extract, "run_crossref_pass", run)
+    async def uses(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        sequential.append(sequential_reads_active())
+        state.update(during or {})
+        return _USES
+
+    async def get_states(_o: str, _n: str, keys: list[str]) -> dict[str, str]:
+        sequential.append(sequential_reads_active())
+        return {k: state[k] for k in keys if k in state}
+
+    async def set_state(_o: str, _n: str, key: str, value: str, detail: str = "") -> None:
+        state[key] = value
+
+    repo.get_states.side_effect = get_states
+    repo.set_state.side_effect = set_state
+    repo.crossref_registrations.return_value = _REG
+    repo.crossref_test_uses.side_effect = uses
+    repo.live_paths_present.return_value = {"CMakeLists.txt"}
+    repo.live_paths_named.return_value = []
     with (
         patch("server.code.store.index.CodeRepo", return_value=repo),
         patch("server.code.domain.index.repos.configured_repos", return_value=[cfg]),
     ):
-        result = await crossref.run_pass()
-    assert (result.passes_run, written.get("crossref_commit")) == (1, a)
+        return await crossref.run_pass(), repo, sequential
+
+
+A, B = "a" * 40, "b" * 40
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("external", [True, False], ids=["shipped", "local"])
+@pytest.mark.parametrize("when", ["before", "during", "began-and-ended"])
+async def test_crossref_links_no_test_over_rows_of_two_commits(
+    tmp_path, external: bool, when: str
+) -> None:
+    """B's rows land in part under the head A, before the pass reads or while it does, or B
+    lands whole while it reads. The link holds at neither commit, so none is written and A is
+    not recorded. The next pass, with B landed, links and records B."""
+    cfg = repo_config(
+        org="o",
+        namespace="code-a",
+        scip_producer="clang" if not external else "",
+        git_dir=str(tmp_path / "bare.git"),
+        indexer="external" if external else "local",
+    )
+    begun = (
+        {"index_shipment_unfinished": "batch-b"} if external else {"commit_slice": f"{A}..{B}:1"}
+    )
+    landed = {
+        "git_head": B,
+        "index_shipment": "batch-b",
+        "index_shipment_unfinished": "",
+        "commit_slice": "",
+    }
+    state = {"git_head": A, **(begun if when == "before" else {})}
+    during = {"before": {}, "during": begun, "began-and-ended": landed}[when]
+    result, repo, _ = await _crossref_over(cfg, state, during)
+    assert result.errors == []
+    assert repo.write_crossref_links.await_count == 0
+    assert "crossref_commit" not in state
+    state.update(landed)
+    _, repo, _ = await _crossref_over(cfg, state)
+    assert repo.write_crossref_links.await_count == 1
+    assert state["crossref_commit"] == B
+
+
+@pytest.mark.asyncio
+async def test_crossref_reads_past_a_lagging_replica(tmp_path) -> None:
+    _, _, sequential = await _crossref_over(_cfg(tmp_path, "code-a"), {"git_head": A})
+    assert sequential and all(sequential)
+
+
+@pytest.mark.asyncio
+async def test_crossref_with_no_registration_records_no_head_that_moved() -> None:
+    """A half applied shipment may hold no registration yet: that is no answer for A."""
+    from server.code.domain.extract import crossref as extract
+
+    async def moved() -> bool:
+        return False
+
+    store = AsyncMock()
+    store.crossref_registrations.return_value = []
+    assert (await extract.run_crossref_pass(store, "o", "n", still=moved)).moved
 
 
 @pytest.mark.asyncio
