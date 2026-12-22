@@ -624,6 +624,15 @@ class SearchMixin(CodeRepoBase):
         # re-inserted key reads live, not its old tombstone)
         live = {(str(r["path"]), str(r["chunk_id"])) for r in tombs} & set(uniq)
         rows = await content_store.with_member_lines(self._ch, src, rows, model)
+        if src.shared:  # the store's order of equal distances is by its lines, not the branch's
+            rows.sort(
+                key=lambda r: (
+                    r["distance"],
+                    str(r["path"]),
+                    int(r["start_line"]),
+                    str(r["chunk_id"]),
+                )
+            )
         out: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
         for r in rows:

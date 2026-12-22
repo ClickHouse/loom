@@ -146,6 +146,26 @@ async def test_a_moved_chunk_moves_the_member_row_and_a_gone_one_leaves_the_bran
     )
 
 
+async def test_chunks_at_one_distance_answer_in_the_order_of_the_branchs_lines(
+    repo: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ns = "shared-ties"
+    monkeypatch.setitem(repos._content_stores, (ORG, ns), "crs-" + "7" * 24)
+    same = {"embedding": [1.0, 0.0, 1.0] + [0.0] * 3069}
+    first, other = (
+        {**_row(ns, 0, "a.py", 1, "alpha one"), **same},
+        {**_row(ns, 1, "a.py", 9, "beta two"), **same},
+    )
+    await write_chunk_rows(repo, ORG, ns, new=[first, other])
+    moved = CodeRepo.moved_of("code_chunks", first, start_line=20, end_line=22)
+    await write_chunk_rows(repo, ORG, ns, moved=[moved])
+    keys = [("a.py", first["chunk_id"]), ("a.py", other["chunk_id"])]
+
+    got = await repo.exact_rerank_by_ids(ORG, ns, MODEL, same["embedding"], keys, pool=1)
+
+    assert [r["start_line"] for r in got] == [9], "the line the branch holds, not the store's"
+
+
 async def test_the_search_legs_of_a_shared_branch_answer_in_its_namespace(repo: Any) -> None:
     rows = [_row("own3", i, "a.py", 1 + i * 5, t) for i, t in enumerate(["alpha one", "beta two"])]
     await repo.insert_rows("code_chunks", rows)
@@ -696,6 +716,8 @@ async def test_text_of_a_branch_being_erased_alone_does_not_reach_the_provider(
 
     assert embedder.sent == ["text of both"]
     assert call.embedded == 1 and result.rows_written == 1
+    # The command's page reads the stub again until it leaves it out: it is returned as left.
+    assert [r["content"] for r in call.unanswered] == ["text of a alone"]
 
 
 async def test_a_branch_erased_while_the_call_is_out_is_not_written_for(

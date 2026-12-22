@@ -16,7 +16,7 @@ from server.code.store.index import CodeRepo
 from server.code.store.index.content_store import write_chunk_rows
 from server.code.store.index.rows import build_row, version_now
 from server.core.errors import ValidationError
-from tests.integration.test_code_content_store_live import IDS, MODEL, ORG, _row
+from tests.integration.test_code_content_store_live import IDS, MODEL, ORG, _row, chunk_clone
 from tests.unit.code_fixtures import repo_config
 
 TAG = os.urandom(4).hex()
@@ -153,6 +153,58 @@ async def test_a_pin_whose_branch_was_removed_before_it_published_writes_no_row(
     assert written == []
 
 
+async def test_the_registry_row_a_pin_writes_is_newer_than_the_row_it_replaces(
+    pin_env: Any,
+) -> None:
+    """A clock behind the stored version still gives a version the registry keeps."""
+    import time
+
+    repo, cfg, written, monkeypatch = pin_env
+    ns = cfg.namespace
+    ahead = time.time_ns() + 10**12
+    monkeypatch.setattr(reg, "live_row", AsyncMock(return_value={**_live(ns), "version": ahead}))
+    await write_chunk_rows(repo, ORG, ns, new=[_row(ns, 0, "a.py", 1, "zero")])
+
+    await store_pin.pin(cfg)
+
+    assert [r["version"] for r in written] == [ahead + 1]
+
+
+async def test_the_copy_of_a_pin_that_failed_to_publish_is_not_sent_to_the_provider(
+    pin_env: Any,
+) -> None:
+    """The registry still names the store, so the branch's chunks are the store's: the stub the
+    pin copied under the branch's own name, once its last member row is retired, is no text to
+    embed."""
+    from server.code.store.index import CodeRepo
+    from server.embedding.embedder import get_embedder
+    from tests.integration.test_code_content_store_live import _Counting, _recover
+
+    repo, cfg, _written, mp = pin_env
+    ns = cfg.namespace
+    mp.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
+    stub = {**_row(ns, 0, "a.py", 1, "deleted text"), "embedding": [], "embedding_dim": 0}
+    await write_chunk_rows(repo, ORG, ns, new=[stub])
+
+    async def refused(self: Any, row: dict[str, Any]) -> None:
+        raise ValidationError("the registry refused the write", code="BUSY")
+
+    mp.setattr(CodeRepo, "insert_code_repo_row", refused)
+    with pytest.raises(ValidationError):
+        await store_pin.pin(cfg)
+    live = await repo.live_member_rows_for_path(ORG, ns, "a.py", MODEL)
+    await write_chunk_rows(
+        repo, ORG, ns, gone=[CodeRepo.tombstone_of("code_chunk_members", r) for r in live]
+    )
+    embedder = _Counting(get_embedder())
+
+    call, result = await _recover(repo, ns, embedder)
+
+    assert embedder.sent == [], "the branch's own copy is not where its chunks are"
+    assert call.embedded == 0 and result.rows_written == 0
+    assert len(call.unanswered) == 1, "the page the command reads leaves it out"
+
+
 async def test_a_pinned_branch_keeps_the_versions_of_its_rows(pin_env: Any) -> None:
     """A head the branch finished stays finished: the copied rows carry the member versions,
     which are older than the head's, not a version made at the pin."""
@@ -200,6 +252,46 @@ async def test_every_prefix_width_of_a_shared_table_is_filled_again(
         assert sorted(r["embedding_model"] for r in rows) == sorted(labels)
     finally:
         code_tables.reset()
+
+
+async def test_a_second_model_in_a_table_with_a_prefix_twin_keeps_its_rows(
+    pin_env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second model and a prefix twin of the served model share one three-wide table: the pin
+    copies the second model's rows and fills the twin."""
+    import json
+
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
+    repo, cfg, _written, mp = pin_env
+    ns = cfg.namespace
+    mp.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
+    twin = f"prefix:3:{MODEL}"
+    name = f"loom.code_chunks_mixed_{TAG}"
+    table = {"table": name, "dim": 3}
+    await chunk_clone(repo._ch, name, coded=False)
+    mp.setattr(settings, "code_vector_tables", json.dumps({"small": table, twin: table}))
+    code_tables.reset()
+    try:
+        small = {
+            **_row(ns, 1, "a.py", 1, "one"),
+            "embedding_model": "small",
+            "embedding": [1.0, 0.0, 0.0],
+            "embedding_dim": 3,
+        }
+        await write_chunk_rows(repo, ORG, ns, new=[_row(ns, 0, "a.py", 1, "zero"), small])
+        await store_pin.pin(cfg)
+        rows = await repo._ch.query_all(
+            f"SELECT embedding_model, count() AS n FROM {name} FINAL"
+            " WHERE org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL"
+            " GROUP BY embedding_model",
+            {"o": ORG, "n": ns},
+        )
+        assert {r["embedding_model"]: r["n"] for r in rows} == {"small": 1, twin: 1}
+    finally:
+        code_tables.reset()
+        await repo._ch.execute(f"DROP TABLE IF EXISTS {name}")
 
 
 async def test_an_index_with_rows_of_its_own_is_pinned_without_copying(pin_env: Any) -> None:

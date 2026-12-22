@@ -81,3 +81,14 @@ async def test_bad_policy_is_rejected_before_preflight(backend):
     preflight.assert_not_awaited()
     sources.assert_not_awaited()
     targets.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_switch_is_refused_while_a_shared_branch_names_chunks_of_the_store(backend):
+    *_, sources, targets = backend
+    ch = AsyncMock()
+    ch.query_one.return_value = {"n": 2}
+    with pytest.raises(ValueError, match="shared_branches_hold_chunks"):
+        await snapshot.snapshot_rebuild_manifest(uuid4(), "b" * 64, prefix_dimensions=(), ch=ch)
+    sources.assert_not_awaited()
+    targets.assert_not_awaited()

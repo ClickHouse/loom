@@ -1600,11 +1600,18 @@ async def test_a_removal_is_refused_while_the_index_is_being_copied_into_its_sto
         raise ValidationError("being copied into its repository's store", code="BUSY")
         yield
 
+    moved: list[str] = []
+
+    async def card(cfg: Any) -> None:
+        moved.append(cfg.namespace)
+
     monkeypatch.setattr(admin, "copy_claim", claimed)
+    monkeypatch.setattr(admin, "_take_back_card", card)
     with pytest.raises(ValidationError, match="being copied"):
         await admin.handle_code_repo_remove(
             CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
         )
+    assert moved == [], "the card stays where it is while the claim is held"
     assert plane.sagas == [] and not any("INSERT INTO loom.code_repos" in s for s in plane.executed)
 
 
@@ -1620,8 +1627,15 @@ async def test_remove_all_refuses_a_branch_that_is_being_copied_and_retires_the_
             raise ValidationError("being copied into its repository's store", code="BUSY")
         yield
 
+    moved: list[str] = []
+
+    async def card(cfg: Any) -> None:
+        moved.append(cfg.namespace)
+
     monkeypatch.setattr(admin, "copy_claim", claimed_in_part)
+    monkeypatch.setattr(admin, "_take_back_card", card)
     out = await admin.handle_code_repo_remove_all(_remove_all())
+    assert "code-widgets-1-2" not in moved, "the busy branch keeps its card"
 
     assert [(r.namespace, r.code) for r in out.refused] == [("code-widgets-1-2", "BUSY")]
     assert "being copied" in out.refused[0].message

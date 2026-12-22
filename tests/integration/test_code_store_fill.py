@@ -741,6 +741,38 @@ async def test_the_twins_are_filled_in_the_batch_before_the_marker_moves(
     assert rows[0]["n"] == 2
 
 
+async def test_a_second_model_sharing_a_table_with_a_prefix_twin_is_copied(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from server.core.vectors import code_tables
+    from server.settings import settings
+    from tests.integration.test_code_content_store_live import chunk_clone
+
+    repo, org, store, own, _entries = env
+    twin = f"prefix:3:{MODEL}"
+    name = f"loom.code_chunks_fillmix_{os.urandom(4).hex()}"
+    await chunk_clone(repo._ch, name, coded=False)
+    spec = {"table": name, "dim": 3}
+    monkeypatch.setattr(settings, "code_vector_tables", json.dumps({"small": spec, twin: spec}))
+    code_tables.reset()
+    try:
+        small = {**_own(org, "a.py", "g", "beta", model="small"), "embedding": [1.0, 0.0, 0.0]}
+        small["embedding_dim"] = 3
+        await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha"), small])
+        await store_fill.fill_when_owed(own, repo, pass_budget())
+        rows = await repo._ch.query_all(
+            f"SELECT embedding_model, count() AS n FROM {name} FINAL WHERE org = {{o:String}}"
+            " AND namespace = {s:String} AND tombstoned_at IS NULL GROUP BY embedding_model",
+            {"o": org, "s": store},
+        )
+        assert {r["embedding_model"]: r["n"] for r in rows} == {"small": 1, twin: 1}
+    finally:
+        code_tables.reset()
+        await repo._ch.execute(f"DROP TABLE IF EXISTS {name}")
+
+
 async def test_an_index_restricted_and_widened_again_is_held_in_the_store_again(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
