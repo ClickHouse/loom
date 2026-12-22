@@ -530,6 +530,8 @@ describe("Add repository — a checkout on a single-user server", () => {
     await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
     expect((await screen.findByRole("alert")).textContent).toBe(`Not accepted: ${sentence}.`);
     expect(tokenField()).toBeNull();
+    expect(screen.queryByRole("button", { name: /Add with token/ })).toBeNull();
+    expect(addButton()).toBeEnabled();
   });
 
   it("a checkout whose HEAD names no branch is refused in the server's words, with the Branch field to fill", async () => {
@@ -611,7 +613,8 @@ describe("Add repository — a checkout on a single-user server", () => {
     expect(vi.mocked(addCodeRepo).mock.calls[0][1]).toMatchObject({ repo: "acme/other", access_token: "github_pat_y" });
   });
 
-  // Remote to remote is as on any server: only a path ends the step.
+  // Pins what the dialog does between two remotes on any server, not what it should do: the
+  // kept step names a remote that was not asked, and the first remote's token goes to it.
   it("keeps a refused remote's token step and its token when the value becomes another remote", async () => {
     vi.mocked(remoteBranches).mockRejectedValue(refused("REMOTE_REFUSED", "no"));
     mount();

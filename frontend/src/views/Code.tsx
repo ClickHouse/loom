@@ -1595,8 +1595,8 @@ export function AddRepositoryDialog({
                     setRepo(v);
                     setRemote(null);
                     setPicked(new Set());
-                    // A path ends a token step a remote's refusal opened: `isPath` is of the value this change
-                    // replaces. Kept, its field would mount again at the next remote and take the focus.
+                    // A path ends a token step a remote's refusal opened: `isPath` is still the replaced
+                    // value's. Kept, its field would mount again at the next remote and take the focus.
                     if (tokenNeeded === "refused" && isPath) {
                       setTokenNeeded("no");
                       setToken("");
