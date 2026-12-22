@@ -375,7 +375,7 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_links", "DELETE FROM", "{table}"): 1,
         ("delete_after_graph", "DELETE FROM", "{table}"): 1,
         ("delete_derived", "DELETE FROM", "{table}"): 1,
-        ("_delete_suggestions", "DELETE FROM", "{table}"): 1,
+        ("delete_key_derived", "DELETE FROM", "{table}"): 2,
     },
     # The older versions of a hold released scrubbed, by literal (hold number, version).
     "server/knowledge/store/legal_holds.py": {

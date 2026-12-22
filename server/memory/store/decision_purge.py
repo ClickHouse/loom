@@ -3,29 +3,41 @@ every version and copy of the extractor's decisions, under every `memory_id` a k
 held, removed when the document they were mined from is removed for privacy, and for a
 provider's terms those of the rows any writer derived from such a decision.
 
-Each statement names its group's identity (agent, user and session: the extractor's is
-`lineage.EXTRACTOR_AGENT` with `'-'` and `'-'`), the group's literal keys, or every id the
-purge read for them, so a repeat is a no-op and nothing of another writer's goes.
+What a statement binds decides whose rows it reaches. Most name the group's identity
+(agent, user and session; the extractor's is `lineage.EXTRACTOR_AGENT` with `'-'` and
+`'-'`) and its literal keys, or every id the purge read for them, so a repeat is a no-op.
+A few tables name less of a writer: a long value's chunks, the reinforcement and entity
+vector rows go by agent, user and key, a transcript chunk's links by agent, session and
+key. The tables that name no writer go by key: the key links and graph rows only for the
+keys no other identity holds live, the cached answers and precedents citing a key, and in
+the derived purge the procedure runs, learning candidates and suggestions of a key it
+takes whole (every row there is one it purges). So the extractor's purge takes no row of
+another writer, and the derived purge none outside the rows it was given and their keys.
 `loom.memory_versions`, `entity_edge_rows` and `entity_triple_rows` carry projections, so
 they take a mutation (`ALTER TABLE ... DELETE`): sent only when the table holds a row of
 the group and has no unfinished mutation, never waited for; `residue` says when they are
-done. Every other table takes a lightweight delete waited for on every replica.
+done. Every other table takes a lightweight delete waited for on every replica. Every
+read decides what goes or whether it is gone: sequential, with the condition cache off.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
-from datetime import datetime
-from typing import Any, Final, Literal
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from typing import Any, Final, Literal, NamedTuple
 
 from server.core import ch_params
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
+from server.core.datetimes import as_aware_utc
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.vectors.index import state as index_state
+from server.memory.domain.delete_marks import CASCADE_PRIVACY_TRACE
 from server.memory.domain.lineage import CASCADE_ACTOR, EXTRACTOR_AGENT
 from server.memory.domain.search_types import SHARED_AGENT
+from server.memory.domain.set_chunk_session import set_chunk_session_id
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.memory.store.rows import IdentityKey
 
@@ -34,6 +46,20 @@ Identity = tuple[str, str, str]
 EXTRACTOR: Final[Identity] = (EXTRACTOR_AGENT, "-", "-")
 # The promoted row at a key (`loom.shared`), whose vectors carry this identity.
 SHARED: Final[Identity] = (SHARED_AGENT, "-", "-")
+
+
+# A row's write time when no write of it counts (`Held`).
+EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+class Held(NamedTuple):
+    """One writer's rows at a key as the derived purge finds them: the time of its last
+    write that is no other hand's delete (UTC; `EPOCH` when none is), and its newest
+    version's `memory_id` ('' for a promoted row ClickHouse alone holds)."""
+
+    written_at: datetime
+    memory_id: str
+
 
 # Every table that holds an extractor decision's text, a copy of it, or what opens it,
 # and how the purge removes it (tests/unit/test_decision_purge_coverage.py).
@@ -69,9 +95,11 @@ DECISION_PURGE_TABLES: Final = {
     "loom.memory_record_versions": "the same, every version",
     "loom.memory_record_fields": "by the record ids read first",
     "loom.memory_record_conflicts": "conflicts naming the ids",
-    "loom.memory_chunks": "a long value's chunks, by agent, user and parent_memory_key",
+    "loom.memory_chunks": (
+        "a long value's chunks: its memory.set session and parent key, by agent and user"
+    ),
     "loom.memory_doc_stats": "lexical statistics, by identity and key",
-    "loom.memory_reinforcement": "reinforcement rows, by identity and key",
+    "loom.memory_reinforcement": "reinforcement rows, by agent, user and key",
     "loom.entity_type_rows": "entity type rows, by memory_id",
     "loom.entity_edge_rows": "ALTER TABLE ... DELETE by memory_id (projection by_fact)",
     "loom.entity_triple_rows": "ALTER TABLE ... DELETE by memory_id (projection by_fact)",
@@ -150,23 +178,38 @@ DERIVED_PURGE_TABLES: Final = {
     "pg:loom.shared_current": "a promoted row's head, by its id, in delete_pg_memory_keys",
     "pg:loom.shared_sources": "the promoted head's sources (ON DELETE CASCADE)",
     "loom.memory_records": "the identity's records of the keys, any schema",
-    "loom.entity_vectors": "by the identity and key",
+    "loom.entity_vectors": "by the identity's agent and user and the key",
     "loom.shared": "the promoted row at the key, in the group of the shared identity",
     "loom.shared_versions": "the promoted row's history, as loom.shared",
-    "loom.memory_chunk_sources": "a long value's chunk sources, by agent, session and key",
+    "loom.memory_chunk_sources": (
+        "the transcript chunk links naming the key, by agent, session and key"
+    ),
     "loom.memory_user_corrections": "the corrections naming the identity and key",
     "loom.memory_suggestions": (
-        "every version of a suggestion naming the identity's row at a key, or a key at an end"
-        " or as its target, by fingerprint"
+        "every version of a suggestion of a purged row, or naming a key taken whole at an"
+        " end or as its target, by fingerprint"
     ),
     "loom.memory_suggestion_rejections": "the rejections of those suggestions, by fingerprint",
-    "loom.procedure_runs": "the run ledger of a procedure at the key",
-    "loom.learnings_queue": "the learning candidates at the key",
+    "loom.procedure_runs": "the run ledger of a procedure at a key taken whole",
+    "loom.learnings_queue": "the learning candidates at a key taken whole",
 }
-# Tables naming a memory by key or id that the derived purge leaves, and why: the
-# `NOT_PURGED` reasons that hold for any writer, and the lineage edges.
+# Tables naming a memory by key or id that the derived purge leaves, and why, for a row of
+# any writer.
 DERIVED_NOT_PURGED: Final = {
-    **{t: why for t, why in NOT_PURGED.items() if t not in DERIVED_PURGE_TABLES},
+    "loom.agent_events": "event log rows name a key or its hash, never a memory's text",
+    "loom.agent_events_private": "as agent_events: keys and hashes, never a memory's text",
+    "loom.delete_version_checks": "bookkeeping of a delete's check, keys only, TTL",
+    "loom.erasure_reversals": "an erasure's reversal record, keys only, TTL",
+    "loom.knowledge_suite_results": "a regression suite's record of a key, no memory text",
+    "loom.knowledge_suites": "a suite's definition names keys, no memory text",
+    "loom.llm_response_cache": "7-day TTL; never served after the evidence changes",
+    "loom.memory_code_link_queue": "a queue with a TTL, keys only",
+    "loom.memory_projection_failures": "operator queue with a TTL, keys only",
+    "loom.memory_suggestion_jobs": "a queue with a TTL, row ids only",
+    "loom.memory_served_daily": "usage counts by id, no content",
+    "loom.memory_usage_events": "usage events by id, no content",
+    "loom.memory_usage_totals": "usage totals by id, no content",
+    "loom.memory_webhook_outbox": "delivery queue with a TTL",
     "loom.decision_sources": (
         "a derived extractor decision's edges quote its own document; the cascade drops them"
         " once that document goes"
@@ -200,7 +243,8 @@ _RECORD_FIELDS: Final = (
 )
 _RECORD_TABLES: Final = ("loom.memory_record_versions", "loom.memory_records")
 # Each table a lightweight delete takes after the records, in order, with its rows of the
-# group. A long value's chunks carry the session of their `memory.set`, not the row's.
+# group. A long value's chunks carry the session of their `memory.set` (`memory.set:<key>`),
+# not the row's; a conversation's chunks that name the key as their parent stay.
 _DELETES: Final = (
     (
         "loom.memory_record_conflicts",
@@ -209,8 +253,8 @@ _DELETES: Final = (
     ),
     (
         "loom.memory_chunks",
-        _NS + " AND agent = {agent:String} AND user_id = {user:String}"
-        " AND parent_memory_key IN {keys:Array(String)}",
+        _NS + " AND session_id IN {sessions:Array(String)} AND agent = {agent:String}"
+        " AND user_id = {user:String} AND parent_memory_key IN {keys:Array(String)}",
     ),
     ("loom.memory_doc_stats", _MINE),
     (
@@ -253,29 +297,60 @@ GRAPH_PAIRS: Final = (
 )
 
 
-# The tables only a derived row fills, by its identity and key, or by the key alone where a
-# table names no writer: a procedure's runs and the learning candidates of the key.
+# The tables only a derived row fills, by its identity and key: a transcript chunk's links
+# (which name no user) and the corrections.
 _DERIVED_DELETES: Final = (
     (
         "loom.memory_chunk_sources",
         _NS + " AND agent = {agent:String} AND session_id = {session:String}" + _KEYS,
     ),
     ("loom.memory_user_corrections", _MINE),
-    ("loom.procedure_runs", _NS + _KEYS),
-    ("loom.learnings_queue", _NS + _KEYS),
 )
 # The promoted row at a key and its history, which the shared identity's group takes.
 _SHARED_TABLES: Final = ("loom.shared", "loom.shared_versions")
-# The suggestions naming a purged row: under its identity and key, or a purged key at an
-# end or as the target. No FINAL, so a match on any version counts.
+# The tables that name no writer, which the derived purge takes at a key it takes whole.
+_KEY_TABLES: Final = ("loom.procedure_runs", "loom.learnings_queue")
+# The suggestions at a key taken whole: of a row there, or naming it at an end or as the
+# target. No FINAL, so a match on any version counts.
+_SUGGESTIONS_AT: Final = (
+    f"SELECT DISTINCT fingerprint FROM loom.memory_suggestions WHERE {_NS}"
+    " AND (memory_key IN {keys:Array(String)} OR from_key IN {keys:Array(String)}"
+    " OR to_key IN {keys:Array(String)} OR target_key IN {keys:Array(String)})"
+)
+# The suggestions of a purged row at a key another row keeps.
 _SUGGESTIONS_OF: Final = (
     f"SELECT DISTINCT fingerprint FROM loom.memory_suggestions WHERE {_NS}"
-    " AND ((agent = {agent:String} AND user_id = {user:String}"
-    " AND session_id = {session:String} AND memory_key IN {keys:Array(String)})"
-    " OR from_key IN {keys:Array(String)} OR to_key IN {keys:Array(String)}"
-    " OR target_key IN {keys:Array(String)})"
+    " AND (agent, user_id, session_id, memory_key)"
+    " IN {rows:Array(Tuple(String, String, String, String))}"
 )
 _SUGGESTION_TABLES: Final = ("loom.memory_suggestions", "loom.memory_suggestion_rejections")
+# Every identity holding a row at the keys, the history included (no FINAL), so a row whose
+# head a purge deleted while its history is left is found again, and the promoted row at
+# each key. A row's `written_at` is its last write other than another hand's delete: the
+# cascade's own tombstone counts, so a row the cascade took out of reads stays found. A
+# promoted row's is its promotion's time, which a demote keeps.
+_IDENTITIES_AT: Final = (
+    "SELECT agent, user_id, session_id, memory_key,"
+    " maxIf(updated_at, tombstoned_at IS NULL OR startsWith(source_trace, {cascaded:String}))"
+    " AS written_at, argMax(toString(memory_id), version) AS memory_id FROM ("
+    "SELECT agent, user_id, session_id, memory_key, updated_at, tombstoned_at, source_trace,"
+    f" memory_id, version FROM loom.memory WHERE {_NS}{_KEYS} UNION ALL"
+    " SELECT agent, user_id, session_id, memory_key, updated_at, tombstoned_at, source_trace,"
+    f" memory_id, version FROM loom.memory_versions WHERE {_NS}{_KEYS})"
+    " GROUP BY agent, user_id, session_id, memory_key"
+    " UNION ALL SELECT {shared:String}, '-', '-', memory_key, max(promoted_at), '' FROM ("
+    f"SELECT memory_key, promoted_at FROM loom.shared WHERE {_NS}{_KEYS} UNION ALL"
+    f" SELECT memory_key, promoted_at FROM loom.shared_versions WHERE {_NS}{_KEYS})"
+    " GROUP BY memory_key"
+)
+
+
+@contextmanager
+def _deciding() -> Iterator[None]:
+    """A read whose answer decides what the purge deletes or whether a row is gone:
+    sequential, with the condition cache off."""
+    with sequential_reads(), decision_reads():
+        yield
 
 
 def _scope(
@@ -307,7 +382,7 @@ async def incarnations(
     """Every `memory_id` each key held in `loom.memory_versions`, every version read (no
     FINAL): a write over a tombstoned head draws a new id, so a key mined again after a
     retire has one per incarnation. Read with sequential consistency."""
-    with sequential_reads():
+    with _deciding():
         rows = await query_all_sliced(
             ch or _default_client(),
             "SELECT memory_key, groupUniqArray(toString(memory_id)) AS ids"
@@ -329,7 +404,7 @@ async def record_ids(
 ) -> dict[str, set[str]]:
     """The records of each key, every version, by record id: the extractor's decision
     records, or with `derived` the identity's of any schema."""
-    with sequential_reads():
+    with _deciding():
         rows = await query_all_sliced(
             ch or _default_client(),
             "SELECT memory_key, groupUniqArray(toString(record_id)) AS ids"
@@ -350,7 +425,7 @@ async def shared_keys(
     ch: _CHClient | None = None,
 ) -> set[str]:
     """Of `keys`, those another identity holds live: their links stay."""
-    with sequential_reads():
+    with _deciding():
         rows = await query_all_sliced(
             ch or _default_client(),
             f"SELECT DISTINCT memory_key FROM loom.memory FINAL WHERE {_NS}{_KEYS}"
@@ -364,32 +439,31 @@ async def shared_keys(
 
 async def identities_at(
     org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
-) -> list[IdentityKey]:
-    """Every identity holding a row at `keys` in `loom.memory`, a tombstone or an older
-    version included (no FINAL), and the shared identity at each key `loom.shared` holds:
-    one keyed statement a slice of the keys at a time, read with sequential consistency."""
-    with sequential_reads():
-        rows = await query_all_sliced(
-            ch or _default_client(),
-            f"SELECT DISTINCT agent, user_id, session_id, memory_key FROM loom.memory WHERE {_NS}"
-            f"{_KEYS} UNION DISTINCT SELECT {{shared:String}}, '-', '-', memory_key"
-            f" FROM loom.shared WHERE {_NS}{_KEYS}",
-            {"org": org, "ns": namespace, "shared": SHARED_AGENT, "keys": sorted(set(keys))},
-            "keys",
+) -> dict[IdentityKey, Held]:
+    """Every identity holding a row at `keys`, in `loom.memory` or its history, a tombstone
+    or an older version included, and the shared identity at each key `loom.shared` or its
+    history holds (`_IDENTITIES_AT`): one keyed statement a slice of the keys at a time."""
+    params = {
+        "org": org,
+        "ns": namespace,
+        "shared": SHARED_AGENT,
+        "cascaded": CASCADE_PRIVACY_TRACE,
+        "keys": sorted(set(keys)),
+    }
+    with _deciding():
+        rows = await query_all_sliced(ch or _default_client(), _IDENTITIES_AT, params, "keys")
+    out: dict[IdentityKey, Held] = {}
+    for r in rows:
+        ident = (
+            org,
+            namespace,
+            str(r["agent"]),
+            str(r["user_id"]),
+            str(r["session_id"]),
+            str(r["memory_key"]),
         )
-    return sorted(
-        {
-            (
-                org,
-                namespace,
-                str(r["agent"]),
-                str(r["user_id"]),
-                str(r["session_id"]),
-                str(r["memory_key"]),
-            )
-            for r in rows
-        }
-    )
+        out[ident] = Held(as_aware_utc(r["written_at"]), str(r["memory_id"]))
+    return out
 
 
 async def unfinished_mutations(
@@ -426,7 +500,7 @@ async def holds_rows(
     params = {**_scope(org, namespace, keys, identity), "ids": _all_ids(ids)}
     if table != "memory_versions" and not params["ids"]:
         return False
-    with sequential_reads():
+    with _deciding():
         return bool(await (ch or _default_client()).query_all(_HOLDS[table], params))
 
 
@@ -470,11 +544,13 @@ async def delete_rows(
     ch: _CHClient | None = None,
 ) -> int:
     """The lightweight deletes before the entity mutations: records (with `derived`, of
-    any schema), conflicts, chunks, statistics, reinforcement and entity type rows.
-    Answers the statements sent."""
+    any schema), conflicts, a long value's chunks, statistics, reinforcement and entity
+    type rows. Answers the statements sent."""
     client = ch or _default_client()
+    scope = _scope(org, namespace, keys, identity)
     params = {
-        **_scope(org, namespace, keys, identity),
+        **scope,
+        "sessions": [set_chunk_session_id(k) for k in scope["keys"]],
         "ids": _all_ids(ids),
         "record_ids": sorted(records),
     }
@@ -527,7 +603,7 @@ async def graph_owned_only(
     _, links, cols = pair
     if not keys:
         return []
-    with sequential_reads():
+    with _deciding():
         rows = await (ch or _default_client()).query_all(
             f"SELECT cityHash64(namespace, {cols}) AS h FROM {links} FINAL WHERE {_NS}"
             f" AND ({cols}) IN (SELECT {cols} FROM {links} WHERE {_NS}"
@@ -625,34 +701,71 @@ async def delete_derived(
     identity: Identity,
     ch: _CHClient | None = None,
 ) -> int:
-    """The tables only a derived row fills: for the shared identity the promoted rows of
-    the keys and their history, for any other its chunk sources and corrections and the
-    keys' procedure runs and learning candidates; for either, every version of each
-    suggestion naming the row and the rejections of those suggestions. Answers the
-    statements sent."""
+    """The tables only a derived row fills, by its identity and the keys: for the shared
+    identity the promoted rows of the keys and their history, for any other its transcript
+    chunk links and corrections. Answers the statements sent."""
     client = ch or _default_client()
     params = _scope(org, namespace, keys, identity)
     deletes = [(t, _NS + _KEYS) for t in _SHARED_TABLES] if identity == SHARED else _DERIVED_DELETES
     for table, where in deletes:
         await client.execute(f"DELETE FROM {table} WHERE {where}{_SYNC}", params)
-    return len(deletes) + await _delete_suggestions(client, params)
+    return len(deletes)
 
 
-async def _delete_suggestions(client: _CHClient, params: dict[str, Any]) -> int:
-    """Every version of each suggestion `_SUGGESTIONS_OF` finds, and its rejections, by
-    fingerprint: a version names only the row of its own write, so deleting the matching
-    versions alone would let FINAL serve an older one again. Answers the statements sent."""
-    with sequential_reads():
-        found = await query_all_sliced(client, _SUGGESTIONS_OF, params, "keys")
+async def suggestion_prints(
+    org: str,
+    namespace: str,
+    whole: Sequence[str],
+    rows: Sequence[tuple[str, str, str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The fingerprints of the suggestions at a key of `whole` (`_SUGGESTIONS_AT`) and of
+    the rows `(agent, user_id, session_id, memory_key)` at other keys (`_SUGGESTIONS_OF`),
+    any version matching: each one scan of the namespace's suggestions a slice."""
+    client = ch or _default_client()
+    scope = {"org": org, "ns": namespace}
+    with _deciding():
+        found = await query_all_sliced(
+            client, _SUGGESTIONS_AT, {**scope, "keys": sorted(set(whole))}, "keys"
+        )
+        found += await query_all_sliced(
+            client, _SUGGESTIONS_OF, {**scope, "rows": sorted(set(rows))}, "rows"
+        )
     # A FixedString is read as bytes, whose str() would bind its repr.
-    prints = sorted({hash_text(r["fingerprint"]) for r in found})
+    return sorted({hash_text(r["fingerprint"]) for r in found})
+
+
+async def delete_key_derived(
+    org: str,
+    namespace: str,
+    whole: Sequence[str],
+    rows: Sequence[tuple[str, str, str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Once a derived purge call, before its groups: the tables that name no writer at the
+    keys of `whole`, every row of which the call purges, and every version of each
+    suggestion `suggestion_prints` finds, with its rejections, by fingerprint (a version
+    names only the row of its own write, so deleting the matching versions alone would let
+    FINAL serve an older one again). Answers the statements sent."""
+    client = ch or _default_client()
+    keys = sorted(set(whole))
     sent = 0
+    if keys:
+        for table in _KEY_TABLES:
+            await client.execute(
+                f"DELETE FROM {table} WHERE {_NS}{_KEYS}{_SYNC}",
+                {"org": org, "ns": namespace, "keys": keys},
+            )
+            sent += 1
+    prints = await suggestion_prints(org, namespace, keys, rows, ch=client)
     for part in ch_params.chunks(prints):
         for table in _SUGGESTION_TABLES:
             await client.execute(
                 f"DELETE FROM {table} WHERE {_NS}"
                 f" AND fingerprint IN {{prints:Array(FixedString(64))}}{_SYNC}",
-                {"org": params["org"], "ns": params["ns"], "prints": part},
+                {"org": org, "ns": namespace, "prints": part},
             )
             sent += 1
     return sent
@@ -691,7 +804,7 @@ async def residue(
     by_key = [("loom.memory", _MINE), ("loom.memory_versions", _MINE)]
     if identity == SHARED:
         by_key += [(t, _NS + _KEYS) for t in _SHARED_TABLES]
-    with sequential_reads():
+    with _deciding():
         for table, where in by_key:
             for r in await client.query_all(
                 f"SELECT memory_key, count() AS n FROM {table} WHERE {where} GROUP BY memory_key",
@@ -723,7 +836,7 @@ async def rows_left(
     client = ch or _default_client()
     params = _scope(org, namespace, keys)
     out: dict[str, int] = {}
-    with sequential_reads():
+    with _deciding():
         for table in RESIDUE_TABLES:
             r = await client.query_one(f"SELECT count() AS n FROM {table} WHERE {_MINE}", params)
             if n := int((r or {}).get("n") or 0):

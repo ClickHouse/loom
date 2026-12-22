@@ -78,6 +78,7 @@ from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
 from server.memory.app import decision_people_read, decision_versions_read
 from server.memory.store import MemoryRow, entity_records, history
+from server.memory.store import decision_purge as decision_purge_store
 
 OFF = {"use_query_condition_cache": 0}
 # Kept before the unit suite's stand-in replaces it for every read of withheld sources.
@@ -433,8 +434,20 @@ async def _deleted_item_retraction(client: _SettingsRecorder) -> None:
     await item_links_write._retract("acme", "docs", [gone], item_links_write.EVERY_ASSERTER)
 
 
+async def _decision_purge_reads(client: _SettingsRecorder) -> None:
+    """The decision purge's reads: the rows derived from a decision a provider's terms
+    purge, the suggestions it deletes, and its residue check."""
+    c: Any = client
+    await decision_purge_store.identities_at("acme", "team", ["note:a"], ch=c)
+    await decision_purge_store.suggestion_prints(
+        "acme", "team", ["note:a"], [("agent-x", "u1", "s1", "note:b")], ch=c
+    )
+    await decision_purge_store.residue("acme", "team", ["note:a"], {"note:a": {"m1"}}, ch=c)
+
+
 # Each decision funnel, driven against the recording client.
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
+    "decision purge reads": _decision_purge_reads,
     "erasure residue census": lambda c: census.residue_census(
         "acme",
         "user_id",

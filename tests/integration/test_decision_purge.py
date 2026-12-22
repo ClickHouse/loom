@@ -2,7 +2,9 @@
 under every `memory_id` its key held, its edges are written `deleted` only once nothing
 of it reads, and the other decision of the document stays. The rows derived from a
 decision a provider's terms purge leave every table under each writer's identity, the
-promoted row included, and another row of the namespace stays.
+promoted row included, and another row of the namespace and a conversation's chunk
+naming a derived key stay; the cascade takes them out of every read first, finds them
+again through their history across passes, and purges the decision last.
 
 A defect these fail on: a statement of `DECISION_PURGE_TABLES` the table refuses, an id
 of an earlier incarnation left in a table, an edge written `deleted` while a row of its
@@ -14,6 +16,8 @@ and content keys, and the evidence the purge keeps (the `integration-postgres` j
 from __future__ import annotations
 
 import asyncio
+import hashlib
+from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -32,6 +36,7 @@ from tests.integration._resources import unique_org
 pytestmark = pytest.mark.asyncio
 
 URI = "design/storage.md"
+_VECTOR = [1.0] + [0.0] * 3071
 
 
 @pytest.fixture
@@ -440,23 +445,63 @@ async def _derived_left(org: str, ns: str, keys: list[str]) -> dict[str, int]:
     return out
 
 
-async def test_the_rows_derived_from_a_decision_leave_every_table(org: str) -> None:
-    """Every identity at the derived keys is found, the promoted row's included, and
-    purged until each reads clean; nothing of them is left, under either authority, and
-    the namespace's other row keeps its head."""
-    from server.memory.domain.search_types import SHARED_AGENT
+async def _conversation_chunk(org: str, ns: str, parent: str) -> str:
+    """A conversation's chunk that names `parent` as its parent key, under the person's
+    identity and a session of its own; its content."""
+    content = f"a conversation turn about {parent}"
+    await get_client().insert(
+        "loom.memory_chunks",
+        [
+            {
+                "org": org,
+                "namespace": ns,
+                "agent": "agent-x",
+                "user_id": "u1",
+                "session_id": "conversation-1",
+                "chunk_index": 0,
+                "content_sha256": hashlib.sha256(content.encode()).hexdigest(),
+                "content": content,
+                "parent_memory_key": parent,
+                "embedding_model": "fixture-model",
+                "embedding_dim": len(_VECTOR),
+                "embedding": _VECTOR,
+            }
+        ],
+    )
+    return content
 
-    ns = "derived"
-    await _write_derived(org, ns)
+
+async def _chunk_left(org: str, content: str) -> int:
+    return await _count(
+        "loom.memory_chunks",
+        "org = {org:String} AND content = {c:String}",
+        {"org": org, "c": content},
+    )
+
+
+async def _settle_jobs(org: str) -> None:
+    """Under the Postgres authority, the org's finished jobs as if they ended longer ago
+    than a send of them can land, so a purge has no lease of them to wait out inside its
+    fence: what a later pass of the cascade meets."""
     if pg.enabled():
-        # The cascade reaches a derived row a pass after its promotion: the publish job that
-        # carried its ids ended longer ago than a send of it can land, so the purge has no
-        # lease of it to wait out inside the fence.
         await pg.execute(
             "UPDATE loom.jobs SET lease_until = now() - interval '1 hour',"
             " finished_at = now() - interval '1 hour' WHERE org = $1 AND state = 'done'",
             org,
         )
+
+
+async def test_the_rows_derived_from_a_decision_leave_every_table(org: str) -> None:
+    """Every identity at the derived keys is found, the promoted row's included, and
+    purged until each reads clean; nothing of them is left, under either authority, and
+    the namespace's other row and a conversation's chunk naming a derived key stay."""
+    from server.memory.domain.search_types import SHARED_AGENT
+
+    ns = "derived"
+    await _write_derived(org, ns)
+    chunk = await _conversation_chunk(org, ns, "note:p")
+    # The cascade reaches a derived row a pass after its promotion.
+    await _settle_jobs(org)
     found = await decision_purge.derived_identities(org, ns, DERIVED_KEYS)
     assert set(found) == {
         (org, ns, "agent-x", "u1", "s1", "note:p"),
@@ -467,12 +512,132 @@ async def test_the_rows_derived_from_a_decision_leave_every_table(org: str) -> N
     left = set(found)
     for _ in range(60):
         left -= await decision_purge.purge_derived(
-            org, sorted(left), cause="rolling_expired", pass_id="p_dd", due_by=datetime.now(UTC)
+            org,
+            ns,
+            sorted(left),
+            whole=set(DERIVED_KEYS),
+            cause="rolling_expired",
+            pass_id="p_dd",
+            due_by=datetime.now(UTC),
         )
         if not left:
             break
         await asyncio.sleep(0.5)
     assert not left
-    assert await _derived_left(org, ns, DERIVED_KEYS) == {}
-    assert await decision_purge.derived_identities(org, ns, DERIVED_KEYS) == []
+    assert await _derived_left(org, ns, DERIVED_KEYS) == {"loom.memory_chunks": 1}
+    assert await _chunk_left(org, chunk) == 1
+    assert await decision_purge.derived_identities(org, ns, DERIVED_KEYS) == {}
+    assert await _derived_left(org, ns, ["note:kept"])
+
+
+async def _link(org: str, ns: str, from_keys: Sequence[str], to_key: str) -> None:
+    """A person declares each of `from_keys` derived from `to_key`."""
+    from server.memory.api.models_graph import MemoryLinkInput
+    from server.memory.app.ops import handle_memory_link
+
+    with lineage.as_person(org, [ns], "ana@example.com"):
+        for from_key in from_keys:
+            await handle_memory_link(
+                MemoryLinkInput(
+                    org=org,
+                    namespace=ns,
+                    from_key=from_key,
+                    to_key=to_key,
+                    relation="derived_from",
+                )
+            )
+
+
+async def _readable(org: str, ns: str, identities: Sequence[Any]) -> list[Any]:
+    """Of `identities`, the rows whose head still reads live: a memory head or a promoted
+    row."""
+    from server.memory.store import memory_rows_by_identity_keys
+    from server.memory.store import shared as shared_repo
+    from server.memory.store.decision_purge import SHARED
+
+    own = [i for i in identities if i[2:5] != SHARED]
+    heads = await memory_rows_by_identity_keys(own, sequential=True, include_tombstoned=True)
+    live = [i for i, head in heads.items() if head.tombstoned_at is None]
+    for i in identities:
+        if i[2:5] == SHARED:
+            row = await shared_repo.fetch_shared(org, ns, i[5])
+            if row is not None and row["tombstoned_at"] is None:
+                live.append(i)
+    return live
+
+
+async def test_a_terms_removal_purges_what_was_derived_from_its_decision_first(
+    org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document removed for a provider's terms: a person's row, an agent's row and its
+    promoted copy, each declared derived from one of its decisions, leave every read
+    before their purge. While the history's mutation is held back the first pass leaves
+    them unconfirmed, the decision waits, and the next passes find them again through
+    their history alone; the decision is purged once they are gone. The namespace's other
+    row and a conversation's chunk naming a derived key stay."""
+    from server.memory.app import decision_cascade
+    from server.memory.store import decision_purge as store
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "decision_cascade_enabled", True)
+    ns = "terms"
+    await lineage.add(org, ns, URI)
+    decision = sorted(await lineage.mine(org, ns, URI))[0]
+    decision_id = (await lineage.rows(org, ns))[decision]["memory_id"]
+    await _write_derived(org, ns)
+    await _link(org, ns, DERIVED_KEYS, decision)
+    chunk = await _conversation_chunk(org, ns, "note:p")
+    await lineage.privacy_remove(org, ns, URI, cause="rolling_expired")
+
+    held = True
+    unfinished = store.unfinished_mutations
+
+    async def holding(*, tables: Sequence[str] = store.MUTATION_TABLES, ch: Any = None) -> Any:
+        running = await unfinished(tables=tables, ch=ch)
+        if held and "memory_versions" in tables:
+            running["memory_versions"] = max(1, running.get("memory_versions", 0))
+        return running
+
+    live: list[list[Any]] = []
+    purge = decision_purge.purge_derived
+
+    async def checked(org_: str, ns_: str, identities: Any, **kw: Any) -> Any:
+        live.append(await _readable(org_, ns_, identities))
+        return await purge(org_, ns_, identities, **kw)
+
+    monkeypatch.setattr(store, "unfinished_mutations", holding)
+    monkeypatch.setattr(decision_purge, "purge_derived", checked)
+
+    async def cascade() -> Counter[str]:
+        await _settle_jobs(org)
+        await lineage.projected(org, ns)
+        counts: Counter[str] = Counter()
+        await decision_cascade.cascade_namespace(org, ns, [ns], counts)
+        return counts
+
+    first = await cascade()
+    assert first["derived_deleted"] < 3
+    assert {e["state"] for e in await lineage.edges(org, memory_key=decision)} != {"deleted"}
+    heads = await _count(
+        "loom.memory",
+        "org = {org:String} AND namespace = {ns:String} AND memory_key IN {keys:Array(String)}",
+        {"org": org, "ns": ns, "keys": ["note:p", "note:x"]},
+    )
+    assert heads == 0
+    again = await decision_purge.derived_identities(org, ns, DERIVED_KEYS)
+    assert {i[5] for i in again} >= {"note:p", "note:x"}
+
+    held = False
+    purged = first["derived_deleted"]
+    for _ in range(60):
+        purged += (await cascade())["derived_deleted"]
+        if {e["state"] for e in await lineage.edges(org, memory_key=decision)} == {"deleted"}:
+            break
+        await asyncio.sleep(0.5)
+    assert {e["state"] for e in await lineage.edges(org, memory_key=decision)} == {"deleted"}
+    assert purged == 3
+    assert live and all(rows == [] for rows in live)
+    assert await _derived_left(org, ns, DERIVED_KEYS) == {"loom.memory_chunks": 1}
+    assert await _chunk_left(org, chunk) == 1
+    assert await _ids_left(org, ns, decision, [decision_id]) == {}
     assert await _derived_left(org, ns, ["note:kept"])

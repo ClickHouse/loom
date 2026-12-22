@@ -68,6 +68,7 @@ from server.core.seal import SEALED
 from server.identity.domain.read_scope import ReadFilters, pg_scope_and
 from server.memory.domain import lock as _lock
 from server.memory.domain.admission import admit
+from server.memory.domain.delete_marks import CASCADE_PRIVACY_TRACE
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row, typed_over
 from server.memory.domain.memory_types import KIND_TYPES, is_embedded, is_namespace_definition
 from server.memory.domain.pg_followers import (
@@ -5223,20 +5224,35 @@ def _pairs_where(alias: str) -> str:
 
 async def identities_at_keys(
     org: str, namespace: str, keys: Sequence[str]
-) -> list[tuple[str, str, str, str]]:
-    """(agent, user_id, session_id, memory_key) of every head at `keys` in `namespace`, a
-    deleted one too; one statement on `memory_current_by_key`."""
+) -> list[tuple[str, str, str, str, datetime | None, str]]:
+    """(agent, user_id, session_id, memory_key, written_at, memory_id) of every head at
+    `keys` in `namespace`, a deleted one too; one statement on `memory_current_by_key`.
+    `written_at` is the head's write time, None for another hand's delete: the decision
+    cascade's own privacy tombstone counts (`delete_marks.CASCADE_PRIVACY_TRACE`)."""
     named = sorted({k for k in keys if not pg.unstorable_key([org, namespace, k])})
     if not named:
         return []
     rows = await pg.fetch(
-        "SELECT agent, user_id, session_id, memory_key FROM loom.memory_current "
+        "SELECT agent, user_id, session_id, memory_key, memory_id::text AS memory_id, "
+        "CASE WHEN row->>'tombstoned_at' IS NULL OR starts_with(row->>'source_trace', $4) "
+        "THEN (row->>'updated_at')::timestamp END AS written_at FROM loom.memory_current "
         "WHERE org = $1 AND namespace = $2 AND memory_key = ANY($3::text[])",
         org,
         namespace,
         named,
+        CASCADE_PRIVACY_TRACE,
     )
-    return [(r["agent"], r["user_id"], r["session_id"], r["memory_key"]) for r in rows]
+    return [
+        (
+            r["agent"],
+            r["user_id"],
+            r["session_id"],
+            r["memory_key"],
+            r["written_at"],
+            r["memory_id"],
+        )
+        for r in rows
+    ]
 
 
 async def delete_pg_memory_keys(

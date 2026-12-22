@@ -424,26 +424,49 @@ other privacy cause purges the extractor's decisions only.
 
 - **Which edges.** The live edges into the decision's key (`operator_edges.edges_into`)
   are read, and each counted `derived_from` edge is followed (`upstream.counted`: not
-  tombstoned and not a run's reflection), unless its `from_key` is a key of the batch,
-  which the cascade decides itself. A `depends_on` edge is not followed, nor an edge
-  into a derived row: what was derived from a derived row is its own writer's business.
+  tombstoned and not a run's reflection), a key of the batch included. A `depends_on`
+  edge is not followed, nor an edge into a derived row: what was derived from a derived
+  row is its own writer's business.
 - **Only this decision's.** A decision key is logical, so an edge declared before the
   decision's head was created (compared in whole seconds, an edge's write time) was
-  derived from an earlier decision at the key and is not followed. A key whose head the
-  batch did not read follows no edge: either its purge deleted the head, which it starts
-  only once the derived rows are gone (a retry), or another removal took the head first
-  and left what was derived from it.
-- **Which rows.** Every identity holding a row at a followed `from_key`: the rows of
-  `loom.memory`, a tombstone or an older version included, the namespace's promoted row
-  at the key, and under Postgres the authority's memory and shared heads. Each live one
-  first leaves every read: a memory head by the cascade's tombstone, a promoted row by a
-  demote under the cascade's actor. `decision_purge.purge_derived` then removes them
-  ([the decision purge](#the-decision-purge)).
+  derived from an earlier decision at the key and is not followed, and at a followed key
+  only a writer whose rows were written since the head was created is derived: its last
+  write that is no other hand's delete (the cascade's own privacy tombstone counts), or
+  for a promoted row its last promotion. A key whose head the batch did not read follows
+  no edge: either its purge deleted the head, which it starts only once the derived rows
+  are gone (a retry), or another removal took the head first and left what was derived
+  from it.
+- **Which rows.** Every identity holding a row at a followed `from_key`, found in
+  `loom.memory` and `loom.memory_versions` (a tombstone, an older version and a row whose
+  heads an earlier pass already removed included), the namespace's promoted row at the
+  key with its history, and under Postgres the authority's memory and shared heads. The
+  extractor's row at a key the same call purges is that decision's own and is left to
+  it. Each live row first leaves every read: a memory head by the cascade's tombstone, a
+  promoted row by a demote under the cascade's actor. `decision_purge.purge_derived` then
+  removes them ([the decision purge](#the-decision-purge)). A key is taken whole when
+  every row found there is derived; only such a key loses the tables that name no
+  writer.
+- **Another terms decision.** An extractor decision found as a derived row whose own
+  edges carry a terms mark that no delete has acted on yet is left to its own cascade,
+  which purges what was derived from it first; the decision derived from it waits for
+  it. A keep clears the mark, so no decision waits on one for good.
 - **Order.** The decision is purged only once every row derived from it is confirmed
-  gone; a row left keeps the decision for the next pass, which reads its edges again.
-  Each confirmed row gets its own audit subject: its `memory_id` (for a promoted row,
-  the id it was promoted from), action `deleted`, reason `derived_from:<cause>`, and the
-  hash of the decision's first gone document.
+  gone; a row left keeps the decision for the next pass, which reads its edges and the
+  history again. Each confirmed row gets its own audit subject: its `memory_id` (for a
+  promoted row, the id it was promoted from, left out when no source row was read),
+  action `deleted`, reason `derived_from:<cause>`, and the hash of the decision's first
+  gone document.
+- **Cost and failures.** A pass purges at most 50 writers' groups of derived rows
+  (`DERIVED_GROUPS_PER_PASS`); the rest wait with their decisions. The suggestions and the
+  key tables go once per call, and the pass's stop is checked between groups. A row whose
+  tombstone or demote is contended waits quietly for the next pass, and one whose step
+  or group fails is logged and noted without keeping the other rows back.
+- **Reach.** An edge names keys, not identities: a writer allowed `memory.link` in the
+  namespace can declare another writer's key derived from a decision, and that writer's
+  rows written since the decision's head was created are then purged with it. And an
+  extractor decision found as a derived row while its own removal for a provider's terms
+  is not yet marked is purged as a plain derived row, so the rows derived from it are
+  left to their writers.
 - **Rolling upgrades.** The step writes no new shape, so it needs no fleet gate and runs
   from the build that ships it. A build without it purges a terms decision's own rows
   only, and nothing looks for the rows derived from a decision purged that way: the
@@ -763,16 +786,30 @@ unfinished mutations.
 
 `decision_purge.purge_derived` removes the rows derived from a decision a provider's
 terms delete ([terms causes](#terms-causes)) by the same steps, one identity's keys a
-group, over `DERIVED_PURGE_TABLES`. Every statement binds the group's agent, user and
-session; its records are of any schema, and under Postgres its record heads are the
-identity's. The group of a promoted row (identity `_shared`, `-`, `-`) also takes the
-authority's shared head by its own id, `loom.shared` and its history; any other group
-its chunk sources and corrections, and the key's procedure runs and learning
-candidates. Both take every version of a suggestion naming the row, or naming its key at
-either end or as the target, and that suggestion's rejections, by fingerprint. It
-writes no lineage edge, and under Postgres rewrites no key partition: the decision purge
-that follows rewrites it before any edge reads `deleted`. Its residue check alone
-confirms a row.
+group, over `DERIVED_PURGE_TABLES`. What each statement binds decides whose rows it
+reaches:
+
+- the group's agent, user and session and its keys, or the ids read for them: the heads,
+  history, embeddings, records (of any schema; under Postgres the identity's record
+  heads), conflicts, document statistics, entity rows, by-id references, proposals and
+  corrections;
+- agent, user and key: a long value's chunks (with the session of its `memory.set`,
+  `memory.set:<key>`, so a conversation's chunk naming the key as its parent stays), the
+  reinforcement rows and the entity vectors; agent, session and key: a transcript chunk's
+  links;
+- the key alone, for a promoted row (identity `_shared`, `-`, `-`): `loom.shared` and its
+  history, and under Postgres the authority's shared head by its own id;
+- the key alone where no writer is named: the key links and graph rows for the keys no
+  other identity holds live, and the cached answers and precedents citing a key. Once a
+  call, before its groups, the procedure runs and learning candidates of a key taken
+  whole (every row found there is one the call purges), and every version of a
+  suggestion of a purged row, or naming a key taken whole at either end or as the
+  target, with that suggestion's rejections, by fingerprint.
+
+It writes no lineage edge, and under Postgres rewrites no key partition: the decision
+purge that follows rewrites it before any edge reads `deleted`. Its residue check alone
+confirms a row. Its reads run as the extractor's do: sequential, with the condition
+cache off.
 `DERIVED_NOT_PURGED` names the tables it leaves and why.
 
 ### Restore

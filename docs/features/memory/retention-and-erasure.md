@@ -141,6 +141,11 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   then stays while its document is gone. A decision whose document was removed for
   privacy is purged, every version and copy, and cannot be restored
   ([decision lineage](../../architecture/decision-lineage.md#the-cascade)).
+- When a provider's terms end a source's text, the rows of any writer at a key declared
+  `derived_from` such a decision, written since it was mined, are first taken out of
+  every read, then purged the same way before the decision itself, the promoted row at
+  their key included; they cannot be restored either
+  ([terms causes](../../architecture/decision-lineage.md#terms-causes)).
 
 To remove the bytes, use an [erasure](#erasure). To strip one value but keep the row and
 audit trail, use [`memory.redact`](./history-and-provenance.md#scrubbing-history-memoryredact).
