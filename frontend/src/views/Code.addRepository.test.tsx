@@ -468,7 +468,7 @@ describe("Add repository — a checkout on a single-user server", () => {
     // The server registers a path with approval under either choice: Open promises no
     // instant join, and Restricted says what it adds.
     expect(screen.getByRole("radio", { name: "Open" })).toHaveAccessibleDescription(
-      "A checkout on this machine always needs approval: a maintainer approves each reader, and nobody joins at once.",
+      "A checkout on this machine starts with approval: a maintainer approves each reader, and nobody joins at once.",
     );
     expect(screen.getByRole("radio", { name: "Restricted" })).toHaveAccessibleDescription(
       "A maintainer approves each reader here too. Restricted adds that a reader's token must name the index, and that it is never open to the whole org.",
@@ -603,6 +603,24 @@ describe("Add repository — a checkout on a single-user server", () => {
     await waitFor(() => expect(remoteBranches).toHaveBeenLastCalledWith("dev", "acme/other", "", ""));
     // Refused again, the step opens with an empty field.
     expect(await screen.findByLabelText("Access token")).toHaveValue("");
+    // The remote's token goes with its add: only a path is sent without one.
+    vi.mocked(addCodeRepo).mockResolvedValueOnce(added());
+    fireEvent.change(screen.getByLabelText("Access token"), { target: { value: "github_pat_y" } });
+    fireEvent.click(screen.getByRole("button", { name: /Add with token/ }));
+    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(addCodeRepo).mock.calls[0][1]).toMatchObject({ repo: "acme/other", access_token: "github_pat_y" });
+  });
+
+  // Remote to remote is as on any server: only a path ends the step.
+  it("keeps a refused remote's token step and its token when the value becomes another remote", async () => {
+    vi.mocked(remoteBranches).mockRejectedValue(refused("REMOTE_REFUSED", "no"));
+    mount();
+    await fillRepo("acme/private");
+    fireEvent.click(findBranches());
+    fireEvent.change(await screen.findByLabelText("Access token"), { target: { value: "github_pat_x" } });
+    await fillRepo("acme/other");
+    expect(tokenField()).toHaveValue("github_pat_x");
+    expect(screen.getByRole("button", { name: /Add with token/ })).toBeEnabled();
   });
 
   // Typed, as a person does it: the keys after the one that makes the value a remote again
@@ -682,7 +700,7 @@ describe("Add repository — a checkout on a single-user server", () => {
     expect(vi.mocked(addCodeRepo).mock.calls[0][1]).toMatchObject({ repo: PATH, branch: "main", access_token: "" });
   });
 
-  it("searches a long branch list of a path as its branches, with no remote named", async () => {
+  it("searches a long branch list of a path as its branches, and a remote's as the remote", async () => {
     vi.mocked(remoteBranches).mockResolvedValue({ ...LOCAL, total: 300, matched: 300, truncated: true });
     mount();
     await fillRepo(PATH);

@@ -1595,8 +1595,8 @@ export function AddRepositoryDialog({
                     setRepo(v);
                     setRemote(null);
                     setPicked(new Set());
-                    // A path ends a token step that a remote's refusal opened. Kept, its field
-                    // would mount again at the next remote's first keystroke and take the focus.
+                    // A path ends a token step a remote's refusal opened: `isPath` is of the value this change
+                    // replaces. Kept, its field would mount again at the next remote and take the focus.
                     if (tokenNeeded === "refused" && isPath) {
                       setTokenNeeded("no");
                       setToken("");
@@ -1805,13 +1805,13 @@ export function AddRepositoryDialog({
             value={rule}
             onChange={setRule}
             options={[
-              // The server registers a path with approval whatever the form sends, so for one
+              // The server registers a path with approval whatever the form sends, so at the add
               // the two choices differ only in the restriction.
               {
                 value: "open",
                 label: "Open",
                 hint: isPath
-                  ? "A checkout on this machine always needs approval: a maintainer approves each reader, and nobody joins at once."
+                  ? "A checkout on this machine starts with approval: a maintainer approves each reader, and nobody joins at once."
                   : "Anyone in the org joins as a reader at once.",
               },
               {
