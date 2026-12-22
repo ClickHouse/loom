@@ -1,4 +1,4 @@
-// The words of the Audit log's Events tab: its filters, its counts and its notices.
+// The words of the Audit log: the Events tab's filters, counts and notices, then the Reads tab's.
 
 /** The periods the list reads, newest events first; the first is the default. The value is
  *  the number of days, as the address holds it. */
@@ -51,3 +51,78 @@ export const REQUEST = "Request";
 export const COPY = "Copy";
 export const COPY_REQUEST_ID = "Copy the request id";
 export const NAMESPACE = "Namespace";
+
+// ===== Reads: the read receipts of the namespaces the reader administers =====
+
+export const READS_TABLE = "Read receipts";
+export const READS_FILTERS = "Filter read receipts";
+export const READS_PAGES = "Read receipt pages";
+export const NAMESPACE_FILTER = "Namespace";
+export const EVERY_NAMESPACE = "Every namespace I administer";
+export const READER = "Reader (exact principal)";
+export const PERSON = "Person (as reader, person read for or audience)";
+export const BOT = "Bot";
+export const SOURCE = "Source";
+export const ITEM_KIND = "Item kind";
+export const ANY_KIND = "Any kind";
+export const ITEM_KEY = "Item key";
+/** Under the Item key field while a kind is picked and no key is typed. */
+export const ITEM_KEY_NEEDED = "Type the item's key to filter by one item, or pick Any kind.";
+export const REQUEST_ID = "Request id";
+export const APPLY_FILTERS = "Apply filters";
+export const CLEAR_FILTERS = "Clear filters";
+export const OPEN_REQUEST = "Open request";
+export const PREVIOUS = "Previous";
+export const NEXT = "Next";
+
+/** The kinds of item a receipt names, as the Item kind select offers them. */
+export const RECEIPT_KINDS: { value: string; label: string }[] = [
+  { value: "memory", label: "Memory" },
+  { value: "document", label: "Document" },
+  { value: "skill", label: "Skill" },
+  { value: "list_entry", label: "Listed item" },
+  { value: "source_copy", label: "Source copy" },
+  { value: "live_op", label: "Live call" },
+  { value: "live_item", label: "Live result" },
+  { value: "code_catch_up", label: "Catch-up position" },
+];
+
+/** A receipt kind's label; a kind this page does not know reads as it is stored. */
+export const receiptKind = (kind: string) => RECEIPT_KINDS.find((k) => k.value === kind)?.label ?? kind;
+
+/** The table's columns, in order. */
+export const RECEIPT_COLUMNS = {
+  when: "When",
+  namespace: "Namespace",
+  operation: "Operation",
+  item: "Item",
+  source: "Source",
+  leg: "Leg",
+  credential: "Credential",
+  bot: "Bot",
+  reader: "Reader",
+  person: "Person read for",
+  audience: "Audience",
+  request: "Request",
+} as const;
+
+export const LOADING_READS = "Loading reads…";
+export const NO_READS = "No reads in this window";
+export const NO_READS_DETAIL =
+  "A receipt is written for each item a read returns in a namespace you administer, and lists here once someone reads.";
+export const PAGE_EXPIRED = "This page expired. Start again from the first page.";
+export const FIRST_PAGE = "Start again";
+export const NO_ADMIN = "You administer no namespace in this organization, so it has no reads to show you.";
+/** A query that named a namespace the caller reads but does not administer. */
+export const NOT_NAMESPACE_ADMIN = "You do not administer this namespace, so it has no reads to show you.";
+
+/** The request drawer's heading: the drawer sends no filter but the window. */
+export const REQUEST_RECEIPTS = "Every receipt of this request you can see";
+
+/** The rows a page shows, counted from the query's first receipt; no total, which would read
+ *  every receipt of the window. */
+export const receiptRange = (from: number, to: number) => `Receipts ${from}–${to}`;
+export const AND_MORE = "and more";
+
+/** The window's start, moved up to the oldest receipt kept. */
+export const keptFrom = (days: number, date: string) => `Receipts are kept for ${days} days; showing from ${date}`;

@@ -609,6 +609,42 @@ type AuditListRow struct {
 	RowHash   *string `json:"row_hash,omitempty"`
 }
 
+// AuditReadsInput is the request to audit.reads.
+type AuditReadsInput struct {
+	ReplyChars Optional[int64]      `json:"reply_chars,omitempty"`
+	Org        string               `json:"org"`
+	Namespace  Optional[string]     `json:"namespace,omitempty"`
+	Actor      Optional[[]string]   `json:"actor,omitempty"`
+	Bot        Optional[string]     `json:"bot,omitempty"`
+	Person     Optional[string]     `json:"person,omitempty"`
+	SourceID   Optional[string]     `json:"source_id,omitempty"`
+	Item       Optional[ItemFilter] `json:"item,omitempty"`
+	RequestID  Optional[string]     `json:"request_id,omitempty"`
+	Since      Optional[string]     `json:"since,omitempty"`
+	Until      Optional[string]     `json:"until,omitempty"`
+	Limit      *int64               `json:"limit,omitempty"`
+	Cursor     Optional[string]     `json:"cursor,omitempty"`
+}
+
+// AuditReadsOutput is the response from audit.reads.
+type AuditReadsOutput struct {
+	IgnoredArgs           Optional[[]string] `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored              *bool              `json:"mirrored,omitempty"`
+	Degraded              *[]string          `json:"degraded,omitempty"`
+	Coverage              Optional[Coverage] `json:"coverage,omitempty"`
+	Applied               *[]Applied         `json:"applied,omitempty"`
+	Truncated             *bool              `json:"truncated,omitempty"`
+	Cut                   Optional[Cut]      `json:"cut,omitempty"`
+	NamespacesUnreadCount Optional[int64]    `json:"namespaces_unread_count,omitempty"`
+	SetChanged            Optional[bool]     `json:"set_changed,omitempty"`
+	Rows                  []ReceiptRow       `json:"rows"`
+	Since                 string             `json:"since"`
+	Until                 string             `json:"until"`
+	PrivateRead           *bool              `json:"private_read,omitempty"`
+	Next                  Optional[NextCall] `json:"next,omitempty"`
+}
+
 // AutomaticJoin is a model used by Loom operations.
 type AutomaticJoin struct {
 	Mention        string                      `json:"mention"`
@@ -9686,6 +9722,23 @@ type IdentityEntry struct {
 	Decision     Optional[IdentityDecisionRef] `json:"decision,omitempty"`
 }
 
+// IdentityMembersInInput is the request to identity.members_in.
+type IdentityMembersInInput struct {
+	Org     *string  `json:"org,omitempty"`
+	Group   string   `json:"group"`
+	Persons []string `json:"persons"`
+}
+
+// IdentityMembersInOutput is the response from identity.members_in.
+type IdentityMembersInOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	AllMembers  bool               `json:"all_members"`
+	Unresolved  int64              `json:"unresolved"`
+}
+
 // InboxCount is a model used by Loom operations.
 type InboxCount struct {
 	Inbox     string           `json:"inbox"`
@@ -10345,6 +10398,12 @@ type InviteEntry struct {
 	CreatedAt string `json:"created_at"`
 	ExpiresAt string `json:"expires_at"`
 	Stopped   *bool  `json:"stopped,omitempty"`
+}
+
+// ItemFilter is a model used by Loom operations.
+type ItemFilter struct {
+	Kind string `json:"kind"`
+	Key  string `json:"key"`
 }
 
 // KeepCall is a model used by Loom operations.
@@ -22649,6 +22708,37 @@ type RecallTurn struct {
 	Content       *string `json:"content,omitempty"`
 	Truncated     *bool   `json:"truncated,omitempty"`
 	MatchedTokens *int64  `json:"matched_tokens,omitempty"`
+}
+
+// ReceiptRow is a model used by Loom operations.
+type ReceiptRow struct {
+	Ts             string           `json:"ts"`
+	ReceiptID      string           `json:"receipt_id"`
+	Store          string           `json:"store"`
+	RequestID      string           `json:"request_id"`
+	Operation      string           `json:"operation"`
+	Namespace      string           `json:"namespace"`
+	Kind           string           `json:"kind"`
+	ItemKey        string           `json:"item_key"`
+	Version        Optional[int64]  `json:"version,omitempty"`
+	ContentSHA256  Optional[string] `json:"content_sha256,omitempty"`
+	ChunkIdx       *int64           `json:"chunk_idx,omitempty"`
+	SourceID       *string          `json:"source_id,omitempty"`
+	Leg            *string          `json:"leg,omitempty"`
+	CredentialMode *string          `json:"credential_mode,omitempty"`
+	OpDigest       *string          `json:"op_digest,omitempty"`
+	Rows           *int64           `json:"rows,omitempty"`
+	Bytes          *int64           `json:"bytes,omitempty"`
+	Actor          *string          `json:"actor,omitempty"`
+	Bot            *string          `json:"bot,omitempty"`
+	Person         *string          `json:"person,omitempty"`
+	Audience       *[]string        `json:"audience,omitempty"`
+	Agent          *string          `json:"agent,omitempty"`
+	UserID         *string          `json:"user_id,omitempty"`
+	SessionID      *string          `json:"session_id,omitempty"`
+	RunID          *string          `json:"run_id,omitempty"`
+	TokenID        *string          `json:"token_id,omitempty"`
+	Consumer       *string          `json:"consumer,omitempty"`
 }
 
 // RecentMessage is a model used by Loom operations.

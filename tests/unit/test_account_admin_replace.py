@@ -109,6 +109,24 @@ async def test_a_replace_that_keeps_every_flag_needs_no_clearing(store: _Store) 
     assert bot_flags.from_row(store.saves[0]).grants_only_max_role.name == "WRITER"
 
 
+async def test_a_replace_with_new_audience_groups_ends_the_earlier_tokens(store: _Store) -> None:
+    store.rows["triage"] = _bot(audience_groups=["group:eng"])
+    replaced = await account_admin.create_bot(
+        _bot(audience_groups=["group:ops"]), by="ops", replace=True
+    )
+    assert replaced is not None and store.ended == [("sa:triage", "bot replaced")]
+    assert store.saves[0]["audience_groups"] == ["group:ops"]
+
+
+async def test_a_replace_that_leaves_the_audience_groups_out_saves_nothing(
+    store: _Store,
+) -> None:
+    store.rows["triage"] = _bot(audience_groups=["group:eng"])
+    with pytest.raises(ValueError, match="would drop --audience-groups group:eng;"):
+        await account_admin.create_bot(_bot(), by="ops", replace=True)
+    assert store.saves == [] and store.ended == []
+
+
 async def test_a_new_name_replaces_no_bot(store: _Store) -> None:
     assert await account_admin.create_bot(_bot(read_only=True), by="ops", replace=True) is None
     assert store.saves[0]["read_only"] is True and store.ended == []

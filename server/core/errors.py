@@ -170,6 +170,12 @@ class ValidationError(LoomServerError):
     subject `public`: no grant is written under it, which includes a grant to an email
     whose account signs in under the handle `public`, and no new account takes it as its
     owner or its name (self-signup and an org claim too); nothing was written.
+    `audit.reads` answers it with `reason` `window_invalid` for a window that ends at or
+    before it starts once `since` is moved up to the receipt retention, or for a `since`
+    or `until` a DateTime column does not hold (before 1970-01-01 or past 2106-02-07,
+    before or after its rounding up to a whole second), and with `page_expired` for a
+    continuation sent later than the continuation lifetime after its page: start again
+    from the first page.
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or its text through its first
@@ -1703,8 +1709,9 @@ class OverrideBusyError(OverloadedError):
 
 class RateLimitedError(LoomServerError):
     """429 — the caller is over one of its admission limits (the org's in-flight requests,
-    memory vector scans, knowledge.grep calls or cost.summary reads by idp_group under the
-    Postgres authority, `reason: "group_reads_org_busy"`), or the assistant's share of the
+    memory vector scans, knowledge.grep calls, one caller's identity.members_in checks or
+    cost.summary reads by idp_group under the Postgres authority, `reason:
+    "group_reads_org_busy"`), or the assistant's share of the
     namespace's daily model cost cap is spent (`reason: "daily_cap"`, `retry_after_s`
     3600); `retry_after_s` is the hint the SDK's retry layer honours. A refusal by a token
     bucket names the bucket in `tier`: `namespace`, `slot`, `org`, `actor`, `subject`,

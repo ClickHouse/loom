@@ -48,11 +48,13 @@ from loom._logging import is_header_name, logger, redact_headers, redact_secret
 from loom._not_applied import (
     AUDIENCE_HEADER,
     DOWNLOAD_ROUTE,
+    audience_sent,
     check_applied,
     check_download_audience,
 )
 from loom._protected_stream import protect_event_stream
 from loom._version import __version__
+from loom.audience import scoped_audience
 from loom.credentials import (
     DEFAULT_SERVER,
     StoredLogin,
@@ -763,6 +765,13 @@ class Transport:
         # and to label calls with `X-Loom-Run-Id`. None = no hook.
         self.before_post: Callable[[str, dict[str, Any]], Awaitable[dict[str, str]]] | None = None
 
+    def _scope_audience(self, headers: dict[str, str]) -> None:
+        """Name the audience of the innermost `Agent.with_audience` block around this
+        call in `headers`, unless the call names one itself; over the client's default."""
+        scoped = scoped_audience(self)
+        if scoped and not audience_sent(headers):
+            headers[AUDIENCE_HEADER] = scoped
+
     async def _before_dispatch(self, request: httpx.Request) -> None:
         # httpx invokes this after authentication and on each replay.
         require_automatic_allowed(self.session_protection)
@@ -973,6 +982,7 @@ class Transport:
         headers = {**self._ident_headers, "X-Request-Id": request_id}
         if content is not None:
             headers["Content-Type"] = "application/octet-stream"
+        self._scope_audience(headers)
         no_audience = path.partition("?")[0] != DOWNLOAD_ROUTE
         waited_s = 0.0
         while True:
@@ -1060,6 +1070,7 @@ class Transport:
         # httpx lets a request's header replace a client default, and the declaration of
         # session protection is the constructor's alone, made or not.
         sent = merge_caller_headers(caller, own, (*self._client.headers, SESSION_PROTECTION_HEADER))
+        self._scope_audience(sent)
         timeout = httpx.Timeout(self._timeout_s, read=read_timeout_s or self._timeout_s)
         try:
             async with contextlib.AsyncExitStack() as stack:
@@ -1165,6 +1176,7 @@ class Transport:
 
         for _k, _v in scope_label(op_path, payload).items():
             headers.setdefault(_k, _v)
+        self._scope_audience(headers)
 
         if self._pacing:
             wait = self._pace_sleep_s(op_path)

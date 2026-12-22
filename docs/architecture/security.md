@@ -4631,11 +4631,12 @@ and its rows are not read for one; a delegation reaches only an admin whose view
 of its namespaces. A call that names `holders` reads only those holders' rows, by each
 entry's namespace and name columns, and no row source whose rows name no holder. A row the
 view leaves out is not counted, does not shorten a page and never names a cursor, and a
-view that cannot be told lists no namespace-owned row or delegation and shows no use. The
-store selects a value's first 12 characters, whose creation time dates it, and the value
-itself only to tell which root verifies it (`sealed_root`, which decrypts nothing, once
-the row is shown); neither leaves the handler. Each kind's removal is in the feature
-page's table, and the line on uses is the same bytes in every view.
+view that cannot be told, or that a failed read cut, lists no namespace-owned row or
+delegation and shows no use. The store selects a value's first 12 characters, whose
+creation time dates it, and the value itself only to tell which root verifies it
+(`sealed_root`, which decrypts nothing, once the row is shown); neither leaves the
+handler. Each kind's removal is in the feature page's table, and the line on uses is the
+same bytes in every view.
 
 ## Invariants
 

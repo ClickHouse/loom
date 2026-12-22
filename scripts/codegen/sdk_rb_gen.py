@@ -9,7 +9,9 @@ Two files under `sdk/ruby/lib/clickhouse/loom/generated/`:
   `/v1/<group>.<rest>`: the group is the op name's first segment and the method is
   the rest with `.` turned into `_`, as in the Python SDK (`tracker.source.add` →
   `client.tracker.source_add`). A method that would shadow a method every Ruby
-  object has takes a trailing underscore (`memory.inspect` → `memory.inspect_`).
+  object has takes a trailing underscore (`memory.inspect` → `memory.inspect_`), and so
+  does a group that would shadow one or a method of the client (`identity.members_in` →
+  `client.identity_.members_in`).
 - `errors.rb`: one `Error` subclass per server error code (`PINNED_CONFLICT` →
   `ClickHouse::Loom::PinnedConflict`), from the same sources as the errors
   reference (`docs_reference.py`), and `ERROR_CLASSES`, the code → class map
@@ -66,8 +68,8 @@ RUBY_OBJECT_METHODS = frozenset(
 )
 
 #: Methods the client defines by hand. A group of one of these names would be
-#: hidden behind it; `search` is the one the client resolves itself (`client.search`
-#: with no query is the `search.*` group).
+#: hidden behind it, so it takes a trailing underscore; `search` is the one the client
+#: resolves itself (`client.search` with no query is the `search.*` group).
 CLIENT_METHODS = frozenset(
     {"base_url", "call", "delete", "get", "identity", "op_group", "retry_policy", "set"}
 )
@@ -122,7 +124,7 @@ OPTIONS_KEYWORD = "request_options"
 
 def split_op(name: str) -> tuple[str, str]:
     """`tracker.source.add` → (`tracker`, `source_add`); `memory.inspect` → (`memory`,
-    `inspect_`)."""
+    `inspect_`); `identity.members_in` → (`identity_`, `members_in`)."""
     group, _, rest = name.partition(".")
     method = rest.replace(".", "_")
     if method in RUBY_OBJECT_METHODS:
@@ -130,7 +132,7 @@ def split_op(name: str) -> tuple[str, str]:
     if not (group.isidentifier() and method.isidentifier() and group.islower()):
         raise SystemExit(f"op {name!r} has no valid Ruby method name")
     if group in RUBY_OBJECT_METHODS or group in CLIENT_METHODS:
-        raise SystemExit(f"op group {group!r} would shadow a method of the Ruby client")
+        group += "_"
     return group, method
 
 
@@ -263,7 +265,8 @@ def build_ops() -> str:
 
 
 def _group_class(group: str, ops: list[tuple[str, OpFacts, list[str], str]]) -> list[str]:
-    out = [f"      # The `{group}.*` operations.", f"      class {pascal(group)}Ops < OpGroup"]
+    prefix = group.removesuffix("_")  # a group that would shadow a method has a suffix
+    out = [f"      # The `{prefix}.*` operations.", f"      class {pascal(group)}Ops < OpGroup"]
     for i, (method, facts, required, summary) in enumerate(ops):
         # Only what the registry declares: an op above the viewer floor has no read flag.
         traits = [facts.role]

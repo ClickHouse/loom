@@ -67049,6 +67049,7 @@
             "delegation",
             "redirect_uri",
             "reads_as",
+            "audience_groups",
             "replace",
             "clear_flags"
            ]
@@ -67402,6 +67403,21 @@
            "required": false,
            "help": "An identity label a namespace admin may map, on a mirrored source, to principals its lists name (repeatable, at most 16)",
            "metavar": "LABEL"
+          },
+          {
+           "option_strings": [
+            "--audience-groups"
+           ],
+           "dest": "audience_groups",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Group audience: a group whose membership this bot may check with identity.members_in; repeatable",
+           "metavar": "GROUP"
           },
           {
            "option_strings": [

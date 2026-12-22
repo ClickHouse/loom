@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from server.auth import authz, sharing
+from server.auth import authz, fail_closed, sharing
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 
@@ -39,6 +39,22 @@ async def org_wide_view(auth: AuthInfo, org: str, *, erasing: bool = False) -> O
         hidden = [*hidden, *repositories]
     readable = None if authz.is_platform_admin(auth) else await sharing.readable(auth, org)
     return OrgWideView(frozenset(hidden), None if readable is None else frozenset(readable))
+
+
+async def org_wide_view_read(auth: AuthInfo, org: str) -> tuple[OrgWideView | None, bool]:
+    """`org_wide_view`, and whether a read it needs failed without an outage, which leaves
+    the view cut rather than None: `sharing.readable` keeps only the caller's own
+    collection, and a restricted namespace or a repository whose check could not be read
+    is hidden. What a cut view leaves out was not read as out of reach, so a caller answers
+    it as a view that cannot be told, though a namespace it admits is still admitted. A
+    failure noted earlier in the request stays noted, whether the view is read or raises."""
+    noted = fail_closed.unreadable()
+    fail_closed.reset()
+    try:
+        return await org_wide_view(auth, org), fail_closed.unreadable()
+    finally:
+        if noted:
+            fail_closed.note_unreadable()
 
 
 def admits_org_wide(ns: str, view: OrgWideView) -> bool:

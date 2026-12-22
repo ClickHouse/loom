@@ -420,6 +420,98 @@ export interface AuditListOutput {
   document_sha256s?: string[] | null;
 }
 
+export interface ItemFilter {
+  kind: string;
+  key: string;
+}
+
+export interface AuditReadsInput {
+  reply_chars?: number | null;
+  org: string;
+  namespace?: string | null;
+  /** Only receipts whose reader is exactly one of these principals, at most 20; unset: every reader. */
+  actor?: string[] | null;
+  bot?: string | null;
+  /** Only receipts naming this person as the reader, the person read for or a member of the audience: a subject or an email address, matched under every spelling the */
+  person?: string | null;
+  source_id?: string | null;
+  item?: ItemFilter | null;
+  request_id?: string | null;
+  /** The window's start, inclusive; unset: 24 hours before `until`. One earlier than the receipt retention is read from the oldest receipt kept, and the answer's `si */
+  since?: string | null;
+  until?: string | null;
+  limit?: number;
+  cursor?: string | null;
+}
+
+export interface Applied {
+  field: string;
+  requested: unknown;
+  served: unknown;
+  setting?: string | null;
+  reason?: string | null;
+  left_out?: number | null;
+}
+
+export interface Cut {
+  reason: "deadline" | "cap" | "limit" | "hub" | "nodes" | "reply_budget" | "transport_ceiling";
+  dropped?: number | null;
+  clipped?: number | null;
+  remaining?: number | null;
+  next?: NextCall | null;
+  next_live?: NextCall | null;
+}
+
+export interface NextCall {
+  op: string;
+  arguments?: Record<string, unknown>;
+}
+
+export interface ReceiptRow {
+  ts: string; // date-time
+  receipt_id: string;
+  store: "ordinary" | "private";
+  request_id: string;
+  operation: string;
+  namespace: string;
+  kind: string;
+  item_key: string;
+  version?: number | null;
+  content_sha256?: string | null;
+  chunk_idx?: number;
+  source_id?: string;
+  leg?: string;
+  credential_mode?: string;
+  op_digest?: string;
+  rows?: number;
+  bytes?: number;
+  actor?: string;
+  bot?: string;
+  person?: string;
+  audience?: string[];
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
+  run_id?: string;
+  token_id?: string;
+  consumer?: string;
+}
+
+export interface AuditReadsOutput {
+  coverage?: Coverage | null;
+  applied?: Applied[];
+  truncated?: boolean;
+  cut?: Cut | null;
+  ignored_args?: string[] | null;
+  namespaces_unread_count?: number | null;
+  set_changed?: boolean | null;
+  rows: ReceiptRow[];
+  since: string; // date-time
+  until: string; // date-time
+  private_read?: boolean;
+  next?: NextCall | null;
+}
+
 export interface BlacklistAddInput {
   org: string;
   namespace: string;
@@ -4977,15 +5069,6 @@ export interface VocabularyKey {
   alias?: string;
 }
 
-export interface Applied {
-  field: string;
-  requested: unknown;
-  served: unknown;
-  setting?: string | null;
-  reason?: string | null;
-  left_out?: number | null;
-}
-
 export interface ContextPackOutput {
   audience?: string | null;
   rendered: string;
@@ -7648,6 +7731,22 @@ export interface HypothesisRecordOutput {
   next?: string;
 }
 
+export interface IdentityMembersInInput {
+  /** The bot's org; defaults to the token's. */
+  org?: string;
+  /** The group, as `group:<id>`: one of the bot's registered audience groups. */
+  group: string;
+  /** The conversation's members, each an email, a Loom subject, a provisioned `user:<id>` or a person's verified alias. */
+  persons: string[];
+}
+
+export interface IdentityMembersInOutput {
+  /** True only when every person resolved to a Loom identity in the group. */
+  all_members: boolean;
+  /** How many persons named no Loom identity, or more than one (an address two accounts verified); spellings that differ only in case count once. */
+  unresolved: number;
+}
+
 export interface InboxListInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -8272,20 +8371,6 @@ export interface KnowledgeCatalogInput {
   lint?: boolean;
   cursor?: string | null;
   include_per_item?: boolean | "own" | null;
-}
-
-export interface Cut {
-  reason: "deadline" | "cap" | "limit" | "hub" | "nodes" | "reply_budget" | "transport_ceiling";
-  dropped?: number | null;
-  clipped?: number | null;
-  remaining?: number | null;
-  next?: NextCall | null;
-  next_live?: NextCall | null;
-}
-
-export interface NextCall {
-  op: string;
-  arguments?: Record<string, unknown>;
 }
 
 export interface CatalogCard {
@@ -25942,6 +26027,7 @@ export type OpName =
   | "agents.connected"
   | "assistant.ask"
   | "audit.list"
+  | "audit.reads"
   | "blacklist.add"
   | "blacklist.list"
   | "blacklist.remove"
@@ -26106,6 +26192,7 @@ export type OpName =
   | "help.get"
   | "help.search"
   | "hypothesis.record"
+  | "identity.members_in"
   | "inbox.list"
   | "inbox.policy_list"
   | "inbox.policy_set"
@@ -26525,6 +26612,7 @@ export interface OpMap {
   "agents.connected": { input: AgentsConnectedInput; output: AgentsConnectedOutput };
   "assistant.ask": { input: AssistantAskInput; output: AssistantAskOutput };
   "audit.list": { input: AuditListInput; output: AuditListOutput };
+  "audit.reads": { input: AuditReadsInput; output: AuditReadsOutput };
   "blacklist.add": { input: BlacklistAddInput; output: BlacklistAddOutput };
   "blacklist.list": { input: BlacklistListInput; output: BlacklistListOutput };
   "blacklist.remove": { input: BlacklistRemoveInput; output: BlacklistRemoveOutput };
@@ -26689,6 +26777,7 @@ export interface OpMap {
   "help.get": { input: HelpGetInput; output: HelpGetOutput };
   "help.search": { input: HelpSearchInput; output: HelpSearchOutput };
   "hypothesis.record": { input: HypothesisRecordInput; output: HypothesisRecordOutput };
+  "identity.members_in": { input: IdentityMembersInInput; output: IdentityMembersInOutput };
   "inbox.list": { input: InboxListInput; output: InboxListOutput };
   "inbox.policy_list": { input: InboxPolicyListInput; output: InboxPolicyListOutput };
   "inbox.policy_set": { input: InboxPolicySetInput; output: InboxPolicySetOutput };
@@ -27108,6 +27197,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "agents.connected", group: "agents", method: "connected", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
   { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"document": "", "document_day": "", "document_source": "", "reply_offset": ""} },
+  { name: "audit.reads", group: "audit", method: "reads", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "blacklist.add", group: "blacklist", method: "add", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 50, audit: true, readOnly: false },
   { name: "blacklist.list", group: "blacklist", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "blacklist.remove", group: "blacklist", method: "remove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -27272,6 +27362,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "help.get", group: "help", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 20, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "help.search", group: "help", method: "search", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "hypothesis.record", group: "hypothesis", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 3100, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "identity.members_in", group: "identity", method: "membersIn", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "inbox.list", group: "inbox", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "inbox.policy_list", group: "inbox", method: "policyList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "inbox.policy_set", group: "inbox", method: "policySet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },

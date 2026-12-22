@@ -1554,6 +1554,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("memory.chain", true, true, &["namespace", "org"], &[]),
     ("memory.demonstrate", true, true, &["namespace", "org"], &[]),
     ("audit.list", true, true, &["org"], &[]),
+    ("audit.reads", true, true, &["org"], &[]),
     ("namespace.register", true, false, &["org"], &["namespace"]),
     ("namespace.list", true, false, &["org"], &[]),
     ("namespace.get", true, true, &["org"], &["namespace"]),
@@ -1774,6 +1775,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("delegation.grant", false, false, &[], &[]),
     ("delegation.list", true, true, &["org"], &[]),
     ("delegation.revoke", true, false, &["org"], &[]),
+    ("identity.members_in", true, true, &["org"], &[]),
     ("facts.list", true, true, &["namespace", "org"], &[]),
     ("facts.related", true, true, &["namespace", "org"], &[]),
     ("facts.traverse", true, true, &["namespace", "org"], &[]),
@@ -14845,6 +14847,317 @@ impl AuditListInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<AuditListOutput>, crate::CallFailure> {
         client.call("audit.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ReceiptRowStore {
+    #[serde(rename = "ordinary")]
+    Ordinary,
+    #[serde(rename = "private")]
+    Private,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReceiptRow {
+    pub ts: String,
+    pub receipt_id: String,
+    pub store: ReceiptRowStore,
+    pub request_id: String,
+    pub operation: String,
+    pub namespace: String,
+    pub kind: String,
+    pub item_key: String,
+    #[serde(default = "default_receipt_row_version")]
+    pub version: Option<Integer>,
+    #[serde(default = "default_receipt_row_content_sha256")]
+    pub content_sha256: Option<String>,
+    #[serde(default = "default_receipt_row_chunk_idx")]
+    pub chunk_idx: Integer,
+    #[serde(default = "default_receipt_row_source_id")]
+    pub source_id: String,
+    #[serde(default = "default_receipt_row_leg")]
+    pub leg: String,
+    #[serde(default = "default_receipt_row_credential_mode")]
+    pub credential_mode: String,
+    #[serde(default = "default_receipt_row_op_digest")]
+    pub op_digest: String,
+    #[serde(default = "default_receipt_row_rows")]
+    pub rows: Integer,
+    #[serde(default = "default_receipt_row_bytes")]
+    pub bytes: Integer,
+    #[serde(default = "default_receipt_row_actor")]
+    pub actor: String,
+    #[serde(default = "default_receipt_row_bot")]
+    pub bot: String,
+    #[serde(default = "default_receipt_row_person")]
+    pub person: String,
+    #[serde(default = "default_receipt_row_audience")]
+    pub audience: Vec<String>,
+    #[serde(default = "default_receipt_row_agent")]
+    pub agent: String,
+    #[serde(default = "default_receipt_row_user_id")]
+    pub user_id: String,
+    #[serde(default = "default_receipt_row_session_id")]
+    pub session_id: String,
+    #[serde(default = "default_receipt_row_run_id")]
+    pub run_id: String,
+    #[serde(default = "default_receipt_row_token_id")]
+    pub token_id: String,
+    #[serde(default = "default_receipt_row_consumer")]
+    pub consumer: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AuditReadsOutput {
+    #[serde(default = "default_audit_reads_output_coverage")]
+    pub coverage: Option<Coverage>,
+    #[serde(default = "default_audit_reads_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_audit_reads_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_audit_reads_output_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_audit_reads_output_ignored_args")]
+    pub ignored_args: Option<Vec<String>>,
+    #[serde(default = "default_audit_reads_output_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
+    #[serde(default = "default_audit_reads_output_set_changed")]
+    pub set_changed: Option<bool>,
+    pub rows: Vec<ReceiptRow>,
+    pub since: String,
+    pub until: String,
+    #[serde(default = "default_audit_reads_output_private_read")]
+    pub private_read: bool,
+    #[serde(default = "default_audit_reads_output_next")]
+    pub next: Option<NextCall>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ItemFilter {
+    pub kind: String,
+    pub key: String,
+}
+impl ItemFilter {
+    pub fn new(kind: impl Into<String>, key: impl Into<String>) -> Self {
+        Self {
+            kind: kind.into(),
+            key: key.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AuditReadsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub namespace: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub actor: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub bot: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub person: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_id: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub item: Option<Option<ItemFilter>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub request_id: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+}
+impl Default for AuditReadsInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl AuditReadsInput {
+    pub fn new() -> Self {
+        Self {
+            reply_chars: None,
+            org: None,
+            namespace: None,
+            actor: None,
+            bot: None,
+            person: None,
+            source_id: None,
+            item: None,
+            request_id: None,
+            since: None,
+            until: None,
+            limit: None,
+            cursor: None,
+        }
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(Some(namespace.into()));
+        self
+    }
+    pub fn namespace_null(mut self) -> Self {
+        self.namespace = Some(None);
+        self
+    }
+    pub fn actor(mut self, actor: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.actor = Some(Some(actor.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn actor_null(mut self) -> Self {
+        self.actor = Some(None);
+        self
+    }
+    pub fn bot(mut self, bot: impl Into<String>) -> Self {
+        self.bot = Some(Some(bot.into()));
+        self
+    }
+    pub fn bot_null(mut self) -> Self {
+        self.bot = Some(None);
+        self
+    }
+    pub fn person(mut self, person: impl Into<String>) -> Self {
+        self.person = Some(Some(person.into()));
+        self
+    }
+    pub fn person_null(mut self) -> Self {
+        self.person = Some(None);
+        self
+    }
+    pub fn source_id(mut self, source_id: impl Into<String>) -> Self {
+        self.source_id = Some(Some(source_id.into()));
+        self
+    }
+    pub fn source_id_null(mut self) -> Self {
+        self.source_id = Some(None);
+        self
+    }
+    pub fn item(mut self, item: ItemFilter) -> Self {
+        self.item = Some(Some(item));
+        self
+    }
+    pub fn item_null(mut self) -> Self {
+        self.item = Some(None);
+        self
+    }
+    pub fn request_id(mut self, request_id: impl Into<String>) -> Self {
+        self.request_id = Some(Some(request_id.into()));
+        self
+    }
+    pub fn request_id_null(mut self) -> Self {
+        self.request_id = Some(None);
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AuditReadsOutput>, crate::CallFailure> {
+        client.call("audit.reads", &self, options).await
     }
 }
 
@@ -50040,6 +50353,49 @@ impl HypothesisRecordInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<HypothesisRecordOutput>, crate::CallFailure> {
         client.call("hypothesis.record", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct IdentityMembersInOutput {
+    pub all_members: bool,
+    pub unresolved: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct IdentityMembersInInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub group: String,
+    pub persons: Vec<String>,
+}
+impl IdentityMembersInInput {
+    pub fn new(
+        group: impl Into<String>,
+        persons: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self {
+            org: None,
+            group: group.into(),
+            persons: persons.into_iter().map(Into::into).collect(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<IdentityMembersInOutput>, crate::CallFailure> {
+        client.call("identity.members_in", &self, options).await
     }
 }
 
@@ -141631,6 +141987,90 @@ fn default_audit_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_audit_list_output_document_sha256s() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_audit_reads_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_audit_reads_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_audit_reads_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_audit_reads_output_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_audit_reads_output_ignored_args() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_audit_reads_output_namespaces_unread_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_audit_reads_output_set_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_receipt_row_version() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_receipt_row_content_sha256() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_receipt_row_chunk_idx() -> Integer {
+    serde_json::from_str("-1").expect("schema default")
+}
+fn default_receipt_row_source_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_leg() -> String {
+    serde_json::from_str("\"indexed\"").expect("schema default")
+}
+fn default_receipt_row_credential_mode() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_op_digest() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_rows() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_receipt_row_bytes() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_receipt_row_actor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_bot() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_person() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_audience() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_receipt_row_agent() -> String {
+    serde_json::from_str("\"-\"").expect("schema default")
+}
+fn default_receipt_row_user_id() -> String {
+    serde_json::from_str("\"-\"").expect("schema default")
+}
+fn default_receipt_row_session_id() -> String {
+    serde_json::from_str("\"-\"").expect("schema default")
+}
+fn default_receipt_row_run_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_token_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_receipt_row_consumer() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_audit_reads_output_private_read() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_audit_reads_output_next() -> Option<NextCall> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_blacklist_add_output_swept() -> Integer {

@@ -183,13 +183,13 @@ header the same way. An op that answers no content ignores the header, and the r
 outside the op endpoint that answer no content (accounts, admin routes, health, uploads)
 refuse it, so the clients send it to none of them.
 
-| Client         | Names the audience                                                                    |
-| -------------- | ------------------------------------------------------------------------------------- |
-| Python SDK     | `Agent(..., audience="group:support")`, else `LOOM_AUDIENCE`                          |
-| TypeScript SDK | `new LoomClient({ audience: "group:support" })`, else `LOOM_AUDIENCE`                 |
-| CLI            | `loom call` and `loom docs` with `--audience group:support`, else `LOOM_AUDIENCE`     |
-| MCP            | The `audience` argument of a content tool; MCP refuses the header                     |
-| Raw HTTP       | The `X-Loom-Audience` header, or the op's `audience` field, and the echo checked here |
+| Client         | Names the audience                                                                                                                                                |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Python SDK     | `Agent(..., audience="group:support")`, else `LOOM_AUDIENCE`; for a block of calls, `with agent.with_audience(...)`                                               |
+| TypeScript SDK | `new LoomClient({ audience: "group:support" })`, else `LOOM_AUDIENCE`; for a block of calls, `agent.withAudience(audience, fn)`, and for one call `opts.audience` |
+| CLI            | `loom call` and `loom docs` with `--audience group:support`, else `LOOM_AUDIENCE`                                                                                 |
+| MCP            | The `audience` argument of a content tool; MCP refuses the header                                                                                                 |
+| Raw HTTP       | The `X-Loom-Audience` header, or the op's `audience` field, and the echo checked here                                                                             |
 
 The listed MCP tool schemas leave `audience` out, so a model does not choose one; the
 host that drives the tools passes it by name, and `loom_op`'s help rows list it.
@@ -210,6 +210,82 @@ one, and the chat route answers the 403.
 MCP's startup instructions, `loom` prompt, primer resource and `loom_activate` serve the
 bot without its profile. `bots.create` sets the flag once every replica refuses such
 calls; until then it answers 422 naming the migration it waits for.
+
+## Choosing an audience
+
+A bot that answers in a chat platform picks the audience for each conversation. A public
+conversation is answered for an open principal, such as `everyone` inside the org. A
+private one is answered under a group only when everyone in it is a member: the bot asks
+Loom with `identity.members_in`, which takes the group and the conversation's members and
+answers `all_members` (true only when every person is a Loom identity in the group) and
+`unresolved` (how many named no single Loom identity). It names no person and no group.
+
+The bot is registered for the groups it may check, with
+`loom bot create ... --audience-groups group:support` (repeatable) or `audience_groups`
+on `/v1/admin/bots.create`, and checks with its own token, acting for no one. Any other
+caller, a group the bot is not registered for, and a group that does not exist all get
+the same 403 `AUTH_INSUFFICIENT` (`group_not_registered`), so a check never tells whether
+a group exists. Each caller's checks, refused ones included, are a burst of
+`LOOM_IDENTITY_MEMBERS_IN_PER_MINUTE` (default 60), then that many a minute; past it 429.
+Every server copy holds its share of both, never under one check, so a bot whose checks
+all reach one copy is refused once that copy's share is spent
+([rate limits](../reference/http-api.md#rate-limits)). A membership, the bot's row or the
+limiter that cannot be read answers 503, never an answer. A person matches under any
+verified spelling of their account: the handle, or any verified email of it. An address
+that two accounts verified may be either person, so it counts as unresolved, even when
+one of the accounts is in the group. A person's
+[verified alias](../features/knowledge.md#a-persons-email-aliases) names the person, who
+then matches under those same spellings: a group that lists only the alias's address does
+not hold the person, as the namespace grant check ties a person's accounts alone. A check
+takes 1 to 1,000 persons and reads the directory in at most three statements for the
+whole list, so a long list costs about what a short one does. A larger conversation
+splits its members into several checks and is answered under the group only when every
+check answers `all_members`; else it is answered under the open principal.
+
+The SDKs do the rest:
+
+```python
+from loom import LoomError, choose_audience
+
+# `bot` holds the bot's own token; `reader` reads as the person who asked (section 1).
+try:
+    members_ok = await bot.audience.check_members("group:support", conversation_members)
+except LoomError:
+    members_ok = None  # a failed check admits nothing
+audience = choose_audience(
+    group="group:support",
+    members_ok=members_ok,
+    open_principal="everyone",
+    conversation_public=False,
+)
+if audience is None:
+    ...  # no open principal: answer the asker alone, in private
+else:
+    async with reader.with_audience(audience):
+        reply = await reader.call("context.pack", query=question)
+    if note := reader.coverage.asker_note(reply):
+        ...  # tell the asker, in private, that sources were left out
+```
+
+- `check_members` keeps an answer for `membership_cache_s` (an Agent option, 0 to 600
+  seconds, default 600) for the exact set of members asked: a newcomer changes the set,
+  so the next reply is checked again. A refused or failed check is never kept.
+- `choose_audience` answers `open_principal` for a public conversation, the group when
+  `members_ok` is true, and `open_principal` otherwise, a failed check (None) included.
+  None means answer the asker alone. The SDK names no open principal itself.
+- `with_audience` sends the audience wherever the Agent's own `audience` goes (its op
+  calls, downloads and the assistant's chat) inside the block, a `with` or `async with`
+  block, and requires its echo. Concurrent tasks keep their own blocks, and the innermost
+  block wins.
+- `coverage.asker_note` returns `loom.WITHHELD_FOR_AUDIENCE` when the reply left out
+  something the asker can read because of the audience (`coverage.withheld` counts
+  `audience` or `label` items, or a leg answered `skipped` or `partial` with reason
+  `audience`), else None.
+
+The TypeScript SDK has the same names in camelCase: `agent.audience.checkMembers`,
+`chooseAudience({ group, membersOk, openPrincipal, conversationPublic })`,
+`agent.withAudience(audience, (scoped) => ...)`, which runs the callback with an Agent
+whose calls carry the audience, and `agent.coverage.askerNote(reply)`.
 
 ## With an end-user token
 
@@ -298,8 +374,19 @@ live one.
 - **A new collection, a grant or a revoke is not instant everywhere.** The server
   process that takes it applies it at once; another process within
   `LOOM_ACL_WATERMARK_POLL_SECONDS`.
-- **Membership is the host's.** Loom reads a group's members, never a conversation's.
-  When the host cannot confirm who reads a destination, the request gets no context.
+- **Membership is the host's.** Loom reads a group's members, never a conversation's: the
+  host says who is in it, and `identity.members_in` only says whether they are all
+  members of the group the bot names. When the host cannot confirm who reads a
+  destination, the request gets no context.
+
+## Where to use it
+
+- `identity.members_in`
+  ([reference](../reference/operations/identity.md#identitymembers_in)): a bot registered
+  with `--audience-groups` checks a private conversation's members before it posts under a
+  group audience, with `agent.audience.check_members` or
+  `loom call identity.members_in group=group:<id> persons:='["ada@example.com"]'`, or over
+  MCP through `loom_op`; no dashboard page calls it.
 
 ## Related
 

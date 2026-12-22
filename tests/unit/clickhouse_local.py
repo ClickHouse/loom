@@ -141,6 +141,22 @@ def bytes_read(setup: list[str], sql: str, params: dict[str, Any] | None = None)
     return int([line for line in lines if "progress" in line][-1]["progress"]["read_bytes"])
 
 
+def rows_read(
+    sql: str,
+    params: dict[str, Any] | None = None,
+    *,
+    path: Path,
+    settings: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """The rows `sql` returns in the database kept under `path`, under `settings`, and the
+    rows ClickHouse read to answer it, those it read again for lazily read columns
+    included."""
+    lines = _output([], sql, params, path=path, fmt="JSONEachRowWithProgress", settings=settings)
+    progress = [line["progress"] for line in lines if "progress" in line]
+    read = int(progress[-1]["read_rows"]) if progress else 0
+    return [line["row"] for line in lines if "row" in line], read
+
+
 # one embedding at the codec's declared width, and the setup its table needs
 VECTOR = "[" + ",".join(["0.1"] * 3072) + "]"
 EMBEDDINGS = ("SET enable_quantized_codec = 1", ddl("memory_embeddings"))

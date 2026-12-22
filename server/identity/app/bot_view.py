@@ -23,18 +23,17 @@ async def view_for(info: AuthInfo | None, org: str) -> OrgWideView | None:
     """The caller's org-wide view of `org`, a platform admin's included: what the bots
     listing and `delegation.list` cut by. None, cutting nothing, only with auth off; no
     caller with auth on is refused. Raises BackendUnavailableError (503, retryable) while
-    the org's restricted namespaces cannot be told, so no partial page is answered. The
-    view is read for the bound caller: a route outside the transports calls
-    `set_current_auth(info)` first."""
+    the view cannot be told, or when a read it needs failed and cut it
+    (`org_view.org_wide_view_read`), so no partial page is answered. The view is read for
+    the bound caller: a route outside the transports calls `set_current_auth(info)`
+    first."""
     if info is None:
         if settings.auth_actually_required():
             raise AuthInsufficientError("a signed-in caller is required")
         return None
-    view = await org_view.org_wide_view(info, org)
-    if view is None:
-        raise BackendUnavailableError(
-            "the restricted namespaces of this org cannot be read yet", retryable=True
-        )
+    view, cut = await org_view.org_wide_view_read(info, org)
+    if view is None or cut:
+        raise BackendUnavailableError("your view of this org cannot be read yet", retryable=True)
     return view
 
 

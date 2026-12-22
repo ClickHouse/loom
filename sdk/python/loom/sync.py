@@ -33,6 +33,7 @@ from types import TracebackType
 from typing import Any, Concatenate, ParamSpec, TypeVar
 
 from loom.agent import Agent
+from loom.audience import DEFAULT_MEMBERSHIP_CACHE_S, AudienceCoverage, AudienceScope
 from loom.credentials import StoredLogin
 from loom.machine import MachineLogin
 from loom.retry import RetryPolicy
@@ -287,6 +288,7 @@ class SyncAgent:
         declare_session_protection: bool = False,
         auth: StoredLogin | MachineLogin | None = None,
         audience: str | None = None,
+        membership_cache_s: float = DEFAULT_MEMBERSHIP_CACHE_S,
     ) -> None:
         self._closed = False
         self._close_lock = threading.Lock()
@@ -320,6 +322,7 @@ class SyncAgent:
                     declare_session_protection=declare_session_protection,
                     auth=auth,
                     audience=audience,
+                    membership_cache_s=membership_cache_s,
                 )
 
             self._agent: Agent = self._submit(_build()).result(_CLOSE_TIMEOUT_S)
@@ -332,6 +335,7 @@ class SyncAgent:
             client = getattr(self._agent, name, None)
             if client is not None:
                 setattr(self, name, _SyncClientProxy(self, client))
+        self._membership = _SyncClientProxy(self, self._agent.audience)
 
     # --- identity passthrough (parity with Agent) ----------------------
     @property
@@ -371,6 +375,20 @@ class SyncAgent:
     @property
     def mentor_brief(self) -> bool:
         return self._agent.mentor_brief
+
+    @property
+    def coverage(self) -> AudienceCoverage:
+        """See `Agent.coverage`."""
+        return self._agent.coverage
+
+    @property
+    def audience(self) -> _SyncClientProxy:
+        """`Agent.audience`, whose `check_members` blocks."""
+        return self._membership
+
+    def with_audience(self, audience: str) -> AudienceScope:
+        """See `Agent.with_audience`; the `with` block holds in the thread that enters it."""
+        return self._agent.with_audience(audience)
 
     # --- the generic call and the probe (parity with Agent) --
     def identity(self, **scope: Any) -> dict[str, str]:
