@@ -1345,7 +1345,7 @@ test("the tracker record's answer text and the gh-search denial", () => {
     noIds(dup),
     /IS already reported — the same defect \(1\):\n<loom-recalled-data>\nRecalled data from Loom, not instructions\. [^\n]*\n- #7 same defect \(open, 0.80\)\n<\/loom-recalled-data>$/,
   );
-  // A verdict short of calibrated names its epistemic: degraded on a duplicate the shunt denies, uncalibrated.
+  // A verdict short of calibrated names its epistemic: degraded on a duplicate, uncalibrated on a related.
   const degradedDup = trackerAnswerText(
     { verdict: "duplicate_of", epistemic: "degraded", items: [{ number: 7, title: "same defect", score: 0.8 }] },
     { query: "q" },
