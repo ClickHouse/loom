@@ -29,7 +29,7 @@ from typing import Any, Final, Literal
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.insights.domain.audit_checkpoints import EMPTY_DIGEST, Checkpoint, recomputes
 
-AUDIT_CHAIN_MIGRATION: Final = 345
+AUDIT_CHAIN_MIGRATION: Final = 349
 # Both receipt stores, which the chain seals and every erasure step deletes from, and the
 # removal markers' table. Literals: neither the erasure nor the insights store may import
 # the memory store; a unit test ties them to `read_receipts.TABLE` and `PRIVATE_TABLE`.
