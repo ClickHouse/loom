@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shlex
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,12 +40,22 @@ from tests.unit.ch_fake import RecordingCH
 from tests.unit.ontology_refs_fake import RefsTable
 from tests.unit.ontology_refs_fake import row as ref_row
 from tests.unit.test_cli_curator import _wired
-from tests.unit.test_cli_ontology import REGISTER
+from tests.unit.test_cli_ontology import REGISTER, _sent
 from tests.unit.test_cli_ontology import Server as CliServer
 from tests.unit.test_cli_ontology import _run as _cli
 
 _KEY = ("org", "namespace", "kind", "name")
 T0 = datetime(2026, 5, 1, 12, 0, 0)
+# Every relation field at its default, as Follow the seed sends them.
+SEED_DEFAULTS: dict[str, Any] = {
+    "inverse": "",
+    "direction": "",
+    "authority_class": "",
+    "from_types": [],
+    "to_types": [],
+    "attributes": [],
+    "aliases": [],
+}
 
 
 class Ontology:
@@ -1053,14 +1064,22 @@ async def test_a_write_is_checked_with_the_aliases_the_term_serves_after_it(
     # Its own aliases in place of the seed's register it, and so does none at all; a write
     # that then makes it follow the seed again is refused, whether it clears the last
     # relation fields or sends all seven at their defaults, an empty alias list included.
+    # The term does not serve the alias before that write, so the fix is to keep it off the
+    # seed or to retire the other term, not to remove an alias it does not have.
     assert (await _register(name="references", aliases=["cites"])).registered
     assert (await _register(name="references", aliases=[])).registered
-    defaults = {"inverse": "", "direction": "", "authority_class": "", "from_types": []}
-    defaults |= {"to_types": [], "attributes": [], "aliases": []}
-    for fields in ({"inverse": "", "from_types": []}, defaults):
+    for fields in ({"inverse": "", "from_types": []}, SEED_DEFAULTS):
         with pytest.raises(ValidationError) as refused:
             await _register(name="references", **fields)
+        assert refused.value.message == (
+            "Not registered: with no other relation field set, references follows the seed "
+            "relation and serves its alias related_to, which is already the name of entity "
+            "type RelatedTo; keep another relation field or alias of references set, or "
+            "retire RelatedTo: in Structure, or with `loom ontology retire RelatedTo --kind "
+            "entity_type --namespace eng`."
+        )
         assert refused.value.extra == taken
+    assert (await _register(name="references", from_types=[])).registered
     # An entity type accepted from pending is checked with the aliases it stores.
     await _entity(name="invoice", aliases=["unpaid bill"], status="pending")
     await _entity(name="Unpaid Bills")
@@ -1072,6 +1091,77 @@ async def test_a_write_is_checked_with_the_aliases_the_term_serves_after_it(
         "or with `loom ontology set invoice --kind entity_type --namespace eng "
         "--remove-alias 'unpaid bill'`."
     )
+
+
+def _cli_register(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+) -> None:
+    """Runs a `loom ontology` command against the terms the list serves, and sends the
+    register it makes to the handler, in the namespace the command names."""
+    listed = asyncio.run(_list(status=None))
+    wire = _wired(monkeypatch, tmp_path, CliServer(*(e.model_dump(mode="json") for e in listed)))
+    argv = shlex.split(command)[2:]
+    code, _, err = _cli(capsys, *argv, "--apply")
+    assert (code, err) == (0, "")
+    namespace = argv[argv.index("--namespace") + 1]
+    body = {**_sent(wire.bodies(REGISTER)[-1]), "org": "acme", "namespace": namespace}
+    asyncio.run(onto.handle_namespace_register_ontology(NamespaceRegisterOntologyInput(**body)))
+
+
+# `references` stored with its own relation fields and no alias, so serving none; and
+# stored with the seed's alias as its only relation field, so that removing the alias
+# leaves it following the seed.
+OWN_FIELDS: dict[str, Any] = {"aliases": []}
+ONLY_ALIAS: dict[str, Any] = {"inverse": "", "from_types": [], "aliases": ["related_to"]}
+
+
+@pytest.mark.parametrize(
+    ("stored", "other", "fields"),
+    [
+        # Removing the seed's alias from the term leaves its other relation fields set, and
+        # so works.
+        (None, {"name": "RelatedTo"}, {"description": "Ours."}),
+        (None, {"name": "RelatedTo"}, {"inverse": "cited_by"}),
+        # Without the alias no relation field would be set, so the term would follow the
+        # seed and serve it again: retiring the other term works, or removing the alias
+        # from it, whether the term follows the seed or holds its own fields before.
+        (None, {"name": "RelatedTo"}, {"inverse": "", "from_types": []}),
+        (None, {"name": "RelatedTo"}, SEED_DEFAULTS),
+        (OWN_FIELDS, {"name": "RelatedTo"}, SEED_DEFAULTS),
+        (
+            OWN_FIELDS,
+            {"name": "Citation", "aliases": ["related to"]},
+            {"inverse": "", "from_types": []},
+        ),
+        # A term held or retired with the alias as its only relation field, accepted with
+        # another one: the removal itself leaves it following the seed.
+        ({**ONLY_ALIAS, "status": "pending"}, {"name": "RelatedTo"}, {"inverse": "cited_by"}),
+        ({**ONLY_ALIAS, "status": "tombstoned"}, {"name": "RelatedTo"}, {"inverse": "cited_by"}),
+    ],
+)
+def test_the_command_a_refusal_of_an_unsent_alias_names_lets_the_write_register(
+    table: Ontology,
+    fleet: list[int],
+    clock: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    stored: dict[str, Any] | None,
+    other: dict[str, Any],
+    fields: dict[str, Any],
+) -> None:
+    if stored is not None:
+        asyncio.run(_register(name="references", **stored))
+    asyncio.run(_entity(**other))
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(_register(name="references", **fields))
+    assert refused.value.extra["reason"] == "alias_taken"
+    command = refused.value.message.rsplit("`", 2)[1]
+    _cli_register(monkeypatch, tmp_path, capsys, command)
+    assert asyncio.run(_register(name="references", **fields)).registered
 
 
 async def test_the_list_the_names_filter_and_a_register_read_the_same_aliases(
