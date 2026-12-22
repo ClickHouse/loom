@@ -14694,11 +14694,15 @@ in ClickHouse as before.
      rollback nothing rewrites the key. `loom erasure-re-verify` counts no row of
      these keys, so it runs no step for them. Finish the rollout before an erasure
      in such an org. Where N-1 ran one, file it again once N serves alone: a
-     namespace erasure then rewrites every cursor and entry that names the
-     namespace, and a user erasure every memory links' `seen/` cursor of the org
-     and each `rescan/` entry that names the user. A user erasure's document
-     anchors' step finds the user's documents through the user's rows, which the
-     first run deleted, so the second rewrites no cursor for them.
+     namespace erasure then rewrites every cursor and entry whose current version
+     names the namespace, and a user erasure every memory links' `seen/` cursor of
+     the org and each `rescan/` entry that names the user. It deletes the older
+     versions of each memory links' key it reads and of each document anchors'
+     cursor it rewrites: an older version of a document anchors' `seen/` or
+     `retry/` cursor whose current version names no erased document, or is
+     cleared, stays until a merge. A user erasure's document anchors' step finds
+     the user's documents through the user's rows, which the first run deleted, so
+     the second rewrites no cursor for them.
      `tests/unit/test_state_keys.py`,
      `tests/unit/test_memory_code_link_cursors_pg.py`,
      `tests/unit/test_anchor_follow_subject.py`, `tests/unit/test_anchor_subject.py`,
