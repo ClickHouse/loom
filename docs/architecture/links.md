@@ -574,13 +574,22 @@ of the namespace, so each is cut within its lease or claim: the second pass at n
 tenths of what is left of the lease's block, a wave's at half of what is left of its
 claim's. A cut pass ends as a failed one does and leaves the rest of the block its time:
 the removal's is logged, and a wave's fails the wave as any of its failed steps does.
-For a day after a removal, each governance pass reads whether the removed source still
-holds an item whose record reads `pending` or `current`, one read of the namespace's key
-range per source, and retracts what it holds under the source's turn lease, so no turn
-of the source still writes, cut at the end of the pass's budget
-(`source_governance._retired_links`). A busy lease, a cut retraction or a source the
-pass did not reach marks the pass behind, and a later pass that day takes it up; by the
-day's end every turn that raced the removal has long ended.
+For a day after a removal, the governance pass retracts what the removed source still
+holds (`source_governance._retired_links`). It runs first in the pass's sources leg,
+within a tenth of the leg's time, so no backlog of sources starves it. Each removed
+source costs one read of its namespace's derivation records, filtered by the source,
+while it holds nothing. One that holds an item whose record reads `pending` or
+`current` is retracted under the source's turn lease, so no turn of the source still
+writes, and cut at the end of that tenth. A busy lease, a cut retraction or a source
+the pass did not reach marks the pass behind, and a later pass that day takes it up; by
+the day's end every turn that raced the removal has long ended. Only a removal retracts
+a source's links, so the pass leaves two kinds of retired source alone. One retired
+with its namespace (the namespace deleted or erased, or its repository removed) is told
+by its namespace reading inactive or by an open erasure that may cover it; the ledger is
+read again under the lease, since an erasure's first step waits for that lease before
+its later steps delete what the pass would write. One retired because its owner's
+authority is gone has a sync state that reads `owner_inactive`; its links stay with its
+copies, and a copy its retirement deletes loses them as any deletion does.
 A declarer's links survive the removal; only their item's deletion removes them. A
 moved item's live links and aliases are written again under its new address at new
 versions with their `asserted_at` kept, before the old address's tombstone retracts
@@ -595,16 +604,17 @@ fetch. The catch-up runs after the turn's revalidation pass, on what the pass's 
 leaves, so it never takes the bound from the source's own freshness, and it derives at
 most 2,000 copies a turn, so one source's backlog is bounded per turn. A wave whose
 claims are busy, and every copy past the turn's 2,000 or the pass's bound, waits for a
-later pass. While the copies behind are fewer than 2,000, the catch-up then takes up, in
-address order and within the same 2,000, the items whose record the source wrote that
-read `pending` (`pending_items`): a failed wave's, and a deleted copy's, which no listing
-names. The set index on `state` skips every granule that holds no `pending` version, so
-the read costs the granules of those records and of the recent writes, not the
-namespace's. Each wave derives the live items and retracts, by the row before it, each
-one whose head was deleted or is absent. A wave that fails once its heads are read marks
-its copies `pending`, as a failed document wave does. A `slack` or `linear` source, a
-mirrored source and a worker source mark no copy behind, so their catch-up takes up only
-their `pending` records.
+later pass. In the waves the copies behind leave of the turn's 20, the catch-up then
+takes up, in address order, the items whose record the source wrote that read `pending`
+(`pending_items`): a failed wave's, and a deleted copy's, which no listing names. It
+reads them once the copies behind are derived and only while the pass's bound has room,
+and a failed read leaves those copies derived. The set index on `state` skips every
+granule that holds no `pending` version, so the read costs the granules of those
+records and of the recent writes, not the namespace's. Each wave derives the live items
+and retracts, by the row before it, each one whose head was deleted or is absent. A
+wave that fails once its heads are read marks its copies `pending`, as a failed document
+wave does. A `slack` or `linear` source, a mirrored source and a worker source mark no
+copy behind, so their catch-up takes up only their `pending` records.
 
 Every write counts the rows it stored and tombstoned, the links refused as invalid (an
 attribute, an address, the validity, or an asserter outside the writer's classes or of no

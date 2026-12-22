@@ -576,11 +576,10 @@ async def retract_source_rows(
     page before (`next_page`). Each statement reads the page's range of addresses. A
     failure leaves the records of the page it cut and of every page after it `pending`,
     so a retry starts at the cut page with a first page again: each attempt keeps what
-    its whole pages wrote, and retries converge. While the source stays active, a sync
-    that marks copies behind derives the items left again at its next turn, and any
-    other sync an item that changes upstream. A record a wave wrote
-    `current` meanwhile stays `current`, so the next call tombstones what the wave wrote
-    after these statements read. A call after a whole one with no wave between writes no
+    its whole pages wrote, and retries converge. While the source stays active, each of
+    its sync turns takes up the `pending` records left (`pending_items`). A record a wave
+    wrote `current` meanwhile stays `current`, so the next call tombstones what the wave
+    wrote after these statements read. A call after a whole one with no wave between writes no
     row. Each tombstone keeps its owner's identity columns, so it goes with the owner's
     user, and takes `actor`. Decision statements: they choose what a removal retracts.
     Sent with no deduplication token (`dedup=False`): each selects again what is left,

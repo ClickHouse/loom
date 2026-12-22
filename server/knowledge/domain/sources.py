@@ -1188,6 +1188,10 @@ CHECKS_HELD_RECORDED = 500  # not a setting: it bounds one source's stored sync 
 # The held files a source's status lists, by address; `checks_held_total` counts all.
 CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely on
 
+# The sync state's `status` of a source retired because its owner's authority is gone for
+# good (`sources.retire_owner_inactive`).
+OWNER_INACTIVE = "owner_inactive"
+
 # The parts of a stored sync state a reader sees, with their types. The rest
 # (`full`, `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
 # `request_idle_at`, `push_delivered_at`, `cut_at`, and a page store's `child_pages`) is

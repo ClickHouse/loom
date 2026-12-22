@@ -3340,9 +3340,9 @@ async def _retract_links(src: KnowledgeSource) -> None:
     own, tombstoned. A failure a retry may pass (`_retry_may_pass`) answers 503 and
     leaves the source active; the pages of items the retraction finished read
     `retracted` and the rest `pending`, so the retry starts where it stopped. Until then
-    a sync that marks copies behind (`item_links_write.behind`) derives the items left
-    again at its next turn, and any other sync an item that changes upstream. Any other
-    error, such as a refused statement, raises as it is: no retry would pass it."""
+    every sync turn of the source takes up the `pending` records left
+    (`item_links_write.catch_up`). Any other error, such as a refused statement, raises
+    as it is: no retry would pass it."""
     try:
         await item_links_write.retract_source(src)
     except Exception as e:  # re-raised unless a retry may pass it; the source stays active
@@ -4014,7 +4014,7 @@ async def retire_owner_inactive(src: KnowledgeSource) -> None:
         src.name,
         source_id=src.source_id,
         state_value="",
-        detail={"status": "owner_inactive"},
+        detail={"status": domain.OWNER_INACTIVE},
     )
 
 

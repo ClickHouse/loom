@@ -429,18 +429,22 @@ For each source, under its turn lease:
    is left.
 6. Write the counts, and clear or set `blocked`.
 
-After the sources, the leg settles the governance rows of removed sources, then retracts
-the item links that a source removed in the last day still holds: what a sync wave that
-raced the removal wrote when the removal's last retraction failed or was cut. Each such
-source costs one read of its namespace's derivation records while it holds nothing; one
-that holds items is retracted under its turn lease and cut at the pass's end, and a busy
-lease or a cut retraction marks the pass behind ([links](links.md#writing-links)).
+Before the sources, the leg retracts the item links that a source removed in the last
+day still holds: what a sync wave that raced the removal wrote when the removal's last
+retraction failed or was cut. It takes at most a tenth of the leg's time, so a backlog
+of sources never starves it. Each such source costs one read of its namespace's
+derivation records while it holds nothing; one that holds items is retracted under its
+turn lease and cut at the end of that tenth, and a busy lease or a cut retraction marks
+the pass behind. Only a removal retracts links, so a source retired with its namespace
+(deleted, erased, or its repository removed) or because its owner's authority is gone
+is left alone ([links](links.md#writing-links)). After the sources, the leg settles the
+governance rows of removed sources.
 
 A source the pass cannot finish (its budget ran out) is first in the next pass. The
 pass's public counts are `removed`, `deferred`, `shortened`, `candidates_cancelled`,
-`sources`, `blocked` and `retired_links`, with the catalogue leg's `tags_rewritten`, `tags_pending`,
-`cards_refreshed` and `cards_probed`, and the opt-out leg's `optout_namespaces` and
-`optout_rewritten`;
+`sources`, `blocked` and `retired_links`, with the catalogue leg's `tags_rewritten`,
+`tags_pending`, `cards_refreshed` and `cards_probed`, and the opt-out leg's
+`optout_namespaces` and `optout_rewritten`;
 the counters `loom.knowledge.governance.removed` and `.deferred`
 carry the source kind, the cause and, for a removal a person asked for (a `document`
 rule's or a source's removal for good), its reason ([telemetry](../features/observability/telemetry.md)).

@@ -21,9 +21,10 @@ A recording source's store deletions are removed too: the candidates of an appli
 `store_check` change (what a done store check found Zoom deleted, confirmed by an admin),
 and while it follows the store those its follow-mode sweeps found (`_store_leg`).
 
-A source removed in the last day has the links it still holds retracted under its turn
-lease (`_retired_links`): what a wave that raced the removal wrote, when the removal's
-late pass failed or was cut.
+First, within a share of the pass, a source removed in the last day has the links it
+still holds retracted under its turn lease (`_retired_links`): what a wave that raced
+the removal wrote, when the removal's late pass failed or was cut. A source retired with
+its namespace or for its owner is left alone.
 
 Also the release leg's `("*", "retention")`, `("*", "rule")` and
 `("recording", "store_deleted")` evaluators (registered at import) and the legal hold
@@ -45,6 +46,8 @@ from server.code.app.index.pass_budget import PassBudget
 from server.core import governance_journal, leases
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
+from server.erasure.app import ledger_reads
+from server.erasure.domain.scopes import may_cover
 from server.knowledge.api.models_legal_holds import HoldConflicts
 from server.knowledge.app import (
     document_removals,
@@ -138,6 +141,9 @@ ORPHANS_PER_PASS = 100  # not a setting: governance rows of removed sources sett
 # not a setting: how long after its removal a source's links are retracted again at every
 # pass; every turn that raced the removal has ended long before
 RETIRED_LINKS_FOR = timedelta(days=1)
+# not a setting: the share of the leg's time the removed sources' links take first, so a
+# backlog of the sources after them never starves them past RETIRED_LINKS_FOR
+RETIRED_LINKS_SHARE = 0.1
 CHECKED = (RETENTION_UNREADABLE, HOLDS_UNREADABLE, RULES_UNREADABLE)
 
 WORK, RECHECK, RECOUNT = "work", "recheck", "recount"
@@ -224,12 +230,16 @@ class Tally:
 
 
 async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
-    """One pass of the per-source legs: six deployment-wide statements, two of them the
-    pass's shared `reads`, then the namespaces of the sources they give work, most urgent
-    first, the governance rows of removed sources, and the links of the sources removed
-    in the last day (`_retired_links`)."""
-    budget = PassBudget(time.monotonic(), stop_at)
+    """One pass of the per-source legs: first the links of the sources removed in the
+    last day, within RETIRED_LINKS_SHARE of the pass (`_retired_links`); then six
+    deployment-wide statements, two of them the pass's shared `reads`, the namespaces of
+    the sources they give work, most urgent first, and the governance rows of removed
+    sources."""
+    started = time.monotonic()
     tally = Tally()
+    share = started + (stop_at - started) * RETIRED_LINKS_SHARE
+    await _retired_links(PassBudget(started, share), tally, reads)
+    budget = PassBudget(started, stop_at)
     now = utc_now()
     found = [s for s in await reads.active_sources() if domain.served(s)]
     last = await gov_store.pass_order()
@@ -262,7 +272,6 @@ async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
             await _settle_orphan(org, ns, name, tally)
         except Exception as e:  # noqa: BLE001 — one orphan row must not stop the others
             pass_context.note_failure(e, "source governance orphan")
-    await _retired_links(budget, tally)
     return tally
 
 
@@ -1474,22 +1483,35 @@ async def _settle_orphan(org: str, ns: str, name: str, tally: Tally) -> None:
             )
 
 
-async def _retired_links(budget: PassBudget, tally: Tally) -> None:
+async def _retired_links(budget: PassBudget, tally: Tally, reads: PassReads) -> None:
     """Retract what each source removed within RETIRED_LINKS_FOR still holds: a racing
     wave's rows that the removal's late pass left when it failed or was cut, and a later
-    wave's whose own retraction failed. A source whose items all read retracted costs one
-    read (`item_links_write.holds_items`). One that holds any is retracted under its turn
-    lease, so no turn of it still writes, and cut at the budget's end; each attempt keeps
-    the pages it finished. A source not reached, a busy turn or a cut retraction marks the
-    pass behind; a failure is noted, and the next pass tries again."""
+    wave's whose own retraction failed. Only a removal retracts a source's links, so this
+    leaves alone a source retired with its namespace (deleted, erased or its repository
+    removed: the namespace reads inactive, or an open erasure may cover it, whose steps
+    own its rows) and one retired because its owner's authority is gone (its sync state
+    reads `OWNER_INACTIVE`), whose links go with its copies. A source whose items all
+    read retracted costs one read (`item_links_write.holds_items`). One that holds any is
+    retracted under its turn lease, so no turn of it still writes, once no active source
+    holds the name and no erasure opened since may cover the namespace, and cut at the
+    budget's end; each attempt keeps the pages it finished. A source not reached, a busy
+    turn or a cut retraction marks the pass behind; a failure is noted, and the next pass
+    tries again."""
     if not await item_links_write.may_hold_rows():
         return
     try:
         retired = await store.retired_since(utc_now() - RETIRED_LINKS_FOR)
-    except Exception as e:  # noqa: BLE001 — an unread registry must not take the pass's other counts with it
+        inactive = await reads.inactive_namespaces({(s.org, s.namespace) for s in retired})
+        erasures = {
+            org: await ledger_reads.open_namespace_erasures(org)
+            for org in sorted({s.org for s in retired})
+        }
+    except Exception as e:  # noqa: BLE001 — an unread registry or ledger must not take the pass's other counts with it
         pass_context.note_failure(e, "retired source links")
         return
     for src in retired:
+        if (src.org, src.namespace) in inactive or _erased(erasures[src.org], src.namespace):
+            continue
         if budget.exhausted():
             tally.behind = True
             break
@@ -1499,7 +1521,7 @@ async def _retired_links(budget: PassBudget, tally: Tally) -> None:
                 pipeline_actor(SYNC_WORKER_ACTOR),
             ):
                 set_worker_identity(WORKER, org=src.org, namespace=src.namespace)
-                if not await item_links_write.holds_items(src):
+                if not await item_links_write.holds_items(src) or await _owner_inactive(src):
                     continue
                 async with leases.cluster_lease(
                     turn_lease_name(src.org, src.namespace, src.name), ttl_s=TURN_LEASE_TTL_S
@@ -1508,6 +1530,9 @@ async def _retired_links(budget: PassBudget, tally: Tally) -> None:
                         added = await store.get_source(src.org, src.namespace, src.name)
                     if added is not None:
                         continue  # added again under the name, whose turns now write it
+                    opened = await ledger_reads.open_namespace_erasures(src.org)
+                    if _erased(opened, src.namespace):
+                        continue  # its first step waits for this lease, then its steps run
                     async with asyncio.timeout(budget.stop_after - time.monotonic()):
                         await item_links_write.retract_source(src)
             tally.retired_links += 1
@@ -1515,6 +1540,19 @@ async def _retired_links(budget: PassBudget, tally: Tally) -> None:
             tally.behind = True  # a turn of it still runs, or the budget cut the retraction
         except Exception as e:  # noqa: BLE001 — one source's failure must not stop the others
             pass_context.note_failure(e, "retired source links")
+
+
+def _erased(erasures: list[dict[str, Any]], namespace: str) -> bool:
+    """Whether one of the open namespace erasures `erasures` may cover `namespace`."""
+    return any(may_cover(str(r["scope_type"]), str(r["scope_value"]), namespace) for r in erasures)
+
+
+async def _owner_inactive(src: KnowledgeSource) -> bool:
+    """Whether `src` was retired because its owner's authority is gone for good, as its
+    sync state says (`sources.retire_owner_inactive`)."""
+    states = await store.read_states(src.org, src.namespace, {src.name: src.source_id})
+    detail = states.get(src.name, {}).get("detail", "")
+    return json_object(detail).get("status") == domain.OWNER_INACTIVE
 
 
 # ======================================================================================
