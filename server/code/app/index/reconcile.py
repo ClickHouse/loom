@@ -405,14 +405,20 @@ async def owe_dependents(repo: Any, cfg: Any, owed: dict[str, Any], paths: list[
 
     if not (settings.code_ingest_dependents_enabled or settings.code_closure_repair_enabled):
         return
+    await owe_symbols(repo, cfg.org, cfg.namespace, owed, paths)
+
+
+async def owe_symbols(repo: Any, org: str, ns: str, owed: dict[str, Any], paths: list[str]) -> None:
+    """Record `paths`' symbols as they are in `owed` and in its row (`owe_dependents`
+    without the settings check; the commit walk records each round with it)."""
     new = [p for p in paths if p not in owed]
     if not new:
         return
     from server.code.app.index.dependents import owe
 
-    keys = await symbol_keys(repo, cfg.org, cfg.namespace, new)
+    keys = await symbol_keys(repo, org, ns, new)
     owed.update(keys)
-    await owe(repo, cfg.org, cfg.namespace, keys)
+    await owe(repo, org, ns, keys)
 
 
 @dataclass
