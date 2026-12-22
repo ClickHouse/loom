@@ -1,6 +1,7 @@
 """The optional live section stays bounded and separate from indexed hits."""
 
 from copy import deepcopy
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -9,13 +10,14 @@ from server.memory.api.models_loom_search import LiveSearchResults, SearchInput,
 from tests.unit._search_plan import SEARCHED
 
 
-def _hit() -> dict[str, str]:
+def _hit() -> dict[str, Any]:
     return {
         "id": "private-result-id",
         "title": "Private result title",
         "url": "https://example.test/private-result",
         "provider": "gdrive",
         "content": "private excerpt canary",
+        "source": {"namespace": "scope", "name": "team-drive"},
     }
 
 
@@ -163,3 +165,51 @@ def test_live_leg_names_stay_distinct_within_their_bound() -> None:
     assert names[1] == f"live:{'n' * 40}/{longest}#1"
     assert names[2] == f"live:{'n' * 40}/{longest}#2"
     assert len(set(names)) == 5 and max(map(len, names)) == 80
+
+
+def test_each_live_hit_names_the_source_it_came_from(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a hit carries another contribution's source: the live section reads
+    each hit's source from the contribution that found it, and a cut files the hit's row
+    under that namespace."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from server.knowledge.app import live_search
+    from server.knowledge.app.live_provider_search import LiveProviderHit
+    from server.memory.app.loom_search.fanout import _LiveSection
+
+    def part(namespace: str, name: str, *ids: str) -> live_search.Contribution:
+        authority = SimpleNamespace(source=SimpleNamespace(namespace=namespace, name=name))
+        hits = tuple(
+            LiveProviderHit(i, f"Doc {i}", f"https://example.com/{i}", "gdrive") for i in ids
+        )
+        return live_search.Contribution(authority, hits, principal="p")  # type: ignore[arg-type]
+
+    found = live_search.LiveResult(
+        (part("team", "drive", "a", "b"), part("research", "wiki", "c")), 0.0
+    )
+
+    async def search(*_a: Any, **_kw: Any) -> live_search.LiveResult:
+        return found
+
+    async def publish(result: live_search.LiveResult) -> live_search.LiveResult:
+        return result
+
+    monkeypatch.setattr(live_search, "search", search)
+    monkeypatch.setattr(live_search, "publish", publish)
+    plan = SimpleNamespace(
+        namespaces=["team", "research"],
+        repo_namespace="",
+        org="acme",
+        query="q",
+        top_k=5,
+        selection=None,
+        live_deadline_s=1.0,
+        input=SimpleNamespace(bodies="snippet"),
+    )
+    result = asyncio.run(_LiveSection().run(plan))  # type: ignore[arg-type]
+    assert [(h.id, h.source.namespace, h.source.name) for h in result.value.results] == [
+        ("a", "team", "drive"),
+        ("b", "team", "drive"),
+        ("c", "research", "wiki"),
+    ]

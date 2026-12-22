@@ -2158,6 +2158,30 @@ def test_an_opt_out_change_sends_its_dry_run_and_prints_the_line_that_applies_it
     assert server.calls[-1] == (REGISTER, sent)
 
 
+def test_the_apply_line_sends_a_text_that_starts_with_at_as_given(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the apply line prints a text that starts with `@` as `name=@...`, which
+    `loom call` reads as the name of a file to send: run as printed, it would confirm
+    another value than the one given."""
+    _previewing(server)
+    given = ("attribution_opt_out_remove=ana@example.com", 'description:="@support notes"')
+    code, out, err = _run(capsys, "set", "support", *given)
+    assert (code, err) == (0, "")
+    [apply] = [
+        line.removeprefix("apply: ") for line in out.split("\n") if line.startswith("apply: ")
+    ]
+    assert "'description:=\"@support notes\"'" in apply
+
+    server.registered["attribution_preview"] = {**PREVIEW, "preview_sha256": ""}
+    assert cli.main(shlex.split(apply)[1:]) == 0
+    capsys.readouterr()
+    owner = {"owner_email": "alice@example.com", "tags": ["team"]}
+    removed = {"attribution_opt_out_remove": ["ana@example.com"]}
+    sent = {**SUPPORT, **owner, "description": "@support notes", **removed}
+    assert server.calls[-1] == (REGISTER, {**sent, "preview_sha256": PREVIEW_SHA})
+
+
 def test_an_opt_out_dry_run_with_json_prints_the_answer_and_the_apply_line_apart(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:

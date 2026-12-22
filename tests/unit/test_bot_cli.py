@@ -38,6 +38,7 @@ def _args(key: Path) -> argparse.Namespace:
         read_only=False,
         grants_only=None,
         acting_for="attribution",
+        require_audience=False,
         delegation="",
         redirect_uri=[],
         reads_as=[],
@@ -313,6 +314,38 @@ def test_a_flag_waits_for_every_replica(monkeypatch, saved, tmp_path, capsys) ->
     assert "bot_flags: pending" in said
     # An unflagged bot does not wait.
     assert bots._cmd_create(_args(tmp_path / "plain.pem")) == 0 and len(saved.writes) == 1
+
+
+@pytest.mark.usefixtures("enforced")
+@pytest.mark.parametrize("fleet", [False, True])
+def test_a_bot_that_requires_an_audience_waits_for_its_own_migration(
+    monkeypatch, saved, tmp_path, capsys, fleet: bool
+) -> None:
+    """Fails when `--require-audience` is saved while a replica that cannot refuse the
+    bot's reads without an audience serves, though every replica enforces the other flags,
+    or when it is saved without its label once they all can."""
+    from server.auth import bot_flags, machines
+
+    asked: list[int] = []
+
+    async def fleet_at(_ch: Any, migration: int) -> bool:
+        asked.append(migration)
+        return fleet
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    args = _args(tmp_path / "bot.pem")
+    args.require_audience = True
+    assert bots._cmd_create(args) == (0 if fleet else 2)
+    assert asked == [bot_flags.REQUIRE_AUDIENCE_MIGRATION]
+    if not fleet:
+        assert saved.writes == [] and not (tmp_path / "bot.pem").exists()
+        assert (
+            f"migration {bot_flags.REQUIRE_AUDIENCE_MIGRATION} or later" in capsys.readouterr().err
+        )
+        return
+    [row] = saved.writes
+    assert row["require_audience"] is True
+    assert "  flags: requires an audience" in capsys.readouterr().out.splitlines()
 
 
 @pytest.mark.usefixtures("enforced")

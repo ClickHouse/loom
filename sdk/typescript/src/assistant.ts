@@ -175,6 +175,16 @@ export interface AssistantNotChecked {
   label: string;
 }
 
+/** What an answer did with the earlier turns sent in `history` to fit the server's history
+ *  budget: the turns the model read, whole or cut (`read`), those left out, and how many of
+ *  those read were cut. The counts cover the turns that hold text; one with none is dropped
+ *  and in no count. */
+export interface AssistantHistoryUsed {
+  read: number;
+  leftOut: number;
+  cut: number;
+}
+
 /** The whole answer; `runId` is the `run_id` of its ledger rows. */
 export interface AssistantAnswer {
   text: string;
@@ -210,20 +220,30 @@ export interface AssistantAnswer {
   wrappedUp: boolean;
   /** The calls it asked for after that, which were not sent; [] from an older server. */
   notChecked: AssistantNotChecked[];
+  /** What it did with the earlier turns to fit its history budget; null from a server that
+   *  predates fitting, which reads no `name` or `speaker` and refuses a history over its
+   *  context bound. */
+  historyUsed: AssistantHistoryUsed | null;
 }
 
 export type AssistantEvent = { type: "text"; text: string } | { type: "answer"; answer: AssistantAnswer };
 
+/** One earlier turn. `name` (at most 64 characters) and `speaker` (`asker`, `person` or `bot`
+ *  for a user turn, `assistant` for an assistant one) are labels the model reads as data,
+ *  never identity or authority. */
 export interface AssistantTurn {
   role: "user" | "assistant";
   content: string;
+  name?: string;
+  speaker?: "asker" | "person" | "bot" | "assistant";
 }
 
 export interface AskInput {
   /** The namespace the answer reads; the token's default namespace when absent. */
   namespace?: string;
   question: string;
-  /** The earlier turns, oldest first. */
+  /** The earlier turns, oldest first. The server fits them into a budget counted in UTF-8
+   *  bytes, keeping the first user turn and the newest whole ones (`historyUsed`). */
   history?: AssistantTurn[];
   /** About how many characters the answer should be: a hint the model is told, never a cut. */
   answerChars?: number;
@@ -231,6 +251,8 @@ export interface AskInput {
    *  second request with it while the answer runs, or within the server's window after it
    *  completed, throws `AnswerAlreadyStarted` with that answer's `runId`. */
   turnKey?: string;
+  /** Lowers the history budget, in UTF-8 bytes, not characters (at least 1,000). */
+  historyBudgetChars?: number;
   signal?: AbortSignal;
   /** How long the request, and then each read, waits for data (`DEFAULT_READ_TIMEOUT_MS`). */
   readTimeoutMs?: number;
@@ -249,6 +271,7 @@ export function assistantChat(transport: Transport): AssistantChat {
     const options = {
       ...(input.answerChars === undefined ? {} : { answer_chars: input.answerChars }),
       ...(input.turnKey === undefined ? {} : { turn_key: input.turnKey }),
+      ...(input.historyBudgetChars === undefined ? {} : { history_budget_chars: input.historyBudgetChars }),
     };
     const body = {
       stream: true,
@@ -313,6 +336,7 @@ export function assistantChat(transport: Transport): AssistantChat {
         ignoredArgs: [],
         wrappedUp: false,
         notChecked: [],
+        historyUsed: null,
       };
       let complete = false;
       try {
@@ -578,6 +602,10 @@ function fold(event: Record<string, unknown>, answer: AssistantAnswer): string {
     answer.notChecked = (Array.isArray(event.not_checked) ? event.not_checked : [])
       .filter(isObject)
       .flatMap((n) => (typeof n.label === "string" ? [{ op: String(n.op ?? ""), label: n.label }] : []));
+    const used = event.history_used;
+    answer.historyUsed = isObject(used)
+      ? { read: count(used.read), leftOut: count(used.left_out), cut: count(used.cut) }
+      : null;
     return "";
   }
   // How the answer ran, which the answer carries: no event of its own.

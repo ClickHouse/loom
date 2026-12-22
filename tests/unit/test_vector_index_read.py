@@ -30,7 +30,7 @@ from server.core.ch import sequential_reads_var
 from server.core.past_time import record_bound_ns
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.knowledge.app import search, vector_index_read
+from server.knowledge.app import coverage_tally, search, vector_index_read
 from server.knowledge.app.search import HybridSearchQuery, hybrid_search
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.date_range import DateRange
@@ -95,7 +95,8 @@ class _CH:
             self.calls.append(("candidates", sql, params, settings))
             if self.candidate_error is not None:
                 raise self.candidate_error
-            return self.candidates[: params["c"]]
+            asked = [c for c in self.candidates if c["namespace"] in params["idx"]]
+            return asked[: params["c"]]
         if "IN {keys:" in sql:
             self.calls.append(("keyed", sql, params, settings))
             held = params["keys"] if self.live is None else self.live
@@ -369,6 +370,7 @@ _NOT_A_FILTER = {
     "brute_force",
     "rows_after_fusion",  # when the lexical leg's rows are read; the vector leg reads its own
     "include_hidden",  # widens the scope past what an index holds: scanned, as a filter is
+    "audience_withheld",  # namespaces an audience cut: ranked in a read of their own, unserved
     "literals",  # the literal leg's terms: that leg is a scan of its own, the others read none
     "literal_leg",  # marks the literal leg's scan, which reads no vector index
     "rewrite_vec",  # the rewrite leg's vector: its statement ranks by it, as by `query_vec`
@@ -430,6 +432,95 @@ async def test_a_request_the_index_cannot_answer_is_scanned(
     assert report.vector_methods() == ["brute_force"]
     assert report.vector_index_skipped() == [("docs", reason)]
     assert degradations.current() == []
+
+
+async def test_a_read_that_counts_for_an_audience_keeps_the_index_of_its_page(
+    clock: ManualClock,
+) -> None:
+    """The page's namespace is read through its index; the namespace the audience cut,
+    which has none, is ranked in a scan of its own, which serves none of its rows and is
+    recorded nowhere, and its documents at or nearer than the page's last hit are
+    counted."""
+    _hold(_state())
+    near = [_candidate("doc://a", 0.1), _candidate("doc://b", 0.2), _candidate("doc://c", 0.3)]
+    cut = [_scanned("doc://s1", 0.05, "cut"), _scanned("doc://s2", 0.3, "cut")]
+    ch = _CH(candidates=near, scan=[*cut, _scanned("doc://s3", 0.31, "cut")])
+
+    with coverage_tally.collect() as tally:
+        hits, report = await _search(_q(top_k=3, audience_withheld=("cut",)), ch)
+
+    assert sorted(ch.kinds()) == ["candidates", "keyed", "scan"]
+    assert [h.source_uri for h in hits] == ["doc://a", "doc://b", "doc://c"]
+    assert report.ranked == {"docs": vi.HNSW} and report.skipped == {}
+    _sql, params, _settings = ch.of("scan")
+    assert params["nss"] == ["cut"]
+    assert tally.withheld == {"audience": {("cut", "doc://s1"), ("cut", "doc://s2")}}
+
+
+async def test_a_cut_namespace_with_an_index_is_ranked_through_it(clock: ManualClock) -> None:
+    """The namespaces the audience cut are ranked as the page's are: one whose index the
+    request may read is read through it, its keyed read selecting no text, so no scan of
+    `loom.chunks` is sent, and that read is recorded nowhere."""
+    _hold(_state(), _state("cut"))
+    near = [_candidate("doc://a", 0.1), _candidate("doc://b", 0.2), _candidate("doc://c", 0.3)]
+    cut = [_candidate(f"doc://s{n}", d, namespace="cut") for n, d in enumerate((0.05, 0.3, 0.31))]
+    ch = _CH(candidates=[*near, *cut])
+
+    with coverage_tally.collect() as tally:
+        hits, report = await _search(_q(top_k=3, audience_withheld=("cut",)), ch)
+
+    assert sorted(ch.kinds()) == ["candidates", "candidates", "keyed", "keyed"]
+    assert [h.source_uri for h in hits] == ["doc://a", "doc://b", "doc://c"]
+    assert report.ranked == {"docs": vi.HNSW} and report.skipped == {}
+    [keyed] = [
+        sql for kind, sql, params, _ in ch.calls if kind == "keyed" and params["nss"] == ["cut"]
+    ]
+    assert "content" not in keyed
+    assert tally.withheld == {"audience": {("cut", "doc://s0"), ("cut", "doc://s1")}}
+    assert degradations.current() == []
+
+
+async def test_the_cut_read_through_an_index_counts_a_copy_whatever_its_state(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The keyed read of a cut namespace reads no copy stamp and leaves no copy out, as
+    the scan of one does: a copy whose source passed the bound after the plan was made is
+    counted."""
+    from server.knowledge.app import copy_freshness
+
+    source = "11111111-1111-4111-8111-111111111111"
+    asked: list[tuple[str, ...]] = []
+
+    async def withheld(org: str, namespaces: Any, *, ch: Any = None) -> copy_freshness.Withheld:
+        asked.append(tuple(namespaces))
+        # Each plan finds nothing withheld; any later read finds the source past the bound.
+        if asked.count(tuple(namespaces)) == 1:
+            return copy_freshness.Withheld()
+        return copy_freshness.Withheld(pairs=frozenset((ns, source) for ns in namespaces))
+
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    _hold(_state(), _state("cut"))
+    near = [_candidate("doc://a", 0.1), _candidate("doc://b", 0.2), _candidate("doc://c", 0.3)]
+    copy = f"source-doc:{source}:page"
+    cut = [_candidate(copy, 0.05, namespace="cut")]
+    cut += [_candidate(f"doc://s{n}", d, namespace="cut") for n, d in enumerate((0.35, 0.4))]
+    ch = _CH(candidates=[*near, *cut])
+
+    with coverage_tally.collect() as tally:
+        hits, _report = await _search(_q(top_k=3, audience_withheld=("cut",)), ch)
+
+    assert [h.source_uri for h in hits] == ["doc://a", "doc://b", "doc://c"]
+    assert asked.count(("cut",)) == 1, "the plan's read alone"
+    [keyed] = [
+        sql for kind, sql, params, _ in ch.calls if kind == "keyed" and params["nss"] == ["cut"]
+    ]
+    assert "wh_prefix" not in keyed
+    assert tally.withheld == {"audience": {("cut", copy)}}
+
+
+def test_the_keyed_reads_of_a_page_are_one_for_each_64_keys() -> None:
+    """What the cut read reserves in the pool beside its scan (`search._cut_slots`)."""
+    assert [vector_index_read.keyed_reads(k) for k in (2, 54, 55, 125)] == [1, 1, 2, 3]
 
 
 async def test_a_page_of_125_rows_asks_for_a_thousand_candidates(clock: ManualClock) -> None:

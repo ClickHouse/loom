@@ -23,8 +23,8 @@ from server.operations.reply_shape import ReplyResume
 # `prompt_id`, `run_id` and `session_id` roll up a caller-declared turn (`x-loom-prompt-id`),
 # the server's run and the identity tuple's session: each is the summary's only dimension,
 # over at most `TURN_WINDOW_DAYS`. Events-scan only.
-# `bot` is the bot a call ran as, `source` the registered source whose work a row
-# records (a sync turn, a worker turn's calls), and `idp_group` each of the caller's
+# `bot` is the bot behind a call, by its name, `source` the registered source whose work
+# a row records (a sync turn, a worker turn's calls), and `idp_group` each of the caller's
 # identity-provider groups, by membership at read time: a call counts once in each of
 # its caller's groups, so those rows overlap. Events-scan only.
 GroupDim = Literal[
@@ -145,7 +145,7 @@ class CostSummaryRow(BaseModel):
     # Events-scan only.
     instance_label: str | None = None
     build_commit: str | None = None
-    # The bot the calls ran as ('' when none was recorded). Events-scan only.
+    # The bot behind the calls, by its name ('' when none was recorded). Events-scan only.
     bot: str | None = None
     # The source id the rows record work for ('' for work of no source), and its name, a
     # removed source's included ('' when the registry no longer holds the id, or the

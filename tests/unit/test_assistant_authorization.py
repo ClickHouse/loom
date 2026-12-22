@@ -261,9 +261,9 @@ def test_only_the_callers_text_turns_reach_the_agent() -> None:
         ]
     )
     assert kept == [
-        {"role": "user", "content": "a"},
-        {"role": "assistant", "content": "b"},
-        {"role": "user", "content": "d"},
+        {"role": "user", "content": "a", "name": "", "speaker": "asker"},
+        {"role": "assistant", "content": "b", "name": "", "speaker": "assistant"},
+        {"role": "user", "content": "d", "name": "", "speaker": "asker"},
     ]
     # What to send instead, in plain words.
     for messages in ([{"role": "assistant", "content": "no question"}], [], [{"role": "user"}]):

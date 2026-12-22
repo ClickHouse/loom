@@ -63,6 +63,7 @@ logger = logging.getLogger("loom.code_search_cursor")
 
 CURSOR_VERSION = 1
 # The most units a pool keeps, whatever `code_search_cursor_pool` says.
+# not a setting: `CUT_CURSOR_CHARS` is derived from it as the widest offset a cursor names.
 _POOL_CAP_MAX = 200
 # Keep this request hash stable across replicas. Search filters are signed in
 # the pool id. Page size, body fill, annotations and the seen-set can vary by page.

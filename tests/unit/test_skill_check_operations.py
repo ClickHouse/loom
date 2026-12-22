@@ -258,7 +258,7 @@ def test_the_ledger_keeps_the_name_and_hash_and_no_file() -> None:
     from server.observability.event_args import project_args, project_result
 
     body = {"org": "o", "namespace": "n", "files": [{"path": "SKILL.md", "text": FRONT}]}
-    args = project_args(body)
+    args = project_args(body, None)
     assert set(args) == {"_sha256"} and "deploy-notes" not in str(args)
     answer = _check(body["files"])  # type: ignore[arg-type]
     kept = project_result(answer, op_name="skill.check")

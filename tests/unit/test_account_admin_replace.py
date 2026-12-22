@@ -133,6 +133,67 @@ async def test_a_narrowing_flag_waits_for_every_replica(
     assert await account_admin.create_bot(_bot(), by="ops", replace=False) is None
 
 
+async def test_a_bot_that_requires_an_audience_waits_for_its_own_migration(
+    monkeypatch: pytest.MonkeyPatch, store: _Store
+) -> None:
+    """Fails when the flag is saved while a replica that serves its content reads without
+    an audience is live, though every replica enforces the earlier flags: that replica
+    would answer the bot unscoped."""
+    fleet: dict[int, bool] = {bot_flags.REQUIRE_AUDIENCE_MIGRATION: False}
+
+    async def fleet_at(ch: Any, migration: int) -> bool:
+        return fleet[migration]
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    with pytest.raises(
+        ValueError, match=f"migration {bot_flags.REQUIRE_AUDIENCE_MIGRATION} or later"
+    ):
+        await account_admin.create_bot(_bot(require_audience=True), by="ops", replace=False)
+    assert store.saves == []
+    fleet[bot_flags.REQUIRE_AUDIENCE_MIGRATION] = True
+    assert (
+        await account_admin.create_bot(_bot(require_audience=True), by="ops", replace=False) is None
+    )
+    assert bot_flags.from_row(store.saves[0]).require_audience is True
+
+
+async def test_a_bot_that_requires_an_audience_alone_reads_no_cached_fleet_state(
+    monkeypatch: pytest.MonkeyPatch, store: _Store
+) -> None:
+    """Fails when a bot whose one flag is `require_audience` is refused, naming flags it
+    does not carry, by the cached `bot_flags.state` after its own uncached gate passed:
+    every replica past that gate is past the earlier one."""
+
+    async def pending() -> str:
+        return "pending"
+
+    monkeypatch.setattr(machines, "fleet_at", AsyncMock(return_value=True))
+    monkeypatch.setattr(bot_flags, "state", pending)
+    assert (
+        await account_admin.create_bot(_bot(require_audience=True), by="ops", replace=False) is None
+    )
+    with pytest.raises(ValueError, match=f"migration {bot_flags.BOT_FLAGS_MIGRATION} or later"):
+        await account_admin.create_bot(
+            _bot(require_audience=True, read_only=True), by="ops", replace=False
+        )
+
+
+async def test_setting_or_dropping_require_audience_ends_the_earlier_tokens(
+    monkeypatch: pytest.MonkeyPatch, store: _Store
+) -> None:
+    """Fails when a token minted before the flag keeps reading without an audience, or a
+    replace drops the flag unasked."""
+    monkeypatch.setattr(machines, "fleet_at", AsyncMock(return_value=True))
+    store.rows["triage"] = _bot()
+    await account_admin.create_bot(_bot(require_audience=True), by="ops", replace=True)
+    assert store.ended == [("sa:triage", "bot replaced")]
+    with pytest.raises(ValueError, match="would drop --require-audience;"):
+        await account_admin.create_bot(_bot(), by="ops", replace=True)
+    await account_admin.create_bot(_bot(), by="ops", replace=True, clear_flags=True)
+    assert bot_flags.from_row(store.saves[-1]).require_audience is False
+    assert len(store.ended) == 2
+
+
 @pytest.mark.parametrize(
     ("flags", "refused"),
     [
@@ -148,7 +209,13 @@ def test_a_bot_is_narrowed_one_way(flags: dict[str, Any], refused: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "flags", [{"read_only": True}, {"grants_only": True}, {"acting_for": "strict"}]
+    "flags",
+    [
+        {"read_only": True},
+        {"grants_only": True},
+        {"acting_for": "strict"},
+        {"require_audience": True},
+    ],
 )
 def test_a_platform_admin_bot_takes_no_narrowing_flag(flags: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="platform-admin bot takes no"):

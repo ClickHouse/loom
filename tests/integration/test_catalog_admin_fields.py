@@ -21,7 +21,7 @@ from loom import cli_catalog
 from tests.integration import _mirrored_copy
 from tests.integration._catalog import PRIVATE_KEY, PRIVATE_NAME, person, post, private_channel
 from tests.integration._catalog import served as served  # the fixture
-from tests.integration._cli_in_process import answer_here, run_cli
+from tests.integration._cli_in_process import answer_here, run_cli, served_by
 from tests.integration._resources import unique_org
 
 DESCRIPTION = "Holds the support team's chat. Dates are when a thread was updated."
@@ -125,15 +125,7 @@ async def _printed(
 ) -> list[dict[str, Any]]:
     """The answers `loom sources catalog <argv> --json` prints for `bearer`, each request
     answered by the in-process server; a non-zero exit fails."""
-    import httpx
-
-    async def answer(request: httpx.Request) -> httpx.Response:
-        r = await served.request(
-            request.method, request.url.path, content=request.content, headers=request.headers
-        )
-        return httpx.Response(r.status_code, content=r.content, headers=r.headers)
-
-    answer_here(answer, monkeypatch, tmp_path, token=bearer)
+    answer_here(served_by(served), monkeypatch, tmp_path, token=bearer)
     code, out, err = await run_cli(["sources", "catalog", *argv, "--json"], capsys)
     assert code == 0, err[:500]
     return list(json.loads(out))

@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from server.auth import reach
 from server.auth.authz import row_in_scope, row_reach
 from server.code.app.common import resolve_code_identity
 from server.code.domain.index import repo_documents
@@ -128,14 +129,35 @@ def repo_names(org: str) -> dict[str, tuple[str, str]]:
     return names
 
 
+def _scoped_code_namespace(org: str) -> str:
+    """The code namespace the request's code scope names, when the scope is in `org`;
+    "" otherwise."""
+    scope = current_code_scope()
+    return scope[1] if scope and scope[0] == org else ""
+
+
 async def repo_namespace_in_scope(org: str) -> str:
     """The trunk code namespace of the repository the request's code scope
     names, when it is in `org` and the caller may read it; "" otherwise. The
     one gate for `loom_search`'s repository legs (documents and decisions)."""
-    scope = current_code_scope()
-    if not scope or scope[0] != org:
-        return ""
-    return await readable_repo_namespace(org, scope[1])
+    code_namespace = _scoped_code_namespace(org)
+    return await readable_repo_namespace(org, code_namespace) if code_namespace else ""
+
+
+def repo_cut_in_scope(org: str) -> bool:
+    """Whether the request's audience cut the trunk code namespace of the repository its
+    code scope names in `org`: the gate noted it among the namespaces the caller reads and
+    the audience does not (`reach.withheld_namespaces`) when `repo_namespace_in_scope`
+    asked. A repository refused for any other reason, or one the registry read cannot
+    name, is not."""
+    code_namespace = _scoped_code_namespace(org)
+    if not code_namespace:
+        return False
+    try:
+        trunk = trunk_namespace_of(org, code_namespace)
+    except RegistryUnread:
+        return False
+    return bool(trunk) and trunk in reach.withheld_namespaces()
 
 
 @dataclass(frozen=True)
