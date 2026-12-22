@@ -638,7 +638,7 @@ def test_parked_document_pages_require_the_answer_for_the_base_reader(
             self.base = base
             self.pages: list[str] = []
 
-        def call(self, _token: str, op: str, body: dict) -> dict:
+        def call(self, _token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
             if op == "knowledge.add":
                 return {}
             if "reply_chars" in body:
@@ -653,7 +653,8 @@ def test_parked_document_pages_require_the_answer_for_the_base_reader(
                     if answer == "ignored":
                         result["ignored_args"] = ["page"]
                     if answer.startswith("expired"):
-                        result["abstain_code"] = "page_expired"
+                        expired = {"abstain_code": "page_expired"}
+                        result = expired if op == "knowledge.search" else {"memory": expired}
                     if answer in {"expired", "empty"}:
                         hits = []
                     if answer == "reversed":
