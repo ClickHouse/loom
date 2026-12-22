@@ -25,15 +25,12 @@ _at: float | None = None
 
 def set_overdue(counts: Mapping[str, int], *, at: float) -> None:
     """Record the overdue counts by kind, read at monotonic time `at`; a kind with none
-    reads 0. Never raises."""
+    reads 0."""
     global _at
-    try:
-        with _lock:
-            _counts.clear()
-            _counts.update({str(k): int(n) for k, n in counts.items()})
-            _at = float(at)
-    except Exception:  # noqa: BLE001 — telemetry must never fail the worker's pass
-        pass
+    with _lock:
+        _counts.clear()
+        _counts.update(counts)
+        _at = at
 
 
 def readings(now: float | None = None) -> dict[str, int]:

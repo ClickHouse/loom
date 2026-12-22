@@ -12,6 +12,7 @@ import { listCredentials, type CredentialKind, type CredentialsList } from "../.
 import { CredentialTable } from "../../components/CredentialRows";
 import { ListState } from "../../components/ui/ListState";
 import { BusyButton } from "../../components/ui/BusyButton";
+import { toastError } from "../../components/Toast";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { KIND_LABEL } from "../../lib/credentialRemoval";
@@ -21,7 +22,8 @@ import type { WhoAmI } from "../../api";
 type Scope = "org" | "deployment";
 const ALL = "all";
 const PAGE = 100;
-const KINDS = Object.keys(KIND_LABEL) as CredentialKind[];
+// The kinds a row can be: no stored entry holds an audit key.
+const KINDS = (Object.keys(KIND_LABEL) as CredentialKind[]).filter((k) => k !== "audit_key");
 
 export const NOT_SERVED = "This server does not list stored credentials yet.";
 
@@ -31,6 +33,8 @@ export function Credentials({ org, whoami }: { org: string; whoami: WhoAmI | nul
   const [kind, setKind] = useState<string>(ALL);
   const [overdueOnly, setOverdueOnly] = useState(false);
   const [data, setData] = useState<CredentialsList | null>(null);
+  // The age limit of the last answer: Overdue only stays on screen through its own read.
+  const [maxAge, setMaxAge] = useState(0);
   const [error, setError] = useState<unknown>(null);
   const [absent, setAbsent] = useState(false);
   const [more, setMore] = useState(false);
@@ -48,7 +52,11 @@ export function Credentials({ org, whoami }: { org: string; whoami: WhoAmI | nul
       setData(null);
       setError(null);
       listCredentials(org, query(), { signal }).then(
-        (out) => live() && setData(out),
+        (out) => {
+          if (!live()) return;
+          setData(out);
+          setMaxAge(out.max_age_days);
+        },
         (e: unknown) => {
           if (!live()) return;
           if (isOpAbsent(e)) setAbsent(true);
@@ -59,14 +67,19 @@ export function Credentials({ org, whoami }: { org: string; whoami: WhoAmI | nul
     [org, scope, kind, overdueOnly, reads],
   );
 
+  // The next rows are added only to the read their cursor came from: a change of control
+  // in the meantime replaced it.
   const loadMore = async () => {
-    if (!data?.next_cursor) return;
+    const sent = data?.next_cursor;
+    if (!sent) return;
     setMore(true);
     try {
-      const out = await listCredentials(org, { ...query(), cursor: data.next_cursor });
-      setData({ ...out, credentials: [...data.credentials, ...out.credentials] });
+      const out = await listCredentials(org, { ...query(), cursor: sent });
+      setData((cur) =>
+        cur && cur.next_cursor === sent ? { ...out, credentials: [...cur.credentials, ...out.credentials] } : cur,
+      );
     } catch (e) {
-      setError(e);
+      toastError("Loading more credentials failed", e, { read: true });
     } finally {
       setMore(false);
     }
@@ -95,7 +108,7 @@ export function Credentials({ org, whoami }: { org: string; whoami: WhoAmI | nul
             </Select.Item>
           ))}
         </Select>
-        {data !== null && data.max_age_days > 0 && (
+        {maxAge > 0 && (
           <Checkbox label="Overdue only" checked={overdueOnly} onCheckedChange={(x) => setOverdueOnly(x === true)} />
         )}
       </div>
@@ -106,7 +119,7 @@ export function Credentials({ org, whoami }: { org: string; whoami: WhoAmI | nul
       )}
       {!error && data !== null && data.credentials.length > 0 && (
         <>
-          <CredentialTable rows={data.credentials} usesNote={data.uses_note} label="Stored credentials" />
+          <CredentialTable rows={data.credentials} usesNote={data.uses_note} label="Stored credentials" linkHolders />
           {data.next_cursor && (
             <BusyButton type="secondary" htmlType="button" busy={more} onClick={() => void loadMore()}>
               Load more

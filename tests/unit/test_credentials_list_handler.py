@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.sealed_columns import STORED, SealedColumn
 from server.identity.api.models_credentials import CredentialsListInput
 from server.identity.app import credentials as handler
 from server.identity.domain.credentials import Cursor, encode_cursor
@@ -28,14 +29,14 @@ def _sealed(age: str) -> str:
     return base64.urlsafe_b64encode(raw).decode()
 
 
-def _index(table: str, column: str) -> int:
-    return next(i for i, e in enumerate(store.ENTRIES) if (e.table, e.column) == (table, column))
+def _entry(table: str, column: str) -> SealedColumn:
+    return next(e for e in STORED if (e.table, e.column) == (table, column))
 
 
-SOURCE = _index("loom.knowledge_sources", "credential_enc")
-ACCOUNT = _index("loom.connected_accounts", "credential_enc")
-TRACKER = _index("loom.qa_sources", "password_enc")
-SIGNING = _index("loom.signing_keys", "sealed_key")
+SOURCE = _entry("loom.knowledge_sources", "credential_enc")
+ACCOUNT = _entry("loom.connected_accounts", "credential_enc")
+TRACKER = _entry("loom.qa_sources", "password_enc")
+SIGNING = _entry("loom.signing_keys", "sealed_key")
 
 
 def _raw(key: tuple[str, ...], **over: Any) -> dict[str, Any]:
@@ -56,7 +57,7 @@ def _raw(key: tuple[str, ...], **over: Any) -> dict[str, Any]:
     return base | over
 
 
-ROWS: dict[int, list[dict[str, Any]]] = {
+ROWS: dict[SealedColumn, list[dict[str, Any]]] = {
     SOURCE: [
         _raw(("acme", "n", "drive"), namespace="n", name="drive", owner="ana", scope="gdrive"),
         _raw(
@@ -92,7 +93,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def entry_page(
         source: store.Source, *, org: str | None, after: Any, limit: int, **_: Any
     ) -> list[dict[str, Any]]:
-        rows = [dict(r) for r in ROWS.get(source.index, []) if org is None or r["org"] in (org, "")]
+        rows = [dict(r) for r in ROWS.get(source.entry, []) if org is None or r["org"] in (org, "")]
         if source.entry.owner_scope != "deployment" and org is not None:
             rows = [r for r in rows if r["org"] == org]
         rows = [r for r in rows if after is None or r["key"] > tuple(after)]
@@ -157,8 +158,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["asked"].append(ns)
         return ns in state["admin_of"]
 
-    state.update(untold=False, asked=[])
-    sources = [store.Source(i, store.ENTRIES[i], False) for i in sorted(ROWS)]
+    state.update(untold=False, asked=[], monkeypatch=monkeypatch)
+    sources = [store.Source(e, False) for e in STORED if e in ROWS]
     monkeypatch.setattr(handler.store, "sources", lambda: sources)
     monkeypatch.setattr(handler.store, "entry_page", entry_page)
     monkeypatch.setattr(handler.store, "live_consents", consents)
@@ -278,14 +279,54 @@ async def test_overdue_only_keeps_the_rows_past_the_limit(world: dict[str, Any])
     assert out.credentials and all(c.overdue for c in out.credentials)
 
 
+SOURCE_NAME = "loom.knowledge_sources.credential_enc"
+
+
 async def test_a_cursor_of_another_list_is_refused(world: dict[str, Any]) -> None:
     _as(world, "org_admin")
+    key = ("acme", "n", "x")
     with pytest.raises(ValidationError, match="another list"):
-        await _list(cursor=encode_cursor(Cursor(0, ("x",), "org", "globex")))
+        await _list(cursor=encode_cursor(Cursor(SOURCE_NAME, key, "org", "globex")))
     with pytest.raises(ValidationError, match="another list"):
-        await _list(cursor=encode_cursor(Cursor(0, ("x",), "deployment", "acme")))
+        await _list(cursor=encode_cursor(Cursor(SOURCE_NAME, key, "deployment", "acme")))
+    # A row source this build does not read, as a newer build's entry.
+    with pytest.raises(ValidationError, match="another list"):
+        await _list(cursor=encode_cursor(Cursor("loom.t.c", key, "org", "acme")))
     with pytest.raises(ValidationError):
         await _list(cursor="garbage")
+
+
+@pytest.mark.parametrize(
+    ("source", "key"),
+    [
+        (SOURCE_NAME, ("acme",)),
+        (SOURCE_NAME, ("acme", "n", "x", "y")),
+        (SOURCE_NAME, ()),
+        ("delegation", ("acme", "b", "ana")),
+    ],
+)
+async def test_a_cursor_whose_key_is_not_its_row_sources_is_refused(
+    world: dict[str, Any], source: str, key: tuple[str, ...]
+) -> None:
+    """A key of another length would leave a bound of the next statement unset: 422."""
+    _as(world, "org_admin")
+    with pytest.raises(ValidationError, match="not a credentials.list cursor"):
+        await _list(cursor=encode_cursor(Cursor(source, key, "org", "acme")))
+
+
+async def test_a_cursor_names_its_row_source_and_resumes_there(world: dict[str, Any]) -> None:
+    """The next page resumes by the row source's name, so a registry with another entry
+    ahead of it resumes at the same rows."""
+    _as(world, "org_admin")
+    first = await _list(limit=1)
+    assert first.next_cursor is not None
+    cursor = handler.rules.decode_cursor(first.next_cursor)
+    assert cursor.source == SOURCE_NAME and cursor.key == ("acme", "n", "drive")
+    ahead = store.Source(next(e for e in STORED if e.kind == "repository"), False)
+    sources = [ahead, *handler.store.sources()]
+    world["monkeypatch"].setattr(handler.store, "sources", lambda: sources)
+    nxt = await _list(limit=1, cursor=first.next_cursor)
+    assert [c.owner for c in nxt.credentials] == ["quinn"]
 
 
 async def test_holders_keep_the_rows_that_name_them_in_view(world: dict[str, Any]) -> None:
@@ -293,6 +334,8 @@ async def test_holders_keep_the_rows_that_name_them_in_view(world: dict[str, Any
     world["admin_of"] = {"n"}
     out = await _list(holders=[{"kind": "source", "namespace": "n", "name": "drive"}])
     assert [c.holder.name for c in out.credentials if c.holder] == ["drive"]
+    # A row that names none of the holders is passed over before its view is asked.
+    assert world["asked"] == ["n"]
     # A holder named only by a use outside the view finds nothing.
     hidden = await _list(holders=[{"kind": "source", "namespace": "r", "name": "plans"}])
     assert hidden.credentials == []

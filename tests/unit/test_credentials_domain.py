@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from server.core.sealed_columns import SealedColumn
 from server.identity.domain.credentials import (
     USES_SHOWN,
     Cursor,
@@ -16,6 +17,7 @@ from server.identity.domain.credentials import (
     Use,
     View,
     age_days,
+    age_start,
     bot_roles_in_view,
     credential_id,
     cut_uses,
@@ -24,6 +26,7 @@ from server.identity.domain.credentials import (
     listed,
     namespaces_of,
     overdue,
+    stored_time,
     verified_at,
 )
 
@@ -37,7 +40,7 @@ NOBODY = View(org_wide=False, platform=False, admits=lambda _: False)
 
 def row(**over: object) -> Row:
     base: dict[str, object] = {
-        "source": 0,
+        "source": "loom.knowledge_sources.credential_enc",
         "key": ("acme", "r", "s"),
         "kind": "source",
         "org": "acme",
@@ -201,8 +204,25 @@ def test_the_id_is_stable_and_derived_from_where_the_row_is_kept() -> None:
     assert len(a) == 24 and int(a, 16) >= 0
 
 
+def test_the_age_starts_where_the_list_and_the_hourly_count_both_read_it() -> None:
+    """From the entry's own column when it names one, a zero time read as none; else from
+    the value's token head."""
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    head = "gAAAAABpYYyg"  # a token's first 12 characters: version byte, then its time
+    connected = SealedColumn("loom.a", "c", "p", ("org",), kind="connected_account", age_from="at")
+    sealed = SealedColumn("loom.t", "c", "p", ("org",), kind="repository")
+    assert age_start(connected, {"age_from": NOW, "head": head}) == NOW
+    assert age_start(connected, {"age_from": epoch, "head": head}) is None
+    assert age_start(connected, {"age_from": None, "head": head}) is None
+    assert age_start(sealed, {"age_from": None, "head": head}) == stored_time(
+        datetime.fromtimestamp(0x6961_8CA0, UTC)
+    )
+    assert age_start(sealed, {"head": ""}) is None
+    assert stored_time(NOW.replace(tzinfo=None)) == NOW and stored_time("2026-01-01") is None
+
+
 def test_the_cursor_round_trips_and_refuses_any_other_text() -> None:
-    c = Cursor(3, ("acme", "team", "wiki"), "org", "acme")
+    c = Cursor("loom.knowledge_sources.credential_enc", ("acme", "team", "wiki"), "org", "acme")
     assert decode_cursor(encode_cursor(c)) == c
     for bad in ("", "not-base64!", encode_cursor(c)[:-3] + "%%%", "eyJpIjogLTF9", "W10"):
         with pytest.raises(ValueError):

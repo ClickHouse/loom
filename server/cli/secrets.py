@@ -18,7 +18,7 @@ from typing import Any
 
 from server.cli._ch import OrgFree, reads, run_connected, writes
 from server.cli.signing_keys import publish_later
-from server.core.sealed_columns import STORED, STORED_PG, SealedColumn
+from server.core.sealed_columns import STORED, STORED_PG
 
 # STORED's tables the Postgres authority holds in Postgres alone: those STORED_PG lists, and
 # oauth_state, whose sessions' refresh grants lapse there instead (`_lapsing_grants`).
@@ -230,17 +230,13 @@ async def reseal_postgres(*, dry_run: bool) -> tuple[dict[str, int], dict[str, l
     if not pg.enabled():
         return counts, lost
     for entry in STORED_PG:
-        n, unopened = await _reseal_pg_entry(entry, dry_run)
+        n, unopened = await _reseal_pg_table(
+            entry.table, entry.key, entry.column, entry.path, entry.purpose, entry.where, dry_run
+        )
         counts[f"{entry.table}.{entry.column}"] = n
         if unopened:
             lost[f"{entry.table}.{entry.column}"] = unopened
     return counts, lost
-
-
-async def _reseal_pg_entry(entry: SealedColumn, dry_run: bool) -> tuple[int, list[str]]:
-    return await _reseal_pg_table(
-        entry.table, entry.key, entry.column, entry.path, entry.purpose, entry.where, dry_run
-    )
 
 
 async def _reseal_pg_table(

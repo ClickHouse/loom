@@ -51,10 +51,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "loom.a": [
             # Refreshed today, which reseals it; connected 40 days back.
             {"key": ("acme", "ana"), "head": _head(NOW), "age_from": NOW - timedelta(days=40)},
+            # A zero connection time is no age, as the list reads it: never overdue.
+            {"key": ("acme", "bo"), "head": _head(NOW), "age_from": datetime(1970, 1, 1)},
         ],
     }
     calls: list[dict[str, Any]] = []
-    sources = [store.Source(0, SEALED, False), store.Source(1, CONNECTED, False)]
+    sources = [store.Source(SEALED, False), store.Source(CONNECTED, False)]
 
     async def entry_page(source: store.Source, **kw: Any) -> list[dict[str, Any]]:
         calls.append({"table": source.entry.table, **kw})
@@ -62,7 +64,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def live_consents(org: str | None) -> list[dict[str, Any]]:
         assert org is None
-        return [{"granted_at": NOW - timedelta(days=31)}, {"granted_at": NOW}]
+        return [
+            {"granted_at": NOW - timedelta(days=31)},
+            {"granted_at": NOW},
+            {"granted_at": datetime(1970, 1, 1)},
+        ]
 
     monkeypatch.setattr(upkeep.store, "sources", lambda: sources)
     monkeypatch.setattr(upkeep.store, "entry_page", entry_page)
@@ -81,7 +87,7 @@ async def test_the_pass_counts_each_kind_by_the_age_the_list_shows(
     monkeypatch.setattr(settings, "credential_max_age_days", 30)
     result = await upkeep.run_pass()
     assert credential_age.readings() == {"repository": 1, "connected_account": 1, "delegation": 1}
-    assert (result.counted, result.overdue) == (5, 3)
+    assert (result.counted, result.overdue) == (7, 3)
     # Every org's rows, no value read, keyset by key.
     assert {(c["org"], c["values"], c["after"]) for c in world["calls"]} == {(None, False, None)}
 

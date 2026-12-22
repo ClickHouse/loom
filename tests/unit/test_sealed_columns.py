@@ -85,6 +85,25 @@ def test_a_retired_row_is_cleared_on_the_repository_and_tracker_tables_alone() -
         assert "active" in column_names(table.removeprefix("loom."))
 
 
+def test_a_retired_row_is_never_read_as_a_credential() -> None:
+    """The inventory and the hourly count read a cleared table's live rows alone: a removed
+    row an older build left holding its value is the reseal's to clear, never a listed row."""
+    from server.identity.store import credentials as store
+
+    for entry in (e for e in STORED if e.clear_retired):
+        for statement in (store._ch_statement, store._pg_statement):
+            sql = statement(entry, org=True, after=False, values=False)
+            assert " AND active" in sql, _label(entry)
+    plain = next(e for e in STORED if e.listed and not e.clear_retired)
+    assert " active" not in store._ch_statement(plain, org=True, after=False, values=False)
+
+
+def test_a_postgres_head_entry_carries_no_clickhouse_filter() -> None:
+    """A `pg_head` entry is read on Postgres with its ClickHouse entry's `where`, so it may
+    hold none: a ClickHouse filter would reach Postgres as its SQL."""
+    assert [_label(e) for e in STORED if e.pg_head and e.where] == []
+
+
 def test_each_kind_has_one_removal_sentence() -> None:
     for kind, sentence in REMOVAL_BY_KIND.items():
         assert sentence.endswith(".") and sentence[0].isupper(), kind

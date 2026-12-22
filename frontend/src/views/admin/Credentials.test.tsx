@@ -89,6 +89,26 @@ describe("Users → Credentials", () => {
     expect(list.mock.calls[1][1]).toEqual({ scope: "org", kinds: ["repository"], overdue_only: false, limit: 100 });
   });
 
+  // Fails when a kind no row can be is offered.
+  it("offers no kind no stored entry holds", async () => {
+    list.mockResolvedValue(answer([row("a")]));
+    render(<Credentials org="acme" whoami={who(["org_admin"])} />);
+    await screen.findByText(NOTE);
+    await userEvent.click(screen.getByLabelText("Kind"));
+    expect(await screen.findByText("Repository")).toBeInTheDocument();
+    expect(screen.queryByText("Audit key")).toBeNull();
+  });
+
+  // Fails when Overdue only leaves the screen, and the focus, during its own read.
+  it("keeps Overdue only on screen while its read is in flight", async () => {
+    list.mockResolvedValueOnce(answer([row("a")], { max_age_days: 30 }));
+    list.mockReturnValueOnce(new Promise(() => {}));
+    render(<Credentials org="acme" whoami={who(["org_admin"])} />);
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Overdue only" }));
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("checkbox", { name: "Overdue only" })).toBeChecked();
+  });
+
   // Fails when Overdue only shows with no age limit, or is not sent as one call.
   it("sends Overdue only once the answer has an age limit", async () => {
     list.mockResolvedValueOnce(answer([row("a")]));
@@ -111,6 +131,44 @@ describe("Users → Credentials", () => {
     expect(await screen.findByText("bo@example.com")).toBeInTheDocument();
     expect(screen.getByText("ana@example.com")).toBeInTheDocument();
     expect(list.mock.calls[1][1]).toMatchObject({ cursor: "next-1" });
+  });
+
+  // Fails when a page of the old filter lands on the new filter's rows.
+  it("adds a late page only to the read its cursor came from", async () => {
+    let release: (v: CredentialsList) => void = () => {};
+    list.mockResolvedValueOnce(answer([row("a")], { next_cursor: "next-1" }));
+    list.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+    list.mockResolvedValueOnce(answer([{ ...row("r"), kind: "repository", owner: "ro@example.com" }]));
+    render(<Credentials org="acme" whoami={who(["org_admin"])} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    await userEvent.click(screen.getByLabelText("Kind"));
+    await userEvent.click(await screen.findByText("Repository"));
+    expect(await screen.findByText("ro@example.com")).toBeInTheDocument();
+    release(answer([{ ...row("b"), owner: "bo@example.com" }]));
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByText("bo@example.com")).toBeNull();
+    expect(screen.getByText("ro@example.com")).toBeInTheDocument();
+  });
+
+  // Fails when a holder does not link to the page that manages it.
+  it("links each holder to its page", async () => {
+    list.mockResolvedValue(
+      answer([
+        {
+          ...row("s"),
+          kind: "source",
+          owner_scope: "namespace",
+          namespace: "team",
+          holder: { kind: "source", namespace: "team", name: "wiki" },
+        },
+      ]),
+    );
+    render(<Credentials org="acme" whoami={who(["org_admin"])} />);
+    expect(await screen.findByRole("link", { name: "team/wiki" })).toHaveAttribute(
+      "href",
+      expect.stringMatching(/sources=open/),
+    );
   });
 
   // Fails when an empty answer reads as a failure.

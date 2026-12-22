@@ -19,19 +19,16 @@ from server.core.sealed_columns import STORED, STORED_PG, SealedColumn
 from server.core.secrets_at_rest import HEAD_CHARS
 
 CONSENTS: Final = "loom.delegation_consents"
-# Every entry a credential lives in, in the order a page walks them: an entry's index here
-# is its row source in a cursor, the same whatever the store authority.
-ENTRIES: Final[tuple[SealedColumn, ...]] = tuple(c for c in (*STORED, *STORED_PG) if c.listed)
-# The entries past this index are `STORED_PG`'s.
-_FIRST_PG: Final = sum(1 for c in STORED if c.listed)
+# The entries a credential lives in, in the order a page walks them.
+_LISTED: Final = tuple(c for c in STORED if c.listed)
+_LISTED_PG: Final = tuple(c for c in STORED_PG if c.listed)
 _PG_TABLES: Final = frozenset(c.table for c in STORED_PG)
 
 
 @dataclass(frozen=True, slots=True)
 class Source:
-    """Where one entry's rows are read now: its index in `ENTRIES`, and on Postgres or not."""
+    """Where one entry's rows are read now: on Postgres or not."""
 
-    index: int
     entry: SealedColumn
     on_pg: bool
 
@@ -41,18 +38,21 @@ def sources() -> list[Source]:
     ClickHouse entry whose table Postgres holds is read through its Postgres twin, or
     from Postgres's table of the same columns (`pg_head`); without it, no Postgres entry."""
     held = pg.enabled()
-    out: list[Source] = []
-    for index, entry in enumerate(ENTRIES):
-        if index >= _FIRST_PG:
-            if held:
-                out.append(Source(index, entry, True))
-        elif not (held and entry.table in _PG_TABLES):
-            out.append(Source(index, entry, held and entry.pg_head))
+    out = [Source(e, held and e.pg_head) for e in _LISTED if not (held and e.table in _PG_TABLES)]
+    if held:
+        out += [Source(e, True) for e in _LISTED_PG]
     return out
 
 
 def _named(column: str, alias: str, *, none: str = "''") -> str:
     return f"{column} AS {alias}" if column else f"{none} AS {alias}"
+
+
+def _fixed_filters(entry: SealedColumn) -> list[str]:
+    """The entry's own filter, and for a table whose removal clears the value, its live rows
+    alone: a removed row that still holds one (a build's removal before the clearing) is no
+    credential, and the reseal, which reads every row, clears it."""
+    return [f for f in (entry.where, "active" if entry.clear_retired else "") if f]
 
 
 def _ch_statement(entry: SealedColumn, *, org: bool, after: bool, values: bool) -> str:
@@ -73,11 +73,9 @@ def _ch_statement(entry: SealedColumn, *, org: bool, after: bool, values: bool) 
     ]
     if values:
         cols.append(f"{entry.column} AS sealed")
-    where = [f"{entry.column} != ''"]
+    where = [f"{entry.column} != ''", *_fixed_filters(entry)]
     if org:
         where.append("org = {org:String}")
-    if entry.where:
-        where.append(entry.where)
     if after:
         bound = ", ".join(f"{{a{i}:String}}" for i in range(len(keys)))
         where.append(f"tuple({', '.join(keys)}) > tuple({bound})")
@@ -105,13 +103,11 @@ def _pg_statement(entry: SealedColumn, *, org: bool, after: bool, values: bool) 
     ]
     if values:
         cols.append(f"{entry.column} AS sealed")
-    where = [f"{entry.column} <> ''"]
+    where = [f"{entry.column} <> ''", *_fixed_filters(entry)]
     n = 0
     if org:
         n += 1
         where.append(f"org = ${n}")
-    if entry.where:
-        where.append(entry.where)
     if after:
         bound = ", ".join(f"${n + 1 + i}" for i in range(len(keys)))
         n += len(keys)

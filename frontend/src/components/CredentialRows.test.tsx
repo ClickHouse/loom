@@ -129,6 +129,32 @@ describe("a credential table", () => {
     expect(screen.getByText("No feed run recorded.")).toBeInTheDocument();
   });
 
+  // Fails when a linked holder does not open its page, or a namespace page links its own.
+  it("links each holder to the page that manages it, when asked", () => {
+    const rows = [
+      entry(),
+      entry({
+        credential_id: "c4",
+        kind: "repository",
+        holder: { kind: "repository", namespace: "repo-a", name: "acme/a" },
+      }),
+      entry({
+        credential_id: "c5",
+        kind: "live_registration",
+        holder: { kind: "registration", namespace: "team", name: "events" },
+      }),
+    ];
+    const first = render(<CredentialTable rows={rows} usesNote={NOTE} label="Stored credentials" linkHolders />);
+    const href = (name: string) => screen.getByRole("link", { name }).getAttribute("href") ?? "";
+    expect(href("team/wiki")).toMatch(/[?&]namespace=team&sources=open$/);
+    expect(href("repo-a/acme/a")).toMatch(/[?&]repo=repo-a&tab=access$/);
+    expect(href("team/events")).toMatch(/[?&]namespace=team&sources=open&sources_tab=live$/);
+    first.unmount();
+    render(<CredentialTable rows={rows} usesNote={NOTE} label="Stored credentials" />);
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.getByText("team/events")).toBeInTheDocument();
+  });
+
   // Fails when a row loses its kind's removal sentence.
   it("names each row's removal", () => {
     render(
@@ -156,6 +182,18 @@ describe("a section's credential rows", () => {
     expect(list).toHaveBeenCalledTimes(1);
     expect(list.mock.calls[0][0]).toBe("acme");
     expect(list.mock.calls[0][1]).toEqual({ holders, kinds: ["source", "push_source"], limit: 500 });
+  });
+
+  // Fails when the last holders' rows stay on screen while other holders are read.
+  it("reads other holders afresh", async () => {
+    list.mockResolvedValueOnce(answer([entry()]));
+    const wiki = [{ kind: "source" as const, namespace: "team", name: "wiki" }];
+    const view = render(<CredentialRows org="acme" holders={wiki} />);
+    expect(await screen.findByText("ana@example.com")).toBeInTheDocument();
+    list.mockReturnValueOnce(new Promise(() => {}));
+    view.rerender(<CredentialRows org="acme" holders={[{ kind: "source", namespace: "team", name: "drive" }]} />);
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText("ana@example.com")).toBeNull();
   });
 
   // Fails when a server without the op shows an error instead of nothing.

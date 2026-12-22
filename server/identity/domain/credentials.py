@@ -15,12 +15,14 @@ import base64
 import binascii
 import hashlib
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
-from server.core.sealed_columns import CredentialKind, OwnerScope
+from server.core.datetimes import as_aware_utc
+from server.core.sealed_columns import CredentialKind, OwnerScope, SealedColumn
+from server.core.secrets_at_rest import Root, sealed_at
 
 UseKind = Literal[
     "source",
@@ -99,10 +101,10 @@ class Feed:
 
 @dataclass(frozen=True, slots=True)
 class Row:
-    """One credential as stored, before any view: `source` is the index of the row source
-    it came from and `key` the columns that name it there, which order a page."""
+    """One credential as stored, before any view: `source` names the row source it came
+    from and `key` the columns that name it there, which order a page."""
 
-    source: int
+    source: str
     key: tuple[str, ...]
     kind: CredentialKind
     org: str
@@ -116,7 +118,7 @@ class Row:
     scope: tuple[Reach, ...] = ()
     uses: tuple[Use, ...] = ()
     age_start: datetime | None = None
-    root: str | None = None
+    root: Root | None = None
     uses_total: int = 0
 
 
@@ -197,6 +199,22 @@ def credential_id(source: str, key: Sequence[str]) -> str:
     return hashlib.sha256("\0".join((source, *key)).encode("utf-8")).hexdigest()[:24]
 
 
+def stored_time(value: object) -> datetime | None:
+    """A stored time in aware UTC; None for none, and for the zero time a column holds
+    before its first write."""
+    at = as_aware_utc(value) if isinstance(value, datetime) else None
+    return at if at is not None and at.timestamp() > 0 else None
+
+
+def age_start(entry: SealedColumn, row: Mapping[str, Any]) -> datetime | None:
+    """When a registry row's rotation age starts, for the list and the hourly count alike:
+    the time in the column the entry names (a connected account's connection, which a
+    provider refresh does not move), else its value's token head, which a reseal keeps."""
+    if entry.age_from:
+        return stored_time(row.get("age_from"))
+    return sealed_at(str(row["head"]))
+
+
 def age_days(start: datetime | None, now: datetime) -> int | None:
     """Whole days since the rotation that started the value's age; None with no age."""
     return None if start is None else max(0, (now - start).days)
@@ -210,17 +228,18 @@ def overdue(age: int | None, max_age_days: int) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class Cursor:
-    """Where the next page starts: after the row named `key` of row source `index`, in the
-    list of `scope` and `org`. It names only a row the caller was shown."""
+    """Where the next page starts: after the row named `key` of the row source named
+    `source`, in the list of `scope` and `org`. It names only a row the caller was shown,
+    and its row source by name, never by a position a new registry entry would shift."""
 
-    index: int
+    source: str
     key: tuple[str, ...]
     scope: str
     org: str
 
 
 def encode_cursor(c: Cursor) -> str:
-    body = json.dumps({"i": c.index, "k": list(c.key), "s": c.scope, "o": c.org})
+    body = json.dumps({"r": c.source, "k": list(c.key), "s": c.scope, "o": c.org})
     return base64.urlsafe_b64encode(body.encode("utf-8")).decode("ascii").rstrip("=")
 
 
@@ -232,14 +251,14 @@ def decode_cursor(text: str) -> Cursor:
         raise ValueError("not a cursor") from e
     if not isinstance(raw, dict):
         raise ValueError("not a cursor")
-    index, key, scope, org = raw.get("i"), raw.get("k"), raw.get("s"), raw.get("o")
+    source, key, scope, org = raw.get("r"), raw.get("k"), raw.get("s"), raw.get("o")
     if (
-        type(index) is not int
-        or index < 0
+        not isinstance(source, str)
+        or not source
         or not isinstance(key, list)
         or not all(isinstance(k, str) for k in key)
         or not isinstance(scope, str)
         or not isinstance(org, str)
     ):
         raise ValueError("not a cursor")
-    return Cursor(index, tuple(key), scope, org)
+    return Cursor(source, tuple(key), scope, org)

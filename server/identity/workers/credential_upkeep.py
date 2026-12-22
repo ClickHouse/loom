@@ -2,10 +2,11 @@
 `credential_max_age_days`, by kind, for `loom.credentials.overdue` and the alert
 `LoomCredentialRotationDue` (docs/features/credentials.md).
 
-A credential's age is the one `credentials.list` shows: from the column the registry names
-(`SealedColumn.age_from`, a connected account's connection time), else from its sealed
-value's own header, which a reseal keeps; a delegation's from its consent. Every org is
-read, each entry keyset-paged on its key; no value is read and no row is written.
+A credential's age is the one `credentials.list` shows, by the same rule
+(`server.identity.domain.credentials.age_start`): from the column the registry names (a
+connected account's connection time), else from its sealed value's own header, which a
+reseal keeps; a delegation's from its consent. Every org is read, each entry keyset-paged
+on its key; no value is read and no row is written.
 """
 
 from __future__ import annotations
@@ -13,14 +14,11 @@ from __future__ import annotations
 import time
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Any, Final
+from typing import Final
 
 from server.core.ch import set_query_tag
-from server.core.datetimes import as_aware_utc, utc_now
-from server.core.sealed_columns import SealedColumn
-from server.core.secrets_at_rest import sealed_at
-from server.identity.domain.credentials import age_days, overdue
+from server.core.datetimes import utc_now
+from server.identity.domain.credentials import age_days, age_start, overdue, stored_time
 from server.identity.store import credentials as store
 from server.observability import credential_age
 from server.settings import settings
@@ -29,13 +27,6 @@ from server.workers.status import record_pass
 WORKER: Final = "credential_upkeep"
 INTERVAL_S: Final = credential_age.INTERVAL_S
 _PAGE: Final = 5000  # not a setting: rows per statement of a background count
-
-
-def _age_start(entry: SealedColumn, row: dict[str, Any]) -> datetime | None:
-    """When the row's rotation age starts, as `credentials.list` reads it."""
-    if not entry.age_from:
-        return sealed_at(str(row["head"]))
-    return as_aware_utc(row["age_from"]) if row["age_from"] is not None else None
 
 
 @dataclass(frozen=True)
@@ -61,7 +52,7 @@ async def run_pass() -> PassResult:
                         source, org=None, after=after, limit=_PAGE, values=False
                     )
                     for row in page:
-                        start = _age_start(source.entry, row)
+                        start = age_start(source.entry, row)
                         counts[str(source.entry.kind)] += overdue(age_days(start, now), max_age)
                     counted += len(page)
                     if len(page) < _PAGE:
@@ -70,7 +61,7 @@ async def run_pass() -> PassResult:
             consents = await store.live_consents(None)
             counted += len(consents)
             counts["delegation"] += sum(
-                overdue(age_days(as_aware_utc(r["granted_at"]), now), max_age) for r in consents
+                overdue(age_days(stored_time(r["granted_at"]), now), max_age) for r in consents
             )
         credential_age.set_overdue(counts, at=time.monotonic())
         return PassResult(counted=counted, overdue=sum(counts.values()))

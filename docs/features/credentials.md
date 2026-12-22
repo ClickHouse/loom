@@ -3,7 +3,8 @@
 Loom lists every credential it stores, and every credential it reads through by
 reference, to the admins who answer for it. A row shows the credential's kind, owner,
 holder, verified scope, last verification, rotation age and uses. It never shows the
-value, any part of it, or anything derived from it.
+credential's plaintext or its stored text. Its age comes from the stored token's creation
+time and its root from which key verifies the token, and neither opens the value.
 
 ## What is listed
 
@@ -90,11 +91,15 @@ Each row names how its kind's credential goes:
 A source's row that names a sync-worker profile adds: The profile is replaced in the
 operator's secret store.
 
+A removed repository or tracker source is never listed, even while its removed row still
+holds a value, which `loom secrets reseal` clears.
+
 ## Where to use it
 
 - `credentials.list` ([reference](../reference/operations/credentials.md#credentialslist)):
-  on the dashboard under Users → Credentials, for org and platform admins, and on the
-  pages where namespace admins manage a source, a live registration, a query-history
-  registration, a repository or a tracker source; or `loom call credentials.list`, and as
-  a platform admin `loom call credentials.list scope=deployment` for every org's rows and
-  the deployment's. Not an MCP tool.
+  on the dashboard under Users → Credentials, for org and platform admins, where each
+  holder links to its page, and on the pages where namespace admins manage a source, a
+  live registration, a query-history registration, a repository or a tracker source; or
+  `loom call credentials.list`, and as a platform admin
+  `loom call credentials.list scope=deployment` for every org's rows and the deployment's.
+  Not an MCP tool.

@@ -16,6 +16,7 @@ import {
   type HolderKind,
 } from "../api/credentials";
 import { ListTime } from "./ui/ListTime";
+import { PageLink } from "./PageLink";
 import { useAbortableEffect } from "../lib/hooks";
 import { isOpAbsent } from "../lib/opAbsent";
 import { refusalLine } from "../lib/errorWords";
@@ -27,6 +28,7 @@ import {
   REMOVAL_BY_KIND,
   ROOT_LABEL,
 } from "../lib/credentialRemoval";
+import { useStore, type View } from "../lib/state";
 
 const ABSENT = "—";
 
@@ -39,10 +41,40 @@ export const KINDS_OF_HOLDER: Record<HolderKind, CredentialKind[]> = {
   tracker_source: ["tracker_source"],
 };
 
-function holderText(row: CredentialEntry): string {
-  const h = row.holder;
-  if (!h) return ABSENT;
+function holderText(h: CredentialHolder): string {
   return h.namespace ? `${h.namespace}/${h.name}` : h.name;
+}
+
+/** The page where a holder's admins manage it, and the namespace it opens in: a source's
+ *  and a live registration's Sources panel, the Library that lists a query-history
+ *  registration, a repository's Access tab, and the Trackers list of Repositories. */
+function holderPage(
+  h: CredentialHolder,
+  home: string,
+): { view: View; query: Record<string, string>; namespace: string } {
+  const ns = h.namespace ?? "";
+  switch (h.kind) {
+    case "source":
+      return { view: "knowledge", query: { sources: "open" }, namespace: ns };
+    case "registration":
+      return { view: "knowledge", query: { sources: "open", sources_tab: "live" }, namespace: ns };
+    case "query_history_registration":
+      return { view: "knowledge", query: {}, namespace: ns };
+    case "repository":
+      return { view: "code", query: { repo: ns, tab: "access" }, namespace: home };
+    case "tracker_source":
+      return { view: "code", query: {}, namespace: home };
+  }
+}
+
+function HolderLink({ holder }: { holder: CredentialHolder }) {
+  const home = useStore((s) => s.identity?.namespace ?? "");
+  const page = holderPage(holder, home);
+  return (
+    <PageLink view={page.view} query={page.query} namespace={page.namespace} mono={false}>
+      {holderText(holder)}
+    </PageLink>
+  );
 }
 
 function useText(u: CredentialEntry["uses"][number]): string {
@@ -84,15 +116,18 @@ function FeedLine({ row }: { row: CredentialEntry }) {
   );
 }
 
-/** One table of rows, under the answer's line on uses. */
+/** One table of rows, under the answer's line on uses. With `linkHolders`, each holder
+ *  links to the page where it is managed: a namespace page shows its own holders' rows. */
 export function CredentialTable({
   rows,
   usesNote,
   label,
+  linkHolders = false,
 }: {
   rows: CredentialEntry[];
   usesNote: string;
   label: string;
+  linkHolders?: boolean;
 }) {
   return (
     <div className="space-y-2">
@@ -113,7 +148,7 @@ export function CredentialTable({
           </thead>
           <tbody>
             {rows.map((row) => (
-              <CredentialRow key={row.credential_id} row={row} />
+              <CredentialRow key={row.credential_id} row={row} linkHolder={linkHolders} />
             ))}
           </tbody>
         </table>
@@ -122,7 +157,7 @@ export function CredentialTable({
   );
 }
 
-function CredentialRow({ row }: { row: CredentialEntry }) {
+function CredentialRow({ row, linkHolder }: { row: CredentialEntry; linkHolder: boolean }) {
   const reference = row.held_by === "operator_secret_store";
   const refLine = referenceLine(row);
   return (
@@ -133,7 +168,9 @@ function CredentialRow({ row }: { row: CredentialEntry }) {
           {row.org && row.owner_scope !== "deployment" ? <div className="text-text-muted">{row.org}</div> : null}
         </td>
         <td className="break-all">{row.owner || ABSENT}</td>
-        <td className="break-all">{holderText(row)}</td>
+        <td className="break-all">
+          {!row.holder ? ABSENT : linkHolder ? <HolderLink holder={row.holder} /> : holderText(row.holder)}
+        </td>
         <td className="break-all">{row.scope.length ? row.scope.join(", ") : ABSENT}</td>
         <td>{row.verified_at ? <ListTime time={row.verified_at} quiet /> : ABSENT}</td>
         <td>
@@ -193,6 +230,10 @@ export function CredentialRows({
   const key = JSON.stringify(holders);
   useAbortableEffect(
     (signal, live) => {
+      // Other holders are another read: nothing of the last one stays on screen meanwhile.
+      setData(null);
+      setError(null);
+      setAbsent(false);
       if (!org || holders.length === 0) return;
       const kinds = [...new Set(holders.flatMap((h) => KINDS_OF_HOLDER[h.kind]))];
       listCredentials(org, { holders, kinds, limit: 500 }, { signal }).then(
