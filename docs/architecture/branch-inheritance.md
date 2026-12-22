@@ -64,7 +64,7 @@ A branch takes its trunk's readers when all three hold (`inheritance.blocked_by`
 3. Its `inherits_trunk_access` holds.
 
 `code.repos` states the outcome for each branch it lists. `inheritance` is `inherits`,
-`from_upgrade` (the branch will inherit once every live process runs migration 338), or
+`from_upgrade` (the branch will inherit once every live process runs migration 339), or
 `off`. An `off` branch names its reason in `inheritance_blocked_by`:
 
 | Reason           | Meaning                                                                                       |
@@ -124,7 +124,7 @@ the same actor.
 
 ## The fleet gate
 
-Readers apply inheritance only once every live process runs migration 338, which adds
+Readers apply inheritance only once every live process runs migration 339, which adds
 the column: `machines.fleet_at` with `INHERITANCE_MIGRATION`
 (`server/code/app/index/inheritance_state.py`). A build without it reads no branch through
 its trunk, so two processes would otherwise answer one read differently. The refresher asks
@@ -163,12 +163,12 @@ the check reads the trunk's own.
 ## Mixed versions and rollback
 
 While builds N-1 and N serve side by side ([rolling upgrades](rolling-upgrades.md), rule
-631), no process applies inheritance. A build N-1 process copies an existing row whole when
+632), no process applies inheritance. A build N-1 process copies an existing row whole when
 it changes its access or removes it, so a value N decided survives. A row N-1 writes anew
 reads 2 and is decided again. The mixed-version gate checks each of these
 (`branch_inheritance_waits_for_the_fleet`).
 
-A rollback to a build without migration 338 stops inheritance at the next registry read
+A rollback to a build without migration 339 stops inheritance at the next registry read
 of each process that still runs N. The column stays, and readers apply it again once
 every process runs N.
 
