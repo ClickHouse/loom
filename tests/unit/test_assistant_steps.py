@@ -5,12 +5,13 @@ or a result's body; a SQL query's step also carries the statement it ran, never 
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from starlette.responses import JSONResponse, Response
 
 from server.assistant.domain.steps import (
+    _CORPUS_WORDS,
     FAILED_LABEL,
     HOST_LABEL,
     LABEL_BY_OP,
@@ -22,6 +23,7 @@ from server.assistant.domain.steps import (
     step_of,
 )
 from server.insights.domain.doc_sets import statement_of
+from server.memory.api.models_loom_search import SectionName
 from server.observability import metrics
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import MCP_ASSISTANT_OPS
@@ -67,6 +69,37 @@ def test_a_search_of_no_source_and_a_page_of_hits_say_their_fixed_words() -> Non
     assert _label("knowledge.search", paged) == "Searching documents"
     # Only a search's served `sources` name anything.
     assert _label("memory.search", {"query": "x", "sources": ["Wiki"]}) == "Searching memories"
+
+
+def test_a_search_of_memory_and_documents_names_its_sources_as_a_document_search() -> None:
+    step = step_of(
+        "search.query",
+        {"query": "x", "sources": ["Wiki"]},
+        {"memory": {"results": []}, "knowledge": {"results": []}},
+        ok=True,
+        origin="host_context",
+        duration_ms=7,
+    )
+    assert (step.phase, step.label) == ("searching", "Searching Wiki")
+    assert _label("search.query", {"query": "x"}) == "Searching documents"
+    assert _label("search.query", {"page": "p-1", "sources": ["Wiki"]}) == "Searching documents"
+
+
+def test_a_search_that_leaves_the_documents_out_names_the_corpora_it_searched() -> None:
+    """It reads no source, so it names none, and is never labelled a document search."""
+    memory = {"query": "deploy freeze", "sections": ["memory"], "sources": ["Wiki"]}
+    assert _label("search.query", memory) == "Searching memories"
+    sections = ["tracker", "memory", "tracker", 7]
+    assert _label("search.query", {"query": "x", "sections": sections}) == (
+        "Searching trackers, memories"
+    )
+    both = {"query": "x", "sections": ["memory", "knowledge"], "sources": ["Wiki"]}
+    assert _label("search.query", both) == "Searching Wiki"
+    # A page serves the search that named it, whatever its sections say.
+    page = {"page": "p-1", "sections": ["memory"]}
+    assert _label("search.query", page) == "Searching documents"
+    # Every corpus but the documents has its words.
+    assert set(_CORPUS_WORDS) == set(get_args(SectionName)) - {"knowledge"}
 
 
 def test_repeated_names_show_once_in_order() -> None:

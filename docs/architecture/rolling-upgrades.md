@@ -194,7 +194,7 @@ in ClickHouse as before.
    symbol walk that N-1 completes has no edge walk; on another stamp N-1 restarts the heal
    from the recorded keys, as it does mid-walk.
    A worker state key of an org whose name holds `/` or `%` is new in N, which writes it
-   at once and takes none of N-1's keys as that org's: rule 654 states what restarts.
+   at once and takes none of N-1's keys as that org's: rule 655 states what restarts.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.
@@ -14724,7 +14724,18 @@ in ClickHouse as before.
      open across the builds and across a root's first roll (`sealed_values_across`);
      `tests/unit/test_secrets_reseal.py` checks the reseal's target and refusals.
 
-654. **A worker state key names one scope** (no migration; `server/core/state_keys.py`).
+654. **The assistant searches a namespace with documents through `loom_search`** (no
+     migration; no stored shape). N's `?toolset=assistant` listing carries
+     `loom_search`; N-1 refuses it there as `UNKNOWN_OP`, so an external chat client
+     that N-1 serves gets a tool error on that call and keeps the plane searches. The
+     built-in assistant calls the tools and reads the catalogue of the replica that
+     runs the answer, in process, so one answer's plan, tools and citation check are
+     one build's. Nothing is written: the catalogue read is per answer and kept in no
+     table, so a rollback leaves nothing behind. `tests/unit/test_assistant_corpus.py`
+     and `tests/unit/test_mcp_assistant_toolset.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+655. **A worker state key names one scope** (no migration; `server/core/state_keys.py`).
      A worker keeps cursors as rows of `loom.code_index_state` under keys that join a
      prefix, an org and a namespace with `/`: the code-link worker's `seq/` and
      `rescan/`, the follow engine's `recheck/`, `unparsed/`, `unparsed_after/` and `seen/`
