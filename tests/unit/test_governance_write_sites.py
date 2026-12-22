@@ -53,7 +53,7 @@ JOURNALLED_ELSEWHERE = {
     "server.knowledge.store.sources.erase_worker_accounts": (
         "an offline restore's removal of the worker sources it restored, under `ungoverned`"
     ),
-    "server.knowledge.store.sources.retire_frozen": _ERASURE,
+    "server.knowledge.store.sources._retire_where": _ERASURE,
     "server.knowledge.store.legal_holds.delete_older_versions": (
         "drops versions below a hold's newest, under `store.superseded`"
     ),
