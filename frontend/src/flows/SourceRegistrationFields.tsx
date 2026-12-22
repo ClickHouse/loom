@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { Link } from "@clickhouse/click-ui/Link";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
@@ -55,25 +55,30 @@ import { SourceAccountField, type useSourceAccount } from "./SourceAccountField"
 
 export type SetField = <K extends keyof SourceForm>(key: K, value: SourceForm[K]) => void;
 
-/** The File types field's label, and what it says under the field. */
+/** The File types field's label, what it says under the field, an example for an empty
+ *  field, and the action that puts the defaults back. */
 const FILE_TYPES_LABEL = "File types to pull";
 const FILE_TYPES_HELP =
-  "Separate them with commas or spaces. Google Docs, Slides and Sheets files are *.gdoc, *.gslides and *.gsheet.";
+  "Separate them with commas or spaces. Each names a type as Drive lists it: Google Docs, Slides and Sheets files are *.gdoc, *.gslides and *.gsheet.";
+const FILE_TYPES_EXAMPLE = "*.pdf, *.gdoc";
+const USE_DEFAULT_FILE_TYPES = "Use the default file types";
 
 /** A Drive source's file types: patterns typed in one field, each type Loom reads as a chip
- *  that adds its pattern, and Defaults, which puts the default types back. */
+ *  that adds its pattern, and the action that puts the default types back. */
 function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
+  const field = useRef<HTMLInputElement>(null);
   const problem = fileTypesProblem(form.fileTypes);
   const named = parseFileTypes(form.fileTypes).include;
   return (
     <div>
       <TextField
+        ref={field}
         id="ksrc-file-types"
         label={FILE_TYPES_LABEL}
         className="font-mono"
         autoComplete="off"
         spellCheck={false}
-        placeholder={DEFAULT_FILE_TYPES}
+        placeholder={FILE_TYPES_EXAMPLE}
         value={form.fileTypes}
         onChange={(v) => set("fileTypes", v)}
         {...described(
@@ -87,7 +92,8 @@ function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
       <p id="ksrc-file-types-help" className="mt-1 text-xs text-text-muted">
         {FILE_TYPES_HELP}
       </p>
-      {/* A type the field names already is off: adding it again would change nothing. */}
+      {/* A type the field names already is off: adding it again would change nothing. A chip
+          pressed turns off with its pattern added, so the focus goes to the field it added to. */}
       <fieldset className="mt-1.5">
         <legend className="sr-only">Add a file type</legend>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -99,14 +105,19 @@ function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
               mono
               outline
               disabled={named.includes(t.value)}
-              onClick={() => set("fileTypes", addFileType(form.fileTypes, t.value))}
+              onClick={() => {
+                set("fileTypes", addFileType(form.fileTypes, t.value));
+                field.current?.focus();
+              }}
             />
           ))}
-          <Link component="button" type="button" size="sm" onClick={() => set("fileTypes", DEFAULT_FILE_TYPES)}>
-            Defaults
-          </Link>
         </div>
       </fieldset>
+      <div className="mt-1.5">
+        <Link component="button" type="button" size="sm" onClick={() => set("fileTypes", DEFAULT_FILE_TYPES)}>
+          {USE_DEFAULT_FILE_TYPES}
+        </Link>
+      </div>
     </div>
   );
 }

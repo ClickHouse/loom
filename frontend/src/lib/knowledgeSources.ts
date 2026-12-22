@@ -1360,6 +1360,7 @@ export const ITEM_LABELS: Record<string, string> = {
   project: "Project",
   channel: "Channel",
   name_contains: "name contains",
+  kinds: "file types",
   modified_after: "changed after",
   in: "in folder",
 };
@@ -1369,12 +1370,15 @@ export function sourceConfigText(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
-/** A stored item as a label, retaining its id and filter values. */
+/** A stored item as a label, retaining its id and filter values; a Drive filter's `kinds`
+ *  as the add form's file type patterns. */
 export function sourceItemText(item: Record<string, unknown>): string {
   const { type, recursive, ...rest } = item;
   const label = (key: string) => ITEM_LABELS[key] ?? key;
+  const text = (key: string, value: unknown) =>
+    key === "kinds" && Array.isArray(value) ? fileTypePatterns(value.map(String)) : sourceConfigText(value);
   const fields = Object.entries(rest).map(([key, value]) =>
-    key === "id" ? sourceConfigText(value) : `${label(key)}: ${sourceConfigText(value)}`,
+    key === "id" ? sourceConfigText(value) : `${label(key)}: ${text(key, value)}`,
   );
   return [label(String(type)), ...fields, ...(recursive ? ["(with subfolders)"] : [])].join(" ");
 }
@@ -2414,31 +2418,34 @@ const FILE_TYPE_BY_EXTENSION: ReadonlyMap<string, string> = new Map(
 );
 
 /** The File types field read: the keys it names in FILE_TYPES order, each once; the
- *  extensions Loom does not read (".zip"); and the tokens that are a wildcard or a path
- *  rather than a type ("*", "docs/*.pdf"), each as typed. */
+ *  extensions Loom does not read (".zip"); and the tokens that name no type, each as
+ *  typed: a file's name ("report.pdf"), a path ("docs/*.pdf") or a wildcard ("*"). */
 export interface ParsedFileTypes {
   include: string[];
   unknown: string[];
-  globs: string[];
+  notTypes: string[];
 }
 
-/** Reads the patterns typed into the File types field, separated by commas or spaces.
- *  Each may be written `*.ext`, `.ext` or `ext`, in any case. */
+/** Reads the patterns typed into the File types field, separated by commas, semicolons
+ *  (a file dialog's `*.pdf;*.docx`) or spaces. Each may be written `*.ext`, `.ext` or
+ *  `ext`, in any case, or as its `include` key (`docs`, `slides`, `sheets`), the name the
+ *  API and the CLI give it. */
 export function parseFileTypes(text: string): ParsedFileTypes {
   const named = new Set<string>();
   const unknown = new Set<string>();
-  const globs = new Set<string>();
-  for (const token of text.split(/[\s,]+/).filter(Boolean)) {
+  const notTypes = new Set<string>();
+  for (const token of text.split(/[\s,;]+/).filter(Boolean)) {
     const ext = token.toLowerCase().replace(/^\*?\./, "");
-    const value = FILE_TYPE_BY_EXTENSION.get(ext);
+    const value = FILE_TYPE_BY_EXTENSION.get(ext) ?? FILE_TYPES.find((t) => t.value === token.toLowerCase())?.value;
     if (value) named.add(value);
-    else if (!ext || /[*?\/\\[\]{}]/.test(ext)) globs.add(token);
+    // A dot left after the leading one is a file's name, not its type.
+    else if (!ext || /[.*?\/\\[\]{}]/.test(ext)) notTypes.add(token);
     else unknown.add(`.${ext}`);
   }
   return {
     include: FILE_TYPES.filter((t) => named.has(t.value)).map((t) => t.value),
     unknown: [...unknown],
-    globs: [...globs],
+    notTypes: [...notTypes],
   };
 }
 
@@ -2453,10 +2460,12 @@ export const FILE_TYPES_SUPPORTED = `Use ${FILE_TYPES.slice(0, -1)
 /** What keeps the File types field from being sent; "" when every pattern names a type
  *  and at least one does. */
 export function fileTypesProblem(text: string): string {
-  const { include, unknown, globs } = parseFileTypes(text);
+  const { include, unknown, notTypes } = parseFileTypes(text);
   const problems: string[] = [];
-  if (globs.length)
-    problems.push(`Loom can't read ${andList(globs)} from Drive: name each file type, without a path or a wildcard.`);
+  if (notTypes.length)
+    problems.push(
+      `Loom can't read ${andList(notTypes)} from Drive: name each file type, such as *.pdf, not a file name, a path or a wildcard.`,
+    );
   if (unknown.length) problems.push(`Loom can't read ${andList(unknown)} files from Drive.`);
   if (problems.length) return problems.join(" ");
   return include.length ? "" : NO_FILE_TYPE;

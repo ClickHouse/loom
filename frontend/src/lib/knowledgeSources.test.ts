@@ -61,6 +61,7 @@ import {
   rpsOf,
   rpsWords,
   sourceAddBody,
+  sourceItemText,
   sourceFormFingerprint,
   sourceFormProblems,
   sourceNameProblem,
@@ -602,7 +603,7 @@ describe("the add form", () => {
       "Loom can't read .zip files from Drive.",
     ]);
     expect(sourceFormProblems({ ...ok, inputMode: "links", links: "https://example.com/f", fileTypes: "*" })).toEqual([
-      "Loom can't read * from Drive: name each file type, without a path or a wildcard.",
+      "Loom can't read * from Drive: name each file type, such as *.pdf, not a file name, a path or a wildcard.",
     ]);
   });
 
@@ -815,25 +816,40 @@ describe("the add form's other kinds", () => {
 });
 
 describe("the file types field", () => {
-  it("reads each pattern as *.ext, .ext or ext, in any case, separated by commas or spaces", () => {
+  it("reads each pattern as *.ext, .ext or ext, in any case, separated by commas, semicolons or spaces", () => {
     expect(parseFileTypes("*.gdoc, .GSLIDES pdf\n*.Pptx,,*.pdf")).toEqual({
       include: ["docs", "slides", "pdf", "pptx"],
       unknown: [],
-      globs: [],
+      notTypes: [],
     });
+    // A file dialog's form.
+    expect(parseFileTypes("*.pdf;*.docx; *.md")).toEqual({ include: ["pdf", "docx", "md"], unknown: [], notTypes: [] });
+    // The include keys the API, the CLI and the docs name Google's types by.
+    expect(parseFileTypes("docs, SLIDES sheets")).toEqual({
+      include: ["docs", "slides", "sheets"],
+      unknown: [],
+      notTypes: [],
+    });
+    expect(parseFileTypes("*.docs").unknown).toEqual([".docs"]);
     // The other extensions a type takes, and the order the server keeps whatever was typed.
     expect(parseFileTypes("*.htm *.markdown *.gsheet *.docx").include).toEqual(["docx", "sheets", "md", "html"]);
     expect(parseFileTypes("*.html *.md *.txt *.csv *.xlsx").include).toEqual(["xlsx", "md", "txt", "csv", "html"]);
     expect(parseFileTypes("").include).toEqual([]);
   });
 
-  it("names an extension Loom does not read, and a wildcard or a path, apart from the types", () => {
-    expect(parseFileTypes("*.pdf *.zip .EXE tar.gz *.zip")).toEqual({
+  it("names an extension Loom does not read, and a file name, a wildcard or a path, apart from the types", () => {
+    expect(parseFileTypes("*.pdf *.zip .EXE *.zip")).toEqual({
       include: ["pdf"],
-      unknown: [".zip", ".exe", ".tar.gz"],
-      globs: [],
+      unknown: [".zip", ".exe"],
+      notTypes: [],
     });
-    expect(parseFileTypes("* **/*.pdf *.* docs/x.pdf *. *pdf *.p?f").globs).toEqual([
+    // A dot before the extension is a file's name: its type is not ".report.pdf".
+    expect(parseFileTypes("report.pdf *.tar.gz Notes.MD.")).toEqual({
+      include: [],
+      unknown: [],
+      notTypes: ["report.pdf", "*.tar.gz", "Notes.MD."],
+    });
+    expect(parseFileTypes("* **/*.pdf *.* docs/x.pdf *. *pdf *.p?f").notTypes).toEqual([
       "*",
       "**/*.pdf",
       "*.*",
@@ -844,14 +860,17 @@ describe("the file types field", () => {
     ]);
   });
 
-  it("refuses an unknown type, a wildcard and an empty field, and takes every type the server reads", () => {
+  it("refuses an unknown type, a file name, a wildcard and an empty field, and takes every type the server reads", () => {
     expect(fileTypesProblem("*.gdoc, *.zip")).toBe("Loom can't read .zip files from Drive.");
     expect(fileTypesProblem("*.zip *.exe")).toBe("Loom can't read .zip and .exe files from Drive.");
     expect(fileTypesProblem("*")).toBe(
-      "Loom can't read * from Drive: name each file type, without a path or a wildcard.",
+      "Loom can't read * from Drive: name each file type, such as *.pdf, not a file name, a path or a wildcard.",
+    );
+    expect(fileTypesProblem("report.pdf")).toBe(
+      "Loom can't read report.pdf from Drive: name each file type, such as *.pdf, not a file name, a path or a wildcard.",
     );
     expect(fileTypesProblem("**/*.pdf *.zip")).toBe(
-      "Loom can't read **/*.pdf from Drive: name each file type, without a path or a wildcard. Loom can't read .zip files from Drive.",
+      "Loom can't read **/*.pdf from Drive: name each file type, such as *.pdf, not a file name, a path or a wildcard. Loom can't read .zip files from Drive.",
     );
     expect(fileTypesProblem("")).toBe(NO_FILE_TYPE);
     expect(fileTypesProblem(" ,, ")).toBe("Name at least one file type.");
@@ -903,6 +922,13 @@ describe("the file types field", () => {
       ["html", "*.html"],
     ]);
     expect(DEFAULT_INCLUDE).toEqual(["docs", "slides", "pdf", "pptx"]);
+  });
+
+  it("words a Drive filter's kinds as the field's patterns", () => {
+    expect(sourceItemText({ type: "filter", name_contains: "Roadmap", kinds: ["pdf", "docs"] })).toBe(
+      "Files matching name contains: Roadmap file types: *.gdoc, *.pdf",
+    );
+    expect(sourceItemText({ type: "folder", id: "abc", recursive: true })).toBe("Folder abc (with subfolders)");
   });
 
   it("sends the keys the field names, so the order typed changes nothing the check read", () => {

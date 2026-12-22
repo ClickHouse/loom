@@ -237,6 +237,31 @@ describe("AddSourceDialog", () => {
     expect(add).toBeEnabled();
   });
 
+  // Fails when a pattern the form refuses, which adds no key to the body the check read,
+  // leaves Add on beside the field's error.
+  it.each([
+    "*.gdoc, *.gslides, *.pdf, *.pptx, *.zip",
+    "*.gdoc, *.gslides, *.pdf, *.pptx *",
+    "*.gdoc; *.gslides; *.pdf; *.pptx; report.pdf",
+  ])("a passed check does not leave Add on once the file types read %s", async (typed) => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    const add = screen.getByRole("button", { name: "Add source" });
+    expect(add).toBeEnabled();
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    fireEvent.change(field, { target: { value: typed } });
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(add).toBeDisabled();
+    fireEvent.click(add);
+    expect(vi.mocked(addKnowledgeSource)).toHaveBeenCalledTimes(1);
+    // Taking the refused pattern out gives the checked form back.
+    fireEvent.change(field, { target: { value: "*.gdoc, *.gslides, *.pdf, *.pptx" } });
+    expect(add).toBeEnabled();
+  });
+
   it("names a file type Loom can't read under the field, and keeps Check off until it is gone", async () => {
     renderAdd();
     await fill();
@@ -249,7 +274,7 @@ describe("AddSourceDialog", () => {
     const supported = "Use *.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv or *.html.";
     expect(field).toHaveAttribute("aria-invalid", "true");
     expect(field).toHaveAccessibleDescription(
-      `Separate them with commas or spaces. Google Docs, Slides and Sheets files are *.gdoc, *.gslides and *.gsheet. Loom can't read .zip files from Drive. ${supported}`,
+      `Separate them with commas or spaces. Each names a type as Drive lists it: Google Docs, Slides and Sheets files are *.gdoc, *.gslides and *.gsheet. Loom can't read .zip files from Drive. ${supported}`,
     );
     expect(check).toBeDisabled();
     // The list under the form names the refusal once, without the types the field lists.
@@ -260,7 +285,7 @@ describe("AddSourceDialog", () => {
     fireEvent.change(field, { target: { value: "**/*.pdf" } });
     expect(field).toHaveAccessibleDescription(
       expect.stringContaining(
-        `Loom can't read **/*.pdf from Drive: name each file type, without a path or a wildcard. ${supported}`,
+        `Loom can't read **/*.pdf from Drive: name each file type, such as *.pdf, not a file name, a path or a wildcard. ${supported}`,
       ),
     );
     expect(check).toBeDisabled();
@@ -276,7 +301,7 @@ describe("AddSourceDialog", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
-  it("a type's chip adds its pattern, and Defaults puts the default types back", async () => {
+  it("a type's chip adds its pattern, and Use the default file types puts them back", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
     renderAdd();
     await fill();
@@ -301,9 +326,30 @@ describe("AddSourceDialog", () => {
       config: { folder_ids: [FOLDER], include: ["pdf", "sheets", "md"] },
     });
 
+    // An empty field shows an example, not the defaults it would seem to hold.
     fireEvent.change(field, { target: { value: "" } });
-    fireEvent.click(chips.getByRole("button", { name: "Defaults" }));
+    expect(field).toHaveAttribute("placeholder", "*.pdf, *.gdoc");
+    // The action that puts the defaults back is no chip: it adds no type.
+    expect(chips.queryByRole("button", { name: /default/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Use the default file types" }));
     expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
+  });
+
+  // Fails when a chip pressed from the keyboard, which turns off with its pattern added,
+  // drops the focus to the page.
+  it("a chip pressed from the keyboard hands the focus to the field it added to", async () => {
+    const user = userEvent.setup();
+    renderAdd();
+    await fill();
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    const chip = within(screen.getByRole("group", { name: "Add a file type" })).getByRole("button", {
+      name: "Add *.csv",
+    });
+    chip.focus();
+    await user.keyboard("{Enter}");
+    expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx, *.csv");
+    expect(chip).toBeDisabled();
+    expect(document.activeElement).toBe(field);
   });
 
   it("shows a refused check, keeps Add off, and the key appears nowhere", async () => {
