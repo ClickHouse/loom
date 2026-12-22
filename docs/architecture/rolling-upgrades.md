@@ -15032,12 +15032,12 @@ in ClickHouse as before.
      the bot and `delegated` for a delegation token, and the trusted caller and `strict` or
      `attribution` for a request that acts for a subject. N-1 answers neither field and
      names a trusted caller that acts for a subject in `impersonated_by` alone (rule 474).
-     A build with bot flags (rule 591) also answers `acting_for_mode` for a request that
-     acts for a subject, and one with delegation tokens (rule 593) answers `act`, without
+     A build with bot flags (rule 600) also answers `acting_for_mode` for a request that
+     acts for a subject, and one with delegation tokens (rule 627) answers `act`, without
      `acting_for_mode`, for a delegation token. While both builds serve, a client reads an
      answer without `acting_for_mode` as `delegated` when it carries `act`, as
      `attribution` when `impersonated_by` is not empty, and as `own` otherwise, since no
-     strict bot is registered while a build without bot flags serves (rule 591). It takes
+     strict bot is registered while a build without bot flags serves (rule 600). It takes
      the acting party of an answer without `act` from `impersonated_by`, and `""` when
      that is missing too. `loom whoami` prints the answer of the replica it asked as it
      came. A rollback leaves nothing behind.

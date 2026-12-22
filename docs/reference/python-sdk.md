@@ -835,18 +835,19 @@ whose body has neither, or one the SDK raised itself:
   HTTP library keeps for itself, in any letter case: `Connection`, `Content-Length`,
   `Expect`, `Host`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Transfer-Encoding` or
   `Upgrade`. So is a header of a stream's `headers=` named `Authorization`, in any letter
-  case, since the transport sends the credential, and the transport's own `User-Agent`,
-  `X-Loom-SDK`, `X-Loom-Runtime`, `Accept` and `X-Request-Id` replace a header of
-  `headers=` of the same name. The refusal is a `LoomError`, not retryable, whose
-  `.category` is `input`: that is the field to read, and its `.code` is the base
-  class's. It names the argument to fix, or the `before_post` hook, and holds no header
-  name a caller wrote and no header value. A name or a value given as `bytes` is read by the same rule. The
-  `thread_id` of `conversations.create` and the `msg_id` of `conversations.append` are
-  any text UTF-8 can encode and are sent in the body as given. The id is also the call's
-  idempotency key when a header can carry it; any other id is sent under the key
-  `sha256-` followed by the hex SHA-256 of its UTF-8 bytes, so a repeat of the call
-  sends the same key. An id that is not `str`, or that UTF-8 cannot encode (a lone
-  surrogate), is refused the same way, naming `thread_id` or `msg_id`;
+  case, since the transport sends the credential, and one named like a header the
+  transport sets (`User-Agent`, `X-Loom-SDK`, `X-Loom-Runtime`, `Accept`, `X-Request-Id`,
+  the client's defaults and `X-Loom-Session-Protection`), in any letter case, is left out,
+  so none replaces or doubles one. The refusal is a `LoomError`, not retryable, whose
+  `.category` is `input`: that is the field to read, and its `.code` is the base class's.
+  It names the argument to fix, or the `before_post` hook, and holds no header name a
+  caller wrote and no header value. A name or a value given as `bytes` is read by the same
+  rule. The `thread_id` of `conversations.create` and the `msg_id` of
+  `conversations.append` are any text UTF-8 can encode and are sent in the body as given.
+  The id is also the call's idempotency key when a header can carry it; any other id is
+  sent under the key `sha256-` followed by the hex SHA-256 of its UTF-8 bytes, so a repeat
+  of the call sends the same key. An id that is not `str`, or that UTF-8 cannot encode (a
+  lone surrogate), is refused the same way, naming `thread_id` or `msg_id`;
 - an error raised before sending is `dependency` and retryable when a service the SDK
   needed first was down (an identity provider, a secret store; a sign-in answered 429 is
   `capacity`), `auth` when the caller is not signed in, else `input`;

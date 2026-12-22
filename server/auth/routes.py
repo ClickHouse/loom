@@ -196,7 +196,9 @@ async def whoami(request: Request) -> dict[str, object]:
         "iat": unverified_claims.get("iat"),
         "effective_subject": acting.subject,
         "impersonated_by": acting.impersonated_by,
-        "act": read_as.bot if read_as.mode != "own" else "",
+        # The principal behind the mode, a delegation's bot else the trusted caller: the
+        # reach's `bot` is a bot's name alone.
+        "act": acting.act or acting.impersonated_by,
         "acting_for_mode": read_as.mode,
         "bot_flags": await bot_flags.state(),
         "sender_constrained": bool(info.bound_key),
