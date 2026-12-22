@@ -543,7 +543,10 @@ async def test_every_namespace_is_refreshed_within_its_share_of_passes(
     ticking = SimpleNamespace(monotonic=lambda: clock[0])
     monkeypatch.setattr(catalog_leg, "time", ticking)
     monkeypatch.setattr(catalog_section, "time", ticking)
-    monkeypatch.setattr(catalog_store, "utc_now", lambda: NOW + timedelta(seconds=clock[0]))
+    ticked = lambda: NOW + timedelta(seconds=clock[0])  # noqa: E731
+    monkeypatch.setattr(catalog_store, "utc_now", ticked)
+    monkeypatch.setattr(catalog_leg, "utc_now", ticked)
+    monkeypatch.setattr(catalog_leg, "INDEX_REVISIT_S", 0)  # every namespace due each pass
     read_index, visits = catalog_store.read_index, []
 
     async def a_second_each(org: str, namespace: str) -> Any:

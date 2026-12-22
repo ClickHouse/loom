@@ -419,7 +419,7 @@ def test_the_index_lane_refreshes_each_namespace_of_a_source_or_of_index_rows(
         _source("away", namespace="archive"),
         _source("other", org="globex"),
     ]
-    leg.indexed = dict.fromkeys([(ORG, NS), (ORG, "emptied"), ("globex", NS)], NOW)
+    leg.indexed = dict.fromkeys([(ORG, NS), (ORG, "emptied"), ("globex", NS)], _REVISITED)
     leg.inactive.add((ORG, "archive"))
     leg.refused = ["globex"]
     leg.run()
@@ -432,7 +432,7 @@ def test_an_inactive_namespace_holding_index_rows_is_refreshed_as_retired(leg: _
     build without the index erased) are never tombstoned and purged, or when the lane
     refreshes them as a namespace that still has cards."""
     leg.sources = [_source("decks")]
-    leg.indexed = dict.fromkeys([(ORG, NS), (ORG, "erased"), ("globex", "erased")], NOW)
+    leg.indexed = dict.fromkeys([(ORG, NS), (ORG, "erased"), ("globex", "erased")], _REVISITED)
     leg.inactive |= {(ORG, "erased"), ("globex", "erased")}
     leg.refused = ["globex"]
     leg.run()
@@ -450,18 +450,19 @@ def test_the_index_lane_takes_the_oldest_refreshed_namespaces_first(
     clock, writes = [0.0], [0]
     monkeypatch.setattr(catalog_leg, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     stub = catalog_section.refresh_index
+    day = NOW - timedelta(days=1)  # markers older than INDEX_REVISIT_S: every namespace is due
 
     async def a_second_each(org: str, namespace: str, *, stop_at: float, retired: bool) -> bool:
         clock[0] += 1
         writes[0] += 1
-        leg.indexed[(org, namespace)] = NOW + timedelta(seconds=writes[0])
+        leg.indexed[(org, namespace)] = day + timedelta(seconds=writes[0])
         return await stub(org, namespace, stop_at=stop_at, retired=retired)
 
     monkeypatch.setattr(catalog_section, "refresh_index", a_second_each)
     leg.sources = [_source(f"s-{ns}", namespace=ns) for ns in ("e", "c", "a", "d", "b")]
     hour = timedelta(hours=1)
-    leg.indexed = {(ORG, "a"): NOW, (ORG, "c"): NOW - hour, (ORG, "b"): NOW - hour}
-    leg.indexed[(ORG, "gone")] = NOW - 2 * hour  # index rows, no source
+    leg.indexed = {(ORG, "a"): day, (ORG, "c"): day - hour, (ORG, "b"): day - hour}
+    leg.indexed[(ORG, "gone")] = day - 2 * hour  # index rows, no source
     leg.indexed[(ORG, "bare")] = None  # index rows, no marker
 
     def lane(seconds: float) -> list[str]:
@@ -476,6 +477,45 @@ def test_the_index_lane_takes_the_oldest_refreshed_namespaces_first(
     assert lane(2.5) == ["bare", "d", "e"]
     assert lane(2.5) == ["gone", "b", "c"]
     assert lane(10) == ["a", "bare", "d", "e", "gone", "b", "c"]
+
+
+_REVISITED = NOW - timedelta(seconds=catalog_leg.INDEX_REVISIT_S)  # a marker due again
+
+
+def test_the_index_lane_skips_a_namespace_unchanged_since_its_marker(leg: _Leg) -> None:
+    """Fails when the lane refreshes a namespace whose marker is younger than
+    INDEX_REVISIT_S and none of whose sources was written since: every pass would read
+    every namespace again, changed or not, and a worker with many of them would run its
+    passes back to back. One never refreshed, one with a source written after its marker
+    and one whose marker is INDEX_REVISIT_S old are refreshed."""
+    lately, revisit = NOW - timedelta(minutes=5), timedelta(seconds=catalog_leg.INDEX_REVISIT_S)
+    leg.sources = [
+        _source("a", namespace="quiet", updated_at=NOW - 2 * revisit),
+        _source(
+            "b", namespace="edited", updated_at=(NOW - timedelta(minutes=1)).replace(tzinfo=None)
+        ),
+        _source("c", namespace="old", updated_at=NOW - 2 * revisit),
+        _source("d", namespace="new"),
+    ]
+    leg.indexed = {(ORG, "quiet"): lately, (ORG, "edited"): lately, (ORG, "old"): _REVISITED}
+    leg.indexed[(ORG, "rows")] = lately  # index rows, no source, refreshed lately
+    leg.run()
+    assert sorted(ns for _, ns in leg.index_refreshed) == ["edited", "new", "old"]
+
+
+def test_a_namespace_the_lane_skips_never_marks_the_pass_behind(leg: _Leg) -> None:
+    """Fails when a namespace that is not due counts as one the pass did not reach: a pass
+    with every namespace current would be marked behind, and the worker would start the
+    next pass at once. A due one the pass has no time for marks it behind."""
+    lately = NOW - timedelta(minutes=5)
+    leg.sources = [_source("a", namespace="quiet"), _source("b", namespace="calm")]
+    leg.indexed = {(ORG, "quiet"): lately, (ORG, "calm"): lately}
+    tally = catalog_leg.Tally()
+    asyncio.run(catalog_leg.index_lane(PassReads(), [], stop_at=0.0, tally=tally))
+    assert (leg.index_refreshed, tally.behind) == ([], False)
+    leg.indexed[(ORG, "calm")] = _REVISITED
+    asyncio.run(catalog_leg.index_lane(PassReads(), [], stop_at=0.0, tally=tally))
+    assert (leg.index_refreshed, tally.behind) == ([], True)
 
 
 def test_a_busy_source_or_a_failed_one_leaves_the_rest_and_marks_the_pass_behind(

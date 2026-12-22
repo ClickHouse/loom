@@ -2417,9 +2417,10 @@ leaves it as it is.
   namespaces its scope left unread.
 - The lines and their vectors are refreshed when a card's text changes or a source is
   added or removed, after any refresh of the namespace the governance worker is running,
-  and by the governance worker's passes, which take the namespaces refreshed longest ago
-  first (its
-  [index lane](../architecture/source-governance.md#card-tags)). A line is embedded again
+  and by the governance worker's passes, which refresh a namespace whose source changed
+  since its last refresh, or whose last refresh is an hour old, the longest ago first
+  (its [index lane](../architecture/source-governance.md#card-tags)): the item lists,
+  modes and tiers a sync changes reach the index within that hour. A line is embedded again
   only when its text, the embedding model or the width the model emits changed, and a
   refresh that fails keeps the lines it had. A removed card's line is hidden at once and
   deleted 30 days later. Nothing is indexed until every replica runs the release that adds

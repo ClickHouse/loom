@@ -32,16 +32,20 @@ table's migration.
 
 Beside them an index lane refreshes the catalogue index (`catalog_section.refresh_index`)
 of each active namespace that holds an active source or index rows, of an org that takes
-work, CATALOG_CONCURRENCY at once; none starts past `stop_at`, and each embeds until then
-at most, leaving the rest for the lane's next turn at the namespace. The lane takes the
-namespaces oldest refreshed first (`oldest_refreshed`): one never refreshed, then by the
-time of its marker row, which every refresh writes again (`catalog_store.index_marker`),
-so a pass that runs out of time leaves behind the namespaces a pass reached last, and n
-namespaces are each refreshed within ceil(n / CATALOG_CONCURRENCY) passes that each start
-CATALOG_CONCURRENCY. The order is read from the index and keeps nothing in the worker's
-cursor. An inactive namespace that holds index rows, such as one a build without the
-index erased, is refreshed as retired: its lines become tombstones, purged after their
-keep.
+work, when it is due (`index_due`): never refreshed, a source of it whose registry row
+was written after its marker row, or a marker INDEX_REVISIT_S old. A namespace not due
+costs the lane nothing past its row of the one read of the indexed namespaces, and is
+never counted behind. Due ones refresh CATALOG_CONCURRENCY at once; none starts past
+`stop_at`, a due one not started marks the pass behind, and each embeds until then at
+most, leaving the rest for the lane's next turn at the namespace. The lane takes the
+due namespaces oldest refreshed first (`oldest_refreshed`): one never refreshed, then
+by the time of its marker row, which every refresh writes again
+(`catalog_store.index_marker`), so a pass that runs out of time leaves behind the
+namespaces a pass reached last, and n due namespaces are each refreshed within
+ceil(n / CATALOG_CONCURRENCY) passes that each start CATALOG_CONCURRENCY. The order is
+read from the index and keeps nothing in the worker's cursor. An inactive namespace that
+holds index rows, such as one a build without the index erased, is refreshed as retired:
+its lines become tombstones, purged after their keep.
 
 Beside the retags, a probe lane runs the examples of every active source's card that are
 due (`catalog_probe.due`): changed since their last run, or a day old. One probe runs at a
@@ -102,6 +106,11 @@ TURN_BATCHES = 5  # not a setting: batches the retag writes at most, within TURN
 
 StateKey = tuple[str, str, str]  # (org, namespace, state key)
 _NEVER = datetime.min.replace(tzinfo=UTC)  # the last refresh of a namespace never refreshed
+# not a setting: how old a namespace's marker grows before the index lane refreshes the
+# namespace with no change seen: the item lists, modes and tiers a sync changes reach the
+# index this long after at most, while an edited card, or an added or removed source,
+# refreshes its namespace at once (`catalog_section.start_refresh`)
+INDEX_REVISIT_S = 3_600
 
 
 @dataclass(slots=True)
@@ -436,10 +445,11 @@ async def index_lane(
     reads: PassReads, refused: Collection[str] | None, *, stop_at: float, tally: Tally
 ) -> None:
     """The catalogue index of each namespace that holds an active source or index rows, of
-    an org that takes work, refreshed CATALOG_CONCURRENCY at once, oldest refreshed first
-    (`oldest_refreshed`); none starts past `stop_at`, and one namespace's failure stops no
-    other. An inactive namespace holds no active source here, and its index rows are
-    refreshed as retired: tombstones only."""
+    an org that takes work, and is due (`index_due`), refreshed CATALOG_CONCURRENCY at
+    once, oldest refreshed first (`oldest_refreshed`); none starts past `stop_at`, a due
+    one not started marks the pass behind, and one namespace's failure stops no other.
+    An inactive namespace holds no active source here, and its index rows are refreshed
+    as retired: tombstones only."""
     # The catalogue's document sets import the source sync, which imports this module.
     from server.knowledge.app import catalog_section
 
@@ -454,7 +464,15 @@ async def index_lane(
     except Exception as e:  # noqa: BLE001 — a failed index read must not stop the retags
         pass_context.note_failure(e, "catalog index")
         return
-    places = oldest_refreshed({(s.org, s.namespace) for s in srcs} | refreshed.keys(), refreshed)
+    changed: dict[Place, datetime] = {}  # each namespace's newest source registry write
+    for s in srcs:
+        if s.updated_at is not None:
+            at, place = as_aware_utc(s.updated_at), (s.org, s.namespace)
+            changed[place] = max(changed.get(place, at), at)
+    now = utc_now()
+    held = {(s.org, s.namespace) for s in srcs} | refreshed.keys()
+    due = [p for p in held if index_due(refreshed.get(p), changed.get(p), now)]
+    places = oldest_refreshed(due, refreshed)
 
     async def refresh(org: str, namespace: str) -> None:
         if time.monotonic() >= stop_at:
@@ -467,6 +485,16 @@ async def index_lane(
             pass_context.note_failure(e, "catalog index")
 
     await bounded_gather(CATALOG_CONCURRENCY, [refresh(*p) for p in places])
+
+
+def index_due(refreshed: datetime | None, changed: datetime | None, now: datetime) -> bool:
+    """Whether the index lane refreshes a namespace last refreshed at `refreshed` (its
+    marker's time, None for none) whose sources' registry rows were last written at
+    `changed`: never refreshed, a source written since, or a marker INDEX_REVISIT_S old.
+    One that is not due is not counted behind."""
+    if refreshed is None or (changed is not None and changed > refreshed):
+        return True
+    return now - refreshed >= timedelta(seconds=INDEX_REVISIT_S)
 
 
 def oldest_refreshed(
