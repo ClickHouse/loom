@@ -167,7 +167,7 @@ module ClickHouse
         "facts.path" => OpSpec.new("facts.path", "facts", "path", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace entity_a entity_b max_hops top_k_per_hop min_co_occur as_of relations labeled include_per_item].freeze, %w[org namespace entity_a entity_b].freeze),
         "facts.related" => OpSpec.new("facts.related", "facts", "related", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace entity top_k as_of include_per_item].freeze, %w[org namespace entity].freeze),
         "facts.traverse" => OpSpec.new("facts.traverse", "facts", "traverse", true, true, "viewer", "stable", %w[reply_chars reply_offset reply_item_offset reply_set org namespace seed_entity max_hops top_k_per_hop min_co_occur max_nodes as_of relations labeled hub_degree hub_share rank_by closure include_per_item].freeze, %w[org namespace seed_entity].freeze),
-        "grants.accept_invite" => OpSpec.new("grants.accept_invite", "grants", "accept_invite", false, false, "viewer", "experimental", %w[org namespace secret].freeze, %w[org namespace secret].freeze),
+        "grants.accept_invite" => OpSpec.new("grants.accept_invite", "grants", "accept_invite", false, false, "viewer", "experimental", %w[org namespace secret].freeze, %w[org namespace secret].freeze, false),
         "grants.approve" => OpSpec.new("grants.approve", "grants", "approve", true, false, "admin", "experimental", %w[org namespace subject decision role].freeze, %w[org namespace subject].freeze),
         "grants.cancel_invite" => OpSpec.new("grants.cancel_invite", "grants", "cancel_invite", true, false, "admin", "experimental", %w[org namespace invite_id].freeze, %w[org namespace invite_id].freeze),
         "grants.create" => OpSpec.new("grants.create", "grants", "create", true, false, "admin", "stable", %w[org namespace subject role granted_by replace].freeze, %w[org namespace subject role].freeze),
@@ -1969,7 +1969,7 @@ module ClickHouse
 
       # The `grants.*` operations.
       class GrantsOps < OpGroup
-        # `grants.accept_invite` (viewer, experimental).
+        # `grants.accept_invite` (viewer, no replay, experimental).
         # Accept an invitation link as the signed-in person.
         # Required: org, namespace, secret.
         def accept_invite(body = nil, request_options: nil, **fields)

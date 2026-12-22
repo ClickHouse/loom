@@ -1415,6 +1415,15 @@ async def _import_concepts(
         try:
             res = await client.post("memory.set", payload)
         except RuntimeError as e:
+            if (
+                isinstance(e, _OpRefused)
+                and e.code == "VALIDATION_FAILED"
+                and e.detail.get("reason") == "forgotten"
+            ):
+                # A previous deletion at the target intentionally refuses this text.
+                n["forgotten"] += 1
+                print(f"  skipped {c.path}: refused by a previous deletion")
+                continue
             n["failed"] += 1
             refusal = _suite_refusal(e)
             if refusal:
@@ -1767,6 +1776,8 @@ def _print_import_summary(
             head += f" ({', '.join(refused)})"
         if n["merged"]:
             head += f", {n['merged']} merged into another key"
+        if n["forgotten"]:
+            head += f", {n['forgotten']} refused by a previous deletion"
         head += moved
         head += (
             f" ({n['conflict']} flagged conflicted, {n['pending']} awaiting a conflict verdict, "

@@ -60,6 +60,13 @@ is logged and counted (`store_failed`), and one resend runs the call again, exce
 ops that record their key with what they write
 ([idempotency](../reference/http-api.md#idempotency)).
 
+**What a stored answer asks again:** each role the first call's handler was admitted at
+on a namespace, and for a call addressed by a row's id the op's role on the namespace
+that held the row. Some admissions record nothing, and a handler that decides one itself
+records it: [row-scoped operations](security.md#row-scoped-operations) lists both.
+`grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
+stored answer (`replays=False`): its handler answers every repeat.
+
 ### The write deadline
 
 A call's write deadline is drawn as a check admits the call for an org, just before that

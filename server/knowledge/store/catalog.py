@@ -1402,17 +1402,18 @@ async def search_index(
     least `floor` to `query_vector`; with `sources`, only the lines of those source ids.
     Each with `similarity` (0 for a line of another model or width), `lexical` (how many
     of `terms` it holds) and `exact`. FINAL and `NOT removed` together, so a tombstone
-    hides its card."""
+    hides its card. The `floor` and `exact` filters sit in an outer query, so no filter
+    reads an alias its own SELECT defines (`tests/unit/test_sql_alias_shadow.py`)."""
     dim = len(query_vector)
     return await (ch or _default_client()).query_all(
-        f"SELECT {_CANDIDATE},"
+        f"SELECT {_CANDIDATE}, similarity, lexical, exact FROM (SELECT {_CANDIDATE},"
         " if(model = {model:String} AND length(embedding) = {dim:UInt32},"
         " 1 - cosineDistance(arrayResize(embedding, {dim:UInt32}), {q:Array(Float32)}), 0)"
         f" AS similarity, {_LEXICAL} AS lexical, {_EXACT} AS exact"
         f" FROM {TABLE_INDEX} FINAL"
         " WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND NOT removed"
         f"{_SOURCES if sources is not None else ''}"
-        " AND (exact OR similarity >= {floor:Float64})"
+        ") WHERE exact OR similarity >= {floor:Float64}"
         " ORDER BY exact DESC, similarity DESC, lexical DESC, namespace, card_type, card_key"
         " LIMIT {cap:UInt32}",
         params={
