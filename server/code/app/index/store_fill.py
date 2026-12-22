@@ -230,26 +230,49 @@ async def _next_batch(
 
 
 def _store_ids(
-    store: str, ns: str, rows: list[dict[str, Any]]
+    store: str,
+    ns: str,
+    rows: list[dict[str, Any]],
+    signatures: dict[tuple[str, str], str],
 ) -> dict[tuple[str, str, str], str | None]:
     """The id in the store of each of `rows`, by (model, path, own id). The row's own id was
     made from its namespace, path, scope, content hash and an ordinal that is no column: the
     ordinal that gives it is searched for, and the store's id is made the same way from the
-    store's name; None when none does.
+    store's name and the chunk's signature (`signatures`, as the ingest of a shared branch
+    makes it); None when none does.
     The ordinal is looked for from 0 up to `_ORDINALS`: the rows of a file may have a gap in
     them (a repeat that is gone), so it is not bounded by their number."""
     out: dict[tuple[str, str, str], str | None] = {}
     for r in rows:
         key = (r["path"], r["scope"], str(r["content_hash"]))
+        signature = content_stores.chunk_signature(signatures, r["scope"], r["symbol_ids"])
         out[(str(r["embedding_model"]), r["path"], str(r["chunk_id"]))] = next(
             (
-                content_stores.chunk_id_in(store, *key, n)
+                content_stores.chunk_id_in(store, *key, n, signature)
                 for n in range(_ORDINALS)
                 if content_stores.chunk_id_in(ns, *key, n) == str(r["chunk_id"])
             ),
             None,
         )
     return out
+
+
+async def _signatures(
+    ch: Any, org: str, ns: str, rows: list[dict[str, Any]]
+) -> dict[tuple[str, str], str]:
+    """The signatures of the functions `rows` name, by qualified name and symbol id, from the
+    index's own tree-sitter symbols: what the ingest of a shared branch reads from the file."""
+    sids = sorted({str(s) for r in rows for s in r["symbol_ids"]})
+    if not sids:
+        return {}
+    found = await ch.query_all(
+        "SELECT qualified_name, symbol_id, signature FROM loom.code_symbols FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'"
+        " AND kind = 'function' AND symbol_id IN {sids:Array(String)}"
+        " AND tombstoned_at IS NULL",
+        {"org": org, "ns": ns, "sids": sids},
+    )
+    return {(str(r["qualified_name"]), str(r["symbol_id"])): str(r["signature"]) for r in found}
 
 
 async def _page(
@@ -270,7 +293,7 @@ async def _page(
             " AND embedding_model NOT IN {twins:Array(String)} AND tombstoned_at IS NULL",
             {"org": org, "ns": ns, "paths": paths, "twins": content_store.twin_labels()},
         )
-        ids = _store_ids(store, ns, rows)
+        ids = _store_ids(store, ns, rows, await _signatures(ch, org, ns, rows))
         for r in rows:
             model, own = str(r["embedding_model"]), str(r["chunk_id"])
             if (sid := ids[(model, r["path"], own)]) is None:

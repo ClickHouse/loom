@@ -20,11 +20,11 @@ from __future__ import annotations
 import contextlib
 import functools
 import re
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from server.code.domain.index import repos
+from server.code.domain.index import content_stores, repos
 from server.code.store.index.rows import build_row
 
 # Statement parameters this module adds; no caller's statement uses these names.
@@ -183,11 +183,28 @@ def granted_route(org: str, namespace: str) -> str | None:
     return _granted_routes.get((org, namespace))
 
 
-def chunk_seed(org: str, namespace: str) -> str:
-    """What a chunk's id is made from in place of its namespace: the store's name for a shared
-    branch, so that two branches of a repository give one chunk one id, and the branch's own
-    name otherwise (the claim's route, else the registry snapshot; no I/O)."""
-    return chunk_source(org, namespace).store or namespace
+def chunk_ids(
+    org: str, namespace: str, chunks: Sequence[Any], signatures: Mapping[tuple[str, str], str]
+) -> list[str]:
+    """The id of each of `chunks` as `namespace` writes it (`content_stores.chunk_id_in`): for a
+    shared branch made from the store's name and the chunk's signature (`signatures`, the
+    file's functions), so that two branches give a chunk one id when they embed it from the
+    same text; from the branch's own name otherwise (the claim's route, else the registry
+    snapshot; no I/O)."""
+    store = chunk_source(org, namespace).store
+    if not store:
+        return [c.chunk_id(namespace) for c in chunks]
+    return [
+        content_stores.chunk_id_in(
+            store,
+            c.path,
+            c.scope,
+            c.content_hash,
+            c.ordinal,
+            content_stores.chunk_signature(signatures, c.scope, c.symbol_ids),
+        )
+        for c in chunks
+    ]
 
 
 def chunk_tables() -> list[str]:

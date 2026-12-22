@@ -64,6 +64,7 @@ from server.code.domain.extract.lang_reference import (
 from server.code.domain.extract.lang_sql_model import SQL_LANG, Facet
 from server.code.domain.extract.treesitter import ParsedFile, lang_for_path
 from server.code.domain.git_blob import blob_sha
+from server.code.domain.index.content_stores import function_signatures
 from server.code.store.index import CodeRepo, build_row, content_store
 from server.llm import customer
 
@@ -538,13 +539,16 @@ async def _chunk_stage(
     # rows — vector included, a mirrored version must carry every column — are fetched
     # afterwards for just the chunks it rewrites.
     existing = await repo.live_chunk_index_for_path(org, ns, path, embedding_model)
-    seed = content_store.chunk_seed(org, ns)
+    ids = content_store.chunk_ids(org, ns, chunks, function_signatures(pf.symbols))
     diff = diff_chunks(
         existing,
-        [(c.chunk_id(seed), c.start_line, c.end_line, c.kind, c.doc_lines) for c in chunks],
+        [
+            (i, c.start_line, c.end_line, c.kind, c.doc_lines)
+            for i, c in zip(ids, chunks, strict=True)
+        ],
         commit_sha,
         # a shared branch's member row holds the ids, so a change of them alone writes it
-        {c.chunk_id(seed): c.symbol_ids for c in chunks}
+        {i: c.symbol_ids for i, c in zip(ids, chunks, strict=True)}
         if content_store.chunk_source(org, ns).shared
         else None,
     )
@@ -556,7 +560,7 @@ async def _chunk_stage(
         ns,
         path,
         embedding_model,
-        {str(c.chunk_id(seed)) for c in chunks} | {str(t["chunk_id"]) for t in tombstones},
+        {str(i) for i in ids} | {str(t["chunk_id"]) for t in tombstones},
     )
     stats.chunks_moved = len(moved_rows)
     stats.chunks_kept = len(chunks) - len(to_insert) - len(moved_rows)
@@ -620,7 +624,7 @@ async def _chunk_stage(
             ns,
             embedding_model,
             path,
-            chunk_id=c.chunk_id(seed),
+            chunk_id=ids[diff.new[i]],
             scope=c.scope,
             kind=c.kind,
             start_line=c.start_line,

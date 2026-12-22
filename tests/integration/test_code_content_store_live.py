@@ -396,29 +396,40 @@ def _long_function(second: str) -> bytes:
     ).encode()
 
 
-async def _ids_of(repo: Any, ns: str) -> dict[str, list[str]]:
-    """The symbol ids each chunk of `a.py` carries as `ns` reads it, by chunk id."""
+def _cosine(x: Any, y: Any) -> float:
+    dot = sum(p * q for p, q in zip(x, y, strict=True))
+    return dot / ((sum(p * p for p in x) ** 0.5) * (sum(q * q for q in y) ** 0.5) or 1.0)
+
+
+async def _chunks_of(repo: Any, ns: str) -> dict[str, dict[str, Any]]:
+    """The chunks of `a.py` as `ns` reads them, by chunk id: symbol ids, the text each was
+    embedded from, and its vector."""
     rows = await repo.chunk_query_all(
         ORG,
         ns,
-        "SELECT chunk_id, symbol_ids FROM loom.code_chunks FINAL WHERE org = {org:String}"
-        " AND namespace = {ns:String} AND path = 'a.py' AND tombstoned_at IS NULL",
+        "SELECT chunk_id, symbol_ids, content, context_text, embedding FROM loom.code_chunks FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND path = 'a.py'"
+        " AND tombstoned_at IS NULL",
         {"org": ORG, "ns": ns},
     )
-    return {str(r["chunk_id"]): list(r["symbol_ids"]) for r in rows}
+    return {str(r["chunk_id"]): r for r in rows}
 
 
-async def test_two_branches_that_share_a_chunk_read_their_own_symbol_ids(
+async def test_two_branches_whose_signatures_differ_read_their_own_signature_and_vector(
     repo: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The continuation of a long function has one chunk id on both branches and, when the
-    signature differs on a line above it, different symbol ids: each branch reads its own,
-    and a change of the ids alone writes the member row."""
+    """The continuation of a long function has the same text on two branches whose signatures
+    differ on a line above it: the signature is part of what the chunk embeds, so each branch
+    holds its own chunk in the store, reads its own signature and a vector embedded from it.
+    A third branch with the first one's signature shares the first one's chunks."""
+    from server.embedding.fake import FakeNGramEmbedder
+    from server.settings import settings
     from tests.integration.store_writes import ingest_file
 
     store = "crs-" + "b" * 24
-    for ns in ("ids-a", "ids-b"):
+    for ns in ("sig-a", "sig-b", "sig-c"):
         monkeypatch.setitem(repos._content_stores, (ORG, ns), store)
+    embedder = FakeNGramEmbedder(dim=settings.embedding_dim)
 
     async def ingest(ns: str, second: str, sha: str) -> None:
         await ingest_file(
@@ -429,21 +440,27 @@ async def test_two_branches_that_share_a_chunk_read_their_own_symbol_ids(
             source=_long_function(second),
             commit_sha=sha * 40,
             embedding_model=MODEL,
+            embedder=embedder,
             max_chunk_chars=600,
         )
 
-    await ingest("ids-a", "x", "1")
-    await ingest("ids-b", "y", "2")
-    a, b = await _ids_of(repo, "ids-a"), await _ids_of(repo, "ids-b")
+    await ingest("sig-a", "alpha_arg", "1")
+    await ingest("sig-b", "beta_arg", "2")
+    await ingest("sig-c", "alpha_arg", "3")
+    a, b, c = [await _chunks_of(repo, ns) for ns in ("sig-a", "sig-b", "sig-c")]
     assert len(a) > 2, "the function is cut into several chunks"
-    shared = sorted(set(a) & set(b))
-    assert shared, "the continuations of the function are one chunk each in the store"
-    assert all(a[i] and b[i] and a[i] != b[i] for i in shared), "the ids differ by signature"
-
-    await ingest("ids-a", "z", "3")  # nothing but the signature of A changes
-    changed = await _ids_of(repo, "ids-a")
-    assert all(changed[i] != a[i] for i in shared), "the member rows follow the signature"
-    assert await _ids_of(repo, "ids-b") == b
+    signed_a = [r for r in a.values() if "alpha_arg" in r["context_text"]]
+    signed_b = [r for r in b.values() if "beta_arg" in r["context_text"]]
+    assert len(signed_a) == len(a) and len(signed_b) == len(b), "each reads its own signature"
+    assert not set(a) & set(b), "no chunk of the two is one row of the store"
+    other = {r["content"]: r for r in b.values()}
+    pairs = [(r, other[r["content"]]) for r in a.values() if r["content"] in other]
+    assert pairs, "the continuations have the same text on both branches"
+    for mine, theirs in (*pairs, *((y, x) for x, y in pairs)):
+        own = _cosine(mine["embedding"], await embedder.embed(mine["context_text"]))
+        foreign = _cosine(mine["embedding"], await embedder.embed(theirs["context_text"]))
+        assert own > foreign, "its vector is embedded from its own text"
+    assert set(c) == set(a), "the same signature and text: the same chunks"
 
 
 async def test_a_stub_never_replaces_a_vector_of_the_same_chunk_whatever_the_order(

@@ -35,6 +35,7 @@ async def env(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     entries = [own, shared]
     monkeypatch.setattr(repos, "registry_repos", lambda: entries)
     monkeypatch.setattr(repos, "_content_stores", {(org, "shared"): store})
+    monkeypatch.setattr("server.auth.machines.fleet_at", _fleet_through)
     # a wait for the entry's refresh lease is as long as a pass; these tests wait for no one
     monkeypatch.setattr("server.workers.registry.pass_deadline_seconds", lambda _name: 0.3)
 
@@ -45,6 +46,11 @@ async def env(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     repo = CodeRepo()
     await repo.set_state(org, "own", "git_head", "a" * 40)
     return repo, org, store, own, entries
+
+
+async def _fleet_through(*_: Any) -> bool:
+    """Every live server reads the shared form: the fleet is not these tests' subject."""
+    return True
 
 
 def _own(
@@ -276,6 +282,49 @@ async def test_the_comparison_and_the_shared_branch_give_the_same_chunks_in_eith
         content_stores.chunk_id_in(store, "a.py", "f", digest, 0)
     ]
     assert await _members(repo, org, "own") == await _members(repo, org, "shared")
+
+
+async def test_a_copied_chunk_has_the_id_the_shared_branch_gives_it_signature_and_all(
+    env: Any,
+) -> None:
+    """The copy makes a chunk's id in the store as the ingest of a shared branch makes it,
+    from the store's name and the chunk's signature: an existing index and a shared branch
+    of the same source name the same chunks, and the store holds each once."""
+    from tests.integration.store_writes import ingest_file
+    from tests.integration.test_code_content_store_live import _long_function
+
+    repo, org, store, own, _entries = env
+    for ns in ("own", "shared"):
+        await ingest_file(
+            repo,
+            org,
+            ns,
+            path="a.py",
+            source=_long_function("alpha_arg"),
+            commit_sha="1" * 40,
+            embedding_model=MODEL,
+            max_chunk_chars=600,
+        )
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+
+    copied = {m[0] for m in await _member_ids(repo, org, "own")}
+    written = {m[0] for m in await _member_ids(repo, org, "shared")}
+    assert len(written) > 2 and copied == written
+    rows = await repo._ch.query_one(
+        "SELECT count() AS n FROM loom.code_chunks FINAL WHERE org = {o:String}"
+        " AND namespace = {s:String} AND tombstoned_at IS NULL",
+        {"o": org, "s": store},
+    )
+    assert int(rows["n"]) == len(written), "each chunk once"
+
+
+async def _member_ids(repo: Any, org: str, ns: str) -> list[tuple[str]]:
+    rows = await repo._ch.query_all(
+        "SELECT toString(chunk_id) AS id FROM loom.code_chunk_members FINAL"
+        " WHERE org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL",
+        {"o": org, "n": ns},
+    )
+    return [(str(r["id"]),) for r in rows]
 
 
 async def test_the_reads_of_the_existing_index_stay_the_statement_it_was_given(env: Any) -> None:

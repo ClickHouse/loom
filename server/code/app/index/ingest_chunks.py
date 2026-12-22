@@ -34,6 +34,7 @@ from server.code.domain.extract.lang_sql_model import SQL_LANG, Facet
 from server.code.domain.extract.py_decorated_chunks import python_chunks
 from server.code.domain.extract.treesitter import ParsedFile
 from server.code.domain.index.blame_range import sha_text
+from server.code.domain.index.content_stores import chunk_signature, function_signatures
 from server.code.store.index import CodeRepo, build_row
 
 logger = logging.getLogger("loom.code_index.ingest")
@@ -55,16 +56,13 @@ def chunk_context_texts(
     both embed the same bytes."""
     descriptions = _structural_descriptions(ns, chunks, to_insert, structural_prefixes)
     descriptions.update(llm_descriptions)  # an LLM one-liner beats the structural prefix
-    signatures = {(s.qualified_name, s.id): s.signature for s in pf.symbols if s.kind == "function"}
+    signatures = function_signatures(pf.symbols)
     calls, callers = calls_by_idx or {}, callers_by_idx or {}
     texts = [
         build_context_text(
             path=path,
             scope=c.scope,
-            signature=next(
-                (signatures[c.scope, sid] for sid in c.symbol_ids if (c.scope, sid) in signatures),
-                "",
-            ),
+            signature=chunk_signature(signatures, c.scope, c.symbol_ids),
             description=descriptions.get(i, ""),
             content=c.content,
             calls=calls.get(i, ()),
