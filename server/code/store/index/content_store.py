@@ -166,6 +166,20 @@ def chunk_tables() -> list[str]:
     return tables
 
 
+async def holds_own_rows(ch: Any, org: str, ns: str) -> bool:
+    """Whether `ns` holds a chunk row of its own, live or not, in any chunk table: an index
+    with rows of its own, which is read from them, and not a branch that is shared or new."""
+    for table in chunk_tables():
+        row = await ch.query_one(
+            f"SELECT 1 AS found FROM {table} WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} LIMIT 1",
+            {"org": org, "ns": ns},
+        )
+        if row:
+            return True
+    return False
+
+
 async def own_chunk_rows(repo: Any, org: str, ns: str, table: str, store: str) -> int:
     """Write the rows of `ns`'s view of `store` in `table` as rows of its own, versions
     included (the member's, so that a head the branch finished stays finished); the rows

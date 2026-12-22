@@ -47,7 +47,7 @@ from server.code.app.index.entry_lock import (
     copy_lease_name,
     pass_lease_name,
 )
-from server.code.domain.index import content_stores
+from server.code.domain.index import content_stores, repos
 from server.code.store.index import CodeRepo, content_store
 from server.core import ch as ch_core
 from server.core import governance_journal
@@ -115,7 +115,24 @@ async def _dropped(ch: Any, org: str, store: str) -> list[str]:
             _own_since.pop(key, None)
         elif _never_shared(r) or now - _own_since.setdefault(key, now) >= _RECENT_S:
             dropped.append(key[1])
-    return sorted(dropped)
+    # An operator entry the configuration restricts has no row to say so, and is never pinned.
+    dropped += [
+        c.namespace
+        for c in _letting_go_entries()
+        if c.org == org and content_stores.store_namespace(org, c.repo) == store
+    ]
+    return sorted(set(dropped))
+
+
+def _letting_go_entries() -> list[Any]:
+    """The operator entries that let go of the store: restricted, so never shared, and no
+    process reads them through their member rows (`_lets_go`)."""
+    return [
+        c
+        for c in repos.config_entries()
+        if c.source == "config"
+        and _lets_go({"content_store": c.content_store, "classification": c.classification})
+    ]
 
 
 async def store_tables(ch: Any) -> list[str]:
@@ -157,7 +174,7 @@ async def _lets_go_now(ch: Any, org: str, namespace: str) -> bool:
     return any(
         r["org"] == org and str(r["namespace"]) == namespace and r["active"] and _lets_go(r)
         for r in rows
-    )
+    ) or any((c.org, c.namespace) == (org, namespace) for c in _letting_go_entries())
 
 
 async def _claimed(

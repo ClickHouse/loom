@@ -770,18 +770,20 @@ async def _embed_new_chunks(
     context_texts: list[str],
 ) -> tuple[EmbedResult, int]:
     """Vectors for the chunks a file ingest is about to insert: copied from
-    `embed_reuse_from` where that namespace holds the same content under the
-    same context text, embedded fresh (clipped, per-text fallback) for the
-    rest. Returns the result and how many vectors were reused."""
+    `embed_reuse_from`, or from the branch's store when it is shared and names none,
+    where that namespace holds the same content under the same context text,
+    embedded fresh (clipped, per-text fallback) for the rest. Returns the result and
+    how many vectors were reused."""
     embed_res = EmbedResult()
     reused: dict[int, list[float]] = {}
-    if embed_reuse_from and embed_reuse_from != ns:
+    source = embed_reuse_from or content_store.chunk_source(org, ns).store
+    if source and source != ns:
         from server.code.app.index.embed_reuse import reusable_vectors
 
         reused = await reusable_vectors(
             repo,
             org,
-            embed_reuse_from,
+            source,
             embedding_model=embedding_model,
             path=path,
             content_hashes=content_hashes,

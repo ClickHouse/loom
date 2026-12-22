@@ -66,12 +66,11 @@ _ORDINALS = 1000  # the repeats of one chunk in one file whose ordinal is looked
 
 def store_of(cfg: Any) -> str:
     """The store `cfg` is held in: its repository's, when `cfg` has rows of its own, is not
-    pinned or restricted and the repository has a shared branch; "" otherwise."""
+    pinned or restricted and the repository has a shared branch (a registry row's or an operator
+    entry's); "" otherwise."""
     if cfg.content_store or cfg.pinned or cfg.classification == "restricted":
         return ""
-    if not any(
-        c.org == cfg.org and c.repo == cfg.repo and c.content_store for c in repos.registry_repos()
-    ):
+    if not repos.shares_store(cfg.org, cfg.repo):
         return ""
     return content_stores.store_namespace(cfg.org, cfg.repo)
 

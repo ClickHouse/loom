@@ -39,6 +39,7 @@ def _plan(repo: _Repo, commits: int, **kw: Any) -> ingest_budget.RepoPass:
         org="clickhouse",
         namespace="code-x",
         label="clickhouse/code-x",
+        repo="clickhouse/x",
         content_store="",
         pinned=False,
         classification="standard",

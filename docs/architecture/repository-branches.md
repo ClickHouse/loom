@@ -39,6 +39,8 @@ How the store gets its first content depends on what the repository holds:
 
 An upgrade changes neither the rows nor the reads of an existing index, an operator entry from the configuration among them, and a repository to which no shared branch is added gets no store. Filling the store, switching to it and pinning all preserve the repository's trunk selection and memory ownership.
 
+An entry of the deployment configuration follows the same rule, read from the data and decided once per process when the registry is read: an entry whose namespace holds chunk rows of its own is an existing index and keeps them (the repository's store takes a copy once it has a shared branch); an entry with none is new and shares from its first `loom code backfill`, which writes the member rows and the store rows. A restricted entry, or one another instance indexes, keeps rows of its own. Entries with the same `repo` form one repository whatever remote each fetches, so a fork from another remote shares the store, and a shared branch takes the vectors its store already holds. Every decision of this page that reads the registry's rows counts such an entry too: whether the repository has a shared branch (the copy of an index with rows of its own), which indexes let go of the store, and the grant that needs `PIN_FIRST`. The route of an entry does not change while the process runs; `code.repo.pin` does not take an operator entry.
+
 ### Existing indexes
 
 Once a repository has a store, an index with rows of its own is held there too, unless it is `pinned` or restricted. All branches of the repository are then peers in one store, and an existing index can later switch to it without being removed and indexed again, which would erase the memories of its namespace.

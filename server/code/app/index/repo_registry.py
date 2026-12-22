@@ -34,9 +34,12 @@ from server.code.domain.index.repos import (
     INDEXER_VALUES,
     WHOLE_TREE,
     RepoConfig,
+    config_entries,
+    operator_routes,
     registry_repos,
     registry_unread,
     replace_registry_orgs,
+    set_operator_routes,
     set_registry_repos,
 )
 from server.code.domain.index.repos import reset_for_tests as reset_snapshot_for_tests
@@ -241,6 +244,44 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
     )
 
 
+async def settle_operator_routes(ch: Any | None = None) -> None:
+    """Decide, once per process, where each operator entry reads its chunk content from, by
+    the data (#5697's rule for an existing index): an entry with chunk rows of its own keeps
+    them, one with none reads the repository's store, from its first backfill on. A restricted
+    entry, or one another instance indexes, keeps rows of its own. The answer is the same in
+    every process (the server's, a worker's, `loom code backfill`'s): an index that exists has
+    its rows, so a server that cannot read a store never meets an entry that holds one."""
+    try:
+        await _decide_operator_routes(ch)
+    except Exception:  # an undecided entry keeps rows of its own; the next read decides again
+        logger.warning(
+            "code_repos: the routes of the operator entries are not decided", exc_info=True
+        )
+
+
+async def _decide_operator_routes(ch: Any | None) -> None:
+    from server.code.domain.index import content_stores
+    from server.code.store.index import content_store
+    from server.core.ch import get_client, sequential_reads
+
+    decided = operator_routes()
+    todo = [
+        c for c in config_entries() if c.source == "config" and (c.org, c.namespace) not in decided
+    ]
+    if not todo:
+        return
+    ch = ch or get_client()
+    routes: dict[tuple[str, str], str] = {}
+    with sequential_reads():
+        for c in todo:
+            shares = c.classification != "restricted" and c.indexer != "external"
+            own = not shares or await content_store.holds_own_rows(ch, c.org, c.namespace)
+            routes[(c.org, c.namespace)] = (
+                "" if own else content_stores.store_namespace(c.org, c.repo)
+            )
+    set_operator_routes(routes)
+
+
 async def refresh_db_repos(
     *, force: bool = False, ch: Any | None = None, strict: bool = False
 ) -> list[RepoConfig]:
@@ -338,6 +379,7 @@ async def read_registry(ch: Any | None = None, *, strict: bool = False) -> bool:
     if not settings.code_self_service_enabled:
         return True
     try:
+        await settle_operator_routes(ch)
         if pg.enabled():
             await _read_changes()
         else:

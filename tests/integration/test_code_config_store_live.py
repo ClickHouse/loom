@@ -1,0 +1,303 @@
+"""An operator entry that says `shared` is built by the worker into its repository's store and
+answers as an index with rows of its own; its sibling entries, a fork from another remote among
+them, share the chunks it holds, and an entry that does not say so is copied in when one exists.
+Against the live ClickHouse and a real git repository; skips without LOOM_CH_HOST."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.code.domain.index import content_stores, repos
+from tests.integration._resources import unique_org
+
+pytestmark = pytest.mark.asyncio
+
+_MAIN = {f"src/{n}.py": f"def {n}_fn():\n    return '{n} v1'\n".encode() for n in "abcde"}
+_NEAR = {"src/a.py": b"def a_fn():\n    return 'a v2'\n"}
+REPO = "example/config"
+
+
+def _git(work: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(work), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _sh(*args: str) -> None:
+    subprocess.run(args, check=True, capture_output=True)
+
+
+def _commit(work: Path, files: dict[str, bytes]) -> str:
+    for path, body in files.items():
+        (work / path).parent.mkdir(parents=True, exist_ok=True)
+        (work / path).write_bytes(body)
+    _git(work, "add", "-A")
+    _git(work, "commit", "-qm", "change")
+    return _git(work, "rev-parse", "HEAD")
+
+
+class _Env:
+    def __init__(self, org: str, tag: str, work: Path, fork: Path) -> None:
+        self.org, self.tag, self.work, self.fork = org, tag, work, fork
+        self.entries: list[dict[str, Any]] = []
+
+    def entry(self, name: str, branch: str, **kw: Any) -> dict[str, Any]:
+        return {
+            "org": self.org,
+            "namespace": f"code-{name}-{self.tag}",
+            "repo": REPO,
+            "git_dir": str(self.work / ".git"),
+            "git_remote": "https://example.net/config.git",
+            "git_branch": branch,
+            "path_prefixes": ["src/"],
+            **kw,
+        }
+
+    async def configure(
+        self, monkeypatch: pytest.MonkeyPatch, *entries: dict[str, Any]
+    ) -> dict[str, Any]:
+        """The deployment lists these entries, as a process that has just read the registry
+        sees them: the routes are decided by what each namespace holds now."""
+        from server.code.app.index.repo_registry import settle_operator_routes
+        from server.settings import settings
+
+        self.entries = list(entries)
+        monkeypatch.setattr(settings, "code_repos_json", json.dumps(list(entries)))
+        repos.reset_for_tests()
+        repos.set_registry_repos([], frozenset())  # the registry is read
+        await settle_operator_routes()
+        return {c.namespace.split("-")[1]: c for c in repos.configured_repos()}
+
+    @property
+    def store(self) -> str:
+        return content_stores.store_namespace(self.org, REPO)
+
+
+@pytest.fixture
+async def env(ch_client: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    from server.code.store.index import CodeRepo
+    from server.core.ch import get_client
+    from server.embedding.fake import FakeNGramEmbedder
+    from server.settings import settings
+
+    await get_client().connect()
+    if settings.storage_authority == "postgres":  # what a server's boot records for the command
+        from server.core import pg_profile
+
+        await pg_profile.require_authority(get_client())
+    work = tmp_path / "repo"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    e = _Env(unique_org("cfg"), os.urandom(4).hex(), work, tmp_path / "fork.git")
+    embedder = FakeNGramEmbedder(dim=settings.embedding_dim)
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: embedder)
+    monkeypatch.setattr(settings, "code_scip_lock_dir", str(tmp_path / "locks"))
+    monkeypatch.setattr(settings, "code_org", e.org)
+    monkeypatch.setattr(settings, "code_repo", REPO)
+    monkeypatch.setattr(settings, "code_namespace", f"code-main-{e.tag}")
+    monkeypatch.setattr(settings, "code_git_dir", str(work / ".git"))
+    yield CodeRepo(), e
+    repos.reset_for_tests()
+
+
+def _run_backfill(e: Any, cfg: Any) -> str:
+    """`loom code backfill --workers 2` of the entry, in a process of its own that reads the
+    configuration from the environment as the operator's command does; its output."""
+    env = {
+        **os.environ,
+        "LOOM_CODE_REPOS_JSON": json.dumps(e.entries),
+        "LOOM_CODE_ORG": e.org,
+        "LOOM_CODE_REPO": REPO,
+        "LOOM_CODE_NAMESPACE": f"code-main-{e.tag}",
+        "LOOM_CODE_GIT_DIR": str(e.work / ".git"),
+        "LOOM_CODE_SCIP_LOCK_DIR": str(e.work.parent / "locks"),
+    }
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "server.cli",
+            "code",
+            "backfill",
+            "--org",
+            cfg.org,
+            "--namespace",
+            cfg.namespace,
+            "--embed",
+            "--allow-fake-embedder",
+            "--no-fetch",
+            "--workers",
+            "2",
+        ],  # fmt: skip
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout[-1500:] + done.stderr[-1500:]
+    return done.stdout
+
+
+def _reused(out: str) -> int:
+    """The vectors the run took from `embed_reuse_from`, by its closing line."""
+    return int(re.findall(r"'embed_reused': (\d+)", out)[-1])
+
+
+async def _backfill(e: Any, cfg: Any) -> str:
+    return await asyncio.to_thread(_run_backfill, e, cfg)
+
+
+async def _held(repo: Any, ns: str, table: str = "loom.code_chunks") -> int:
+    row = await repo._ch.query_one(
+        f"SELECT count() AS n FROM {table} FINAL WHERE namespace = {{ns:String}} "
+        "AND tombstoned_at IS NULL",
+        {"ns": ns},
+    )
+    return int(row["n"])
+
+
+async def _chunk_ids(repo: Any, cfg: Any, path: str) -> set[str]:
+    rows = await repo._ch.query_all(
+        "SELECT chunk_id FROM loom.code_chunk_members FINAL WHERE namespace = {n:String} "
+        "AND path = {p:String} AND tombstoned_at IS NULL",
+        {"n": cfg.namespace, "p": path},
+    )
+    return {str(r["chunk_id"]) for r in rows}
+
+
+async def test_a_new_entry_is_built_into_the_store_and_answers_as_an_index_of_its_own(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.embedding.embedder import get_embedder
+
+    repo, e = env
+    _commit(e.work, _MAIN)
+    main = (await e.configure(monkeypatch, e.entry("main", "main")))["main"]
+
+    await _backfill(e, main)
+
+    assert await _held(repo, main.namespace) == 0, "no chunk row of its own"
+    assert await _held(repo, e.store) > 0
+    assert await _held(repo, main.namespace, "loom.code_chunk_members") > 0
+    model = get_embedder().model_name
+    rows = await repo.chunks_for_paths(e.org, main.namespace, model, ["src/a.py"])
+    assert [r["path"] for r in rows] == ["src/a.py"]
+    q = [1.0] * 3072
+    assert await repo.vector_search_chunks(e.org, main.namespace, model, q, pool=5)
+    assert await repo.lexical_search_chunks(e.org, main.namespace, model, ["a_fn"], [1.0], pool=5)
+    assert await repo.grep_chunks(e.org, main.namespace, "a v1")
+
+
+async def test_a_second_entry_takes_its_vectors_from_the_first_and_the_store_holds_a_chunk_once(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, e = env
+    _commit(e.work, _MAIN)
+    _git(e.work, "checkout", "-q", "-b", "near")
+    _commit(e.work, _NEAR)
+    cfgs = await e.configure(
+        monkeypatch,
+        e.entry("main", "main"),
+        e.entry("near", "near"),
+    )
+    await _backfill(e, cfgs["main"])
+    in_store = await _held(repo, e.store)
+
+    out = await _backfill(e, cfgs["near"])
+
+    assert _reused(out) >= 4, "the store already holds the vectors of the unchanged files"
+    assert await _held(repo, e.store) <= in_store + 1, "the store holds a shared chunk once"
+    assert (
+        await _chunk_ids(repo, cfgs["main"], "src/b.py")
+        == await _chunk_ids(repo, cfgs["near"], "src/b.py")
+        != set()
+    ), "the two branches name one chunk"
+
+
+async def test_a_fork_entry_from_another_remote_shares_the_store(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, e = env
+    _commit(e.work, _MAIN)
+    _sh("git", "clone", "-q", "--bare", str(e.work), str(e.fork))
+    _git(e.work, "checkout", "-q", "-b", "near")
+    _commit(e.work, _NEAR)
+    _sh("git", "-C", str(e.fork), "fetch", "-q", str(e.work), "near:near")
+    cfgs = await e.configure(
+        monkeypatch,
+        e.entry("main", "main"),
+        e.entry(
+            "fork",
+            "near",
+            git_dir=str(e.fork),
+            git_remote="https://example.org/fork/config.git",
+        ),
+    )
+    assert set(cfgs) == {"main", "fork"}, "both load: the clones are two"
+    assert {c.content_store for c in cfgs.values()} == {e.store}
+    await _backfill(e, cfgs["main"])
+    in_store = await _held(repo, e.store)
+
+    out = await _backfill(e, cfgs["fork"])
+
+    assert _reused(out) >= 4, "the store holds the vectors the fork needs"
+    assert await _held(repo, e.store) <= in_store + 1
+    assert await _held(repo, cfgs["fork"].namespace) == 0
+
+
+async def test_an_entry_with_rows_of_its_own_keeps_them_and_is_copied_in_when_a_sibling_shares(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.index import store_fill
+    from server.code.app.index.pass_budget import pass_budget
+
+    repo, e = env
+    _commit(e.work, _MAIN)
+    _git(e.work, "checkout", "-q", "-b", "near")
+    _commit(e.work, _NEAR)
+    # an index from before: restricted, it keeps rows of its own
+    old = (await e.configure(monkeypatch, e.entry("main", "main", classification="restricted")))[
+        "main"
+    ]
+    await _backfill(e, old)
+    own_rows = await _held(repo, old.namespace)
+    assert own_rows > 0 and await _held(repo, e.store) == 0
+
+    cfgs = await e.configure(monkeypatch, e.entry("main", "main"), e.entry("near", "near"))
+    assert cfgs["main"].content_store == "" and cfgs["near"].content_store == e.store
+    await _backfill(e, cfgs["near"])
+    await store_fill.fill_when_owed(cfgs["main"], repo, pass_budget())
+
+    assert await _held(repo, cfgs["main"].namespace) == own_rows, "it keeps its rows"
+    members = await _held(repo, cfgs["main"].namespace, "loom.code_chunk_members")
+    assert members == own_rows, "and the store holds them too"
+
+
+async def test_a_restricted_entry_keeps_its_rows_and_never_reaches_the_store(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, e = env
+    _commit(e.work, _MAIN)
+    cfgs = await e.configure(
+        monkeypatch,
+        e.entry("main", "main"),
+        e.entry("secret", "main", classification="restricted"),
+    )
+    await _backfill(e, cfgs["main"])
+    await _backfill(e, cfgs["secret"])
+
+    assert await _held(repo, cfgs["secret"].namespace) > 0
+    assert await _held(repo, cfgs["secret"].namespace, "loom.code_chunk_members") == 0
+    assert await _held(repo, cfgs["main"].namespace) == 0

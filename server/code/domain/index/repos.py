@@ -51,6 +51,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Final
 
+from server.code.domain.index import content_stores
 from server.code.domain.inheritance import Blocked
 from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -95,7 +96,8 @@ class RepoConfig:
     # of a backfill's embedding spend into a lookup.
     embed_reuse_from: str = ""
     # The store namespace this branch reads its chunk content from
-    # (loom.code_repos.content_store); "" for a branch with rows of its own.
+    # (loom.code_repos.content_store, or the route an operator entry is given); "" for a
+    # branch with rows of its own.
     content_store: str = ""
     # Rows of its own by choice (`pinned` on add, or `code.repo.pin`): the repository does not
     # hold the index in its store. An operator entry is never pinned.
@@ -403,7 +405,10 @@ def set_registry_repos(entries: list[RepoConfig], page: frozenset[tuple[str, str
     global _registry_repos, _registry_namespaces, _page_namespaces, _registry_loaded
     global _content_stores
     _registry_repos = list(entries)
-    _content_stores = {(c.org, c.namespace): c.content_store for c in _registry_repos}
+    # An access row decides nothing of its operator entry's route.
+    _content_stores = {
+        (c.org, c.namespace): c.content_store for c in _registry_repos if c.row_kind != "access"
+    }
     # An access row is not a branch (`_with_registry`).
     _registry_namespaces = frozenset(
         (c.org, c.namespace) for c in _registry_repos if c.row_kind != "access"
@@ -425,10 +430,47 @@ def replace_registry_orgs(
     )
 
 
+# (org, namespace) -> the store an operator entry reads its chunk content from, "" for rows of
+# its own, decided once per process from the data (`repo_registry.settle_operator_routes`).
+_operator_routes: dict[tuple[str, str], str] = {}
+
+
+def operator_routes() -> Mapping[tuple[str, str], str]:
+    return _operator_routes
+
+
+def set_operator_routes(routes: Mapping[tuple[str, str], str]) -> None:
+    """Add the routes decided for operator entries; the entries are built again with them
+    (`_registry_snapshot`)."""
+    global _operator_routes
+    _operator_routes = {**_operator_routes, **routes}
+
+
 def content_store_of(org: str, namespace: str) -> str:
     """The store `namespace` reads its chunk content from, "" for a branch with rows of its
-    own (no I/O: the registry snapshot)."""
-    return _content_stores.get((org, namespace), "")
+    own (no I/O): the registry snapshot's, else the operator entry's (`operator_store_of`)."""
+    held = _content_stores.get((org, namespace))
+    return operator_store_of(org, namespace) if held is None else held
+
+
+def operator_store_of(org: str, namespace: str) -> str:
+    """The store an operator entry reads from, "" for rows of its own and for any other
+    namespace (no I/O). A namespace a member added from the page, or that a maintainer retired
+    there, is no operator entry's: its row decides."""
+    return (
+        "" if (org, namespace) in _page_namespaces else _operator_routes.get((org, namespace), "")
+    )
+
+
+def shares_store(org: str, repo: str) -> bool:
+    """Whether a branch of `repo` reads its chunk content from the repository's store: a
+    registry row's or an operator entry's (no I/O)."""
+    if any(c.org == org and c.repo == repo and c.content_store for c in registry_repos()):
+        return True
+    store = content_stores.store_namespace(org, repo)
+    return any(
+        route == store and key not in _page_namespaces for key, route in _operator_routes.items()
+    )
 
 
 def page_namespaces() -> frozenset[tuple[str, str]]:
@@ -445,9 +487,10 @@ def reset_for_tests() -> None:
     """No registry read yet, an empty snapshot, no entry index, and each skipped entry
     logged again."""
     global _registry_repos, _registry_namespaces, _page_namespaces, _registry_loaded, _index
-    global _content_stores
+    global _content_stores, _operator_routes
     _registry_repos, _registry_namespaces, _page_namespaces = [], frozenset(), frozenset()
     _content_stores = {}
+    _operator_routes = {}
     _registry_loaded = False
     _index = None
     _skipped_logged.clear()
@@ -691,6 +734,7 @@ def _with_registry(env_repos: list[RepoConfig]) -> list[RepoConfig]:
                 )
             continue
         _skipped_logged.discard(c.label)  # listed: a later skip is logged again
+        c = dataclasses.replace(c, content_store=_operator_routes.get((c.org, c.namespace), ""))
         if unread:
             c = dataclasses.replace(c, org_readable=False)
         access = rows.get((c.org, c.namespace))
@@ -815,6 +859,7 @@ def _registry_snapshot() -> tuple[Any, ...]:
         _registry_loaded,
         _registry_repos,
         _page_namespaces,
+        _operator_routes,
     )
 
 
