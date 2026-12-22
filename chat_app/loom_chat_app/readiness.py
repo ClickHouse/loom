@@ -1,0 +1,403 @@
+"""Whether this replica answers questions now, from named checks run every
+`readiness.check_interval_s`.
+
+A pass reads three answers once and shares them: the app's own `/v1/whoami`, asked for
+its ceiling's access; a `/v1/whoami` acting for `identity.canary_subject`, which shows
+whether Loom trusts the app and how it acts for a person; and `ops.capabilities`. Then
+every check runs at once, each bounded at `CHECK_TIMEOUT_S`. A check that raises, runs
+out of time or reads an answer that could not be read fails under its own name, so a
+check never passes unread.
+
+While any check fails, or the last pass is older than two intervals, every question
+gets the unavailable note and none reaches Loom (`Runner._checks`); events are still
+stored and acknowledged. Each pass sets the readiness gauges and writes the state to
+`readiness.status_file`, which the probes read without importing the app. A change of
+state is logged as `readiness_changed`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import secrets
+import time
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from typing import Any, Final, Literal, get_args
+
+from loom_chat_app import config, logs, metrics
+from loom_chat_app.adapters.base import Adapter
+from loom_chat_app.config import ChatAppConfig
+from loom_chat_app.loom_client import LoomClient
+from loom_chat_app.store.base import Store
+
+CheckName = Literal[
+    "platform_disconnected",
+    "loom_not_ready",
+    "store_unreachable",
+    "token_invalid",
+    "token_not_viewer",
+    "namespace_unreachable",
+    "not_trusted_caller",
+    "acting_for_not_strict",
+    "required_grant_unsatisfiable",
+    "ceiling_not_answer_set",
+    "token_expiring",
+    "missing_scope",
+    "contract_too_old",
+    "embedded_store_taken",
+    "unmapped_service_refused",
+    "readiness_stale",
+]
+CHECKS: Final[tuple[CheckName, ...]] = get_args(CheckName)
+WarningName = Literal["token_expires_in_days"]
+
+CHECK_TIMEOUT_S: Final = 5.0
+# How long the event connection may be down before the replica stops answering.
+DISCONNECTED_GRACE_S: Final = 10.0
+# The `assistant.ask` request fields the app sends.
+ASK_FIELDS: Final = ("turn_key",)
+# `ops.capabilities` lists the ops named after its cursor, so this one starts the page
+# at `assistant.ask`.
+_ASK_CURSOR: Final = "assistant.as"
+_DAY_S: Final = 86_400
+
+
+@dataclass(frozen=True)
+class Failure:
+    check: CheckName
+    detail: str = ""  # a scope, a namespace, a field or a reason; never a token or an email
+
+    @property
+    def name(self) -> str:
+        """The check, with the scope for `missing_scope`: one name per scope to grant."""
+        return f"{self.check}:{self.detail}" if self.check == "missing_scope" else self.check
+
+
+@dataclass(frozen=True)
+class Warning:
+    """Something to fix before it fails a check; the replica still answers."""
+
+    name: WarningName
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class State:
+    checked_at: float  # the pass's time.time()
+    failures: tuple[Failure, ...]  # in `CHECKS` order
+    warnings: tuple[Warning, ...]
+    answer_set: tuple[str, ...]  # the home namespace, then `loom.namespaces`
+
+    @property
+    def ready(self) -> bool:
+        return not self.failures
+
+
+@dataclass(frozen=True)
+class _Read:
+    """A shared answer of one pass, or why it could not be read."""
+
+    answer: Mapping[str, Any] | BaseException
+
+    def get(self) -> Mapping[str, Any]:
+        if isinstance(self.answer, BaseException):
+            raise self.answer
+        return self.answer
+
+
+@dataclass(frozen=True)
+class _Pass:
+    now: float
+    request_id: str
+    own: _Read  # the app's whoami, with its ceiling's access
+    canary: _Read  # the whoami acting for the canary
+    capabilities: _Read
+
+
+Check = Callable[[_Pass], Awaitable[Sequence[str]]]
+
+
+def _failing(failed: bool, detail: str = "") -> tuple[str, ...]:
+    """A check's result: one failure with `detail`, or none."""
+    return (detail,) if failed else ()
+
+
+def _strings(value: object) -> list[str]:
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _ceiling(who: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+    """`ceiling_access` by namespace."""
+    listed = who.get("ceiling_access")
+    return {
+        str(entry.get("namespace")): entry
+        for entry in (listed if isinstance(listed, list) else [])
+        if isinstance(entry, Mapping)
+    }
+
+
+def _exp(who: Mapping[str, Any]) -> float | None:
+    exp = who.get("exp")
+    return float(exp) if isinstance(exp, int | float) and not isinstance(exp, bool) else None
+
+
+async def stop_within(stop: asyncio.Event, seconds: float) -> bool:
+    """Wait up to `seconds` for `stop`; whether it is set."""
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(stop.wait(), seconds)
+    return stop.is_set()
+
+
+class Readiness:
+    def __init__(
+        self,
+        cfg: ChatAppConfig,
+        loom: LoomClient,
+        store: Store,
+        adapter: Adapter,
+        *,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self._cfg = cfg
+        self._loom = loom
+        self._store = store
+        self._adapter = adapter
+        self._clock = clock
+        self._interval_s = cfg.readiness.check_interval_s
+        self._answer_set = tuple(dict.fromkeys((cfg.loom.namespace, *cfg.loom.namespaces)))
+        self._state: State | None = None
+        self._down_since: float | None = None  # when the event connection was seen down
+        self._warned_on = ""  # the UTC day the token warning was last logged
+        self._status_failed = False
+        self._checks: dict[CheckName, Check] = {
+            "platform_disconnected": self._platform_disconnected,
+            "loom_not_ready": self._loom_not_ready,
+            "store_unreachable": self._store_unreachable,
+            "token_invalid": self._token_invalid,
+            "token_not_viewer": self._token_not_viewer,
+            "namespace_unreachable": self._namespace_unreachable,
+            "not_trusted_caller": self._not_trusted_caller,
+            "acting_for_not_strict": self._acting_for_not_strict,
+            "required_grant_unsatisfiable": self._required_grant_unsatisfiable,
+            "ceiling_not_answer_set": self._ceiling_not_answer_set,
+            "token_expiring": self._token_expiring,
+            "missing_scope": self._missing_scope,
+            "contract_too_old": self._contract_too_old,
+            "embedded_store_taken": self._embedded_store_taken,
+            "unmapped_service_refused": self._unmapped_service_refused,
+        }
+
+    def current(self) -> State:
+        """The last pass's state, failing `readiness_stale` once it is older than two
+        intervals, or before the first pass."""
+        state = self._state or State(0.0, (), (), self._answer_set)
+        if self._clock() - state.checked_at > 2 * self._interval_s:
+            return replace(state, failures=(*state.failures, Failure("readiness_stale")))
+        return state
+
+    async def run(self, stop: asyncio.Event) -> None:
+        """A pass every interval until `stop` is set."""
+        while not await stop_within(stop, self._interval_s):
+            try:
+                await self.check_once()
+            except Exception as e:  # noqa: BLE001 — the loop must outlive one failed pass; the state goes stale
+                logs.error("readiness_error", error=type(e).__name__)
+
+    async def check_once(self) -> State:
+        now = self._clock()
+        request_id = "ready-" + secrets.token_hex(6)
+        reads = await asyncio.gather(
+            asyncio.wait_for(
+                self._loom.whoami(on_behalf_of=None, request_id=request_id, ceiling_access=True),
+                CHECK_TIMEOUT_S,
+            ),
+            asyncio.wait_for(
+                self._loom.whoami(
+                    on_behalf_of=self._cfg.identity.canary_subject, request_id=request_id
+                ),
+                CHECK_TIMEOUT_S,
+            ),
+            asyncio.wait_for(
+                self._loom.call("ops.capabilities", {"cursor": _ASK_CURSOR}, request_id=request_id),
+                CHECK_TIMEOUT_S,
+            ),
+            return_exceptions=True,
+        )
+        own, canary, capabilities = (_Read(read) for read in reads)
+        p = _Pass(now, request_id, own, canary, capabilities)
+        found = await asyncio.gather(*(self._run(n, check, p) for n, check in self._checks.items()))
+        failures = tuple(f for failed in found for f in failed)
+        state = State(now, failures, self._warnings(p), self._answer_set)
+        self._report(state, p)
+        return state
+
+    async def _run(self, name: CheckName, check: Check, p: _Pass) -> list[Failure]:
+        try:
+            details = await asyncio.wait_for(check(p), CHECK_TIMEOUT_S)
+        except Exception:  # noqa: BLE001 — a check that cannot be read fails, never passes
+            return [Failure(name)]
+        return [Failure(name, detail) for detail in details]
+
+    def _report(self, state: State, p: _Pass) -> None:
+        """The gauges, a log line on a change of state, the token warning and the
+        status file."""
+        metrics.READY.set(int(state.ready))
+        failing = {f.check for f in state.failures}
+        for name in CHECKS:
+            metrics.NOT_READY.set(int(name in failing), {"check": name})
+        for failure in state.failures:
+            metrics.READINESS_FAILURES.add(1, {"check": failure.check})
+        exp = _exp(p.own.answer) if isinstance(p.own.answer, Mapping) else None
+        if exp is not None:
+            metrics.TOKEN_DAYS_LEFT.set((exp - p.now) / _DAY_S)
+        names = [f.name for f in state.failures]
+        previous = self._state
+        if previous is None or [f.name for f in previous.failures] != names:
+            log = logs.info if state.ready else logs.warning
+            log(
+                "readiness_changed",
+                ready=state.ready,
+                failures=names,
+                warnings=[w.name for w in state.warnings],
+            )
+        today = datetime.fromtimestamp(p.now, UTC).date().isoformat()
+        if state.warnings and self._warned_on != today:  # once per UTC day
+            for warning in state.warnings:
+                logs.warning(warning.name, days=int(warning.detail))
+            self._warned_on = today
+        self._state = state
+        self._write_status(state)
+
+    def _write_status(self, state: State) -> None:
+        path = self._cfg.readiness.status_file
+        body = {
+            "ready": state.ready,
+            "checked_at": state.checked_at,
+            "interval_s": self._interval_s,
+            "failures": [f.name for f in state.failures],
+        }
+        written = path.with_name(path.name + ".tmp")
+        try:
+            written.write_text(json.dumps(body), encoding="utf-8")
+            os.replace(written, path)
+        except OSError as e:
+            if not self._status_failed:  # once until it is written again
+                logs.warning("status_file_unwritable", error=type(e).__name__)
+            self._status_failed = True
+            return
+        self._status_failed = False
+
+    def _warnings(self, p: _Pass) -> tuple[Warning, ...]:
+        """A token file's token that ends within `token_warn_days`: another process
+        renews it, and may have stopped. A bot's key renews its token every hour."""
+        if self._cfg.loom.token_file is None or not isinstance(p.own.answer, Mapping):
+            return ()
+        exp = _exp(p.own.answer)
+        if exp is None or exp - p.now > self._cfg.readiness.token_warn_days * _DAY_S:
+            return ()
+        return (Warning("token_expires_in_days", str(max(int((exp - p.now) // _DAY_S), 0))),)
+
+    def _restricted(self, own: Mapping[str, Any]) -> list[str]:
+        """The answer-set namespaces that are not open to everyone or to the public, or
+        whose access Loom did not report."""
+        ceiling = _ceiling(own)
+        return [ns for ns in self._answer_set if ceiling.get(ns, {}).get("open") is not True]
+
+    async def _platform_disconnected(self, p: _Pass) -> Sequence[str]:
+        if self._adapter.connected():
+            self._down_since = None
+            return ()
+        if self._down_since is None:
+            self._down_since = p.now
+        return _failing(p.now - self._down_since > DISCONNECTED_GRACE_S)
+
+    async def _loom_not_ready(self, p: _Pass) -> Sequence[str]:
+        return _failing(await self._loom.health_ready(request_id=p.request_id) != 200)
+
+    async def _store_unreachable(self, p: _Pass) -> Sequence[str]:
+        await self._store.ping()
+        return ()
+
+    async def _token_invalid(self, p: _Pass) -> Sequence[str]:
+        # A refused token reads 401, or `authenticated: false`.
+        return _failing(p.own.get().get("authenticated") is not True)
+
+    async def _token_not_viewer(self, p: _Pass) -> Sequence[str]:
+        # A bot's roles are per namespace (`ns_roles`); a flat token's in `wielded_roles`.
+        own = p.own.get()
+        roles = _strings(own.get("wielded_roles"))
+        ns_roles = own.get("ns_roles")
+        if isinstance(ns_roles, Mapping):
+            roles += [r for r in ns_roles.values() if isinstance(r, str)]
+        return _failing(any(role != "viewer" for role in roles))
+
+    async def _namespace_unreachable(self, p: _Pass) -> Sequence[str]:
+        held = set(_strings(p.own.get().get("namespaces")))
+        return [ns for ns in self._answer_set if ns not in held][:1]
+
+    async def _not_trusted_caller(self, p: _Pass) -> Sequence[str]:
+        subject = p.own.get().get("subject")
+        return _failing(not subject or p.canary.get().get("impersonated_by") != subject)
+
+    async def _acting_for_not_strict(self, p: _Pass) -> Sequence[str]:
+        # Attribution reads what the app reads: fine only where everyone may read.
+        if p.canary.get().get("acting_for_mode") == "strict":
+            return ()
+        return _failing(bool(self._restricted(p.own.get())))
+
+    async def _required_grant_unsatisfiable(self, p: _Pass) -> Sequence[str]:
+        if not self._cfg.identity.required_grant:
+            return ()
+        ceiling = _ceiling(p.own.get())
+        granted = (ceiling.get(ns, {}).get("granted") is True for ns in self._answer_set)
+        return _failing(not any(granted))
+
+    async def _ceiling_not_answer_set(self, p: _Pass) -> Sequence[str]:
+        # Loom confirms a person's own grant on any namespace of the app's ceiling, so
+        # under `required_grant` the ceiling must hold no namespace answers do not read.
+        if not self._cfg.identity.required_grant:
+            return ()
+        return sorted(set(_strings(p.own.get().get("namespaces"))) - set(self._answer_set))[:1]
+
+    async def _token_expiring(self, p: _Pass) -> Sequence[str]:
+        exp = _exp(p.own.get())
+        return _failing(exp is not None and exp - p.now < self._cfg.readiness.token_min_left_s)
+
+    async def _missing_scope(self, p: _Pass) -> Sequence[str]:
+        return sorted(self._adapter.scopes_used() - await self._adapter.granted_scopes())
+
+    async def _contract_too_old(self, p: _Pass) -> Sequence[str]:
+        """The first field the app sends or reads that this Loom does not serve. The
+        whoami fields Loom answers only a trusted caller are read once it trusts the app,
+        so an untrusted app fails `not_trusted_caller` alone."""
+        ops = p.capabilities.get().get("ops")
+        ask = next(
+            (
+                op
+                for op in (ops if isinstance(ops, list) else [])
+                if isinstance(op, Mapping) and op.get("name") == "assistant.ask"
+            ),
+            {},
+        )
+        served = set(_strings(ask.get("request_fields")))
+        gaps = [field for field in ASK_FIELDS if field not in served]
+        own, canary = p.own.get(), p.canary.get()
+        if own.get("subject") and canary.get("impersonated_by") == own.get("subject"):
+            gaps += [field for field in ("acting_for_mode",) if field not in canary]
+            gaps += [field for field in ("ceiling_access",) if field not in own]
+            if self._cfg.identity.required_grant and "holds_own_grant" not in canary:
+                gaps.append("holds_own_grant")
+        return gaps[:1]
+
+    async def _embedded_store_taken(self, p: _Pass) -> Sequence[str]:
+        return _failing(not await self._store.take_owner())
+
+    async def _unmapped_service_refused(self, p: _Pass) -> Sequence[str]:
+        if self._cfg.identity.unmapped != "service":
+            return ()
+        problem = config.unmapped_service_problem(self._cfg, p.capabilities.get(), p.own.get())
+        return () if problem is None else (problem[0],)

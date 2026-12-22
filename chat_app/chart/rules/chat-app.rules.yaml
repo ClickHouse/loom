@@ -1,0 +1,34 @@
+# The chat app's alerts. Its metrics arrive through Prometheus's OTLP receiver under the
+# job loom/<telemetry.service_name>, one instance per process, which the chart sets to the
+# release's full name.
+groups:
+  - name: loom-chat-app
+    rules:
+      # A turn that failed its maximum attempts waits in `dead` until someone replays it.
+      # No `for`: the app reads the gauge every few seconds and exports it each export
+      # interval, so the alert fires within minutes of the turn.
+      - alert: LoomChatAppDeadLetters
+        expr: max(loom_chat_app_dead_turns{job="__JOB__"}) > 0
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "The chat app holds dead turns"
+          description: "{{ $value }} turns failed their maximum attempts. chat-app replay <turn> re-queues one."
+          runbook_url: __RUNBOOK_URL__#loomchatappdeadletters
+      # A readiness check fails on some replica, or no replica exported for 10 minutes:
+      # questions get the unavailable sentence. Every check reports 0 or 1 each pass, so
+      # a cleared check clears its alert.
+      - alert: LoomChatAppNotReady
+        expr: |
+          (max by (check) (loom_chat_app_not_ready{job="__JOB__"}) > 0)
+          or
+          label_replace(absent_over_time(loom_chat_app_ready{job="__JOB__"}[10m]), "check", "no_telemetry", "", "")
+        for: 5m
+        labels:
+          severity: high
+          job: __JOB__
+        annotations:
+          summary: "The chat app is not ready: {{ $labels.check }}"
+          description: "Questions get the unavailable sentence while the check fails."
+          runbook_url: __RUNBOOK_URL__#loomchatappnotready

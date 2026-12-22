@@ -132,7 +132,15 @@ class PlatformError(Exception):
 class Adapter(Protocol):
     name: str
 
-    def scopes_used(self) -> frozenset[str]: ...
+    def scopes_used(self) -> frozenset[str]:
+        """The platform permissions the adapter's calls and events need."""
+
+    async def granted_scopes(self) -> frozenset[str]:
+        """The permissions the platform granted the app's credential;
+        `PlatformError` when the platform does not say."""
+
+    def connected(self) -> bool:
+        """Whether the event connection is open now."""
 
     def events(self) -> AsyncIterator[PlatformEvent]:
         """The platform's events, for as long as the replica runs: the iterator never

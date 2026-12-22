@@ -1,7 +1,9 @@
-"""The two passes' picks, the order rule, and when a turn's wait for a slot starts."""
+"""The two passes' picks, the order rule, when a turn's wait for a slot starts, and who
+owns an embedded file."""
 
 from __future__ import annotations
 
+import socket
 import sqlite3
 from datetime import timedelta
 from pathlib import Path
@@ -21,6 +23,7 @@ from loom_chat_app.store.base import (
 from loom_chat_app.store.embedded import EmbeddedStore
 
 TTL = 30
+OWNER = "SELECT value FROM chat_app_meta WHERE key = 'embedded_owner'"
 
 
 def new(
@@ -389,3 +392,24 @@ async def test_a_failed_commit_is_rolled_back_and_the_next_call_runs(
         assert await store.put(new("m1"))  # the failed one left no row
     finally:
         await store.close()
+
+
+async def test_ping_answers_on_an_open_store(store: Store) -> None:
+    await store.ping()
+
+
+async def test_one_process_at_a_time_owns_an_embedded_file(store: Store, backend: Backend) -> None:
+    assert await store.take_owner()
+    assert await store.take_owner()  # held for the process's life
+    if backend.kind != "embedded":
+        return  # every replica shares a Postgres store
+    assert backend.path is not None
+    second = EmbeddedStore(backend.path)
+    await second.open()
+    try:
+        assert not await second.take_owner()
+        assert [r["value"] for r in backend.lite(OWNER)] == [socket.gethostname()]
+        await store.close()
+        assert await second.take_owner()
+    finally:
+        await second.close()

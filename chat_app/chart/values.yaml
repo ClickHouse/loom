@@ -1,0 +1,52 @@
+# The chat app image, an @sha256: reference built from chat_app/Dockerfile: required.
+image: ""
+store:
+  # embedded: one replica on a SQLite file in a PersistentVolumeClaim; postgres: two or
+  # more replicas on one shared database.
+  mode: embedded
+  # postgres: the Secret and key holding the database DSN.
+  dsnSecret: { name: "", key: dsn }
+  # embedded: the claim that holds the file.
+  embedded: { size: 1Gi, storageClassName: "" }
+# The replica count; null runs 2 with postgres and 1 embedded, which refuses more.
+replicas: null
+# The chat app's config file (chat_app/README.md), rendered into a ConfigMap. The chart
+# sets the paths of its mounts (loom.key_file or loom.token_file,
+# platform.credential_files, store.dsn_file or store.embedded_file,
+# readiness.status_file) and telemetry; a config that sets one of them is refused.
+config: {}
+secrets:
+  # The Loom credential: a bot's private key (with config.loom.client_id), or a token
+  # another process keeps renewed. Name exactly one of the two Secrets.
+  loomKey: { name: "", key: key.pem }
+  loomToken: { name: "", key: token }
+  # The platform's credentials: each credential the adapter needs, by the Secret key
+  # that holds it. Required.
+  platform: { name: "", keys: { bot_token: bot-token, app_token: app-token } }
+network:
+  # The Pod's literal resolver addresses (IPv4); DNS goes only to them, and to
+  # resolver Pods `pods` selects by namespace and nonempty matchLabels.
+  dns: { nameservers: [], pods: [] }
+  # HTTPS destinations as [{cidr, port}]: the platform, Loom and the OTLP collector.
+  # At least one of httpsCidrs and httpsPods.
+  httpsCidrs: []
+  # In-cluster HTTPS destinations as [{namespace, matchLabels, port}], such as Loom.
+  httpsPods: []
+  # postgres: the database, as CIDRs or as [{namespace, matchLabels}], at least one.
+  store: { cidrs: [], pods: [], port: 5432 }
+telemetry:
+  # An OTLP/HTTP collector's base URL; empty exports no metrics.
+  otlpEndpoint: ""
+alerts:
+  # The chat app's alert rules (rules/*.rules.yaml) as a Prometheus Operator
+  # PrometheusRule. They read the metrics the app exports, so they need
+  # telemetry.otlpEndpoint.
+  prometheusRule:
+    enabled: false
+    # Extra labels the Prometheus instance selects rules by (e.g. release: prometheus).
+    labels: {}
+    # The page each rule's runbook_url links into, at the alert's own section.
+    runbookUrl: https://loom.clickhouse.com/docs/operations/alerts
+resources:
+  requests: { cpu: 100m, memory: 256Mi }
+  limits: { cpu: "1", memory: 512Mi }

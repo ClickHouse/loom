@@ -1,0 +1,36 @@
+# A lint and render input only: the image and the addresses are placeholders.
+image: registry.example/loom/chat-app@sha256:0000000000000000000000000000000000000000000000000000000000000000
+store:
+  mode: postgres
+  dsnSecret: { name: chat-app-store, key: dsn }
+config:
+  loom:
+    url: https://loom.loom.svc.cluster.local
+    org: acme
+    namespace: handbook
+  platform:
+    adapter: slack
+  identity:
+    email_domains: [example.com]
+secrets:
+  loomToken: { name: chat-app-loom-token, key: token }
+  platform: { name: chat-app-platform }
+network:
+  dns:
+    nameservers: [192.0.2.53]
+  # The platform's API and the OTLP collector.
+  httpsCidrs:
+    - cidr: 192.0.2.0/24
+      port: 443
+    - cidr: 203.0.113.20/32
+      port: 4318
+  # The Loom server in the cluster.
+  httpsPods:
+    - namespace: loom
+      matchLabels:
+        app.kubernetes.io/name: loom
+      port: 8443
+  store:
+    cidrs: [198.51.100.0/28]
+telemetry:
+  otlpEndpoint: http://203.0.113.20:4318

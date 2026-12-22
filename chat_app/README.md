@@ -19,10 +19,10 @@ The app reads one YAML file: `--config PATH`, else `LOOM_CHAT_APP_CONFIG`, else
 with `config refused: <code> at <key>: <detail>` and exit code 2. The message never holds a
 value from the file. The codes are `unreadable`, `not_a_mapping`, `duplicate_key`,
 `unknown_key`, `missing_key`, `out_of_bounds`, `invalid_value`, `unknown_adapter`,
-`help_pointer_form` and `email_domains_empty`. `serve` then asks Loom what only Loom can
-tell, and refuses the same way with `unmapped_service_refused` and a reason
-(`audit_reads_required`, `restricted_namespace`, `not_trusted_caller` or `unchecked`)
-before it opens the platform's event connection.
+`help_pointer_form`, `email_domains_empty` and `canary_is_person`. `serve` then asks Loom
+what only Loom can tell, and refuses the same way with `unmapped_service_refused` and a
+reason (`audit_reads_required`, `restricted_namespace`, `not_trusted_caller` or
+`unchecked`) before it opens the platform's event connection.
 
 | Key                           | Default                      | Meaning                                                                                                                |
 | ----------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
@@ -40,6 +40,7 @@ before it opens the platform's event connection.
 | `identity.required_grant`     | `true`                       | answer a person only once Loom confirms they hold a grant of their own                                                 |
 | `identity.unmapped`           | `refuse`                     | a person the app cannot map: `refuse`, or `service` to ask as the app naming them                                      |
 | `identity.automations`        | `[]`, at most 100            | the platform bot ids whose posts are asked as the app                                                                  |
+| `identity.canary_subject`     | `canary@chat-app.invalid`    | the subject readiness asks Loom to act for; a domain of `email_domains` is refused                                     |
 | `ui.help_pointer`             | `""`                         | where a person gets help, on one line of at most 200 characters with no end mark                                       |
 | `ui.marks.limited`            | `hourglass`                  | the platform mark, such as a reaction name, on a question past `limits.per_person`                                     |
 | `store.dsn_file`              | none                         | a file holding a Postgres DSN: the shared store, for two or more replicas                                              |
@@ -52,6 +53,13 @@ before it opens the platform's event connection.
 | `limits.queue_wait_s`         | 30 (0–600)                   | seconds a turn waits for an answer slot before the asker is told the app is busy                                       |
 | `limits.per_person.questions` | 6 (1–100)                    | questions one person may ask in `limits.per_person.window_s`                                                           |
 | `limits.per_person.window_s`  | 60 (10–3600)                 | the window of `limits.per_person.questions`, in seconds                                                                |
+| `readiness.check_interval_s`  | 60 (10–600)                  | seconds between readiness passes                                                                                       |
+| `readiness.token_warn_days`   | 14 (1–90)                    | with `loom.token_file`, warn once a day while the token ends within this many days                                     |
+| `readiness.token_min_left_s`  | 900 (360–3900)               | not ready while the token ends within this many seconds; a bot renews its token a minute earlier                       |
+| `readiness.status_file`       | `/run/chat-app/ready.json`   | the file each pass replaces with the readiness state, for the probes                                                   |
+| `telemetry.otlp_endpoint`     | `""`                         | an OTLP/HTTP collector's base URL; empty exports no metrics                                                            |
+| `telemetry.service_name`      | `loom-chat-app`              | the exported `service.name`: Prometheus's job is `loom/<service_name>`                                                 |
+| `telemetry.export_interval_s` | 60 (10–300)                  | seconds between metric exports                                                                                         |
 
 The credential is exactly one of `loom.client_id` with `loom.key_file`, or
 `loom.token_file`, and it is the only one the app sends: no `LOOM_API_KEY`, `loom login`
@@ -89,19 +97,23 @@ ui:
 
 ```text
 chat-app [--config PATH] [--json] serve
+chat-app [--config PATH] [--json] check-config
 chat-app [--config PATH] [--json] replay TURN_ID
 chat-app [--config PATH] [--json] replay --list [--limit N]
 chat-app [--config PATH] [--json] forget --person ID [--workspace W]
 chat-app [--config PATH] [--json] preview ENTRY [--adapter NAME] [--var K=V]
 ```
 
-- `serve` runs one replica: it first runs the checks only Loom can answer, then takes
-  the platform's events, answers turns and posts, until SIGTERM or SIGINT. Then it
-  drains: no new event or turn is taken, the turns in flight get
+- `serve` runs one replica: it first runs the checks only Loom can answer, then its
+  readiness checks, then takes the platform's events, answers turns and posts, until
+  SIGTERM or SIGINT. While a readiness check fails, each question gets the unavailable
+  note. Then it drains: no new event or turn is taken, the turns in flight get
   `store.shutdown_grace_s` to end, the rest go back to the store, and it exits 0. When
   the platform's event stream ends first, it drains the same way and exits 4. Any other
   error that ends intake drains the same way and then ends the process with that error.
   It logs one JSON object per line on stderr, with or without `--json`.
+- `check-config` loads the config file as every command does and prints `ok`, or
+  refuses it as below. It opens no store and calls no service.
 - `replay TURN_ID` sends a dead turn back to be answered, with its attempts reset. The
   turn first looks for an answer its last attempt posted, and settles from it without
   asking Loom again. A turn id that names no dead turn exits 1.
@@ -128,6 +140,12 @@ The app installs from its lock (`uv.lock`), which takes the Python SDK from
 SDK keywords the app uses (`Agent(auth=)` and the assistant's `turn_key=`).
 `.github/workflows/chat-app.yml` builds the wheel and installs it with the lock's
 dependency set.
+
+## Image and chart
+
+`chat_app/Dockerfile` builds the image from the repository root
+(`docker build -f chat_app/Dockerfile .`), and [`chart/`](chart/README.md) runs it on
+Kubernetes with its probes, NetworkPolicy and alert rules.
 
 ## Tests
 

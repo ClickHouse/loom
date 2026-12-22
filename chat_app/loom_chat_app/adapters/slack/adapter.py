@@ -84,12 +84,14 @@ class SlackAdapter:
         self._people: TtlCache[str, Person] = TtlCache(PERSON_TTL_S, PEOPLE_MAX, clock=_now)
         self._own: tuple[str, str] | None = None  # the app's bot id and organisation
 
-    @property
     def connected(self) -> bool:
         return self._events.connected
 
     def scopes_used(self) -> frozenset[str]:
         return scopes.needed_scopes()
+
+    async def granted_scopes(self) -> frozenset[str]:
+        return await self._web.granted_scopes()
 
     def events(self) -> AsyncIterator[PlatformEvent]:
         return self._events.events()

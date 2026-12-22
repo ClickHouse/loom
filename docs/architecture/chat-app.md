@@ -44,15 +44,21 @@ in [chat app operations](../operations/chat-app.md).
   `Chart` or `Final`); `Final` holds the whole answer, the only input a post is built
   from. `classify` decides what a turn does after Loom refused or failed it. `whoami`
   and `call` are the checks the app makes before it asks.
-- `chat_app/loom_chat_app/config.py` (`load`): the config file's static checks.
+- `chat_app/loom_chat_app/config.py` (`load`, `unmapped_service_problem`): the config
+  file's static checks, and what Loom's answers must say before the app answers an
+  unmapped person as itself.
+- `chat_app/loom_chat_app/readiness.py` (`Readiness`, `State`, `CHECKS`): the named
+  readiness checks, run every interval, and the status file the probes read.
 - `chat_app/loom_chat_app/adapters/` (`base.Adapter`, `load`, `register`, `names`,
   `renderer`): the platform protocol and the adapter registry. `testing.MemoryPlatform`
   is the in-memory platform the tests run on; `slack/` is the adapter for the first chat
   platform.
 - `chat_app/loom_chat_app/app.py` (`live_checks`, `main`): the checks only Loom can
   answer, then one replica, until a stop signal or an error that ends intake.
-- `chat_app/loom_chat_app/cli.py`: `chat-app serve`, `chat-app replay`,
-  `chat-app forget` and `chat-app preview`.
+- `chat_app/loom_chat_app/cli.py`: `chat-app serve`, `chat-app check-config`,
+  `chat-app replay`, `chat-app forget` and `chat-app preview`.
+- `chat_app/Dockerfile` and `chat_app/chart/`: the image and its Kubernetes chart, with
+  the alert rules in `chart/rules/`.
 
 ## Turns
 
@@ -145,7 +151,11 @@ asked for. A check that refuses posts the entry named below and settles the turn
    `skipped` with the reason `question_gone` and no post. One over 20,000 characters
    refuses with `question_too_long` (outcome `too_long`).
 5. **Questions per person**, in every admission pass (see [Limits](#limits)).
-6. **Grant**, for a mapped person under `identity.required_grant` (`identity.confirm_grant`).
+6. **Readiness** (`Runner._ready`). While the replica is not ready (see
+   [Readiness and deployment](#readiness-and-deployment)) the turn refuses with
+   `unavailable` (outcome `error`), its reason the first failing check, and logs
+   `not_ready_refusal`.
+7. **Grant**, for a mapped person under `identity.required_grant` (`identity.confirm_grant`).
 
 The one Loom call among the checks is the grant's `/v1/whoami`, after every platform
 check. What a lookup answered is cached per process, at most 10,000 entries each: a
@@ -566,10 +576,55 @@ exception's message.
 The app talks to no ClickHouse and touches no Loom table, so Loom's erasure census does
 not cover it: `chat-app forget` and the retention sweep remove its rows.
 
+## Readiness and deployment
+
+`Readiness` (`readiness.py`) runs one pass at start and then one every
+`readiness.check_interval_s`. A pass reads three answers once and shares them: the app's
+own `/v1/whoami` with `?ceiling_access=true`, a `/v1/whoami` acting for
+`identity.canary_subject`, and `ops.capabilities`. Then every check runs at once, each
+within 5 seconds, and a check that raises, runs out of time or reads an answer that could
+not be read fails under its own name. The checks and their fixes are listed in
+[chat app operations](../operations/chat-app.md#readiness). They cover what an answer
+relies on and a static config cannot show: the event connection, Loom's health, the
+store, the token's validity, roles, namespaces and remaining life, Loom's trust in the
+app and how it acts for a person, the platform scopes, the fields of Loom's contract
+the app sends or reads, and the embedded store's owner.
+
+`State.ready` is false while any check fails, and `Readiness.current` adds
+`readiness_stale` once the last pass is older than two intervals. The not-ready gate in
+`Runner._checks` reads it before the first Loom call of a turn, so no question is asked
+while Loom does not trust the app, acts for a person by attribution where a namespace
+is restricted, or holds a broken token. Intake does not wait for readiness: events are
+still stored and acknowledged, and their turns are refused with the unavailable
+sentence.
+
+Each pass sets the readiness gauges, reporting every check as 0 or 1 so a cleared check
+reads 0, logs `readiness_changed` when the failing checks change, and replaces
+`readiness.status_file` with `{ready, checked_at, interval_s, failures}`. The chart's
+probes read that file with the standard library alone. The file and the logs hold check
+names, never a token, an email or a person's id.
+
+`serve` first runs `app.live_checks`, then opens the store. On the embedded store a
+replica takes an exclusive lock on `<store file>.owner`, held for the process's life; a
+second process on the same file reports `embedded_store_taken`, tries again each
+interval and opens no event connection. Then it runs a pass, starts the readiness loop,
+opens the event connection and starts the scheduler.
+
+With `telemetry.otlp_endpoint` set, the app exports its metrics over OTLP/HTTP each
+`telemetry.export_interval_s`, as `service.namespace` `loom` and `service.name`
+`telemetry.service_name`, so Prometheus's OTLP receiver stores them under the job
+`loom/<service_name>`.
+
+The image builds from the repository root (`chat_app/Dockerfile`) on the source worker's
+pinned base images and runs as uid 10001 on a read-only root filesystem. The chart runs
+one replica on the embedded store, replaced by `Recreate`, or two or more on Postgres
+under a disruption budget of one; its NetworkPolicy admits no ingress and only the
+egress the values list ([chart](../../chat_app/chart/README.md)).
+
 ## Metrics
 
 The app records its metrics through the OpenTelemetry API, which records nothing until
-a meter provider is installed.
+`metrics.install` sets a meter provider for `telemetry.otlp_endpoint`.
 
 | Metric                                      | Kind    | What it counts                                                                      |
 | ------------------------------------------- | ------- | ----------------------------------------------------------------------------------- |
@@ -584,6 +639,10 @@ a meter provider is installed.
 | `loom.chat_app.misconfigured_turns{reason}` | counter | turns Loom refused as misconfigured: what to alert on                               |
 | `loom.chat_app.refusals{reason}`            | counter | turns refused for their conversation, their person or a limit                       |
 | `loom.chat_app.requeued{reason}`            | counter | turns Loom had no room for that went back to wait                                   |
+| `loom.chat_app.ready`                       | gauge   | 1 while every readiness check passes, else 0                                        |
+| `loom.chat_app.not_ready{check}`            | gauge   | 1 for each check failing at the last pass, 0 for each passing one                   |
+| `loom.chat_app.readiness_failures{check}`   | counter | readiness failures, one per failing check and pass                                  |
+| `loom.chat_app.token_days_left`             | gauge   | days until the app's token ends, at the last pass                                   |
 
 A question asked outside a direct conversation counts in neither `misconfigured_turns`
 nor `refusals`: it shows only in `answers{outcome=misconfigured,reason=no_audience}`.
@@ -605,6 +664,8 @@ request id and `latency_ms`, the time from the question's post to the settle.
   unmapped person; never both acting for and naming one.
 - A requester's turns in one thread are answered in `(posted_at, turn_id)` order.
 - A drain never counts an attempt.
+- No question reaches Loom while a readiness check fails or the last pass is stale.
+- One process at a time serves an embedded store: the one holding its owner lock.
 - The app imports nothing from `server/` and talks to no ClickHouse.
 
 ## Related

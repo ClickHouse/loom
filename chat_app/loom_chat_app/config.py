@@ -8,8 +8,10 @@ must exist, and are read at use, so a rotated secret is picked up.
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast, get_args
+from urllib.parse import urlsplit
 
 import yaml
 from loom.errors import LoomError
@@ -41,6 +43,7 @@ ConfigCode = Literal[
     "unknown_adapter",
     "help_pointer_form",
     "email_domains_empty",
+    "canary_is_person",
     "unmapped_service_refused",
 ]
 
@@ -156,6 +159,17 @@ Domain = Annotated[str, StringConstraints(pattern=r"^\.?[a-z0-9.-]{1,253}$")]
 BotId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
 
 
+def in_domains(domain: str, domains: list[str]) -> bool:
+    """Whether `domain` is one of `domains`: equal to an entry, or for an entry that
+    starts with a dot, equal to the rest or a subdomain of it."""
+    for entry in domains:
+        if domain == entry or (
+            entry.startswith(".") and (domain == entry[1:] or domain.endswith(entry))
+        ):
+            return True
+    return False
+
+
 class IdentityConfig(_Strict):
     # Answer a person only once Loom confirms they hold a grant of their own.
     required_grant: bool = True
@@ -167,6 +181,10 @@ class IdentityConfig(_Strict):
     email_domains: list[Domain] = Field(default_factory=list, max_length=100)
     # The platform bot ids whose posts are asked as the app itself.
     automations: list[BotId] = Field(default_factory=list, max_length=100)
+    # The subject readiness asks `/v1/whoami` to act for, to see that Loom trusts the app
+    # and how it acts for a person. It must hold no grant, so it is no person the app
+    # answers; the reserved `.invalid` domain is no one's.
+    canary_subject: str = Field(default="canary@chat-app.invalid", min_length=3, max_length=320)
 
     @model_validator(mode="after")
     def _some_domain(self) -> IdentityConfig:
@@ -175,6 +193,13 @@ class IdentityConfig(_Strict):
                 "email_domains_empty",
                 "name the email domains of the people the app answers",
                 {"config_key": "email_domains"},
+            )
+        _, at, domain = self.canary_subject.casefold().rpartition("@")
+        if at and in_domains(domain, self.email_domains):
+            raise PydanticCustomError(
+                "canary_is_person",
+                "the canary's domain is one the app answers people from",
+                {"config_key": "canary_subject"},
             )
         return self
 
@@ -216,6 +241,35 @@ class UiConfig(_Strict):
         return pointer
 
 
+class ReadinessConfig(_Strict):
+    # Seconds between two readiness passes; a pass older than two of them is stale.
+    check_interval_s: int = Field(default=60, ge=10, le=600)
+    # Days before a token file's token ends that a warning is logged, once a day.
+    token_warn_days: int = Field(default=14, ge=1, le=90)
+    # The least time the app's token may have left: Loom refuses an answer whose token
+    # ends before the answer could, so a shorter one answers no question.
+    token_min_left_s: int = Field(default=900, ge=360, le=3900)
+    # Written after each pass, for the probes to read.
+    status_file: Path = Path("/run/chat-app/ready.json")
+
+
+class TelemetryConfig(_Strict):
+    # An OTLP/HTTP collector's base URL, such as http://collector:4318; empty exports
+    # nothing. The metrics go to its /v1/metrics.
+    otlp_endpoint: str = Field(default="", max_length=2048)
+    # The Prometheus job of the exported series is loom/<service_name>.
+    service_name: str = Field(default="loom-chat-app", pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
+    export_interval_s: int = Field(default=60, ge=10, le=300)
+
+    @field_validator("otlp_endpoint")
+    @classmethod
+    def _http_url(cls, endpoint: str) -> str:
+        parts = urlsplit(endpoint)
+        if endpoint and (parts.scheme not in ("http", "https") or not parts.netloc):
+            raise PydanticCustomError("invalid_value", "name an http or https URL, or nothing")
+        return endpoint.rstrip("/")
+
+
 class ChatAppConfig(_Strict):
     loom: LoomConfig
     platform: PlatformConfig
@@ -223,6 +277,8 @@ class ChatAppConfig(_Strict):
     store: StoreConfig = StoreConfig()
     limits: LimitsConfig = LimitsConfig()
     ui: UiConfig = UiConfig()
+    readiness: ReadinessConfig = ReadinessConfig()
+    telemetry: TelemetryConfig = TelemetryConfig()
 
 
 def _repeated(node: yaml.Node, path: tuple[str, ...]) -> str | None:
@@ -294,3 +350,35 @@ def load(path: Path) -> ChatAppConfig:
             key = f"platform.credential_files.{name}"
             raise ConfigError("missing_key", key, "the adapter needs this credential file")
     return cfg
+
+
+def unmapped_service_problem(
+    cfg: ChatAppConfig, capabilities: Mapping[str, Any], who: Mapping[str, Any]
+) -> tuple[str, str] | None:
+    """Why Loom's answers say the app cannot serve `identity.unmapped: service` safely,
+    as (reason, config key); None when it can, or under `refuse`.
+
+    Under `service` the app answers a person Loom cannot name as the app itself. That is
+    refused while Loom must record each read with its person (`audit_reads_required`
+    other than `off`, or absent), and while a namespace answers read is open neither to
+    everyone nor to the public, or is missing from `/v1/whoami`'s `ceiling_access`: its
+    reads would reach a person no grant admits. A whoami without `ceiling_access`, which
+    Loom sends only to a trusted caller, refuses as well. The key named is the one that
+    holds a namespace not open, never the namespace."""
+    if cfg.identity.unmapped != "service":
+        return None
+    if capabilities.get("audit_reads_required") != "off":
+        return "audit_reads_required", "identity.unmapped"
+    reported = who.get("ceiling_access")
+    if not isinstance(reported, list):
+        return "not_trusted_caller", "identity.unmapped"
+    open_ = {
+        entry.get("namespace")
+        for entry in reported
+        if isinstance(entry, Mapping) and entry.get("open") is True
+    }
+    if cfg.loom.namespace not in open_:
+        return "restricted_namespace", "loom.namespace"
+    if not open_.issuperset(cfg.loom.namespaces):
+        return "restricted_namespace", "loom.namespaces"
+    return None

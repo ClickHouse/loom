@@ -319,6 +319,13 @@ class PostgresStore:
                 str(pending[-1][0]),
             )
 
+    async def ping(self) -> None:
+        async with self._conn() as conn:
+            await conn.fetchval("SELECT 1")
+
+    async def take_owner(self) -> bool:
+        return True  # every replica shares the store
+
     @contextlib.asynccontextmanager
     async def _conn(self, *, tx: bool = False) -> AsyncIterator[Any]:
         if self._pool is None:
