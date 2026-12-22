@@ -395,9 +395,10 @@ of its checked head, so two subjects never share a cursor:
 - `seen/{org}/{code namespace}`: where the catch-up resumes;
 - the checked head, in the code namespace's own state row under the subject's mark.
 
-A cursor's key holds each name with `%` written `%25` and `/` written `%2F`
-(`server/core/state_keys.py`), so it names one repository whichever characters an org or
-a code namespace name holds, and a name with neither character is written as it is
+A cursor's key writes the org with `%` as `%25` and `/` as `%2F` and the code namespace
+as it is (`server/core/state_keys.py`). The first `/` after the prefix ends the org, so a
+key names one repository whichever characters either name holds, and the key of an org
+whose name holds neither character joins the two names as they are
 ([rolling upgrades](rolling-upgrades.md), rule 617).
 
 Memories' links keep their cursors under the namespace `memory_code_links` and their

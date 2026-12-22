@@ -13655,69 +13655,77 @@ in ClickHouse as before.
      check this rule.
 
 617. **A worker state key names one scope** (no migration; `server/core/state_keys.py`).
-     N writes each name of a key that joins an org and a namespace, under a worker's
-     state namespace of `loom.code_index_state`, with `%` as `%25` and `/` as `%2F`: the
-     code-link worker's `seq/` and `rescan/`, the follow engine's `recheck/`, `unparsed/`,
-     `unparsed_after/` and `seen/` under each subject's namespace, and the document
-     anchors' `retry/` and `gate/`. A name that holds neither character gives the key
-     N-1 writes, and both builds share its cursor as before. N-1 joins the names as they
-     are, so its key of a name that holds `/` or `%` does not tell which scope it is of.
-     N takes no such key and writes its own at once, an exception to rule 4, which has
-     no older format here that N could read. Each build then keeps its own cursor of
-     such a name while both serve, and a pass may recheck what the other build's pass
-     rechecked. With N alone, a recheck N-1 left cut and a catch-up start again, and a
-     held gate counts its wait from N's first pass. The paths N-1 left on an `unparsed/`
-     cursor of such a name and the documents on a `retry/` cursor are not retried: their
-     links and anchors are rechecked once a later commit changes their file. Until
-     then an anchor of such a document keeps the state of its checked commit, and N's
-     guidance reads a covered link on such a path as current once its checked commit is
-     in the checked head's history: the `unparsed/` cursor is what holds a parked
-     path's links back (`code_link_reads._guidance_coverage`), and N's does not hold the
-     path. While both builds serve, each build's reads hold back the paths its own
-     passes parked.
-     The code-link worker reads its keys by prefix. N takes a `seq/` or `rescan/` key
-     only when it is the key N writes for the scope it names (`code_link_keys.scope_of`)
-     and reads no other. It deletes another only as N-1's pass does, where the part
-     before the key's first `/` names no live org: a deleted org's key, which no other
-     step removes. It reads a namespace of such a name from seq 0, which links its
-     revisions again or, when the first is older than the queue keeps a write, rescans
-     the namespace. N-1 reads N's `seq/` or `rescan/` key of such a name as the key of a
-     scope it has no generation for. Each N-1 pass deletes that key where its first part
-     names no live org; otherwise it moves the cursor to seq 0 and ends the rescan
-     entries as empty ranges. N then reads the namespace's revisions again: all of them
-     after a delete, and after a move those stamped from an hour before that pass. A
-     revision older than that which neither build had read, and a row an ended entry
-     had still to read, are linked at the memory's next revision or the namespace's
-     next rescan.
-     A name that is what N writes for another name, as `a%2Fb` is for `a/b`, has under
-     N-1 the key N writes for the other name, and N reads that key as the other name's.
-     N's own key of the first name is another, so N reads that name from its start. The
-     code-link worker handles such a `seq/` or `rescan/` key of a scope it has no
-     generation for as N-1 handles N's above, and N-1 then reads its namespace again
-     the same way. Where a deployment holds both names, the two builds write one row
-     while both serve, and N resumes the other name from the position N-1 left for the
-     first. Such a pass rechecks or rescans, except where the row stands for work the
-     reading scope still owes, which then waits for a rescan or the file's next change:
-     a `seq/` cursor at or below the namespace's generation stands for revisions the
-     namespace's own cursor had not read; a `rescan/` entry the other build read to an
-     identity past the reader's range ends that range unread, and one deleted by the
-     build that read its own range to the end leaves the other's unread; a `recheck/`
-     cursor cut at a commit the repository's mirror holds stands for paths not
-     rechecked; and a retry that rewrites an `unparsed/` or `retry/` row keeps the paths
-     and documents of its own repository alone, so the other name's are not retried.
-     Parked paths and busy documents read from such a row are looked up among the
-     reading repository's own rows, and while the row is shared a link of the reading
-     repository on a path the row holds reads as not current in its guidance.
-     Rolled back, N-1 goes on from the keys it left and rechecks what N did since. N's
-     keys of such names in the families read by name stay unread, as N left them, and a
-     `seq/` key N wrote for such a namespace of a live org stays at seq 0, where N-1's
-     pass moved it; it names no memory. An erasure N-1 runs reads and builds N-1's
-     keys. For an org whose name holds `/` or `%` it does not reach N's: a `seen/` or
-     `retry/` key N wrote keeps the address it holds, in a row no residue census
-     counts, until a pass of N over that repository rewrites it, and none does while
-     N-1 serves alone, for a deleted org or for a repository no longer followed; a
-     `rescan/` entry N wrote keeps its identity until N-1's next code-link pass deletes
-     or ends it. A focus item's key (`focus/{org}/{kind}/{id}`) is the one N-1 writes,
+     A worker keeps cursors as rows of `loom.code_index_state` under keys that join a
+     prefix, an org and a namespace with `/`: the code-link worker's `seq/` and
+     `rescan/`, the follow engine's `recheck/`, `unparsed/`, `unparsed_after/` and `seen/`
+     under each subject's namespace, and the document anchors' `retry/` and `gate/`. N-1
+     writes both names as they are and splits a key it reads at its first `/`, so
+     (`a/b`, `c`) and (`a`, `b/c`) have one key. N writes the org with `%` as `%25` and
+     `/` as `%2F`, then the namespace as it is, and splits a key the same way. An org
+     whose name holds neither character has, for every namespace, the key N-1 writes:
+     both builds share each such cursor and each read by prefix, and nothing restarts.
+     Only an org whose name holds `/` or `%` has keys in N that N-1 does not write. N
+     takes none of N-1's keys as that org's and writes its own at once, an exception to
+     rule 4. `seq/a/b/c`, N-1's key of (`a/b`, `c`), is to N what it is to N-1, the key
+     of (`a`, `b/c`): where a deployment holds both scopes, N reads on from it for
+     (`a`, `b/c`) alone. A key whose first part holds a `%` that starts neither `%25`
+     nor `%2F`, as `seq/50%/n`, names no scope to N (`state_keys.scope_of`) and is not
+     read. With N alone, the code-link worker reads such an org's namespaces from seq
+     0, which links their revisions again, or rescans a namespace whose first unread
+     revision is older than the queue keeps a write or whose cursor passes a journal
+     floor above zero; a recheck N-1 left cut and a catch-up start again; and a held
+     gate counts its wait from N's first pass. The paths N-1 left on an `unparsed/`
+     cursor and the documents on a `retry/` cursor are not retried: their links and
+     anchors are rechecked once a later commit changes their file. Until then an
+     anchor of such a document keeps the state of its checked commit, and N's guidance
+     reads a covered link on such a path as current once its checked commit is in the
+     checked head's history: the `unparsed/` cursor is what holds a parked path's links
+     back (`code_link_reads._guidance_coverage`), and N's does not hold the path. While
+     both builds serve, each keeps its own cursors of such an org in the families read
+     by name, a pass may recheck what the other build's pass rechecked, and each
+     build's guidance holds back the paths its own passes parked.
+     The code-link worker reads `seq/` and `rescan/` by prefix, and its pass deletes a
+     key whose first part names no live org: a deleted org's, which no other step
+     removes. Either build's pass so deletes `seq/a/b/c` where `a` is no live org, and
+     N's deletes a key that names no scope where its first part is no live org's name.
+     N's keys of an org whose name holds `/` or `%`, as `seq/a%2Fb/c` and `rescan/a%2Fb/`,
+     are to N-1 the keys of an org that is not live, and each N-1 pass deletes them. N
+     then reads the org's namespaces from seq 0 again, a redo. The rescan a deleted
+     entry stood for is lost: a row of its range that this read does not reach is
+     linked at the memory's next revision or the namespace's next rescan.
+     One collision stays: an org whose name is what N writes for another org's, as
+     `a%2Fb` is for `a/b`. N-1's keys of it are the keys N writes for the other org,
+     and N reads them as the other org's. Where the other org is not live, N's
+     code-link pass deletes N-1's `seq/` and `rescan/` keys of the first as a deleted
+     org's, and N-1 reads its namespaces from seq 0 at its next pass. Where a
+     deployment holds both orgs, with a namespace or a repository of one name in each,
+     N-1's cursor of the first is N's cursor of the second: both builds write one row
+     while both serve, and N resumes the second from the position N-1 left for the
+     first. Such a pass rechecks or rescans, except where the row stands for work its
+     reader still owes, which then waits for a rescan or the file's next change: a
+     `seq/` cursor at or below the reader's generation stands for revisions the reader
+     had not read; a `rescan/` entry one org's pass reads on or ends leaves the other
+     org's range unread; a `recheck/` cursor cut at a commit the reader's mirror holds
+     stands for paths not rechecked; a `gate/` cursor counts the reader's wait from
+     when the other repository's gate was first held; and a retry that rewrites an
+     `unparsed/` or `retry/` row keeps its own repository's paths and documents alone,
+     so the other's are not retried, while a link of the reader on a path the row
+     holds reads as not current in its guidance.
+     Rolled back, N-1 reads its own keys again: it rechecks what N did since, and does
+     not retry the paths and documents N parked until their file changes. N's keys of
+     such an org stay unread, and N-1's code-link pass deletes those under `seq/` and
+     `rescan/`.
+     An erasure reaches the keys of an org whose name holds neither character as
+     before, whichever build runs it. For an org whose name holds `/` or `%`, the
+     erasure steps read one spelling of its keys in each family, not both: their
+     `seen/` and `retry/` prefixes hold the org's name as it is in both builds and reach
+     N-1's keys alone, and their `seq/` and `rescan/` keys are those of the build that
+     runs the erasure. A key they do not reach keeps what it holds (a link's key with
+     its memory id or a document's address under `seen/`, documents' addresses under
+     `retry/`, a memory's identity under `rescan/`) until a pass rewrites or deletes it.
+     None does for a `seen/` or `retry/` key N wrote once N's passes over its
+     repository stop, or for a `rescan/` entry N-1 wrote that names no scope while its
+     org lives. A focus item's key (`focus/{org}/{kind}/{id}`) is the one N-1 writes,
      and each build serves the other's items.
      `tests/unit/test_state_keys.py`,
      `tests/unit/test_memory_code_link_cursors_pg.py`,

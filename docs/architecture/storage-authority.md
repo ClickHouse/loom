@@ -1988,12 +1988,12 @@ the queue `memory_code_link_queue`. The worker's keys are rows of `code_index_st
   start.
 - `revisions`, the marker that the first pass has run.
 
-A key holds each name with `%` written `%25` and `/` written `%2F`
-(`server/core/state_keys.py`), so it names one scope whichever characters an org or a
-namespace name holds, and a name with neither character is written as it is. The worker
-takes a `seq/` or `rescan/` key only when it is the key it writes for the scope the key
-names (`code_link_keys.scope_of`): a key of another spelling is not read, and is deleted
-only with a deleted org's keys, when the part before its first `/` names no live org
+A key writes the org with `%` as `%25` and `/` as `%2F` and the namespace as it is
+(`server/core/state_keys.py`), so it names one scope whichever characters either name
+holds, and the key of an org whose name holds neither character joins the two names as
+they are. The worker splits a `seq/` or `rescan/` key at its first `/`
+(`state_keys.scope_of`). A key whose first part it writes for no org names no scope: it
+is not read, and is deleted only once that part names no live org
 ([rolling upgrades](rolling-upgrades.md), rule 617).
 
 A pass reads its generations once, inside `pg.durable_transaction()`, leaving out policy
