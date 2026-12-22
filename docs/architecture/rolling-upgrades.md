@@ -6672,8 +6672,10 @@ in ClickHouse as before.
      `queue_carried:memory_extraction_queue`, which copies the deferred extraction requests
      (rule 402), `table_copied:signing_keys`, which copies every signing key, retirement and
      the root's record into Postgres and deletes the copied rows from ClickHouse,
-     `heads_copied:working_memory`, which copies the live working-memory blocks and keeps
-     the ClickHouse table (rule 410), `queue_carried:code_scip_batches`, which carries the
+     `table_copied:audit_keys`, which copies every audit key into Postgres and deletes the
+     copied rows from ClickHouse (rule 653), `heads_copied:working_memory`, which copies
+     the live working-memory blocks and keeps the ClickHouse table (rule 410),
+     `queue_carried:code_scip_batches`, which carries the
      compiler-tier batches still to apply (rule 408), `table_copied:service_accounts` and
      `table_copied:machine_identities`, which copy every service-account token and bot into
      Postgres, revoked and disabled ones too, `table_copied:namespace_invites`, which copies
@@ -14696,6 +14698,30 @@ in ClickHouse as before.
      that a base build names the field, over HTTP and the MCP fetch tool
      (`fetch_fresh_across`).
 
+653. **Stored values sealed under the sealing root** (`344_audit_keys.sql`, a new table;
+     `secrets_at_rest.SEALING_MIGRATION`): N opens a stored credential, signing key or
+     audit key under `LOOM_SEALING_SECRET` (or the root the key manager unwraps from
+     `LOOM_SEALING_KMS_KEY`), `LOOM_SEALING_SECRET_PREVIOUS`, `LOOM_JWT_SECRET` and
+     `LOOM_JWT_SECRET_PREVIOUS`, and seals a new value under the sealing root only once a
+     root is configured and `machines.fleet_at` says every live process runs migration 344.
+     Until then, and whenever the fleet read fails, N seals under `LOOM_JWT_SECRET`, which
+     N-1 opens, so N-1 never meets a value it cannot open while it serves. A
+     replica not yet restarted with a new sealing root opens none of the values sealed
+     under it, so a root reaches every replica first as `LOOM_SEALING_SECRET_PREVIOUS`,
+     which opens and never seals, and readiness accepts it alone
+     ([security](security.md#secrets)). `loom secrets reseal` takes the target the server
+     takes, refuses with exit 2 while the fleet gate is closed and with exit 3 while a
+     model change is pending. N makes the deployment's audit key in
+     `loom.audit_keys`, which N-1 neither reads nor erases; under the Postgres authority
+     the table is Postgres's from the start, and the boot's copy step
+     (`table_copied:audit_keys`) carries a ClickHouse-only deployment's rows across. A
+     rollback to N-1 first moves every value back under `LOOM_JWT_SECRET`: set
+     `LOOM_SEALING_SECRET_PREVIOUS` to the sealing root, unset `LOOM_SEALING_SECRET`, roll
+     the replicas, run `loom secrets reseal`, then roll back
+     ([upgrades](../operations/upgrades.md)). The mixed-version gate checks that values
+     open across the builds and across a root's first roll (`sealed_values_across`);
+     `tests/unit/test_secrets_reseal.py` checks the reseal's target and refusals.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -14842,6 +14868,15 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a consent the person revokes through this build stops a base build taking a token
   whose parents name it within the `effective_within_s` the revoke answers
   (`consent_revoke_across`, rule 633);
+- a stored value the base build seals opens on this build; this build, holding a sealing
+  root, seals under the signing root while the base build serves, and the base build
+  opens that value; once every live process runs this build, a process holding the root
+  as `LOOM_SEALING_SECRET` seals under it, and one holding it as
+  `LOOM_SEALING_SECRET_PREVIOUS` alone opens that value and still seals under the signing
+  root. Each is a process of its build with its server's environment, which reads the
+  fleet from ClickHouse as a server does (`sealed_values_across`, rule 653; the part
+  while the base build serves is skipped where the base build has the sealing
+  migration);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

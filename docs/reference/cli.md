@@ -992,8 +992,9 @@ python scripts/codegen/docs_reference.py
 | `loom settings set` | Override a live setting for the whole deployment; outlives a restart. | `<name>`, `<value>`, `--expect` |
 | `loom settings reset` | Remove the override: back to the env or the default. | `<name>`, `--expect` |
 | `loom settings history` | Recorded changes, newest first: who, the value before and after. | `<name>`, `--limit`, `--json` |
-| `loom secrets` | Credentials and signing keys stored sealed in the deployment's stores. |  |
-| `loom secrets reseal` | Seal again under LOOM_JWT_SECRET what only LOOM_JWT_SECRET_PREVIOUS opens. | `--dry-run`, `--check` |
+| `loom secrets` | Credentials, signing keys and the audit key stored sealed in the deployment's stores. |  |
+| `loom secrets reseal` | Seal again under the current seal root (the sealing root once one is configured, else LOOM_JWT_SECRET) what another root opens. | `--to-sealing-root`, `--dry-run`, `--check`, `--check-open` |
+| `loom secrets rotate` | Make a new audit key. | `--audit-key` |
 | `loom signing-key` | The token signing keys beside LOOM_JWT_SECRET, kept in ClickHouse (in Postgres under the Postgres authority). |  |
 | `loom signing-key rotate` | Add a key; it signs once every process has loaded it. | `--algorithm`, `--activate-in` |
 | `loom signing-key retire` | Stop a key (or 'default') verifying tokens. | `<kid>` |

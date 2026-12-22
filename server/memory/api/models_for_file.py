@@ -36,7 +36,11 @@ hit carries its `source_resource_id` and its `verification` state; a
 decision's rendered line carries the source after its value. `printed` names
 the rows `rendered` prints, each with its line there, so a reader that was
 already given a line can leave it out; a team row, a decision and a constraint
-are marked `binding`, to be left in, unless refuted or set aside.
+are marked `binding`, to be left in, unless refuted or set aside. A row copied from
+outside Loom (source class `imported` or `external`) has its text fenced as data on its
+line in `rendered` and `printed`, and a copied document's path, title and text are fenced
+on its rows' lines and edit lines, on every transport: the hook prints them as served. A
+mark's lines (`document_marks`) name the file as the request sent it, unfenced.
 """
 
 from __future__ import annotations
@@ -240,7 +244,12 @@ class MemoryForFileOutput(BaseModel):
     # its link was anchored at and the day it was first written, and one sentence after the
     # header says
     # what was compared: no code for an unlinked row, the repository as indexed for the
-    # others, never the caller's checkout. Empty when total == 0.
+    # others, never the caller's checkout. The text of a row copied from outside Loom
+    # (source class `imported` or `external`) is fenced as data on its line, and the line
+    # that says what the markers mean follows the rows. The documents part, when asked
+    # for, follows after a blank line, as `documents_rendered`; over MCP it leaves out
+    # its own line on the markers when the memory rows print one. Empty when total == 0
+    # and no document is printed.
     rendered: Annotated[str, CONTENT] = ""
     # Size of `rendered` at 4 chars per token; 0 when it is empty.
     tokens_estimate: int = 0
@@ -266,9 +275,10 @@ class MemoryForFileOutput(BaseModel):
     # The covering sections the documents part of `rendered` prints (at most three),
     # nearest first. This field and each documents field below are absent when empty.
     documents: list[HookDocumentRow] = Field(default_factory=list)
-    # `Docs covering <path> (Loom):` when `documents` is not empty.
+    # `Docs covering <path> (Loom):` when `documents` is not empty, after the line that
+    # says what the fence markers mean when a row printed fences its document.
     documents_header: Annotated[str, CONTENT] = ""
-    # The documents part as it ends `rendered`, after a blank line.
+    # The documents part as it ends `rendered` over HTTP, after a blank line.
     documents_rendered: Annotated[str, CONTENT] = ""
     # `N more covering sections: loom_op knowledge.covering {...}`.
     documents_more: str = ""

@@ -5448,7 +5448,7 @@ export interface CredentialEntry {
   age_days?: number | null;
   /** Older than credential_max_age_days. */
   overdue?: boolean;
-  /** The root its value opens under; none when no root opens it. */
+  /** The root its value opens under: none when no root opens it, null with no value or while it waits for the key manager. */
   root?: "sealing" | "sealing_previous" | "jwt" | "jwt_previous" | "none" | null;
   /** What uses it, within the caller's view. */
   uses?: CredentialUse[];
@@ -24465,7 +24465,7 @@ export interface TrackerSourceNamespaceSpec {
   namespace: string;
   /** Org/repo prefixes of source_id this namespace may name; a repository not listed is never read. */
   repos?: string[];
-  /** Private record: a token claim and a direct grant; join by approval, or closed when the name is taken back from a closed one. */
+  /** Private record: a token claim and a direct grant; join by approval, or closed when the name is taken back from a closed restricted namespace. */
   restricted?: boolean;
   /** For a standard namespace: open (default) or approval. */
   join_policy?: "open" | "approval" | null;

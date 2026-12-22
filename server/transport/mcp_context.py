@@ -105,8 +105,8 @@ CONTEXT_HIDDEN: Mapping[str, frozenset[str]] = {
             "formats",
             "block_types",
             "brute_force",
-            "include_per_item",
             "body_budget_tokens",
+            "include_per_item",
         }
     ),
     "loom_fetch": frozenset(

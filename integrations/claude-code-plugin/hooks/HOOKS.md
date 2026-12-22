@@ -1180,8 +1180,11 @@ in.
   header is what says it holds for that file. In a block sent without some
   of its rows the header's count is still the server's, of the rows it
   printed and those its closing lines count, and the sentence on what was
-  compared goes when no row left says
-  a code state. Before an edit a line or a record counts as held for the
+  compared (told from a legend of labels by its words) goes when no row left
+  says a code state. A file's block, its memory rows and its documents
+  together, prints the sentence on the markers of copied text once, and none
+  when no line left fences copied text; edit lines that fence a copied
+  document's path lead with it. Before an edit a line or a record counts as held for the
   same 30 min as a file, and PreCompact forgets them with the files. A
   block from a server that names no rows is sent whole. After a read a
   file already asked about is
