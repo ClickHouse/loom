@@ -29,7 +29,7 @@ from server.auth.alias_rows import AliasClaim
 from server.auth.reader_identity import ReaderIdentity
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
-from server.core import ch, control_state, grant_cache, idempotency
+from server.core import ch, control_state, grant_cache, idempotency, lease_writes
 from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import include
@@ -77,7 +77,12 @@ from server.live.domain import reduce as live_reduce
 from server.live.store import handles as live_handles
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
-from server.memory.app import decision_cascade_acts, decision_people_read, decision_versions_read
+from server.memory.app import (
+    decision_cascade_acts,
+    decision_people_read,
+    decision_purge,
+    decision_versions_read,
+)
 from server.memory.store import MemoryRow, entity_records, history
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import shared as shared_repo
@@ -438,12 +443,31 @@ async def _deleted_item_retraction(client: _SettingsRecorder) -> None:
 
 async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     """The decision purge's reads: the rows derived from a decision a provider's terms
-    purge, the suggestions it deletes, and its residue check."""
+    purge, the suggestions it deletes, a group's reads before its deletes (a busy fence
+    stops it there), and its residue check."""
     c: Any = client
     await decision_purge_store.identities_at("acme", "team", ["note:a"], ch=c)
     await decision_purge_store.suggestion_prints(
         "acme", "team", ["note:a"], [("agent-x", "u1", "s1", "note:b")], ch=c
     )
+
+    @asynccontextmanager
+    async def busy(names: list[str], **_: Any) -> AsyncIterator[Any]:
+        raise lease_writes.FenceUnavailableError("busy", kind="busy")
+        yield
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(lease_writes, "fenced_many", busy)
+        group = await decision_purge._purge_group(
+            "acme",
+            "team",
+            ("agent-x", "u1", "s1"),
+            ["note:a"],
+            derived=True,
+            vectors="window",
+            due_by=None,
+        )
+    assert group == []
     await decision_purge_store.residue("acme", "team", ["note:a"], {"note:a": {"m1"}}, ch=c)
 
 

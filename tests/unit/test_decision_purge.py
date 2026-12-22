@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from server.core import ch_params, governance_journal, lease_writes, rmt_carry
+from server.core.datetimes import UNIX_EPOCH
 from server.knowledge.app import resting_documents
 from server.memory.app import decision_purge as app
 from server.memory.domain.lineage import EXTRACTOR_AGENT
@@ -966,7 +967,8 @@ async def test_the_authoritys_heads_join_the_identities_found(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Under Postgres a head a send has not landed counts, at its own write time, and the
-    authority's id wins; another hand's delete there counts no write."""
+    authority's id wins; another hand's delete there counts no write. A promoted head names
+    no id: its own is no memory row's."""
     seen = datetime(2026, 12, 1, tzinfo=UTC)
     later = datetime(2026, 12, 2, 8, 30)  # naive, as Postgres answers a timestamp
     person = (ORG, "team", *PERSON, "note:b")
@@ -978,7 +980,7 @@ async def test_the_authoritys_heads_join_the_identities_found(
         return [(*PERSON, "note:b", later, "m-pg"), ("agent-x", "-", "-", "note:a", None, "m-a")]
 
     async def promotions(org: str, ns: str, keys: list[str]) -> dict:
-        return {"note:s": ("s-1", later)}
+        return {"note:s": later}
 
     monkeypatch.setattr(app.store, "identities_at", identities_at)
     monkeypatch.setattr(app.pg_memory, "identities_at_keys", pg_heads)
@@ -988,8 +990,8 @@ async def test_the_authoritys_heads_join_the_identities_found(
     aware = later.replace(tzinfo=UTC)
     assert found == {
         person: store.Held(aware, "m-pg"),
-        (ORG, "team", "agent-x", "-", "-", "note:a"): store.Held(store.EPOCH, "m-a"),
-        (ORG, "team", *store.SHARED, "note:s"): store.Held(aware, "s-1"),
+        (ORG, "team", "agent-x", "-", "-", "note:a"): store.Held(UNIX_EPOCH, "m-a"),
+        (ORG, "team", *store.SHARED, "note:s"): store.Held(aware, ""),
     }
 
 

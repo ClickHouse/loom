@@ -42,8 +42,8 @@ from server.core import (
     pg,
     rmt_carry,
 )
-from server.core.ch import write_limit_s
-from server.core.datetimes import as_aware_utc
+from server.core.ch import decision_reads, write_limit_s
+from server.core.datetimes import UNIX_EPOCH, as_aware_utc
 from server.memory.app import webhooks
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import ERASURE_CAUSE, MemoryKey
@@ -97,12 +97,12 @@ def groups_of(identities: Sequence[IdentityKey]) -> list[tuple[store.Identity, l
     by_identity: dict[store.Identity, set[str]] = defaultdict(set)
     for _org, _ns, agent, user_id, session_id, key in identities:
         by_identity[(agent, user_id, session_id)].add(key)
-    return [
-        (identity, names[start : start + store.GROUP_KEYS])
-        for identity, keys in sorted(by_identity.items())
-        for names in (sorted(keys),)
-        for start in range(0, len(names), store.GROUP_KEYS)
-    ]
+    groups: list[tuple[store.Identity, list[str]]] = []
+    for identity, keys in sorted(by_identity.items()):
+        names = sorted(keys)
+        for start in range(0, len(names), store.GROUP_KEYS):
+            groups.append((identity, names[start : start + store.GROUP_KEYS]))
+    return groups
 
 
 def _widths(
@@ -234,15 +234,16 @@ async def derived_identities(
     """Every identity holding a row at `keys` and when it last wrote one
     (`store.identities_at`, the history and the promoted rows included), and under
     Postgres the authority's memory and shared heads, which a send may not have landed
-    yet: the later write and the authority's id count."""
+    yet: the later write and a memory head's id count. A promoted row names no id: its
+    own is no memory row's."""
     found = await store.identities_at(org, namespace, keys)
     if pg.enabled():
         heads = await pg_memory.identities_at_keys(org, namespace, keys)
         for agent, user_id, session_id, key, written_at, memory_id in heads:
             _hold(found, (org, namespace, agent, user_id, session_id, key), written_at, memory_id)
         promoted = await pg_shared.promotions_at(org, namespace, keys)
-        for key, (memory_id, promoted_at) in promoted.items():
-            _hold(found, (org, namespace, *store.SHARED, key), promoted_at, memory_id)
+        for key, promoted_at in promoted.items():
+            _hold(found, (org, namespace, *store.SHARED, key), promoted_at, "")
     return found
 
 
@@ -258,7 +259,7 @@ def _hold(
     if held is not None:
         times.append(held.written_at)
     found[ident] = store.Held(
-        max(times, default=store.EPOCH), memory_id or (held.memory_id if held else "")
+        max(times, default=UNIX_EPOCH), memory_id or (held.memory_id if held else "")
     )
 
 
@@ -279,7 +280,10 @@ async def _purge_group(
     identities = [(org, namespace, *identity, k) for k in group]
     schemas = None if derived else (SCHEMA_NAME,)
     # 1: every id each key ever held, read before any delete, on every call
-    heads = await memory_rows_by_identity_keys(identities, sequential=True, include_tombstoned=True)
+    with decision_reads():
+        heads = await memory_rows_by_identity_keys(
+            identities, sequential=True, include_tombstoned=True
+        )
     ids = await store.incarnations(org, namespace, group, identity=identity)
     for ident, row in heads.items():
         ids.setdefault(ident[5], set()).add(str(row.memory_id))

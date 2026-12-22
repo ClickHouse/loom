@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any, Final, Literal, NamedTuple
 
 from server.core import ch_params
@@ -51,14 +51,10 @@ EXTRACTOR: Final[Identity] = (EXTRACTOR_AGENT, "-", "-")
 SHARED: Final[Identity] = (SHARED_AGENT, "-", "-")
 
 
-# A row's write time when no write of it counts (`Held`).
-EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
-
-
 class Held(NamedTuple):
     """One writer's rows at a key as the derived purge finds them: the time of its last
-    write that is no other hand's delete (UTC; `EPOCH` when none is), and its newest
-    version's `memory_id` ('' for a promoted row ClickHouse alone holds)."""
+    write that is no other hand's delete (UTC; `UNIX_EPOCH` when none is), and its newest
+    version's `memory_id` ('' for the promoted row, whose own id is no memory row's)."""
 
     written_at: datetime
     memory_id: str

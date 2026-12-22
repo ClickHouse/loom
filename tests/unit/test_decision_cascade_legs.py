@@ -719,7 +719,8 @@ class _Terms:
     the derived keys are two tables, as `decision_purge.derived_identities` reads them:
     `rows` the heads and `history` the versions, each row's write time in `written`; the
     purge deletes a row's head and, unless `held_back`, its history, and confirms a row
-    neither holds. `left` holds rows the purge leaves whole."""
+    neither holds. `left` holds rows the purge leaves whole. `shared_id` is the id the
+    promoted row is found with."""
 
     def __init__(self, fake: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
         self.fake = fake
@@ -729,6 +730,7 @@ class _Terms:
         self.written: dict[Any, datetime] = {}
         self.left: set[Any] = set()
         self.held_back = False
+        self.shared_id = ""
         self.heads = {
             ident: SimpleNamespace(memory_id=f"m-{ident[5]}", version=4, tombstoned_at=None)
             for ident in (AGENT_ROW, PERSON_ROW, DECISION_ROW, SOURCE_ROW)
@@ -748,7 +750,9 @@ class _Terms:
         async def identities_at(org: str, ns: str, keys: Any) -> dict[Any, Held]:
             calls.append(("derived_identities", list(keys)))
             return {
-                i: Held(self.written.get(i, T0), "" if i[2] == SHARED_AGENT else f"m-{i[5]}")
+                i: Held(
+                    self.written.get(i, T0), self.shared_id if i[2] == SHARED_AGENT else f"m-{i[5]}"
+                )
                 for i in sorted(self.rows | self.history)
                 if i[5] in keys
             }
@@ -1040,12 +1044,15 @@ async def test_a_row_that_does_not_leave_reads_waits_alone(
 
 
 @pytest.mark.asyncio
-async def test_a_promoted_row_whose_source_is_gone_names_no_empty_id(terms: _Terms) -> None:
+async def test_a_promoted_row_whose_source_is_gone_names_no_id(terms: _Terms) -> None:
+    """A promoted row is named by the row it was promoted from alone: with no source read,
+    its subject names no id, neither an empty one nor its own head's."""
     terms.promoted_from = "not an entry"
+    terms.shared_id = "s-head"
     batch = terms.batch()
     assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == []
     derived = [s for s in batch.subjects if s["reason"] == f"derived_from:{TERMS}"]
-    assert len(derived) == 4 and all(s.get("memory_id") != "" for s in derived)
+    assert len(derived) == 4 and all(s.get("memory_id") not in ("", "s-head") for s in derived)
     assert sum("memory_id" not in s for s in derived) == 1
 
 

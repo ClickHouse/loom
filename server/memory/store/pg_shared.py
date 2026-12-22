@@ -736,22 +736,22 @@ async def head_ids(org: str, namespace: str, keys: Sequence[str]) -> dict[str, s
 
 async def promotions_at(
     org: str, namespace: str, keys: Sequence[str]
-) -> dict[str, tuple[str, datetime | None]]:
-    """The memory id and promotion time of each of `keys`' heads in `namespace`, a
-    tombstone included (a demote keeps the time; a writer's placeholder has none), by key;
-    a key with no head is left out."""
+) -> dict[str, datetime | None]:
+    """The promotion time of each of `keys`' heads in `namespace`, a tombstone included
+    (a demote keeps the time; a writer's placeholder has none), by key; a key with no head
+    is left out."""
     named = sorted({k for k in keys if not pg.unstorable_key([org, namespace, k])})
     if not named:
         return {}
     found = await pg.fetch(
-        "SELECT memory_key, memory_id::text AS memory_id, "
-        "(row->>'promoted_at')::timestamp AS promoted_at FROM loom.shared_current "
+        "SELECT memory_key, (row->>'promoted_at')::timestamp AS promoted_at "
+        "FROM loom.shared_current "
         "WHERE org = $1 AND namespace = $2 AND memory_key = ANY($3::text[])",
         org,
         namespace,
         named,
     )
-    return {str(r["memory_key"]): (str(r["memory_id"]), r["promoted_at"]) for r in found}
+    return {str(r["memory_key"]): r["promoted_at"] for r in found}
 
 
 async def live_keys(org: str, namespace: str, keys: Sequence[str]) -> set[str]:

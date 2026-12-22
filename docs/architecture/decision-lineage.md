@@ -294,11 +294,13 @@ A mined decision answers for its document: once the document leaves every read, 
 decisions mined from it alone go too, and a document restored within 14 days brings
 them back. This is the extractor contracting its own rows (the belief-revision lens:
 Contract), so the cascade touches only extractor decisions, and never a row a person
-stood behind. It runs in the `decision_cascade` worker after the backfill, as a sweep
-over the edges rather than a hook in each removal path: a document leaves through
-`knowledge.delete`, `bulk_delete`, `move`, a sync's retirement, a source's removal, a
-TTL, an N-1 replica's delete or a privacy removal, and one reader of the edges sees all
-of them, whichever build or authority wrote the tombstone.
+stood behind, except that for a provider's terms it also purges, one hop, the rows any
+writer derived from such a decision ([terms causes](#terms-causes)). It runs in the
+`decision_cascade` worker after the backfill, as a sweep over the edges rather than a
+hook in each removal path: a document leaves through `knowledge.delete`, `bulk_delete`,
+`move`, a sync's retirement, a source's removal, a TTL, an N-1 replica's delete or a
+privacy removal, and one reader of the edges sees all of them, whichever build or
+authority wrote the tombstone.
 
 ### Candidates
 
@@ -406,8 +408,11 @@ Every edge write passes the edges as read, versions included, and lands only ove
 version; a short answer leaves the key for the next pass. Each action writes one audit
 subject (`decision.cascade`) with the memory id, the action, `reason:
 source_removed:<cause>` or `source_restored`, and the address's hash, never the address.
-A worker pass writes it under the actor `worker:decision-cascade`; a restore made by a
-request (`knowledge.restore`) writes it under the caller.
+A terms delete also writes one subject per derived row it purged, with
+`reason: derived_from:<cause>` and the memory id only when one was read
+([terms causes](#terms-causes)). A worker pass writes the subjects under the actor
+`worker:decision-cascade`; a restore made by a request (`knowledge.restore`) writes them
+under the caller.
 
 A revive goes through `memory.restore`, so a row whose text a person refused since (a
 deletion's content refusal or a blacklist pattern) or redacted since stays tombstoned

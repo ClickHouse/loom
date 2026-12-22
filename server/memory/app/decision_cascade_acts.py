@@ -19,7 +19,7 @@ from datetime import datetime
 from typing import Any, Final
 
 from server.core.ch import decision_reads, sequential_reads
-from server.core.datetimes import as_aware_utc
+from server.core.datetimes import as_aware_utc, to_naive_utc, to_naive_utc_second
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.removals import PRIVACY_CAUSES, TERMS_CAUSES
@@ -446,15 +446,12 @@ def due_by(batch: Batch, memory_keys: Iterable[str], now: datetime) -> datetime:
     return min(stamps, default=now) + PURGE_DUE_BY
 
 
-def _second(at: datetime) -> datetime:
-    return as_aware_utc(at).replace(microsecond=0)
-
-
 def _derived_since(edge: Edge, head: MemoryRow) -> bool:
     """The edge was declared no earlier than the head was created, at second precision
     (an edge's write time is whole seconds): a decision key is logical, so an edge declared
     before was derived from an earlier decision at the key."""
-    return _second(edge.declared or edge.written_at) >= _second(head.created_at)
+    declared = edge.declared or edge.written_at
+    return to_naive_utc_second(declared) >= to_naive_utc_second(head.created_at)
 
 
 def _writer(ident: IdentityKey) -> Identity:
@@ -501,7 +498,7 @@ async def purge_derived_of(
     held = await decision_purge.derived_identities(batch.org, batch.namespace, sorted(since))
     # The extractor's row at a key this call purges is that decision's own.
     found = {i: h for i, h in held.items() if not (_writer(i) == EXTRACTOR and _key(i) in purging)}
-    derived = [i for i, h in sorted(found.items()) if h.written_at >= since[_key(i)]]
+    derived = [i for i, h in sorted(found.items()) if to_naive_utc(h.written_at) >= since[_key(i)]]
     marked = await _terms_marked(batch, [_key(i) for i in derived if _writer(i) == EXTRACTOR])
     waiting = marked - await _waiting_on(batch, marked, memory_keys)
     derived = [i for i in derived if not (_writer(i) == EXTRACTOR and _key(i) in marked)]
@@ -532,15 +529,15 @@ def _followed(
     batch: Batch, edges: Iterable[Edge]
 ) -> tuple[dict[str, set[str]], dict[str, datetime]]:
     """The edges followed (`purge_derived_of`): each decision key's `from_key`s, and each
-    `from_key`'s earliest head creation of a decision it derives from, in whole seconds,
-    since which a row there is derived."""
+    `from_key`'s earliest head creation of a decision it derives from, in whole seconds
+    (naive UTC), since which a row there is derived."""
     into: dict[str, set[str]] = defaultdict(set)
     since: dict[str, datetime] = {}
     for e in edges:
         head = batch.heads[e.to_key]
         if e.relation == "derived_from" and counted(e) and _derived_since(e, head):
             into[e.to_key].add(e.from_key)
-            created = _second(head.created_at)
+            created = to_naive_utc_second(head.created_at)
             since[e.from_key] = min(created, since.get(e.from_key, created))
     return into, since
 
@@ -655,8 +652,9 @@ def _audit_derived(
     cause: str,
 ) -> None:
     """One audit subject per purged row, naming the first decision, in key order, it was
-    derived from: its `memory_id` (a promoted row's source's, by key in `sources`, else
-    its own head's), left out when none was read."""
+    derived from: its `memory_id`, or for a promoted row that of the row it was promoted
+    from (by key in `sources`; its own id is no memory row's), left out when none was
+    read."""
     of_key: dict[str, str] = {}
     for memory_key, from_keys in sorted(into.items()):
         for from_key in from_keys:
@@ -671,8 +669,11 @@ def _audit_derived(
             "doc_namespace": ref[0],
             "pass_id": batch.pass_id,
         }
-        source = sources.get(_key(ident)) if _writer(ident) == SHARED else None
-        if memory_id := source or held[ident].memory_id:
+        if _writer(ident) == SHARED:
+            memory_id = sources.get(_key(ident))
+        else:
+            memory_id = held[ident].memory_id
+        if memory_id:
             subject["memory_id"] = memory_id
         batch.subjects.append(subject)
     batch.counts["derived_deleted"] += len(gone)
