@@ -995,11 +995,11 @@ Postgres authority a registry write, org deletion's batch that deletes an org's 
 `loom secrets reseal` for each org whose token it seals again, each set the org's
 `code_repos_changes` row, in the transaction that writes its rows, to a `change_seq` taken
 under one advisory lock held to the commit, as `loom.orgs` does
-(`server/core/org_registry.py`), so the seqs commit in order. A process reads the whole head once, after taking as its cursor
-the largest seq committed, and from then on reads only the orgs whose seq passed it, one
-read at a time, replacing those orgs' entries and keeping every other org's as built. The
-deletion keeps the org's row, so a process that reads after it drops the org's entries and
-tokens.
+(`server/core/org_registry.py`), so the seqs commit in order. A process reads the whole
+head once, after taking as its cursor the largest seq committed, and from then on reads
+only the orgs whose seq passed it, one read at a time, replacing those orgs' entries and
+keeping every other org's as built. The deletion keeps the org's row, so a process that
+reads after it drops the org's entries and tokens.
 
 A rebuild swaps in a complete table and never empties the live one. Every projection of
 a Postgres head that is not journaled (the mirrors, `agent_runs`, `operator_edges`,

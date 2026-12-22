@@ -326,7 +326,8 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
 
         async def execute(self, sql: str, *args: Any) -> None:
             if "INSERT INTO loom.code_repos_changes" in sql:
-                marked.extend(args)
+                (orgs,) = args
+                marked.extend(orgs)
 
     @contextlib.asynccontextmanager
     async def transaction() -> Any:
@@ -353,7 +354,8 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
     assert (org, connection_id, read) == ("acme", "c-1", old_root)
     ((org, namespace, new_token, read_token),) = written["github_token_enc"]
     assert (org, namespace, read_token) == ("acme", "code-a", old_token)
-    assert marked == ["acme"]  # the one table whose readers follow a change mark
+    # The one table whose readers need a mark to open a resealed value.
+    assert marked == ["acme"]
     monkeypatch.setattr(settings, "jwt_secret_previous", "")
     assert unseal(purpose, new, warn=False) == "kept"
     assert unseal("code_repos.token", new_token, warn=False) == "ghp"
@@ -394,7 +396,8 @@ async def test_a_registry_token_resealed_in_postgres_marks_its_org_changed(
 
         async def execute(self, sql: str, *args: Any) -> None:
             if "INSERT INTO loom.code_repos_changes" in sql:
-                events.append(("mark", *args))
+                (orgs,) = args
+                events.append(("mark", *orgs))
 
     @contextlib.asynccontextmanager
     async def transaction() -> Any:

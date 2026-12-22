@@ -205,6 +205,18 @@ async def mark(conn: Any, org: str) -> None:
     )
 
 
+async def mark_orgs(conn: Any, orgs: Sequence[str]) -> None:
+    """`mark` for every org of `orgs`, each given its own seq, in one statement: a write
+    over many orgs holds the change lock for two statements, not two per org."""
+    await conn.execute(_CHANGE_LOCK)
+    await conn.execute(
+        "INSERT INTO loom.code_repos_changes (org, change_seq) "
+        "SELECT org, nextval('loom.code_repos_change_seq') FROM unnest($1::text[]) AS org "
+        "ON CONFLICT (org) DO UPDATE SET change_seq = EXCLUDED.change_seq",
+        sorted(set(orgs)),
+    )
+
+
 async def change_cursor() -> int:
     """The largest change seq committed: a process's cursor, read before its first whole
     read, so a write between the two is read again."""
