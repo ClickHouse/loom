@@ -311,16 +311,16 @@ class Member(NamedTuple):
     """One declaration: what its fingerprint covers, its rename shapes and the text the
     judge reads, the first and last under its conditions. `signature` is its head (the
     tokens before its body, the declared name written `_`; read as a member, as its
-    container's members print reads it: `_member_body`), `doc_blind` what it hashes
-    with a docstring's text left empty, `own` its tokens with each member declaration it
-    nests as one placeholder ('' when it nests none), `members` each nested member's
-    name and fingerprint in source order, `member_heads` each listed member's spelling,
-    head and the line its name is on, stripped, in source order, `head` its head as a
-    vocabulary ref compares it: `signature`, but for a Go type the tokens before the
+    container's members print reads it: `_member_body`), `doc_blind` what it hashes with a
+    first-statement docstring's text left empty, `own` its tokens with each member
+    declaration it nests as one placeholder ('' when it nests none), `members` each nested
+    member's name and fingerprint in source order, `member_heads` each listed member's
+    spelling, head and the line its name is on, stripped, in source order, `head` its head
+    as a vocabulary ref compares it: `signature`, but for a Go type the tokens before the
     fields or methods it lists, which its `signature` covers (a Go type has no body), and
-    `docless_own` its own print as a vocabulary ref compares it: `own` with a Python
-    class's string statements (its docstring, an attribute docstring, a string after a
-    method) left out, quotes and all."""
+    `docless_own` its own print as a vocabulary ref compares it: `own` with a Python class's
+    string statements (its docstring, an attribute docstring, a string after a method) left
+    out, quotes and all."""
 
     hashed: str
     shape: Shape
@@ -343,11 +343,11 @@ class Member(NamedTuple):
 
 class Prints(NamedTuple):
     """A definition's fingerprints, and the text the judge reads of it. `signature`,
-    `doc_blind` and `own` print its declarations' heads, its text with each docstring's
-    text left empty, and its own statements with each member as a placeholder ('' for a
-    leaf); `members` holds a container's (member name, member fingerprint), source order,
-    overloads joined; `member_heads` its declarations' `Member.member_heads`, one after
-    another; `head` and `docless_own` its declarations' `Member.head` and
+    `doc_blind` and `own` print its declarations' heads, its text with each first-statement
+    docstring's text left empty, and its own statements with each member as a placeholder
+    ('' for a leaf); `members` holds a container's (member name, member fingerprint), source
+    order, overloads joined; `member_heads` its declarations' `Member.member_heads`, one
+    after another; `head` and `docless_own` its declarations' `Member.head` and
     `Member.docless_own`."""
 
     body: str

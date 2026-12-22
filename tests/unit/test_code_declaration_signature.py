@@ -3,7 +3,7 @@ a document anchor what kind of change its code took: a body edit keeps the head,
 parameter or a base changes it, a docstring edit leaves the docstring-blind print, and a
 member's edit leaves its container's own print while its member print moves. The own
 print a vocabulary ref compares also leaves a class's string statements (its docstring,
-an attribute docstring) added, removed or edited.
+an attribute docstring, a string after a method) added, removed or edited.
 
 A defect these fail on: a body edit read as a signature change (or the reverse), a
 comment, layout or rename that changes the head, a docstring added or removed that moves
