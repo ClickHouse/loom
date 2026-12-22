@@ -133,6 +133,65 @@ async def test_a_pinned_send_is_not_checked_again(
     assert rec.hosts == ["192.0.2.10"] and seen == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "elsewhere",
+    [
+        "https://other.example.com/v1/whoami",
+        "http://loom.example.com/v1/whoami",
+        "https://loom.example.com:8443/v1/whoami",
+    ],
+    ids=["host", "scheme", "port"],
+)
+async def test_the_own_address_client_sends_to_its_origin_alone(
+    seen: Seen, monkeypatch: pytest.MonkeyPatch, elsewhere: str
+) -> None:
+    """The security canary's client admits `public_base_url`'s origin in place of the
+    allowlist, which never lists it, and refuses any other before a byte is sent."""
+    monkeypatch.setattr(settings, "outbound_hosts_mode", "enforce")
+    rec = Recorder()
+    async with _http.own_address_client(
+        "https://loom.example.com", transport=rec.transport()
+    ) as client:
+        assert (await client.get("/v1/whoami")).status_code == 599
+        with pytest.raises(EgressRefused):
+            await client.get(elsewhere)
+    assert rec.hosts == ["loom.example.com"] and seen == []
+
+
+@pytest.mark.asyncio
+async def test_the_own_address_client_follows_no_redirect(seen: Seen) -> None:
+    sent: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(str(request.url))
+        return httpx.Response(302, headers={"location": "https://loom.example.com/next"})
+
+    async with _http.own_address_client(
+        "https://loom.example.com", transport=httpx.MockTransport(answer)
+    ) as client:
+        r = await client.get("/v1/whoami")
+    assert r.status_code == 302 and sent == ["https://loom.example.com/v1/whoami"]
+
+
+@pytest.mark.asyncio
+async def test_an_expected_refusal_is_refused_and_tells_no_observer(
+    seen: Seen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The security canary's webhook probes: refused as anyone's, with no host left for an
+    operator to list."""
+    monkeypatch.setattr(settings, "outbound_hosts_mode", "enforce")
+    assert hosts.egress_refuses("unlisted.example.com")
+    assert not hosts.egress_refuses("api.example.com")
+    assert seen == []  # the predicate tells no observer either
+    with hosts.expected_refusals():
+        assert hosts.egress_check("unlisted.example.com")
+    assert seen == []
+    assert hosts.egress_check("unlisted.example.com") and len(seen) == 1
+    monkeypatch.setattr(settings, "outbound_hosts_mode", "report")
+    assert not hosts.egress_refuses("unlisted.example.com")
+
+
 def test_the_refusal_is_a_configuration_error_never_retried() -> None:
     e = EgressRefused("x is not on the outbound host allowlist")
     assert (e.code, e.status_code) == ("EGRESS_REFUSED", 503)

@@ -1465,7 +1465,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.workers.embedding.run_pass",
     ),
     "code_calibration": _picks("server.code.workers.calibration._run"),
-    "security_canary": _picks("server.insights.workers.security_canary.run_pass"),
+    "security_canary": _picks("server.insights.app.security_canary.takes_org"),
     "knowledge_ingest": _picks(
         ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
         "server.knowledge.workers.ingest.run_pass",

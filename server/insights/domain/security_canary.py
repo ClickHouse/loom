@@ -106,13 +106,15 @@ def detail(a: Answer) -> str:
 
 
 def could_not_run(a: Answer) -> bool:
-    """No answer, or a server error: the check says nothing of the refusal it probes."""
-    return a.status <= 0 or a.status >= 500
+    """No answer, a redirect or a server error: the check says nothing of the refusal it
+    probes. A redirect is the address's (an http `public_base_url` a proxy sends to https),
+    since the canary's client follows none."""
+    return a.status <= 0 or 300 <= a.status < 400 or a.status >= 500
 
 
 def refused(a: Answer, expect: Collection[int]) -> Result:
-    """`pass` when the status is one the probe expects; `not_run` for no answer or a 5xx;
-    `fail` for a 2xx, or for another status (a different refusal answered)."""
+    """`pass` when the status is one the probe expects; `not_run` when `could_not_run`;
+    `fail` for a 2xx, or for another 4xx (a different refusal answered)."""
     if could_not_run(a):
         return "not_run"
     return "pass" if a.status in expect else "fail"
@@ -155,6 +157,14 @@ def worst(answers: Sequence[Answer], expect: Collection[int]) -> tuple[Result, s
             if result == want:
                 return result, detail(a)
     return "pass", detail(answers[0])
+
+
+def is_canary(auth: Any, canary_org: str) -> bool:
+    """Whether `auth`, a request's verified principal (None with auth off), is the canary
+    principal in `canary_org`, the org security_canary_org names."""
+    return (
+        auth is not None and bool(canary_org) and auth.subject == SUBJECT and auth.org == canary_org
+    )
 
 
 def served_secret(value: Any) -> bool:

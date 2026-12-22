@@ -163,19 +163,29 @@ def _last(base: str, token: str, args: argparse.Namespace) -> int:
 
 
 def _remove(base: str, token: str, args: argparse.Namespace) -> int:
+    """Exit 0 once every canary namespace found was erased and deleted, else 1."""
     out = _post(base, REMOVE, {}, token, args)
     if out is None:
         return 1
+    status = str(out.get("erasure_status") or "")
+    code = 0 if status in ("", "completed") else 1
     if args.json:
         print(json.dumps(out, indent=2))
-        return 0
+        return code
     disabled = "disabled" if out.get("principal_disabled") else "not found in the canary org"
     print(f"principal sa:loom-canary: {disabled}")
+    if out.get("erasure_id"):
+        print(f"erasure {out['erasure_id']}: {status}")
     for ns in out.get("namespaces_removed") or []:
         print(f"namespace {ns}: erased and deleted")
-    if out.get("erasure_id"):
-        print(f"erasure {out['erasure_id']}")
-    return 0
+    if code:
+        print(
+            "the canary namespaces stay until their erasure completes: "
+            f"`loom erasure status {out.get('erasure_id', '')}` follows it, and --remove "
+            "again retries",
+            file=sys.stderr,
+        )
+    return code
 
 
 def run_security(args: argparse.Namespace) -> int:

@@ -36,9 +36,10 @@ import os
 import re
 import socket
 import threading
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 import dns.asyncresolver
 import dns.exception
@@ -66,6 +67,8 @@ EGRESS_MIGRATION = 274
 # does `enforce` beside it (`egress_gate_migration`): an older one keeps listing the hosts
 # of the endpoint settings.
 EGRESS_IMPLICIT_MIGRATION = 322
+# The `reason` of an op's refusal of a host the allowlist does not admit under enforce.
+EGRESS_REFUSED: Final = "egress_refused"
 
 # not a setting: how long a changed endpoint setting's host may go unseen by the check
 _ALLOW_TTL_S = 5.0
@@ -76,6 +79,8 @@ _COMPONENTS = {"server": "web", "worker": "workers"}
 
 RefusalObserver = Callable[[str, str, EgressMode], None]
 _observers: list[RefusalObserver] = []
+# Set while the hosts checked are ones the caller sent to be refused (`expected_refusals`).
+_expected: ContextVar[bool] = ContextVar("loom_egress_expected", default=False)
 
 
 def add_refusal_observer(fn: RefusalObserver) -> None:
@@ -83,6 +88,17 @@ def add_refusal_observer(fn: RefusalObserver) -> None:
     enforce mode; a second registration of the same function is a no-op."""
     if fn not in _observers:
         _observers.append(fn)
+
+
+@contextlib.contextmanager
+def expected_refusals() -> Iterator[None]:
+    """Inside it, a host is checked as ever but tells no refusal observer: the security
+    canary's probes, sent to be refused, leave no host for an operator to list."""
+    token = _expected.set(True)
+    try:
+        yield
+    finally:
+        _expected.reset(token)
 
 
 def _ip_or_none(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -283,7 +299,8 @@ _LIVE_REFUSAL = (
 def egress_check(host: str, *, component: str = "", live_org: str = "") -> str:
     """ "" when a call to `host` may go; in enforce mode, the refusal sentence for a host
     the allowlist does not admit. In report and enforce mode an unlisted host is told to
-    the refusal observers, with `component` (this process's, by default). `live_org`: the
+    the refusal observers, with `component` (this process's, by default), outside
+    `expected_refusals`. `live_org`: the
     org a live source's call is for, whose approved live source hosts are listed for it
     and for no other call, while `outbound_hosts_implicit` is true."""
     mode: EgressMode = settings.outbound_hosts_mode
@@ -292,16 +309,26 @@ def egress_check(host: str, *, component: str = "", live_org: str = "") -> str:
     h = _normal(host)
     if not h or _listed(h, live_org):
         return ""
-    who = component or process_component()
-    for fn in tuple(_observers):
-        try:
-            fn(h, who, mode)
-        except Exception as e:  # noqa: BLE001 — telemetry must never decide a send
-            log.warning("egress: a refusal observer failed: %s", type(e).__name__)
+    if not _expected.get():
+        who = component or process_component()
+        for fn in tuple(_observers):
+            try:
+                fn(h, who, mode)
+            except Exception as e:  # noqa: BLE001 — telemetry must never decide a send
+                log.warning("egress: a refusal observer failed: %s", type(e).__name__)
     if mode == "report":
         return ""
     refused = f"{h} is not on the outbound host allowlist (outbound_hosts_mode=enforce)"
     return refused + _LIVE_REFUSAL if live_org else refused
+
+
+def egress_refuses(host: str) -> bool:
+    """Whether `egress_check` refuses a call to `host` now: enforce mode and a host the
+    allowlist does not admit. Tells no refusal observer."""
+    if settings.outbound_hosts_mode != "enforce":
+        return False
+    h = _normal(host)
+    return bool(h) and not _listed(h, "")
 
 
 async def egress_hook(request: httpx.Request) -> None:

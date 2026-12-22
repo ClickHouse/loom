@@ -78,6 +78,7 @@ def server(monkeypatch) -> _Server:
                     "principal_disabled": True,
                     "namespaces_removed": ["loom-canary-a", "loom-canary-b"],
                     "erasure_id": "e-1",
+                    "erasure_status": "completed",
                 },
             )
         ],
@@ -130,11 +131,25 @@ def test_remove_with_yes_prints_what_it_removed(server, capsys) -> None:
     assert doctor._cmd_doctor(_args(remove=True, yes=True)) == 0
     assert capsys.readouterr().out.splitlines() == [
         "principal sa:loom-canary: disabled",
+        "erasure e-1: completed",
         "namespace loom-canary-a: erased and deleted",
         "namespace loom-canary-b: erased and deleted",
-        "erasure e-1",
     ]
     assert server.routes() == ["remove"]
+
+
+def test_a_removal_whose_erasure_did_not_complete_exits_1_and_says_so(server, capsys) -> None:
+    left = {
+        "principal_disabled": True,
+        "namespaces_removed": [],
+        "erasure_id": "e-1",
+        "erasure_status": "failed",
+    }
+    server.answers["remove"] = [(200, left)]
+    assert doctor._cmd_doctor(_args(remove=True, yes=True)) == 1
+    out, err = capsys.readouterr()
+    assert out.splitlines() == ["principal sa:loom-canary: disabled", "erasure e-1: failed"]
+    assert "loom erasure status e-1" in err and "erased and deleted" not in out
 
 
 @pytest.mark.parametrize(("answer", "code", "routes"), [("n\n", 1, []), ("y\n", 0, ["remove"])])

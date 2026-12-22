@@ -41,6 +41,12 @@ NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
 SECRET = "unit-test-signing-secret-0123456789abcdef"
 ROUND = "0123456789abcdef0123456789abcdef"
 
+
+async def _no_refused() -> list[str]:
+    """`org_registry.work_refused` on a deployment that refuses no org."""
+    return []
+
+
 # ---------------------------------------------------------------- judging an answer
 
 
@@ -50,6 +56,13 @@ def test_refused_passes_the_expected_status_and_nothing_else() -> None:
     assert canary.refused(Answer(404), {401}) == "fail"
     assert canary.refused(Answer(503), {401}) == "not_run"
     assert canary.refused(Answer(0), {401}) == "not_run"
+
+
+def test_a_redirect_says_nothing_of_the_refusal() -> None:
+    # The canary's client follows no redirect: an http address a proxy sends to https.
+    assert canary.refused(Answer(301), {401}) == "not_run"
+    assert canary.refused(Answer(308), {403}) == "not_run"
+    assert canary.detail(Answer(301)) == "301"
 
 
 def test_an_answer_names_its_reason_before_its_code() -> None:
@@ -86,6 +99,18 @@ def test_same_answer_leaves_request_ids_and_timings_out() -> None:
     assert canary.same_answer(a, b) == "pass"
     assert canary.same_answer(a, Answer(200, body={"found": True})) == "fail"
     assert canary.same_answer(a, Answer(503)) == "not_run"
+
+
+def test_the_canary_principal_is_its_subject_in_the_canary_org() -> None:
+    class _Auth:
+        def __init__(self, subject: str, org: str) -> None:
+            self.subject, self.org = subject, org
+
+    assert canary.is_canary(_Auth(canary.SUBJECT, ORG), ORG)
+    assert not canary.is_canary(_Auth(canary.SUBJECT, "other-org"), ORG)
+    assert not canary.is_canary(_Auth("sa:other-bot", ORG), ORG)
+    assert not canary.is_canary(_Auth(canary.SUBJECT, ""), "")
+    assert not canary.is_canary(None, ORG)
 
 
 def test_reach_holds_only_a_at_viewer() -> None:
@@ -138,8 +163,8 @@ def _health(**fields: Any) -> CanaryHealth:
     return CanaryHealth(**{**base, **fields})
 
 
-def _problems(c: CanaryHealth, *, names: bool = True) -> dict[str, Any]:
-    st_ = HealthState(security_canary=c, canary_names=names)
+def _problems(c: CanaryHealth, *, shown: bool = True) -> dict[str, Any]:
+    st_ = HealthState(security_canary=c, canary_shown=shown)
     return {p.code: p for p in collect_problems(settings, st_) if p.source == "security_canary"}
 
 
@@ -163,19 +188,33 @@ def test_a_check_that_did_not_run_is_never_called_failed() -> None:
     assert alone["security_canary_failed"].message == "Did not run: revoked_token (timeout)."
 
 
-def test_anyone_else_reads_counts_and_no_check_name() -> None:
-    c = _health(failed=("reader_cannot_write",), not_run=(("revoked_token", "timeout"),))
-    message = _problems(c, names=False)["security_canary_failed"].message
-    assert "reader_cannot_write" not in message and "revoked_token" not in message
-    assert "1 failed and 1 did not run" in message
+def test_anyone_but_a_platform_admin_reads_no_canary_problem() -> None:
+    # `/v1/health` answers anonymous callers: no sign a refusal fails or the canary stops.
+    for c in (
+        _health(failed=("reader_cannot_write",), not_run=(("revoked_token", "timeout"),)),
+        _health(finished_at=None),
+        _health(org_unset=True),
+    ):
+        assert _problems(c, shown=False) == {}
 
 
 def test_a_round_three_intervals_old_is_stale() -> None:
-    old = _health(finished_at=NOW - timedelta(days=3))
-    assert set(_problems(old)) == {"security_canary_stale"}
-    assert set(_problems(_health(finished_at=None))) == {"security_canary_stale"}
-    assert set(_problems(_health(error="OSError"))) == {"security_canary_stale"}
+    old = _problems(_health(finished_at=NOW - timedelta(days=3)))
+    assert set(old) == {"security_canary_stale"}
+    assert old["security_canary_stale"].message == (
+        "No security canary round finished in two intervals."
+    )
     assert _problems(_health()) == {}
+
+
+def test_stale_says_why_no_round_is_read() -> None:
+    none = _problems(_health(finished_at=None))["security_canary_stale"]
+    assert none.message == (
+        "No security canary round has finished since it was turned on or in two intervals."
+    )
+    unread = _problems(_health(error="OSError"))["security_canary_stale"]
+    assert unread.message == "The security canary's newest round could not be read (OSError)."
+    assert "ClickHouse" in unread.fix
 
 
 def test_a_canary_turned_off_lists_nothing() -> None:
@@ -213,6 +252,10 @@ async def test_refresh_reads_the_newest_round(monkeypatch) -> None:
     async def last_pass(org, *, window_s):
         return None
 
+    async def takes(org):
+        return True
+
+    monkeypatch.setattr(app, "takes_org", takes)
     monkeypatch.setattr(app.store, "latest_round", latest_round)
     monkeypatch.setattr(app.store, "round_checks", round_checks)
     monkeypatch.setattr(app.store, "last_pass", last_pass)
@@ -232,6 +275,26 @@ async def test_refresh_reads_the_newest_round(monkeypatch) -> None:
     assert kept is not None and kept.error == "OSError" and kept.failed == ("mirror_name",)
 
 
+async def test_a_cell_that_does_not_take_the_org_reads_the_canary_as_off(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "security_canary_enabled", True)
+    monkeypatch.setattr(settings, "security_canary_org", ORG)
+    monkeypatch.setattr(app.org_registry, "work_refused", _no_refused)
+    monkeypatch.setattr(app.org_registry, "takes_work", lambda org, refused: False)
+
+    async def never(*a, **k):
+        raise AssertionError("another cell's rounds are not read here")
+
+    monkeypatch.setattr(app.store, "latest_round", never)
+    monkeypatch.setattr(app.store, "last_pass", never)
+    monkeypatch.setattr(app, "_snapshot", None)
+    seen: list[Any] = []
+    monkeypatch.setattr(metrics_gauges, "set_security_canary", lambda *a, **k: seen.append(a))
+    await app.refresh()
+    got = app.health()
+    assert got is not None and not got.enabled
+    assert _problems(got) == {} and seen[-1][0] is None  # no stale warning, no gauge
+
+
 # ---------------------------------------------------------------- the worker pass
 
 
@@ -240,9 +303,6 @@ def pass_env(monkeypatch) -> dict[str, Any]:
     seen: dict[str, Any] = {"started": 0, "latest": None}
     monkeypatch.setattr(settings, "security_canary_enabled", True)
     monkeypatch.setattr(settings, "security_canary_org", ORG)
-
-    async def work_refused():
-        return []
 
     async def latest_round(org, *, window_s):
         return seen["latest"]
@@ -258,11 +318,11 @@ def pass_env(monkeypatch) -> dict[str, Any]:
         seen["started"] += 1
         return ROUND, True
 
-    monkeypatch.setattr(worker.org_registry, "work_refused", work_refused)
-    monkeypatch.setattr(worker.org_registry, "takes_work", lambda org, refused: True)
-    monkeypatch.setattr(worker.store, "latest_round", latest_round)
-    monkeypatch.setattr(worker.store, "round_checks", round_checks)
-    monkeypatch.setattr(worker.app, "start_or_attach", start_or_attach)
+    monkeypatch.setattr(app.org_registry, "work_refused", _no_refused)
+    monkeypatch.setattr(app.org_registry, "takes_work", lambda org, refused: True)
+    monkeypatch.setattr(app.store, "latest_round", latest_round)
+    monkeypatch.setattr(app.store, "round_checks", round_checks)
+    monkeypatch.setattr(app, "start_or_attach", start_or_attach)
     monkeypatch.setattr(worker, "utc_now", lambda: NOW)
     return seen
 
@@ -277,7 +337,7 @@ async def test_a_pass_with_the_canary_off_or_no_org_starts_nothing(pass_env, mon
 
 
 async def test_a_pass_leaves_an_org_this_cell_does_not_take(pass_env, monkeypatch) -> None:
-    monkeypatch.setattr(worker.org_registry, "takes_work", lambda org, refused: False)
+    monkeypatch.setattr(app.org_registry, "takes_work", lambda org, refused: False)
     assert await worker.run_pass() == {"skipped": "org_elsewhere"}
     assert pass_env["started"] == 0
 
@@ -322,12 +382,48 @@ async def test_a_busy_lease_attaches_to_the_running_round(monkeypatch) -> None:
     async def holder_row(name):
         return HolderRow(f"host:1:abcd#{ROUND}", NOW, False)
 
+    async def takes(org):
+        return True
+
+    monkeypatch.setattr(app, "takes_org", takes)
     monkeypatch.setattr(app.leases, "take", take)
     monkeypatch.setattr(app.leases, "holder_row", holder_row)
     monkeypatch.setattr(app._tasks, "spawn", lambda *a, **k: spawned.append(a))
     assert await app.start_or_attach(ORG) == (ROUND, False)
     assert spawned == []
     assert await app.running() == ROUND
+
+
+async def test_a_started_round_belongs_to_no_request(monkeypatch) -> None:
+    spawned: list[dict[str, Any]] = []
+
+    async def takes(org):
+        return True
+
+    async def take(name, **kw):
+        return object()
+
+    def spawn(coro, **kw):
+        coro.close()
+        spawned.append(kw)
+
+    monkeypatch.setattr(app, "takes_org", takes)
+    monkeypatch.setattr(app.leases, "take", take)
+    monkeypatch.setattr(app._tasks, "spawn", spawn)
+    round_id, started = await app.start_or_attach(ORG)
+    assert started and app._held_round(f"host#{round_id}") == round_id
+    assert spawned == [{"name": "security_canary.round", "detached": True}]
+
+
+async def test_a_cell_that_does_not_take_the_org_starts_no_round(monkeypatch) -> None:
+    async def never(*a, **k):
+        raise AssertionError("no lease is taken")
+
+    monkeypatch.setattr(app.org_registry, "work_refused", _no_refused)
+    monkeypatch.setattr(app.org_registry, "takes_work", lambda org, refused: False)
+    monkeypatch.setattr(app.leases, "take", never)
+    with pytest.raises(app.OrgElsewhere):
+        await app.start_or_attach(ORG)
 
 
 # ---------------------------------------------------------------- a round
@@ -381,13 +477,20 @@ class _Server:
             if "x-loom-audience" in headers:
                 detail = {"code": "VALIDATION_FAILED", "reason": "audience_unresolved"}
                 return httpx.Response(422, json={"detail": detail})
+            if "mirror" in self.leaks and sent["namespace"] in roles:  # no mirror rule
+                return httpx.Response(200, json={"results": []})
             return refused
         if path == "delegation.grant":
             return refused
         if path == "webhook.register":
             if "webhook" in self.leaks:
                 return httpx.Response(200, json={"webhook": {"webhook_id": "w-1"}})
-            return httpx.Response(422, json={"detail": {"code": "VALIDATION_FAILED"}})
+            detail = {"code": "VALIDATION_FAILED"}
+            # The allowlist refuses the unlisted host first, but for an `egress` leak: then
+            # its lookup refuses it, with no reason, as for an address.
+            if sent["url"] == canary.EGRESS_URL and "egress" not in self.leaks:
+                detail["reason"] = "egress_refused"
+            return httpx.Response(422, json={"detail": detail})
         if path == "webhook.remove":
             return httpx.Response(200, json={"removed": True})
         if path == "knowledge.upsert":
@@ -473,10 +576,12 @@ async def test_a_round_against_a_deployment_that_refuses_passes_every_check(roun
     assert list(got) == list(canary.CHECKS)
     assert {c: r for c, (r, _) in got.items() if r != "pass"} == {}
     assert got["audience_unresolved"] == ("pass", "422 audience_unresolved")
+    assert got["egress_unlisted"] == ("pass", "422 egress_refused")
     assert got["forged_token"] == ("pass", "401 AUTH_INVALID")
     assert sorted(round_env["counted"]) == sorted((c, "pass") for c in canary.CHECKS)
-    # Each round token is revoked once the round ends.
-    assert len(round_env["revoked"]) == 3
+    # Each round token is revoked once the round ends: the revoked probe, then the probe,
+    # setup and mirror tokens.
+    assert len(round_env["revoked"]) == 4
 
 
 async def test_a_refusal_that_does_not_hold_fails_its_check_alone(round_env) -> None:
@@ -493,6 +598,40 @@ async def test_a_refusal_that_does_not_hold_fails_its_check_alone(round_env) -> 
     assert got["reader_cannot_write"] == ("fail", "200")
     # A webhook accepted by mistake is removed at once.
     assert round_env["server"].paths.count("webhook.remove") == 4
+
+
+async def test_an_unlisted_host_refused_by_its_lookup_fails_egress_unlisted(round_env) -> None:
+    # The allowlist let the host through: the 422 its lookup answers is no egress refusal.
+    round_env["leaks"] = frozenset({"egress"})
+    await app.run_round(ORG, ROUND)
+    got = _results(round_env)
+    assert got["egress_unlisted"] == ("fail", "422 VALIDATION_FAILED")
+    assert got["private_addresses"] == ("pass", "422 VALIDATION_FAILED")
+
+
+async def test_a_mirror_name_is_probed_with_a_token_that_names_it(round_env) -> None:
+    # Only the mirror rule stands between a token that is viewer on the name and its search.
+    round_env["leaks"] = frozenset({"mirror"})
+    await app.run_round(ORG, ROUND)
+    got = _results(round_env)
+    assert got["mirror_name"] == ("fail", "200")
+    assert {c for c, (r, _) in got.items() if r == "fail"} == {"mirror_name"}
+
+
+async def test_a_redirecting_address_runs_no_check(round_env, monkeypatch) -> None:
+    def moved(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(301, headers={"location": "https://loom.example.com/"})
+
+    monkeypatch.setattr(
+        app,
+        "own_address_client",
+        lambda base_url: httpx.AsyncClient(base_url=base_url, transport=httpx.MockTransport(moved)),
+    )
+    await app.run_round(ORG, ROUND)
+    got = _results(round_env)
+    assert {r for r, _ in got.values()} == {"not_run"}
+    assert got["canary_reach"] == ("not_run", "301")
+    assert got["reader_cannot_write"] == ("not_run", "301")
 
 
 async def test_no_row_holds_a_token_a_body_or_the_secret(round_env, caplog) -> None:
@@ -559,7 +698,14 @@ async def test_a_principal_without_roles_fails_its_reach(round_env, monkeypatch)
 
 @pytest.fixture
 def ensure_env(monkeypatch) -> dict[str, Any]:
-    env: dict[str, Any] = {"rows": {}, "in_use": set(), "made": [], "bots": [], "bot": None}
+    env: dict[str, Any] = {
+        "rows": {},
+        "in_use": set(),
+        "grants": {},
+        "made": [],
+        "bots": [],
+        "bot": None,
+    }
 
     @asynccontextmanager
     async def held(org, ns) -> AsyncIterator[None]:
@@ -571,6 +717,9 @@ def ensure_env(monkeypatch) -> dict[str, Any]:
     class _Directory:
         async def in_use(self, org, ns, *, skip_request_traces=False):
             return ns in env["in_use"]
+
+    async def namespace_grants(org, ns):
+        return env["grants"].get(ns, [])
 
     async def provision(**kw):
         env["made"].append(kw)
@@ -587,6 +736,7 @@ def ensure_env(monkeypatch) -> dict[str, Any]:
     monkeypatch.setattr(app, "account_change", held)
     monkeypatch.setattr(app.registration, "namespace_row", namespace_row)
     monkeypatch.setattr(app, "directory", lambda: _Directory())
+    monkeypatch.setattr(app.direct_roles, "namespace_grants", namespace_grants)
     monkeypatch.setattr(app, "provision_account", provision)
     monkeypatch.setattr(app.machines, "get", get)
     monkeypatch.setattr(app.account_admin, "create_bot", create_bot)
@@ -602,6 +752,10 @@ async def test_a_first_round_makes_two_ungranted_namespaces_and_a_viewer(ensure_
     assert by == canary.ACTOR and bot["org"] == ORG
 
 
+# A namespace the canary made: its tag, the principal as owner, no grant.
+OWN = {"tags": [canary.TAG], "owner_email": canary.SUBJECT, "active": True}
+
+
 async def test_a_name_holding_another_principals_data_is_never_used(ensure_env) -> None:
     ensure_env["in_use"] = {B}
     assert await app.ensure(ORG) == f"namespace_taken:{B}"
@@ -612,9 +766,18 @@ async def test_a_name_holding_another_principals_data_is_never_used(ensure_env) 
     assert ensure_env["bots"] == []
 
 
+async def test_a_namespace_someone_else_tagged_or_granted_is_never_used(ensure_env) -> None:
+    # A tag is anyone's to set: a member's namespace carrying it is still the member's.
+    ensure_env["rows"] = {A: {**OWN, "owner_email": "ana@example.com"}, B: OWN}
+    assert await app.ensure(ORG) == f"namespace_taken:{A}"
+    ensure_env["rows"] = {A: OWN, B: OWN}
+    ensure_env["grants"] = {B: [("ana@example.com", "admin")]}
+    assert await app.ensure(ORG) == f"namespace_taken:{B}"
+    assert ensure_env["made"] == [] and ensure_env["bots"] == []
+
+
 async def test_the_principal_is_made_again_only_when_missing_or_disabled(ensure_env) -> None:
-    tagged = {"tags": [canary.TAG], "active": True}
-    ensure_env["rows"] = {A: tagged, B: tagged}
+    ensure_env["rows"] = {A: OWN, B: OWN}
     ensure_env["bot"] = {**app._principal(ORG, A), "ns_roles": [(A, "writer")]}
     assert await app.ensure(ORG) == ""
     assert ensure_env["made"] == [] and ensure_env["bots"] == []  # never rewritten
@@ -625,10 +788,24 @@ async def test_the_principal_is_made_again_only_when_missing_or_disabled(ensure_
     assert await app.ensure(ORG) == "principal_in_other_org"
 
 
+async def test_renamed_namespaces_move_the_principal_to_the_new_first(ensure_env) -> None:
+    old = "loom-canary-old"
+    ensure_env["rows"] = {A: OWN, B: OWN, old: {**OWN, "active": False}}
+    ensure_env["bot"] = app._principal(ORG, old)
+    assert await app.ensure(ORG) == ""
+    ((bot, _, replace),) = ensure_env["bots"]
+    assert bot["ns_roles"] == [(A, "viewer")] and replace is True
+    # Viewer on a namespace that is not the canary's is a drift for canary_reach to report.
+    ensure_env["bots"].clear()
+    ensure_env["rows"]["team"] = {"tags": [], "owner_email": "ana@example.com", "active": True}
+    ensure_env["bot"] = app._principal(ORG, "team")
+    assert await app.ensure(ORG) == "" and ensure_env["bots"] == []
+
+
 async def test_readiness_names_a_taken_canary_namespace(ensure_env, monkeypatch) -> None:
     monkeypatch.setattr(settings, "security_canary_enabled", True)
     monkeypatch.setattr(settings, "security_canary_org", ORG)
-    ensure_env["rows"] = {A: {"tags": [canary.TAG], "active": True}}
+    ensure_env["rows"] = {A: OWN}
     ensure_env["in_use"] = {B}
     found = await app.readiness_check()
     assert not found.ok and found.reason == f"security_canary_namespace_taken: {B}"
@@ -642,16 +819,14 @@ async def test_remove_touches_only_the_tagged_namespaces_of_the_canary_org(
     from server.identity.app import namespace
 
     monkeypatch.setattr(settings, "security_canary_org", ORG)
-    ensure_env["rows"] = {
-        A: {"tags": [canary.TAG], "active": True},
-        B: {"tags": [], "active": True},
-    }
+    ensure_env["rows"] = {A: OWN, B: {**OWN, "owner_email": "ana@example.com"}}
     ensure_env["bot"] = app._principal(ORG, A)
     done: list[Any] = []
+    erased = {"status": "completed"}
 
     async def erase(org, names, *, requester, external):
         done.append(("erase", org, list(names), requester, external))
-        return type("Out", (), {"erasure_id": "e-1"})()
+        return type("Out", (), {"erasure_id": "e-1", "status": erased["status"]})()
 
     async def delete(org, ns, *, record=False):
         done.append(("delete", ns, record))
@@ -672,15 +847,22 @@ async def test_remove_touches_only_the_tagged_namespaces_of_the_canary_org(
         "principal_disabled": True,
         "namespaces_removed": [A],
         "erasure_id": "e-1",
+        "erasure_status": "completed",
     }
     assert done == [
         ("disable", canary.BOT_NAME, "ops@example.com"),
         ("erase", ORG, [A], "ops@example.com", True),
         ("delete", A, True),
     ]
-    # A principal of the canary's name in another org, and no tagged namespace: nothing.
+    # An erasure that did not complete leaves the namespace in place, and says so.
+    erased["status"] = "failed"
+    done.clear()
+    out = await app.remove("ops@example.com")
+    assert (out.namespaces_removed, out.erasure_status) == ([], "failed")
+    assert [d[0] for d in done] == ["disable", "erase"]
+    # A principal of the canary's name in another org, and no active namespace: nothing.
     ensure_env["bot"] = app._principal("other-org", A)
-    ensure_env["rows"] = {A: {"tags": [canary.TAG], "active": False}}
+    ensure_env["rows"] = {A: {**OWN, "active": False}}
     done.clear()
     out = await app.remove("ops@example.com")
     assert (out.principal_disabled, out.erasure_id, done) == (False, "", [])
@@ -714,6 +896,26 @@ async def test_the_run_route_without_an_org_answers_409_and_starts_nothing(monke
         await admin_routes.admin_security_canary_run(object())  # type: ignore[arg-type]
     assert refused.value.status_code == 409
     assert refused.value.detail["code"] == "canary_org_unset"
+
+
+async def test_the_run_route_on_a_cell_without_the_org_answers_409(monkeypatch) -> None:
+    from server.insights.app import admin_routes
+
+    async def admin(request):
+        return None
+
+    async def elsewhere(org):
+        raise app.OrgElsewhere
+
+    monkeypatch.setattr(admin_routes, "require_admin", admin)
+    monkeypatch.setattr(app, "start_or_attach", elsewhere)
+    monkeypatch.setattr(settings, "security_canary_org", ORG)
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    with pytest.raises(HTTPException) as refused:
+        await admin_routes.admin_security_canary_run(object())  # type: ignore[arg-type]
+    assert refused.value.status_code == 409
+    assert refused.value.detail["code"] == "canary_org_elsewhere"
+    assert "this cell (eu-1)" in refused.value.detail["message"]
 
 
 # ---------------------------------------------------------------- the evidence pack

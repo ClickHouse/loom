@@ -13,29 +13,21 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
-from server.core import org_registry
-from server.core.datetimes import as_aware_utc, utc_now
+from server.core.datetimes import utc_now
 from server.insights.app import security_canary as app
-from server.insights.domain import security_canary as canary
-from server.insights.store import security_canary as store
 from server.settings import settings
 
 
-async def _last(org: str) -> tuple[dict[str, Any], Any]:
-    """(what the pass reports of the newest finished round, when it started)."""
-    latest = await store.latest_round(org, window_s=app.window_s())
-    if latest is None:
-        return {}, None
-    rows = await store.round_checks(org, str(latest["round_id"]), window_s=app.window_s())
-    out = canary.outcome(rows)
-    report = {
-        "last_round": str(latest["round_id"]),
-        "finished_at": as_aware_utc(latest["ended_at"]).isoformat(),
+def _report(found: app.Newest) -> dict[str, Any]:
+    """What a pass reports of the newest finished round."""
+    out = found.outcome()
+    return {
+        "last_round": found.round_id,
+        "finished_at": found.ended_at.isoformat(),
         "passed": len(out.passed),
         "failed": list(out.failed),
         "not_run": [check for check, _ in out.not_run],
     }
-    return report, as_aware_utc(latest["started_at"])
 
 
 async def run_pass() -> dict[str, Any]:
@@ -44,12 +36,15 @@ async def run_pass() -> dict[str, Any]:
     org = settings.security_canary_org
     if not org:
         return {"skipped": "org_unset"}  # Health warns security_canary_org_unset
-    refused = await org_registry.work_refused()
-    if not org_registry.takes_work(org, refused):
+    if not await app.takes_org(org):
         return {"skipped": "org_elsewhere"}
-    last, started_at = await _last(org)
+    found = await app.newest(org)
+    last = _report(found) if found is not None else {}
     interval = timedelta(seconds=settings.security_canary_interval_s)
-    if started_at is not None and utc_now() - started_at < interval:
+    if found is not None and utc_now() - found.started_at < interval:
         return {"skipped": "not_due", **last}
-    round_id, started = await app.start_or_attach(org)
+    try:
+        round_id, started = await app.start_or_attach(org)
+    except app.OrgElsewhere:  # the org moved between the two reads
+        return {"skipped": "org_elsewhere", **last}
     return {"round_id": round_id, "started": started, **last}

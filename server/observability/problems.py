@@ -59,6 +59,8 @@ class CanaryHealth:
     """The security canary's newest round as this process last read it
     (`server.insights.app.security_canary.refresh`), at `checked_at`."""
 
+    # On, and the org's work this server's: a cell that does not take security_canary_org
+    # reads the canary as off, since another cell runs its rounds.
     enabled: bool
     interval_s: int
     checked_at: datetime
@@ -224,10 +226,10 @@ class HealthState:
     egress_mode_ignored: str | None = None
     # The security canary's newest round (`CanaryHealth`); None = not read here.
     security_canary: CanaryHealth | None = None
-    # Whether the security canary's problems name its checks: a platform admin's
-    # `/v1/health`. Anyone else reads counts: a failed check names a refusal that did not
-    # hold.
-    canary_names: bool = False
+    # Whether the security canary's problems are listed: a platform admin's `/v1/health`.
+    # `/v1/health` answers anonymous callers, and that a refusal does not hold, or that the
+    # canary does not run, tells an attacker when to try, so anyone else reads none of them.
+    canary_shown: bool = False
     env: Mapping[str, str] = field(default_factory=lambda: os.environ)
     # Saved keys take precedence over the environment, including explicit empty keys.
     saved_keys: Mapping[str, bool] = field(default_factory=saved_key_presence)
@@ -1784,16 +1786,9 @@ def _pg_repack_problems(st: HealthState) -> list[Problem]:
     ]
 
 
-def _canary_failed_text(c: CanaryHealth, names: bool) -> str:
+def _canary_failed_text(c: CanaryHealth) -> str:
     """The failed and the not-run checks in two sentences, each only when its list is not
     empty: a check that did not run fails the round, but is never called failed."""
-    if not names:
-        parts = []
-        if c.failed:
-            parts.append(f"{len(c.failed)} failed")
-        if c.not_run:
-            parts.append(f"{len(c.not_run)} did not run")
-        return f"The security canary's last round had checks that {' and '.join(parts)}."
     sentences = []
     if c.failed:
         sentences.append(f"The security canary's last round failed: {', '.join(c.failed)}.")
@@ -1807,9 +1802,10 @@ def _security_canary_problems(st: HealthState) -> list[Problem]:
     """`security_canary_org_unset` while the canary is on with no org, in place of the
     others; `security_canary_failed` while the newest round holds a check that failed or
     did not run; `security_canary_stale` when no round ended in two intervals before the
-    snapshot was read, or the read failed."""
+    snapshot was read, or the read failed. Listed to a platform admin alone
+    (`canary_shown`)."""
     c = st.security_canary
-    if c is None or not c.enabled:
+    if c is None or not c.enabled or not st.canary_shown:
         return []
     if c.org_unset:
         return [
@@ -1828,25 +1824,24 @@ def _security_canary_problems(st: HealthState) -> list[Problem]:
             Problem(
                 "security_canary_failed",
                 "error",
-                _canary_failed_text(c, st.canary_names),
+                _canary_failed_text(c),
                 "Run `loom doctor --security` for each check's status; the alerts runbook "
                 "explains each check.",
                 source="security_canary",
             )
         )
-    lapsed = (
-        c.finished_at is None or (c.checked_at - c.finished_at).total_seconds() > 2 * c.interval_s
-    )
-    if lapsed or c.error:
-        problems.append(
-            Problem(
-                "security_canary_stale",
-                "warn",
-                "No security canary round finished in two intervals.",
-                "Check the workers and `loom doctor --security`.",
-                source="security_canary",
-            )
-        )
+    workers = "Check the security_canary worker under Workers, and `loom doctor --security`."
+    if c.error:
+        stale = f"The security canary's newest round could not be read ({c.error})."
+        fix = "Check that ClickHouse answers; the next read is a minute later."
+    elif c.finished_at is None:
+        stale = "No security canary round has finished since it was turned on or in two intervals."
+        fix = workers
+    elif (c.checked_at - c.finished_at).total_seconds() > 2 * c.interval_s:
+        stale, fix = "No security canary round finished in two intervals.", workers
+    else:
+        return problems
+    problems.append(Problem("security_canary_stale", "warn", stale, fix, source="security_canary"))
     return problems
 
 

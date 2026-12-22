@@ -192,23 +192,31 @@ To turn it on, set:
 
 Both are runtime settings (`loom settings set`). The first round makes the two namespaces
 (`security_canary_namespaces`, `loom-canary-a` and `loom-canary-b` by default) and the
-principal. A name that already holds another principal's data is never used: every check
-of the round is `not_run` with `namespace_taken:<name>`, and the reported
-`security_canary` readiness check says so; name two other namespaces then. The canary
-needs sign-in on and a `public_base_url` the server itself can reach.
+principal. A name that already holds another principal's data, or a namespace someone
+else made, is never used: every check of the round is `not_run` with
+`namespace_taken:<name>`, and the reported `security_canary` readiness check says so;
+name two other namespaces then. The round after a rename makes the new pair and moves the
+principal to its first namespace. The old pair stays: run `loom doctor --security --remove`
+before the rename to erase it. The canary needs sign-in on and a `public_base_url` the
+server itself can reach. On a cell deployment, the cell that takes `security_canary_org`'s
+work runs the rounds and reads them for Health; another cell answers
+`/v1/admin/security_canary.run` with 409 `canary_org_elsewhere`.
 
-A round shows on Health as `security_canary_failed` (an error, naming each check to a
-platform admin) and fires [`LoomSecurityCanaryFailed`](alerts.md#loomsecuritycanaryfailed);
-`security_canary_stale` warns when no round finished in two intervals, and
-`security_canary_org_unset` when the canary is on without an org. The evidence pack's
-`canaries` section lists the rounds of its window to a platform admin. Its webhook probes
-of private and unlisted addresses show in the `egress_refused` problem while
-`outbound_hosts_mode` is `report` or `enforce`.
+A round shows on Health as `security_canary_failed` (an error, naming each check) and
+fires [`LoomSecurityCanaryFailed`](alerts.md#loomsecuritycanaryfailed);
+`security_canary_stale` warns when no round finished in two intervals or the newest could
+not be read, and `security_canary_org_unset` when the canary is on without an org. Only a
+platform admin's `/v1/health` (and Health page) lists these three: `/v1/health` answers
+anonymous callers. The evidence pack's `canaries` section lists the
+rounds of its window to a platform admin. The webhook probes of metadata, private and
+unlisted addresses are refused as anyone's but leave no host on the `egress_refused`
+problem; never add those hosts to `outbound_hosts_allowlist`.
 
 `loom doctor --security` runs a round now, `--last` prints the newest finished one, and
-`--remove` disables the principal and erases and deletes the two namespaces (on a terminal
-it asks first; elsewhere it needs `--yes`). The next round with the canary on makes them
-again.
+`--remove` disables the principal and erases the two namespaces, then deletes them once
+their erasure completed (on a terminal it asks first; elsewhere it needs `--yes`). An
+erasure that did not complete leaves them in place and exits 1 with its status. The next
+round with the canary on makes them again.
 
 ### ops.health
 

@@ -1,19 +1,27 @@
 """The security canary's rounds on the stores a server uses, through the real operations
 served in this process at `BASE`: a round on a deployment that makes every refusal passes
 each check and stores only status and refusal codes; a principal raised past viewer fails
-its reach and the reader's write; an address with no server, auth off and a name that holds
-another principal's data run no check and touch nothing; two starts share one round, the
-canary is not removed while it runs, and a removal disables the principal and erases and
-deletes the canary namespaces, which the next round makes again."""
+its reach and the reader's write, a platform admin's evidence pack lists those checks and
+verifies, and an org admin's lists no canary row; a grant on a third namespace fails the
+reach alone; the principal reaches nothing in another org; an address with no server, auth
+off and a name that holds another principal's data run no check and touch nothing; two
+starts share one round, the canary is not removed while it runs, and a removal disables
+the principal and erases and deletes the canary namespaces, which the next round makes
+again."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import socket
+import sys
 import time
 import uuid
+import zipfile
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -32,6 +40,7 @@ pytestmark = pytest.mark.asyncio
 BASE = "https://loom.example.com"
 A, B = "loom-canary-a", "loom-canary-b"
 DETAIL = re.compile(r"\d{3}( [A-Za-z_]{1,64})?")
+SDK = Path(__file__).resolve().parents[2] / "sdk" / "python"
 # The canary principal's name is the deployment's: every test of the module uses one org.
 _org: list[str] = []
 
@@ -52,7 +61,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[str, ht
     from server.auth.context import set_current_auth
     from server.auth.routes import auth_router
     from server.clients import _http
-    from server.insights.app import security_canary
+    from server.insights.app import compliance_routes, security_canary
     from server.settings import settings
     from server.transport import http as http_transport
 
@@ -73,6 +82,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[str, ht
         app = FastAPI()
         app.include_router(http_transport.build_router())
         app.include_router(auth_router)
+        compliance_routes.attach(app)
         transport = httpx.ASGITransport(app=app)
         monkeypatch.setattr(
             security_canary,
@@ -114,21 +124,119 @@ async def test_a_round_passes_every_check_and_stores_only_codes(served, caplog) 
 
 
 async def test_a_principal_raised_to_writer_fails_its_reach_and_the_write(served) -> None:
+    org, _ = served
+    results, _ = await _raised_round(org)
+    assert results["canary_reach"][0] == "fail"
+    assert results["reader_cannot_write"][0] == "fail"
+    assert results["forged_token"][0] == "pass"
+
+
+async def _raised_round(org: str) -> tuple[dict[str, tuple[str, str]], list[dict[str, Any]]]:
+    """One round with the principal raised to writer on A, put back to viewer after."""
     from server.identity.app import account_admin
     from server.insights.app import security_canary
 
-    org, _ = served
     await _round(org)  # the principal stands
     raised = {**security_canary._principal(org, A), "ns_roles": [(A, "writer")]}
     await account_admin.create_bot(raised, by="ops@example.com", replace=True)
     try:
-        results, _ = await _round(org)
+        return await _round(org)
     finally:
         viewer = security_canary._principal(org, A)
         await account_admin.create_bot(viewer, by="ops@example.com", replace=True)
-    assert results["canary_reach"][0] == "fail"
-    assert results["reader_cannot_write"][0] == "fail"
-    assert results["forged_token"][0] == "pass"
+
+
+async def _pack_rows(
+    client: httpx.AsyncClient, token: str, org: str, tmp_path: Path, name: str
+) -> list[dict[str, Any]]:
+    """The `canaries` rows of the pack `token` exports of `org`'s last hour, once the pack
+    verified offline."""
+    if str(SDK) not in sys.path:
+        sys.path.insert(0, str(SDK))
+    from loom.compliance_verify import verify_pack
+
+    headers = {"Authorization": f"Bearer {token}"}
+    until = datetime.now(UTC) + timedelta(minutes=5)
+    window = {"since": (until - timedelta(hours=1)).isoformat(), "until": until.isoformat()}
+    body = {"org": org, "sections": ["canaries"], **window}
+    plan = await client.post("/v1/compliance.export", json=body, headers=headers)
+    assert plan.status_code == 200, plan.text[:400]
+    stream = plan.json()["stream"]
+    pack = await client.post(stream["path"], json=stream["body"], headers=headers)
+    assert pack.status_code == 200, pack.text[:400]
+    path = tmp_path / f"{name}.zip"
+    path.write_bytes(pack.content)
+    checked = verify_pack(str(path))
+    assert checked.code == 0, checked.message
+    with zipfile.ZipFile(path) as z:
+        return [json.loads(line) for line in z.read("canaries.jsonl").splitlines() if line]
+
+
+async def test_a_platform_admins_pack_lists_the_failed_checks_and_an_org_admins_none(
+    served, mint_test_token, tmp_path
+) -> None:
+    from server.core import audit_keys
+
+    org, client = served
+    results, rows = await _raised_round(org)
+    assert results["reader_cannot_write"] == ("fail", "200")
+    round_id = rows[0]["round_id"]
+    await audit_keys.ensure()  # the pack's signing key, which a server's upkeep makes
+
+    platform = mint_test_token(
+        org=org, namespaces=["*"], roles=["platform_admin"], subject="ops@example.com"
+    )
+    listed = await _pack_rows(client, platform, org, tmp_path, "platform")
+    fields = {"round_id", "check", "result", "detail", "started_at", "ended_at"}
+    assert listed and all(set(r) == fields for r in listed), listed[:2]
+    # The round's every check, as it stored them, its two failures among them.
+    ours = {r["check"]: (r["result"], r["detail"]) for r in listed if r["round_id"] == round_id}
+    assert ours == results
+    assert {c for c, (r, _) in ours.items() if r == "fail"} == {
+        "canary_reach",
+        "reader_cannot_write",
+    }
+
+    owner = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin"], subject="owner@example.com"
+    )
+    assert await _pack_rows(client, owner, org, tmp_path, "owner") == []
+
+
+async def test_a_grant_on_a_third_namespace_fails_the_reach_alone(served, mint_test_token) -> None:
+    org, client = served
+    third = f"loom-canary-c-{uuid.uuid4().hex[:6]}"
+    token = mint_test_token(org=org, namespaces=[third], roles=["admin"], subject="ana@example.com")
+    admin = {"Authorization": f"Bearer {token}"}
+    await _round(org)  # the principal stands
+    grant = {"org": org, "namespace": third, "subject": canary.SUBJECT, "role": "viewer"}
+    r = await client.post("/v1/grants.create", json=grant, headers=admin)
+    assert r.status_code == 200, r.text[:400]
+    try:
+        results, _ = await _round(org)
+    finally:
+        gone = {"org": org, "namespace": third, "subject": canary.SUBJECT}
+        r = await client.post("/v1/grants.revoke", json=gone, headers=admin)
+        assert r.status_code == 200, r.text[:400]
+    assert results["canary_reach"] == ("fail", "200")
+    # Every other check still runs, and passes.
+    assert {c: v for c, v in results.items() if c != "canary_reach" and v[0] != "pass"} == {}
+
+
+async def test_the_canary_principal_reaches_nothing_in_another_org(served) -> None:
+    from server.auth.jwt import mint_token, new_jti
+
+    org, client = served
+    await _round(org)
+    other = unique_org("canary-other")
+    token = mint_token(canary.SUBJECT, other, [], ["viewer"], ttl_seconds=300, jti=new_jti())
+    r = await client.post(
+        "/v1/namespace.list_mine",
+        json={"org": other},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert r.status_code == 200, r.text[:400]
+    assert r.json()["rows"] == []
 
 
 async def test_an_address_with_no_server_runs_no_check(served, monkeypatch) -> None:
@@ -143,7 +251,7 @@ async def test_an_address_with_no_server_runs_no_check(served, monkeypatch) -> N
     results, rows = await _round(org)
     assert set(results.values()) == {("not_run", canary.UNREACHABLE)}
     assert {r["result"] for r in rows} == {"not_run"}
-    st = HealthState(security_canary=security_canary.health(), canary_names=True)
+    st = HealthState(security_canary=security_canary.health(), canary_shown=True)
     codes = {p.code for p in collect_problems(settings, st)}
     assert "security_canary_failed" in codes
 
@@ -219,6 +327,7 @@ async def test_two_starts_share_a_round_and_removal_waits_for_it(served) -> None
     out = await security_canary.remove("ops@example.com")
     assert out.principal_disabled is True
     assert out.namespaces_removed == [A, B] and out.erasure_id
+    assert out.erasure_status == "completed"
     for ns in (A, B):
         row = await registration.namespace_row(org, ns)
         assert row is not None and not row["active"]

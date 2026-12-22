@@ -207,8 +207,8 @@ def _health_provider_fields(
             egress_pending=egress_pending,
             egress_mode_ignored=settings_overrides.ignored(OUTBOUND_HOSTS_MODE_SETTING),
             security_canary=security_canary.health(),
-            # A failed check names a refusal that did not hold: a platform admin's to read.
-            canary_names=platform_admin,
+            # Whether a refusal holds, and whether the canary runs: a platform admin's to read.
+            canary_shown=platform_admin,
         ),
     )
     return {

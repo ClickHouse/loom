@@ -1828,6 +1828,14 @@ _CANARY_ORG_UNSET = (
 )
 
 
+def _canary_org_elsewhere() -> str:
+    where = f"this cell ({settings.cell})" if settings.cell else "this server"
+    return (
+        f"{where} does not take the work of security_canary_org: another cell holds it, or "
+        "it is suspended or being deleted; run the round on the cell that holds it"
+    )
+
+
 def _canary_conflict(code: str, message: str) -> HTTPException:
     return HTTPException(status_code=409, detail={"code": code, "message": message})
 
@@ -1837,7 +1845,8 @@ async def admin_security_canary_run(request: Request) -> CanaryRunOutput:
     """Start a security canary round, or attach to the one running in the deployment.
 
     The round runs in the background; `security_canary.results` reads it. 409
-    `canary_org_unset` while security_canary_org is empty, and nothing starts."""
+    `canary_org_unset` while security_canary_org is empty, and 409 `canary_org_elsewhere`
+    where this server does not take the org's work; nothing starts."""
     from server.insights.app import security_canary
 
     set_query_tag("security_canary.admin")
@@ -1845,7 +1854,10 @@ async def admin_security_canary_run(request: Request) -> CanaryRunOutput:
     org = settings.security_canary_org
     if not org:
         raise _canary_conflict("canary_org_unset", _CANARY_ORG_UNSET)
-    round_id, started = await security_canary.start_or_attach(org)
+    try:
+        round_id, started = await security_canary.start_or_attach(org)
+    except security_canary.OrgElsewhere:
+        raise _canary_conflict("canary_org_elsewhere", _canary_org_elsewhere()) from None
     if started:
         await audit.emit(
             "security_canary.run",

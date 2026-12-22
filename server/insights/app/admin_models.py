@@ -673,6 +673,10 @@ class CanaryResultsOutput(BaseModel):
 
 class CanaryRemoveOutput(BaseModel):
     principal_disabled: bool
+    # Deleted once their erasure completed; empty while it has not.
     namespaces_removed: list[str]
-    # The namespace-list erasure of the removed namespaces; '' when none was removed.
-    erasure_id: str
+    # The namespace-list erasure of the canary's namespaces; '' when none was run.
+    erasure_id: str = ""
+    # Its status (`completed`, `failed` or `in_progress`, as `erasure.status` answers it);
+    # '' when none was run. Any but `completed` leaves the namespaces in place.
+    erasure_status: str = ""

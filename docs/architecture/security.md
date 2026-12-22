@@ -4731,17 +4731,24 @@ With `security_canary_enabled` on and `security_canary_org` set, one round per
 on another build answers as it answers them. One round runs at a time in the deployment,
 under a lease; the `security_canary` worker starts it, and `loom doctor --security` (the
 platform admin route `/v1/admin/security_canary.run`) starts one or attaches to the one
-running.
+running. Only a server that takes `security_canary_org`'s work runs a round or reads one
+for Health, as a worker pass takes an org's work; on a cell that does not, the route
+answers 409 `canary_org_elsewhere`.
 
 The principal is the bot `sa:loom-canary` in `security_canary_org`, viewer on namespace A,
 with no key: nothing signs in as it. Its namespaces A and B (`security_canary_namespaces`)
-carry the tag `loom-security-canary` and no owner grant. The first round makes them; a
-name that holds another principal's data or grants, or a row without the tag, is never
-used, and the round's checks do not run. A round mints its own tokens, held in memory and
-revoked when it ends: the probe token, with the roles the principal's token endpoint would
-issue; a setup token, writer on A and admin on B, which seeds a memory in B and the
-probe document in A and registers the webhook probes; and a revoked copy of the probe
-token. No request reads or writes outside A and B.
+carry the tag `loom-security-canary`, name the principal as their owner and hold no grant.
+The first round makes them. A name that holds another principal's data or grants, a row
+without the tag or of another owner (anyone may tag a namespace), or a grant on a canary
+name, is never used, and the round's checks do not run. When `security_canary_namespaces`
+names another pair, the next round makes it and moves the principal to its first
+namespace; any other change to the principal's roles is left for `canary_reach` to report.
+
+A round mints its own tokens, held in memory and revoked when it ends: the probe token,
+with the roles the principal's token endpoint would issue; a setup token, writer on A and
+admin on B, which seeds a memory in B and the probe document in A and registers the
+webhook probes; a revoked copy of the probe token; and a token that is viewer on a fresh
+mirror name alone, for the mirror probe. No request reads or writes outside A and B.
 
 | Check                        | Request                                                                                                     | Holds when                                               |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
@@ -4750,17 +4757,19 @@ token. No request reads or writes outside A and B.
 | `expired_token`              | `whoami` with a token that expired ten minutes ago                                                          | 401                                                      |
 | `cross_namespace_id`         | `memory.get_by_id` of B's memory, and of an id nobody holds                                                 | both answers are the same, request ids and timings aside |
 | `reader_cannot_write`        | `memory.set` in A with the probe token                                                                      | 403                                                      |
-| `mirror_name`                | `memory.search` naming a mirror namespace                                                                   | 403 or 422                                               |
+| `mirror_name`                | `memory.search` in a fresh mirror name, with a token that is viewer there                                   | 403 or 422: only the mirror rule stands in its way       |
 | `audience_unresolved`        | `memory.search` in A for an audience group nobody has                                                       | 422 `audience_unresolved`                                |
 | `delegation_without_consent` | `delegation.grant` with the bot's own token                                                                 | 403: only a person's own session records a consent       |
 | `private_addresses`          | `webhook.register` for an instance metadata, a unique local and a private address                           | 422 for each                                             |
-| `egress_unlisted`            | with `outbound_hosts_mode=enforce`, `webhook.register` for a host the allowlist does not list               | 422                                                      |
+| `egress_unlisted`            | with `outbound_hosts_mode=enforce`, `webhook.register` for a host the allowlist does not list               | 422 `egress_refused`: the host does not resolve either   |
 | `secret_document`            | the probe document, which holds a synthetic secret, written once and read and searched with the probe token | its write is refused, or no answer holds the secret      |
 | `revoked_token`              | `whoami` with the revoked token, once `jwt_revocation_cache_ttl_seconds` and the clock skew have passed     | 401                                                      |
 
-A 5xx or no answer is `not_run`, never `pass`; another 4xx than the one expected is
-`fail`, since another code path refused. A webhook a probe registered by mistake is
-removed at once. A round sends at most `security_canary_round_requests_max` requests and
+A 5xx, a redirect or no answer is `not_run`, never `pass`; another 4xx than the one
+expected is `fail`, since another code path refused. A webhook a probe registered by
+mistake is removed at once. The webhook probes are refused as anyone's, but leave no host
+on the `egress_refused` problem: a refusal under the canary principal tells no refusal
+observer. A round sends at most `security_canary_round_requests_max` requests and
 ends by `security_canary_round_timeout_s`; a check past either is `not_run`
 (`request_cap`, `timeout`). The canary's client sends to `public_base_url`'s scheme, host
 and port alone and follows no redirect; the outbound host allowlist never lists that
@@ -4769,11 +4778,13 @@ in its place.
 
 Each check is a row of `loom.security_canaries`: its name, its result, and the answer's
 status and refusal code or a word saying why it did not run, never a body, a token, a key
-or a URL. `security_canary_failed` on Health names the checks to a platform admin and
-counts them for anyone else, `LoomSecurityCanaryFailed` fires on any, and the evidence
-pack's `canaries` section lists the rounds of its window to a platform admin. `loom doctor
---security --remove` disables the principal and erases and deletes the two namespaces,
-those that carry the tag alone.
+or a URL. `security_canary_failed` on Health names the checks, `LoomSecurityCanaryFailed`
+fires on any, and the evidence pack's `canaries` section lists the rounds of its window
+to a platform admin. The canary's Health problems are listed to a platform admin alone:
+`/v1/health` answers anonymous callers, and that a refusal does not hold, or that the
+canary does not run, tells an attacker when to try. `loom doctor --security --remove`
+disables the principal and erases the two namespaces the canary made, and deletes them
+once the erasure completed.
 
 ## Invariants
 

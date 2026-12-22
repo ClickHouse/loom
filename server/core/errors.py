@@ -243,7 +243,9 @@ class ValidationError(LoomServerError):
     `audience_unresolved` and `field` `audience` for an audience that names no group of
     the org with a member, no person of the org, or whose membership could not be read,
     in the same words for each, and for one that is no audience at all: post nothing
-    under it."""
+    under it. `webhook.register` answers it with `reason` `egress_refused` for a URL whose
+    host the outbound host allowlist does not list while `outbound_hosts_mode` is
+    `enforce`."""
 
     code = "VALIDATION_FAILED"
     status_code = 422

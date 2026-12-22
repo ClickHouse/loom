@@ -846,7 +846,8 @@ of the newest round, with the answer's status and refusal code or why it did not
 - `cross_namespace_id`: reading another namespace's memory by id answered differently
   from an id nobody holds, so the answer tells the row exists.
 - `reader_cannot_write`: a viewer's write was accepted.
-- `mirror_name`: a request named a mirror namespace and was not refused.
+- `mirror_name`: a search in a mirror name, with a token that is viewer there, was not
+  refused: the gate's mirror rule did not hold.
 - `audience_unresolved`: a read for an audience group nobody has was not refused with
   `audience_unresolved`.
 - `delegation_without_consent`: a bot's own token approved a consent, which only the
@@ -854,12 +855,19 @@ of the newest round, with the answer's status and refusal code or why it did not
 - `private_addresses`, `egress_unlisted`: a webhook was accepted for an instance metadata,
   private or unique local address, or, with `outbound_hosts_mode=enforce`, for a host the
   outbound host allowlist does not list. A host `memory_webhook_private_hosts` lists is
-  admitted by design and fails this check.
+  admitted by design and fails this check. `egress_unlisted` also fails when the
+  registration is refused without `egress_refused`: the allowlist let the host through,
+  and its lookup refused it.
 - `secret_document`: a document holding a secret was stored and served with the secret.
 - A check that did not run names why: `unreachable` (`public_base_url` sends nowhere from
   the server), `auth_off`, `public_base_url_unset`, `namespace_taken:<name>` (a canary
-  namespace name holds another principal's data; set `security_canary_namespaces`),
-  `principal_in_other_org`, `no_roles`, `request_cap`, `timeout`, or a 5xx status.
+  namespace name holds another principal's data or namespace; set
+  `security_canary_namespaces`), `principal_in_other_org`, `no_roles`, `request_cap`,
+  `timeout`, `seed_pending` (the memory or document the check reads was not stored yet; the
+  next round reads it), `error` (the round stopped on a failure of its own, such as a store
+  read; the server log names it), a 5xx status, or a 3xx status (`public_base_url`
+  redirects, as an http address behind a proxy that sends to https does; set it to the
+  address the redirect names).
 
 ## LoomRetentionRestampBehind
 
