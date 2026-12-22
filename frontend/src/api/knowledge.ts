@@ -714,6 +714,7 @@ export type PurgeCause =
   | "erasure"
   | "credential_revoked"
   | "source_removed"
+  | "rolling_expired"
   | "excluded_author";
 
 export type KnowledgeRestoreResult = {

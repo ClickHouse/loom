@@ -3635,6 +3635,9 @@ class KnowledgeSettings(BaseModel):
     # Seconds after which a source's next pass lists every file, not only those
     # changed since the last one: what finds a file trashed or moved out of a folder.
     knowledge_source_sync_full_interval_seconds: Annotated[int, LIVE] = Field(default=86400, ge=900)
+    # Hours before a rolling Drive source's window ends that a copy is derived again; at
+    # least 25, before its expire age (docs/architecture/source-governance.md#rolling-sources).
+    knowledge_source_rolling_margin_hours: Annotated[int, LIVE] = Field(default=48, ge=25, le=168)
     # Bytes of one file a sync downloads or exports; a larger file is not ingested.
     knowledge_source_sync_max_file_bytes: Annotated[int, LIVE] = Field(
         default=64 * 1024 * 1024, ge=1024 * 1024

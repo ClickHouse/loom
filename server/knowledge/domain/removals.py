@@ -31,6 +31,7 @@ PRIVACY_CAUSES: Final = (
     "erasure",
     "credential_revoked",
     "source_removed",
+    "rolling_expired",
     "excluded_author",
 )
 RESTORABLE_CAUSES: Final = ("source_retired", "store_retired", "copy_expired")
@@ -66,7 +67,8 @@ PRIVACY_REMOVAL_MIGRATION: Final = 289
 # How a removal was decided: absence from a complete listing, the item's own lookup, a
 # feed's or worker's report, the item leaving the source's scope, retention, a rule, an
 # exclusion list, a person's opt-out, the source's removal, a revoked or expired
-# credential, or a person erasure. The cause stays in its own column.
+# credential, or a person erasure. The cause stays in its own column; a rolling source's
+# copy removed at its window's end (`rolling_expired`) was decided by retention.
 Mechanism = Literal[
     "listing",
     "lookup",
@@ -94,6 +96,7 @@ MECHANISM_OF_CAUSE: Final[Mapping[str, Mechanism]] = {
     "erasure": "erasure",
     "credential_revoked": "revocation",
     "source_removed": "source_removed",
+    "rolling_expired": "retention",
     "excluded_author": "privacy_exclusion",
     "source_retired": "source_removed",
     "store_retired": "lookup",

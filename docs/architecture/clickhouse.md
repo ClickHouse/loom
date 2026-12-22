@@ -3376,16 +3376,30 @@ commands require, its reads are Postgres statements), a mirror's per-row permiss
 and its admission of the access lists a catalogue count is kept by
 (`ReadPlan.admits`), the source retirement listing, a document source's reads of its
 stored copies, the idempotency replay read, the keyed revision lookup of a memory
-update resend, the read of the instance transfers' org index a reconcile after a
-Postgres restore ends a transfer by and the repository registry's reads of whether a
-namespace is a repository's, which the authorization gate asks before platform or org
-admin authority covers a namespace and the vocabulary reconcile pass asks under a retired
-repository's lease before it deletes the repository's ref rows
-(`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
+update resend and the read of the instance transfers' org index a reconcile after a
+Postgres restore ends a transfer by (`tests/unit/test_ch_decision_settings.py`, where a
+new decision statement adds its own).
+
+The repository registry's reads that decide are funnels too (Postgres statements under the
+Postgres authority):
+
+| Read                                                            | What its answer decides                                                                                                                                                                               |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| whether a namespace is a repository's                           | the authorization gate asks it before platform or org admin authority covers a namespace, and the vocabulary reconcile pass asks it under a retired repository's lease before it deletes its ref rows |
+| the registry's rows, read into the snapshot each process serves | the gate reads the snapshot before it asks, and the reconcile pass lists the retired repositories from it                                                                                             |
+| the count of an org's repositories                              | the repository cap admits or refuses an add                                                                                                                                                           |
+| the row `code.repo.set_access` reads                            | the change is refused as removed, or replaces the row                                                                                                                                                 |
+| the row the registrar reads                                     | a namespace's directory row is registered, opened, narrowed or widened                                                                                                                                |
+| the live row of a page entry                                    | its removal writes it inactive                                                                                                                                                                        |
+| the active rows a host's sweeps list                            | the mirrors, checkouts and caches the sweeps keep                                                                                                                                                     |
+| the namespaces the registry or the directory classes restricted | `loom sql-access` refuses a grant whose scope names one                                                                                                                                               |
+
 Other reads keep the cache: a sequential read is not a decision read, so the mirror
 candidate stream, whose every candidate still passes the permission check, keeps what the
-cache skips. No statement under `server/` turns the query cache or the condition cache on,
-in SQL text, a settings mapping or the JSON default of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
+cache skips. Two registry reads keep it too: the repository counts of a quota report and
+the join policy the retirement row of an operator entry keeps. No statement under
+`server/` turns the query cache or the condition cache on, in SQL text, a settings mapping
+or the JSON default of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
 (`tests/unit/test_clickhouse_statement_lint.py`).
 
 ## Invariants

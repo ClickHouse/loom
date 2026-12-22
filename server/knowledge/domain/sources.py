@@ -137,6 +137,12 @@ ACCESS_SWITCH_MIGRATION = 311
 # MIRRORED_ACCESS. An older build would rewrite such a row without its options, and its
 # sync would check the token against the public scope set.
 SLACK_PRIVATE_MIGRATION = 320
+# The migration whose build first keeps a Drive source's copies under a rolling window
+# (`server.knowledge.domain.rolling`): a source takes `rolling_days` and
+# `rolling_rederive`, and a turn starts the window's clock, derives copies again and
+# purges the versions below them, only once every live process runs it, since an older
+# build reads neither option and cannot answer the removal cause `rolling_expired`.
+GDRIVE_ROLLING_MIGRATION = 328
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -217,7 +223,15 @@ SYNC_STATE_COPY = "knowledge_source_copy"
 # each entry is a row of loom.cursor_entries, so a write changes only the entries that
 # changed. The other fields stay in the head's `detail`.
 DOCUMENT_MAPS = frozenset(
-    {"mined", "extract_waits", "file_waits", "pictures_checked", "child_pages", "worker_copies"}
+    {
+        "mined",
+        "extract_waits",
+        "file_waits",
+        "pictures_checked",
+        "child_pages",
+        "worker_copies",
+        "rolling_purge_below",
+    }
 )
 
 
@@ -958,11 +972,14 @@ def governed(src: KnowledgeSource) -> bool:
 
 def mines(src: KnowledgeSource) -> bool:
     """Whether the sync worker mines `src`'s documents for decisions: a source this
-    build serves, with `mine_decisions` on. A mirrored document is shown only to the
-    readers its list admits and a decision row to every reader of the namespace, and a
-    source assigned to a worker subject is written by that subject's uploads: neither
-    is mined, whatever the row holds."""
-    return served(src) and src.mine_decisions
+    build serves, with `mine_decisions` on, that is not rolling. A mirrored document is
+    shown only to the readers its list admits and a decision row to every reader of the
+    namespace, a source assigned to a worker subject is written by that subject's
+    uploads, and a decision would outlive a rolling source's copy: none is mined, whatever
+    the row holds."""
+    from server.knowledge.domain import rolling  # rolling imports this module
+
+    return served(src) and src.mine_decisions and rolling.rolling_of(src) is None
 
 
 def mirror_synced(src: KnowledgeSource) -> bool:
@@ -1238,6 +1255,10 @@ SYNC_FIELDS: dict[str, type] = {
     "links_invalid": int,
     "links_capped": int,
     "links_refused": dict,
+    # A rolling source's: the copies derived again since it began rolling, and when its
+    # window began to apply ('' while it is not rolling).
+    "rederived_total": int,
+    "rolling_since": str,
 }
 
 
@@ -1382,7 +1403,7 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
     days = settings.knowledge_source_revoked_purge_days
     if (due := revoked_purge_at(shown.get("revoked_since"), days)) is not None:
         shown["revoked_purge_at"] = due.isoformat()
-    if not src.mine_decisions:
+    if not mines(src):
         return {k: v for k, v in shown.items() if k not in _WAITING_TO_BE_MINED}
     return shown
 
@@ -1409,6 +1430,7 @@ __all__ = [
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_FORMATS",
     "GDRIVE_FORMATS_MIGRATION",
+    "GDRIVE_ROLLING_MIGRATION",
     "GDRIVE_MIME_TYPES",
     "ITEM_FIELDS",
     "KINDS",
