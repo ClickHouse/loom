@@ -1298,11 +1298,12 @@ class Limiter:
     def check_named(self, org: str, key: str, limit: Limit) -> CheckResult:
         """One token from the bucket `key` names in `org`, sized at `limit` across the
         deployment: each copy of the bucket (one a replica in the host-shared table when
-        it is active, else one a process) holds its share of the capacity and the rate.
-        Raises when the limiter cannot be read: a handler whose limit protects something
-        refuses then, where `admit_route` admits."""
-        # Such a limit makes probing cost something, so its burst too is the limit across
-        # the deployment, never the whole limit at each copy.
+        it is active, else one a process) holds its share of the capacity and the rate,
+        never under one token. Raises when the limiter cannot be read: a handler whose
+        limit protects something refuses then, where `admit_route` admits."""
+        # Such a limit makes probing cost something, so its burst too is divided among the
+        # copies, never the whole limit at each: a caller whose calls all reach one copy is
+        # refused past that copy's share.
         store = self._store()
         if store is not None:
             share = _scale_for_replicas(limit, "default", shared=True, divide_capacity=True)

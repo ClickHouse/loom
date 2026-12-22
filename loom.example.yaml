@@ -1350,9 +1350,9 @@ settings:
   # sends none. [live]
   # auth_delegation_renew_notice_days: 7
 
-  # Membership checks (identity.members_in) one caller may make across the deployment: a
-  # burst of this many, then this many a minute; past it 429. An unreadable limiter
-  # refuses. [live]
+  # Membership checks (identity.members_in) one caller may make: a burst of this many,
+  # then this many a minute, each server copy holding its share (at least one); past it
+  # 429. An unreadable limiter refuses. [live]
   # identity_members_in_per_minute: 60
 
   # --- timeouts, budgets and caches ---

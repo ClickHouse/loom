@@ -3809,7 +3809,7 @@
           "maximum": 6000,
           "minimum": 1,
           "type": "integer",
-          "description": "Membership checks (identity.members_in) one caller may make across the deployment: a burst of this many, then this many a minute; past it 429. An unreadable limiter refuses."
+          "description": "Membership checks (identity.members_in) one caller may make: a burst of this many, then this many a minute, each server copy holding its share (at least one); past it 429. An unreadable limiter refuses."
         },
         "identity_provider": {
           "default": "",

@@ -849,9 +849,16 @@ and `knowledge.source.worker.renew`), `source.worker.write`
   divided by the live serving replicas in `loom.instances` (at least
   `LOOM_REPLICA_COUNT`, which is also the count while those rows cannot be read),
   further divided by `LOOM_WEB_WORKERS` unless the web workers share one bucket file
-  (`LOOM_RATELIMIT_SHARED`). Each keeps the configured burst; `skill.delete` divides its
-  burst the same way, never under one token
-  ([replicas](../operations/replicas.md#rate-limits)).
+  (`LOOM_RATELIMIT_SHARED`). Each keeps the configured burst; `skill.delete` and the
+  `identity.members_in` bucket below divide their burst the same way, never under one
+  token ([replicas](../operations/replicas.md#rate-limits)).
+- `identity.members_in` also draws, in its handler before it reads anything, one token
+  from a bucket of its own keyed (verified token org, the token's bearer, never a person
+  it acts for): a burst of `LOOM_IDENTITY_MEMBERS_IN_PER_MINUTE` (default 60), then that
+  many a minute. Each copy holds the burst and the rate divided by the copies, never
+  under one token, so a caller whose calls all reach one copy is refused once that
+  copy's share is spent, and a setting below the number of copies admits one call at
+  each. Its 429 reports `tier` `subject`.
 - The org, subject and trust-domain buckets are drawn as soon as the token is verified
   and the body parsed, before authorization reads anything; the namespace and actor
   buckets after authorization. A call refused before its handler starts gets its org

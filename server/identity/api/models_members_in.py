@@ -40,8 +40,8 @@ class IdentityMembersInInput(BaseModel):
         min_length=1,
         max_length=MAX_MEMBERS_PER_CHECK,
         description=(
-            "The conversation's members: each an email, a Loom subject or a provisioned "
-            "`user:<id>`. A person's verified alias names the person."
+            "The conversation's members, each an email, a Loom subject, a provisioned "
+            "`user:<id>` or a person's verified alias."
         ),
     )
 
@@ -53,8 +53,7 @@ class IdentityMembersInOutput(BaseModel):
     unresolved: int = Field(
         ge=0,
         description=(
-            "How many of the persons named no single Loom identity: none, or two, as an "
-            "address two accounts verified does; spellings that differ in letter case "
-            "alone count once."
+            "How many persons named no Loom identity or two, as an address two accounts "
+            "verified does; spellings that differ only in case count once."
         ),
     )

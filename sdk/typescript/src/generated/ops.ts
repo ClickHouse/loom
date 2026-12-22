@@ -7653,14 +7653,14 @@ export interface IdentityMembersInInput {
   org?: string;
   /** The group, as `group:<id>`: one of the bot's registered audience groups. */
   group: string;
-  /** The conversation's members: each an email, a Loom subject or a provisioned `user:<id>`. A person's verified alias names the person. */
+  /** The conversation's members, each an email, a Loom subject, a provisioned `user:<id>` or a person's verified alias. */
   persons: string[];
 }
 
 export interface IdentityMembersInOutput {
   /** True only when every person resolved to a Loom identity in the group. */
   all_members: boolean;
-  /** How many of the persons named no single Loom identity: none, or two, as an address two accounts verified does; spellings that differ in letter case alone count  */
+  /** How many persons named no Loom identity or two, as an address two accounts verified does; spellings that differ only in case count once. */
   unresolved: number;
 }
 

@@ -45,12 +45,12 @@ subjects, an alias's person's included, in at most three statements.
 from __future__ import annotations
 
 import logging
-import string
 import time
 from collections.abc import Collection, Iterable
 from typing import Any
 
 from server.auth.fail_closed import note_unreadable
+from server.core.ascii_case import ascii_lower
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
 from server.core.principals import account_address_refusal, has_aliases
@@ -394,13 +394,10 @@ async def _verified_rows(
     return accounts, [{"owner_email": kept[p], "contact_email": p[1]} for p in found if p in kept]
 
 
-_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
-
-
 def tie_key(subject: str) -> str:
     """`subject` as the tie matches it: ASCII letters lower-cased alone, as ClickHouse's
     lower() and Postgres's `pg_registry.folded` lower them."""
-    return subject.translate(_ASCII_LOWER)
+    return ascii_lower(subject)
 
 
 async def verified_ties(

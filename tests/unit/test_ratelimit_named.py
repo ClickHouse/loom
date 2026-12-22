@@ -1,7 +1,7 @@
 """`Limiter.check_named`: a handler's own limit on one caller, in a bucket the handler
 names. It holds across a host's workers in the shared table, divides its burst as well as
-its rate among the copies of the bucket, so the limit holds across the deployment, follows
-a live setting, and raises when the limiter cannot be read, so the handler refuses."""
+its rate among the copies of the bucket, never under one token, follows a live setting,
+and raises when the limiter cannot be read, so the handler refuses."""
 
 from __future__ import annotations
 
@@ -64,6 +64,22 @@ def test_each_copy_of_the_bucket_holds_its_share_of_the_burst(
     share = 60 // copies
     allowed = [limiter.check_named("acme", "k", PER_MINUTE).allowed for _ in range(share + 1)]
     assert allowed == [True] * share + [False]
+
+
+@pytest.mark.parametrize("shared", ["off", "on"])
+def test_a_limit_below_the_copies_leaves_each_copy_one_token(
+    settings_override: Any, tmp_path: Path, shared: str
+) -> None:
+    settings_override(
+        ratelimit_shared=shared,
+        ratelimit_shared_path=str(tmp_path / "rl.buckets"),
+        ratelimit_shared_slots=256,
+        web_workers=1,
+        replica_count=4,
+    )
+    limiter = Limiter(clock=FakeClock())
+    two = Limit(capacity=2, rate=0)
+    assert [limiter.check_named("acme", "k", two).allowed for _ in range(2)] == [True, False]
 
 
 def test_two_callers_and_two_orgs_have_separate_buckets(limiter: Limiter) -> None:

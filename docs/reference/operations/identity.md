@@ -18,11 +18,11 @@ Whether every person in a list is a member of `group`, one of this bot's audienc
 | --- | --- | --- | --- |
 | `org` | `str` | `''` | The bot's org; defaults to the token's. |
 | `group` | `str` | required | The group, as `group:<id>`: one of the bot's registered audience groups. |
-| `persons` | `list[str]` | required | The conversation's members: each an email, a Loom subject or a provisioned `user:<id>`. |
+| `persons` | `list[str]` | required | The conversation's members, each an email, a Loom subject, a provisioned `user:<id>` or a person's verified alias. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `all_members` | `bool` | True only when every person resolved to a Loom identity in the group. |
-| `unresolved` | `int` | How many of the persons named no single Loom identity: none, or two, as an address two accounts verified does; spellings that differ in letter case alone count once. |
+| `unresolved` | `int` | How many persons named no Loom identity or two, as an address two accounts verified does; spellings that differ only in case count once. |
 
 <!-- prettier-ignore-end -->
