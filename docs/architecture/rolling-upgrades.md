@@ -15279,7 +15279,7 @@ in ClickHouse as before.
      removes any source. `tests/unit/test_live_engine_seams_mixed.py` checks N-1's side
      with the adapter removed; the mixed-version gate does not check this rule.
 
-669. **Receipt seals, removal markers and signed checkpoints**
+670. **Receipt seals, removal markers and signed checkpoints**
      (`350_audit_chain_receipts.sql`, five columns with defaults on
      `loom.audit_checkpoints` and a new table; `audit_chain.AUDIT_CHAIN_MIGRATION`): N
      writes a removal marker into `loom.audit_removal_markers` before every read receipt
