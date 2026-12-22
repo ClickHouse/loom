@@ -250,6 +250,11 @@ Then it writes from each build and reads from the other, and checks:
   names them in `ignored_args`, so makes the Python SDK raise `NotAppliedError`, and
   still reads `phrase` where it declares it, naming it in `ignored_args` where it does
   not (a base build that knows them answers as N);
+- `search.query` over a named set of namespaces with the document filters is served by
+  N, which counts the name the caller cannot read in `namespaces_unread_count`; a base
+  build that does not know them searches its default scope without the filters, names
+  them in `ignored_args`, so makes the Python SDK raise `NotAppliedError`, and answers
+  no count (a base build that knows them answers as N);
 - a client turn posted to N-1 with a prompt id is recorded and reads on N under the
   undeclared prompt `''`; N groups the turns by `prompt_id` and N-1 refuses the value
   with a 422 (where N-1 groups by it, the turn keeps its id);
@@ -823,6 +828,7 @@ class Scenario:
         self.cost_measures_across()
         self.literal_filters_across()
         self.search_filters_across()
+        self.named_namespaces_across()
         self.agent_turn_prompts_across()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -4955,6 +4961,45 @@ class Scenario:
         """The detail of `build`'s 422 to `op` `body`; None for any other answer."""
         status, detail = self.answer(build, op, body)
         return detail if status == 422 else None
+
+    def named_namespaces_across(self) -> None:
+        """`search.query` over a named set of namespaces, one the caller reads and one
+        that does not exist, with the document filters. N reads the set, counts the other
+        name in `namespaces_unread_count` and names none of the fields in `ignored_args`.
+        A base build that does not know them searches its default scope without the
+        filters, answers no count and names them in `ignored_args`, which the Python SDK
+        raises as `NotAppliedError`. A base build that knows them answers as N does."""
+        models = self.builds["N-1"].tree / "server" / "memory" / "api" / "models_loom_search.py"
+        base_knows = " namespaces: " in models.read_text()
+        fields = {
+            "namespaces": [self.ident["namespace"], f"no-such-{uuid.uuid4().hex[:8]}"],
+            "session_ids": ["gate-session"],
+            "source_classes": ["asserted"],
+            "formats": ["markdown"],
+            "block_types": ["paragraph"],
+        }
+        search = {**self.ident, "query": "rollout notes"}
+        for label in self.builds:
+            out = self.call(label, "search.query", {**search, **fields})
+            ignored = set(out.get("ignored_args") or []) & set(fields)
+            unread = out.get("namespaces_unread_count")
+            if label == "N" or base_knows:
+                self.check(
+                    not ignored and unread == 1,
+                    f"{label} reads search.query's named set and counts the name it cannot read",
+                )
+            else:
+                self.check(
+                    ignored == set(fields) and unread is None,
+                    "N-1 serves search.query without the named set and the document filters "
+                    "and names them in ignored_args",
+                )
+        if not base_knows:
+            named = {"query": "rollout notes", "namespaces": [self.ident["namespace"]]}
+            self.check(
+                asyncio.run(self.not_applied(named, "namespaces")),
+                "the Python SDK raises NotAppliedError for the named set N-1 did not apply",
+            )
 
     def agent_turn_prompts_across(self) -> None:
         """A client turn's prompt id is N's: N-1 records a turn that names one without the

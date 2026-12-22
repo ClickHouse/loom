@@ -346,10 +346,13 @@ _ADDRESS_ARGS: Final = frozenset({"operation", "spec", "endpoint", "url"})
 def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict[str, Any]:
     """The arguments of a model's tool call: refused for a tool outside the answer's
     offered set, fixed before any tool result existed, a reused call id, arguments that
-    are no object, and an address argument (`_ADDRESS_ARGS`)."""
+    are no object, and an address argument (`_ADDRESS_ARGS`). A call outside the plan, a
+    tool or an address, is what text a tool returned may have chosen: it ends the answer
+    with `tool_outside_plan`, and nothing is sent for it, as `Tools.call` ends one naming
+    an org or namespace other than the answer's own."""
     if call.name not in offered:
         raise AssistantUpstreamError(
-            "the model requested a tool outside its context", reason="model_failed"
+            "the model requested a tool outside its context", reason="tool_outside_plan"
         )
     if call.id in seen:
         raise AssistantUpstreamError("the model reused a tool call id", reason="model_failed")
@@ -363,7 +366,7 @@ def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict
         ) from e
     if _ADDRESS_ARGS.intersection(arguments):
         raise AssistantUpstreamError(
-            "the model sent an address argument no offered tool takes", reason="model_failed"
+            "the model sent an address argument no offered tool takes", reason="tool_outside_plan"
         )
     seen.add(call.id)
     return arguments

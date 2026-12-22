@@ -170,7 +170,9 @@ class Tools:
     async def call(self, name: str, raw: dict[str, Any], *, origin: str) -> Receipt:
         op = self.operations.get(name)
         if op is None:
-            raise AssistantUpstreamError("this answer cannot call that tool", reason="model_failed")
+            raise AssistantUpstreamError(
+                "this answer cannot call that tool", reason="tool_outside_plan"
+            )
         hidden = {
             "org",
             "namespace",
@@ -178,10 +180,12 @@ class Tools:
             *ASSISTANT_DROPPED_ARGS,
             *ASSISTANT_FORCED_ARGS.get(op.name, {}),
         }
+        # An input the schema does not offer is outside the plan: copied text can name one
+        # as readily as a tool.
         inputs = ASSISTANT_OP_INPUTS.get(op.name, _INPUTS)
         if set(raw) - inputs - (_CONTINUED & op.input_model.model_fields.keys()) - hidden:
             raise AssistantUpstreamError(
-                "a tool requested an input outside its bounded schema", reason="model_failed"
+                "a tool requested an input outside its bounded schema", reason="tool_outside_plan"
             )
         if len(self.receipts) >= settings.assistant_max_tool_calls:
             raise AssistantUpstreamError(
@@ -191,7 +195,7 @@ class Tools:
             k in raw and raw[k] != v for k, v in (("org", self.org), ("namespace", self.namespace))
         ):
             raise AssistantUpstreamError(
-                "a tool cannot change this answer's scope", reason="model_failed"
+                "a tool cannot change this answer's scope", reason="tool_outside_plan"
             )
         args = {k: v for k, v in raw.items() if k not in ASSISTANT_DROPPED_ARGS}
         # Code reads use MCP's configured plane target and existing caller grants.
@@ -203,7 +207,7 @@ class Tools:
         # A list the call left out is sent as an empty one, so the receipt records it.
         if cap_assistant_lists(op.name, args) is not None:
             raise AssistantUpstreamError(
-                "a tool requested an input outside its bounded schema", reason="model_failed"
+                "a tool requested an input outside its bounded schema", reason="tool_outside_plan"
             )
         # A long answer comes back cut to the result bound, with the call that reads on.
         # The bound replaces any `reply_chars` the call names, a `cut.next`'s included,

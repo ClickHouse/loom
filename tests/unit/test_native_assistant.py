@@ -643,12 +643,14 @@ def test_an_assistant_worklist_call_that_names_one_kind_keeps_it(offline: list) 
 def test_an_assistant_worklist_call_that_names_two_kinds_is_refused(offline: list) -> None:
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "r")
-        with pytest.raises(AssistantUpstreamError, match="outside its bounded schema"):
+        with pytest.raises(AssistantUpstreamError, match="outside its bounded schema") as refused:
             await tool.call(
                 "loom_namespace_worklist",
                 {"kinds": ["conflict", "proposal"]},
                 origin="model_tool",
             )
+        # More values than the schema offers: outside the plan, as copied text may ask.
+        assert refused.value.extra["reason"] == "tool_outside_plan"
         assert tool.receipts == []
 
     asyncio.run(scenario())
@@ -838,20 +840,25 @@ def test_model_cannot_expand_the_tool_roster(
                 yield ""
 
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
-    with pytest.raises(AssistantUpstreamError, match="outside"):
+    with pytest.raises(AssistantUpstreamError, match="outside") as refused:
         run()
+    assert refused.value.extra["reason"] == "tool_outside_plan"
     assert len(offline) == 2
 
 
 def test_scope_and_duplicate_queries_refuse_before_dispatch(offline: list) -> None:
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "r")
+        # A write is on no assistant roster: outside the plan, as a tool never offered.
+        with pytest.raises(AssistantUpstreamError, match="cannot call that tool") as refused:
+            await tool.call("loom_memory_set", {"value": "x"}, origin="model_tool")
+        assert refused.value.extra["reason"] == "tool_outside_plan"
         with pytest.raises(AssistantUpstreamError, match="scope") as refused:
             await tool.call(
                 "loom_memory_search", {"query": "x", "org": "other"}, origin="model_tool"
             )
-        # The model asked for another scope: its own fault, never the caller's grant.
-        assert refused.value.extra["reason"] == "model_failed"
+        # The model asked for another scope: outside the plan, never the caller's grant.
+        assert refused.value.extra["reason"] == "tool_outside_plan"
         await tool.call(
             "loom_memory_search", {"query": "  Policy  ", "top_k": 3}, origin="host_context"
         )

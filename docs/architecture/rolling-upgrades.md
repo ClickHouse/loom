@@ -13905,7 +13905,24 @@ in ClickHouse as before.
      `tests/unit/test_account_admin.py` and `tests/unit/test_delegation_page.py` check N's
      side; the mixed-version gate does not check this rule.
 
-622. **The compiler tiers a head's tree calls for** (`tree_producers` in
+622. **Named namespaces, the knowledge options and documents at a record time on
+     `search.query`** (no migration; wire change). N's `search.query` takes
+     `namespaces`, answers `namespaces_unread_count` beside it, and takes
+     `knowledge.search`'s `search_mode`, `lexical_weight`, `narrow_spans`,
+     `collapse_sections`, `session_ids`, `source_classes`, `formats`, `block_types` and
+     `brute_force`. N-1 names them in `ignored_args`, searches its default scope without
+     the document filters and answers no count; the SDKs raise their not-applied error
+     for `namespaces` and the four document filters (`APPLIED_FIELDS`), and none checks
+     the ranking options, which change the order, not what is read. N-1 answers
+     `known_as_of` from memory alone, its coverage naming documents as not read then,
+     where N also searches the addressed namespace's documents; the coverage block says
+     which. A memory page's `cut.next` that names `namespaces`, read by N-1, continues
+     over its default scope, and so does the next page of a listing by date that N
+     parked over a named set, without the document filters; that page's `set_changed`
+     is true when the scope it reads is not the set. Nothing is stored. The
+     mixed-version gate checks the named set and the document filters across both
+     builds (`named_namespaces_across`).
+623. **The compiler tiers a head's tree calls for** (`tree_producers` in
      `code_index_state`; no migration): each of N's writers of `git_head` publishes the
      row before it moves the head to a commit, from that commit's tree in the mirror,
      with a digest of the entry's prefixes and denylist settings, and keeps the entry of
@@ -13933,7 +13950,7 @@ in ClickHouse as before.
      `tests/unit/test_code_coverage_watch.py` checks the ordering N-1 writes in and that a
      delivery N-1 made stands; the mixed-version gate does not check this rule.
 
-623. **The compiler tiers an entry excludes** (`scip_excluded_producers` of an entry in
+624. **The compiler tiers an entry excludes** (`scip_excluded_producers` of an entry in
      `LOOM_CODE_REPOS_JSON`, and `loom.code_repos.scip_excluded_producers`, migration
      `336_code_repo_excluded_producers.sql` and, under the Postgres authority, the same
      column on the repository registry's head, Postgres migration
@@ -13964,7 +13981,7 @@ in ClickHouse as before.
      add's list, the registry read and the copy; the mixed-version gate does not check
      this rule.
 
-624. **A commit that left the branch keeps the index unsettled** (`abandoned_slice` in
+625. **A commit that left the branch keeps the index unsettled** (`abandoned_slice` in
      `code_index_state`; no migration): where N's ingest pass finds the slice cursor of a
      commit it will not resume (the branch moved back to the watermark or past the
      commit, or a watermark reset), it adds that cursor to `abandoned_slice` before it
@@ -14157,6 +14174,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `page_expired` with no hits, and refuses its page of a listing with no word on `query`
   (`search_filters_across`, rule 604; a base build that knows the fields answers as this
   build does);
+- `search.query` over a named set with the document filters is served by this build,
+  which counts the name the caller cannot read in `namespaces_unread_count`; a base
+  build that does not know them names them in `ignored_args`, on which the Python SDK
+  raises `NotAppliedError`, and answers no count (`named_namespaces_across`, rule 622);
 - `cost.summary` grouped by `model` on this build books the ledger row of an op each
   build served, which called no model, under `''`, and splits a row stored with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op,
