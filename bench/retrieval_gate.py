@@ -116,10 +116,12 @@ def arm_values(
     return baseline.get(part, {}).get(arm), treatment.get(part, {}).get(arm)
 
 
-def _as_served(value: Any) -> Any:
+def _as_served(value: Any, arm: str | None = None) -> Any:
     """A knob's or a recorded setting's value with a string stripped, as the server strips
-    `rerank` and `knowledge_search_rerank_default`."""
-    return value.strip() if isinstance(value, str) else value
+    `rerank` and `knowledge_search_rerank_default`; an empty default reranker (`arm`
+    `QUERY_RERANK_SETTING`) is `none`, as the server serves it."""
+    served = value.strip() if isinstance(value, str) else value
+    return "none" if arm == QUERY_RERANK_SETTING and served == "" else served
 
 
 def _sides(baseline: bool, treatment: bool) -> str:
@@ -154,9 +156,10 @@ def unmeasurable(setting: str, report: Mapping[str, Any]) -> str | None:
             " --param rerank"
         )
     if setting in RERANKER_SETTINGS and reranker in ("", "none"):
-        return (
-            "they rerank nothing, and only a reranked search reads it: run each arm with"
-            " --param rerank=NAME"
+        return "they rerank nothing, and only a reranked search reads it: run each arm with" + (
+            " --param rerank naming a builtin reranker"
+            if setting == RERANKER_TIMEOUT_SETTING
+            else " --param rerank=NAME"
         )
     if (
         setting == RERANKER_TIMEOUT_SETTING
@@ -164,9 +167,9 @@ def unmeasurable(setting: str, report: Mapping[str, Any]) -> str | None:
         and not reranker.startswith("builtin:")
     ):
         return (
-            f"their reranker {reranker!r} is an operator endpoint, which may set its own"
-            " timeout_s (rerank_endpoint_options_json), which overrides it and which the"
-            " reports do not record: run each arm with a builtin reranker"
+            f"their reranker {reranker!r} is an operator endpoint, whose own timeout_s, if"
+            " set (rerank_endpoint_options_json), overrides it and is not recorded: run each"
+            " arm with a builtin reranker"
         )
     if setting == REWRITE_SETTING:
         return (
@@ -226,7 +229,7 @@ def check_pair(
         why = f"no recorded {arm_setting}; run again with --setting {arm_setting}"
     if missing:
         raise SystemExit(f"{missing}: {why}")
-    if _as_served(one) == _as_served(other):
+    if _as_served(one, arm_setting) == _as_served(other, arm_setting):
         raise SystemExit(f"the arms do not differ in {arm_field or arm_setting}")
 
 

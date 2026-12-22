@@ -215,6 +215,14 @@ def test_a_setting_pair_runs_under_equal_params_and_records_two_values() -> None
     )
     with pytest.raises(SystemExit, match="search_fusion_rrf_k"):
         gate(base, moved, arm_setting=WEIGHTS)
+    # The server serves an empty default reranker as none, so the two are one arm.
+    setting = "knowledge_search_rerank_default"
+    with pytest.raises(SystemExit, match=f"do not differ in {setting}"):
+        gate(
+            _report(_scores(300, 0.5), params={}, settings={setting: ""}),
+            _report(_scores(300, 0.5), params={}, settings={setting: " none"}),
+            arm_setting=setting,
+        )
     # The server strips the default reranker's name, so a padded copy is the same arm.
     setting = "knowledge_search_rerank_default"
     named, padded = ({setting: "builtin:openai"}, {setting: "builtin:openai "})
@@ -231,6 +239,9 @@ RERANK_NOTHING = "they rerank nothing.*: run each arm with --param rerank=NAME$"
 OPERATOR_ENDPOINT = (
     "'partner-rerank' is an operator endpoint.*: run each arm with a builtin reranker$"
 )
+BUILTIN = "they rerank nothing.*: run each arm with --param rerank naming a builtin reranker$"
+FIELD_ARM = "measure the leg as a field arm, --arm-field rewrite, on a deployment that turns it on$"
+NO_RUN = "so the leg is served off and the run fails: no harness run measures it$"
 
 
 @pytest.mark.parametrize(
@@ -275,10 +286,11 @@ OPERATOR_ENDPOINT = (
             OPERATOR_ENDPOINT,
         ),
         ("knowledge_search_rerank_timeout_s", (8.0, 2.0), {"rerank": "builtin:cohere"}, {}, None),
-        ("search_rewrite_enabled", (False, True), {"rerank": "none"}, {}, "field arm"),
-        ("search_rewrite_enabled", (False, True), {"rewrite": "on"}, {}, "field arm"),
-        ("memory_search_hyde_timeout_s", (5.0, 1.0), {"rerank": "none"}, {}, "no harness run"),
-        ("memory_search_hyde_timeout_s", (5.0, 1.0), {"rewrite": "on"}, {}, "no harness run"),
+        ("knowledge_search_rerank_timeout_s", (8.0, 2.0), {"rerank": "none"}, {}, BUILTIN),
+        ("search_rewrite_enabled", (False, True), {"rerank": "none"}, {}, FIELD_ARM),
+        ("search_rewrite_enabled", (False, True), {"rewrite": "on"}, {}, FIELD_ARM),
+        ("memory_search_hyde_timeout_s", (5.0, 1.0), {"rerank": "none"}, {}, NO_RUN),
+        ("memory_search_hyde_timeout_s", (5.0, 1.0), {"rewrite": "on"}, {}, NO_RUN),
     ],
     ids=[
         "default-sent",
@@ -290,6 +302,7 @@ OPERATOR_ENDPOINT = (
         "timeout-operator-endpoint",
         "timeout-operator-default",
         "timeout-builtin",
+        "timeout-sent-none",
         "rewrite-not-asked",
         "rewrite-asked",
         "hyde-timeout-not-asked",

@@ -562,8 +562,10 @@ def test_an_answer_that_served_a_sent_field_otherwise_fails_the_run(op: Op) -> N
     """Fails when an arm writes a report though the answer's `applied` says the server
     served a field the arm sent otherwise: `rewrite: "on"` on a deployment that turned the
     leg off ran as the baseline. On `search.query` the knowledge section's entries come in
-    the top-level `applied`. An entry for a field the arm did not send, such as `literal`
-    served off under one search mode, is the op's own and passes."""
+    the top-level `applied`. An entry for a field the arm did not send is the op's own and
+    passes: the archived down-rank factor every `knowledge.search` names under its default
+    `lifecycle`, or `literal`, whose default on `search.query` is `auto`, served off under
+    one search mode."""
     queries = [
         {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
     ]
@@ -577,7 +579,16 @@ def test_an_answer_that_served_a_sent_field_otherwise_fails_the_run(op: Op) -> N
     off = answer({"field": "rewrite", "requested": "on", "served": "off"})
     with pytest.raises(SystemExit, match="served .*rewrite.* otherwise than sent"):
         search(lambda path, body: off, "o", "n", queries, {"rewrite": "on"}, op)
-    own = answer({"field": "literal", "requested": "auto", "served": "off"})
+    own = answer(
+        {"field": "literal", "requested": "auto", "served": "off"}
+        if op == "search.query"
+        else {
+            "field": "lifecycle",
+            "requested": "down_rank",
+            "served": 0.5,
+            "setting": "search_archived_down_rank_factor",
+        }
+    )
     report = search(lambda path, body: own, "o", "n", queries, {"search_mode": "semantic"}, op)
     assert report["params"]["search_mode"] == "semantic"
 

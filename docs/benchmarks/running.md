@@ -580,9 +580,10 @@ missing record, a setting arm it knows the two runs cannot measure:
   run each arm on `--op search.query` without `--param rerank`;
 - a reranker's own settings (`knowledge_search_rerank_top`,
   `knowledge_search_rerank_excerpt_chars`, `knowledge_search_rerank_timeout_s`) in runs
-  that rerank nothing: run each arm with `--param rerank=NAME`;
-- `knowledge_search_rerank_timeout_s` under an operator endpoint, which may set its own
-  `timeout_s` that overrides it: run each arm with a builtin reranker;
+  that rerank nothing: run each arm with `--param rerank=NAME`, a builtin reranker for the
+  timeout;
+- `knowledge_search_rerank_timeout_s` under an operator endpoint, whose own `timeout_s`,
+  if set, overrides it and is not recorded: run each arm with a builtin reranker;
 - `search_rewrite_enabled`, which only a request for the rewrite leg reads, while a run
   whose `rewrite: "on"` is served off fails: measure the leg as a field arm
   (`--arm-field rewrite`) on a deployment that turns it on;
