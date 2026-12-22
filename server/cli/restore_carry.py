@@ -1168,21 +1168,24 @@ def _delete_entry(org: str, r: dict[str, Any], proven: bool) -> dict[str, Any]:
     """A tombstone's `memory_delete` entry. A memory.delete_version names the version it
     checked, and removed no later one: a write it did not see is written again above its
     tombstone (`write_fence`). An apply's tombstone stands for the delete it carried, at
-    that delete's version and time: a copy's head of a later one is a rewrite the delete
-    never removed, and a row written after the delete and before the apply is one too.
-    One that is not `proven` says so (`_proofs`)."""
+    that delete's version and time and of the types of the rows it removed
+    (`removed_types`), which its trace names: a copy's head of a later one is a rewrite
+    the delete never removed, a row written after the delete and before the apply is one
+    too, and the tombstone keeps the type of the copy's head. One that is not `proven`
+    says so (`_proofs`)."""
     from server.memory.domain.delete_marks import (
         delete_version_checked,
         restore_carry_delete,
-        restore_carry_deleted_at,
+        restore_carry_removed,
     )
 
     at, trace = r.pop("tombstoned_at"), r.pop("source_trace")
     r["checked"] = delete_version_checked(trace)
     if (carried := restore_carry_delete(trace)) is not None:
         r["version"], r["checked"] = carried
-    if (deleted := restore_carry_deleted_at(trace)) is not None:
-        at = deleted
+    if (removed := restore_carry_removed(trace)) is not None:
+        at, types = removed
+        r["removed_types"] = sorted(types)
     entry = {"kind": "memory_delete", "at": _when(at), "org": org, **r}
     return entry if proven else entry | {"unproven": True}
 
@@ -1267,10 +1270,18 @@ async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[st
     # delete only when a call's row names it: any other is left out, not named unproven.
     entries = []
     for r in page:
-        named = bool(r.pop("named_only", False))
-        proven = _marked(r) or called(r, named)
-        if proven or not named:
+        named_only = bool(r.pop("named_only", False))
+        proven = _marked(r) or called(r, named_only)
+        if proven or not named_only:
             entries.append(_delete_entry(org, r, proven))
+        elif called(r, False):
+            print(
+                f"loom restore-carry: left out the tombstone of {org}/{r['namespace']} "
+                f"{r['memory_id']} v{r['version']}: a redaction replaced its value, and only "
+                "a clear or a call whose row names no row asked for it; delete its key in the "
+                "copy if its writer did",
+                file=sys.stderr,
+            )
     return entries
 
 
@@ -2749,7 +2760,7 @@ def _bound(run: _Apply, e: dict[str, Any], head: Any) -> _Bound | None:
         int(e["version"]),
         e["checked"] is not None,
         to_naive_utc(_at(e["at"])),
-        frozenset({str(e["memory_type"])}),
+        _removed_types(e),
     )
     later = head is not None and head.tombstoned_at is None and int(head.version) > _removed(e)
     if later:
@@ -2917,6 +2928,12 @@ def _sweep(e: dict[str, Any]) -> tuple[str, str, str] | None:
     return (str(e["org"]), str(e["namespace"]), swept.removeprefix(SWEEP_REASON_PREFIX))
 
 
+def _removed_types(e: dict[str, Any]) -> frozenset[str]:
+    """The types of the rows a delete entry removed: its tombstone's, and those an apply's
+    tombstone names, which keeps the type of the copy's head (`_delete_entry`)."""
+    return frozenset({str(e["memory_type"]), *map(str, e.get("removed_types", ()))})
+
+
 def _removed(e: dict[str, Any]) -> int:
     """The newest version a delete entry removed: the one a memory.delete_version
     checked, else every version before its own."""
@@ -2950,7 +2967,7 @@ def _deletes_of_keys(path: Path) -> dict[tuple[str, ...], tuple[datetime, frozen
     for e in _read(path, "memory_delete"):
         if e.get("unproven"):
             continue
-        at, kinds = to_naive_utc(_at(e["at"])), frozenset({str(e["memory_type"])})
+        at, kinds = to_naive_utc(_at(e["at"])), _removed_types(e)
         if (held := deleted.get(key := identity_key(e))) is not None:
             at, kinds = max(at, held[0]), kinds | held[1]
         deleted[key] = (at, kinds)
@@ -2978,15 +2995,16 @@ def _trace(run: _Apply, e: dict[str, Any], copied: int) -> str:
     """The `source_trace` of the tombstone the apply writes for the entry over the copy's
     head at version `copied`: the record's, the delete of its key the record holds that
     removed the newest version, which a later export reads (`_entries`), the time of its
-    last delete of the key, which bounds what the carry retires and which that export
-    names the delete at (`_delete_entry`), and that head, whose text the tombstone holds,
-    which a redaction of it scrubs (`redaction._carried_over`). A later delete of the key
-    is skipped once the first is carried, so its version would be lost."""
+    last delete of the key and the types of the rows its deletes of the key removed, which
+    bound what the carry retires and which that export names the delete by
+    (`_delete_entry`), and that head, whose text the tombstone holds, which a redaction of
+    it scrubs (`redaction._carried_over`). A later delete of the key is skipped once the
+    first is carried, so its version would be lost."""
     from server.memory.domain.delete_marks import restore_carry_trace
     from server.memory.store.rows import identity_key
 
     key = identity_key(e)
-    return restore_carry_trace(run.record, *run.newest[key], copied, run.deleted[key][0])
+    return restore_carry_trace(run.record, *run.newest[key], copied, *run.deleted[key])
 
 
 def _own_tombstone(run: _Apply, e: dict[str, Any], head: Any) -> bool:

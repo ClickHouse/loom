@@ -1206,8 +1206,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   refused the value it served), by the hash of the value it serves. Once a redaction
   replaced the value of such a tombstone, it is a delete only when the audit row of a
   `memory.delete` call names its version, agent and session; a `memory.clear`, or a call
-  of an older build whose row names no answer, does not, and the file leaves it out
-  without a line: delete the key in the copy if its writer did. None of these holds for
+  of an older build whose row names no answer, does not, and the export names such a
+  tombstone on standard error and leaves it out of the file: delete its key in the copy if
+  its writer did. None of these holds for
   the tombstone `memory.move` wrote of the key it moved, whose row names the row it moved to
   (`duplicate_of`) where the version below it names none or another, when that row,
   followed through each later move under the identity it moved in (or, when no row of it

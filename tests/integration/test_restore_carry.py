@@ -150,14 +150,18 @@ def _put_back(ch_sync: Any, org: str, table: str, rows: list[Any], columns: Any)
     client reads a `DateTime` as a naive UTC time and writes a naive one as local time:
     each is marked UTC, so the rows keep their times in any zone. A tombstone goes after
     the rows it replaced, as the store wrote it: one that keeps its row's version, as a
-    chunk's keeps its `created_at`, wins only so, and the backup read them in no order."""
+    chunk's keeps its `created_at`, wins only so, and the backup read them in no order. A
+    second restore of the same rows is no duplicate insert to drop."""
     ch_sync.command(f"DELETE FROM loom.{table} WHERE org = {{o:String}}", parameters={"o": org})
     if rows:
         held = [[_utc(v) for v in r] for r in rows]
         if "tombstoned_at" in columns:
             at = list(columns).index("tombstoned_at")
             held.sort(key=lambda r: r[at] is not None)
-        ch_sync.insert(f"loom.{table}", held, column_names=columns)
+        # A token of its own: a table with a deduplication window drops a block it holds
+        # the hash of, whatever `insert_deduplicate` says.
+        token = {"insert_deduplication_token": uuid.uuid4().hex}
+        ch_sync.insert(f"loom.{table}", held, column_names=columns, settings=token)
 
 
 def _utc(value: Any) -> Any:
@@ -1535,7 +1539,9 @@ async def test_a_decision_delete_carried_over_an_older_head_retires_only_its_wri
     second after the delete keeps its record: the apply closes the deleted writer's
     records below the delete's version only. A copy's head of another type, an episodic
     row the decision replaced, still has the deleted decision's record retired: the apply
-    retires by the types the delete removed, not the head's."""
+    retires by the types the delete removed, not the head's. A record of that applied
+    copy names those types too, and its apply to another restore of the backup retires
+    the record so."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -1563,9 +1569,9 @@ async def test_a_decision_delete_carried_over_an_older_head_retires_only_its_wri
     point = datetime.now(UTC).replace(microsecond=0)
     await asyncio.sleep(1.1)  # the backup starts after the point's second
     episodic = case.startswith("an episodic head")
-    if episodic:
+    if episodic:  # the memory tables before the decision: no row of it is in the copy
         await o.call("memory.set", {**k, "value": "an episode", "memory_type": "episodic"})
-        backup = {"memory": _rows(ch_client, o.org, "memory")}
+        backup = {t: _rows(ch_client, o.org, t) for t in ("memory", "memory_versions")}
     await o.call("decision.record", {"agent": "decider", **fields})
     if not episodic:
         backup = {"memory": _rows(ch_client, o.org, "memory")}
@@ -1613,6 +1619,20 @@ async def test_a_decision_delete_carried_over_an_older_head_retires_only_its_wri
         assert _count(ch_client, active, o.org, k=key) == kept, out
         assert await o.served("-", key, agent="decider") is not apply, out
     assert statuses == ["would issue", "issued", "skipped: deleted in the copy"]
+    if not episodic:
+        return
+    again = tmp_path / "again.jsonl"
+    assert await restore_carry.export(store, again, orgs={o.org}) == 0
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    assert _count(ch_client, active, o.org, k=key) == 1
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(
+            again, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+        )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert _count(ch_client, active, o.org, k=key) == 0, out
 
 
 @pytest.mark.parametrize(

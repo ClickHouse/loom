@@ -422,7 +422,9 @@ async def test_a_carried_tombstone_is_scrubbed_past_other_text(over: int, reache
     from tests.unit.test_profile_redaction import _StatefulLocalCH
 
     org, namespace, agent, user_id, session_id, key = _KEY
-    trace = restore_carry_trace("2026-01-02T00:00:00+00:00", 8, None, over, _CARRIED_AT)
+    trace = restore_carry_trace(
+        "2026-01-02T00:00:00+00:00", 8, None, over, _CARRIED_AT, {"semantic"}
+    )
     tables = ("memory", "memory_versions")
     tombstone = [
         f"INSERT INTO loom.{t} (org, namespace, agent, user_id, session_id, memory_key, "
@@ -431,7 +433,9 @@ async def test_a_carried_tombstone_is_scrubbed_past_other_text(over: int, reache
         f"'semantic', '{SECRET}', '{_MID}', '0', 7, toDateTime(1700000000), '{trace}')"
         for t in tables
     ]
-    written = restore_carry_trace("2026-01-02T00:00:00+00:00", 8, None, 1, _CARRIED_AT)
+    written = restore_carry_trace(
+        "2026-01-02T00:00:00+00:00", 8, None, 1, _CARRIED_AT, {"semantic"}
+    )
     tombstone += [
         f"INSERT INTO loom.{t} (org, namespace, agent, user_id, session_id, memory_key, "
         "memory_type, value, memory_id, content_sha256, version, source_trace) "

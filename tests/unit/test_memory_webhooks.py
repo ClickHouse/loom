@@ -753,7 +753,9 @@ async def test_a_carried_delete_retires_by_the_types_it_removed_under_a_head_of_
     monkeypatch.setattr(set_chunks, "tombstone_row_chunks", done)
     monkeypatch.setattr(set_chunks, "copy_heads_chunks", done)
     deleted = datetime(2026, 1, 2)
-    trace = restore_carry_trace("2026-01-03T00:00:00+00:00", 30, None, 10, deleted)
+    trace = restore_carry_trace(
+        "2026-01-03T00:00:00+00:00", 30, None, 10, deleted, {"procedural", "decision"}
+    )
     head = _memory_row("k", version=31, memory_type="semantic", source_trace=trace)
     await handlers.retire_tombstoned(head, before=deleted, types={"procedural", "decision"})
     assert closed == [("decision", 30)] and runs == [deleted]

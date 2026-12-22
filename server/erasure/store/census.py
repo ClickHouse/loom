@@ -1880,7 +1880,7 @@ def step_owners(scope_type: str, *, clickhouse: bool = False) -> dict[str, tuple
     with `clickhouse`, the ClickHouse authority's alone, under either authority."""
     out: dict[str, list[str]] = {}
     for s in _CENSUS:
-        if not s.counted_in(scope_type):
+        if not s.counted_in(scope_type) or (clickhouse and s.pg_only):
             continue
         step = s.owner(scope_type)
         if step is not None:
