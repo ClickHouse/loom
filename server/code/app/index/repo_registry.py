@@ -78,13 +78,23 @@ def _slug(text: str) -> str:
     return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", text.lower())).strip("-")
 
 
-def namespace_for(repo: str, branch: str) -> str:
+def namespace_for(repo: str, branch: str, stem: str = "") -> str:
     """``code-<name>`` for the repository's main line, ``code-<name>-<branch>``
     otherwise — the shape the operator's entries already use
-    (code-clickhouse, code-clickhouse-26-8)."""
-    name = _slug(repo.rsplit("/", 1)[-1])
+    (code-clickhouse, code-clickhouse-26-8). `stem`, when given, is the name in place of
+    the repository's last path segment."""
+    name = stem or _slug(repo.rsplit("/", 1)[-1])
     ns = f"code-{name}" if branch in ("master", "main") else f"code-{name}-{_slug(branch)}"
     return ns[:_NS_MAX].rstrip("-")
+
+
+def inherited_stem(src: RepoConfig) -> str:
+    """The stem a branch added from `src` takes: the entry's own when it gives the entry's
+    own namespace, else none. An older build's upsert leaves the stem of a retired row on
+    the entry that takes its place, and a stem that names another namespace is not this
+    entry's."""
+    own = namespace_for(src.repo, src.git_branch, src.name_stem) == src.namespace
+    return src.name_stem if own else ""
 
 
 def _named(readable: str, *identity: str) -> str:
@@ -217,6 +227,7 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         # A branch added from the page copies the vectors of the namespace it came from.
         embed_reuse_from=str(r.get("base_namespace") or ""),
         indexer=_indexer_of(r),
+        name_stem=str(r.get("name_stem") or ""),
         **_indexing(r),
     )
 
@@ -434,6 +445,7 @@ async def insert_entry(
     git_proxy_identity: str = "",
     base_namespace: str = "",
     indexer: str = "local",
+    name_stem: str = "",
     columns: Mapping[str, Any] | None = None,
     ch: Any | None = None,
 ) -> None:
@@ -463,6 +475,7 @@ async def insert_entry(
             "git_proxy_identity": git_proxy_identity,
             "base_namespace": base_namespace,
             "indexer": indexer,
+            "name_stem": name_stem,
             "created_by": created_by,
             "active": True,
             "created_at": now,

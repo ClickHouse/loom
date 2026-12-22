@@ -26,6 +26,7 @@ import pytest
 from server.auth import alias_rows, aliases, authz, revocation, scim, scim_people
 from server.auth.alias_rows import AliasClaim
 from server.auth.reader_identity import ReaderIdentity
+from server.code.app import repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
 from server.core import ch, control_state, grant_cache, idempotency
@@ -388,6 +389,49 @@ async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
         await read()
 
 
+class _AddStopped(Exception):
+    pass
+
+
+async def _repo_add_registry_read(client: _SettingsRecorder) -> None:
+    """The registry read an add of a repository makes under its claim, whose snapshot decides
+    whether the repository is already indexed. The add is stopped at its next check."""
+
+    @asynccontextmanager
+    async def claim(org: str, namespace: str) -> AsyncIterator[None]:
+        yield
+
+    async def taken(org: str, namespace: str) -> bool:
+        raise _AddStopped
+
+    read = repo_registry.read_registry
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(repo_admin, "account_change", claim)
+        patch.setattr(repo_admin, "_namespace_taken", taken)
+        patch.setattr(repo_admin, "current_caller", lambda: ("ada", None))
+        patch.setattr(repo_admin.reg, "read_registry", lambda: read(client))
+        patch.setattr(repo_registry, "set_registry_repos", lambda *_: None)
+        patch.setattr(repo_registry, "_LOADED_AT", repo_registry._LOADED_AT)
+        patch.setattr(repo_registry.settings, "code_self_service_enabled", True)
+        patch.setattr(repo_registry.pg, "enabled", lambda: False)
+        patch.setattr(repo_admin.code_repos, "configured_repos", lambda: [])
+        with pytest.raises(_AddStopped):
+            await repo_admin._register(
+                org="acme",
+                namespace="code-x",
+                repo="o/x",
+                git_remote="https://github.com/o/x",
+                provider="github",
+                branch="main",
+                classification="standard",
+                join_policy="open",
+                github_token="",
+                path_prefixes=[],
+                exclude=[],
+                remote_head="abc",
+            )
+
+
 async def _withheld_sources(client: _SettingsRecorder) -> None:
     """The withhold cards of a namespace, which decide whether a native source's documents
     are left out of every read."""
@@ -487,6 +531,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme", ["ada", "ada@example.com"], c
     ),
     "org deletion count": _org_deletion_count,
+    "repository add registry read": _repo_add_registry_read,
     "provisioning decision": _provisioning_decision,
     "scim deactivation check": _scim_deactivation,
     "revocation refresh": lambda c: revocation.refresh(),

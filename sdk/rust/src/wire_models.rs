@@ -23990,6 +23990,12 @@ pub struct CodeRepoAddInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub name: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub join_policy: Option<CodeRepoAddInputJoinPolicy>,
     #[serde(
         default,
@@ -24082,6 +24088,7 @@ impl CodeRepoAddInput {
             org: None,
             repo: repo.into(),
             branch: None,
+            name: None,
             join_policy: None,
             classification: None,
             access_token: None,
@@ -24105,6 +24112,10 @@ impl CodeRepoAddInput {
     }
     pub fn branch(mut self, branch: impl Into<String>) -> Self {
         self.branch = Some(branch.into());
+        self
+    }
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
         self
     }
     pub fn join_policy(mut self, join_policy: CodeRepoAddInputJoinPolicy) -> Self {
