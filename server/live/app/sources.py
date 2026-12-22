@@ -34,7 +34,7 @@ import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import asdict, replace
-from typing import Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from server.auth import authz
 from server.auth.context import current_auth, principal_of
@@ -95,6 +95,9 @@ from server.observability import degradations, metrics
 from server.operations import read_projection
 from server.operations.base import Role
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 log = logging.getLogger(__name__)
 
@@ -469,14 +472,12 @@ def _needs_secret(a: EngineAdapter, c: Candidate) -> bool:
     return c.credential_mode != "obo" and a.needs_secret(c)
 
 
-def _key_opens(sealed: str) -> bool:
-    """Whether an `obo` source's sealed credential opens as the key its grants are signed
-    with."""
+def _opened_key(sealed: str) -> Ed25519PrivateKey | None:
+    """The key an `obo` source's sealed credential opens as; None when it does not."""
     try:
-        hop_grant.private_key(unseal(CREDENTIAL_PURPOSE, sealed, warn=False))
+        return registrations.signing_key(sealed)
     except ValueError:
-        return False
-    return True
+        return None
 
 
 def _signing_key_pair(kept: SourceRow | None, candidate: Candidate) -> tuple[str, Candidate]:
@@ -485,14 +486,15 @@ def _signing_key_pair(kept: SourceRow | None, candidate: Candidate) -> tuple[str
     still opens, else a new key pair. An upstream the key was not pinned for gets a key of
     its own, so a grant it is sent never verifies where the source connected before."""
     options = json.loads(candidate.engine_json or "{}")
+    sealed = ""
     if (
         kept is not None
         and kept.credential_mode == "obo"
         and checklist.upstream(kept) == checklist.upstream(candidate)
-        and _key_opens(kept.credential_enc)
     ):
-        public = json.loads(kept.engine_json or "{}").get(PUBLIC_KEY_FIELD)
         sealed = kept.credential_enc
+    if (key := _opened_key(sealed)) is not None:
+        public = hop_grant.public_pem(key.public_key())
     else:
         private, public = hop_grant.new_key()
         sealed = seal(CREDENTIAL_PURPOSE, private)
@@ -679,7 +681,7 @@ async def _rechecked(a: EngineAdapter, head: SourceRow) -> tuple[list[CheckResul
     needed = _needs_secret(a, c)
     secret = unseal(CREDENTIAL_PURPOSE, head.credential_enc) if needed else ""
     if (needed and not secret) or (
-        c.credential_mode == "obo" and not _key_opens(head.credential_enc)
+        c.credential_mode == "obo" and _opened_key(head.credential_enc) is None
     ):
         return [checks.result("login", False, detail=checks.CREDENTIAL_UNOPENED)], "", ""
     try:

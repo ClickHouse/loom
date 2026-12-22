@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from pydantic import BaseModel, ConfigDict, Field
 
+from server.live.domain.model import LegFailure
 from server.settings import settings
 
 # The longest a grant lives.
@@ -120,11 +121,15 @@ def private_key(pem: str) -> Ed25519PrivateKey:
 
 def issue(claims: HopGrantClaims, *, key: Ed25519PrivateKey) -> str:
     """`claims` signed with `key`. ValueError for a lifetime outside 1 to
-    `MAX_HOP_GRANT_S` seconds. Every claim's bound keeps the grant within the byte
-    bound `verify` holds."""
+    `MAX_HOP_GRANT_S` seconds, or for a grant past the byte bound `verify` holds: a
+    claim's bound counts characters, and the grant's JSON writes each one beyond ASCII as
+    an escape of 6 or 12 bytes."""
     if not 1 <= claims.exp - claims.iat <= MAX_HOP_GRANT_S:
         raise ValueError(f"a grant lives 1 to {MAX_HOP_GRANT_S} seconds")
-    return jwt.encode(claims.model_dump(), key, algorithm=_ALGORITHM)
+    signed = jwt.encode(claims.model_dump(), key, algorithm=_ALGORITHM)
+    if len(signed) > _MAX_GRANT_BYTES:
+        raise ValueError(f"a grant is at most {_MAX_GRANT_BYTES} bytes")
+    return signed
 
 
 def verify(token: str, *, key: Ed25519PublicKey, issuer: str, audience: str) -> HopGrantClaims:
@@ -155,7 +160,9 @@ def verify(token: str, *, key: Ed25519PublicKey, issuer: str, audience: str) -> 
 class Signer:
     """Signs a new grant for each request one leg sends: its own `jti`, and a lifetime that
     ends with the leg's deadline, within 1 to `MAX_HOP_GRANT_S` seconds. Past the deadline
-    it signs none: TimeoutError, as for a runner the broker cuts there."""
+    it signs none: TimeoutError, as for a runner the broker cuts there. Claims no grant
+    can carry, such as a long handle beyond ASCII, end the leg `unavailable` with no
+    breaker verdict: the upstream was never asked."""
 
     key: Ed25519PrivateKey = field(repr=False)
     aud: str
@@ -173,19 +180,22 @@ class Signer:
         if left <= 0:
             raise TimeoutError("the leg's deadline has passed: no grant is signed")
         now = int(time.time())
-        return issue(
-            HopGrantClaims(
-                iss=issuer(),
-                aud=self.aud,
-                iat=now,
-                exp=now + min(MAX_HOP_GRANT_S, max(1, int(left))),
-                jti=secrets.token_hex(16),
-                org=self.org,
-                person=self.person,
-                bot=self.bot,
-                audience=self.audience,
-                operation=self.operation,
-                request_id=self.request_id,
-            ),
-            key=self.key,
-        )
+        try:
+            return issue(
+                HopGrantClaims(
+                    iss=issuer(),
+                    aud=self.aud,
+                    iat=now,
+                    exp=now + min(MAX_HOP_GRANT_S, max(1, int(left))),
+                    jti=secrets.token_hex(16),
+                    org=self.org,
+                    person=self.person,
+                    bot=self.bot,
+                    audience=self.audience,
+                    operation=self.operation,
+                    request_id=self.request_id,
+                ),
+                key=self.key,
+            )
+        except ValueError:
+            raise LegFailure("unavailable", None, breaker=False) from None

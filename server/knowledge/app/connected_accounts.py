@@ -199,6 +199,7 @@ def _primary(auth: AuthInfo | None) -> AuthInfo:
 
 async def own_subject(auth: AuthInfo | None) -> tuple[str, str]:
     subject = signed_in_subject(auth)
+    # `subject` is '' with no token or issue time: both are tested again to narrow types.
     if auth is None or auth.issued_at is None or not subject:
         raise no_own_session()
     if auth.expires_at is not None and auth.expires_at <= time.time():

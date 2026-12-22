@@ -24,7 +24,7 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from server.auth import machines
 from server.core import lease_writes, leases
@@ -32,7 +32,9 @@ from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms
 from server.core.errors import OverloadedError
 from server.core.hosts import vet_host_addresses
+from server.core.secrets_at_rest import unseal
 from server.core.ttl_cache import MISS, TtlCache
+from server.live.domain import hop_grant
 from server.live.domain.model import (
     LegFailure,
     Limits,
@@ -43,8 +45,12 @@ from server.live.domain.model import (
     instant,
 )
 from server.live.store import sources, specs
+from server.live.store.sources import CREDENTIAL_PURPOSE
 from server.memory.app.provenance import writer_actor
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +130,12 @@ async def sealed_key(reg: Registration) -> str:
     """The sealed key an `obo` registration's grants are signed with: the broker's read of
     the row `reg` was resolved from, refused as `leg_row` refuses."""
     return (await _resolved(reg)).credential_enc
+
+
+def signing_key(sealed: str) -> Ed25519PrivateKey:
+    """The key an `obo` registration's sealed credential holds, which its grants are
+    signed with; ValueError when it does not open as one, '' included."""
+    return hop_grant.private_key(unseal(CREDENTIAL_PURPOSE, sealed, warn=False))
 
 
 async def _resolved(reg: Registration) -> SourceRow:

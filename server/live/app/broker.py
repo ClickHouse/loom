@@ -89,7 +89,6 @@ from server.core.datetimes import utc_now
 from server.core.diagnostics import codes_only
 from server.core.logging_config import request_id_var
 from server.core.read_envelope import LegState
-from server.core.secrets_at_rest import unseal
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.core.upstream_budget import Declared
@@ -119,7 +118,6 @@ from server.live.domain.model import (
     Registration,
 )
 from server.live.store import audit_reads
-from server.live.store.sources import CREDENTIAL_PURPOSE
 from server.memory.app.provenance import writer_actor
 from server.observability import audit, metrics, otel
 from server.operations.base import Role
@@ -928,7 +926,7 @@ async def _signing_key(reg: Registration) -> Ed25519PrivateKey:
         log.warning("live leg %s: its row could not be read: %s", reg.source_id, type(e).__name__)
         raise LegFailure("unavailable", None) from None
     try:
-        return hop_grant.private_key(unseal(CREDENTIAL_PURPOSE, sealed, warn=False))
+        return registrations.signing_key(sealed)
     except ValueError:
         log.warning("live leg %s: its key could not be read", reg.source_id)
         raise LegFailure("unavailable", "credential") from None

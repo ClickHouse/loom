@@ -404,7 +404,11 @@ under, so an email spelling of the owner is the owner. A person's own sign-in se
 the one token `reader_identity.signed_in_subject` names, the line
 `connected_accounts.own_subject` holds for a connected account's other readers: a token
 with no sign-in session, one a person minted, one reading as its creator (such as an
-assistant's answer token), a bot's and one reading as another user are not.
+assistant's answer token), a bot's and one reading as another user are not. It is wider
+than `sessions.is_primary_session`, which an act only the person may take requires, such
+as connecting an account: it admits a third-party client's sign-in session and a token
+made from a session (`parents`), as connected search does, so such a client runs
+`connected` legs as the owner and `obo` legs with no bot.
 
 | Mode              | Runs for                                                                             | Skipped otherwise                                                                                                                                                                                        |
 | ----------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -428,8 +432,11 @@ An `obo` leg's runner sends its upstream a grant as its only bearer
 (`server/live/domain/hop_grant.py`): an EdDSA JWT signed with the registration's own
 Ed25519 key, made for each request the runner sends (`LegContext.hop_grant()`), and never
 stored, cached or logged. It never carries a Loom token, and none is made past the leg's
-deadline: the call raises `TimeoutError`, which ends the leg `cut_off: deadline`. Its
-claims:
+deadline: the call raises `TimeoutError`, which ends the leg `cut_off: deadline`. Nor is
+one made past 4,096 bytes: a claim's bound counts characters, and the grant's JSON writes
+each one beyond ASCII as an escape, so a long login handle beyond ASCII can pass it. The
+leg then reads `unavailable`, sends nothing and leaves the source's breaker alone, since
+the cause is the person's claims, not the upstream. Its claims:
 
 | Claim        | Value                                                                     |
 | ------------ | ------------------------------------------------------------------------- |

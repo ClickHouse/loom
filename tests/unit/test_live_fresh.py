@@ -914,11 +914,12 @@ async def test_a_connected_source_under_an_audience_reads_not_permitted(
     assert got == FreshUnavailable(reason="not_permitted") and upstream.calls == 0
 
 
-async def test_the_owner_acting_through_a_bot_reads_not_permitted(
+async def test_a_leg_the_broker_skips_with_owner_reads_not_permitted(
     upstream: _Upstream, connected: KnowledgeSource
 ) -> None:
-    """The owner check passes, but the broker runs a connected leg only in the owner's own
-    session: the leg it skips with `owner` reads `not_permitted`."""
+    """A leg the broker skips with `owner` reads `not_permitted` and sends nothing. The
+    owner's session paired with a strict reach for a bot only scripts that skip: a real
+    acting-for token is refused by `own_subject` before the broker runs."""
     with _signed_in("alice@example.com"), request_work.bind(request_work.begin()):
         got = await _verify(
             _mirrored_item(), reader="alice@example.com", mode="strict", bot="sa:helper"

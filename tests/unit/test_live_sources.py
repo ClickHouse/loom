@@ -1711,6 +1711,11 @@ async def test_an_obo_source_holds_the_key_its_grants_are_signed_with(
     again = await handlers.handle_add(_add(limits={"max_series": 7}))
     assert store.rows[-1]["credential_enc"] == added["credential_enc"]
     assert again.hop_grant_public_key == public
+    # The kept public half is read from the key, never from the stored options.
+    store.rows[-1]["engine_json"] = "{}"
+    again = await handlers.handle_add(_add(limits={"max_series": 8}))
+    assert store.rows[-1]["credential_enc"] == added["credential_enc"]
+    assert again.hop_grant_public_key == public
     # An add after a remove makes a new key.
     await handlers.handle_remove(_remove(apply=True))
     await handlers.handle_add(_first(credential_mode="obo", credential=None))

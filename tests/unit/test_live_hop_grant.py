@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives import serialization
 
 from server.live.domain import hop_grant
 from server.live.domain.hop_grant import HopGrantClaims, HopGrantRefused
+from server.live.domain.model import LegFailure
 from tests.unit.clock_fake import ManualClock
 
 ISSUER = "urn:loom:loom"
@@ -131,9 +132,10 @@ def test_a_grant_signed_by_another_key_or_issuer_is_refused(key_pair: tuple[Any,
             _verify(junk, public)
 
 
-def test_a_grant_with_every_field_at_its_bound_fits_its_byte_bound(
+def test_a_grant_fits_its_byte_bound_or_is_never_signed(
     key_pair: tuple[Any, Any],
 ) -> None:
+    key, public = key_pair
     widest = _claims(
         iss="i" * 255,
         aud="a" * 512,
@@ -144,8 +146,16 @@ def test_a_grant_with_every_field_at_its_bound_fits_its_byte_bound(
         operation="x" * 200,
         request_id="r" * 64,
     )
-    token = hop_grant.issue(widest, key=key_pair[0])
+    token = hop_grant.issue(widest, key=key)
     assert len(token.encode()) <= 4096
+    # A handle beyond ASCII reads back as sent.
+    named = _claims(person="zoë", audience="user:zoë")
+    assert _verify(hop_grant.issue(named, key=key), public).person == "zoë"
+    # Its JSON writes each such character as a 6 or 12 byte escape: a long handle passes
+    # the byte bound within its character bound, and no grant is signed.
+    for wide in ("é", "\N{GRINNING FACE}"):
+        with pytest.raises(ValueError):
+            hop_grant.issue(widest.model_copy(update={"person": wide * 320}), key=key)
 
 
 def test_the_lifetime_bound_is_the_source_workers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -187,6 +197,29 @@ def test_a_signer_draws_a_new_jti_and_ends_with_the_legs_deadline(
     for left_s in (0.0, -3.0):
         with pytest.raises(TimeoutError):
             signer(left_s)()
+
+
+def test_a_signer_ends_a_grant_it_cannot_make_with_no_breaker_verdict(
+    key_pair: tuple[Any, Any],
+) -> None:
+    sign = hop_grant.Signer(
+        key=key_pair[0],
+        aud=AUDIENCE,
+        org="acme",
+        person="é" * 320,
+        bot="",
+        audience="user:" + "é" * 315,
+        operation="events@d/recent",
+        request_id="req-1",
+        deadline=time.monotonic() + 10,
+    )
+    with pytest.raises(LegFailure) as refused:
+        sign()
+    assert (refused.value.state, refused.value.reason, refused.value.breaker) == (
+        "unavailable",
+        None,
+        False,
+    )
 
 
 # A PEM private key's armor, split so the repository's secret scan reads no key block.
