@@ -313,7 +313,7 @@ def test_the_doctor_override_read_close_preserves_unhandled_native_failure(
     wrappers, monkeypatch, first_class
 ):
     from server.cli import doctor
-    from server.core import pg_profile, settings_overrides
+    from server.core import pg_profile, runtime_overrides
     from server.settings import settings
 
     first = first_class("diagnostic")
@@ -324,7 +324,7 @@ def test_the_doctor_override_read_close_preserves_unhandled_native_failure(
 
     monkeypatch.setattr(settings, "ch_host", "inert")
     monkeypatch.setattr(pg_profile, "check_configured", _nothing)
-    monkeypatch.setattr(settings_overrides, "refresh", fail)
+    monkeypatch.setattr(runtime_overrides, "load", fail)
     with pytest.raises(first_class) as caught:
         doctor._doctor_overrides()
     assert caught.value is first
