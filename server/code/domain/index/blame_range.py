@@ -707,6 +707,21 @@ def sha_text(value: Any) -> str:
     return str(value or "").rstrip("\x00")
 
 
+_GIT_SHA = re.compile(r"[0-9a-f]{7,64}")
+
+
+def git_sha(v: str) -> str:
+    """A commit id on the wire: empty, or 7..64 hex characters (a SHA-1 or
+    SHA-256 object name, full or abbreviated), lower-cased. These values
+    reach `git` as revision arguments — at once, or later from the index
+    state they are stored in — where anything else could be read as an
+    option (`--output=<path>` makes `git log` write a file)."""
+    sha = v.strip().lower()
+    if sha and not _GIT_SHA.fullmatch(sha):
+        raise ValueError("must be a commit sha: 7..64 hex characters")
+    return sha
+
+
 def unix_of(value: Any) -> int:
     if isinstance(value, datetime):
         dt = value if value.tzinfo else value.replace(tzinfo=UTC)

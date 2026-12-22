@@ -10,7 +10,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from server.code.api.models_common import _CodeIdentity, _git_sha
+from server.code.api.models_common import _CodeIdentity
+from server.code.domain.index.blame_range import git_sha
 from server.operations.reply_shape import ReplyResume
 
 # ============================================================
@@ -80,7 +81,7 @@ class CodeScipIngestInput(_CodeIdentity):
     @field_validator("commit_sha", "base_sha")
     @classmethod
     def _commit_shas(cls, v: str) -> str:
-        return _git_sha(v)
+        return git_sha(v)
 
     @field_validator("batch_id")
     @classmethod
@@ -135,7 +136,7 @@ class CodeReindexInput(_CodeIdentity):
     @field_validator("git_head")
     @classmethod
     def _git_head_sha(cls, v: str) -> str:
-        return _git_sha(v)
+        return git_sha(v)
 
 
 class CodeReindexOutput(BaseModel):

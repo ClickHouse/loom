@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pydantic
 
 from server.code.app.index.entry_lock import EntryLockLost, EntryLockUnavailable, OrderUnread
-from server.code.domain.index.blame_range import sha_text
+from server.code.domain.index.blame_range import git_sha, sha_text
 from server.code.domain.index.compiler_tiers import (
     CLOCK_MARGIN,
     INDEXED_AT_TIERS,
@@ -280,9 +280,8 @@ def _decode(parts: Sequence[ScipPart], producer: str, commit: str) -> ScipDelta:
     apply writes a row (`PartsOfAnotherCommit`). Either may spell the commit by a prefix of
     the other: the delta's commit is then the longer, which the watermark moves to and
     whose ancestry decides whether the batch is late. The parts' commit is a commit id by
-    the rule the record's is (`_git_sha`), or the watermark would hold a value no build
+    the rule the record's is (`git_sha`), or the watermark would hold a value no build
     can take as its base."""
-    from server.code.api.models_common import _git_sha
     from server.code.app.index.scip_delta import UPLOAD_DELTA_VERSIONS, ScipDelta
 
     payload = "".join(str(p["payload"]) for p in parts)
@@ -300,7 +299,7 @@ def _decode(parts: Sequence[ScipPart], producer: str, commit: str) -> ScipDelta:
     if delta.delta_version not in UPLOAD_DELTA_VERSIONS:
         raise ValidationError(f"unsupported delta_version {delta.delta_version}")
     try:
-        named = _git_sha(delta.commit)
+        named = git_sha(delta.commit)
     except ValueError as e:
         raise ValidationError(
             "the batch's parts name a commit that is not 7..64 hex characters"

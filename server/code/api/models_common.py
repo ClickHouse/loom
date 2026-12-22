@@ -4,7 +4,6 @@ and the serializer helpers that keep a disclosure off the wire until it fired.
 
 from __future__ import annotations
 
-import re
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
@@ -191,21 +190,6 @@ def _trim_namespaces(v: list[str]) -> list[str]:
         if ns not in out:
             out.append(ns)
     return out
-
-
-_GIT_SHA = re.compile(r"[0-9a-f]{7,64}")
-
-
-def _git_sha(v: str) -> str:
-    """A commit id on the wire: empty, or 7..64 hex characters (a SHA-1 or
-    SHA-256 object name, full or abbreviated), lower-cased. These values
-    reach `git` as revision arguments — at once, or later from the index
-    state they are stored in — where anything else could be read as an
-    option (`--output=<path>` makes `git log` write a file)."""
-    sha = v.strip().lower()
-    if sha and not _GIT_SHA.fullmatch(sha):
-        raise ValueError("must be a commit sha: 7..64 hex characters")
-    return sha
 
 
 def _lead_namespaces(namespace: str, namespaces: list[str]) -> list[str]:

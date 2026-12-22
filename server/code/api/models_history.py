@@ -20,11 +20,11 @@ from pydantic import (
 from server.code.api.models_common import (
     CodeDecisionRef,
     _CodeIdentity,
-    _git_sha,
     _NamedNamespace,
     _trim_namespaces,
 )
 from server.code.domain import pr_reviews
+from server.code.domain.index.blame_range import git_sha
 from server.code.domain.index.remote import RepoReference
 from server.code.domain.index.symbol_history import PR_WINDOW
 from server.core.content_tag import CONTENT
@@ -157,7 +157,7 @@ class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, PerItemInput, Audienc
     @field_validator("bad_sha")
     @classmethod
     def _bad_sha_is_a_sha(cls, v: str) -> str:
-        return _git_sha(v)
+        return git_sha(v)
 
 
 class CodeBisectCandidatesOutput(AudienceEcho):
