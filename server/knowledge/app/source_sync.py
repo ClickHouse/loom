@@ -169,6 +169,7 @@ from server.core.errors import (
 )
 from server.core.hashing import sha256_text
 from server.core.pg_lease import PublicationPending
+from server.core.secrets_at_rest import SealingUnavailable
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.identity.app import namespace_classification
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
@@ -230,6 +231,7 @@ from server.knowledge.domain.source_rules import Fetched, RulesUnreadable, recor
 from server.knowledge.domain.sources import (
     BUDGET_UNAVAILABLE,
     CHECKS_HELD_RECORDED,
+    CREDENTIAL_UNAVAILABLE,
     CUT_DOCUMENTS,
     CUT_RATE_LIMITED,
     CUT_READER_BOUND,
@@ -239,6 +241,7 @@ from server.knowledge.domain.sources import (
     GDRIVE_MIME_TYPES,
     GDRIVE_ROLLING_MIGRATION,
     LAST_OK_AT,
+    SEALING_UNAVAILABLE,
     SYNC_WORKER_ACTOR,
     TURN_LEASE_TTL_S,
     UPSTREAM_DISABLED,
@@ -1568,6 +1571,10 @@ async def _kind_turn(
         turn.block(b)  # nothing listed, fetched, written or retired
     except SourceGone:
         raise
+    except SealingUnavailable:
+        # The deployment's key manager, not the source: the tally counts it.
+        turn = TurnResult()
+        turn.fail(CREDENTIAL_UNAVAILABLE, SEALING_UNAVAILABLE)
     except Exception as e:  # noqa: BLE001 — recorded as the source's failed turn
         if not _mirrored(src):
             log.warning("knowledge_source_sync: %s failed: %s", _cursor_of(src), e)

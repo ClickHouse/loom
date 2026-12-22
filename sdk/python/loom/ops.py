@@ -8352,6 +8352,7 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 # of each `entries` item is written `entries[].<name>`.
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "audit.list": {"document": "", "document_day": "", "document_source": "", "reply_offset": ""},
+    "code.bisect_candidates": {"page": ""},
     "code.review_brief": {"order": "", "reply_offset": ""},
     "code.repo.set_documents": {
         "auto_anchor_exclude": "",
@@ -8369,7 +8370,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "conversation.search": {"page": ""},
     "cost.summary": {"measures": "", "reply_offset": ""},
-    "decision.precedents": {"namespaces": ""},
+    "decision.precedents": {"namespaces": "", "page": ""},
     "decision.record": {"depends_on": "", "supersedes": ""},
     "erasure.list": {"person_email": "", "reply_offset": ""},
     "facts.traverse": {"closure": "", "reply_offset": ""},
@@ -8433,6 +8434,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "deletion_lag_action": "contract",
         "reads_as": "reads_as",
     },
+    "knowledge.source.list_org": {"kinds": "", "states": ""},
     "knowledge.add": {
         "change_note": "",
         "decisions": "",
@@ -8543,6 +8545,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "replaces": "",
     },
     "memory.export_evidence": {"own": "own", "reply_offset": ""},
+    "memory.demonstrate": {"page": ""},
     "memory.for_file": {"include_documents": "", "reply_offset": ""},
     "memory.search": {"exclude_tags": "", "since": "", "tags_every": "", "until": ""},
     "memory.search_trace": {"exclude_tags": "", "tags_every": "", "reply_offset": ""},
@@ -8550,6 +8553,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.set_from_messages": {"source_class": ""},
     "namespace.worklist": {"upstream_key": "", "reply_offset": ""},
     "ops.capabilities": {"cursor": ""},
+    "procedure.match": {"page": ""},
     "run.active": {"my_repos": "", "pr_number": "", "reply_offset": ""},
     "search.query": {
         "block_types": "",
@@ -9754,6 +9758,7 @@ class CodeBisectCandidatesInput(TypedDict, total=False):
     rescan: NotRequired[bool]
     limit: NotRequired[int]
     marks: NotRequired[bool]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -9784,6 +9789,7 @@ class CodeBisectCandidatesBody(TypedDict, total=False):
     rescan: NotRequired[bool]
     limit: NotRequired[int]
     marks: NotRequired[bool]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -17091,6 +17097,7 @@ class DecisionPrecedentsInput(TypedDict, total=False):
     top_k: NotRequired[int]
     with_outcome_only: NotRequired[bool]
     namespaces: NotRequired[list[str]]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -17104,6 +17111,7 @@ class DecisionPrecedentsBody(TypedDict, total=False):
     top_k: NotRequired[int]
     with_outcome_only: NotRequired[bool]
     namespaces: NotRequired[list[str]]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -24909,6 +24917,9 @@ class KnowledgeSourceSync(TypedDict, total=False):
     disabled: NotRequired[Optional["KnowledgeSourceDisabled"]]
     probe: NotRequired[Optional["ProbeOut"]]
     failed_counts: NotRequired[Optional["FailedCountsOut"]]
+    health: NotRequired[Optional[Literal["current", "behind", "not_syncing", "paused", "unknown"]]]
+    last_success_age_s: NotRequired[Optional[int]]
+    lag_bound_s: NotRequired[Optional[int]]
     cut_reason: NotRequired[str]
     pending_extract: NotRequired[int]
     last_extracted_at: NotRequired[str]
@@ -25228,6 +25239,10 @@ class KnowledgeSourceListOrgInput(TypedDict, total=False):
     rows: NotRequired[Literal["synced", "live"]]
     page_size: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    states: NotRequired[
+        Optional[list[Literal["current", "behind", "not_syncing", "paused", "unknown"]]]
+    ]
+    kinds: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeSourceListOrgBody(TypedDict, total=False):
@@ -25237,6 +25252,10 @@ class KnowledgeSourceListOrgBody(TypedDict, total=False):
     rows: NotRequired[Literal["synced", "live"]]
     page_size: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    states: NotRequired[
+        Optional[list[Literal["current", "behind", "not_syncing", "paused", "unknown"]]]
+    ]
+    kinds: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeSourceListOrgOutput(TypedDict, total=False):
@@ -25250,6 +25269,7 @@ class KnowledgeSourceListOrgOutput(TypedDict, total=False):
     sources: NotRequired[list["OrgSourceRow"]]
     live: NotRequired[list["OrgLiveRow"]]
     next: NotRequired[Optional["NextCall"]]
+    totals: NotRequired[Optional["OrgSourceTotals"]]
     sync_concurrency: NotRequired[Optional[int]]
 
 
@@ -25267,6 +25287,8 @@ class OrgSourceRow(TypedDict, total=False):
     status: NotRequired[str]
     disabled: NotRequired[Optional["KnowledgeSourceDisabled"]]
     dependency_hold: NotRequired[Optional["DependencyHoldOut"]]
+    probe: NotRequired[Optional["ProbeOut"]]
+    last_success_age_s: NotRequired[Optional[int]]
 
 
 class OrgLiveRow(TypedDict, total=False):
@@ -25277,6 +25299,13 @@ class OrgLiveRow(TypedDict, total=False):
     opened_at: NotRequired[Optional[str]]
     outcomes_24h: NotRequired[dict[str, int]]
     org_cap: NotRequired[int]
+
+
+class OrgSourceTotals(TypedDict, total=False):
+    "The sources of every page of the caller's scope together, whatever the filters."
+
+    sources: NotRequired[int]
+    failing: NotRequired[int]
 
 
 class KnowledgeSourceLiveInput(TypedDict, total=False):
@@ -30241,6 +30270,7 @@ class MemoryDemonstrateInput(TypedDict, total=False):
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     min_margin: NotRequired[float]
     max_block_chars: NotRequired[int]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -30256,6 +30286,7 @@ class MemoryDemonstrateBody(TypedDict, total=False):
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     min_margin: NotRequired[float]
     max_block_chars: NotRequired[int]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -30725,6 +30756,7 @@ class MemoryForFileHit(TypedDict, total=False):
     supersedes_kind: NotRequired[Literal["rule", "decision", ""]]
     matched_files: NotRequired[list[str]]
     source_resource_id: NotRequired[str]
+    source_class: NotRequired[str]
     verification: NotRequired[Literal["human", "process", "stale", "none"]]
     code_state: NotRequired[
         Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
@@ -38277,6 +38309,7 @@ class ProcedureMatchInput(TypedDict, total=False):
     tool_boost: NotRequired[float]
     utility_weight: NotRequired[Optional[float]]
     goal: NotRequired[Optional[str]]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -38298,6 +38331,7 @@ class ProcedureMatchBody(TypedDict, total=False):
     tool_boost: NotRequired[float]
     utility_weight: NotRequired[Optional[float]]
     goal: NotRequired[Optional[str]]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 

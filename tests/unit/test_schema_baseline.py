@@ -419,7 +419,8 @@ def test_the_journal_files() -> None:
         "341_live_catalog_lines_gate.sql",
         "342_ingestion_failure_class_route_format.sql",
         "343_upstream_disabled_gate.sql",
-        "344_code_chunk_members.sql",
+        "344_audit_keys.sql",
+        "345_code_chunk_members.sql",
     ]
 
 

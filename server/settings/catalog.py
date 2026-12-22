@@ -108,6 +108,13 @@ class AssistantSettings(BaseModel):
     # Seconds a completed answer's turn key keeps refusing a repeat of its question, at
     # most the idempotency store's 24 h row lifetime, so its marker expires with the row.
     assistant_turn_key_window_s: Annotated[int, LIVE] = Field(default=3600, ge=60, le=86400)
+    # Characters of the source catalogue in a corpus answer's system block; past it, item
+    # descriptions, then item names, then counts and dates are left out, and a line says so.
+    assistant_catalog_chars: Annotated[int, LIVE] = Field(default=12000, ge=1000, le=64000)
+    # Characters of the namespace guide in a corpus answer's system block, its heading and
+    # fence included, cut at a line break with a note when longer; 0, or a bound too small
+    # to hold the heading and the fence, leaves the guide out.
+    assistant_guide_chars: Annotated[int, LIVE] = Field(default=8000, ge=0, le=32000)
     # The online answer judge's input token budget, which its fingerprint names
     # (`answer_judge.fingerprint_in_force`).
     answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(
@@ -490,20 +497,38 @@ class AuthSettings(BaseModel):
             )
         return self
 
-    # The root secret, and the one secret a deployment carries: it signs tokens
-    # as kid `default` and seals every stored credential and every signing key
-    # in loom.signing_keys (`loom signing-key rotate` adds those). Required when
-    # auth is on. The default is the checked-in DEV secret anyone can mint
-    # with: a deployment with auth on refuses to start with it, except the
-    # `make dev` stack (`loom doctor` warns everywhere else). A non-loopback bind
-    # refuses an HMAC secret under 32 bytes or an RSA key under 2048 bits.
+    # The signing root: it signs tokens as kid `default`, and seals stored
+    # credentials and signing keys only while no sealing root seals them
+    # (LOOM_SEALING_SECRET). Required when auth is on. The default is the
+    # checked-in DEV secret anyone can mint with: a deployment with auth on
+    # refuses to start with it, except the `make dev` stack (`loom doctor` warns
+    # everywhere else). A non-loopback bind refuses an HMAC secret under 32 bytes
+    # or an RSA key under 2048 bits.
     jwt_secret: str = DEV_JWT_SECRET
-    # The root secret LOOM_JWT_SECRET replaced, while a rotation is under way:
-    # credentials and signing keys sealed under it still open (tokens it signed
-    # as kid `default` do not verify: a leaked root mints nothing). `loom
-    # secrets reseal` rewrites the stored ones under the new root; then remove
-    # this. "" = none.
+    # The signing root LOOM_JWT_SECRET replaced, while a rotation is under way:
+    # values sealed under it still open (tokens it signed as kid `default` do not
+    # verify: a leaked root mints nothing). `loom secrets reseal` rewrites the
+    # stored ones under the current seal root; then remove this. "" = none.
     jwt_secret_previous: str = ""
+    # The sealing root: once every replica runs this release's migration, every
+    # stored credential, signing key and the audit key is sealed under it instead
+    # of LOOM_JWT_SECRET, so a leaked signing root opens nothing stored. At least
+    # 32 bytes, different from LOOM_JWT_SECRET and LOOM_JWT_SECRET_PREVIOUS
+    # (readiness refuses otherwise). Set this or LOOM_SEALING_KMS_KEY. "" =
+    # values stay sealed under LOOM_JWT_SECRET in this release; the next release
+    # refuses to start with auth on and no sealing root.
+    sealing_secret: str = ""
+    # The sealing root LOOM_SEALING_SECRET replaced, while `loom secrets reseal`
+    # moves values off it; then remove it. Set alone, it opens values and seals
+    # none: the first roll of a new root. "" = none.
+    sealing_secret_previous: str = ""
+    # The sealing root wrapped by an external key manager; LOOM_SEALING_KMS_COMMAND
+    # unwraps it at start. "" = none.
+    sealing_kms_key: str = ""
+    # JSON array: the argv that unwraps LOOM_SEALING_KMS_KEY, which it reads on
+    # stdin, writing the root to stdout and exiting 0. Run once per process, then
+    # on a backoff after a failure. "" = none.
+    sealing_kms_command: Annotated[str, JsonArray] = ""
     # Seconds between re-reads of loom.signing_keys in every process (at least
     # 1); `loom signing-key rotate` waits out two of the slowest process's.
     jwt_keyring_refresh_seconds: float = Field(default=30.0, ge=1.0)

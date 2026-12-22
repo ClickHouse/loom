@@ -252,16 +252,19 @@ word and an exact text, whole or not.
 **Over MCP.** A toolset decides which fields a tool lists
 ([toolsets](../reference/mcp.md#toolsets)):
 
-| Toolset                        | Tool                    | Lists                                                              |
-| ------------------------------ | ----------------------- | ------------------------------------------------------------------ |
-| `assistant`, `all`, `readonly` | `loom_knowledge_search` | Every field of the table above                                     |
-| `assistant`, `all`, `readonly` | `loom_knowledge_list`   | `since`, `until`, `tags`, `uri_prefix`, `order`, `cursor`          |
-| `core`, `all`, `readonly`      | `loom_search`           | `tags`, `tags_every`, `exclude_tags`, `since`, `until`, `contains` |
-| `tasks`                        | `loom_search`           | `tags`, `since`, `until`, `contains`                               |
-| `coding`                       | `loom_search`           | `tags`, `contains`                                                 |
+| Toolset                        | Tool                    | Lists                                                                                |
+| ------------------------------ | ----------------------- | ------------------------------------------------------------------------------------ |
+| `assistant`, `all`, `readonly` | `loom_knowledge_search` | Every field of the table above                                                       |
+| `assistant`, `all`, `readonly` | `loom_knowledge_list`   | `since`, `until`, `tags`, `uri_prefix`, `order`, `cursor`                            |
+| `assistant`                    | `loom_search`           | `tags`, `tags_every`, `exclude_tags`, `since`, `until`, `order`, `match`, `contains` |
+| `core`, `all`, `readonly`      | `loom_search`           | `tags`, `tags_every`, `exclude_tags`, `since`, `until`, `contains`                   |
+| `tasks`                        | `loom_search`           | `tags`, `since`, `until`, `contains`                                                 |
+| `coding`                       | `loom_search`           | `tags`, `contains`                                                                   |
 
-On every toolset but `assistant`, an agent reaches the other fields through `loom_op`,
-which takes the operation and its arguments:
+On `assistant`, `loom_search` reads only the connection's default namespace
+([the assistant toolset](../reference/mcp.md#the-assistant-toolset)). On every toolset
+but `assistant`, an agent reaches the other fields through `loom_op`, which takes the
+operation and its arguments:
 
 ```json
 {

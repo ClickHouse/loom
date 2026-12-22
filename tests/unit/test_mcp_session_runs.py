@@ -340,7 +340,7 @@ def test_a_call_with_no_session_carries_no_label(ledger: _Ledger) -> None:
 
 def test_an_assistant_call_carries_no_session_label() -> None:
     """An assistant call opens no session run: its reads are filed under its answer."""
-    from server.transport.assistant_call import set_answer_run, set_assistant_call
+    from server.observability.assistant_call import set_answer_run, set_assistant_call
 
     async def _run() -> tuple[str, str]:
         set_assistant_call(True)

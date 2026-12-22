@@ -578,6 +578,82 @@ async def test_the_org_page_reads_in_order_within_the_scope(
     assert await _ch_count(ch, "loom.knowledge_sources", org) == 0
 
 
+async def test_the_org_totals_and_kinds_read_within_the_scope(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`knowledge.source.list_org`'s totals count the sources of every page in the caller's
+    scope, and as failing only a source every reader of its namespace sees whose own
+    registration's sync head failed: not a mirrored or a worker's source, nor a head written
+    for an earlier source under the name. Its kinds filter reads the kind a row shows, `mcp`
+    for any worker marker."""
+    org = unique_org("sources-pg")
+    # (namespace, name, kind, the registry row's change, the head's status)
+    rows = [
+        ("team-a", "served", "gdrive", "", "failed"),
+        ("team-a", "mirrored", "gdrive", "access = 'mirrored'", "failed"),
+        ("team-a", "worker", "gdrive", "credential_mode = 'worker'", "failed"),
+        ("team-a", "again", "slack", "", "failed"),
+        ("team-a", "fine", "slack", "", "ok"),
+        ("team-b", "board", "gdrive", "", "auth_failed"),
+        ("priv", "secret", "gdrive", "", "failed"),
+        ("gone", "old", "gdrive", "", "failed"),
+    ]
+    synced = T0.replace(tzinfo=UTC)
+    follow = [{"type": "follow", "include": [], "exclude": []}]
+    for n, (ns, name, kind, change, status) in enumerate(rows, start=1):
+        src = _source(org, namespace=ns, name=name, kind=kind, source_id=_id(n))
+        await sources.insert_source(
+            dataclasses.replace(src, items=follow) if kind == "slack" else src, ch=ch
+        )
+        if change:
+            await pg.execute(
+                f"UPDATE loom.knowledge_sources SET {change} "
+                "WHERE org = $1 AND namespace = $2 AND name = $3",
+                org,
+                ns,
+                name,
+            )
+        # "again"'s head was written for an earlier registration of the name.
+        head = _id(99) if name == "again" else _id(n)
+        await _heads(org, [(name, head, status, synced, None)], namespace=ns)
+    await pg.execute(
+        "INSERT INTO loom.namespaces (org, namespace, active) "
+        "VALUES ($1, 'team-a', true), ($1, 'gone', false)",
+        org,
+    )
+    await _copied_sync_rows()
+
+    async def hides(org: str) -> list[str]:
+        return ["priv"]
+
+    monkeypatch.setattr("server.auth.context.restricted_namespaces_hidden_from", hides)
+    every = await every_namespace_scope(org)
+    named = OrgScopeFilter(
+        accessible=True,
+        where=" AND namespace IN {ns_list:Array(String)}",
+        params={"ns_list": ["priv", "team-b"]},
+    )
+    assert await sources.org_sources_totals(org, every, ch=ch) == sources.OrgTotals(6, 2)
+    assert await sources.org_sources_totals(org, named, ch=ch) == sources.OrgTotals(2, 2)
+
+    async def kinds(scope: Any, *wanted: str) -> Any:
+        found = await sources.org_sources_page(org, scope, ("", ""), limit=10, kinds=wanted, ch=ch)
+        return [(s.namespace, s.name) for s in found]
+
+    assert await kinds(every, "mcp") == [("team-a", "worker")]
+    assert await kinds(every, "gdrive") == [
+        ("team-a", "mirrored"),
+        ("team-a", "served"),
+        ("team-b", "board"),
+    ]
+    assert await kinds(every, "slack", "mcp") == [
+        ("team-a", "again"),
+        ("team-a", "fine"),
+        ("team-a", "worker"),
+    ]
+    assert await kinds(named, "gdrive") == [("priv", "secret"), ("team-b", "board")]
+
+
 async def test_the_waiting_read_takes_each_served_source_s_oldest_wait_past_the_cutoff(
     ch: Any,
 ) -> None:

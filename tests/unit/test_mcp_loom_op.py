@@ -566,15 +566,15 @@ def test_the_description_stays_small() -> None:
 
 
 @pytest.mark.parametrize(
-    "toolset",
-    ["core", "coding", "atomic", "tasks", "tracker", "readonly", "all", "context", "core+context"],
+    "toolset", ["core", "coding", "atomic", "tasks", "tracker", "readonly", "all"]
 )
 def test_loom_op_text_is_built_for_its_listing(
     toolset: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The listed text is the one built for this listing: every op it names,
     the example call's included, is one the listing does not show and loom_op
-    routes on it."""
+    routes on it. A listing with a `context` part has its own text
+    (tests/unit/test_context_descriptions.py)."""
     monkeypatch.setattr(settings, "mcp_code_tools", True)
     tools = asyncio.run(_tools_descriptor(toolset=toolset))
     names = {d["name"] for d in tools}
@@ -591,7 +591,7 @@ def test_loom_op_text_is_built_for_its_listing(
     for op in named:
         assert OPERATIONS_BY_NAME[op].mcp_tool_name not in names, (toolset, op)
         assert mcp_op.reachable(OPERATIONS_BY_NAME[op], toolset), (toolset, op)
-    assert ("Run a Loom read op" in text) == (toolset in ("readonly", "context"))
+    assert ("Run a Loom read op" in text) == (toolset == "readonly")
     # both examples are reads that `all` and `readonly` list as tools
     expected = {"all": set(), "readonly": set()}.get(toolset, {"memory.evidence", "memory.digests"})
     assert named - {"memory.related"} == expected, toolset

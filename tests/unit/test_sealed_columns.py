@@ -109,13 +109,17 @@ def test_a_postgres_head_entry_carries_no_clickhouse_filter() -> None:
 
 
 def test_a_value_kept_for_no_use_is_out_of_the_inventory_alone() -> None:
-    """A retired signing key and a replaced model configuration keep their sealed value: the
-    inventory and its hourly count read the rows in force alone, so a rotation clears an
-    overdue mark, while the reseal reads every row."""
+    """A retired signing or audit key and a replaced model configuration keep their sealed
+    value: the inventory and its hourly count read the rows in force alone, so a rotation
+    clears an overdue mark, while the reseal reads every row."""
     from server.identity.store import credentials as store
 
     held = [e for e in (*STORED, *STORED_PG) if e.in_force]
-    assert {e.table for e in held} == {"loom.signing_keys", "loom.provider_configuration"}
+    assert {e.table for e in held} == {
+        "loom.signing_keys",
+        "loom.audit_keys",
+        "loom.provider_configuration",
+    }
     for entry in held:
         sql = (
             store._pg_statement(entry, org=False, after=False, values=False)
@@ -144,14 +148,17 @@ async def test_the_reseal_reads_past_the_rows_in_force(monkeypatch: pytest.Monke
         async def insert(self, table: str, rows: list[Any], settings: Any = None) -> None:
             raise AssertionError("a dry run writes nothing")
 
+    # The tables resealed row by row under their own leases are other tests' to read: the
+    # audit key's among them (test_audit_keys.py).
+    scanned = {e.table for e in STORED if e.in_force} - {"loom.audit_keys"}
+
     async def by_rows(table: str, *_: Any, **__: Any) -> tuple[int, list[str]] | None:
-        # The tables resealed row by row under their own leases are other tests' to read.
-        return None if table in {e.table for e in STORED if e.in_force} else (0, [])
+        return None if table in scanned else (0, [])
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(cli, "_reseal_registry", by_rows)
     await cli.reseal_all(_CH(), dry_run=True)  # type: ignore[arg-type]
-    for entry in (e for e in STORED if e.in_force):
+    for entry in (e for e in STORED if e.in_force and e.table in scanned):
         read = [q for q in sent if f"FROM {entry.table} FINAL WHERE {entry.column} != ''" in q]
         assert read and not any(entry.in_force in q for q in read), _label(entry)
 
@@ -171,18 +178,23 @@ async def test_the_reseal_reads_past_the_rows_in_force(monkeypatch: pytest.Monke
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 async def test_the_deployment_entries_list_the_values_in_force() -> None:
-    """On the real statements: the signing key in force and not the retired one, and of two
-    saves of the model configuration the committed one, not the replaced or pending save."""
+    """On the real statements: the signing and audit keys in force and not the retired ones
+    (an audit key in its grace still holds its private half), and of two saves of the model
+    configuration the committed one, not the replaced or pending save."""
     from server.identity.store import credentials as store
 
     head = "gAAAAABpAAAA" + "x" * 20
     local = LocalCH(
         ddl("signing_keys"),
+        ddl("audit_keys"),
         ddl("provider_configuration"),
         "INSERT INTO loom.signing_keys (kid, algorithm, sealed_key, activate_at, retired_at) "
         f"VALUES ('k-new', 'RS256', '{head}', '2026-01-01 00:00:00', NULL), "
         f"('k-old', 'RS256', '{head}', '2025-01-01 00:00:00', '2026-01-01 00:00:00'), "
         f"('default', 'HS256', '{head}', '2025-01-01 00:00:00', NULL)",
+        "INSERT INTO loom.audit_keys (kid, sealed_private, public_key, activate_at, retired_at) "
+        f"VALUES ('a-new', '{head}', 'p', '2026-01-01 00:00:00', NULL), "
+        f"('a-old', '{head}', 'p', '2025-01-01 00:00:00', '2026-01-01 00:00:00')",
         "INSERT INTO loom.provider_configuration (config_id, state, envelope, version) VALUES "
         f"('00000000-0000-4000-8000-000000000001', 'active', '{head}', 1), "
         f"('00000000-0000-4000-8000-000000000002', 'active', '{head}', 2), "
@@ -190,13 +202,14 @@ async def test_the_deployment_entries_list_the_values_in_force() -> None:
     )
     found = {}
     for entry in STORED:
-        if entry.listed and entry.kind in ("signing_key", "model_provider"):
+        if entry.listed and entry.kind in ("signing_key", "audit_key", "model_provider"):
             page = await store.entry_page(
                 store.Source(entry, False), org=None, after=None, limit=10, ch=local
             )
             found[entry.kind] = [r["key"] for r in page]
     assert found == {
         "signing_key": [("k-new",)],
+        "audit_key": [("a-new",)],
         "model_provider": [("00000000-0000-4000-8000-000000000002",)],
     }
 

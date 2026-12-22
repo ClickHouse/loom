@@ -71,6 +71,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "document_blobs": ("builder", "test_document_object_store.py"),
     "runtime_overrides": ("builder", "test_runtime_overrides.py"),
     "signing_keys": ("builder", "test_signing_keyring.py"),
+    "audit_keys": ("builder", "test_audit_keys.py"),
     "carry_acks": ("builder", "test_rmt_carry.py"),
     "storage_authority": ("builder", "test_pg_authority.py"),
     "retention_restamps": ("builder", "test_retention_recalc.py"),

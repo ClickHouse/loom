@@ -2923,6 +2923,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("reply_offset", ""),
         ],
     ),
+    ("code.bisect_candidates", &[("page", "")]),
     ("code.review_brief", &[("order", ""), ("reply_offset", "")]),
     (
         "code.repo.set_documents",
@@ -2946,7 +2947,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("conversation.search", &[("page", "")]),
     ("cost.summary", &[("measures", ""), ("reply_offset", "")]),
-    ("decision.precedents", &[("namespaces", "")]),
+    ("decision.precedents", &[("namespaces", ""), ("page", "")]),
     ("decision.record", &[("depends_on", ""), ("supersedes", "")]),
     (
         "erasure.list",
@@ -3040,6 +3041,10 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("deletion_lag_action", "contract"),
             ("reads_as", "reads_as"),
         ],
+    ),
+    (
+        "knowledge.source.list_org",
+        &[("kinds", ""), ("states", "")],
     ),
     (
         "knowledge.add",
@@ -3199,6 +3204,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "memory.export_evidence",
         &[("own", "own"), ("reply_offset", "")],
     ),
+    ("memory.demonstrate", &[("page", "")]),
     (
         "memory.for_file",
         &[("include_documents", ""), ("reply_offset", "")],
@@ -3227,6 +3233,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[("upstream_key", ""), ("reply_offset", "")],
     ),
     ("ops.capabilities", &[("cursor", "")]),
+    ("procedure.match", &[("page", "")]),
     (
         "run.active",
         &[("my_repos", ""), ("pr_number", ""), ("reply_offset", "")],
@@ -15998,6 +16005,12 @@ pub struct CodeBisectCandidatesInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub page: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -16034,6 +16047,7 @@ impl CodeBisectCandidatesInput {
             rescan: None,
             limit: None,
             marks: None,
+            page: None,
             include_per_item: None,
         }
     }
@@ -16139,6 +16153,10 @@ impl CodeBisectCandidatesInput {
     }
     pub fn marks(mut self, marks: bool) -> Self {
         self.marks = Some(marks);
+        self
+    }
+    pub fn page(mut self, page: impl Into<String>) -> Self {
+        self.page = Some(page.into());
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -40895,6 +40913,12 @@ pub struct DecisionPrecedentsInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub page: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -40911,6 +40935,7 @@ impl DecisionPrecedentsInput {
             top_k: None,
             with_outcome_only: None,
             namespaces: None,
+            page: None,
             include_per_item: None,
         }
     }
@@ -40948,6 +40973,10 @@ impl DecisionPrecedentsInput {
     }
     pub fn namespaces(mut self, namespaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.namespaces = Some(namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn page(mut self, page: impl Into<String>) -> Self {
+        self.page = Some(page.into());
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -63396,6 +63425,21 @@ pub struct FailedCountsOut {
     pub queued: Integer,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceSyncHealth {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "behind")]
+    Behind,
+    #[serde(rename = "not_syncing")]
+    NotSyncing,
+    #[serde(rename = "paused")]
+    Paused,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceSync {
@@ -63525,6 +63569,12 @@ pub struct KnowledgeSourceSync {
     pub probe: Option<ProbeOut>,
     #[serde(default = "default_knowledge_source_sync_failed_counts")]
     pub failed_counts: Option<FailedCountsOut>,
+    #[serde(default = "default_knowledge_source_sync_health")]
+    pub health: Option<KnowledgeSourceSyncHealth>,
+    #[serde(default = "default_knowledge_source_sync_last_success_age_s")]
+    pub last_success_age_s: Option<Integer>,
+    #[serde(default = "default_knowledge_source_sync_lag_bound_s")]
+    pub lag_bound_s: Option<Integer>,
     #[serde(default = "default_knowledge_source_sync_cut_reason")]
     pub cut_reason: String,
     #[serde(default = "default_knowledge_source_sync_pending_extract")]
@@ -64428,6 +64478,10 @@ pub struct OrgSourceRow {
     pub disabled: Option<KnowledgeSourceDisabled>,
     #[serde(default = "default_org_source_row_dependency_hold")]
     pub dependency_hold: Option<DependencyHoldOut>,
+    #[serde(default = "default_org_source_row_probe")]
+    pub probe: Option<ProbeOut>,
+    #[serde(default = "default_org_source_row_last_success_age_s")]
+    pub last_success_age_s: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64458,6 +64512,15 @@ pub struct OrgLiveRow {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct OrgSourceTotals {
+    #[serde(default = "default_org_source_totals_sources")]
+    pub sources: Integer,
+    #[serde(default = "default_org_source_totals_failing")]
+    pub failing: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SourceListOrgOutput {
     #[serde(default = "default_source_list_org_output_coverage")]
     pub coverage: Option<Coverage>,
@@ -64479,6 +64542,8 @@ pub struct SourceListOrgOutput {
     pub live: Vec<OrgLiveRow>,
     #[serde(default = "default_source_list_org_output_next")]
     pub next: Option<NextCall>,
+    #[serde(default = "default_source_list_org_output_totals")]
+    pub totals: Option<OrgSourceTotals>,
     #[serde(default = "default_source_list_org_output_sync_concurrency")]
     pub sync_concurrency: Option<Integer>,
 }
@@ -64490,6 +64555,21 @@ pub enum SourceListOrgInputRows {
     Synced,
     #[serde(rename = "live")]
     Live,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SourceListOrgInputStatesItem {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "behind")]
+    Behind,
+    #[serde(rename = "not_syncing")]
+    NotSyncing,
+    #[serde(rename = "paused")]
+    Paused,
+    #[serde(rename = "unknown")]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64519,6 +64599,18 @@ pub struct SourceListOrgInput {
         deserialize_with = "present_nullable"
     )]
     pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub states: Option<Option<Vec<SourceListOrgInputStatesItem>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub kinds: Option<Option<Vec<String>>>,
 }
 impl Default for SourceListOrgInput {
     fn default() -> Self {
@@ -64532,6 +64624,8 @@ impl SourceListOrgInput {
             rows: None,
             page_size: None,
             cursor: None,
+            states: None,
+            kinds: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -64552,6 +64646,22 @@ impl SourceListOrgInput {
     }
     pub fn cursor_null(mut self) -> Self {
         self.cursor = Some(None);
+        self
+    }
+    pub fn states(mut self, states: Vec<SourceListOrgInputStatesItem>) -> Self {
+        self.states = Some(Some(states));
+        self
+    }
+    pub fn states_null(mut self) -> Self {
+        self.states = Some(None);
+        self
+    }
+    pub fn kinds(mut self, kinds: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.kinds = Some(Some(kinds.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn kinds_null(mut self) -> Self {
+        self.kinds = Some(None);
         self
     }
     pub async fn send(
@@ -84003,6 +84113,12 @@ pub struct MemoryDemonstrateInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub page: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -84021,6 +84137,7 @@ impl MemoryDemonstrateInput {
             namespace_scope: None,
             min_margin: None,
             max_block_chars: None,
+            page: None,
             include_per_item: None,
         }
     }
@@ -84069,6 +84186,10 @@ impl MemoryDemonstrateInput {
     }
     pub fn max_block_chars(mut self, max_block_chars: impl Into<Integer>) -> Self {
         self.max_block_chars = Some(max_block_chars.into());
+        self
+    }
+    pub fn page(mut self, page: impl Into<String>) -> Self {
+        self.page = Some(page.into());
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -85499,6 +85620,8 @@ pub struct MemoryForFileHit {
     pub matched_files: Vec<String>,
     #[serde(default = "default_memory_for_file_hit_source_resource_id")]
     pub source_resource_id: String,
+    #[serde(default = "default_memory_for_file_hit_source_class")]
+    pub source_class: String,
     #[serde(default = "default_memory_for_file_hit_verification")]
     pub verification: MemoryForFileHitVerification,
     #[serde(default = "default_memory_for_file_hit_code_state")]
@@ -114070,6 +114193,12 @@ pub struct ProcedureMatchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub page: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -114094,6 +114223,7 @@ impl ProcedureMatchInput {
             tool_boost: None,
             utility_weight: None,
             goal: None,
+            page: None,
             include_per_item: None,
         }
     }
@@ -114174,6 +114304,10 @@ impl ProcedureMatchInput {
     }
     pub fn goal_null(mut self) -> Self {
         self.goal = Some(None);
+        self
+    }
+    pub fn page(mut self, page: impl Into<String>) -> Self {
+        self.page = Some(page.into());
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -143842,6 +143976,15 @@ fn default_failed_counts_out_queued() -> Integer {
 fn default_knowledge_source_sync_failed_counts() -> Option<FailedCountsOut> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_sync_health() -> Option<KnowledgeSourceSyncHealth> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_sync_last_success_age_s() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_sync_lag_bound_s() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_sync_cut_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -143864,7 +144007,7 @@ fn default_knowledge_source_sync_extract_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -144267,7 +144410,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
@@ -144497,6 +144640,12 @@ fn default_org_source_row_disabled() -> Option<KnowledgeSourceDisabled> {
 fn default_org_source_row_dependency_hold() -> Option<DependencyHoldOut> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_org_source_row_probe() -> Option<ProbeOut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_source_row_last_success_age_s() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_source_list_org_output_sources() -> Vec<OrgSourceRow> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -144513,6 +144662,15 @@ fn default_source_list_org_output_live() -> Vec<OrgLiveRow> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_source_list_org_output_next() -> Option<NextCall> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_source_totals_sources() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_org_source_totals_failing() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_source_list_org_output_totals() -> Option<OrgSourceTotals> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_source_list_org_output_sync_concurrency() -> Option<Integer> {
@@ -146979,6 +147137,9 @@ fn default_memory_for_file_hit_matched_files() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_for_file_hit_source_resource_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_for_file_hit_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_for_file_hit_verification() -> MemoryForFileHitVerification {
