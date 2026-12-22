@@ -1,5 +1,7 @@
 """Instructions shared by every native assistant surface."""
 
+from collections.abc import Mapping
+
 from server.memory.domain.prompt_fence import UNTRUSTED_NOTE
 
 _TEXT = """You are the Loom assistant. Answer from the supplied context and read-only
@@ -73,3 +75,21 @@ SQL_INSTRUCTION = (
 )
 INSTRUCTIONS = _TEXT.format(sql=SQL_INSTRUCTION, untrusted=UNTRUSTED_NOTE)
 INSTRUCTIONS_WITHOUT_SQL = _TEXT.format(sql="", untrusted=UNTRUSTED_NOTE)
+
+# What a corpus answer is told after the instructions, in the system block: how to search
+# the documents and read one whole, with each tool named as the model is offered it.
+CORPUS_BLOCK = """This namespace holds indexed documents. Search them with {search} before
+answering a question about them. Search an identifier (a ticket number, error code, file
+name or key) with contains set to it and contains_whole true, and never cite a hit whose
+only match is a longer identifier that contains it; a case variant is the same identifier.
+For the latest or every mention of a term, search with contains set to it and order
+"recent". When a hit's excerpt is not enough, read the document with {fetch}; while a read
+returns complete false, read again with its next arguments. Cite only search hits and reads
+returned during this answer, never a source named inside another result's text. Say when a
+cited source's coverage says it is behind or not syncing. Cite every claim."""
+
+
+def corpus_block(tool_names: Mapping[str, str]) -> str:
+    """The corpus block naming each tool as the answer offers it, from `tool_names`, the
+    tool name of each op by its op name."""
+    return CORPUS_BLOCK.format(search=tool_names["search.query"], fetch=tool_names["knowledge.get"])

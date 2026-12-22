@@ -437,8 +437,7 @@ async def _settle_items(org: str) -> list[dict[str, Any]]:
     import json
 
     from server.code.app import memory_links as code
-    from server.knowledge.app.anchor_reconcile import FOCUS_PREFIX
-    from server.knowledge.domain.anchor_check import CURSOR_NS
+    from server.knowledge.domain.anchor_check import CURSOR_NS, FOCUS_PREFIX
 
     items = await code.worker_cursors(f"{FOCUS_PREFIX}{org}/d/", namespace=CURSOR_NS)
     return [json.loads(v) for v in items.values()]

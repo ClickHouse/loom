@@ -320,6 +320,35 @@ async def test_a_platform_admin_sees_a_bot_keys_every_role(world: dict[str, Any]
     assert ("signing_key", "") in _kinds(deployment)
 
 
+@pytest.mark.parametrize(
+    ("opens", "state", "root"),
+    [("none", "unavailable", None), ("none", "ready", "none"), ("jwt", "unavailable", "jwt")],
+)
+async def test_a_value_no_held_root_opens_while_the_key_manager_is_down_has_no_root(
+    world: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    opens: str,
+    state: str,
+    root: str | None,
+) -> None:
+    """While the key manager has not unwrapped the sealing root, a value no other root opens
+    may be under it: it is listed with no root, never as one that does not open, which would
+    ask an admin to enter it again during an outage."""
+    _as(world, "platform")
+    monkeypatch.setattr(handler, "sealed_root", lambda purpose, enc, keys=None: opens)
+    monkeypatch.setattr(handler, "sealing_state", lambda: (state, False))
+    out = await _list()
+    sealed = [
+        c for c in out.credentials if c.kind in ("source", "tracker_source") and c.held_by == "loom"
+    ]
+    assert {c.kind for c in sealed} == {"source", "tracker_source"}
+    assert {c.root for c in sealed} == {root}
+    (signing,) = [
+        c for c in (await _list(scope="deployment")).credentials if c.kind == "signing_key"
+    ]
+    assert signing.root == root
+
+
 async def test_the_deployment_and_another_org_need_a_platform_admin(world: dict[str, Any]) -> None:
     _as(world, "org_admin")
     with pytest.raises(AuthInsufficientError, match="platform admin"):
