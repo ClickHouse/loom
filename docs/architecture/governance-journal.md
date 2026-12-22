@@ -165,7 +165,12 @@ the purge's path and held to `knowledge.blob_gc`'s tables by the strict-guard ca
 pass (`document_purge.purge_page`, whose table is a loop variable) and the turn-map delete
 the pass shares with a move's take-back (`discussion_turns.delete_revisions`, mapped to
 `knowledge.reingest`) are held to `knowledge.retired_purge`'s tables by the strict-guard
-cases in `tests/unit/test_retired_purge.py`.
+cases in `tests/unit/test_retired_purge.py`. An erasure step function that a worker pass
+calls outside a saga, which the scan maps to `erasure.request`, is held to its pass's path
+the same way: a vector index build's partition drop (`steps_index_vectors._drop_partitions`)
+to `vector_index.build` in `tests/unit/test_vector_index_worker.py`, and the postings
+pass's delete after a reset (`steps_memory.delete_namespace_chunk_terms`) to
+`knowledge.chunk_terms` in `tests/unit/test_chunk_terms_worker.py`.
 
 The graph deletes of a decision purge (`decision_purge.delete_graph`, whose table arrives
 in the caller's pair) are held to `decision.purge`'s tables by

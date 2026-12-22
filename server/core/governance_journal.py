@@ -350,9 +350,11 @@ _PATHS: dict[str, PathRule] = {
             "versions the recovery point held, and the purges owed there run again"
         ),
     ),
+    # Under the Postgres authority the write-back is a head and the delivery that
+    # publishes it.
     "knowledge.restore_undo": PathRule(
         "replace",
-        frozenset({"loom.documents", "pg:loom.knowledge_heads"}),
+        frozenset({"loom.documents", "pg:loom.knowledge_heads", "pg:loom.knowledge_deliveries"}),
         "op",
         reason=(
             "takes back a document restore's own write-back; the delete that first retired "
@@ -587,6 +589,28 @@ _PATHS: dict[str, PathRule] = {
             "sweeps originals that no live document names and no pending write still needs, "
             "with their upload records, and bytes rows no catalog row holds; no reader is "
             "served them, and the next pass sweeps a restored one again"
+        ),
+    ),
+    # The `knowledge_chunk_terms` pass: its orphan step and its answer to a reset.
+    "knowledge.chunk_terms": PathRule(
+        "housekeeping",
+        frozenset({"loom.chunk_terms"}),
+        "worker",
+        reason=(
+            "removes postings no reader is served: those of versions whose chunks are gone, "
+            "and a namespace's own before the worker writes them again after a reset"
+        ),
+    ),
+    # Every partition drop of a vector index build, the document index's and the memory
+    # index's alike (`server/core/vectors/index/build.py`).
+    "vector_index.build": PathRule(
+        "housekeeping",
+        frozenset({"loom.chunk_vectors", "loom.memory_vectors"}),
+        "worker",
+        reason=(
+            "drops a namespace's index partitions once no search reads them: before the "
+            "build copies them again, when the index is turned off and where no method "
+            "row is left; the rows are copies of vectors their source tables still hold"
         ),
     ),
     "conflict.unallow": PathRule(

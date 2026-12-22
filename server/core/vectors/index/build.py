@@ -77,7 +77,7 @@ from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from server.core import instances, org_registry
+from server.core import governance_journal, instances, org_registry
 from server.core.ch import get_client, own_write_reads, write_limit_s
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
@@ -410,7 +410,9 @@ async def _drop(plane: Plane, org: str, namespace: str) -> None:
     """Drop the namespace's partitions, unless the pass was stopped: another process
     may be filling them by now."""
     plane.hooks.check_stop()
-    await plane.hooks.drop(org, namespace)
+    # Every drop of the build is housekeeping: no search reads the index by then.
+    with governance_journal.not_journalled("vector_index.build"):
+        await plane.hooks.drop(org, namespace)
 
 
 class _Turn:

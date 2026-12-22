@@ -16,16 +16,20 @@ tests/integration/test_vector_index_writes.py.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
 import pytest
 
+from server.core import governance_journal
 from server.core.ch import sequential_reads_active
 from server.core.errors import BackendUnavailableError
+from server.core.governance_journal import GovernanceBypass
 from server.core.schema import vector_index_ddl
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.erasure.app import saga_steps
 from server.knowledge.app import chunk_writes
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunks as chunks_repo
@@ -501,6 +505,29 @@ async def test_a_namespace_with_no_index_loses_the_rows_an_overtaken_write_left(
     ch.partitions, ch.state_after_partitions = ["0af3"], [_method("other")]
     await chunk_writes.reset_after_erasure("o", "docs")
     assert ch.writes() == ["ALTER"]
+
+
+async def test_an_overtaken_writes_rows_are_dropped_inside_the_erasure_fence_path(
+    install: Any, census_guard: Callable[[Any], None]
+) -> None:
+    """The partitions an overtaken write left in a namespace with no index are dropped
+    with the erasure step's own statement while the guard refuses a drop outside a
+    journal path that holds the index table. Fails when the drop runs outside a path:
+    its refusal is logged, so the rows stay, and a server counts a governance bypass."""
+    ch = install(_CH([]))
+    ch.partitions = ["0af3"]
+    census_guard(ch)
+
+    await chunk_writes.reset_after_erasure("o", "docs")
+
+    assert governance_journal.bypasses() == []
+    assert ch.writes() == ["ALTER"]
+    kind, sql, params, _ = next(c for c in ch.calls if c[0] == "execute")
+    assert sql.startswith("ALTER TABLE loom.chunk_vectors DROP PARTITION ID ")
+    assert params == {"partition_id": "0af3"}
+    # Outside the write's take-back the guard refuses the same step's drop.
+    with pytest.raises(GovernanceBypass, match="loom.chunk_vectors"):
+        await saga_steps.drop_chunk_vectors_without_index("o", "docs")
 
 
 async def test_state_writes_and_an_erased_writes_state_read_are_sequentially_consistent(
