@@ -9,7 +9,7 @@ for the request. Under a request cut to an audience (`narrowed`), a namespace th
 does not read is refused as one the caller cannot read; `row_reach` applies the same rule
 in the gate, and the audience's set is read first only to skip the grant read.
 
-`mode`, `person`, `caller_bot` and `delegation_id` are the bound request's
+`mode`, `person`, `acting_bot` and `delegation_id` are the bound request's
 (`reach.current()`): whom a `connected` or `obo` leg may run as (`view`,
 `leg_identity.identity_for`), with `signed_in`, which tells a person's own sign-in
 session from their other tokens.
@@ -56,9 +56,11 @@ class LiveReach:
     mode: str = ""
     # The person read as or for, as the token spells it (`Reach.person`); '' for none.
     person: str = ""
-    # The bot behind the call by name (`Reach.bot`), alone or for the person; '' for a
-    # person's own session.
-    caller_bot: str = ""
+    # The bot behind the call by name (`Reach.bot`), alone or for the person, a delegated
+    # one included: the bot the identity rule checks and an `obo` grant names, where
+    # `bot` is set only on a bot's own token, for `reads_as`. '' for a person's own
+    # session.
+    acting_bot: str = ""
     # The consent a delegated bot reads under (`Reach.delegation_id`).
     delegation_id: str = ""
     # The subject of the caller's own sign-in session (`signed_in_subject`); '' for any
@@ -114,7 +116,7 @@ class LiveReach:
         return ReachView(
             mode=self.mode,
             person=person,
-            bot=self.caller_bot,
+            bot=self.acting_bot,
             delegation_id=self.delegation_id,
             audience=self.audience,
             signed_in=bool(session) and session == person,

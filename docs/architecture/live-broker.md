@@ -457,16 +457,16 @@ port, login and replicas) keeps it, so the key the upstream pinned stays valid; 
 change alone keeps it too, since the same upstream verifies the grants. The key is the
 server's, never a caller's secret: an add that sends a credential for an `obo`
 registration is refused, `live.source.rotate` refuses one, and no checklist login, golden
-check or runner is handed the key: engine code reads an `obo` row without it
-(`registrations.engine_row`), and only the broker opens it, to sign the grants. A new key
-comes from a remove and an add, which also gives the registration a new `source_id`, so
-the upstream pins the new public key and the new audience. A re-add that moves an `obo`
-registration to another upstream makes a new key too, with the same `source_id`: a grant
-sent to the new host never verifies at the old one, and the new host pins the new public
-key before its legs are accepted. A re-add that moves a registration into `obo` makes a
-new key, and one that moves it out asks for the new mode's credential. A key that no
-longer opens (its root secret rotated away) fails the registration's check at its login
-item, and a re-add replaces it with a new key, which the upstream pins.
+check, cards run's value read or runner is handed the key: engine code reads an `obo` row
+without it (`registrations.engine_row`), and only the broker opens it, to sign the grants.
+A new key comes from a remove and an add, which also gives the registration a new
+`source_id`, so the upstream pins the new public key and the new audience. A re-add that
+moves an `obo` registration to another upstream makes a new key too, with the same
+`source_id`: a grant sent to the new host never verifies at the old one, and the new host
+pins the new public key before its legs are accepted. A re-add that moves a registration
+into `obo` makes a new key, and one that moves it out asks for the new mode's credential.
+A key that no longer opens (its root secret rotated away) fails the registration's check
+at its login item, and a re-add replaces it with a new key, which the upstream pins.
 `live.source.list` shows a namespace admin the public key (`hop_grant_public_key`, PEM)
 and the issuer (`hop_grant_issuer`); other readers see neither. The upstream accepts a
 grant that is signed by that key with `alg` `EdDSA`, carries that issuer and its own

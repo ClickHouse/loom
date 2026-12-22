@@ -185,14 +185,14 @@ async def test_a_service_or_unauthenticated_leg_runs_for_every_caller(
 def test_the_reach_carries_the_bound_requests_identity() -> None:
     bound = _bound(mode="delegated", person=OWNER, bot=BOT, delegation_id=CONSENT)
     live = _live(bound)
-    assert (live.mode, live.person, live.caller_bot, live.delegation_id) == (
+    assert (live.mode, live.person, live.acting_bot, live.delegation_id) == (
         "delegated",
         OWNER,
         BOT,
         CONSENT,
     )
     alone = _live(None)
-    assert (alone.mode, alone.person, alone.caller_bot, alone.delegation_id) == ("", "", "", "")
+    assert (alone.mode, alone.person, alone.acting_bot, alone.delegation_id) == ("", "", "", "")
 
 
 def test_an_owner_with_no_handle_never_matches_a_request_with_no_person() -> None:

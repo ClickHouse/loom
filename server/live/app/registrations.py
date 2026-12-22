@@ -45,7 +45,6 @@ from server.live.domain.model import (
     instant,
 )
 from server.live.store import sources, specs
-from server.live.store.sources import CREDENTIAL_PURPOSE
 from server.memory.app.provenance import writer_actor
 from server.settings import settings
 
@@ -113,9 +112,10 @@ async def head(org: str, namespace: str, name: str, *, fresh: bool = False) -> R
 
 
 def engine_row(found: SourceRow) -> SourceRow:
-    """`found` as engine code reads it. An `obo` row's sealed credential is the key its
-    grants are signed with, which only the broker opens (`sealed_key`): it comes without
-    it, so no login or upstream request is ever handed the key."""
+    """`found` as engine code reads it: the checklist, the golden check, a cards run's
+    value reads and a runner. An `obo` row's sealed credential is the key its grants are
+    signed with, which only the broker opens (`sealed_key`): it comes without it, so no
+    login or upstream request is ever handed the key."""
     return replace(found, credential_enc="") if found.credential_mode == "obo" else found
 
 
@@ -135,7 +135,7 @@ async def sealed_key(reg: Registration) -> str:
 def signing_key(sealed: str) -> Ed25519PrivateKey:
     """The key an `obo` registration's sealed credential holds, which its grants are
     signed with; ValueError when it does not open as one, '' included."""
-    return hop_grant.private_key(unseal(CREDENTIAL_PURPOSE, sealed, warn=False))
+    return hop_grant.private_key(unseal(sources.CREDENTIAL_PURPOSE, sealed, warn=False))
 
 
 async def _resolved(reg: Registration) -> SourceRow:

@@ -496,7 +496,7 @@ def request_reach(auth: AuthInfo | None) -> LiveReach:
         narrowed=bound.narrowed,
         mode=bound.mode,
         person=bound.person,
-        caller_bot=bound.bot,
+        acting_bot=bound.bot,
         delegation_id=bound.delegation_id,
     )
 

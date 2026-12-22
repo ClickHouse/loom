@@ -22,7 +22,7 @@ from server.auth.reader_identity import ReaderIdentity
 from server.clients import gdrive, upstream_draw
 from server.clients._checked_access import CheckedAccess
 from server.core import background, ch, request_work
-from server.core.fresh import Fresh, FreshItem, FreshUnavailable
+from server.core.fresh import Fresh, FreshItem, FreshUnavailable, FreshUnavailableReason
 from server.core.hashing import sha256_text
 from server.knowledge.app import (
     connected_accounts,
@@ -47,6 +47,7 @@ from server.knowledge.store import source_rules as rules_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.source_governance import StoredItem
 from server.live.app import broker, fresh
+from server.live.domain.model import LegResult
 from server.observability import metrics
 from server.operations.base import Role
 from server.settings import settings
@@ -914,18 +915,30 @@ async def test_a_connected_source_under_an_audience_reads_not_permitted(
     assert got == FreshUnavailable(reason="not_permitted") and upstream.calls == 0
 
 
-async def test_a_leg_the_broker_skips_with_owner_reads_not_permitted(
-    upstream: _Upstream, connected: KnowledgeSource
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [("owner", "not_permitted"), ("identity", "not_permitted"), ("budget", "unavailable")],
+)
+def test_a_leg_skipped_for_whom_it_reads_as_reads_not_permitted(
+    reason: str, expected: FreshUnavailableReason
 ) -> None:
-    """A leg the broker skips with `owner` reads `not_permitted` and sends nothing. The
-    owner's session paired with a strict reach for a bot only scripts that skip: a real
-    acting-for token is refused by `own_subject` before the broker runs."""
-    with _signed_in("alice@example.com"), request_work.bind(request_work.begin()):
-        got = await _verify(
-            _mirrored_item(), reader="alice@example.com", mode="strict", caller_bot="helper"
-        )
-    assert got == FreshUnavailable(reason="not_permitted")
-    assert upstream.calls == 0
+    """A leg the broker skips with `owner` or `identity` reads `not_permitted`, which no
+    retry changes; a leg skipped for any other reason reads `unavailable`."""
+    skipped = LegResult(
+        id=f"fresh:{KIND}",
+        namespace="team",
+        registration_id=SOURCE_ID,
+        source_name="docs",
+        engine="native",
+        operation_id="",
+        credential_mode="connected",
+        state="skipped",
+        reason=reason,
+        rows=0,
+        bytes=0,
+        locators=(),
+    )
+    assert fresh._unavailable(skipped) == FreshUnavailable(reason=expected)
 
 
 @pytest.mark.parametrize(

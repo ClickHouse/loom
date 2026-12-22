@@ -555,6 +555,7 @@ __all__ = [
     "bound",
     "current",
     "for_token",
+    "handle",
     "header_names_audience",
     "narrowed",
     "note_unlisted",
