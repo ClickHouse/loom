@@ -379,11 +379,14 @@ instead of replacing:
   directory (`loom.org_directory`, as `org.update` would write them), which its gate and
   workers already refuse with auth on, and its row takes state `copied`, which no boot
   reads. An org of the source suspended there counts as given away only when this
-  deployment holds it; one suspended for another reason keeps the source serving its rows.
-  Either is written after this deployment's record, so a run that stopped between
-  the two finishes the fence on its rerun, and a rerun after the orgs the source kept
-  left it (deleted there) fences it whole; a source fenced whole or released for the
-  absorb is left as it stands, so a released source stays released.
+  deployment holds it; one suspended for another reason keeps the source serving its rows,
+  and so does an active org of its directory with no namespace yet. Either is written
+  after this deployment's record, so a run that stopped between the two finishes the
+  fence on its rerun. A rerun of an absorb that recorded the source `copied` judges the
+  absorbed orgs too, so one reactivated there keeps it serving, and fences it whole once
+  no org is left, unless the source was released since
+  (`instance_absorb._released_since`); a source fenced whole or released is left as it
+  stands.
 - **Under the Postgres authority** (`server/cli/consolidate_pg.py`), both sides run it,
   the source's orgs are read from its Postgres `loom.namespaces` (its ClickHouse holds a
   mirror a delivery behind), and the last pass also copies the orgs' Postgres rows, after

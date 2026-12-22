@@ -417,12 +417,17 @@ class _Source:
     answering the reads the fence makes and keeping what it inserts."""
 
     def __init__(
-        self, orgs: list[str], directory: dict[str, str], moved: str | None = None
+        self,
+        orgs: list[str],
+        directory: dict[str, str],
+        moved: str | None = None,
+        released: bool = False,
     ) -> None:
         from server.auth.local_orgs import COLUMNS
 
         self.orgs = orgs
         self.moved = moved  # the state of the absorb's source row, if it has one
+        self.released = released  # a source row released since that row
         self.rows = {
             o: {c: None for c in COLUMNS}
             | {"org": o, "state": state, "version": 3, "origin": "admin", "display_name": o}
@@ -433,7 +438,9 @@ class _Source:
     def query(self, sql: str, parameters: dict[str, object] | None = None) -> object:
         from server.auth.local_orgs import COLUMNS
 
-        if "deployment_moves" in sql:
+        if "deployment_moves" in sql and "'released'" in sql:
+            found = [(int(self.released),)]
+        elif "deployment_moves" in sql:
             row = {**_LANDED, "state": self.moved}
             found = [tuple(row[c] for c in MOVE_COLUMNS)] if self.moved else []
         elif "org_directory" in sql:
@@ -523,7 +530,7 @@ def test_a_source_that_kept_orgs_is_fenced_whole_by_a_rerun_once_they_left() -> 
     deleted there since. A rerun of the same absorb records it moved, so it refuses to
     start, and suspends nothing again."""
     src = _Source(["initech"], {"initech": "suspended"}, moved="copied")
-    _fence(src, ["initech"])
+    _fence(src, ["initech"], here=("initech",))
     (moved,) = src.inserts["deployment_moves"]
     assert (moved["role"], moved["state"], moved["move_id"]) == (
         "source",
@@ -533,10 +540,38 @@ def test_a_source_that_kept_orgs_is_fenced_whole_by_a_rerun_once_they_left() -> 
     assert "org_directory" not in src.inserts
 
 
-def test_a_source_that_still_serves_the_orgs_it_kept_is_left_copied_on_a_rerun() -> None:
+def test_a_source_that_still_serves_the_orgs_it_kept_is_left_copied_on_a_rerun(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     src = _Source(["initech", "hooli"], {"initech": "suspended"}, moved="copied")
-    _fence(src, ["initech"])
+    _fence(src, ["initech"], here=("initech",))
     assert src.inserts == {}
+    assert "the source still serves hooli: run this again" in capsys.readouterr().out
+
+
+def test_an_absorbed_org_reactivated_there_keeps_the_source_serving_on_a_rerun() -> None:
+    """initech was reactivated on the source with org.update, and the orgs it kept are
+    gone: a rerun judges initech too, which serves there again."""
+    src = _Source(["initech"], {"initech": "active"}, moved="copied")
+    _fence(src, ["initech"], here=("initech",))
+    assert src.inserts == {}
+
+
+def test_a_source_released_since_it_was_recorded_copied_is_not_fenced_by_a_rerun() -> None:
+    """Another absorb fenced the source whole and the operator released it: a rerun of
+    this absorb, with no org left there, keeps it serving."""
+    src = _Source(["initech"], {"initech": "suspended"}, moved="copied", released=True)
+    _fence(src, ["initech"], here=("initech",))
+    assert src.inserts == {}
+
+
+def test_an_org_in_the_source_s_directory_with_no_namespace_keeps_it_serving() -> None:
+    """newco was created there with org.create and holds no namespace yet: it is an org
+    the source serves, so the source is recorded `copied`, not fenced whole."""
+    src = _Source(["initech"], {"newco": "active"})
+    _fence(src, ["initech"])
+    (row,) = src.inserts["deployment_moves"]
+    assert row["state"] == "copied"
 
 
 def test_the_bot_filter_binds_any_number_of_names_held_here() -> None:

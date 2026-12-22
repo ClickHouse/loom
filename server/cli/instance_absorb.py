@@ -1308,22 +1308,31 @@ class _Fence:
         """The whole source when no org of it is left (it then refuses to start), else each
         absorbed org, which the source's own org directory suspends. An org left counts
         unless it is suspended there and held here, given by an earlier absorb: one
-        suspended for another reason keeps its rows where they are served from. A rerun
-        after a crash between the target's record and this finishes it, and one after the
-        orgs the source kept left it fences it whole; a source fenced whole or released
-        since stays as it is."""
+        suspended for another reason keeps its rows where they are served from, and an
+        active one in its directory with no namespace yet counts too. A rerun after a crash
+        between the target's record and this finishes it. A rerun after the source was
+        recorded `copied` judges the absorbed orgs as well, so one reactivated there keeps
+        it serving, and fences it whole once no org is left, unless it was released since;
+        a source fenced whole or released stays as it is."""
         from server.cli import consolidate_ch as cc
 
         (src, database), (dst, here_db), say = self.there, self.here, self.say
         written = _move_row(src, database, landed["move_id"], "source")
-        if written is not None and written["state"] != "copied":
+        if written is not None and (
+            written["state"] != "copied" or _released_since(src, database, written["updated_at"])
+        ):
             return
         states = _directory_states(src, database)
-        others = [o for o in self.held_there if o not in orgs]
-        given = cc.held_orgs(dst, here_db, others) if others else {}
+        active = [o for o, row in states.items() if row["state"] == "active"]
+        judged = [
+            o
+            for o in dict.fromkeys([*self.held_there, *active])
+            if written is not None or o not in orgs
+        ]
+        given = cc.held_orgs(dst, here_db, judged) if judged else {}
         left = [
             o
-            for o in others
+            for o in judged
             if states.get(o, {}).get("state", "active") == "active" or o not in given
         ]
         row = {**landed, "role": "source", "updated_at": datetime.now(UTC)}
@@ -1331,7 +1340,11 @@ class _Fence:
             _record_move(src, database, {**row, "state": "moved"}, say)
             say("✓ absorbed. The source now refuses to start: its orgs are served here")
         elif written is not None:
-            return  # the orgs it kept still serve there
+            say(
+                f"  the source still serves {', '.join(left)}: run this again once they are "
+                "deleted there, and it refuses to start"
+            )
+            return
         else:
             _suspend(src, database, orgs, states)
             _record_move(src, database, {**row, "state": "copied"}, say)
@@ -1353,6 +1366,17 @@ def _move_row(client: Any, database: str, move_id: str, role: str) -> dict[str, 
         parameters={"m": move_id, "r": role},
     ).result_rows
     return dict(zip(MOVE_COLUMNS, rows[0], strict=True)) if rows else None
+
+
+def _released_since(src: Any, database: str, since: datetime) -> bool:
+    """Whether the source was released (`loom deployment move --release-source`) at or
+    after `since`: an operator who took it back after an absorb keeps it serving."""
+    rows = src.query(
+        f"SELECT count() FROM `{database}`.deployment_moves FINAL "
+        "WHERE role = 'source' AND state = 'released' AND updated_at >= {since:DateTime64(3)}",
+        parameters={"since": since},
+    ).result_rows
+    return bool(rows and rows[0][0])
 
 
 def _directory_states(src: Any, database: str) -> dict[str, dict[str, Any]]:

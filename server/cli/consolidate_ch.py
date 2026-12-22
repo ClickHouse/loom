@@ -25,7 +25,7 @@ from server.core import ch, ch_errors, ch_params
 from server.core.ch_names import SCHEMA, TELEMETRY
 
 # The tables an absorb does not copy, and why: those a move does not copy
-# (`move_ch.NOT_COPIED`), and the org tables a move copies and an absorb does not.
+# (`move_ch.NOT_COPIED`), and the tables a move copies and an absorb does not.
 NOT_CARRIED: Mapping[str, str] = {
     **move_ch.NOT_COPIED,
     "agent_run_claims": "a run's claim, held by a process of the source",
