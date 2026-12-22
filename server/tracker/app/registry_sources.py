@@ -10,11 +10,11 @@ the in-process snapshot (`refresh_db_sources`, TTL
 holds it (`registered`) and merges it with the operator's JSON: an operator source wins over
 a registered source of the same name in the same org.
 
-The password is stored encrypted at rest (Fernet, key derived from the
-deployment's JWT secret — the code plane's shape) and never leaves this
-process except toward the source itself. Only an add and a rotation seal a new
-one: every other version row carries the stored ciphertext, sealed again only
-when LOOM_JWT_SECRET_PREVIOUS alone opens it. A retired row keeps no password.
+The password is stored sealed at rest (`server.core.secrets_at_rest`, the code
+plane's shape) and never leaves this process except toward the source itself.
+Only an add and a rotation seal a new one: every other version row carries the
+stored ciphertext, sealed again only when a root other than the current seal root
+opens it. A retired row keeps no password.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from pydantic import ValidationError
 
 from server.core import readiness
 from server.core.datetimes import naive_utc_now_seconds as _now
-from server.core.secrets_at_rest import resealed, seal, unseal
+from server.core.secrets_at_rest import SealingUnavailable, resealed, seal, unseal
 from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import sources
@@ -118,7 +118,16 @@ async def _read_rows(client: Any) -> list[dict[str, Any]]:
 
 
 def row_to_source(r: dict[str, Any]) -> DbSource:
+    """The snapshot entry of a row. A password under the sealing root while the key manager
+    has not unwrapped it loads unopened: the snapshot is read again once it does
+    (`server.boot.reopen_sealed_snapshots`)."""
     sealed = str(r.get("password_enc") or "")
+    waits = False
+    try:
+        # Warned of once, at the read (`_warn_of_unopened`).
+        password = unseal(_PASSWORD_PURPOSE, sealed, warn=False)
+    except SealingUnavailable:
+        password, waits = "", True
     return DbSource(
         org=str(r.get("org") or ""),
         name=str(r.get("name") or ""),
@@ -127,7 +136,7 @@ def row_to_source(r: dict[str, Any]) -> DbSource:
         secure=bool(r.get("secure", True)),
         database=str(r.get("database") or ""),
         user=str(r.get("user") or ""),
-        password=unseal(_PASSWORD_PURPOSE, sealed, warn=False),  # warned of once, at the read
+        password=password,
         namespaces=_namespaces_of(
             r.get("namespaces_json"), org=str(r.get("org") or ""), name=str(r.get("name") or "")
         ),
@@ -135,6 +144,7 @@ def row_to_source(r: dict[str, Any]) -> DbSource:
         mapping_json=str(r.get("mapping_json") or ""),
         created_at=r.get("created_at") if isinstance(r.get("created_at"), datetime) else None,
         password_enc=sealed,
+        password_waits=waits,
     )
 
 
@@ -218,12 +228,14 @@ def reset_for_tests(rows: list[DbSource] | None = None) -> None:
 def _sealed_password(src: DbSource, new: str | None, *, active: bool) -> str:
     """The sealed password a version row of `src` holds. A retired row keeps none: no
     read returns it, and a sealed copy would outlive the source and be sealed again at
-    every root secret rotation. `new`, an add's or a credential rotation's, is sealed.
-    Every other row carries the stored one. One only LOOM_JWT_SECRET_PREVIOUS opens is
-    sealed again under the root secret: the row can be newer than the one `loom secrets
-    reseal` wrote, and has to open once the previous secret is removed. One the root
-    secret opens, or neither opens, is written as it is, so a root secret that does not
-    open it replaces nothing."""
+    every root replacement. `new`, an add's or a credential rotation's, is sealed. Every
+    other row carries the stored one. One another root opens is sealed again under the
+    current seal root (`resealed`): the row can be newer than the one `loom secrets reseal`
+    wrote, and has to open once the previous root is removed. One the seal root opens, or
+    no root here opens (one that waits for the key manager among them), is written as it
+    is, so a root that does not open it replaces nothing. While the seal root is a sealing
+    root the key manager has not unwrapped, a carried password and a new one alike raise
+    SealingUnavailable (503), and the write stores nothing."""
     if not active:
         return ""
     if new is not None:

@@ -1859,7 +1859,9 @@ Every source of the org, a page at a time, for an org admin.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `rows` | `Literal['synced', 'live']` | `'synced'` | synced: the document sources; live: the live registrations with a leg in the last 24 hours or a breaker change in the last 7 days. |
 | `page_size` | `int` | `50` | Rows a page holds, at most 200. |
-| `cursor` | `str \| None` | `None` | The cursor of the answer's `next`; it reads back only for the same org and rows. |
+| `cursor` | `str \| None` | `None` | The cursor of the answer's `next`; it reads back only for the same org, rows and filters. |
+| `states` | `list[Literal['current', 'behind', 'not_syncing', 'paused', 'unknown']] \| None` | `None` | Synced rows only: list the sources in these states; a page may then hold fewer rows than page_size, or none, and still carry `next`. |
+| `kinds` | `list[str] \| None` | `None` | Synced rows only: list the sources of these kinds, as rows name them (gdrive, slack, mcp for a worker's registration, ...). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1873,6 +1875,7 @@ Every source of the org, a page at a time, for an org admin.
 | `sources` | `list[OrgSourceRow]` | The document sources, by namespace and name (rows=synced). |
 | `live` | `list[OrgLiveRow]` | The live registrations, by namespace and name (rows=live). |
 | `next` | `NextCall \| None` | The call that reads the next page; null on the last. |
+| `totals` | `OrgSourceTotals \| None` | On the first page of synced rows (no cursor): the sources of every page together; null on any other page, and when they could not be read (noted totals_unread). |
 | `sync_concurrency` | `int \| None` | Sync turns run at once on each pod that runs sync turns (knowledge_source_sync_concurrency); null when this server does not report it. |
 
 ## `knowledge.source.live`

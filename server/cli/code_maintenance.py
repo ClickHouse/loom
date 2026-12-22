@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.cli._ch import OrgFree, connect_code_plane, connect_declared, reads, writes
 from server.cli.code_run import (
+    _fetch_entry,
     _held_refresh_lease,
     _identity,
     _local_entry,
@@ -24,6 +25,7 @@ from server.cli.code_run import (
     _refresh_lease_lost,
     _repo_cfg,
     _require_remote_read,
+    _require_token,
     code_command,
 )
 
@@ -70,6 +72,7 @@ async def _init(args: argparse.Namespace) -> int:
         from server.settings import settings
 
         await _require_remote_read(cfg)
+        _require_token(cfg, "cloned")
         print(
             f"cloning {cfg.git_remote} -> {git_dir} (bare; waits for a clone already running, "
             f"then at most {settings.code_bootstrap_clone_timeout_s:.0f}s, "
@@ -156,15 +159,7 @@ async def _stale_at_head(repo: Any, cfg: Any, args: argparse.Namespace) -> tuple
     from server.code.app.index.reconcile import find_stale_paths
 
     if not args.no_fetch:
-        await _require_remote_read(cfg)
-        await gitrepo.fetch(
-            cfg.git_dir,
-            cfg.git_remote,
-            cfg.git_branch,
-            token=cfg.github_token,
-            proxy_identity=cfg.git_proxy_identity,
-            by_path=gitrepo.is_path_entry(cfg),
-        )
+        await _fetch_entry(cfg, cfg.git_dir)
     head = await gitrepo.head_sha(cfg.git_dir, cfg.git_branch)
     found = await find_stale_paths(
         repo,

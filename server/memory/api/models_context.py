@@ -288,11 +288,15 @@ class ContextPackOutput(BaseModel):
 
     # The pack as one text: each non-empty section in a `<name>` tag, in block order,
     # cut to `token_budget` plus the `skills`, `other_namespaces` and `taken_up_memories`
-    # sections (at most 200, 400 plus 500 its guides share, and 300 tokens).
+    # sections (at most 200, 400 plus 500 its guides share, and 300 tokens). The body of a
+    # section that holds text copied from outside Loom or read live sits inside its tag
+    # between `<<data <section> <nonce>>>` and `<</data <nonce>>>` lines, the same bytes
+    # for the same body; the pack's own cut never leaves such a fence open.
     rendered: Annotated[str, CONTENT]
-    # Each section's body by name, in block order; sections that rendered nothing are absent.
+    # Each section's body by name, in block order, unfenced; sections that rendered
+    # nothing are absent.
     sections: Annotated[dict[str, str], CONTENT]
-    # One entry per non-empty section: label, body, token estimate, citations,
+    # One entry per non-empty section: label, body (unfenced), token estimate, citations,
     # source count, and `priority` (its position in block order).
     blocks: list[ContextBlock] = Field(default_factory=list)
     use_guidance: list[ContextUseGuidance] = Field(
@@ -314,7 +318,9 @@ class ContextPackOutput(BaseModel):
     # `taken_up_memories` entry, the third section served on top of the budget (at most
     # 300 tokens), carries its own `added_chars`, the `namespaces` of its lines and the
     # taken-up `namespaces_skipped`, the ones after the third and, with no `user_id`, those
-    # of the first three past `search_scope_ceiling_rows`.
+    # of the first three past `search_scope_ceiling_rows`. An entry carries `copied: true`
+    # when its section holds text copied from outside Loom or read live, which `rendered`
+    # fences.
     section_meta: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # How many sections rendered something.
     section_count: int

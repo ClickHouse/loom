@@ -943,6 +943,126 @@ def test_an_upgrade_keeps_an_operators_own_extractor_url(install) -> None:
     assert len(env["LOOM_DOCUMENT_EXTRACTOR_TOKEN"]) == 48
 
 
+def test_a_new_env_holds_a_sealing_root_apart_from_the_signing_root(install) -> None:
+    run, target = install
+    assert run().returncode == 0
+    env = _env(target)
+    assert re.fullmatch(r"[0-9a-f]{64}", env["LOOM_SEALING_SECRET"])
+    assert env["LOOM_SEALING_SECRET"] != env["LOOM_JWT_SECRET"]
+
+
+def test_an_upgrade_without_a_sealing_root_gains_one_and_keeps_every_other_line(
+    install,
+) -> None:
+    run, target = install
+    assert run().returncode == 0
+    env_path = target / ".env"
+    lines = [x for x in env_path.read_text().splitlines() if not x.startswith("LOOM_SEALING_")]
+    env_path.write_text("\n".join(lines) + "\n")
+    result = run()
+    assert result.returncode == 0, result.stderr
+    assert (
+        "Added LOOM_SEALING_SECRET to .env: stored credentials are sealed under it from this "
+        "release"
+    ) in result.stdout
+    after = env_path.read_text().splitlines()
+    assert [x for x in after if not x.startswith("LOOM_SEALING_")] == lines
+    assert re.fullmatch(r"[0-9a-f]{64}", _env(target)["LOOM_SEALING_SECRET"])
+
+
+@pytest.mark.parametrize(
+    "line", ["LOOM_SEALING_SECRET=" + "c" * 64, "LOOM_SEALING_KMS_KEY=wrapped-by-the-key-manager"]
+)
+def test_an_upgrade_keeps_a_sealing_root_or_a_key_managers_key(install, line: str) -> None:
+    """Fails when a kept root is drawn again: every value it sealed would stop opening."""
+    run, target = install
+    assert run().returncode == 0
+    env_path = target / ".env"
+    lines = [x for x in env_path.read_text().splitlines() if not x.startswith("LOOM_SEALING_")]
+    env_path.write_text("\n".join([*lines, line]) + "\n")
+    result = run()
+    assert result.returncode == 0, result.stderr
+    assert "Added LOOM_SEALING_SECRET" not in result.stdout
+    assert env_path.read_text().splitlines() == [*lines, line]
+
+
+def test_an_upgrade_left_to_a_later_up_names_the_reseal(install) -> None:
+    """The reseal runs only on a stack the installer starts: an upgrade it leaves to the
+    operator's `up` says what to run after it, and a new install, with nothing stored, does
+    not."""
+    run, target = install
+    first = run()
+    assert first.returncode == 0, first.stderr
+    assert "secrets reseal" not in first.stdout
+    result = run()
+    assert result.returncode == 0, result.stderr
+    assert (
+        "After `up`, move stored credentials to the sealing root: run `docker compose "
+        f"--project-directory {target} exec loom loom secrets reseal`, then `... reseal "
+        "--check-open`; the next Loom release does not install until --check-open passes"
+    ) in result.stdout
+
+
+def test_a_started_install_reseals_then_checks_every_value_opens(
+    install, installer_env: dict[str, str]
+) -> None:
+    run, _ = install
+    _, docker_log = _start_stubs(installer_env)
+    result = run(LOOM_SKIP_START="0")
+    assert result.returncode == 0, result.stderr
+    calls = docker_log.read_text().splitlines()
+    up = next(i for i, c in enumerate(calls) if " up -d" in c)
+    reseals = [i for i, c in enumerate(calls) if c.endswith("exec -T loom loom secrets reseal")]
+    checks = [i for i, c in enumerate(calls) if c.endswith("secrets reseal --check-open")]
+    assert len(reseals) == 1 and len(checks) == 1, calls
+    assert up < reseals[0] < checks[0]
+    assert "not yet sealed" not in result.stderr
+
+
+def test_a_reseal_refused_until_the_rollout_ends_is_run_again(
+    install, installer_env: dict[str, str]
+) -> None:
+    run, _ = install
+    bin_dir = Path(installer_env["PATH"].split(":")[0])
+    count = bin_dir / "reseals"
+    _start_stubs(
+        installer_env,
+        docker_body=(
+            'case "$*" in *"secrets reseal --check-open") exit 0 ;;\n'
+            f'  *"secrets reseal") echo x >> {count}; [ "$(grep -c x {count})" -ge 3 ] || exit 2 ;;\n'
+            "esac\nexit 0"
+        ),
+    )
+    # The wait between runs, and the health poll's, return at once.
+    sleep = bin_dir / "sleep"
+    sleep.write_text("#!/bin/sh\nexit 0\n")
+    sleep.chmod(0o755)
+    result = run(LOOM_SKIP_START="0")
+    assert result.returncode == 0, result.stderr
+    assert count.read_text().count("x") == 3
+    assert "not yet sealed" not in result.stderr
+
+
+@pytest.mark.parametrize("refused", ['*"secrets reseal"', '*"--check-open"'])
+def test_a_failed_reseal_names_the_commands_and_the_install_still_succeeds(
+    install, installer_env: dict[str, str], refused: str
+) -> None:
+    """A reseal or its check that fails leaves Loom up: every value still opens."""
+    run, target = install
+    _start_stubs(
+        installer_env,
+        docker_body=f'case "$*" in {refused}) echo "refused here" >&2; exit 1 ;; esac\nexit 0',
+    )
+    result = run(LOOM_SKIP_START="0")
+    assert result.returncode == 0, result.stderr
+    assert "refused here" in result.stderr
+    assert (
+        "Stored credentials are not yet sealed under the sealing root: run `docker compose "
+        f"--project-directory {target} exec loom loom secrets reseal`, then `... reseal "
+        "--check-open`; the next Loom release does not install until --check-open passes"
+    ) in result.stderr
+
+
 def _stub_curl(bin_dir: Path, *, fail: bool = False) -> Path:
     """A curl that logs each URL and writes the requested -o file (or fails, as
     a 404 does with -f)."""
