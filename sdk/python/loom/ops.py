@@ -23361,6 +23361,8 @@ class KnowledgeSourceSync(TypedDict, total=False):
     revoked_purge_at: NotRequired[str]
     rolling_since: NotRequired[str]
     rederived_total: NotRequired[int]
+    max_derived_age_s: NotRequired[int]
+    purged_unrederived: NotRequired[int]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
     removed: NotRequired[int]

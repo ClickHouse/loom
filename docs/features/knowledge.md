@@ -373,9 +373,14 @@ operation.
   **Rolling window (days)** and **Re-derive copies within the window**;
   `loom knowledge source update --rolling-days N` and
   `--kind-option rolling_rederive=false`; `loom call knowledge.source.update`; over MCP,
-  through `loom_op`. `loom knowledge source list` prints each rolling source's window
-  and re-derived count, and a connected or crawl Drive source's details show the
-  defaults it keeps ([rolling Drive sources](#rolling-drive-sources)).
+  through `loom_op`. For a shared Drive source in its namespace,
+  `loom knowledge source list` prints its window, re-derived count, oldest copy's age and
+  copies removed unrederived (`sync.max_derived_age_s` and `sync.purged_unrederived` on
+  `knowledge.source.list` and `.inspect`), and the dashboard's source details show them
+  as **Copy age**. A connected, crawl or mirrored Drive source shows only its sync status,
+  and its details show the defaults it keeps; the governance pass's WARNING log line names
+  any such source whose copies are overdue
+  ([rolling Drive sources](#rolling-drive-sources)).
 - A Slack source's follow item: `loom knowledge source add --item-json` or
   `loom knowledge source update --item-json` with
   `{"type": "follow", "include": [...], "exclude": [...]}`, which takes no attestation;
@@ -3455,6 +3460,8 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `links_capped`                     | Links it did not store because their item already holds `LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX` links; strong links are kept first.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `links_refused`                    | Links the namespace's [relation registry](../architecture/links.md#relation-registry) refused, by reason: `relation_unknown`, `relation_retired`, `endpoint_type`, `self_link`. `loom knowledge source list` prints a source's link counts on stderr when any is not zero.                                                                                                                                                                                                                                                                                                                                                                                 |
 | `rolling_since`, `rederived_total` | `gdrive`: when the source's rolling window began to apply ("" for a source that is not rolling, and until every Loom process keeps the window), and the copies derived again before their window ended since then ([rolling Drive sources](#rolling-drive-sources)).                                                                                                                                                                                                                                                                                                                                                                                       |
+| `max_derived_age_s`                | `gdrive`, a shared source in its namespace only: the age in seconds of the oldest copy within its window, as the governance pass last read it; a copy derived before the source began rolling is not counted. 0 with none, for a source that is not rolling, and for every other source.                                                                                                                                                                                                                                                                                                                                                                   |
+| `purged_unrederived`               | `gdrive`, a shared source in its namespace only, 0 for every other: the live copies the governance pass removed at their window less 24 hours, none derived again, since the source began rolling ([rolling Drive sources](#rolling-drive-sources)).                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `checks_held`                      | Files a [required regression suite](regression-suites.md#a-document) holds, the first 20: each `source_uri` with the suite, its revision, what its results say and the `content_sha256` to record results for. A held file is not fetched again until the suite passes that hash or stops covering the address, or the file changes. A token narrowed to a user or session reads no state and no counts. Empty when none is held.                                                                                                                                                                                                                          |
 | `checks_held_total`                | How many files a required suite holds, those past the first 20 included.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `error`                            | What failed and its HTTP status (`listing: http_500`), never the store's response text; for a turn that did not fail, what it noted: why it is incomplete (`pass bound reached`, `listing: incomplete search`, `listing: an item listed nothing`), an item or file it could not read (`item 2: http_404`), or the new files it held back at the bound (`too_many_documents: 3 new files past 500000`). The dashboard reads a turn that ended `ok` with a note here and no `cut_reason` as "Synced with a note".                                                                                                                                            |
@@ -3555,23 +3562,33 @@ A Drive source is rolling: the sync worker derives each copy of a file again bef
 is `rolling_days` days old, its window (28 by default, 2 to 30; a longer window is
 refused with `BAD_CONFIG` naming the 30-day limit). It fetches the file again, converts
 and embeds it with no stored vector reused, writes it as a new version and purges the
-versions below it. `rolling_rederive: false` turns that off (strict mode), and nothing
-removes a copy at the end of its window: one that is not derived again stays until its
-file changes or leaves the source. Each copy carries `source_terms: rolling` and
-`derived_at` in its metadata, and `sync.rederived_total` counts the copies derived
-again. A rolling source is never mined for decisions: `mine_decisions: true` is refused
-for one, an add that sends none stores false, and `loom decisions extract` refuses a
-copy of one. A `memory.ask` over a Drive passage is never answered from the response
-cache and stores no precedent, and the curator drafts no answer from a Drive copy. A
-connected or crawl Drive source takes the defaults, 28 days with re-derivation on, and
-no `kind_options`. From the command line it is
+versions below it. `rolling_rederive: false` turns that off (strict mode). A copy that
+is not derived again by its window less 24 hours, in strict mode or because its fetch
+failed, is removed for privacy then by the governance pass, with cause
+`rolling_expired`, and purged before the window ends; so are a retired copy and an older
+version past that age, and the copies a removed Drive source left. The next sync that
+reaches the file writes it again, except in strict mode, which waits for the file to
+change. A legal hold keeps what it covers, with a `deferred` record. Each copy carries
+`source_terms: rolling` and `derived_at` in its metadata; `sync.rederived_total` counts
+the copies derived again, `sync.purged_unrederived` those removed with none derived
+again, and `sync.max_derived_age_s` is the age of the oldest copy within its window. A
+shared source in its namespace shows the three; a connected, crawl or mirrored source
+shows none. A rolling source is never mined for decisions: `mine_decisions: true` is
+refused for one, an add that sends none stores false, and `loom decisions extract`
+refuses a copy of one. The
+decisions mined from it before its window are purged early in the window, except one a
+person stood behind. A `memory.ask` over a Drive passage is never answered from the
+response cache and stores no precedent, and the curator drafts no answer from a Drive
+copy. A connected or crawl Drive source takes the defaults, 28 days with re-derivation
+on, and no `kind_options`. From the command line it is
 `loom knowledge source update --rolling-days N` and
 `--kind-option rolling_rederive=false`; the dashboard's Edit items has **Rolling window
 (days)** and **Re-derive copies within the window** for a shared Drive source, and a
-source's details show the window and the re-derived count. During a rolling upgrade a
-call that sends either option answers 503 `OVERLOADED` until every Loom process runs
-the build that keeps the window, and the clock starts then (rule 610). How the clock
-works: [rolling sources](../architecture/source-governance.md#rolling-sources).
+source's details show the window, the re-derived count and the copy age. During a
+rolling upgrade a call that sends either option answers 503 `OVERLOADED` until every Loom
+process runs the build that keeps the window, and the clock and the removal start then
+(rules 610 and 616). How the clock works:
+[rolling sources](../architecture/source-governance.md#rolling-sources).
 
 ### Source failures and the worker's health
 

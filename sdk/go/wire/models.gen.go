@@ -11984,6 +11984,8 @@ type KnowledgeSourceSync struct {
 	RevokedPurgeAt                *string                             `json:"revoked_purge_at,omitempty"`
 	RollingSince                  *string                             `json:"rolling_since,omitempty"`
 	RederivedTotal                *int64                              `json:"rederived_total,omitempty"`
+	MaxDerivedAgeS                *int64                              `json:"max_derived_age_s,omitempty"`
+	PurgedUnrederived             *int64                              `json:"purged_unrederived,omitempty"`
 	DocumentsSeen                 *int64                              `json:"documents_seen,omitempty"`
 	Changed                       *int64                              `json:"changed,omitempty"`
 	Removed                       *int64                              `json:"removed,omitempty"`

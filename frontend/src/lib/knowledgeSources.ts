@@ -115,6 +115,14 @@ export interface KnowledgeSourceSync {
   /** Drive only: the copies derived again before their window ended, since the source
    *  began rolling. Absent from an older server. */
   rederived_total?: number;
+  /** A shared Drive source in its namespace only: the age in seconds of the oldest copy
+   *  within its window, as the governance pass last read it; 0 with none and for every
+   *  other source. Absent from an older server. */
+  max_derived_age_s?: number;
+  /** A shared Drive source in its namespace only, 0 for every other: the copies removed
+   *  at their window's end, a day before it, with none derived again, since the source
+   *  began rolling. Absent from an older server. */
+  purged_unrederived?: number;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -696,6 +704,35 @@ export function rollingLine(
   if (choice === null) return s.credential_mode === "shared" ? "" : `${ROLLING_DEFAULT_LINE}${count}`;
   if (!choice.rederive) return `${fmtInt(choice.days)}-day window; copies are not re-derived`;
   return `Copies re-derived before they are ${fmtInt(choice.days)} days old${count}`;
+}
+
+/** How long ago a copy `seconds` old was derived: whole days, hours under a day. */
+function derivedAgo(seconds: number): string {
+  const days = Math.floor(seconds / 86_400);
+  if (days > 0) return `${fmtInt(days)} ${days === 1 ? "day" : "days"} ago`;
+  const hours = Math.floor(seconds / 3_600);
+  if (hours > 0) return `${hours} ${hours === 1 ? "hour" : "hours"} ago`;
+  return "under an hour ago";
+}
+
+/** A rolling source's copies as the governance pass last read them: how old the oldest
+ *  is, and how many were removed at their window's end with none derived again; "" before
+ *  it read any. A strict source derives none again, so its removed copies are only said
+ *  to have reached their window's end. */
+export function rollingAgeLine(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options"> & {
+    sync?: Pick<KnowledgeSourceSync, "max_derived_age_s" | "purged_unrederived"> | null;
+  },
+): string {
+  const age = s.sync?.max_derived_age_s ?? 0;
+  const purged = s.sync?.purged_unrederived ?? 0;
+  const strict = rollingChoice(s)?.rederive === false;
+  const parts: string[] = [];
+  if (age > 0) parts.push(`Oldest copy derived ${derivedAgo(age)}`);
+  if (purged > 0) {
+    parts.push(`${fmtInt(purged)} removed ${strict ? "at their window's end" : "before they were re-derived"}`);
+  }
+  return parts.join("; ");
 }
 
 /** A document a source wrote, as knowledge.source.inspect lists it. */
