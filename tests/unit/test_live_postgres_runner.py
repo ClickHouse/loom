@@ -255,11 +255,16 @@ async def test_a_call_cut_at_its_deadline_answers_at_once(monkeypatch: pytest.Mo
     assert result.stats is not None and result.stats.cancel_confirmed is None
 
 
-# A statement the server refuses, and one still running at the leg's deadline: each with
-# the request's time and what its leg reads.
+# A statement the server refuses, one it ends at the role's statement timeout, and one
+# still running at the leg's deadline: each with the request's time and what its leg reads.
 _FAILURES: dict[str, tuple[Script, float, tuple[str, str]]] = {
     "refused": (
         Script(error=asyncpg.PostgresError.new({"C": "22012", "S": "ERROR"})),
+        5.0,
+        ("unavailable", "upstream_error"),
+    ),
+    "statement_timeout": (
+        Script(error=asyncpg.PostgresError.new({"C": "57014", "S": "ERROR"})),
         5.0,
         ("unavailable", "upstream_error"),
     ),
@@ -267,12 +272,13 @@ _FAILURES: dict[str, tuple[Script, float, tuple[str, str]]] = {
 }
 
 
-@pytest.mark.parametrize("failure", sorted(_FAILURES))
-async def test_an_ad_hoc_statement_never_opens_the_breaker_operations_share(
+@pytest.mark.parametrize("failure", ["refused", "statement_timeout"])
+async def test_an_ad_hoc_statements_own_failure_never_opens_the_breaker_operations_share(
     monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
-    """A reader's statement that the server refused, or that ran to the leg's deadline,
-    failed on its own: such legs leave the breaker closed, and the next operation runs."""
+    """A reader's statement that the server refused, or ended at the role's statement
+    timeout, failed on its own: such legs leave the breaker closed, and the next operation
+    runs."""
     monkeypatch.setattr(settings, "live_breaker_failures", 1)
     script, wait_s, outcome = _FAILURES[failure]
     serve(monkeypatch, ROW, FakePool(script))
@@ -285,14 +291,19 @@ async def test_an_ad_hoc_statement_never_opens_the_breaker_operations_share(
     assert result.state == "searched"
 
 
-@pytest.mark.parametrize("failure", sorted(_FAILURES))
-async def test_an_operation_that_fails_upstream_counts_against_the_breaker(
-    monkeypatch: pytest.MonkeyPatch, failure: str
+@pytest.mark.parametrize(
+    ("failure", "adhoc"),
+    [("refused", False), ("statement_timeout", False), ("cut", False), ("cut", True)],
+)
+async def test_an_operations_failure_or_any_cut_counts_against_the_breaker(
+    monkeypatch: pytest.MonkeyPatch, failure: str, adhoc: bool
 ) -> None:
+    """An operation's failure counts, and so does an ad hoc statement's cut at the
+    deadline, which no cancel confirms: a server that stopped answering reads so."""
     monkeypatch.setattr(settings, "live_breaker_failures", 1)
     script, wait_s, outcome = _FAILURES[failure]
     serve(monkeypatch, ROW, FakePool(script))
-    [result] = await _run(_leg(), wait_s=wait_s)
+    [result] = await _run(_adhoc("SELECT 1 AS n") if adhoc else _leg(), wait_s=wait_s)
     assert (result.state, result.reason) == outcome
     assert broker._breaker(REG).state == "OPEN"
 

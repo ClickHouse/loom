@@ -872,9 +872,7 @@ class _Outcome:
 async def _attempt(leg: Leg, ctx: LegContext, breaker: SourceCircuit) -> _Outcome:
     """Run the leg's runner under its deadline and inside its upstream budget's scope,
     once more, with a new `attempt` and nonce, after a transient failure while
-    `live_leg_min_ms` is left, and judge the final outcome for the breaker. A cut at the
-    deadline counts as a failure, but an ad hoc statement's frees the probe: a reader's
-    statements never open the breaker that the source's named operations share."""
+    `live_leg_min_ms` is left, and judge the final outcome for the breaker."""
     reg = leg.registration
     # The upstream calls of a first attempt that failed and is run again.
     retried = 0
@@ -901,9 +899,7 @@ async def _attempt(leg: Leg, ctx: LegContext, breaker: SourceCircuit) -> _Outcom
                 breaker.release()
                 raise
             except TimeoutError:
-                # An ad hoc statement's cut is its own, as when its runner cuts it.
-                verdict: Literal["fail", "none"] = "none" if leg.kind == "sql" else "fail"
-                out = _Outcome("cut_off", "deadline", verdict, retried + 1)
+                out = _Outcome("cut_off", "deadline", "fail", retried + 1)
             except Exception as e:  # noqa: BLE001 — one leg's failure is its own outcome, never the request's
                 if (
                     attempt == 0

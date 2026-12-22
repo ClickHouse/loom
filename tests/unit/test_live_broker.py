@@ -252,24 +252,6 @@ async def test_a_rate_limited_leg_carries_its_wait_and_leaves_the_breaker_closed
     assert engine.calls["live:docs"] == 1
 
 
-async def test_the_brokers_cut_of_an_ad_hoc_statement_frees_the_probe(
-    engine: ScriptedEngine, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A runner the broker cuts at its deadline counts as a failure, unless its leg runs a
-    reader's ad hoc statement, whose cut is its own."""
-    monkeypatch.setattr(settings, "live_breaker_failures", 1)
-    reg = registration()
-    engine.script("live:docs", Hang())
-    adhoc = replace(leg(reg, engine), kind="sql")
-    for _ in range(2):
-        [cut] = await broker.run([adhoc], time.monotonic() + 0.6, reach())
-        assert (cut.state, cut.reason) == ("cut_off", "deadline")
-    assert broker._breaker(reg).state == "CLOSED"
-    [cut] = await broker.run([leg(reg, engine)], time.monotonic() + 0.6, reach())
-    assert (cut.state, cut.reason) == ("cut_off", "deadline")
-    assert broker._breaker(reg).state == "OPEN"
-
-
 async def test_an_unreadable_reach_sends_nothing(engine: ScriptedEngine) -> None:
     legs = [leg(registration(name), engine) for name in ("a", "b")]
     for unreadable in (reach(unreadable=True), broker.request_reach(None)):

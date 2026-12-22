@@ -53,7 +53,7 @@ from server.core.background import retrieve_task
 from server.core.datetimes import utc_now
 from server.core.secrets_at_rest import unseal
 from server.live.app import broker, checklist, registrations
-from server.live.app.checklist import GOLDEN_STATEMENT_S, Candidate
+from server.live.app.checklist import CHECK_STATEMENT_S, Candidate
 from server.live.app.pinned_clients import Held, PinnedClients
 from server.live.app.registrations import Pinned
 from server.live.domain import checks, jsonrows, outcomes, pgcheck, schema_text, spec
@@ -103,7 +103,7 @@ _QUOTED: Final = re.compile(r'"([^"\n]{1,256})"')
 # The parameters that bind as another Python type than `spec.bind` gives.
 _DURATION: Final = "duration"
 # not a setting: what the checklist's statements and a golden statement may each run
-_CHECK_TIMEOUT: Final = f"SET LOCAL statement_timeout = '{GOLDEN_STATEMENT_S}s'"
+_CHECK_TIMEOUT: Final = f"SET LOCAL statement_timeout = '{CHECK_STATEMENT_S}s'"
 _VERSION_SQL: Final = (
     "SELECT current_setting('server_version') AS v, current_setting('server_version_num')::int AS n"
 )
@@ -356,10 +356,11 @@ def _failure(e: BaseException, row: SourceRow, op: Operation | None) -> LegFailu
     that did not open in time is a `timeout`, and anything else is an `upstream_error` of
     its class.
 
-    An ad hoc statement's error that the server answered with a SQLSTATE is the
-    statement's own and frees the breaker's probe, as its cut at the deadline does
-    (`broker`): a reader's statements never open the breaker that the source's named
-    operations share. A dropped connection, or one that did not open, still counts."""
+    An ad hoc statement's error that the server answered with a SQLSTATE, its end at the
+    role's statement timeout included, is the statement's own and frees the breaker's
+    probe: a reader's statements never open the breaker that the source's named
+    operations share. A dropped connection, one that did not open, and the broker's cut
+    at the deadline, which no cancel confirms, still count."""
     if isinstance(e, LegFailure):
         return e
     if isinstance(e, asyncpg.TooManyConnectionsError):
@@ -677,7 +678,7 @@ async def check_spec(
 ) -> CheckResult:
     """The golden check of `proposed` on the stored registration `row`: each operation in
     id order on one connection to the pinned host, in a read-only transaction that rolls
-    back, each statement bounded by `GOLDEN_STATEMENT_S`, until `deadline` (monotonic). It
+    back, each statement bounded by `CHECK_STATEMENT_S`, until `deadline` (monotonic). It
     draws no budget and holds no result bytes. A failure names the first operation that
     failed and its fixed code; a deadline met once the connection is open reads `timeout`,
     naming the operation it cut, or the first when none had started. A connection that

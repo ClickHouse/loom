@@ -209,9 +209,11 @@ callers' statements and the source's availability.
 - At the call's deadline the driver asks the server to cancel the statement, and the call
   answers `cut_off: deadline` with `stats.cancel_confirmed` null. The role's
   `statement_timeout` bounds a statement whose cancel does not arrive.
-- An ad hoc statement's error that the server answered with a SQLSTATE, and its cut at the
-  deadline, leave the source's breaker closed, so a reader's statements never pause the
-  source's operations. A lost connection, or one that did not open, still counts.
+- An ad hoc statement's error that the server answered with a SQLSTATE, its end at the
+  role's `statement_timeout` included, leaves the source's breaker closed, so a reader's
+  statements never pause the source's operations. A cut at the call's deadline, which no
+  cancel confirms, a lost connection and one that did not open still count: they are how
+  a server that stopped answering reads.
 - A failure answers `upstream_error` with the class of its SQLSTATE: `access_denied` for
   a refused login, a missing privilege or a write in the read-only transaction,
   `unknown_identifier` for an unknown table, column or function, `timeout` for a cancelled

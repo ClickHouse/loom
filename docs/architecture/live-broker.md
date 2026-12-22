@@ -770,10 +770,12 @@ parser and the ad hoc path lex with (`sqltext.lex(text, dialect)`).
   (`cancel_confirmed` null). The role's connection limit reads `skipped: budget` and
   counts no breaker failure; a failure is classed by its SQLSTATE alone, and no server
   message is logged or answered. An ad hoc statement's error that carries a SQLSTATE,
-  and its cut, free the breaker's probe, as on ClickHouse. Every ad hoc reader shares the
-  source's role, which may read and end its own sessions without a grant, so the guard
-  refuses a statement that names the session view or functions, or a function that runs
-  a query written in a string (`pg_refused_name`).
+  its end at the role's statement timeout included, frees the breaker's probe, as an
+  error with a code does on ClickHouse; its cut at the deadline, which no cancel
+  confirms, counts, as a client timeout does. Every ad hoc reader shares the source's
+  role, which may read and end its own sessions without a grant, so the guard refuses a
+  statement that names the session view or functions, or a function that runs a query
+  written in a string (`pg_refused_name`).
 - **Golden check.** Each operation, bound to its golden parameters, is prepared in one
   read-only transaction on one connection; the attributes the server describes must
   equal the declared columns, one row is fetched, and the transaction rolls back. The

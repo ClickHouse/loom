@@ -144,11 +144,11 @@ async def test_with_the_listing_off_set_spec_answers_no_host_and_an_approval_lis
     monkeypatch.setattr(registrations, "vet", _VET)
     _hosts.resolves(monkeypatch, lambda host: [_ADDRESS])
     for host in ("db.example.com", "db2.example.com"):
-        refusal, address = await registrations.vet("acme", host)
+        refusal, addresses = await registrations.vet("acme", host)
         assert refusal.startswith(f"{host} is not on the outbound host allowlist")
-        assert address == ""
+        assert addresses == ()
     monkeypatch.setattr(settings, "outbound_hosts_implicit", True)
-    assert await registrations.vet("acme", "db.example.com") == ("", _ADDRESS)
+    assert await registrations.vet("acme", "db.example.com") == ("", (_ADDRESS,))
 
 
 async def test_a_moved_source_answers_its_new_host_until_approved_there(
