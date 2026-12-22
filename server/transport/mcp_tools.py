@@ -98,8 +98,10 @@ from server.transport.mcp_descriptions import (
     CODING_TOOL_DESCRIPTIONS as _CODING_TOOL_DESCRIPTIONS,
 )
 from server.transport.mcp_descriptions import (
+    CONTEXT_TOOL_DESCRIPTIONS,
     EMPTY_RESULT_RULE,
     OP_POINTERS,
+    READ_BY_ADDRESS,
     UNCONFIRMED_LEADS,
     coding_search_description,
     every_tag_to_document_search,
@@ -117,17 +119,16 @@ from server.transport.mcp_op import (
 )
 from server.transport.mcp_runs import CallerSession
 from server.transport.mcp_schemas import (
-    _shape_schema,
     _strip_blob_fields_from_knowledge,
     apply_schema_profile,
     compact_shapes,
     loads_on_demand,
-    model_schema,
     names_plugin_profile,
     plugin_plane,
     resolve_schema_profile,
     shaped_input_schema,
     strip_model_docstring,
+    structured_output_schema,
 )
 
 log = logging.getLogger(__name__)
@@ -162,25 +163,29 @@ SYNTHETIC_TOOL_NAMES = frozenset(
 
 
 def _synthetic_tool_descriptors(
-    toolset: str, listed: Set[str], *, writes: bool
+    toolset: str, listed: Set[str], *, writes: bool, full: bool = False
 ) -> list[dict[str, Any]]:
     """The hand-written tools a listing carries. ``listed`` is that listing's tool
-    names and ``writes`` its `routes_writes`."""
+    names, ``writes`` its `routes_writes` and ``full`` whether its profile sends output
+    schemas: only then is `loom_search`'s, the largest, built."""
     from server.transport.mcp_schemas import collapse_nullable
 
+    parts = toolset_parts(toolset)
+    context = has_context(toolset)
     out = [d for d in _synthetic_tool_descriptors_core() if d["name"] in listed]
     for d in out:
         # The schema-shape rule (inert defaults go) applies to the hand-written
         # synthetic schemas as it does to the registry's.
         d["inputSchema"] = collapse_nullable(d["inputSchema"])
+        if d["name"] == _LOOM_SEARCH_TOOL_NAME and full:
+            d["outputSchema"] = search_output_schema()
         if d["name"] == LOOM_OP_TOOL_NAME:  # its text names what this listing leaves out
-            d["description"] = loom_op_description(listed, writes=writes)
+            d["description"] = loom_op_description(listed, writes=writes, read_surface=context)
             d["annotations"] = {
                 **d["annotations"],
                 "readOnlyHint": not writes,
                 "destructiveHint": writes,
             }
-    parts = toolset_parts(toolset)
     if "coding" in parts:
         # The coding tier's activation text (same triggers,
         # one line, no persona-tone clause) and search text (derived).
@@ -196,11 +201,13 @@ def _synthetic_tool_descriptors(
             d["inputSchema"]["properties"] = {k: v for k, v in props.items() if k not in unlisted}
             if "tags_every" in unlisted:
                 d["description"] = every_tag_to_document_search(d["description"])
-        if d["name"] == _LOOM_SEARCH_TOOL_NAME and has_context(toolset):
+        if d["name"] == _LOOM_SEARCH_TOOL_NAME and context:
             # `context` lists its fixed set; a union, that set plus the other part's fields.
-            context = context_input_schema(OPERATIONS_BY_NAME["search.query"])
+            # Either way the tool takes the `context` text.
+            fixed = context_input_schema(OPERATIONS_BY_NAME["search.query"])
             alone = context_alone(toolset)
-            d["inputSchema"] = context if alone else union_input_schema(context, d["inputSchema"])
+            d["inputSchema"] = fixed if alone else union_input_schema(fixed, d["inputSchema"])
+            d["description"] = _context_description("search.query")
     return out
 
 
@@ -297,10 +304,15 @@ _UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
 _UNIT_BUDGET_TOKENS = MemorySearchInput.model_fields["body_budget_tokens"].default
 
 
-def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
-    search_schema = _shape_schema(model_schema(SearchOutput))
+def search_output_schema() -> dict[str, Any]:
+    """`loom_search`'s `outputSchema`, which only the full profile sends."""
+    schema = structured_output_schema(SearchOutput)
     # MCP omits the optional live section until a connected or live source answers.
-    search_schema["properties"]["live"] = {"type": "object"}
+    schema["properties"]["live"] = {"type": "object"}
+    return schema
+
+
+def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
     return [
         dict(LOOM_OP_DESCRIPTOR),
         {
@@ -325,9 +337,8 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "Namespaces and trackers are selected server-side; "
                 "no namespace argument. Under a code scope, defect reports also "
                 "get a duplicate verdict. Do NOT call for general "
-                "knowledge, arithmetic, or code/syntax help. A document hit without "
-                "`next` is read whole by knowledge.get of its `source_uri` and "
-                "`namespace`. Documents by line "
+                "knowledge, arithmetic, or code/syntax help. "
+                f"{READ_BY_ADDRESS} Documents by line "
                 "(string or regex): knowledge.grep; by date, folder, format or block "
                 "type: knowledge.search. " + UNCONFIRMED_LEADS
             ),
@@ -439,7 +450,6 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 },
                 "required": ["query"],
             },
-            "outputSchema": search_schema,
             "annotations": {
                 "readOnlyHint": True,
                 "destructiveHint": False,
@@ -592,13 +602,31 @@ def assistant_connection(requested: str | None) -> bool:
     return is_assistant(resolve_toolset(requested, settings.mcp_toolset))
 
 
+def _context_description(op_name: str) -> str:
+    """A `context` tool's text with its LIMITS line filled from the live bounds, as the
+    listing reads every setting: the same bytes for every caller of the deployment. Only
+    the two placeholders are replaced, so the shared sentences and the EXAMPLE JSON the
+    text holds keep their braces as written."""
+    from server.settings import settings
+
+    return (
+        CONTEXT_TOOL_DESCRIPTIONS[op_name]
+        .replace("{top_k_max}", str(settings.search_top_k_max))
+        .replace("{items_max}", str(settings.knowledge_fetch_max_items))
+    )
+
+
 def _curated_description(toolset: str, op_name: str) -> str | None:
-    """The curated prose for ``op_name`` on ``toolset``: the atomic tier has
-    its own policy-shaped texts; the coding tier trims a few sentences
-    a coding session does not act on; the assistant toolset replaces those that
-    point at tools it does not carry; the rest share TOOL_DESCRIPTIONS."""
+    """The curated prose for ``op_name`` on ``toolset``: a `context` tool has its
+    `context` text on a listing with a `context` part, a union included, where the other
+    part's tools keep their tier's; the atomic tier has its own policy-shaped texts; the
+    coding tier trims a few sentences a coding session does not act on; the assistant
+    toolset replaces those that point at tools it does not carry; the rest share
+    TOOL_DESCRIPTIONS."""
     if is_assistant(toolset):
         return _ASSISTANT_TOOL_DESCRIPTIONS.get(op_name) or _TOOL_DESCRIPTIONS.get(op_name)
+    if op_name in CONTEXT_TOOL_DESCRIPTIONS and has_context(toolset):
+        return _context_description(op_name)
     tiered = None
     for part in toolset_parts(toolset):  # a union takes its first part's tier
         if part == "atomic":
@@ -991,11 +1019,14 @@ async def _tools_descriptor(
             "description": desc,
             "annotations": _tool_annotations(op),
             "inputSchema": input_schema,
-            "outputSchema": _shape_schema(model_schema(op.output_model)),
         }
+        if profile == "full":  # the one profile that sends it
+            descriptor["outputSchema"] = structured_output_schema(op.output_model)
         descriptors.append(descriptor)
     if not is_assistant(toolset) and not code_only:
-        descriptors.extend(_synthetic_tool_descriptors(toolset, listed, writes=writes))
+        descriptors.extend(
+            _synthetic_tool_descriptors(toolset, listed, writes=writes, full=profile == "full")
+        )
     if context_alone(toolset):
         descriptors = in_context_order(descriptors)
     _with_loading_hints(

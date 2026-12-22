@@ -165,7 +165,9 @@ in ClickHouse as before.
    rows): N reads the old and the new format, and only N+1 writes the new one. Exception:
    a cursor for a request N-1 answers for `namespace` alone (a `knowledge.list` naming
    `namespaces`) is new in N, and each build refuses the one the other wrote (rule 12); so
-   is the folder cursor of a `knowledge.list` with `delimiter`, a list N-1 answers by time.
+   is the folder cursor of a `knowledge.list` with `delimiter`, a list N-1 answers by time,
+   and the cursor of a `knowledge.source.list_org` page that sends `states` or `kinds`,
+   which N binds to the filters and N-1 refuses, since it binds without them (rule 12).
    The `code_ingest` resume cursor names each cut as `org/namespace` in N; the other
    build finds no entry of that name and serves its entries in configured order for
    that pass. The `knowledge_source_retire` resume cursor carries the copy age scan's
@@ -191,6 +193,8 @@ in ClickHouse as before.
    stage key until it completes. N-1 on the same stamp continues and completes it, and a
    symbol walk that N-1 completes has no edge walk; on another stamp N-1 restarts the heal
    from the recorded keys, as it does mid-walk.
+   A worker state key of an org whose name holds `/` or `%` is new in N, which writes it
+   at once and takes none of N-1's keys as that org's: rule 653 states what restarts.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.
@@ -381,6 +385,12 @@ in ClickHouse as before.
     and an answer without `doc_sets` raises `NotAppliedError` in the SDKs. An N replica
     whose probe has not yet found the form a set takes answers a call with `doc_sets`
     `OVERLOADED` with a retry. A set lives for its one statement, so nothing is stored.
+    `knowledge.source.list_org`'s `states` and `kinds` do not hold on an N-1 replica, which
+    answers the sources of every state and kind, with an unfiltered `next`, and names both
+    in `ignored_args`: `APPLIED_FIELDS` names them, so the SDKs raise `NotAppliedError`,
+    and Health → Sources says the server does not filter by state yet. N-1 refuses the
+    cursor of a filtered page N wrote, so a client paging a filtered list across replicas
+    starts again; N reads N-1's, which binds no filter. Nothing is stored.
     The Python, TypeScript, Ruby, Rust and Go SDKs check every 2xx answer against the
     fields `server/operations/applied_fields.py` names for the op: a field the request
     sent that the answer names in `ignored_args`, or answers without its proof field,

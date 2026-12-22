@@ -2823,29 +2823,29 @@ The reasons, and what bounds the read:
   read a refusal.
 - **When sign-in is turned on.** The entry and its index stay, and its namespace is
   `approval` or stricter until an admin opens it: no member joins without an admin,
-  whatever the add asked for. Its path is no longer read: the ingest pass, a host's mirror round, a history read's clone, the
-  compiler tiers and `loom code init`, `reconcile` and `backfill` skip or refuse it with
-  a fixed sentence that holds no path (`local_paths.path_entry_skip`), and
-  `code.repo.add_branch` on it answers `REMOTE_REFUSED` to an admin of the namespace,
-  who is not the one who named the path. That op asks who calls before it asks the
-  entry's rule: for a caller that is not the one user the settings alone answer, so
-  nothing of the disk is read, the sandbox is not asked, and the answer does not tell
-  what a job mounts. The same holds once the server is bound, published or proxied
-  beyond this machine, once the directory leaves the list, and on a host without the
-  sandbox. A registry entry with a local remote and another name, such as a branch added
-  to an operator entry over a path, is not under this rule: the operator configured its
-  path. The name form is kept for entries added by path. No network remote takes it:
-  `code.repo.add` refuses a remote that reads as one, such as
-  `https://local/<10 hex>/<name>`. An operator entry over a path that is named in that
-  form takes no added branch, whose row would read as an entry added by path:
-  `code.repo.add_branch` answers `REMOTE_REFUSED` and says to rename it. An entry's
-  name is one path. The mirror, the branches listed as indexed, the trunk a branch
-  takes its readers from and the maintainers are per name, and the name holds ten hex
-  digits of the path's hash, so two paths can get one. An add by path, its branch
-  listing and a branch added to its entry answer `BAD_REPO`, in a sentence that holds
-  no path, where another entry of the org, an operator's included, holds the name over
-  another path or remote. The add claims the name with no branch from that check to
-  its row, so of two such adds at once, on whatever branches, one lands.
+  whatever the add asked for. Its path is no longer read: the ingest pass, a host's
+  mirror round, a history read's clone, the compiler tiers and `loom code init`,
+  `reconcile` and `backfill` skip or refuse it with a fixed sentence that holds no path
+  (`local_paths.path_entry_skip`), and `code.repo.add_branch` on it answers
+  `REMOTE_REFUSED` to an admin of the namespace, who is not the one who named the path.
+  That op asks who calls before it asks the entry's rule: for a caller that is not the
+  one user the settings alone answer, so nothing of the disk is read, the sandbox is not
+  asked, and the answer does not tell what a job mounts. The same holds once the server
+  is bound, published or proxied beyond this machine, once the directory leaves the
+  list, and on a host without the sandbox. A registry entry with a local remote and
+  another name, such as a branch added to an operator entry over a path, is not under
+  this rule: the operator configured its path. The name form is kept for entries added
+  by path. No network remote takes it: `code.repo.add` refuses a remote that reads as
+  one, such as `https://local/<10 hex>/<name>`. An operator entry over a path that is
+  named in that form takes no added branch, whose row would read as an entry added by
+  path: `code.repo.add_branch` answers `REMOTE_REFUSED` and says to rename it. An
+  entry's name is one path. The mirror, the branches listed as indexed, the trunk a
+  branch takes its readers from and the maintainers are per name, and the name holds ten
+  hex digits of the path's hash, so two paths can get one. An add by path, its branch
+  listing and a branch added to its entry answer `BAD_REPO`, in a sentence that holds no
+  path, where another entry of the org, an operator's included, holds the name over
+  another path or remote. The add claims the name with no branch from that check to its
+  row, so of two such adds at once, on whatever branches, one lands.
 
 ### What a new name may claim
 
