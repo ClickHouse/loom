@@ -607,20 +607,21 @@ heads are read marks its copies `pending`, as a failed document wave does. A fai
 retry would pass, such as a contributor's error on one item's text or a refused insert,
 would fail the same way at every turn, so the wave is split in halves, each a wave of
 its own run before the next wave, the first half first, until the copy that fails is
-alone: seven waves at most from a whole wave. That copy's `pending` record counts
-`failed_alone`, and for an hour (`FAILED_RETRY_S`) neither `behind` at its revision nor
-`pending_items` takes it, so later turns reach the items past it. A new revision of the
-item is behind at once, and after the hour it is tried again, so a build that no longer
-fails on it derives it. The halves count against the turn's 20 waves, so a failure on
-every item costs a turn no more than its 20 waves, and a wave's copies that its halves
-did not reach in the turn are counted deferred and taken up by the next turn. A turn
-that runs its waves thus derives copies or sets one aside: a backlog with a copy that
-always fails in each wave sets aside one or two of them a turn, deriving the other
-copies of their waves, and derives the rest once they are set aside. Any other failure
-stops the turn's waves. A `slack` or `linear` source, a mirrored source and a worker
-source mark no copy behind, so their catch-up takes up only their `pending` records. A
-source assigned to a worker subject runs no catch-up: its `pending` records wait for
-each item's next write.
+alone: seven splits of a whole wave at most, each running both halves, so up to 14 waves
+after the whole one. That copy's `pending` record counts `failed_alone`, and for an hour
+(`FAILED_RETRY_S`) neither `behind` at its revision nor `pending_items` takes it, so
+later turns reach the items past it. A new revision of the item is behind at once, and
+after the hour it is tried again, so a build that no longer fails on it derives it. The
+halves count against the turn's 20 waves, so a failure on every item costs a turn no
+more than its 20 waves, and a wave's copies that its halves did not reach in the turn
+are counted deferred and taken up by the next turn. A turn that runs its waves thus
+derives copies or sets one aside. A whole wave of 100 with one copy that always fails
+takes 13 to 15 of the turn's 20 waves, so a backlog with such a copy in each wave sets
+aside one or two of them a turn, deriving the other copies of their waves, and derives
+the rest once they are set aside. Any other failure stops the turn's waves. A `slack` or
+`linear` source, a mirrored source and a worker source mark no copy behind, so their
+catch-up takes up only their `pending` records. A source assigned to a worker subject
+runs no catch-up: its `pending` records wait for each item's next write.
 
 Every write counts the rows it stored and tombstoned, the links refused as invalid (an
 attribute, an address, the validity, or an asserter outside the writer's classes or of no
@@ -656,10 +657,13 @@ retraction failed or was cut (`source_governance._retired_links`).
   leg's time. It takes an org at a time: one keyed read of the removal marks of its
   sources retired in the last day in an active namespace (the `removal` member alone),
   then those not done, oldest removal first. A budget that ends in an org leaves the pass
-  behind, and the next pass starts at that org, so every org is reached in turn while one
-  leader runs the passes. The place is kept in the leader's process: a new leader, after a
-  handover, a restart or a deploy, starts again at the first org. One org's failed read is
-  noted, and the pass goes on to the next org.
+  behind, and the next pass starts at that org, so every org is reached in turn. The place
+  is a row of the worker's own in `loom.code_index_state` (org `''`), beside the pass
+  cursor the release leg keeps, so a new leader, after a handover, a restart or a deploy,
+  starts there too. It is read only when a source retired in the last day sits in an
+  active namespace, and written only when it moves; a failed write is noted, and the next
+  pass starts where this one did. One org's failed read is noted, and the pass goes on to
+  the next org.
 - **The retraction.** Each source is repaired under its turn lease, which every turn of
   the source holds, so no turn that raced the removal still writes, once the reads under
   the lease find no active source of the name, the mark still open, and no erasure opened

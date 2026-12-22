@@ -560,7 +560,7 @@ async def test_a_sources_pending_items_and_its_hold_read_the_newest_record(
     assert await pending("docs", 1) == [E]
     assert await pending("other", 10) == []
     records = await derivation_records(ORG, "pub", [E, k], ch=ch)
-    assert (records[E].failed_alone, records[k].failed_alone) == (0, 1)
+    assert (records[E].failed_alone, records[k].failed_alone) == (False, True)
     assert await holds_items(ORG, "pub", "docs", ch=ch)
     assert await holds_items(ORG, "pub", "other", ch=ch)  # g's record reads current
     assert not await holds_items(ORG, "pub", "gone", ch=ch)

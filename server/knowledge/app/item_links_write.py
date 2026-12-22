@@ -1023,10 +1023,10 @@ async def retract_late(src: KnowledgeSource, *, share: float) -> int:
 
 
 async def behind(src: KnowledgeSource, copies: list[dict[str, str]]) -> None:
-    """Mark each stored copy whose derivation record is missing, at another revision, or
-    neither `current` nor set aside after a derive that failed alone (`_set_aside`)
-    (`links_behind` "1"), so the sync derives it again from its stored text. No mark
-    before the gate, or when the records cannot be read (logged)."""
+    """Mark `links_behind` "1" on each stored copy whose derivation record is missing, at
+    another revision, or neither `current` nor set aside after a derive that failed alone
+    (`_set_aside`), so the sync derives it again from its stored text. No mark before the
+    gate, or when the records cannot be read (logged)."""
     if not copies or not await links_open():
         return
     try:
@@ -1058,7 +1058,7 @@ def _set_aside(r: DerivationRecord, since: int) -> bool:
     """Whether the catch-up leaves `r`'s item for now: its record reads `pending` after a
     derive that failed alone (`FAILED_ALONE`) at a version from `since` on, as
     `store.pending_items` leaves it out."""
-    return r.state == "pending" and r.failed_alone > 0 and r.version >= since
+    return r.state == "pending" and r.failed_alone and r.version >= since
 
 
 async def catch_up(src: KnowledgeSource, uris: Sequence[str], exhausted: Callable[[], bool]) -> int:
@@ -1070,10 +1070,11 @@ async def catch_up(src: KnowledgeSource, uris: Sequence[str], exhausted: Callabl
 
     A wave that fails marks its copies `pending`. On a failure no retry would pass
     (`retry_may_pass`) it is split in halves, each a wave of its own run before the next
-    wave, the first half first, until the copy that fails is alone, seven waves at most
-    from a whole one: its record counts `FAILED_ALONE`, and later turns leave it for
-    FAILED_RETRY_S, so they reach the items past it. Any other failure stops the turn's
-    waves. The copies of a failed wave no later wave derived are counted deferred."""
+    wave, the first half first, until the copy that fails is alone: seven splits of a
+    whole wave, up to 14 waves after it. Its record counts `FAILED_ALONE`, and later
+    turns leave it for FAILED_RETRY_S, so they reach the items past it. Any other failure
+    stops the turn's waves. The copies of a failed wave no later wave derived are counted
+    deferred."""
     if not await links_open():
         return 0
     todo = list(dict.fromkeys(uris))[: WAVE_MAX * CATCH_UP_WAVES]
@@ -1085,7 +1086,8 @@ async def catch_up(src: KnowledgeSource, uris: Sequence[str], exhausted: Callabl
         unsplit = map(list, batched(items, WAVE_MAX))
         split: list[list[str]] = []  # the halves of a failed wave, the next one last
         while left > 0 and not exhausted():
-            if not (wave := split.pop() if split else next(unsplit, [])):
+            wave = split.pop() if split else next(unsplit, None)
+            if wave is None:
                 break
             left -= 1
             try:

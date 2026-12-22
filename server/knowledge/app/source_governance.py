@@ -44,6 +44,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 
+from server.code.app.anchor_reads import Cursor
 from server.code.app.index.pass_budget import PassBudget
 from server.core import governance_journal, leases
 from server.core.ch import sequential_reads, statement_timeout
@@ -148,10 +149,10 @@ RETIRED_LINKS_FOR = timedelta(days=1)
 # backlog of the sources after them never starves them past RETIRED_LINKS_FOR
 RETIRED_LINKS_SHARE = 0.1
 # The org the next pass's link repair starts at: the one the last pass's budget ended in,
-# so every org's removals are reached in turn however long each org takes. Kept in the
-# leader's process, since the worker's stored cursor is the release leg's: a new leader,
-# after a handover, a restart or a deploy, starts again at the first org.
-_repair_from = ""
+# '' for the first, so every org's removals are reached in turn however long each org
+# takes, across a change of leader. A row of the worker's own beside the pass cursor the
+# release leg keeps.
+_REPAIR_FROM: Cursor[str] = Cursor("links_repair_from", "", namespace=WORKER)
 CHECKED = (RETENTION_UNREADABLE, HOLDS_UNREADABLE, RULES_UNREADABLE)
 
 WORK, RECHECK, RECOUNT = "work", "recheck", "recount"
@@ -1493,34 +1494,46 @@ async def _retired_links(budget: PassBudget, tally: Tally, reads: PassReads) -> 
     """Retract what each source `knowledge.source.remove` retired within
     RETIRED_LINKS_FOR still holds (docs/architecture/links.md): only a source whose sync
     state carries the removal's open mark (`domain.REMOVAL_MARK`), in an active namespace
-    no open erasure may cover. An org at a time from `_repair_from` (`_repair_org`): a
-    budget that ends in an org leaves the pass behind and the next one starting there. A
-    failure is noted, and the next pass tries again."""
-    global _repair_from
+    no open erasure may cover. An org at a time from the stored `_REPAIR_FROM`
+    (`_repair_org`), read once there is an org to repair: a budget that ends in an org
+    leaves the pass behind and the next one starting there. A failure is noted, and the
+    next pass tries again."""
     if not await item_links_write.may_hold_rows():
         return
     since = utc_now() - RETIRED_LINKS_FOR
+    by_org: dict[str, list[KnowledgeSource]] = {}
     try:
         retired = await store.retired_since(since)
         inactive = await reads.inactive_namespaces({(s.org, s.namespace) for s in retired})
-    except Exception as e:  # noqa: BLE001 — an unread registry must not take the pass's other counts with it
+        for src in retired:
+            if (src.org, src.namespace) not in inactive:
+                by_org.setdefault(src.org, []).append(src)
+        start = await _REPAIR_FROM.read() if by_org else ""
+    except Exception as e:  # noqa: BLE001 — an unread registry or first org must not take the pass's other counts with it
         pass_context.note_failure(e, "retired source links")
         return
-    by_org: dict[str, list[KnowledgeSource]] = {}
-    for src in retired:
-        if (src.org, src.namespace) not in inactive:
-            by_org.setdefault(src.org, []).append(src)
     orgs = sorted(by_org)
-    first = bisect.bisect_left(orgs, _repair_from)
+    first = bisect.bisect_left(orgs, start)
     for org in orgs[first:] + orgs[:first]:
         try:
             if not await _repair_org(org, by_org[org], since, budget, tally):
                 tally.behind = True
-                _repair_from = org
+                await _store_repair_from(start, org)
                 return
         except Exception as e:  # noqa: BLE001 — one org's unread marks or ledger must not stop the others
             pass_context.note_failure(e, "retired source links")
-    _repair_from = ""
+    await _store_repair_from(start, "")
+
+
+async def _store_repair_from(start: str, org: str) -> None:
+    """Store `org` as the org the next pass's repair starts at, unless this pass started
+    there (`start`). A failed write is noted, and the next pass starts at `start`."""
+    if org == start:
+        return
+    try:
+        await _REPAIR_FROM.write(org)
+    except Exception as e:  # noqa: BLE001 — the pass's repairs are made; only the next pass's first org is lost
+        pass_context.note_failure(e, "retired source links")
 
 
 async def _repair_org(

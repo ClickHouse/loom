@@ -690,7 +690,8 @@ class WriteCounts:
     """What one write of an owner's links did: the rows written and tombstoned, the
     assertions refused as invalid (attribute, address, validity) and by the registry by
     reason, those past the per-item cap, and every reason counted (the invalid ones, a
-    signature stripped, a contributor's drops)."""
+    signature stripped, a contributor's drops). A failed wave's `pending` record carries
+    the `FAILED_ALONE` marker in `reasons` instead."""
 
     written: int = 0
     retracted: int = 0

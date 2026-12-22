@@ -12,7 +12,7 @@ path's reads are keyed by owner and read no FINAL: the newest version of each ke
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Any, Final, Literal, NamedTuple
 
@@ -409,22 +409,27 @@ class DerivationRecord(NamedTuple):
     user_id: str
     session_id: str
     version: int
-    failed_alone: int  # its last derive failed alone (`FAILED_ALONE`): 1, else 0
+    failed_alone: bool  # its last derive failed alone (`FAILED_ALONE`)
 
 
 _RECORD_COLUMNS: Final = (
     "source_uri, source_name, revision, content_sha256, profile_version, profile_digest, "
     "toString(state) AS state, agent, user_id, session_id, version, "
-    f"counts['{FAILED_ALONE}'] AS failed_alone"
+    f"counts['{FAILED_ALONE}'] > 0 AS failed_alone"
 )
-_RECORD_INTS: Final = frozenset({"revision", "profile_version", "version", "failed_alone"})
+# The record's fields that read as numbers or a flag; every other field reads as text.
+_RECORD_TYPES: Final[dict[str, Callable[[Any], Any]]] = {
+    "revision": int,
+    "profile_version": int,
+    "version": int,
+    "failed_alone": bool,
+}
 
 
 def _record(r: dict[str, Any]) -> DerivationRecord:
-    typed: dict[str, Any] = {
-        n: int(r[n]) if n in _RECORD_INTS else str(r[n]) for n in DerivationRecord._fields
-    }
-    return DerivationRecord(**typed)
+    return DerivationRecord(
+        **{n: _RECORD_TYPES.get(n, str)(r[n]) for n in DerivationRecord._fields}
+    )
 
 
 async def derivation_records(

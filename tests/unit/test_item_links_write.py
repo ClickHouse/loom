@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from server.auth.machines import ROLLOUT_INCOMPLETE
+from server.code.app import memory_links
 from server.code.app.index.pass_budget import PassBudget
 from server.core import leases, rmt_carry
 from server.core.ch import class_timeout_s
@@ -185,9 +186,9 @@ class Store:
         return out
 
     @staticmethod
-    def failed_alone(r: dict[str, Any]) -> int:
-        """The record's count of a derive that failed alone, as the read selects it."""
-        return r["counts"].get(FAILED_ALONE, 0)
+    def failed_alone(r: dict[str, Any]) -> bool:
+        """Whether the record counts a derive that failed alone, as the read selects it."""
+        return r["counts"].get(FAILED_ALONE, 0) > 0
 
     async def derivation_records(self, org: str, namespace: str, uris: Sequence[str], **_: Any):
         return {
@@ -1640,7 +1641,7 @@ async def test_a_copy_set_aside_is_tried_again_once_its_retry_time_has_passed(
     assert copies[0].get("links_behind") == "1"
     assert await catch_up(_source(), [], lambda: False) == 1
     record = links.record(row.source_uri)
-    assert (record["state"], Store.failed_alone(record)) == ("current", 0)
+    assert (record["state"], Store.failed_alone(record)) == ("current", False)
 
 
 async def test_a_failed_catch_up_defers_each_copy_once(
@@ -1778,12 +1779,20 @@ class _States:
     and `store.read_removal_marks` reads their removal marks, a state written for another
     source id being none as in Postgres, or with `by_id` off read by name alone as on
     ClickHouse; `reads` holds the namespace of each state read and the org of each marks
-    read. The namespace's sources lease is always free."""
+    read. `cursors` holds the worker cursor rows a `Cursor` keeps, by state namespace and
+    key. The namespace's sources lease is always free."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.rows: dict[tuple[str, str, str], dict[str, str]] = {}
         self.reads: list[str] = []
         self.by_id = True
+        self.cursors: dict[tuple[str, str], str] = {}
+
+        async def cursor(name: str, *, namespace: str) -> str:
+            return self.cursors.get((namespace, name), "")
+
+        async def set_cursor(name: str, value: str, *, namespace: str) -> None:
+            self.cursors[(namespace, name)] = value
 
         @asynccontextmanager
         async def free(*_: Any, **__: Any) -> AsyncIterator[None]:
@@ -1793,6 +1802,8 @@ class _States:
         monkeypatch.setattr(source_ops.store, "read_removal_marks", self.read_marks)
         monkeypatch.setattr(source_ops.store, "write_state", self.write)
         monkeypatch.setattr(source_ops, "sources_lease", free)
+        monkeypatch.setattr(memory_links, "link_cursor", cursor)
+        monkeypatch.setattr(memory_links, "set_link_cursor", set_cursor)
 
     def _state(self, org: str, namespace: str, name: str, sid: str) -> dict[str, str] | None:
         row = self.rows.get((org, namespace, name))
@@ -1898,7 +1909,6 @@ async def _retired(
     monkeypatch.setattr(source_governance.store, "inactive_namespaces", none_inactive)
     monkeypatch.setattr(source_governance.ledger_reads, "open_namespace_erasures", no_erasure)
     monkeypatch.setattr(source_governance.leases, "cluster_lease", turn)
-    monkeypatch.setattr(source_governance, "_repair_from", "")
     return taken
 
 
@@ -2049,8 +2059,9 @@ async def test_the_next_pass_starts_at_the_org_the_budget_ended_in(
     links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch, states: _States
 ) -> None:
     """The repair takes an org at a time, its marks one keyed read. A budget that ends
-    before an org is reached leaves the pass behind, and the next pass starts at that
-    org, so the orgs after one that takes the whole budget are still reached."""
+    before an org is reached leaves the pass behind and that org stored as the next
+    pass's first, so whichever process runs the next pass, the orgs after one that takes
+    the whole budget are still reached. A pass that reaches every org clears it."""
     row = doc("kb://docs/d.md", refs=["kb://docs/x.md"])
     await on_wave([stored(row)])
     elsewhere = KnowledgeSource(
@@ -2061,6 +2072,7 @@ async def test_the_next_pass_starts_at_the_org_the_budget_ended_in(
     assert (links.live(row.source_uri), spent.retired_links, spent.behind) == ({}, 1, True)
     assert (taken, states.reads) == ([turn_lease_name(ORG, NS, "docs")], [ORG, ORG, NS])
     assert (mark := states.removal(elsewhere)) is not None and not mark.done
+    assert states.cursors == {(source_governance.WORKER, "links_repair_from"): '"zz"'}
     states.reads.clear()
     again = await _governance_pass()
     assert (again.retired_links, again.behind, taken[1:]) == (
@@ -2071,6 +2083,33 @@ async def test_the_next_pass_starts_at_the_org_the_budget_ended_in(
     # zz first: its marks, the read under its lease and its done write's; then the org's marks
     assert states.reads == ["zz", "zz", NS, ORG]
     assert (mark := states.removal(elsewhere)) is not None and mark.done
+    assert await source_governance._REPAIR_FROM.read() == ""
+
+
+async def test_a_failed_write_of_the_next_passs_first_org_is_noted_and_the_repair_stands(
+    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch, states: _States
+) -> None:
+    """The org the budget ended in is stored as the next pass's first. A failed write of
+    it is noted on the pass, the retraction made stands, and nothing is stored, so the
+    next pass starts at the org this one started at."""
+    row = doc("kb://docs/d.md", refs=["kb://docs/x.md"])
+    await on_wave([stored(row)])
+    elsewhere = KnowledgeSource(
+        org="zz", namespace=NS, name="decks", kind="web", source_id=WIKI.source_id
+    )
+    await _retired(monkeypatch, states, _source(), elsewhere)
+
+    async def refused(name: str, value: str, *, namespace: str) -> None:
+        raise ConnectionError("store unavailable")
+
+    noted: list[str] = []
+    monkeypatch.setattr(memory_links, "set_link_cursor", refused)
+    monkeypatch.setattr(
+        source_governance.pass_context, "note_failure", lambda e, what: noted.append(what)
+    )
+    spent = await _governance_pass(_spent_after(monkeypatch, 1))
+    assert (links.live(row.source_uri), spent.retired_links, spent.behind) == ({}, 1, True)
+    assert (noted, states.cursors) == (["retired source links"], {})
 
 
 @pytest.mark.parametrize(
@@ -2113,7 +2152,7 @@ async def test_an_orgs_failed_read_is_noted_and_the_orgs_after_it_are_repaired(
     assert taken == [turn_lease_name(ORG, NS, "docs")]
     assert (mark := states.removal(_source())) is not None and mark.done
     assert (mark := states.removal(unread)) is not None and not mark.done
-    assert source_governance._repair_from == ""
+    assert await source_governance._REPAIR_FROM.read() == ""
 
 
 async def test_a_failed_retraction_lets_its_turn_lease_expire(

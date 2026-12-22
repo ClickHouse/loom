@@ -510,7 +510,8 @@ removal first, each under its turn lease, where the source's items are probed an
 any is held, retracted, cut at the end of that tenth. A cut lets the lease expire rather
 than releasing it. Once the source holds nothing its mark records the repair done, and
 later passes skip it; a busy lease, a cut retraction or an org the tenth did not reach
-marks the pass behind, and the next pass starts at the org the budget ended in
+marks the pass behind, and the next pass starts at the org the budget ended in, which the
+worker stores, so a new leader starts there too
 ([links](links.md#repairing-a-removed-sources-links)). After the sources, the leg
 settles the governance rows of removed sources.
 
