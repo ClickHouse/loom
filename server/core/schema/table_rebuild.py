@@ -66,6 +66,13 @@ TWIN_SUFFIX = "_rebuild"
 PRE_SUFFIX = "_pre_rebuild"  # the old table after the tool's swap, kept for rollback
 TOOL = "scripts/ops/table_rebuild.py"
 
+
+def tool_command(table: str) -> str:
+    """The operator tool's command line for `table`, as a module: the image runs it so,
+    since the file has no execute bit there."""
+    return f"python -P -m scripts.ops.table_rebuild --table {table}"
+
+
 _DIRECTIVE_RE = re.compile(
     r"^--[ \t]*loom:[ \t]*rebuild-if-empty[ \t]+(\w+)[ \t]*(?:--.*)?$", re.MULTILINE
 )
@@ -357,17 +364,16 @@ def preflight(ch: Any, sql: str) -> dict[str, tuple[str, int]]:
         raise RebuildBlocked(
             "these tables hold rows in the old layout: "
             + ", ".join(f"loom.{t} ({n} rows)" for t, n in blocked.items())
-            + f". For each, {_run_tool('<t>')}; then boot again"
+            + f". For each, {_rebuild_advice('<t>')}; then boot again"
         )
     return states
 
 
-def _run_tool(table: str) -> str:
-    """How a refusal names the operator tool's run for `table`: as a module, which runs in
-    the image, where the file has no execute bit."""
+def _rebuild_advice(table: str) -> str:
+    """What a refusal asks of the operator for `table`: the tool's dry run, then its run."""
     return (
-        f"run {TOOL} with `python -P -m scripts.ops.table_rebuild --table {table} "
-        "--dry-run`, then again with `--yes` in place of `--dry-run`"
+        f"run {TOOL} with `{tool_command(table)} --dry-run`, then again with `--yes` in "
+        "place of `--dry-run`"
     )
 
 
@@ -409,7 +415,7 @@ def apply(ch: Any, table: str, stmt: str) -> None:
         ch.command(stmt)
         return
     if kind == "blocked" and not copies:
-        raise RebuildBlocked(f"loom.{table} holds rows: first, {_run_tool(table)}")
+        raise RebuildBlocked(f"loom.{table} holds rows: first, {_rebuild_advice(table)}")
     create, settings = twin_ddl(ch, table, stmt)
     exchange_twin(ch, table, create, settings, copy_rows=kind == "blocked")
 

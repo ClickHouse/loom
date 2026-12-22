@@ -480,7 +480,7 @@ class Rebuild:
     def __init__(self, ch: Any, args: argparse.Namespace) -> None:
         self.ch, self.a = ch, args
         self.t = args.table
-        self.run_line = f"python -P -m scripts.ops.table_rebuild --table {self.t}"
+        self.run_line = tr.tool_command(self.t)
         self.twin, self.pre = self.t + tr.TWIN_SUFFIX, self.t + tr.PRE_SUFFIX
         self.file, self.stmt = tr.find_target(self.t, Path(args.migrations_dir))
         self.steps = tr.find_steps(self.t, self.file, Path(args.migrations_dir))
