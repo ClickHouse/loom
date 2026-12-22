@@ -354,6 +354,12 @@ in ClickHouse as before.
     `APPLIED_FIELDS` names it, so the SDKs raise `NotAppliedError` rather than read the
     first ops again. N-1 cuts the catalogue over MCP with no `cut.next`. Nothing is
     stored.
+    `insights.query`'s `doc_sets` does not hold on an N-1 replica, which runs the
+    statement without the sets and names the field in `ignored_args`: a statement that
+    reads a set's `docs_<name>` table fails there as a read of an unknown table (422),
+    and an answer without `doc_sets` raises `NotAppliedError` in the SDKs. An N replica
+    whose probe has not yet found the form a set takes answers a call with `doc_sets`
+    `OVERLOADED` with a retry. A set lives for its one statement, so nothing is stored.
     The Python, TypeScript, Ruby, Rust and Go SDKs check every 2xx answer against the
     fields `server/operations/applied_fields.py` names for the op: a field the request
     sent that the answer names in `ignored_args`, or answers without its proof field,
@@ -13296,6 +13302,38 @@ in ClickHouse as before.
      `tests/unit/test_namespace_ontology_entity.py` and
      `tests/unit/test_entity_records_store.py` check the gates; the mixed-version gate does
      not check this rule.
+
+606. **A source's declared contract and its admin's choice**
+     (`326_knowledge_source_card_contract.sql`, which adds `mode_choices`, `lag_bounds`
+     and `terms_override` to `loom.knowledge_source_cards`; `contract_declared` in the
+     `server_features` of every `knowledge.source.worker.claim` answer; `contract` in a
+     done `knowledge.source.worker.commit`; the sync-state key `declared_contract`; the
+     fields `modes`, `lag_bounds` and `terms` of `knowledge.source.update`,
+     `knowledge.source.worker_assign` and its preview). The columns default to `'{}'`,
+     `'{}'` and `''`, and N-1 carries them through its own card writes (`rmt_carry`), so
+     an N-1 edit of a card's description keeps the choice N stored; N writes them only
+     past rule 541's fleet gate, as every card write. A worker sends `contract` only to a
+     server whose claim answer lists `contract_declared`. A done commit N-1 serves is
+     answered `ok` with `contract` in `ignored_args`, since `contract` is no close match
+     of a field N-1 declares on the commit; N shows the one data set `documents` until
+     the next done commit N serves stores the contract, and every N-1 writer of the sync
+     state carries `declared_contract`, as rule 575's keys. N-1 serves an update that
+     sends `modes`, `lag_bounds` or `terms`, and an assignment or preview that sends
+     `modes` or `lag_bounds`, names those fields in `ignored_args` and stores nothing of
+     them, and each SDK raises its not-applied error. An assignment or preview that sends
+     `terms` N-1 refuses before its handler with 422 `UNKNOWN_ARGUMENT`, since `terms` is
+     a close match of its field `items`, and writes nothing of the call: an admin sends
+     the terms with an update once every replica runs N. A rollback leaves the columns and
+     the sync-state key, which N-1 carries and never reads, so its list, inspect and
+     catalogue show no admin's choice, tightened bound or terms until N runs again. N
+     reads a stored contract ignoring keys it does not know, so a contract a later build
+     stored keeps its data sets, bounds and terms after a rollback to N; one N still
+     cannot read gives one data set and terms that forbid copies.
+     `tests/unit/test_contract_fields_mixed.py` checks N-1's answer to each field,
+     `tests/unit/test_card_columns.py` that every card write carries the columns, and
+     `tests/unit/test_declared_contract.py` how N reads a stored contract; the
+     mixed-version gate claims a turn on N, has N-1 answer its done commit `ok` with
+     `contract` in `ignored_args`, and checks that N's next done commit stores it.
 
 606. **Who wrote a passage and how its writer knows it** (`326_provenance_columns.sql`;
      `ifc.PROVENANCE_MIGRATION`): the migration adds `author_kind` to `loom.documents`,

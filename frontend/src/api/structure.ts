@@ -383,13 +383,19 @@ export async function listOntology(id: Scope, opts: RequestOpts = {}): Promise<O
   return { entries: marked(r), delivery: r.delivery ?? null };
 }
 
-/** The terms of every status and kind whose name or alias the server folds as one of
- *  `names` (case, `-`, `_`, spaces, CamelCase and plurals). A server that ignores `names`
- *  would answer every term: that answer throws NotAppliedError instead. */
+/** The namespace's stored terms of every status and kind whose name or alias the server
+ *  folds as one of `names` (case, `-`, `_`, spaces, CamelCase and plurals). A seed relation
+ *  the namespace never stored is left out: a register's fold check compares a new name with
+ *  stored terms only, so an entity type `Block` registers beside the seed `blocks`. Both
+ *  compare a term's aliases as the list serves them: a stored relation that follows the seed
+ *  has the seed's, so `RelatedTo` is refused once `references` is stored. (A new
+ *  relation's own spelling check, which does compare the seed, runs in TermDialog from the
+ *  page's list.) A server that ignores `names` would answer every term: that answer throws
+ *  NotAppliedError instead. */
 export async function listOntologyNames(id: Scope, names: string[], opts: RequestOpts = {}): Promise<OntologyEntry[]> {
   const r = await post<{ entries: OntologyEntry[]; degraded?: string[]; ignored_args?: string[] }>(
     "/v1/namespace.list_ontology",
-    { ...scope(id), status: null, names },
+    { ...scope(id), status: null, origin: "namespace", names },
     opts.signal,
   );
   return marked(requireApplied("namespace.list_ontology", r, ["names"]));
@@ -602,6 +608,31 @@ export async function previewOntologyEntry(
 
 /** How many suggestions a code ref field offers at a step. */
 const REF_SUGGESTIONS = 20;
+/** The declaration kinds the symbol step suggests: the types a term most often names, the
+ *  functions and constants around them, and the SQL and data-model objects (`query` is a
+ *  sqlc named query). `code.outline`'s default leaves out interface, enum, type alias, trait
+ *  and record, and the op takes at most 16 kinds, so the default's build, test and migration
+ *  kinds (job, target, stage, fixture, statement, changeset) give way here: a ref to one is
+ *  still typed in full. A union is left out too: only the GraphQL and FlatBuffers extractors
+ *  record one. */
+const REF_SYMBOL_KINDS = [
+  "class",
+  "struct",
+  "interface",
+  "enum",
+  "type",
+  "trait",
+  "record",
+  "function",
+  "method",
+  "const",
+  "module",
+  "table",
+  "view",
+  "query",
+  "model",
+  "macro",
+];
 
 /** The indexed paths of a code namespace under `prefix`. */
 export async function refFiles(
@@ -618,8 +649,9 @@ export async function refFiles(
   return r.files.map((f) => f.path);
 }
 
-/** The qualified names a file of a code namespace defines, each once, in source order:
- *  the outline lists each overload, and a ref names them all with one symbol. */
+/** The qualified names of `REF_SYMBOL_KINDS` a file of a code namespace defines, each once,
+ *  in source order: the outline lists each overload, and a ref names them all with one
+ *  symbol. */
 export async function refSymbols(
   org: string,
   namespace: string,
@@ -628,7 +660,7 @@ export async function refSymbols(
 ): Promise<string[]> {
   const r = await post<{ entries: { qualified_name: string }[] }>(
     "/v1/code.outline",
-    { org, namespace, path },
+    { org, namespace, path, kinds: REF_SYMBOL_KINDS },
     opts.signal,
   );
   return [...new Set(r.entries.map((e) => e.qualified_name))];

@@ -56,6 +56,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # directions, trimmed per parent, with no chains, and names `closure` in
     # `ignored_args`.
     "facts.traverse": {"closure": ""},
+    # A server a release behind runs the statement without the document sets, so a
+    # statement that reads one fails, and names `doc_sets` in `ignored_args`; a current
+    # one answers `doc_sets`.
+    "insights.query": {"doc_sets": "doc_sets"},
     # A namespace's rules, the protected prefixes among them; a server that stores them
     # answers them in `document_rules`. A server that does not keep the `link_suggestions`
     # switch names it in `ignored_args`; nothing else in the answer tells. A server a
@@ -105,7 +109,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "discover_org_wide": "",
     },
     # As the add; a server whose card holds no examples answers `card` too, so
-    # `ignored_args` alone tells whether `examples` was applied.
+    # `ignored_args` alone tells whether `examples` was applied. A server that sets the
+    # contract answers it in `contract`.
     "knowledge.source.update": {
         "repo": "",
         "members_notified": "",
@@ -124,6 +129,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "preferred_sources": "",
         "tags": "card",
         "discover_org_wide": "",
+        "modes": "contract",
+        "lag_bounds": "contract",
+        "terms": "contract",
     },
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
@@ -217,16 +225,24 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A server a release behind assigns a source every reader of the namespace reads, and
     # names `access` and `permission_lag_bound_s` in `ignored_args`; one before
-    # `discover_org_wide` stores none and names it there.
+    # `discover_org_wide` stores none and names it there. One before the contract fields
+    # names `modes` and `lag_bounds` there and refuses `terms` as a near spelling of
+    # `items` (UNKNOWN_ARGUMENT), writing nothing.
     "knowledge.source.worker_assign": {
         "access": "",
         "permission_lag_bound_s": "",
         "discover_org_wide": "",
+        "modes": "contract",
+        "lag_bounds": "contract",
+        "terms": "contract",
     },
     "knowledge.source.worker_assign_preview": {
         "access": "",
         "permission_lag_bound_s": "",
         "discover_org_wide": "",
+        "modes": "",
+        "lag_bounds": "",
+        "terms": "",
     },
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     # A server that confirms answers `confirm_results`; one that protects, `protected`.

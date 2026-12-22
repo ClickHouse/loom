@@ -2164,22 +2164,26 @@ it to choose where to search.
 - `namespace`, and up to 20 more `namespaces`: one the caller cannot read is left out
   and named nowhere, as one that does not exist. `sources` and `kinds` keep only the
   sources named. `fields` fills only the optional parts it lists (`items`, `mode`,
-  `capabilities`, `clocks`, `data_sets`, `card_lint`, `probe`, `rate`, `cost_30d`, and
-  parts later releases fill), and a part left out is not read. `include_items: false`
-  lists no items.
+  `capabilities`, `clocks`, `data_sets`, `contract`, `card_lint`, `probe`, `rate`,
+  `cost_30d`, and parts later releases fill), and a part left out is not read. With no
+  `fields` a card fills every part but `contract`, which repeats its mode, words and data
+  sets.
+  `include_items: false` lists no items.
   `lint` adds the stored card's findings for a namespace admin; from anyone else it is
   named in `ignored_args`.
 - Each card names the source, its namespace and kind, its `engine` (`native` or
   `worker`), what kind of `owner` its copies have (`namespace`, `person` or `worker`,
   never who), its `state` as a read's coverage names it, the card's `description`,
   `tags` and `authority`, the copies the caller may read (`documents`), the tag prefixes
-  its copies carry (`facet_prefixes`, which `tags` filters on), `mode` and
-  `quality_tier`, each capability word's state, its data sets, its `clocks` and its
-  items. Nothing of a source's configuration or credential is in it. A namespace admin's
-  card also holds the source's `rate`, its [upstream budget](#a-sources-upstream-rate)
-  as the Library row shows it, except a connected source's, and `cost_30d`, its spend
-  over the last 30 days (`window_days`) in dollars: `embedding_usd`, the embedding
-  spend, and `extraction_usd`, the model calls' share, each summed from the
+  its copies carry (`facet_prefixes`, which `tags` filters on), its `mode` (the rung of
+  its lowest data set) and `quality_tier`, each capability word's state, its data sets,
+  its `clocks`, its items and, when `fields` names it, its
+  [`contract`](#a-sources-contract), from which the mode, words and data sets are read.
+  Nothing of a source's configuration or credential is in it. A namespace admin's card
+  also holds the source's `rate`, its [upstream budget](#a-sources-upstream-rate) as the
+  Library row shows it, except a connected source's, and `cost_30d`, its spend over the
+  last 30 days (`window_days`) in dollars: `embedding_usd`, the embedding spend, and
+  `extraction_usd`, the model calls' share, each summed from the
   [ledger rows booked to the source](observability/cost-and-usage.md#spend-per-source).
   `includes_mirrors` is false when a mirrored source's spend on its copies is left out:
   those rows follow items a namespace admin may not be admitted to, so only a platform
@@ -2340,6 +2344,48 @@ findings, one line each with its action (`refuse` or `advise`), rule, field and 
 words, then the number of cards and findings, and exits 1 when a card holds a refusing
 finding. From anyone else, or from a server that sends no findings, the server ignores
 `lint`; the command says so and exits 1.
+
+### A source's contract
+
+`knowledge.source.list`, `knowledge.source.inspect` and each catalogue card answer a
+source's `contract`: its `engine`, each capability word's state (`words`), its
+`lag_bounds` in seconds, its `terms`, its `credential_mode`, and each data set's mode: the
+rung it is read at (`computed`), its capability and terms ceilings, the namespace admin's
+choice (`admin_choice`) and the words one rung up still needs (`missing`). A cache is
+never read for longer than the permission lag bound, whatever the choice stored. A
+namespace admin is also shown the `spec_digest` of a worker source's assigned profile,
+the stored `qualification` report of its spec and why a word is unproven; anyone else
+gets `''` for the digest. The terms' `note` is `''` while the card's lint refuses it. The
+Library's Mode column shows a source's one data set's rung, or how many data sets it has.
+`contract` is null when the source's card could not be read, with the answer noted
+partial: `contract_unread` on list and inspect, `cards_unread` on the catalogue, whose
+card then reads each data set at `none`.
+
+A namespace admin chooses each data set's rung, tightens a clock's lag bound or the
+terms copies are kept under with `knowledge.source.update`, or on assignment with
+`knowledge.source.worker_assign`. A choice goes on the source's card and is answered as
+`contract`:
+
+```bash
+loom call knowledge.source.update namespace=eng name=team-wiki \
+  modes:='{"documents": {"name": "rolling", "days": 28}}'
+```
+
+A rung the source has not proven, one above what its terms allow, a bound or terms
+looser than its spec's, a cache kept longer than the permission lag bound, and the
+reserved rung `delegated` are refused with 422 `BAD_CONFIG` and nothing is stored
+([source contract](../architecture/source-contract.md#the-admins-choice)). A refused rung
+names the unproven words in `detail.missing`; a worker source proves them when a turn
+qualifies its spec, a native kind with a release. `null` for a data set removes its
+choice, also one the spec no longer declares, whose choice is not read. The card's lint
+checks a terms `note`, with no link allowed, and a note it refuses is refused with 422
+and reason `description_lint`.
+
+A server without these fields names them in `ignored_args` on `knowledge.source.update`,
+and `modes` and `lag_bounds` on an assignment, and the SDKs raise `NotAppliedError`. It
+refuses `terms` on `knowledge.source.worker_assign` and its preview with 422
+`UNKNOWN_ARGUMENT`, as a near spelling of `items`, and writes nothing: send the terms
+with `knowledge.source.update` once every server is upgraded.
 
 ### Archived sources
 

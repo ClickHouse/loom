@@ -1143,7 +1143,8 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # speaker erasure rewrites a document rule's note that names the person
     # (source_rules.retitle_document_notes), so no title naming an erased speaker stays.
     # And the source cards: an admin's description and tags of a source and its items,
-    # and who wrote them; no memory content.
+    # the contract choices and note on the terms an admin set, and who wrote them; no
+    # memory content.
     "knowledge_sources.retire": (
         "loom.knowledge_sources",
         "loom.knowledge_source_controls",
