@@ -2212,8 +2212,9 @@ def sources_moved_for(
     with no link and no alias, under the resolutions that read them
     (`InEffect.package_scoped`, or where a config's options are unknown), and through a
     link that leads from a config the package holds back to it: the configs the package
-    holds innermost, whose directory holds it, or whose own `include` or `files` reach
-    into it (`_self_named`, `_included_elsewhere`), reach it so, each with its own
+    holds innermost, whose directory holds it, or whose `include` or `files`, its own or
+    those its `extends` chain gives it, reach into it (`_self_named`,
+    `_included_elsewhere`), reach it so, each with its own
     suffixes, and the window moves their projects' imports where it adds or
     deletes a file such an import can take (`_resolution_moved`, `by_name`), each form an
     export can be emitted from among them, or changes a link on the way to one."""
@@ -2293,7 +2294,7 @@ def sources_moved_for(
         # (True), which the compiler reads by every entry
         reached: dict[Path, tuple[tuple[str, Path, dict[str, Any]], bool]] = {}
         if options is None or options.package_scoped:
-            for top in (config, *_included_elsewhere(config, config_file)):
+            for top in (config, *_included_elsewhere(config, config_file, root)):
                 for pkg in _self_named(top, rewrite.owner(top, scoped), fielded):
                     reached[pkg[1]] = (pkg, False)
         if holder in by_dir and holder not in reached:
@@ -2322,12 +2323,7 @@ def sources_moved_for(
                 unknown.add(pkg[1])
     at_base = _FilesAtBase(root, added, deleted)
     # each moved own-name resolution, then those of packages a source of which names them
-    moving = [
-        (pkg, reaching)
-        for pkg, tries in named.values()
-        for how, reaching in tries.items()
-        if _named_moved(root, rewrite, pkg, how, (at_base, added | deleted, relinked))
-    ]
+    moving = _named_moving(root, rewrite, named, (at_base, added | deleted, relinked))
     naming = _naming_themselves(root, rewrite, [pkg for pkg, _reaching in moving], scoped)
     by_name = frozenset(
         project for pkg, reaching in moving if pkg[1] in naming for project in reaching
@@ -2436,8 +2432,9 @@ def _emitted(config: Path, pkg_dir: Path, options: Any) -> bool:
     import of the package in `pkg_dir` as the source it is emitted from: the compiler
     does so where `outDir` or `declarationDir` is set and the config lies in the package
     (`tryLoadInputFileForPath`), from a source root this check does not compute
-    (`_emitted_moved`)."""
-    inside = config == pkg_dir or pkg_dir in config.parents
+    (`_emitted_moved`). The directories compare as text, as `scip_ts_paths.owner` compares
+    them, without building each one's parents."""
+    inside = str(config) == str(pkg_dir) or str(config).startswith(f"{pkg_dir}{os.sep}")
     return inside and (options is None or options.emits)
 
 
@@ -2472,6 +2469,33 @@ def _suffixed(paths: Iterable[Path], suffixes: Iterable[str]) -> list[Path]:
 # the module suffixes a config tries, None where unknown, whether it reads an export's
 # output path as its source (`_emitted`), and whether it reaches the package through a link
 _Tries = tuple[frozenset[str] | None, bool, bool]
+
+
+def _named_moving(
+    root: Path,
+    rewrite: Any,
+    named: dict[Path, tuple[tuple[str, Path, dict[str, Any]], dict[_Tries, set[str]]]],
+    window: tuple[_FilesAtBase, frozenset[str], frozenset[str]],
+) -> list[tuple[tuple[str, Path, dict[str, Any]], set[str]]]:
+    """Each package of `named`, with the projects of the configs that reach it by its own
+    name under one `_Tries`, whose import of it the `window` moves (`_named_moved`). For
+    configs that read an output path as their source (`_emitted`) the check reads what it
+    reads for those that do not, and more: where it finds no move for the first, there
+    is none for the second under the same suffixes and the same reach, so the first are
+    read first. A package every config of a project may reach, where its `include` is
+    unknown (`_included_elsewhere`), then costs one check where nothing moves."""
+    moving = []
+    for pkg, tries in named.values():
+        still: set[tuple[frozenset[str] | None, bool]] = set()
+        for how in sorted(tries, key=lambda how: not how[1]):
+            tried, emitted, by_link = how
+            if (tried, by_link) in still:
+                continue
+            if _named_moved(root, rewrite, pkg, how, window):
+                moving.append((pkg, tries[how]))
+            elif emitted:
+                still.add((tried, by_link))
+    return moving
 
 
 def _named_moved(
@@ -2608,30 +2632,110 @@ def _self_named(
     return [pkg for pkg in packages if pkg[1] == own or str(pkg[1]).startswith(top)]
 
 
-def _included_elsewhere(config: Path, config_file: Path) -> list[Path]:
+def _included_elsewhere(config: Path, config_file: Path, root: Path) -> list[Path]:
     """The directories outside `config`, the directory of the config file `config_file`,
-    that the config's own `include` and `files` name: each `include` entry up to the
-    directory before its first wildcard, the directory of each `files` entry. A file of
-    the project can lie there and import the package that holds it by its own name
-    (`_self_named`). An `include` or `files` the config's `extends` chain gives it is not
-    read, nor are those of a config that cannot be read."""
-    try:
-        data = load_tsconfig(config_file) if config_file.is_file() else {}
-    except (OSError, ValueError):
+    that the `include` and `files` the compiler reads for the config name
+    (`_file_specs`, `_spec_path`): each `include` entry up to the directory before its
+    first wildcard, the directory of each `files` entry. A file of the project can lie
+    there and import the package that holds it by its own name (`_self_named`). Where those are
+    unknown, as where a config of the `extends` chain cannot be read, or one is no list,
+    the checkout `root`, which holds every package scope. Nothing for a config file that
+    does not exist, such as the one the harness generates, which includes its own
+    directory alone."""
+    if not config_file.is_file():
         return []
-    named: set[str] = set()
-    for entry in data.get("include") or []:
-        if isinstance(entry, str):
-            head = _WILDCARD.split(entry, maxsplit=1)[0]
-            named.add(entry if head == entry else head.rpartition("/")[0])
-    named |= {os.path.dirname(e) for e in data.get("files") or [] if isinstance(e, str)}
+    specs = _file_specs(config_file, frozenset({config_file}))
+    if specs is None or not all(isinstance(entries, list) for entries, _ in specs.values()):
+        return [root]
+    named: set[Path] = set()
+    for key, (entries, declared) in specs.items():
+        for entry in (e for e in entries if isinstance(e, str)):
+            directory, path = _spec_path(entry, declared, config)
+            if key == "files":
+                path = os.path.dirname(path)
+            elif (head := _WILDCARD.split(path, maxsplit=1)[0]) != path:
+                path = os.path.dirname(head)
+            named.add(Path(os.path.normpath(directory / path)))
     top = f"{config}{os.sep}"
-    dirs = {Path(os.path.normpath(config / entry)) for entry in named}
-    return sorted(d for d in dirs if d != config and not str(d).startswith(top))
+    return sorted(d for d in named if d != config and not str(d).startswith(top))
 
 
 # the characters that begin a wildcard in an `include` entry
 _WILDCARD = re.compile(r"[*?{\[]")
+
+# the options that name a project's files, which a config's `extends` chain passes on
+_FILE_SPECS = ("include", "files")
+
+# the template an `include` or `files` entry starts with to resolve from the config built
+_CONFIG_DIR = "${configDir}"
+
+
+def _file_specs(config_file: Path, seen: frozenset[Path]) -> dict[str, tuple[Any, Path]] | None:
+    """The `include` and `files` the compiler reads for the config file `config_file`, each
+    with the directory of the config that sets it, which its entries resolve from
+    (`_spec_path`): the config's own where it sets one, else the one the last of its
+    `extends` entries that passes one on gives it, that config's own or one it inherits
+    (`applyExtendedConfig`). The compiler takes a value JavaScript reads as true, an empty
+    list among them. A config of `seen`, those of the chain so far, met again passes
+    nothing on, as the compiler's resolution stack skips it, nor does an entry that names
+    no file (`_extended_files`). None where the config, or one its chain reads while an
+    option is unset, cannot be read, or where the file an entry names is unknown."""
+    try:
+        data = load_tsconfig(config_file)
+    except (OSError, ValueError):
+        return None
+    own = {key: (data[key], config_file.parent) for key in _FILE_SPECS if _truthy(data.get(key))}
+    if len(own) == len(_FILE_SPECS):
+        return own
+    found: dict[str, tuple[Any, Path]] = {}
+    extends = data.get("extends")
+    specs = [extends] if isinstance(extends, str) else extends
+    for spec in specs if isinstance(specs, list) else []:
+        if not isinstance(spec, str):
+            continue
+        if (targets := _extended_files(config_file, spec)) is None:
+            return None
+        for target in targets:
+            if target not in seen:
+                if (inherited := _file_specs(target, seen | {target})) is None:
+                    return None
+                found |= inherited
+    return found | own
+
+
+def _truthy(value: object) -> bool:
+    """Whether JavaScript reads the JSON value `value` as true: any but null, false, 0 and
+    the empty string."""
+    return value not in (None, 0, "")
+
+
+def _extended_files(config: Path, spec: str) -> list[Path] | None:
+    """The config the compiler reads for the `extends` entry `spec` of `config`, at the path
+    it reads it at (`_extended_place`, `_read_at`), or none where no file the entry can
+    name exists (`_extends_candidates`), as in a checkout whose packages are not
+    installed, and the compiler extends nothing. None where it is unknown, as where the
+    entry can resolve through a bare `imports` target (`_unfollowed`)."""
+    if _unfollowed(config, spec):
+        return None
+    candidates, in_place = _extends_candidates(config, spec)
+    if not any(os.path.isfile(path) for path in candidates):
+        return []
+    if (place := _extended_place(config, spec)) is None:
+        return None
+    return [_read_at(place[0], linked=place[1] > in_place)]
+
+
+def _spec_path(entry: str, declared: Path, config: Path) -> tuple[Path, str]:
+    """The directory an `include` or `files` entry resolves from, and the entry, a
+    backslash in it a `/` and its `..` segments resolved, as the compiler reads it before
+    it looks for a wildcard: `config`, the directory of the config built, for an entry
+    that starts with `${configDir}` in any case, with that text, as written, read as `./`
+    (`getSubstitutedPathWithConfigDirTemplate`); else `declared`, the directory of the
+    config that sets it, which a rooted entry leaves as it is."""
+    entry = entry.replace("\\", "/")
+    if entry[: len(_CONFIG_DIR)].lower() == _CONFIG_DIR.lower():
+        return config, os.path.normpath(entry.replace(_CONFIG_DIR, "./", 1))
+    return declared, os.path.normpath(entry)
 
 
 def _taken_through_links(

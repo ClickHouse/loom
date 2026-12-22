@@ -1100,8 +1100,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   whose `extends` chain cannot be read counts as any), or through a link that leads from
   a config the package holds back to it, by every entry. Where one of the package's own
   sources names the package, or a `#` specifier, in quotes, each config the package
-  holds innermost, whose directory holds it, or whose own `include` or `files` reach
-  into it, reaches it so, under its own suffixes (under unknown ones, any module whose
+  holds innermost, whose directory holds it, or whose `include` or `files` reach into
+  it, its own or those its `extends` chain gives it, read from the directory of the
+  config that sets them (any package, where a config of the chain cannot be read),
+  reaches it so, under its own suffixes (under unknown ones, any module whose
   name begins with an entry's name), by each target as written, and where the config
   lies in the package and sets `outDir` or `declarationDir`, which the compiler reads an
   output path below as its source below the root of the sources, by any module of the

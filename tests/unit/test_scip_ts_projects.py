@@ -4518,6 +4518,125 @@ def test_an_import_by_a_package_s_own_name_counts_for_a_project_that_includes_it
     assert moved == (False, frozenset({"packages/app"}))
 
 
+# `app`'s configs, by the file each lies in, and whether tsc 5.9.3 builds `lib`'s
+# `src/use.ts` under them
+_APP_CONFIGS: dict[str, tuple[dict[str, Any], bool]] = {
+    "sibling-base": (
+        {
+            "packages/app/tsconfig.json": {"extends": "./tsconfig.base.json"},
+            "packages/app/tsconfig.base.json": {
+                "compilerOptions": _NATIVE,
+                "include": ["../lib/src"],
+            },
+        },
+        True,
+    ),
+    "base-elsewhere": (
+        {
+            "packages/app/tsconfig.json": {"extends": "../../configs/app.json"},
+            "configs/app.json": {"compilerOptions": _NATIVE, "include": ["../packages/lib/src"]},
+        },
+        True,
+    ),
+    "last-entry-of-a-chain": (
+        {
+            "packages/app/tsconfig.json": {"extends": ["./own.json", "./middle.json"]},
+            "packages/app/own.json": {"include": ["src"]},
+            "packages/app/middle.json": {"extends": "../../configs/app.json"},
+            "configs/app.json": {"compilerOptions": _NATIVE, "include": ["../packages/lib/src"]},
+        },
+        True,
+    ),
+    "config-dir": (
+        {
+            "packages/app/tsconfig.json": {"extends": "../../configs/app.json"},
+            "configs/app.json": {
+                "compilerOptions": _NATIVE,
+                "include": ["${configDir}/../lib/src"],
+            },
+        },
+        True,
+    ),
+    "inherited-files": (
+        {
+            "packages/app/tsconfig.json": {"extends": "./base.json", "include": ["src"]},
+            "packages/app/base.json": {"compilerOptions": _NATIVE, "files": ["../lib/src/use.ts"]},
+        },
+        True,
+    ),
+    "backslashes": (
+        {"packages/app/tsconfig.json": {"compilerOptions": _NATIVE, "include": ["..\\lib\\src"]}},
+        True,
+    ),
+    "unreadable-base": (
+        {"packages/app/tsconfig.json": {"extends": "./base.json", "include": ["src"]}},
+        True,
+    ),
+    "from-the-base-s-directory": (
+        {
+            "packages/app/tsconfig.json": {"extends": "../../configs/app.json"},
+            "configs/app.json": {"compilerOptions": _NATIVE, "include": ["../lib/src"]},
+        },
+        False,
+    ),
+    "own-include-first": (
+        {
+            "packages/app/tsconfig.json": {"extends": "./base.json", "include": ["src"]},
+            "packages/app/base.json": {"compilerOptions": _NATIVE, "include": ["../lib/src"]},
+        },
+        False,
+    ),
+    "base-not-installed": (
+        {
+            "packages/app/tsconfig.json": {
+                "extends": "@repo/tsconfig/base.json",
+                "compilerOptions": _NATIVE,
+                "include": ["src"],
+            }
+        },
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
+@pytest.mark.parametrize("layout", list(_APP_CONFIGS))
+def test_a_hash_import_counts_for_a_project_whose_extends_chain_includes_its_file(
+    tmp_path: Path, layout: str, rewrite: bool
+) -> None:
+    """`lib` maps `#feature` to `./src/index.js`, which its `src/use.ts` imports, and `app`'s
+    config builds `use.ts` under Node16 and `[".native", ""]` through an `include` or
+    `files` its `extends` chain gives it, which resolves from the directory of the config
+    that sets it, `${configDir}` from `app`'s, or through its own `include` written with
+    backslashes, which the compiler reads as `/`. Adding `src/index.native.ts` moves that
+    import (tsc 5.9.3 `--traceResolution`): the window names `app`, with the paths
+    rewrite or without it, and `has-config` counts it. Where a config of the chain cannot
+    be read, its `files` are unknown and may reach `lib`, so the window names `app` there
+    too. An `include` of `app`'s own wins over the chain's, a base's `../lib/src` from
+    `configs/` names no directory of `lib`, and an entry of a package no `node_modules`
+    holds extends nothing: there the window names no project."""
+    configs, moves = _APP_CONFIGS[layout]
+    manifest = {"name": "@x/lib", "imports": {"#feature": "./src/index.js"}}
+    _write(tmp_path, "packages/lib/package.json", json.dumps(manifest))
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    for rel, config in configs.items():
+        _write(tmp_path, rel, json.dumps(config))
+    if layout == "unreadable-base":
+        _write(tmp_path, "packages/app/base.json", "{not json")
+    _write(tmp_path, "packages/app/src/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "packages/lib/src/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/lib/src/use.ts", 'import { f } from "#feature";\nexport { f };\n')
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "packages/lib/src/index.native.ts", "export const f = 2;\n")
+    _commit(tmp_path, "native")
+    added = ["packages/lib/src/index.native.ts"]
+    moved = _MOD.sources_moved_for(tmp_path, base, added, [], ["packages/app"], paths=rewrite)
+    assert moved == (False, frozenset({"packages/app"} if moves else ()))
+    flags = ["--base", base, *(["--workspace-paths"] if rewrite else []), "--", "packages/app"]
+    out = _run("has-config", tmp_path, added[0], *flags)
+    assert out.returncode == (0 if moves else 1), out.stderr
+
+
 _LIB_INDEX = {"name": "@x/lib", "exports": {".": "./src/index.js"}}
 
 
