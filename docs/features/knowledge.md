@@ -5956,8 +5956,9 @@ Every answer that finds the document says what it served:
   `line_start` and `line_end`, lines from 1 and both included; the lines are null for a
   span that holds no character.
 - `complete`: true when the pages read so far cover the whole text of one version: the
-  span starts at 0, this page ends at `body_total` and every page read the same text.
-  `evidence` says `complete` or `partial` beside it.
+  span starts at 0, this page ends at `body_total` and every page read the same text. For
+  a meeting or chat it also means every participant was served. `evidence` says
+  `complete` or `partial` beside it.
 - `revision` and `content_sha256` stay the whole document's, so never write a range back
   as the whole text.
 
@@ -5969,8 +5970,11 @@ its `char_end` answers the hit's `content`.
 budget holds gets the first page: `truncated: true` and a `cut` whose `next` is the call
 that reads on. Send `cut.next` as given, with no change, until an answer has none; the
 pages' `content` joins, with nothing between, to the `content` of one read with no
-budget, and the last page of a whole read says `complete: true`. A page ends after a line
-break where it can, and never between a carriage return and its line feed; a page of
+budget, and the last page of a whole read says `complete: true`. A meeting's or chat's
+`discussion.participants` are served on the first pages alone, as many a page as fit
+beside its text, so a cut can also mean participants are left: join them across the
+pages, and `discussion.participant_count` says how many there are. A page ends after a
+line break where it can, and never between a carriage return and its line feed; a page of
 `lines` holds whole lines unless one line alone is longer than the budget. If the
 document changes between two pages, the later pages say `set_changed: true` and
 `complete: false`: the pages do not join, so read it again. A page with `truncated: true`,

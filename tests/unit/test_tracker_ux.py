@@ -139,7 +139,9 @@ async def test_reads_count_agent_opens_not_the_dashboards(monkeypatch) -> None:
 async def test_a_later_page_of_a_read_is_no_open_of_its_own() -> None:
     """Fails when a `knowledge.get` call that continues a cut reply, recorded with the
     `reply_offset` its `cut.next` sent, counts as another open of the document, or when a
-    call whose `reply_offset` of 0 names no position does not count as one."""
+    call whose `reply_offset` of 0 names no position does not count as one. A page of a
+    meeting's participants beside a span with no text names a `reply_offset` of 0 and its
+    `reply_participant_offset`: it continues the read too."""
     from server.knowledge.store import documents
 
     ch = _Ch([])
@@ -147,10 +149,13 @@ async def test_a_later_page_of_a_read_is_no_open_of_its_own() -> None:
     sql, params = ch.calls[0]
     at = datetime.now(UTC) - timedelta(hours=1)
 
-    def opened(seconds: int, position: str) -> str:
-        args = "map('source_uri', 'doc://a'" + (
-            f", 'reply_offset', '{position}')" if position else ")"
-        )
+    def opened(seconds: int, position: str, participants: str = "") -> str:
+        named = {
+            "source_uri": "doc://a",
+            "reply_offset": position,
+            "reply_participant_offset": participants,
+        }
+        args = "map(" + ", ".join(f"'{k}', '{v}'" for k, v in named.items() if v) + ")"
         return (
             "INSERT INTO loom.agent_events (ts, org, namespace, agent, user_id, session_id, "
             "operation, consumer, success, request_id, latency_ms, args) VALUES "
@@ -164,6 +169,7 @@ async def test_a_later_page_of_a_read_is_no_open_of_its_own() -> None:
         opened(0, ""),
         opened(5, "3"),
         opened(9, "0"),
+        opened(12, "0", participants="40"),
     ]
     rows = run(setup, sql, params)
     assert [(r["source_uri"], int(r["reads"])) for r in rows] == [("doc://a", 2)]

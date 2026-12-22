@@ -4,8 +4,9 @@ copied meeting of `MAX_PARTICIPANTS` participants is walked by `cut.next` to its
 default transport ceiling, a namespace admin's read with their emails too; over HTTP with
 no budget it is served whole. A budget with no room for the longest participant left
 beside a page of text is refused for one that serves a page, and a walk at it reaches the
-end. A continuation that names no participant offset, as a build that served the
-participants on every page names it, serves none."""
+end. A read of a span that holds no text continues by the participant offset alone,
+which tells each later page from a first page. A continuation that names no participant
+offset, as a build that served the participants on every page names it, serves none."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ import pytest
 
 from server.auth import authz
 from server.code.domain.units import reply_chars
-from server.core.read_envelope import ReplyBudget, bind_budget
+from server.core.read_envelope import ReplyBudget, bind_budget, continues
 from server.knowledge.api.models_discussion import DiscussionDocument, DiscussionParticipant
 from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
 from server.knowledge.app import discussion_hits, document_reads, source_access
@@ -121,6 +122,40 @@ def test_a_copied_meeting_of_the_most_participants_is_walked_to_its_end_over_mcp
     assert served and text.startswith(served)
     assert first["cut"]["remaining"] == len(text) - len(served)
     assert len(pages) > 3
+
+
+@pytest.mark.parametrize(
+    ("text", "span"),
+    [
+        ("", {}),
+        (_meeting_text(40), {"chars": {"start": 300, "end": 300}}),
+        (_meeting_text(40), {"chars": {"start": 10_000}}),
+        (_meeting_text(40), {"lines": {"start": 50, "end": 60}}),
+    ],
+    ids=["empty text", "chars ending at their start", "chars past the end", "lines past the last"],
+)
+def test_a_read_of_an_empty_span_continues_by_its_participant_offset(
+    monkeypatch: pytest.MonkeyPatch, text: str, span: dict[str, Any]
+) -> None:
+    """A read whose span holds no text serves the participants alone: each `cut.next`
+    names a `reply_offset` of 0, which names no position, and the participant offset,
+    which tells the page it reads from a first page (`read_envelope.continues`), so it is
+    not recorded or counted as one. The walk serves each participant once, in order, every
+    page within the ceiling; the read of an empty text is complete on its last page."""
+    _copied_document(monkeypatch, text, people=MAX_PARTICIPANTS)
+    pages = _walk(_claude_code(monkeypatch), {**_ASKED, **span})
+    sent = [page["structuredContent"] for page in pages]
+    calls = [{**_ASKED, **span}] + [s["cut"]["next"]["arguments"]["arguments"] for s in sent[:-1]]
+    asked = [KnowledgeGetInput.model_validate({"org": "acme", **call}) for call in calls]
+    assert len(pages) > 1
+    assert [(a.reply_offset or 0, continues(a)) for a in asked] == [(0, False)] + [(0, True)] * (
+        len(pages) - 1
+    )
+    assert all(_sent_size(page) <= settings.mcp_reply_max_chars for page in pages)
+    assert all(s["discussion"]["participant_count"] == MAX_PARTICIPANTS for s in sent)
+    people, served = _served(pages)
+    assert [p["name"] for p in people] == _names(MAX_PARTICIPANTS) and served == ""
+    assert [s["complete"] for s in sent] == [False] * (len(sent) - 1) + [text == ""]
 
 
 def _admin_read(monkeypatch: pytest.MonkeyPatch, text: str, count: int) -> list[Participant]:
@@ -276,6 +311,7 @@ def test_a_turns_page_after_the_first_serves_no_participants() -> None:
     assert held() == (people, 0)
     assert held(include_turns=True) == (people, 0)
     assert held(include_turns=True, turns_cursor="c") == ([], 5)
+    assert held(reply_offset=0) == (people, 0)  # names no position: a first page
     assert held(reply_offset=40) == ([], 5)
     assert held(reply_offset=0, reply_participant_offset=3) == (people[3:], 3)
     with pytest.raises(ValueError, match="reply_participant_offset continues a page"):

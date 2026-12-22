@@ -9181,7 +9181,7 @@ export interface DiscussionDocument {
   low_confidence_spans?: LowConfidenceSpan[];
   /** The transcriber that wrote a machine transcript (backend, model, and what it lacks); null for a store's or an uploaded transcript. */
   transcribed_by?: TranscribedByOut | null;
-  /** The participants this page serves, in order; emails to namespace admins only. A read serves each once: its first page from the first, and when they do not fit a */
+  /** This page's participants, in order: a read serves each once, on its first pages, and emails go to namespace admins only. */
   participants?: DiscussionParticipant[];
   /** How many participants the meeting or chat has, on every page of a read. */
   participant_count?: number;

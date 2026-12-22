@@ -1674,17 +1674,18 @@ def _page_participants(
 ) -> tuple[list[DiscussionParticipant], int]:
     """The participants of the meeting or chat `output` answers that this page may serve,
     and how many earlier pages of the read served. A read serves each once: its first page
-    (no `reply_offset` or `turns_cursor`) from the first, a page `cut.next` names while some
-    are left from its `reply_participant_offset`, and any other page none, the first
-    pages having served them (a `cut.next` of a build that served every participant on
-    each page names no offset, and its first page served them all)."""
+    (no `turns_cursor` and no `reply_offset` past 0, as `read_envelope.continues` tells a
+    first page) from the first, a page `cut.next` names while some are left from its
+    `reply_participant_offset`, and any other page none, the first pages having served
+    them (a `cut.next` of a build that served every participant on each page names no
+    offset, and its first page served them all)."""
     found = output.discussion
     if found is None:
         return [], 0
     held = found.participants
     if input.reply_participant_offset is not None:
         start = min(input.reply_participant_offset, len(held))
-    elif input.reply_offset is None and input.turns_cursor is None:
+    elif not input.reply_offset and input.turns_cursor is None:
         start = 0
     else:
         start = len(held)
@@ -1702,7 +1703,8 @@ def _planned(
     """The page of `req` in `text` that `budget` leaves room for once every other field of
     `output` is measured, and how many of `people`, the participants the page may serve,
     it holds: as many as fit beside a page of text (`fetch_page.PAGE_MIN_CHARS`), so a page
-    that reads on starts past the first page's text, as every continuation does
+    that reads on starts past the first page's text, as a continuation does, unless the
+    span is empty, where its participant offset tells it from a first page
     (`read_envelope.continues`). With no budget, the rest of the span and every one of
     them. A budget with no room for the longest participant left beside that text is
     refused, so a walk at a budget that served a page is not refused for a participant

@@ -2442,8 +2442,9 @@ async def agent_opens(
     (the `agent_events` rows whose `args['source_uri']` names it): count,
     distinct agents, last read. Rows from `skip_consumers` and bench traffic are
     left out, and so is a call that continues a cut reply (its `reply_offset`
-    recorded past 0: `knowledge.get` continues by no other position), a later page
-    of a read already counted; `source_uris` (when not empty) narrows to those
+    recorded past 0, or a `reply_participant_offset`, which a page of a meeting's
+    participants beside an empty span names with a `reply_offset` of 0), a later
+    page of a read already counted; `source_uris` (when not empty) narrows to those
     documents. A primary-key range on (org, namespace) and the window."""
     ch = ch or _default_client()
     return await ch.query_all(
@@ -2455,6 +2456,7 @@ async def agent_opens(
           AND ts >= now64(3) - toIntervalDay({days:UInt8})
           AND operation = 'knowledge.get' AND success
           AND args['source_uri'] != '' AND args['reply_offset'] IN ('', '0')
+          AND args['reply_participant_offset'] = ''
           AND consumer NOT IN {skip:Array(String)} AND traffic_class != 'bench'
           AND (empty({uris:Array(String)}) OR has({uris:Array(String)}, args['source_uri']))
         GROUP BY source_uri

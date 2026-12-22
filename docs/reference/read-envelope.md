@@ -422,7 +422,8 @@ lines from 1, both ends inclusive: `line_end` is the line of the hit's last char
 `text_range`'s `char_start` and `char_end` serves the hit's text. Its answer carries
 `body_total`, the characters of the whole text, `range`, the span the page serves, and
 `complete`, `true` when the pages of the read, this one included, cover the whole text of
-one version ([reading ranges and pages](../features/knowledge.md#reading-ranges-and-pages)).
+one version and, for a meeting or chat, served every participant
+([reading ranges and pages](../features/knowledge.md#reading-ranges-and-pages)).
 
 | Field        | Meaning                                                                   |
 | ------------ | ------------------------------------------------------------------------- |

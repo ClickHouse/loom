@@ -14479,8 +14479,13 @@ in ClickHouse as before.
      `ignored_args`: the SDKs raise `NotAppliedError` (`APPLIED_FIELDS`), and an MCP
      agent reads `ignored_args`; there a meeting whose participants pass the transport
      ceiling is refused as N-1 refuses it. Any other page N names, N-1 serves with every
-     participant, as it serves its own pages. An N-1 answer carries no
-     `participant_count`. Nothing is stored, so a rollback leaves nothing behind.
+     participant, as it serves its own pages. N records `reply_participant_offset` on the
+     call's ledger row, and its `documents.agent_opens` and `read_envelope.continues`
+     take a call that names it for a later page; N-1 neither records nor reads the key,
+     so a page of participants beside an empty span, whose `reply_offset` is 0, counts as
+     an open of the document in N-1's `knowledge.reads`. An N-1 answer carries no
+     `participant_count`. A rollback leaves the key on the ledger rows N wrote, which N-1
+     does not read; nothing else is stored.
      `tests/unit/test_meeting_participants_paging.py` checks N's side, a continuation
      without the offset included; the mixed-version gate does not check this rule.
 

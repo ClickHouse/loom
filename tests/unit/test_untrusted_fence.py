@@ -929,14 +929,12 @@ def _copied_document(
     text: str,
     *,
     people: int | None = None,
-    emails: bool = False,
     source_uri: str = _MEETING,
     tags: tuple[str, ...] = (),
 ) -> None:
     """`knowledge.get` of `source_uri` reads a document copied from outside Loom that holds
-    `text` and `tags`, a meeting with `people` participants unless None, each with an
-    email as a namespace admin is served it when `emails`, its marks, drafts and rules
-    read as none."""
+    `text` and `tags`, a meeting with `people` participants unless None, its marks,
+    drafts and rules read as none."""
     from datetime import UTC, datetime
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -964,13 +962,7 @@ def _copied_document(
         else DiscussionDocument(
             kind="meeting",
             time_precision="turn",
-            participants=[
-                DiscussionParticipant(
-                    name=f"Participant {n}",
-                    email=f"participant.{n}@north-gate.example.com" if emails else None,
-                )
-                for n in range(people)
-            ],
+            participants=[DiscussionParticipant(name=f"Participant {n}") for n in range(people)],
             participant_count=people,
         )
     )
