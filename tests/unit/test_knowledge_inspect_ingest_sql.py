@@ -6,8 +6,8 @@ with an older published job, a stalled run and a later job queued behind it, job
 retrying for the extractor, for access and on the file itself, a revision conflict, and a
 store outage retried, an outage that used up its attempts, a defect, a retried job running
 again, a pending job with a cancel, two failures a later write replaced (a text write, a
-delete), one a metadata edit did not, one a reindex did and one a write in the job's last
-second did not, an artifact that broke the contract, and two published transcripts' jobs
+delete), one a metadata edit did not, one a reindex did not and one a write in the job's
+last second did not, an artifact that broke the contract, and two published transcripts' jobs
 waiting out a store outage to write their turn maps, one with a cancel. A job row written
 twice collapses under FINAL. Another namespace's job and cancel are not counted. Two
 ingested documents carry an extraction's coverage, one that lost structure, and a text
@@ -182,10 +182,11 @@ SETUP = [
     # The extractor answered an artifact that breaks the contract: the extractor's fault.
     _job("files/invalid.sql", 21, "failed", age_s=70, error_code="invalid_artifact"),
     # A text document, a file ingest over it that failed, then a metadata edit with reindex:
-    # it rewrites the document (ingested_at now), a write that replaces the job.
+    # it stores the document's text again and keeps its ingested_at, so it replaces nothing
+    # and the failure stands.
     _doc("files/reindexed.md", ingested_at="2026-01-01 00:00:00"),
     _job("files/reindexed.md", 23, "failed", age_s=300, updated_s=200, error_code="encoding"),
-    _doc("files/reindexed.md", version=2),
+    _doc("files/reindexed.md", version=2, ingested_at="2026-01-01 00:00:00"),
     # A job that failed at S.400 and a document row written in the same second S (stored as
     # whole seconds): the write may have come after the job, and it does not replace it.
     _doc("files/same.md", ingested_at=SAME_SECOND),
@@ -261,8 +262,8 @@ def _samples(row: dict[str, Any], code: str) -> dict[str, str]:
 def test_the_namespace_jobs_are_counted_by_state_under_final() -> None:
     h = _go(store.ingestion_health("o", "ns", lease_s=LEASE_S, cancels=None, ch=_Local()))
     assert int(h["sources"]) == 23
-    # fixed, removed and reindexed: each document row was written or deleted after the job.
-    assert int(h["replaced"]) == 3
+    # fixed and removed: each document row was written or deleted after the job.
+    assert int(h["replaced"]) == 2
     # queued, down, retry, token, gone, bad, store, exhausted, defect, rerun, cancelled, and
     # the deleted document's (its job ended after the delete). The removed source, deleted
     # after its job failed, is not counted.
@@ -300,10 +301,11 @@ def test_each_state_is_its_own_finding() -> None:
         "files/token.md": _id(7),
         "files/gone.md": _id(8),
     }
-    # The metadata edit after the failure replaced nothing.
+    # The metadata edit after the failure replaced nothing, with a reindex or without.
     assert _samples(h, "ingest_content_rejected") == {
         "files/bad.sql": _id(9),
         "files/meta.md": _id(22),
+        "files/reindexed.md": _id(23),
         "files/same.md": _id(24),
     }
     assert _samples(h, "ingest_failed_on_server") == {
@@ -530,7 +532,7 @@ def test_the_listed_documents_carry_their_coverage_without_failed_unit_names() -
 def test_a_failure_a_later_write_replaced_is_no_finding() -> None:
     h = _go(store.ingestion_health("o", "ns", lease_s=LEASE_S, cancels=None, ch=_Local()))
     for code in store.INGEST_CHECKS:
-        replaced = {"files/fixed.toml", "files/removed.md", "files/reindexed.md"}
+        replaced = {"files/fixed.toml", "files/removed.md"}
         assert not replaced & set(_samples(h, code)), code
     rows = _go(
         store.source_jobs(
@@ -564,8 +566,8 @@ def test_a_failure_a_later_write_replaced_is_no_finding() -> None:
     # Nor one written in the second the job ended: ingested_at counts whole seconds, so a
     # write in that second is not told after the job, and its failure stands.
     assert int(by["files/same.md"]["replaced"]) == 0
-    # A reindex rewrote the document after the failure: a write that replaced it.
-    assert int(by["files/reindexed.md"]["replaced"]) == 1
+    # A reindex after the failure stored the document's text again with its ingested_at.
+    assert int(by["files/reindexed.md"]["replaced"]) == 0
     # The job that published a document ended after the row it wrote.
     assert int(by["files/conf.toml"]["replaced"]) == 0
     # Nor one followed by a metadata edit, which keeps the row's ingested_at.

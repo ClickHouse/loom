@@ -81,7 +81,7 @@ export async function liveConflict(
 }
 
 /** The conflict of a write over the document the `listed` row showed, when the document
- *  live now is another: its text was written at another time (a write of the text renews
+ *  live now is another: its text was written at another time (a write of new text renews
  *  `ingested_at`), or its title or tags were edited. The person's form or choice came from
  *  a document they never saw. Null when they match; the description is not compared, so
  *  an edit of it alone goes unseen. */

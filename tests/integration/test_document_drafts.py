@@ -1212,6 +1212,48 @@ async def test_an_overtaken_open_draft_expires_30_days_after_the_revision(
     assert _versions(ch_client, held.draft_id) == 0
 
 
+async def test_an_overtaken_open_draft_expires_30_days_after_a_revision_that_kept_its_text(
+    ns: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A draft still stored open that a revision of the document's own text overtook, its
+    outdating missed, ages from when that revision was stored, whatever the time of the
+    text the revision keeps: the text written 60 days ago and the draft last changed 40
+    days ago, it is kept until 30 days after the revision, then deleted with every
+    version."""
+    from server.core.datetimes import naive_utc_now_ms
+    from server.knowledge.app import drafts as drafts_app
+    from server.knowledge.store import document_drafts
+    from server.knowledge.store import documents as documents_repo
+    from tests.unit.document_admission import admitting
+
+    held = await _agent_draft(ns, TEXT + "\nWait.\n")
+    (row,) = await document_drafts.full_rows(ORG, [(ns, URI, held.draft_id)])
+    now = naive_utc_now_ms()
+    old = dataclasses.replace(row, updated_at=now - timedelta(days=40), version=row.version + 1)
+    await document_drafts.insert([old])
+    doc = await documents_repo.get_one(ORG, ns, URI)
+    assert doc is not None
+    written = (now - timedelta(days=60)).replace(microsecond=0)
+    aged = documents_repo.build_document_row(
+        doc, version=documents_repo.version_past(doc.version), ingested_at=written
+    )
+    await documents_repo.insert_one(aged, admission=admitting(aged), over=doc.version)
+
+    async def missed(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(drafts_app, "outdate_after", missed)
+    with acting(PERSON, ns):
+        again = await _write(ns, URI, TEXT)  # unguarded: the text the document holds
+        got = await _get(ns)
+    assert (again.outcome, got.revision, got.ingested_at) == ("published", 2, written)
+    assert {d.draft_id: d.state for d in got.drafts} == {held.draft_id: "outdated"}
+    await drafts_app.expire(ORG, now=now)
+    assert _versions(ch_client, held.draft_id) > 0
+    await drafts_app.expire(ORG, now=now + timedelta(days=31))
+    assert _versions(ch_client, held.draft_id) == 0
+
+
 def _versions(ch_client: Any, draft_id: str) -> int:
     return int(
         ch_client.query(

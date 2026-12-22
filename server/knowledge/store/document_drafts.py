@@ -491,8 +491,14 @@ async def orgs(*, ch: _CHClient | None = None) -> list[str]:
 async def expired(org: str, cutoff: datetime, *, ch: _CHClient | None = None) -> list[str]:
     """The ids of `org`'s drafts decided or outdated before `cutoff`, and of its drafts
     stored open, last changed before it, that a newer revision or a delete overtook
-    before it too: the document's newest row, written or deleted before `cutoff`, is no
+    before it too: the document's newest row, stored or deleted before `cutoff`, is no
     longer the draft's base. At most a thousand of each.
+
+    A live row's time is when it was stored (its version stamp), never before the time of
+    its text: a revision that keeps the document's text keeps that text's `ingested_at`
+    and still counts from its own write. A row stored after the overtaking revision
+    without a new revision (an edit of details, a protection, a retag, a source worker's
+    put of the same text) is the document's newest row, so the draft counts from it.
 
     The overtaking is read from ClickHouse's head, which under the Postgres memory
     authority trails the committed one by the revision's publication: a draft overtaken
@@ -513,7 +519,9 @@ async def expired(org: str, cutoff: datetime, *, ch: _CHClient | None = None) ->
         " AND state = 'open' AND updated_at < {cutoff:DateTime64(3)}) AS o"
         " LEFT JOIN ("
         " SELECT namespace, source_uri, revision, superseded_at IS NULL AS live,"
-        " coalesce(superseded_at, ingested_at) AS changed_at FROM loom.documents FINAL"
+        " coalesce(superseded_at, greatest(ingested_at,"
+        " toDateTime(fromUnixTimestamp64Nano(toInt64(version))))) AS changed_at"
+        " FROM loom.documents FINAL"
         " WHERE org = {org:String} AND (namespace, source_uri) IN (SELECT namespace, source_uri"
         f" FROM {TABLE} WHERE org = {{org:String}} AND state = 'open'"
         " AND updated_at < {cutoff:DateTime64(3)})"

@@ -14659,6 +14659,21 @@ in ClickHouse as before.
      starts at 20 and bounds only N's calls. `tests/unit/test_knowledge_get_items.py`
      checks N's side, and the mixed-version gate checks that this build serves two items
      and the base build refuses them (`fetch_items_across`).
+651. **A write that keeps a document's text keeps the time of that text** (no migration,
+     no stored form, no wire field). N stores the document's own `ingested_at` on the
+     `loom.documents` row and on every `loom.chunks` row of a write that leaves a live
+     document's text and file as they are: a save of the same text,
+     `knowledge.update_metadata` with `reindex`, `loom rechunk`. A write of new text or
+     of a new original, a write over a deleted document or at a new address, and a
+     draft's publish store the time of the write, which N-1 stores for every write of
+     text. Each build reads a row of either kind as it reads the row of a metadata edit
+     or a move, whose `ingested_at` is older than its `version`. A document N-1 stores
+     again unchanged reads as written at that write on both builds, and the replay after
+     a ClickHouse restore, which runs on one build with every server stopped, reads that
+     time as the time of its text
+     ([erasures and legal holds](legal-holds.md#erasures-and-legal-holds)). There is no
+     operator step, and a rollback needs none.
+     `tests/unit/test_same_text_write_time.py` checks N's side.
 
 ## What checks them
 
