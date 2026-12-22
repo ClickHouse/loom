@@ -835,6 +835,34 @@ async def test_a_cut_of_another_section_keeps_the_reader_block():
     assert 0 < len(fitted.payload["knowledge"]["results"]) < 10
 
 
+def _folded(n: int) -> list[dict[str, Any]]:
+    return [
+        {**hit, "alternates": [{"ref": f"copy-{hit['key']}", "why": "same_text"}]}
+        for hit in _hits(n)
+    ]
+
+
+async def test_a_cut_of_folded_hits_leaves_out_the_count_of_their_copies():
+    """`dedupe_collapsed` counts the copies of every hit an answer held: a cut that leaves
+    out a hit leaves it out, so the copies a page of the cut counts are counted once. A
+    cut of another section of `search.query` keeps the knowledge section's count."""
+    knowledge = OPERATIONS_BY_NAME["knowledge.search"].reply_shape
+    unified = OPERATIONS_BY_NAME["search.query"].reply_shape
+    assert knowledge is not None and unified is not None
+    payload = {"results": _folded(10), "dedupe_collapsed": {"same_text": 10}}
+    fitted = await _fit(payload, HTTP_MEASURE.whole(payload) // 2, knowledge)
+    assert 0 < len(fitted.payload["results"]) < 10
+    assert "dedupe_collapsed" not in fitted.payload
+    section = {"results": _folded(3), "dedupe_collapsed": {"same_text": 3}}
+    payload = {"knowledge": section, "tracker": {"results": _hits(10)}}
+    fitted = await _fit(payload, HTTP_MEASURE.whole(payload) - 1_000, unified)
+    assert fitted.payload["knowledge"] == section
+    assert 0 < len(fitted.payload["tracker"]["results"]) < 10
+    payload = {"knowledge": {**section, "results": _folded(10)}}
+    fitted = await _fit(payload, HTTP_MEASURE.whole(payload) // 2, unified)
+    assert "dedupe_collapsed" not in fitted.payload["knowledge"]
+
+
 async def test_a_cut_the_answer_carried_is_merged_with_the_fits():
     payload = {"results": _hits(20), "truncated": True, "cut": {"reason": "cap", "dropped": 5}}
     fitted = await _fit(payload, HTTP_MEASURE.whole(payload) // 2, ITEMS)

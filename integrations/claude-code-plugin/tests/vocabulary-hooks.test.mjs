@@ -514,6 +514,27 @@ for (const [who, ask] of [
   });
 }
 
+for (const [who, ask] of [
+  ["prompt", (box) => box.prompt("why is the customer count off?")],
+  ["subagent", subagent],
+]) {
+  test(`a ${who}'s recall refused for the token removes a complete manifest's files: no term is told from them again`, async (t) => {
+    const box = await fixture(t, () => FORBIDDEN);
+    box.started({ vocabulary_manifest: MANIFEST });
+    assert.deepEqual(await ask(box), SILENT);
+    assert.deepEqual([box.has("vocabulary-match"), box.has("vocabulary-paths")], [false, false]);
+    assert.deepEqual(await box.prompt("and the customer total?"), SILENT);
+    assert.equal("include_vocabulary" in box.requests.at(-1).body, false, "no file, no vocabulary field");
+  });
+}
+
+test("a recall refused because the grant check could not run is no answer: the files stay, and the local block is told", async (t) => {
+  const box = await fixture(t, () => UNVERIFIED);
+  box.started({ vocabulary_manifest: MANIFEST });
+  assert.ok(context(await box.prompt("why is the customer count off?")).includes(`- ${CUSTOMER}\n`));
+  assert.deepEqual([box.has("vocabulary-match"), box.has("vocabulary-paths")], [true, true]);
+});
+
 test("a try refused because the grant check could not run is no answer: the files stay, and the next prompt asks", async (t) => {
   const box = await fixture(t, () => UNVERIFIED, { LOOM_PROMPT_RECALL: "off" });
   box.started(null);
