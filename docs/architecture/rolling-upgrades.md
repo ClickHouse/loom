@@ -13620,6 +13620,40 @@ in ClickHouse as before.
      a revision turn's last commit carrying `revision_contract` and serves one without it
      as `other_digest`, after which N binds the revision again once it is asked again.
 
+615. **A receipt made under private work names its reader** (rows of
+     `loom.read_receipts_private`, no migration, no column): N names the reader of the
+     receipt of an op run whole under private work, such as a tool call of the
+     assistant's answer on a namespace that holds a mirrored source, by the rules of any
+     other receipt, the agent, user and session the transport recorded for its request
+     included ([the receipt row](read-receipts.md#the-receipt-row)). N-1 files such a
+     receipt under `-` for each of the three that the request named to the transport
+     alone. While both serve, such a receipt names its reader or not by the replica that
+     answered. Both builds erase the rows by namespace and by reader, the `user_id` N
+     writes included, and both store rows of one form, so a rollback has nothing to
+     undo. `tests/unit/test_read_receipts.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+616. **Removal at a rolling window's end** (no migration; the gate of rule 610). N's
+     governance pass removes what a rolling source holds past its window
+     ([rolling sources](source-governance.md#rolling-sources)): a copy, a retired copy
+     or a version below a newer head not derived again by its expire age, privacy-removed
+     with cause `rolling_expired`, and, once a window, the stamp of that cause on the
+     extractor's edges citing the source. The leg, the stamp and a strict turn's skip of
+     a removed revision wait for `machines.fleet_at` on migration 328, read once a pass:
+     from then every live process is N or later and types the cause and the stamp,
+     which `set_edge_state` writes as the decision cascade's own phase 1 does, with no
+     new column or state value. The leg's sync-state keys are read only by it, and the
+     strict source's removed revisions (`rolling_expired`) are a sync-state map whose
+     entries under the Postgres authority are rows of `loom.cursor_entries`, which N-1
+     never reads once the gate has passed. **Named break:** past the gate, the copies of
+     existing Drive sources not derived again by their window's end are removed, the
+     copies a removed Drive source left are removed at their expire age, and every
+     decision mined from a Drive source before its window is purged early in the window
+     unless a person stood behind it (the frozen rule), which the cascade keeps with its
+     edges' quotes emptied. A rollback stops the removal; what N removed is not restored.
+     `tests/unit/test_rolling_sweep.py` checks the gate; the mixed-version gate does not
+     check this rule.
+
 615. **A person's consent to a bot reading as them** (`333_delegation_consents.sql`;
      `consent.DELEGATION_CONSENTS_MIGRATION`): the migration adds
      `loom.delegation_consents`, which no earlier build reads or writes. N answers

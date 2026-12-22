@@ -6049,6 +6049,42 @@ def test_a_strict_window_never_derives_a_copy_again(
     assert r.revisions == {DOC1: 1} and _looked_up(world) == [] and r.purges == []
 
 
+def test_a_strict_copy_removed_at_its_windows_end_is_not_fetched_again(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a strict source fetches again the revision whose copy the governance
+    pass removed at its window's end, keeps the record of a file a trusted full listing no
+    longer lists, or never fetches the file once it changes."""
+    r = _Rolling(world, monkeypatch, rolling_rederive=False)
+    world.files = [_file("doc1", DOCS, REV1), _file("doc2", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    del world.docs[DOC1]  # the governance pass removed it, and recorded its revision
+    detail = _detail(world) | {"rolling_expired": {"doc1": REV1, "gone": REV1}}
+    world.states["decks"]["detail"] = json.dumps(detail)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert r.revisions == {DOC1: 1, DOC2: 1}
+    detail = _detail(world)
+    assert detail["skipped"] == 1 and detail["rolling_expired"] == {"doc1": REV1}
+    world.files = [_file("doc1", DOCS, REV2), _file("doc2", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync(full=True))
+    assert r.revisions[DOC1] == 2 and _detail(world)["rolling_expired"] == {}
+
+
+def test_a_window_that_derives_again_forgets_the_removed_revisions(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source that derives again leaves a copy the governance pass removed
+    unfetched: its next turn writes the file again as a new one."""
+    r = _Rolling(world, monkeypatch)
+    world.files = [_file("doc1", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    del world.docs[DOC1]
+    detail = _detail(world) | {"rolling_expired": {"doc1": REV1}}
+    world.states["decks"]["detail"] = json.dumps(detail)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert r.revisions == {DOC1: 2} and _detail(world)["rolling_expired"] == {}
+
+
 def test_below_the_gate_a_rolling_source_moves_no_clock(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

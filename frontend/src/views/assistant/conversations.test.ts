@@ -125,6 +125,19 @@ describe("stored conversations", () => {
     expect(back?.turns[1]).not.toHaveProperty("scope");
   });
 
+  it("reads a turn's stored coverage back as an answer's, and drops one it cannot read", () => {
+    const coverage = { complete: false, summary: "One source is behind.", extra: 1 };
+    saveConversation(
+      conv("c1", [
+        { ...turn(0), coverage } as unknown as Turn,
+        { ...turn(1), coverage: { complete: false, summary: 3 } } as unknown as Turn,
+      ]),
+    );
+    const back = readConversation("c1", alice);
+    expect(back?.turns[0].coverage).toEqual({ complete: false, summary: "One source is behind." });
+    expect(back?.turns[1]).not.toHaveProperty("coverage");
+  });
+
   it("keeps a turn's cost and time only when they read as a completion", () => {
     const estimated = { costUsd: 0.0123, costStatus: "estimated" as const, durationMs: 4100 };
     const unknown = { costUsd: null, costStatus: "unknown" as const, durationMs: 900 };
@@ -145,6 +158,22 @@ describe("stored conversations", () => {
     const back = readConversation("c1", alice)?.turns ?? [];
     expect(back.map((t) => t.completion)).toEqual([estimated, unknown, estimated, ...broken.map(() => undefined)]);
     expect(back.every((t, i) => t.answer === `a${i}`)).toBe(true);
+  });
+
+  it("keeps of a turn's stored steps only those with a label, as an older build stored none", () => {
+    const labelled = {
+      op: "knowledge.search",
+      ok: true,
+      origin: "model_tool",
+      durationMs: 3,
+      phase: "searching",
+      label: "Searching Wiki",
+    };
+    const older = { op: "memory.search", text: "Searched memories", ok: true };
+    saveConversation(conv("c1", [{ ...turn(0), steps: [labelled, older] } as unknown as Turn, turn(1)]));
+    const back = readConversation("c1", alice)?.turns ?? [];
+    expect(back[0].steps).toEqual([labelled]);
+    expect(back[1]).not.toHaveProperty("steps");
   });
 
   it("keeps a turn saved mid-stream as it is when asked to, for a save to write it back", () => {

@@ -123,6 +123,12 @@ async def rows(
     return [_row(r) for r in found]
 
 
+async def removed_of_kinds(kinds: Sequence[str]) -> list[dict[str, Any]]:
+    """Every inactive row of a kind in `kinds` (`_KIND`), by org, namespace and name: a
+    name holds one row, its latest."""
+    return await rows(f"NOT active AND {_KIND} = ANY($1::text[])", _names(kinds))
+
+
 async def by_key(org: str, namespace: str, name: str, *, active: bool) -> dict[str, Any] | None:
     """The row of a name, or with `active` only while it is active."""
     if not _held(org, namespace, name):

@@ -16,6 +16,7 @@ from server.assistant.app import prompt_cache, service
 from server.assistant.app.search_results import documents
 from server.assistant.app.tools import Receipt, Tools
 from server.assistant.domain import context
+from server.assistant.domain.steps import Step, step_of
 from server.code.app.history import holds_tracker_records
 from server.core import cut_deadline
 from server.core.ch import set_query_tag
@@ -32,6 +33,9 @@ from server.settings import settings
 class State:
     run_id: str = field(default_factory=lambda: "assistant-" + uuid.uuid4().hex)
     receipts: list[Receipt] = field(default_factory=list)
+    # What the answer has done so far, as a person follows it: a step per tool call, and
+    # the host's own (`runtime._stream`).
+    steps: list[Step] = field(default_factory=list)
     input_tokens: int = 0
     output_tokens: int = 0
     # Input tokens the provider read from its prompt cache, and wrote to it (both
@@ -297,6 +301,17 @@ async def _call(
         finally:
             state.spent += budget.cost_usd
             state.estimated_usd += budget.estimated_usd
+    state.steps.append(
+        step_of(
+            receipt.op,
+            receipt.arguments,
+            receipt.result,
+            # A refusal the model acts on (`tools._answered_refusal`) read nothing.
+            ok="tool_error" not in receipt.result,
+            origin=receipt.origin,
+            duration_ms=receipt.duration_ms,
+        )
+    )
     if receipt.op.startswith("code."):
         state.carried.add(tools.code_scope())
     # What the result holds of other namespaces' stored text, noted where the call put it

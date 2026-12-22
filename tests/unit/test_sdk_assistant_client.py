@@ -327,8 +327,24 @@ def test_sync_agent_iterates_the_stream() -> None:
 
 
 def test_steps_ride_the_answer_and_loom_events_yield_nothing() -> None:
-    step = {"op": "namespace.audit", "text": "Read the audit", "ok": True}
-    failed = {"op": "memory.search", "text": "Couldn't search memories", "ok": False}
+    step = {
+        "op": "namespace.audit",
+        "ok": True,
+        "origin": "host_context",
+        "duration_ms": 12,
+        "phase": "reading",
+        "label": "Reading the audit",
+    }
+    failed = {
+        "op": "memory.search",
+        "ok": False,
+        "origin": "model_tool",
+        "duration_ms": 4,
+        "phase": "searching",
+        "label": "A search failed",
+    }
+    # A step as an older server sends it, with no label, is left out.
+    older = {"op": "help.get", "text": "Read a page of Loom's docs", "ok": True}
     stream = _sse(
         {"object": "loom.step", "id": "", "choices": [], "steps": [step]},
         _chunk("Seven."),
@@ -339,7 +355,7 @@ def test_steps_ride_the_answer_and_loom_events_yield_nothing() -> None:
             "id": "chatcmpl-1",
             "citations": [],
             "support": "unchecked",
-            "steps": [step, failed],
+            "steps": [step, failed, older],
             "steps_cut": True,
         },
     )
@@ -352,8 +368,8 @@ def test_steps_ride_the_answer_and_loom_events_yield_nothing() -> None:
     answer = events[-1]
     assert isinstance(answer, AssistantAnswer) and answer.run_id == "chatcmpl-1"
     assert answer.steps == (
-        AssistantStep("namespace.audit", "Read the audit", True),
-        AssistantStep("memory.search", "Couldn't search memories", False),
+        AssistantStep("namespace.audit", True, "host_context", 12, "reading", "Reading the audit"),
+        AssistantStep("memory.search", False, "model_tool", 4, "searching", "A search failed"),
     )
     assert answer.steps_cut is True
 

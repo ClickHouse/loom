@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import threading
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from server.llm.agent import Turn
 from server.llm.customer import Customer
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit._assistant_script import run_answer, whole_response
 
 
 @pytest.mark.parametrize("provider", ["openai", "anthropic", "local"])
@@ -1484,3 +1486,42 @@ def test_code_reads_resolve_plane_default_under_live_delegated_grants(
         assert len(seen) == 2
 
     asyncio.run(scenario())
+
+
+def _objects(events: list[object], kind: str) -> list[dict[str, object]]:
+    return [e for e in events if isinstance(e, dict) and e.get("object") == kind]
+
+
+def test_a_live_answer_steps_to_its_writing_before_its_first_text(monkeypatch):
+    answer, events = run_answer(
+        monkeypatch, "When do deploys freeze?", turns=["On Fridays."], live=True
+    )
+    first = next(
+        i
+        for i, e in enumerate(events)
+        if isinstance(e, dict) and any((c.get("delta") or {}).get("content") for c in e["choices"])
+    )
+    assert events[first - 1]["object"] == "loom.step"
+    assert events[first - 1]["steps"][-1] == {
+        "op": "",
+        "ok": True,
+        "origin": "host",
+        "duration_ms": 0,
+        "phase": "answering",
+        "label": "Writing the answer",
+    }
+    # Each step event holds every step so far, and the checks send the last one's list.
+    lists = [e["steps"] for e in _objects(events, "loom.step")]
+    assert all(later[: len(earlier)] == earlier for earlier, later in itertools.pairwise(lists))
+    assert [c["steps"] for c in _objects(events, "loom.citations")] == [lists[-1]]
+    assert [s["phase"] for s in lists[-1]].count("answering") == 1
+    assert "".join(answer.text) == "On Fridays."
+
+
+def test_a_whole_answer_sends_no_step_event_and_no_writing_step(monkeypatch):
+    answer, events = run_answer(monkeypatch, "When do deploys freeze?", turns=["On Fridays."])
+    assert _objects(events, "loom.step") == []
+    [checked] = _objects(events, "loom.citations")
+    assert checked["steps"] and all(s["origin"] == "host_context" for s in checked["steps"])
+    whole = json.loads(whole_response(answer).body)
+    assert "loom.step" not in json.dumps(whole) and "steps" not in whole
