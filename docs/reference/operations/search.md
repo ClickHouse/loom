@@ -53,6 +53,9 @@ Search every plane of the caller's Loom content in one call.
 | `include_turns` | `bool` | `False` | List every cited turn of a meeting or chat knowledge hit, up to 20; default false. |
 | `sections` | `list[Literal['memory', 'knowledge', 'profile', 'conversations', 'tracker', 'catalog']] \| None` | `None` | The corpora to search, each named once; unset searches every one. |
 | `coverage` | `Literal['summary', 'full']` | `'summary'` | How much the coverage block lists: `summary` keeps it within 1,000 characters, `full` lists every leg, source and namespace; default `summary`. |
+| `snippet_chars` | `int \| None` | `None` | Cut each knowledge hit's text to at most this many characters (40 to 4,000) around the `contains` match, else the part holding the most query words, else its head; a cut hit carries `snippet_truncated` and a `next` that reads the whole… |
+| `fields` | `list[str] \| None` | `None` | Only these hit fields, by name, in every section; each hit also keeps what addresses it (a document's `source_uri`, a memory's `memory_key`), its `namespace`, `ref`, `next` and `source_class`. |
+| `format` | `Literal['objects', 'table']` | `'objects'` | table: each section's `results` as `columns`, `rows` (one array per hit, null where a hit lacks the field) and `constants` (the columns equal on every hit). |
 | `lifecycle` | `Literal['include', 'down_rank', 'exclude_archived']` | `'include'` | How knowledge hits of archived sources and namespaces rank, as on knowledge.search: `include` (the default) keeps their rank, `down_rank` multiplies their score by the namespace's factor, `exclude_archived` leaves them out and counts them… |
 | `exclude` | `list[str]` | *(computed)* | Refs not to serve again, such as those of an earlier answer: a document hit's, a catalogue card hit's or a conversation turn's `ref`, a memory key, or the `catalog://` address a catalogue hit's `next` reads. |
 | `dedupe` | `bool` | `True` | Fold copies of one passage (the same text, the same link at its source at the same chunk, or a document another hit's document replaces) into one knowledge hit that lists the others in `alternates`; default true. |
@@ -93,6 +96,8 @@ Options both take that this op reads otherwise than [`knowledge.search`](knowled
 | Option | How |
 | --- | --- |
 | `dedupe` | Copies of one passage fold by default; knowledge.search folds none by default. |
+| `fields` | Takes the hit fields of every section, such as memory_key, where knowledge.search refuses a name its document and live hits lack. |
+| `format` | A table renders the hits of every section; knowledge.search renders its document and live hits. |
 | `namespace_scope` | Unset reads all_mine, or this with a time field; knowledge.search defaults to all_mine. |
 | `namespaces` | A name the caller cannot read, or that does not exist, is left out and counted in namespaces_unread_count, where knowledge.search refuses the call. |
 | `order` | Unset follows the query, relevance with a word and recent without; knowledge.search defaults to relevance. |

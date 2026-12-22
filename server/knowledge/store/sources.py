@@ -683,10 +683,45 @@ async def connected_sources(
 async def all_active_sources(*, ch: _CHClient | None = None) -> list[KnowledgeSource]:
     """Every active source of every org, in (org, namespace, name) order: the sync
     worker's work list."""
+    return await active_sources_of(None, ch=ch)
+
+
+async def active_sources_of(
+    org: str | None,
+    *,
+    named: Collection[tuple[str, str]] | None = None,
+    ch: _CHClient | None = None,
+) -> list[KnowledgeSource]:
+    """The active sources of one org (read on the sort prefix `org`), or of every org with
+    None, in (org, namespace, name) order; with `named`, only those (namespace, name)
+    sources."""
+    if named is not None and not named:
+        return []
+    pairs = sorted(named or ())
+    where = ["active"]
     if pg.enabled():
-        return [_source(r) for r in await pg_sources.rows("active")]
+        args: list[Any] = []
+        if org is not None:
+            args.append(org)
+            where.append(f"org = ${len(args)}")
+        if named is not None:
+            args += [[ns for ns, _ in pairs], [name for _, name in pairs]]
+            where.append(
+                f"(namespace, name) IN (SELECT * FROM unnest(${len(args) - 1}::text[], "
+                f"${len(args)}::text[]))"
+            )
+        return [_source(r) for r in await pg_sources.rows(" AND ".join(where), *args)]
+    params: dict[str, Any] = {}
+    if org is not None:
+        where.append("org = {org:String}")
+        params["org"] = org
+    if named is not None:
+        where.append("(namespace, name) IN {named:Array(Tuple(String, String))}")
+        params["named"] = pairs
     rows = await (ch or _default_client()).query_all(
-        f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE active ORDER BY org, namespace, name"
+        f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE {' AND '.join(where)} "
+        "ORDER BY org, namespace, name",
+        params=params,
     )
     return [_source(r) for r in rows]
 
@@ -1546,6 +1581,63 @@ async def read_follow_states(
     )
     return {
         keys[str(r["state_key"])]: {m: json_object(str(r.get(m) or "")) for m in _FOLLOW_MEMBERS}
+        for r in rows
+    }
+
+
+# The members of a source's sync state the scheduled probes read once a source can be due:
+# its status, its governance block, its last probe's record, and a Slack source's config
+# copy, which its probe checks the credential against, so a probe reads no state of its own
+# before its write.
+_PROBE_MEMBERS = ("status", "blocked", "probe", "slack_config")
+_PROBE_COLUMNS = ", ".join(f"JSONExtractRaw(detail, '{m}') AS {m}" for m in _PROBE_MEMBERS)
+
+
+def _raw_member(raw: str) -> Any:
+    """A member `JSONExtractRaw` answered; None for an absent or unreadable one."""
+    try:
+        return json.loads(raw) if raw else None
+    except ValueError:
+        return None
+
+
+async def read_probe_states(
+    sources: Mapping[tuple[str, str, str], str],
+    statuses: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """{(org, namespace, name): {status, blocked, probe, slack_config}} of the sources whose
+    sync state's status is one of `statuses`, `sources` being {(org, namespace, name):
+    source id}, of any org: what the scheduled probes read once a source can be due.
+    ClickHouse answers those members alone, not the rest of `detail` (its maps by document
+    among it), in one statement whatever the number of sources, the keys bound within form
+    fields (`ch_params.one_of`); a Postgres head's `detail` holds no map by document, so
+    `read_states_across` serves it."""
+    if not sources:
+        return {}
+    if pg.enabled():
+        states = await read_states_across(sources)
+        details = {key: json_object(state["detail"]) for key, state in states.items()}
+        return {
+            key: {m: detail.get(m) for m in _PROBE_MEMBERS}
+            for key, detail in details.items()
+            if detail.get("status") in statuses
+        }
+    keys = {(org, ns, state_key(name)): (org, ns, name) for org, ns, name in sources}
+    keyed, bound = ch_params.one_of(
+        "(org, namespace, state_key)", list(keys), "keys", of="Tuple(String, String, String)"
+    )
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT org, namespace, state_key, {_PROBE_COLUMNS} FROM {STATE_TABLE} FINAL "
+        f"WHERE {keyed} AND JSONExtractString(detail, 'status') IN {{statuses:Array(String)}} "
+        "LIMIT {lim:UInt32}",
+        params={**bound, "statuses": sorted(statuses), "lim": len(keys)},
+    )
+    return {
+        keys[(str(r["org"]), str(r["namespace"]), str(r["state_key"]))]: {
+            m: _raw_member(str(r.get(m) or "")) for m in _PROBE_MEMBERS
+        }
         for r in rows
     }
 
@@ -3001,6 +3093,7 @@ __all__ = [
     "SubjectSource",
     "TABLE",
     "active_count",
+    "active_sources_of",
     "all_active_sources",
     "assigned_across",
     "assigned_copies",

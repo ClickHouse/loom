@@ -63,7 +63,7 @@ OPERATIONS_MAX: Final = 64
 # one column's card text in a schema card's column table.
 # not a setting: the card wire contract
 CARD_DESCRIPTION_MAX: Final = 500
-CARD_COLUMN_TEXT_MAX: Final = 300
+CARD_COLUMN_TEXT_MAX: Final = 300  # not a setting: the card wire contract
 
 
 class LiveParamIn(ClosedModel):

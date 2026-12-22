@@ -80,6 +80,7 @@ PASSTHROUGH: Final = (
     "block_types",
     "brute_force",
     "rerank",
+    "snippet_chars",
 )
 
 

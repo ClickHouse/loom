@@ -13444,8 +13444,9 @@ in ClickHouse as before.
      cause `rolling_expired`. Each is safe beside N-1: N-1 mines a Drive source N stopped
      mining, which N's next turn does not undo, and N-1 ignores the two metadata keys.
      What moves the clock or deletes waits for `machines.fleet_at` on the migration,
-     read once a sync pass: a source's `rolling_since`, the re-derivation of due copies
-     and the purge of the versions below them. Until then
+     which a sync turn reads through the process's cache (`fleet_at_cached`, 30
+     seconds): a source's `rolling_since`, the re-derivation of due copies and the purge
+     of the versions below them. Until then
      `kind_options.rolling_days` and `rolling_rederive` answer 503 `OVERLOADED`
      (`reason: "rollout_incomplete"`) and write nothing. No build writes the cause
      before the same gate, so every live process reads it once one does. The purge
@@ -13660,8 +13661,10 @@ in ClickHouse as before.
      ([rolling sources](source-governance.md#rolling-sources)): a copy, a retired copy
      or a version below a newer head not derived again by its expire age, privacy-removed
      with cause `rolling_expired`, and, once a window, the stamp of that cause on the
-     extractor's edges citing the source. The leg, the stamp and a strict turn's skip of
-     a removed revision wait for `machines.fleet_at` on migration 328, read once a pass:
+     extractor's edges citing the source. The leg and the stamp wait for
+     `machines.fleet_at` on migration 328, read once a governance pass, and a strict
+     turn's skip of a removed revision for the same answer, which a sync turn reads
+     through the process's cache (`fleet_at_cached`, 30 seconds), as rule 610 says:
      from then every live process is N or later and types the cause and the stamp,
      which `set_edge_state` writes as the decision cascade's own phase 1 does, with no
      new column or state value. The leg's sync-state keys are read only by it, and the
@@ -14512,7 +14515,141 @@ in ClickHouse as before.
      `tests/unit/test_platform_signin.py` and `tests/unit/test_secrets_at_rest.py` check
      N's side; the mixed-version gate does not check this rule.
 
-646. **An erasure beside a legal hold keeps what the address of a held head not yet
+646. **Snippets, a field projection and a table form on search replies** (no migration;
+     wire change; `search_pages.store_page`). N's `knowledge.search` and `search.query`
+     take `snippet_chars`, `fields` and `format`, and N's `knowledge.get` takes `fields`.
+     N-1 names each in `ignored_args`, pairs `format` with the document filter `formats`
+     in `did_you_mean`, which the call did not mean, and answers whole passages as
+     objects with every field: the same hits in the same order, larger. Over MCP, N-1's
+     `loom_search` lists none of the three and names them in its text's ignored-arguments
+     line. A cut N parks keeps the call's arguments in the list, `snippet_chars` among
+     them, and its `cut.next`, like a section's next page, sends `fields` and `format`
+     again. N-1 serves such a page as objects with every field and names `fields` and
+     `format` in `ignored_args`, so a client that reads one answer's pages can get a
+     table page from N and then an objects page from N-1. N-1 reads a parked list's
+     arguments without checking for unknown keys, so it drops the stored `snippet_chars`
+     without a word: that page's passages come whole and no `ignored_args` names it. A
+     `knowledge.get` `cut.next` that N names carries `fields`, and N-1 serves that page
+     with every field. N serves a list N-1 parked as N-1 does: its arguments hold none of
+     the three. The Python SDK's `knowledge.search` and `search_page` raise before they
+     send `fields` or a table `format`, so neither reaches either build; `snippet_chars`
+     through `**extra`, `get(fields=)` and `get_pages(fields=)` read N-1's whole answer
+     without raising, since the SDK does not check that any of the three was applied.
+     The typed results of the other SDKs hold the objects N-1 answers, and their untyped
+     call returns whichever form the replica sent. `loom docs search` refuses an answer
+     that names a token it sent in `ignored_args`, and prints a table page and an
+     objects page alike (`answer_hits`). N's `loom.agent_events` rows hold
+     `snippet_chars` and `format` in the `args` map and count `fields` there, keys of the
+     existing map with no DDL, which N-1 does not read. A rollback leaves N's parked
+     lists, which N-1 serves as above until they expire after `search_page_ttl_s`.
+     `tests/unit/test_reply_shaping.py`, `tests/unit/test_cli_docs_search.py`,
+     `tests/unit/test_sdk_knowledge_search_shaping.py` and
+     `tests/integration/test_reply_budget.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+647. **Scheduled probes of failed sources, and a failed live registration** (no
+     migration; the `knowledge_source_probes` worker; the sync-state key `probe` and
+     `KnowledgeSourceSync.probe`; the catalogue `state` `failed`). N probes each document
+     source in `failed` or `upstream_disabled` on the probe schedule and writes the
+     outcome as the source's `probe`; N-1 has no such worker, so while both serve only
+     N's replicas probe, and each probe runs under the source's turn lease, which both
+     builds' turns take. N-1's native turn and worker commit carry `probe` through their
+     merge (rule 643); N shows it as `sync.probe` and N-1 shows nothing of it. A passing
+     probe that releases a turned-off API leaves the status `""` and a sync request,
+     which N-1 reads as a requested source not synced since (rule 643). N answers a live
+     registration's catalogue card, and its operations' search hits, with `state`
+     `failed` while one of its operations counts three failing probes in a row; N-1
+     answers `current` from the same rows. The Python, TypeScript and Go clients read the
+     value as a string. N-1's Rust crate has closed `CatalogCardState` and
+     `CatalogSearchHitState` enums, so it fails to parse a `knowledge.catalog` answer or
+     a search answer that carries a `failed` card or hit: upgrade Rust clients together
+     with the server; N's crate reads a state it does not know as `Unknown`. A rollback
+     leaves the `probe` records, which N-1 carries and does not show, and stops the
+     probes. `tests/unit/test_scheduled_probes.py` checks the writes and
+     `tests/unit/test_live_cards_probe.py` the card; the mixed-version gate does not
+     check this rule.
+
+648. **Sync turns on every workers pod** (no migration, no stored form; a setting
+     renamed). Under the Postgres authority N runs `knowledge_source_sync` on every
+     workers pod, up to `knowledge_source_sync_concurrency` turns at once on each, while
+     an N-1 leader runs its own pass. Every turn of either build takes its source's turn
+     lease (`turn_lease_name`) without waiting and skips a source another process holds,
+     so the fleet never runs two turns of one source at once. An N pod also leaves a
+     source whose last turn, by the `last_synced_at` both builds write, ended within half
+     the sync interval, unless a sync was asked for, that turn ended `dependency_hold`,
+     or it was an N prompt turn, which writes `prompt_synced_at` equal to
+     `last_synced_at`. N-1 neither writes nor reads that key: its prompt turns count as
+     recent turns during the rollout, and its pass turn after an N prompt turn writes a
+     newer `last_synced_at`, which counts as recent. Under ClickHouse-only N runs the
+     sync on the leader alone, as N-1 does. The retirements of removed sources and the
+     mirrored sources run only in the process that holds a fresh deployment lease (or
+     where the sync is not sharded), so N pods that do not lead run neither beside an N-1
+     leader. N reads `knowledge_source_sync_documents_per_turn` and N-1
+     `knowledge_source_sync_documents_per_pass`, each its own name alone, and each logs
+     the other as unknown, so a deployment that changed the bound sets both names until
+     every replica runs N. N adds `changes_from`, `first_full_at` and `prompt_synced_at`
+     to a source's sync state, times N-1 keeps as they are and does not read. No gate
+     holds the rollout. `tests/unit/test_knowledge_source_sync_order.py` checks that a
+     turn takes `turn_lease_name` without waiting.
+     `tests/integration/test_source_sync_pods.py` runs each pass in a process of its own
+     against Postgres: two workers pods turn every source once, eight turns at once
+     between them, and a leader-mode pass beside a pod never turns a source while the pod
+     does. The mixed-version gate does not check this rule.
+
+649. **`code.repo.add` takes a path under a listed directory from the one user of a
+     single-user server** (no migration, no stored form, no wire field): N reads
+     `LOOM_CODE_LOCAL_ROOTS`, empty by default, and while it lists a directory
+     `code.repo.add` and `code.repo.remote_branches` take a path on the server from
+     the one user of a single-user server that only this machine reaches
+     ([which paths](../features/code-index/repositories.md#a-checkout-on-a-single-user-server)).
+     The add writes a `loom.code_repos` row whose `repo` is `local/<10 hex>/<name>`
+     and whose `git_remote` is the path as written, which N admits only where no part
+     of it below the listed directory is a link. N-1 does not read the setting and
+     answers `BAD_REPO` for a path from every caller, so while both serve, the answer
+     depends on the replica that serves the call. The row is one N-1 reads as a
+     registry entry with a local remote (rule 584): a process of N-1 clones and
+     fetches it with the path itself mounted and not the listed directory, on a host
+     without the sandbox as a plain process unless `LOOM_CODE_SANDBOX_REQUIRED` is
+     set, and goes on reading it after sign-in is turned on, the server is opened to
+     another machine or the directory is taken off the list, where every process of N
+     stops (`local_paths.path_entry_skip`). N-1 also writes the path, and git's words
+     for a failed clone or fetch, where N writes the entry's name and git's exit
+     code: the `repo_remote` state, the detail of the `cloning` stage and the `fetch`
+     tier's health record. So list a directory only once every process that reads the
+     registry runs N, a `loom code` command included, and before a rollback below N
+     remove the entries added by path (`code.repo.remove`), then unset the setting. N
+     keeps the name form for entries added by path. N asks that rule of a registry
+     entry with a local remote only where its `repo` has that form, which no row N-1
+     wrote has unless an operator entry is named so and a branch was added to it
+     (rule 584): N reads such a branch only where the rule holds, and adds no branch
+     to an operator entry over a path that is named so (`REMOTE_REFUSED`, with the
+     advice to rename it), which N-1 does. N refuses, in `code.repo.add`,
+     `code.repo.remote_branches` and the check `code.repo.add_branch` makes of an
+     operator entry's remote, a network remote that reads as such a name
+     (`https://local/<10 hex>/<name>`, `git@local:<10 hex>/<name>`), which N-1 takes;
+     a row N-1 wrote for one is fetched by N from its stored remote, as N-1 fetches
+     it, and N adds no branch to it. With a directory listed that a repository job
+     mounts, a job of N that reads the local remote of any entry under it mounts the
+     listed directory and not the path, so an operator entry whose remote is a link
+     under a listed directory to a repository outside it is read by N-1 and not by N.
+     Under a listed directory no job mounts (the server's home or a directory above
+     it, a system path, one inside Loom's data, one that is not there, one the server
+     cannot resolve or look at, one under which a place a job hides is a link or
+     passes through one), in a place a job hides under the listed directory it mounts
+     (the directory's `var`, the `var` of the server's working directory or install
+     root, Loom's mirrors and checkouts) and with none listed N mounts what N-1
+     mounts, the path itself, for an operator entry, and N does not read an entry
+     added by path: a job of N for such an entry does not start where it would mount
+     the path itself. N sets `GIT_NO_LAZY_FETCH=1` on every read of a local remote,
+     an operator entry's included, and N-1 does not. No fleet gate: a path is
+     admitted only on a server one machine reaches.
+     `tests/unit/test_code_local_paths.py`,
+     `tests/unit/test_code_repo_self_service.py`,
+     `tests/unit/test_code_remote_spec.py` and `tests/unit/test_repo_job_sandbox.py`
+     check N's side, and `tests/unit/test_repo_job_sandbox_hostile.py` the reads
+     inside the sandbox; the mixed-version gate does not check this rule.
+
+650. **An erasure beside a legal hold keeps what the address of a held head not yet
      published holds** (`steps_held._unpublished` and `steps_held._stored_at` under the
      Postgres authority; no migration, no stored form, no step name): where a document
      is held only through a head committed in Postgres and not yet published, N keeps

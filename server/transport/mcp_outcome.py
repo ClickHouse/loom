@@ -5,6 +5,7 @@ post-handler rows, the failure answer, and the mentor's hint.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 from collections.abc import Callable
@@ -39,6 +40,7 @@ from server.transport.next_render import (
     render_nexts,
 )
 from server.transport.reply_budget import CLIP_MARKER, Measure, fit_answer
+from server.transport.reply_shaping import list_form, shaped
 
 if TYPE_CHECKING:
     from server.core.idempotency import Scope
@@ -160,38 +162,54 @@ def page_expired_result() -> dict[str, Any]:
     }
 
 
+# What a `_SentText` has not rendered or shaped yet.
+_UNRENDERED: Final = object()
+
+
 class _SentText:
-    """The text block of an MCP reply, rendered once per payload a fit measures: the reply
-    sent reuses the text its last measure rendered, which is the fitted payload's. `lead`
-    is the length of the text blocks the reply sends before it, and `fenced` says the
-    structured content is sent fenced (`_AdmittedCall.fenced_structured`)."""
+    """The blocks of an MCP reply, rendered once per payload a fit measures: the structured
+    content a payload is sent as (`shape`, `reply_shaping.shaped`) and its text (`render`,
+    from the payload and that content). The reply sent reuses what the last measure
+    rendered, which is the fitted payload's. `lead` is the length of the text blocks the
+    reply sends before the text, `seed` a payload and the text already rendered of it,
+    shaped only when it is measured or sent, and `fenced` says the structured content is
+    sent fenced (`_AdmittedCall.fenced_structured`)."""
 
     def __init__(
         self,
-        render: Callable[[Any], str],
-        payload: Any = None,
-        text: str = "",
+        render: Callable[[Any, Any], str],
+        shape: Callable[[Any], Any],
         *,
         lead: int = 0,
+        seed: tuple[Any, str] | None = None,
         fenced: bool = False,
     ) -> None:
-        self._render, self._payload, self._text, self._lead = render, payload, text, lead
+        self._render, self._shape, self._lead = render, shape, lead
         self.fenced = fenced
+        self._payload: Any = _UNRENDERED
+        self._text: str = ""
+        self._sent: Any = _UNRENDERED
+        if seed is not None:
+            self._payload, self._text = seed
 
-    def text_of(self, payload: Any) -> str:
+    def blocks(self, payload: Any) -> tuple[str, Any]:
+        """The text of `payload` and the structured content it is sent as."""
         if payload is not self._payload:
-            self._payload, self._text = payload, self._render(payload)
-        return self._text
+            sent = self._shape(payload)
+            self._payload, self._text, self._sent = payload, self._render(payload, sent), sent
+        elif self._sent is _UNRENDERED:  # the seed, whose text came with it
+            self._sent = self._shape(payload)
+        return self._text, self._sent
 
     def measure(self, payload: Any) -> int:
         """What the reply of `payload` sends: the longer of its text blocks and its
-        structured content as the client counts it (`reply_chars`), fenced as
-        `lean_results.fence_structured` sends it when `fenced`: a fence lengthens each
-        string it wraps, by as much under any nonce."""
-        structured = payload
+        structured content as the client counts it (`reply_chars`): as it is shaped, then
+        fenced as `lean_results.fence_structured` sends it when `fenced`. A fence lengthens
+        each string it wraps, by as much under any nonce."""
+        text, sent = self.blocks(payload)
         if self.fenced:
-            structured, _ = prompt_fence.fence_untrusted(payload, prompt_fence.new_nonce())
-        return max(self._lead + len(self.text_of(payload)), reply_chars(structured))
+            sent, _ = prompt_fence.fence_untrusted(sent, prompt_fence.new_nonce())
+        return max(self._lead + len(text), reply_chars(sent))
 
 
 async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
@@ -215,6 +233,10 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     session = caller_session(call.auth, call.mcp_session_id)
     rule_due = mcp_tools.reading_rule_due(session)
     shape = call.op.reply_shape
+    if shape is not None:
+        # The fit measures each hit whole, as the text summary prints it, so `fields` fits
+        # no more hits: neither the cut's text nor a refusal offers it to narrow by.
+        shape = dataclasses.replace(shape, narrow=tuple(n for n in shape.narrow if n != "fields"))
     # A marked call's flag leads the text as a block of its own.
     marked = request_work.mirror_marked()
     flag = [{"type": "text", "text": json.dumps({"mirrored": True})}] if marked else []
@@ -236,25 +258,34 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     text, structured = rendered(full)
     structured = request_work.flag_response(structured)
     sent = _SentText(
-        text_of,
-        structured,
-        text,
+        lambda payload, _: text_of(payload),
+        lambda payload: shaped(payload, call.op.name, asked),
         lead=sum(len(block["text"]) for block in flag),
+        seed=(structured, text),
         fenced=call.fenced_structured,
     )
+    # The text summary prints each hit from the hit whole, whatever `fields` and `format`
+    # ask of the structured content: each hit is measured whole (`list_form`).
     fitted = await fit_answer(
         call.op,
         result,
         structured,
         input_obj=call.input_obj,
         auth=call.auth,
-        measure=Measure(whole=sent.measure, ascii=True, fenced=sent.fenced),
+        measure=Measure(
+            whole=sent.measure,
+            ascii=True,
+            form=list_form(call.op.name, asked, whole_hits=True),
+            fenced=sent.fenced,
+        ),
         render=lambda next_call: render_next(next_call, call.listing()),
+        shape=shape,
     )
-    structured, text = fitted.payload, sent.text_of(fitted.payload)
+    text, structured = sent.blocks(fitted.payload)
     # Before the marking: a read whose receipts must be committed first and were not is
-    # refused, and sends no rule.
-    await read_receipts.flush_deferred(structured, dropped=fitted.dropped, kept=fitted.kept)
+    # refused, and sends no rule. The receipts follow each kept hit whole, never the form
+    # it is sent as.
+    await read_receipts.flush_deferred(fitted.payload, dropped=fitted.dropped, kept=fitted.kept)
     if rule_due and mcp_tools.prints_reading_rule(shown["memory"]):
         mcp_tools.reading_rule_sent(session)
     answer: dict[str, Any] = {
@@ -428,24 +459,36 @@ async def _success_response(
     if isinstance(lean_dict, dict):  # a non-home default says so
         lean_dict = request_work.flag_response({**lean_dict, **default_namespace_note()})
     lean_dict = fit_for_assistant(op.name, lean_dict)
-    sent = _SentText(lambda p: tool_text(op.output_model, p), fenced=call.fenced_structured)
+
+    # The text is the structured content as sent.
+    sent = _SentText(
+        lambda _, structured: tool_text(op.output_model, structured),
+        lambda payload: shaped(payload, op.name, input_obj),
+        fenced=call.fenced_structured,
+    )
     fitted = await fit_answer(
         op,
         handled,
         lean_dict,
         input_obj=input_obj,
         auth=auth,
-        measure=Measure(whole=sent.measure, ascii=True, fenced=sent.fenced),
+        measure=Measure(
+            whole=sent.measure,
+            ascii=True,
+            form=list_form(op.name, input_obj),
+            fenced=sent.fenced,
+        ),
         render=lambda next_call: render_next(next_call, call.listing()),
     )
-    lean_dict = fitted.payload
-    await read_receipts.flush_deferred(lean_dict, dropped=fitted.dropped, kept=fitted.kept)
+    # The receipts follow each kept hit whole, never the form it is sent as.
+    await read_receipts.flush_deferred(fitted.payload, dropped=fitted.dropped, kept=fitted.kept)
+    text, lean_dict = sent.blocks(fitted.payload)
     return request_work.flag_response(
         _ok(
             req_id,
             request_work.flag_response(
                 {
-                    "content": [{"type": "text", "text": sent.text_of(lean_dict)}],
+                    "content": [{"type": "text", "text": text}],
                     "isError": False,
                     "structuredContent": lean_dict,
                     # A handler that answered from what an earlier send of the key committed.

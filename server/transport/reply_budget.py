@@ -289,6 +289,11 @@ class Measure:
 
     whole: Callable[[dict[str, Any]], int]
     ascii: bool
+    # How the transport sends a fitted list it reshapes (`reply_shaping.shaped_measure`):
+    # from the list's path and items, what the list sends once while it keeps an item (a
+    # table's columns and constants; None for nothing) and each item's form. None for a
+    # list sent as it is.
+    form: Callable[[str, list[Any]], tuple[Any, list[Any]]] | None = None
     fenced: bool = False
 
     def item(self, value: Any) -> int:
@@ -299,6 +304,33 @@ class Measure:
         `whole`, which fences it."""
         if self.fenced:
             value, _ = prompt_fence.fence_untrusted(value, prompt_fence.new_nonce())
+        return self._sent(value)
+
+    def entries(self, path: str, items: list[Any]) -> list[int]:
+        """Each of `items`, the list at `path`, as one more entry of it as it is sent
+        (`form`), the first with what the list sends once while it keeps an item. When
+        `fenced`, a table's rows are fenced with its columns and constants, as the items
+        they stand for (`prompt_fence.fence_untrusted`), and each part measured apart."""
+        if self.form is None:
+            return [self.item(item) for item in items]
+        head, forms = self.form(path, items)
+        measure = self.item
+        if self.fenced and head is not None:
+            table, _ = prompt_fence.fence_untrusted(
+                {**head, "rows": forms}, prompt_fence.new_nonce()
+            )
+            head, forms, measure = {key: table[key] for key in head}, table["rows"], self._sent
+        sizes = [measure(sent) for sent in forms]
+        if sizes and head is not None:
+            sizes[0] += measure(head)
+        return sizes
+
+    def entry(self, path: str, item: Any) -> int:
+        """`item` as the one entry of the list at `path`, as it is sent."""
+        return self.entries(path, [item])[0]
+
+    def _sent(self, value: Any) -> int:
+        """`value` as one more entry of a list, as it is: its JSON and a separator."""
         if self.ascii:
             return len(json.dumps(value, default=str)) + 2
         return len(_compact(value)) + 1
@@ -722,6 +754,8 @@ def derived_of(shape: ReplyShape, paths: Iterable[str]) -> list[str]:
 async def _fit_items(fit: _Fit) -> Fitted:
     lists = lists_at(fit.payload, fit.shape.paths)
     flat = [item for _, items in lists for item in items]
+    # The list of the first item in serve order, which a clip measures it in.
+    first = next((path for path, items in lists if items), "")
     placeholder = Cut(reason=fit.reason, dropped=len(flat))
     skeleton = fit.with_cut(_shortened(fit, lists, flat, 0, False), placeholder, fit.placeholder())
     base = fit.measure.whole(skeleton)
@@ -731,18 +765,24 @@ async def _fit_items(fit: _Fit) -> Fitted:
     # A list's paired entries ride with their items, and its derived fields with its last
     # item: the skeleton left them out.
     riding = _riding_sizes(fit, lists)
+    sizes = [size for path, items in lists for size in fit.measure.entries(path, items)]
     k, used = 0, base
-    for item in flat:
-        used += fit.measure.item(item) + riding.get(k, 0)
+    for size in sizes:
+        used += size + riding.get(k, 0)
         if used > fit.chars:
             break
         k += 1
     room, clip = fit.chars - base, None
+    if k == 0 and flat and base + fit.measure.entry(first, flat[0]) + riding.get(0, 0) <= fit.chars:
+        # The first item's size counted the head of a table of every item (`Measure.form`),
+        # with columns that only later items carry: a table of it alone may fit, and
+        # `whole` decides.
+        k = 1
     if k == 0 and flat:
         # The first item does not fit whole: it is clipped, or a page that holds lead text
         # serves that text alone, or the reply of no item that would be left is refused for
         # the least a clip, or the item, needs.
-        clip = _clipped(flat[0], key, room, fit)
+        clip = _clipped(flat[0], key, first, room, fit)
         if clip is None:
             alone = await _lead_alone(fit, lists, flat)
             if alone is None:
@@ -764,9 +804,9 @@ async def _fit_items(fit: _Fit) -> Fitted:
         # page serves its lead text alone, or the reply of no item that would be left is
         # refused for this one's size.
         if clip is None:
-            room = fit.measure.item(flat[0]) if flat else 0
+            room = fit.measure.entry(first, flat[0]) if flat else 0
         room -= size - fit.chars
-        clip = _clipped(flat[0], key, room, fit) if flat else None
+        clip = _clipped(flat[0], key, first, room, fit) if flat else None
         if clip is None:
             alone = await _lead_alone(fit, lists, flat)
             if alone is None:
@@ -885,15 +925,15 @@ def _clip_field(item: Any, shape: ReplyShape) -> str | None:
     return clip_field(item, shape.clip) if shape.kind == "items" else None
 
 
-def _clipped(item: Any, key: str | None, room: int, fit: _Fit) -> tuple[Any, int] | None:
-    """`item` with its clip field `key` cut to fit `room` with the clip marker, and the
-    characters of the field it keeps; None when it has none or does not fit even with
-    that text empty, or, continued by offset, with no character of it, since its
-    continuation would read the same character again. Its address and its own
+def _clipped(item: Any, key: str | None, path: str, room: int, fit: _Fit) -> tuple[Any, int] | None:
+    """`item`, of the list at `path`, with its clip field `key` cut to fit `room` with the
+    clip marker, and the characters of the field it keeps; None when it has none or does
+    not fit even with that text empty, or, continued by offset, with no character of it,
+    since its continuation would read the same character again. Its address and its own
     continuation stay whole."""
     if key is None:
         return None
-    room -= _least(item, key, fit)
+    room -= _least(item, key, path, fit)
     if room < 0:
         return None
     kept = fit.measure.prefix(item[key], room)
@@ -912,7 +952,8 @@ async def _least_kept(
     MCP reply can lead."""
     riding = _riding_sizes(fit, lists).get(0, 0) if key is None else 0
     whole = await _least_reply(fit, lists, flat, key)
-    return max(base + _least(flat[0], key, fit) + riding, whole)
+    first = next(path for path, items in lists if items)
+    return max(base + _least(flat[0], key, first, fit) + riding, whole)
 
 
 async def _least_reply(
@@ -934,11 +975,11 @@ async def _least_reply(
     return fit.measure.whole(fit.with_cut(payload, cut, next_call))
 
 
-def _least(item: Any, key: str | None, fit: _Fit) -> int:
-    """The least room `item` takes in a reply: clipped in `key` to its marker, measured
-    with the marker in that field so a fence of the field counts, or whole when it cannot
-    be clipped."""
-    return fit.measure.item(item if key is None else {**item, key: CLIP_MARKER})
+def _least(item: Any, key: str | None, path: str, fit: _Fit) -> int:
+    """The least room `item`, of the list at `path`, takes in a reply as it is sent
+    (`Measure.entry`): clipped in `key` to its marker, measured with the marker in that
+    field so a fence of the field counts, or whole when it cannot be clipped."""
+    return fit.measure.entry(path, item if key is None else {**item, key: CLIP_MARKER})
 
 
 # ------------------------------------------------------------------------- ranges
@@ -1041,15 +1082,17 @@ async def fit_answer(
     auth: AuthInfo | None,
     measure: Measure,
     render: Callable[[NextCall], dict[str, Any] | None] | None = None,
+    shape: ReplyShape | None = None,
 ) -> Fitted:
     """`payload`, the reply a transport sends for `result`, fitted to the request's budget
-    by `op`'s shape, with the parker `PARKERS` names for it. The ledger row records the
-    budget and the cut, the fit's or else the one an op that fits itself made
+    by `shape`, else `op`'s, with the parker `PARKERS` names for it. The ledger row records
+    the budget and the cut, the fit's or else the one an op that fits itself made
     (`request_work.note_reply`). A cut the op made, or one that left out or clipped an item,
     is counted: a page within its budget that names the rest of its list is no cut to the
     budget. A reply that is no object, or of an op with no shape, is sent as it is, and so
     is one with no budget unless its call continues a cut answer (`resume_point`)."""
-    budget, shape, at = current_budget(), shape_of(op), resume_point(input_obj)
+    budget, at = current_budget(), resume_point(input_obj)
+    shape = shape or shape_of(op)
     if shape is None or not isinstance(payload, dict) or (budget.chars is None and at is None):
         return Fitted(payload)
     if budget.chars is not None:
