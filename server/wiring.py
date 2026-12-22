@@ -12,8 +12,9 @@ each statement in Postgres mode (the security mirrors' barrier and write guard),
 retention stamps it puts on each row of a table under namespace retention, the writer
 a Postgres commit's audit row names and a namespace's review rule judges, the
 reader of the required regression suites a memory commit asks, the content tables and
-writer the governance journal's guard and governed writes read, and the live sources'
-cards the knowledge catalogue lists.
+writer the governance journal's guard and governed writes read, the reader of the
+orgs past their deletion's Postgres batches the release leg levels the legal hold
+record with, and the live sources' cards the knowledge catalogue lists.
 Every process entry point calls `wire()` once before it serves: server/main.py
 at import, the worker and the CLI before they run, the test suites from their
 conftest.
@@ -31,11 +32,11 @@ def wire() -> None:
     from server.core.ch import add_insert_observer, add_statement_guard
     from server.core.datetimes import utc_now
     from server.core.retention_stamps import set_row_stamper
-    from server.erasure.store import census
+    from server.erasure.store import census, org_deletions
     from server.erasure.store.consent import ConsentPolicy, use_policy
     from server.identity.app import retention_stamp
     from server.identity.app.directory import IdentityDirectory
-    from server.knowledge.app import anchor_lag, catalog
+    from server.knowledge.app import anchor_lag, catalog, hold_release
     from server.knowledge.domain.live_chunks import live_chunk_sql
     from server.live.app.cards import LiveCards
     from server.memory.app import (
@@ -78,6 +79,7 @@ def wire() -> None:
     )
     refusals.use_writer(provenance.writer_actor)
     review_gate.use_writer(provenance.writer_actor)
+    hold_release.use_past_batches(org_deletions.past_batches)
     suite_gate.use_reader(
         lambda org, namespace, pairs, ch: suite_holds.read_required(org, namespace, pairs, ch=ch)
     )

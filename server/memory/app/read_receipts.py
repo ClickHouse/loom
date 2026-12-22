@@ -19,13 +19,13 @@ declared:
   a later read.
 - Under a reply budget the transport may cut the reply after the handler returns, so the
   wrapper holds the answer (`deferring`) and the transport commits it once the reply is
-  fitted (`flush_deferred`): an item the cut left out has no row, and a refused reply
-  records nothing. So does a call that continues a cut answer (it names a position
-  earlier pages served, `read_envelope.continues`), whose reply leaves out the items
-  those pages served and recorded. The answer's items are
-  read from it with each list cut as the reply cut it (`_kept_view`), and an item only a
-  dropped entry names is left out too. A direct answer and a held one commit through the
-  same synchronous step (`_record`), a held one under the private work it was made in.
+  fitted (`flush_deferred`), before the reply is sent: an item the cut left out has no
+  row, and a refused reply records nothing. So does a call that continues a cut answer
+  (it names a position earlier pages served, `read_envelope.continues`), whose reply
+  leaves out the items those pages served and recorded. The answer's items are read from
+  it with each list cut as the reply cut it (`_kept_view`), and an item only a dropped
+  entry names is left out too. A direct answer and a held one commit through the same
+  step (`_commit_answer`), a held one under the private work it was made in.
 
 The write is gated: `read_receipts_enabled`, and every live replica on the migration that
 added the private table and the reader columns or later (an older one's erasure knows
@@ -34,7 +34,9 @@ item under a reserved name writes all its rows to `loom.read_receipts_private` i
 (`is_private_answer`). The rows join the process's read batch (`read_batch`), which sends
 them one insert an interval, so receipts hold a fixed insert rate whatever the read rate,
 and a slow store drops receipts instead of refusing reads. A missing receipt reads as "not
-recorded".
+recorded". A read `audit_reads_required` covers is the exception: it commits its rows
+before the reply and is refused when it cannot, whatever `read_receipts_enabled` says
+(`receipt_commit`).
 """
 
 from __future__ import annotations
@@ -43,11 +45,13 @@ import copy
 import dataclasses
 import functools
 import logging
+import time
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any, Literal, Protocol
 
+from server.auth import context as auth_context
 from server.core import instances, request_work
 from server.core.ch import own_write_reads
 from server.core.diagnostics import codes_only, private_work, public_diagnostics
@@ -55,7 +59,7 @@ from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_reserved_name, named
 from server.core.past_time import record_bound_ns
 from server.core.read_envelope import Coverage, continues, current_budget
-from server.memory.app import read_batch, recall_credit
+from server.memory.app import read_batch, recall_credit, receipt_commit
 from server.memory.app.served_reads import reader, stack_keys
 from server.memory.domain.read_receipts import (
     CATALOG_CARD,
@@ -135,7 +139,7 @@ MIGRATION_V2 = store.MIGRATION_V2
 # Only its log lines report these, so each line carries its total and two lines subtract
 # to the loss between them. Each kind is logged at most once a minute, through the table.
 _unrecorded = 0  # answers, while the replica gate was closed
-_raised = 0  # answers, whose rows could not be built or queued
+_raised = 0  # served answers, whose rows could not be built or queued
 
 # What an answer's items are, from the op's input and output; None for every noted row.
 ItemsOf = Callable[[Any, Any], Iterable[Item] | None]
@@ -161,6 +165,8 @@ class _Deferred:
     knows what its fitted reply carries."""
 
     answers: list[_Answer] = dataclasses.field(default_factory=list)
+    # The milliseconds `flush_deferred` spent committing them.
+    commit_ms: int = 0
 
 
 _deferred: ContextVar[_Deferred | None] = ContextVar("loom_deferred_receipts", default=None)
@@ -180,35 +186,49 @@ def deferring() -> Iterator[None]:
         scope.answers.clear()
 
 
-def flush_deferred(
+async def flush_deferred(
     kept_payload: Mapping[str, Any] | None,
     *,
     dropped: Sequence[Any] = (),
     kept: Mapping[str, tuple[int, int, int]] | None = None,
 ) -> None:
-    """Commit the receipts of the request's held answers, less the items a cut left out.
-    `kept` names each list the reply holds less of by its path in the reply, with the
-    items it holds, as (first, end), of those the answer held: an answer's items are read
-    with its own list at each path cut as the reply's was (`_kept_view`), so a receipt
-    follows the reply's items by position, whatever fields a row carries. `dropped` (the
-    items the reply left out, as sent) covers items an answer reads from elsewhere: one a
-    dropped entry names and `kept_payload`, the reply as sent, does not has no receipt."""
+    """Commit the receipts of the request's held answers, less the items a cut left out;
+    awaited before the reply is sent, since a read that must commit its receipts first is
+    refused (ReceiptsUnavailable) when they cannot be. `kept` names each list the reply
+    holds less of by its path in the reply, with the items it holds, as (first, end), of
+    those the answer held: an answer's items are read with its own list at each path cut
+    as the reply's was (`_kept_view`), so a receipt follows the reply's items by position,
+    whatever fields a row carries. `dropped` (the items the reply left out, as sent)
+    covers items an answer reads from elsewhere: one a dropped entry names and
+    `kept_payload`, the reply as sent, does not has no receipt."""
     scope = _deferred.get()
     if scope is None:
         return
     answers, scope.answers = scope.answers, []
     keep = _not_left_out(dropped, kept_payload) if dropped else None
-    for answer in answers:
-        with private_work() if answer.private else nullcontext():
-            _record(
-                answer.name,
-                answer.input,
-                answer.out,
-                answer.items_of,
-                answer.bag,
-                keep=keep,
-                kept=kept,
-            )
+    started = time.perf_counter()
+    try:
+        for answer in answers:
+            with private_work() if answer.private else nullcontext():
+                await _commit_answer(
+                    answer.name,
+                    answer.input,
+                    answer.out,
+                    answer.items_of,
+                    answer.bag,
+                    keep=keep,
+                    kept=kept,
+                )
+    finally:
+        scope.commit_ms += request_work.ms_since(started)
+
+
+def held_commit_ms() -> int:
+    """The milliseconds `flush_deferred` spent on the request's held answers, refused or
+    not. The ledger row counts them, as a direct read's handler time counts the commit it
+    waited on."""
+    scope = _deferred.get()
+    return 0 if scope is None else scope.commit_ms
 
 
 def _kept_view(out: Any, kept: Mapping[str, tuple[int, int, int]]) -> Any:
@@ -420,9 +440,13 @@ def records_receipts(items_of: ItemsOf | None = None) -> _KeepsSignature:
         async def handle(input: I) -> O:
             # Through `__wrapped__` (the handler, set by functools.wraps), so a test can
             # stand in the answer of a registered op and check what the op records.
-            if _notes.get() is not None or not settings.read_receipts_enabled:
+            if _notes.get() is not None or not (
+                settings.read_receipts_enabled
+                or receipt_commit.receipt_required(auth_context.current_auth())
+            ):
                 # Inside a receipted op, that op writes what its own answer carries.
-                # While the setting is off, nothing is noted either.
+                # While the setting is off, nothing is noted either, unless the read
+                # must commit its receipts.
                 return await handle.__wrapped__(input)
             bag = _Bag()
             token = _notes.set(bag)
@@ -430,7 +454,7 @@ def records_receipts(items_of: ItemsOf | None = None) -> _KeepsSignature:
                 out = await handle.__wrapped__(input)
             finally:
                 _notes.reset(token)
-            # No await from here to the scheduled write or the copy of the notes: a note a
+            # No await from here to the built rows or the copy of the notes: a note a
             # background task of the request makes later is not this answer's.
             scope = _deferred.get()
             # A continued call's reply leaves out what earlier pages served, so it waits
@@ -441,7 +465,7 @@ def records_receipts(items_of: ItemsOf | None = None) -> _KeepsSignature:
                 )
                 scope.answers.append(held)
             else:
-                _record(handler.__name__, input, out, items_of, bag)
+                await _commit_answer(handler.__name__, input, out, items_of, bag)
             return out
 
         return handle
@@ -449,32 +473,33 @@ def records_receipts(items_of: ItemsOf | None = None) -> _KeepsSignature:
     return wrap
 
 
-def _replicas_can_erase() -> bool:
+def _replicas_can_erase(*, refused: bool = False) -> bool:
     """Whether every live replica can erase a receipt, so an answer's rows may be written:
     each is at the migration that added the private table and the person and audience
     columns, which an older replica's erasure does not reach. Asked for an answer that has
-    rows: one refused is counted, and logged with its cause."""
+    rows, and logged with its cause when the gate is closed. A served answer is counted;
+    a read the closed gate refuses (`refused`) served nothing, and
+    `loom.read_receipts.commit_refused` counts it."""
     global _unrecorded
     if instances.every_live_replica_at(MIGRATION_V2):
         return True
-    _unrecorded += 1
+    if refused:
+        detail = "the read was refused"
+    else:
+        _unrecorded += 1
+        detail = f"answers not recorded since the process started: {_unrecorded}"
     if not RECEIPTS.log_due("gate"):
         return False
     if instances.live_rows():
         log.warning(
-            "read receipts not written: a live replica is older than migration %d "
-            "(answers not recorded since the process started: %d)",
+            "read receipts not written: a live replica is older than migration %d (%s)",
             MIGRATION_V2,
-            _unrecorded,
+            detail,
         )
     else:
         # The process's own heartbeat reads the list, on a connection slot of its own:
         # the gate closes here when no beat read it inside the live window.
-        log.warning(
-            "read receipts not written: no recent read of the replica list "
-            "(answers not recorded since the process started: %d)",
-            _unrecorded,
-        )
+        log.warning("read receipts not written: no recent read of the replica list (%s)", detail)
     return False
 
 
@@ -492,6 +517,48 @@ def is_private_answer(served: Sequence[tuple[Item, Noted]], *, noted_private: bo
     )
 
 
+async def _commit_answer(
+    name: str,
+    input: Any,
+    out: Any,
+    items_of: ItemsOf | None,
+    bag: _Bag,
+    *,
+    keep: Callable[[Item], bool] | None = None,
+    kept: Mapping[str, tuple[int, int, int]] | None = None,
+) -> None:
+    """The one step after a receipted answer, held or not, for the items `keep` accepts,
+    read from `out` cut as `kept` names (`_kept_view`). A read `audit_reads_required`
+    covers waits until its receipts are committed, and is refused (ReceiptsUnavailable)
+    when they cannot be built, not every live replica is known to be able to erase them,
+    or the store does not take them; any other read queues them (`_record`). The rows are
+    built before the first await, so a note a background task of the request makes later
+    is not this answer's."""
+    if not receipt_commit.receipt_required(auth_context.current_auth()):
+        _record(name, input, out, items_of, bag, keep=keep, kept=kept)
+        return
+    view, served, private = _built_or_refused(
+        name, RECEIPTS, lambda: _served(input, out, items_of, bag, keep=keep, kept=kept)
+    )
+    if not served:
+        return
+    queue = PRIVATE if private else RECEIPTS
+    if not _replicas_can_erase(refused=True):
+        raise receipt_commit.refused(queue, receipt_commit.BEHIND)
+    rows = _built_or_refused(name, queue, lambda: _rows(input, view, served, private))
+    await receipt_commit.commit_receipts(queue, rows)
+
+
+def _built_or_refused[T](name: str, queue: read_batch.Table, build: Callable[[], T]) -> T:
+    """What `build` answers for a read that must commit its receipts; the read's refusal,
+    counted on `queue`'s table, when it raises."""
+    try:
+        return build()
+    except Exception as e:  # any build failure refuses the read before its reply
+        _lost(name, e, refused=True)
+        raise receipt_commit.refused(queue, receipt_commit.UNBUILT) from e
+
+
 def _record(
     name: str,
     input: Any,
@@ -502,36 +569,60 @@ def _record(
     keep: Callable[[Item], bool] | None = None,
     kept: Mapping[str, tuple[int, int, int]] | None = None,
 ) -> None:
-    """The one step after a receipted answer, held or not: queue its receipts, those of
-    the items `keep` accepts, read from `out` cut as `kept` names (`_kept_view`). Never
-    raises: a receipt must not fail a read."""
-    global _raised
+    """Queue an answer's receipts on the read batch. The replica gate is asked before the
+    reader is built. Never raises: a receipt must not fail a read."""
     try:
-        if kept:
-            out = _kept_view(out, kept)
-        notes = bag.paired()
-        items = None if items_of is None else items_of(input, out)
-        served = every_noted(notes) if items is None else receipts(items, notes)
-        served += receipts(live_receipt_items(getattr(out, "_live_legs", ())), notes)
-        if keep is not None:
-            served = [(item, noted) for item, noted in served if keep(item)]
+        view, served, private = _served(input, out, items_of, bag, keep=keep, kept=kept)
         if not served or not _replicas_can_erase():
             return
-        private = is_private_answer(served, noted_private=bag.private)
-        reader = dataclasses.replace(_request_reader(input), as_of_ns=as_of_ns(out))
-        rows = store.build_rows(reader, served, private=private)
-        (PRIVATE if private else RECEIPTS).enqueue(rows)
+        (PRIVATE if private else RECEIPTS).enqueue(_rows(input, view, served, private))
     except Exception as e:  # noqa: BLE001 — a receipt must not fail the read
+        _lost(name, e)
+
+
+def _served(
+    input: Any,
+    out: Any,
+    items_of: ItemsOf | None,
+    bag: _Bag,
+    *,
+    keep: Callable[[Item], bool] | None,
+    kept: Mapping[str, tuple[int, int, int]] | None,
+) -> tuple[Any, list[tuple[Item, Noted]], bool]:
+    """An answer read with each list cut as `kept` names (`_kept_view`), the items of it
+    `keep` accepts with their revisions, and whether they go to the private store
+    (`is_private_answer`). No items for an answer that carried none."""
+    if kept:
+        out = _kept_view(out, kept)
+    notes = bag.paired()
+    items = None if items_of is None else items_of(input, out)
+    served = every_noted(notes) if items is None else receipts(items, notes)
+    served += receipts(live_receipt_items(getattr(out, "_live_legs", ())), notes)
+    if keep is not None:
+        served = [(item, noted) for item, noted in served if keep(item)]
+    return out, served, bool(served) and is_private_answer(served, noted_private=bag.private)
+
+
+def _rows(
+    input: Any, out: Any, served: list[tuple[Item, Noted]], private: bool
+) -> list[dict[str, Any]]:
+    """The rows of `served`, filed under the request's reader at the answer's time."""
+    reader = dataclasses.replace(_request_reader(input), as_of_ns=as_of_ns(out))
+    return store.build_rows(reader, served, private=private)
+
+
+def _lost(name: str, e: Exception, *, refused: bool = False) -> None:
+    """Log an answer whose receipts could not be built or queued, and count it when it was
+    served (`loom.read_receipts.commit_refused` counts a refused read). Every handler
+    shares the minute: an incident is one line, not one for each op."""
+    global _raised
+    if refused:
+        detail = "the read was refused"
+    else:
         _raised += 1
-        # Every handler shares the minute: an incident is one line, not one for each op.
-        if RECEIPTS.log_due("record"):
-            log.warning(
-                "read receipts of %s not recorded (non-fatal; answers lost this way "
-                "since the process started: %d): %s",
-                name,
-                _raised,
-                e,
-            )
+        detail = f"non-fatal; answers lost this way since the process started: {_raised}"
+    if RECEIPTS.log_due("record"):
+        log.warning("read receipts of %s not recorded (%s): %s", name, detail, e)
 
 
 def as_of_ns(out: Any) -> int:

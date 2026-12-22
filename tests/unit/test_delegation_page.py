@@ -582,3 +582,85 @@ async def test_the_longest_link_fits_a_sign_in_at_the_identity_provider(
         org="acme",
     )
     assert started.status_code == 302
+
+
+# -- a renewal link ----------------------------------------------------------------------------
+
+
+async def _renewal(store: Store, **over: Any) -> tuple[consent.Consent, str]:
+    seen = consent.Seen()
+    roles = [("support", "viewer"), ("secret", "viewer")]
+    await consent.record("acme", "helpdesk", "ada", roles=roles, days=3, seen=seen)
+    assert seen.consent is not None
+    url = consent.renewal_link(
+        "acme", "helpdesk", "ada", seen.consent.consent_id, now=over.get("now") or consent._now()
+    )
+    return seen.consent, parse_qs(urlsplit(url).query)["state"][0]
+
+
+@pytest.fixture
+def issuer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deployment's own address, which a renewal link opens, and ada's view of the
+    org, which hides the restricted `secret`."""
+    from server.auth import org_view
+
+    async def view(auth: Any, org: str, **_: Any) -> org_view.OrgWideView | None:
+        return org_view.OrgWideView(hidden=frozenset({"secret"}), readable=None)
+
+    monkeypatch.setattr(settings, "oauth_issuer", BASE)
+    monkeypatch.setattr(org_view, "org_wide_view", view)
+
+
+async def test_a_renewal_shows_the_consent_and_approve_extends_it_with_no_code(
+    site: dict[str, Any], store: Store, issuer: None
+) -> None:
+    c, state = await _renewal(store)
+    client = _client()
+    page = _sign_in(client, state)
+    assert page.status_code == 200
+    assert "Keep letting <b>helpdesk</b> read as you?" in page.text
+    # A namespace the person's view hides is not named.
+    assert "<td>support</td><td>viewer</td>" in page.text and "secret" not in page.text
+    assert "Until: " in page.text and "Loom sends your answer" not in page.text
+    assert len(store.rows) == 1
+    r = _decide(client, _ticket(page), "approve")
+    assert r.status_code == 200 and "Renewed until" in r.text
+    assert [row["consent_id"] for row in store.rows] == [c.consent_id] * 2
+    assert store.rows[-1]["expires_at"] > store.rows[0]["expires_at"]
+    assert site["outcomes"] == ["renewed"]
+
+
+async def test_deny_of_a_renewal_changes_nothing(
+    site: dict[str, Any], store: Store, issuer: None
+) -> None:
+    _, state = await _renewal(store)
+    client = _client()
+    r = _decide(client, _ticket(_sign_in(client, state)), "deny")
+    assert r.status_code == 200 and "Nothing changed" in r.text
+    assert len(store.rows) == 1 and site["outcomes"] == ["denied"]
+
+
+async def test_a_renewal_of_a_consent_that_ended_says_so_and_records_nothing(
+    site: dict[str, Any], store: Store, issuer: None
+) -> None:
+    c, state = await _renewal(store)
+    key = consent.ConsentKey(c.bot, c.person, c.consent_id)
+    await consent.revoke("acme", key, by="ada", reason="test")
+    page = _sign_in(_client(), state)
+    assert page.status_code == 410 and "This consent has ended" in page.text
+    assert 'name="ticket"' not in page.text and len(store.rows) == 2
+
+
+async def test_an_expired_renewal_link_asks_the_bot_again_and_another_person_is_refused(
+    site: dict[str, Any], store: Store, issuer: None
+) -> None:
+    from datetime import timedelta
+
+    old = consent._now() - timedelta(seconds=settings.auth_delegation_link_ttl_s + 120)
+    _, stale = await _renewal(store, now=old)
+    gone = _client().get(consent.PAGE_PATH, params={"state": stale})
+    assert gone.status_code == 410 and "This renewal link has expired" in gone.text
+    _, state = await _renewal(store)
+    refused = _sign_in(_client(), state, who="bob")
+    assert 'name="ticket"' not in refused.text
+    assert site["outcomes"] == ["hint_mismatch"]

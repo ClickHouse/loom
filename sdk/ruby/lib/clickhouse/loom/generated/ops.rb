@@ -147,6 +147,8 @@ module ClickHouse
         "decision.review_queue" => OpSpec.new("decision.review_queue", "decision", "review_queue", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace origin source has_check_flags needs_evidence participant_mine window_days source_uri memory_key marked_wrong include_quotes limit cursor include_per_item].freeze, %w[org namespace].freeze),
         "delegation.consent_link" => OpSpec.new("delegation.consent_link", "delegation", "consent_link", true, false, "viewer", "experimental", %w[org platform_user_hint return_url client_state code_challenge].freeze, %w[platform_user_hint return_url code_challenge].freeze, false),
         "delegation.grant" => OpSpec.new("delegation.grant", "delegation", "grant", false, false, "viewer", "experimental", %w[state].freeze, %w[state].freeze, false),
+        "delegation.list" => OpSpec.new("delegation.list", "delegation", "list", true, true, "viewer", "experimental", %w[org scope bot person limit cursor].freeze, %w[org].freeze),
+        "delegation.revoke" => OpSpec.new("delegation.revoke", "delegation", "revoke", true, false, "viewer", "experimental", %w[org consent_id].freeze, %w[org consent_id].freeze),
         "entity.decide" => OpSpec.new("entity.decide", "entity", "decide", true, false, "admin", "experimental", %w[org namespace decision entity other keep decision_id reason dry_run allow_identifier_mismatch allow_unknown include_per_item].freeze, %w[org namespace decision].freeze),
         "entity.history" => OpSpec.new("entity.history", "entity", "history", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace entity prefix decided_by gate_reason exclude_restored exclude_decided include_revoked only limit cursor include_per_item].freeze, %w[org namespace].freeze),
         "erasure.export" => OpSpec.new("erasure.export", "erasure", "export", true, false, "admin", "stable", %w[org scope_type scope_value requester include_tombstoned section_limit include_per_item].freeze, %w[org scope_type scope_value requester].freeze),
@@ -1816,6 +1818,20 @@ module ClickHouse
         # Required: state.
         def grant(body = nil, request_options: nil, **fields)
           call_op("delegation.grant", body, fields, request_options)
+        end
+
+        # `delegation.list` (viewer, read-only, experimental).
+        # List the live consents that let bots read as people, each cut to the caller's view
+        # Required: org.
+        def list(body = nil, request_options: nil, **fields)
+          call_op("delegation.list", body, fields, request_options)
+        end
+
+        # `delegation.revoke` (viewer, Idempotency-Key, experimental).
+        # End a consent: the bot no longer reads as the person under it.
+        # Required: org, consent_id.
+        def revoke(body = nil, request_options: nil, **fields)
+          call_op("delegation.revoke", body, fields, request_options)
         end
       end
 

@@ -143,6 +143,7 @@ _NOT_SECRETS = {
     "code_git_proxy_token_file",
     "password_link_ttl_seconds",
     "oauth_access_token_ttl_seconds",
+    "auth_delegation_token_ttl_s",
     "inference_token_url",
     "inference_workload_token_file",
     "inference_workload_token_mode",

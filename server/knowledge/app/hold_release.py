@@ -27,6 +27,10 @@ rounds, in digest order from `cafter`, 40 a pass at least; the other keys rotate
 registers still comes round. `since` moves to a round's start only when the round found
 every changed key finished. `hot` is one unchanged key a pass left unfinished, walked
 first next pass.
+
+**The record of the holds.** Under the Postgres authority a pass first levels the record
+with ClickHouse (`legal_holds_boot.record_behind`): a hold write whose record write failed
+after its ClickHouse insert is recorded here, by the next pass at the latest.
 """
 
 from __future__ import annotations
@@ -44,13 +48,20 @@ from datetime import timedelta
 from itertools import groupby
 from typing import Any, Literal
 
-from server.core.ch import sequential_reads
+from server.core import pg
+from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc
 from server.core.errors import HoldsUnreadableError, LegalHoldError, OverloadedError
 from server.core.logging_config import log_value
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
-from server.knowledge.app import document_removals, document_state, legal_holds, writes
+from server.knowledge.app import (
+    document_removals,
+    document_state,
+    legal_holds,
+    legal_holds_boot,
+    writes,
+)
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import (
     MECHANISM_OF_CAUSE,
@@ -99,6 +110,21 @@ EVALUATOR_MODULES: tuple[str, ...] = (
     "server.knowledge.app.rolling_release",
 )
 _loaded: set[str] = set()
+# The orgs whose deletion has passed its Postgres batches, handed in by the composition
+# root (`server/wiring.py`): the deletion ledger belongs to the erasure plane's store.
+_past_batches: legal_holds_boot.PastBatches | None = None
+
+
+# The holds the levelling has named as ones whose name Postgres cannot store: it runs
+# every pass, so each is named once a process. It holds one entry per stored hold of an
+# org or namespace whose name holds a NUL or a lone surrogate and drops none, so it is
+# no larger than those holds; a new namespace takes no such name (`naming.fits_rule`).
+_unrecordable_named: set[tuple[str, str, int]] = set()
+
+
+def use_past_batches(reader: legal_holds_boot.PastBatches | None) -> None:
+    global _past_batches
+    _past_batches = reader
 
 
 def register(kind: str, cause: str, fn: Evaluator) -> None:
@@ -250,9 +276,9 @@ def plan_walk(
 
 
 async def run_pass(*, stop_at: float | None = None) -> LegResult:
-    """One pass of the leg: finish released holds' scrubs, then walk the namespaces with
-    deferred records. `stop_at` is the monotonic time past which no namespace starts;
-    None: RELEASE_SHARE of the worker's deadline from now."""
+    """One pass of the leg: level the record of the holds, finish released holds' scrubs,
+    then walk the namespaces with deferred records. `stop_at` is the monotonic time past
+    which no namespace starts; None: RELEASE_SHARE of the worker's deadline from now."""
     if stop_at is None:
         from server.workers.registry import pass_deadline_seconds
 
@@ -262,6 +288,7 @@ async def run_pass(*, stop_at: float | None = None) -> LegResult:
     pass_id = "p_" + uuid.uuid4().hex[:12]
     started = time.time_ns()
     cursor = parse_cursor(pass_context.resume_cursor())
+    await _level_record()
     await _finish_scrubs(result)
     from server.erasure.app import hold_waits
 
@@ -393,10 +420,29 @@ def _source_busy(e: Exception) -> bool:
     return isinstance(e, OverloadedError) and e.extra.get("reason") == "source_busy"
 
 
+async def _level_record() -> None:
+    """Under the Postgres authority, record each hold's newest ClickHouse row the record
+    lacks or holds at an older version: the hold of a write whose record write failed, a
+    release's scrubbed row included. A failure is retried next pass; the pass goes on."""
+    if not pg.enabled():
+        return
+    try:
+        if _past_batches is None:
+            raise RuntimeError("the reader of the orgs past their Postgres batches is not wired")
+        await legal_holds_boot.record_behind(
+            get_client(), _past_batches, apply=True, named=_unrecordable_named
+        )
+    except Exception as e:  # noqa: BLE001 — levelling the hold record must not stop the release leg
+        pass_context.note_failure(e, "legal hold record")
+        log.warning("%s: levelling the legal hold record failed: %s", WORKER, type(e).__name__)
+
+
 async def _finish_scrubs(result: LegResult) -> None:
     """Delete the older versions of holds released scrubbed: the leg is their only
-    deleter, so a released hold keeps no matter, address or subject past its next pass.
-    A namespace whose delete fails is retried next pass; the others still go."""
+    deleter, so a released hold keeps no matter, address or subject in ClickHouse past
+    its next pass, nor in its record, which the same pass levels first
+    (`_level_record`). A namespace whose delete fails is retried next pass; the others
+    still go."""
     try:
         found = await holds_store.scrubbed_with_older(SCRUB_HOLDS_PER_PASS)
     except Exception as e:  # noqa: BLE001 — finishing a released hold's scrub must not stop the release leg

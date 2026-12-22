@@ -1189,35 +1189,55 @@ def test_a_refusal_reads_the_status_and_the_retry_of_any_answer(
 
 
 @pytest.mark.parametrize(
+    ("case", "gate", "default"),
+    [
+        pytest.param(
+            "document_bound_waits_for_the_fleet",
+            "281_source_max_documents_gate.sql",
+            500_000,
+            id="document-bound",
+        ),
+        pytest.param(
+            "required_receipts_wait_for_the_fleet",
+            "340_receipt_commit_gate.sql",
+            "off",
+            id="required-receipts",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
     ("carried", "saves", "failures"),
     [
         # Refused beside N-1, and once more until N-1's stop row lands.
-        pytest.param((), [409, 409, 200], 0, id="waits-for-the-fleet"),
-        pytest.param((), [200], 2, id="stored-beside-n-1"),
-        pytest.param((), [409], 1, id="refused-once-n-1-stops"),
-        pytest.param(("281_source_max_documents_gate.sql",), [409], 0, id="base-carries-the-gate"),
+        pytest.param(False, [409, 409, 200], 0, id="waits-for-the-fleet"),
+        pytest.param(False, [200], 2, id="stored-beside-n-1"),
+        pytest.param(False, [409], 1, id="refused-once-n-1-stops"),
+        pytest.param(True, [409], 0, id="base-carries-the-gate"),
     ],
 )
-def test_n_stores_a_document_bound_above_the_gate_once_n_1_stops(
+def test_n_stores_a_fleet_gated_setting_once_n_1_stops(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
-    carried: tuple[str, ...],
+    case: str,
+    gate: str,
+    default: object,
+    carried: bool,
     saves: list[int],
     failures: int,
 ) -> None:
-    """Fails when N stores a bound above 200,000 beside a replica of N-1, or stores none
-    within REOPEN_WAIT_S of N-1's stop. The override is cleared before N-1 starts again,
-    and nothing is asked beside a base build that carries the gate migration. The last
-    answer of `saves` repeats."""
+    """Fails when N stores a document bound above 200,000, or required read receipts,
+    beside a replica of N-1, or stores none within REOPEN_WAIT_S of N-1's stop. The
+    override is cleared before N-1 starts again, and nothing is asked beside a base build
+    that carries the gate migration. The last answer of `saves` repeats."""
     migrations = tmp_path / "schemas" / "migrations"
     migrations.mkdir(parents=True)
-    for name in carried:
-        (migrations / name).write_text("SELECT 1;\n")
+    if carried:
+        (migrations / gate).write_text("SELECT 1;\n")
     clock = ManualClock()
     monkeypatch.setattr(mixed_version, "time", clock)
     monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_kw: "operator")
     answers, steps = list(saves), []
-    row: dict[str, object] = {"source": "default", "value": 500_000}
+    row: dict[str, object] = {"source": "default", "value": default}
 
     def setting_saved(_operator: str, _name: str, value: object) -> tuple[int, str]:
         status = answers.pop(0) if len(answers) > 1 else answers[0]
@@ -1240,7 +1260,7 @@ def test_n_stores_a_document_bound_above_the_gate_once_n_1_stops(
     scenario.org, scenario.failures = "org", []
     scenario.setting_saved = setting_saved  # type: ignore[method-assign]
     scenario.call = call  # type: ignore[method-assign]
-    scenario.document_bound_waits_for_the_fleet()
+    getattr(scenario, case)()
     assert len(scenario.failures) == failures, scenario.failures
     if carried:
         assert steps == []
@@ -2978,3 +2998,69 @@ def test_a_bot_quota_n_stores_binds_on_n_and_no_base_build_reads_it(
     ]
     assert admin[1][2]["daily_requests"] == 1 and admin[2][2]["clear"] is True
     assert left == {"http://head": [], "http://base": []}
+
+
+@pytest.mark.parametrize(
+    ("taken", "revoke", "failures"),
+    [
+        # Taken until N-1's revocation list reads N's revocation.
+        pytest.param([True, True, False], 200, 0, id="refused-within-the-refresh"),
+        pytest.param([True], 200, 1, id="still-taken-past-the-refresh"),
+        pytest.param([False], 200, 1, id="refused-before-the-revoke"),
+        pytest.param([True], 404, 1, id="not-revoked"),
+    ],
+)
+def test_a_consent_revoked_on_n_ends_its_tokens_on_n_1_within_the_refresh(
+    monkeypatch: pytest.MonkeyPatch, taken: list[bool], revoke: int, failures: int
+) -> None:
+    """Fails when N-1 does not take the token whose parents name the seeded consent, N
+    does not revoke the consent for the person's session, or N-1 still takes the token
+    `effective_within_s` and REVOCATION_WAIT_S after the revoke. The last of `taken`
+    repeats."""
+    import json
+
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    minted: dict[str, dict[str, object]] = {}
+
+    def mint(*_a: object, **kw: object) -> str:
+        name = "session" if kw.get("session_id") else "held"
+        minted[name] = kw
+        return name
+
+    inserted: list[str] = []
+    monkeypatch.setattr(mixed_version, "mint", mint)
+    monkeypatch.setattr(mixed_version, "sql", lambda _port, query: inserted.append(query) or "")
+    answers, sent = list(taken), {}
+
+    def get(url: str, **kw: object) -> SimpleNamespace:
+        assert (url, kw["headers"]) == ("http://n-1/v1/whoami", {"Authorization": "Bearer held"})
+        value = answers.pop(0) if len(answers) > 1 else answers[0]
+        return SimpleNamespace(status_code=200, json=lambda: {"authenticated": value})
+
+    def post(url: str, **kw: object) -> SimpleNamespace:
+        sent.update(kw, url=url)
+        body = {"revoked": True, "effective_within_s": 30} if revoke == 200 else {}
+        return SimpleNamespace(status_code=revoke, json=lambda: body)
+
+    monkeypatch.setattr(mixed_version.httpx, "get", get)
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    scenario = object.__new__(mixed_version.Scenario)
+    n = SimpleNamespace(url="http://n")
+    scenario.builds = {"N-1": SimpleNamespace(url="http://n-1"), "N": n}  # type: ignore[dict-item]
+    scenario.new = n  # type: ignore[assignment]
+    scenario.org, scenario.ch_port, scenario.failures = "org", 0, []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.consent_revoke_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    row = json.loads(inserted[0].split("\n", 1)[1])
+    assert (row["org"], row["person_id"], row["ns_roles"]) == (
+        "org",
+        "consent@example.com",
+        [["mixed", "viewer"]],
+    )
+    assert minted["held"]["parents"] == [row["consent_id"]]
+    assert sent["url"] == "http://n/v1/delegation.revoke"
+    assert sent["json"] == {"org": "org", "consent_id": row["consent_id"]}
+    assert sent["headers"] == {"Authorization": "Bearer session"}
+    assert clock.t <= 30 + mixed_version.REVOCATION_WAIT_S + 2
