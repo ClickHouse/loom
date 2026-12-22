@@ -1110,6 +1110,7 @@ memory the workers process has. The full index of such a tree takes about an hou
   rows (test queries to the files that register the functions and settings they use)
   for each C/C++ entry whose `git_head` moved since its last run. It reads the parser
   tier's chunks only. It waits while a commit, a backfill or a shipment is partly written.
+  A backfill that stopped keeps it waiting until a later run ends.
 - **Checkout housekeeping.** The full C/C++ pass (under the entry lock) and the
   Python, TypeScript and Go passes repack their entry's checkout with
   `git gc --no-prune` every `LOOM_CODE_MIRROR_GC_INTERVAL_H`, under the same rules as
