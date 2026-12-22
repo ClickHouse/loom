@@ -687,12 +687,23 @@ class Declarations:
     ) -> list[tuple[tuple[int, int], str, tuple[Any, Any]]]:
         """The members of `decl` that give its members print a head while its own and
         member prints leave them out, as stored memory links and document anchors hold
-        those: a Go struct's fields or an interface's methods (in its type, not a body),
-        a Rust tuple struct's fields, a TS interface's properties and signatures, an
-        enum's members and the declarations after a Java enum's constants. In source
-        order, as `_nested` gives them."""
+        those: a Go struct's fields or an interface's methods and type sets (in its type,
+        not a body), a Rust tuple struct's fields, a TS interface's properties and
+        signatures, an enum's members and the declarations after a Java enum's constants.
+        In source order, as `_nested` gives them."""
         if not _is_container(decl):
-            return self._nested(_go_members(decl))
+            listed = _go_members(decl)
+            found = self._nested(listed)
+            for c in listed.named_children if listed is not None else ():
+                # an embedded field or interface, or a type set (`~int | ~float64`), names
+                # nothing: spelled by its type, its head is every token
+                if c.type == "type_elem" or (
+                    c.type == "field_declaration" and c.child_by_field_name("name") is None
+                ):
+                    at = _prefixed(c, self.grammar)
+                    spelling = self._text(c.child_by_field_name("type") or c)
+                    found.append(((at[0].start_byte, c.end_byte), spelling, at))
+            return sorted(found, key=lambda f: f[0])
         if body is not None and body.type == "ordered_field_declaration_list":
             return _positional(body)
         found = []

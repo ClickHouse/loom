@@ -22,7 +22,7 @@ skips its strings, and the prints are read from what is left:
 Every print but `body` writes the definition's own name `_`, so a definition the follow
 finds renamed reads renamed, not changed. In a language whose whitespace beside
 punctuation is layout (`_FREE_SPACING`), every print but `body` also drops that
-whitespace outside strings, so `id : ID!` prints as `id: ID!`.
+whitespace outside one-line strings, so `id : ID!` prints as `id: ID!`.
 
 A language with no comment syntax here (Markdown, plain text) only has its whitespace
 folded: a comment edit there is a change. Memory links and document anchors do not read
@@ -98,8 +98,11 @@ COMMENT_SYNTAX: Final[Mapping[str, CommentSyntax]] = {
 # The languages whose lexer splits tokens at punctuation, so whitespace beside it is
 # layout: `id : ID!` is `id: ID!`. Ruby and the shell are not among them (a space there
 # separates a call's arguments: `f -1` is not `f - 1`), nor Swift (it decides whether an
-# operator is prefix, postfix or infix), YAML (`key:value` is no pair) or markup, whose
-# text keeps its spaces.
+# operator is prefix, postfix or infix), Scala (adjacent operator characters are one
+# operator: `x + -tol` is not `x +- tol`), YAML (`key:value` is no pair) or markup, whose
+# text keeps its spaces. Only a string on one line keeps them (`_strings`): a PHP
+# heredoc, a Jsonnet `|||` block and the lines of a multi-line string after its first
+# lose them too.
 _FREE_SPACING: Final = frozenset(
     {
         "sql",
@@ -110,7 +113,6 @@ _FREE_SPACING: Final = frozenset(
         "graphql",
         "csharp",
         "kotlin",
-        "scala",
         "php",
         "jsonnet",
         "hcl",

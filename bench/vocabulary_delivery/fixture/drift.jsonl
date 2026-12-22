@@ -2,8 +2,9 @@
 // one commit each. `expect` is the state the docs' quiet-change rule gives (docs/features/team-vocabulary.md),
 // written by hand: quiet reads current, changed, renamed and missing flag the term. A case with `steps` runs
 // them on one ref; `members_before` names members its stale ref must list at the confirmed commit.
-// Each rename is to a related name: on every lane the follow names the successor of a definition under 30
-// tokens only under one (`successor._kin`), and reads one renamed to an unrelated name as unresolved.
+// Each rename of a definition under 30 tokens is to a related name: on every lane the follow names the
+// successor of one only under such a name (`successor._kin`), and reads one renamed to an unrelated name as
+// unresolved.
 {"id": "py-docstring", "lane": "python", "ref": "orders/models.py#Customer", "edit": {"path": "orders/models.py", "find": "\"\"\"A person or company that placed a paid order.\"\"\"", "replace": "\"\"\"A person or company that placed at least one paid order.\"\"\""}, "expect": "quiet"}
 {"id": "py-comment", "lane": "python", "ref": "orders/models.py#PaymentHold", "edit": {"path": "orders/models.py", "find": "# counted from the authorization", "replace": "# counted from the card authorization"}, "expect": "quiet"}
 {"id": "py-member-body", "lane": "python", "ref": "orders/models.py#Order", "edit": {"path": "orders/models.py", "find": "self.status = \"shipped\"", "replace": "self.status = \"in transit\""}, "expect": "quiet"}

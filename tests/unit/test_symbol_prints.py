@@ -6,7 +6,7 @@ changed moves it, and a child renamed or given another head moves the members pr
 A defect these fail on: a comment marker inside a string read as a comment, a rename read
 as a change of any print but the text's own, a space beside punctuation read as a change
 where the language's lexer ignores it (or dropped inside a string, or in a language where
-it separates arguments), a head read from an attribute or from a name or a bracket quoted
+it separates arguments or operators), a head read from an attribute or from a name or a bracket quoted
 in one, cut inside a wrapped parameter list or run into an expression body, a SQL
 function's head cut before its parameters, a child's body counted in its container's own print,
 a child of a child counted as the container's, or a comment that shifts the lines after
@@ -89,6 +89,7 @@ _CONSTRUCTOR = (
     "public class Account {\n    public Account(int id) {\n        Id = id;\n    }\n"
     "    public int Id { get; }\n}\n"
 )
+_SCALA = "class Spec {\n  def near(x: Double, tol: Double) = x + -tol\n}\n"
 
 # path -> (the definition's qualified name, its file)
 _FILES = {
@@ -112,6 +113,7 @@ _FILES = {
     "db/tax.sql": ("db.tax::add_tax", _SQL_FUNCTION),
     "db/ch.sql": ("db.ch::linear_equation", _CH_FUNCTION),
     "C.cs": ("root.C::Account", _CONSTRUCTOR),
+    "a.scala": ("root.a::Spec", _SCALA),
 }
 _TEXT = {"body"}  # a comment or a reindent: the text as written only
 _BODY = {"body", "doc_blind"}  # a child's body
@@ -176,6 +178,7 @@ _EDITS = [
     # arguments or is prose
     ("s.graphql", "use # cents", "use #cents", _OWN),
     ("a.rb", "@closed = true", "@closed=true", _BODY),
+    ("a.scala", "x + -tol", "x +- tol", _BODY),  # one operator, not `+` and a negation
     ("a.md", "How we bill.", "How we bill .", _OWN),
     # a child's body edited: the container's own print keeps
     ("a.proto", "int32 qty = 1;", "int64 qty = 1;", _BODY),
@@ -363,6 +366,7 @@ _PINNED = {
     "a.md": "75fcb6266e34effb",
     "a.proto": "dc2eddea6a31007b",
     "a.rb": "c72158cce2216885",
+    "a.scala": "cc7f9d1eb1d64b14",
     "db/ch.sql": "1b285e100c726f7d",
     "db/schema.sql": "af26d32b4e09f4ea",
     "db/tax.sql": "6d03b8f7bf8c27c2",

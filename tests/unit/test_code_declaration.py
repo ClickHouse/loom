@@ -904,6 +904,10 @@ def test_members_sig_leaves_every_stored_print_as_it_was(path: str) -> None:
         ("a.go", "Owner string", "Login string"),  # renamed
         ("a.go", "\tOwner string\n", "\tOwner string\n\tOpen  bool\n"),  # added
         ("i.go", "Get(id int)", "Get(id int, fresh bool)"),  # a method's parameter
+        # an embedded field, an embedded interface and a type set name nothing
+        ("a.go", "\tID    int\n", "\tsync.Mutex\n\tID    int\n"),
+        ("i.go", "\tGet(id int) Order\n", "\tio.Closer\n\tGet(id int) Order\n"),
+        ("i.go", "\tGet(id int) Order\n", "\t~int | ~float64\n\tGet(id int) Order\n"),
     ],
 )
 def test_a_go_types_head_print_leaves_out_the_members_it_lists(
@@ -963,3 +967,41 @@ def test_members_sig_changes_only_with_the_rules(path: str) -> None:
         "9",
         _MEMBERS_SIGS.get(path),
     ), "members_sig changed: bump _RULES in server/code/domain/declaration.py and re-pin"
+
+
+# The head print a vocabulary ref compares (`head_hash`) of every definition of each file
+# above and of each of its edits
+_HEAD_HASHES = {
+    "A.java": "e7f6f5962c8060b6",
+    "E.java": "a37a86965f6cbfd3",
+    "a.cpp": "92d5cc4ecee91396",
+    "a.go": "225e81c5ea2a9846",
+    "a.py": "1f219428a2f411ea",
+    "a.rs": "87f8869954dc5d2e",
+    "a.ts": "d8a6ba601dea1de7",
+    "e.cpp": "ac98a0b2d49ab34a",
+    "e.rs": "d4f8a98ee4c30c83",
+    "e.ts": "c36aae18d8426735",
+    "i.go": "e843f11c8a2ada7b",
+    "i.ts": "31bb8a9e84977faf",
+    "t.rs": "e43d0b1287656772",
+    "x.ts": "928a397e0170a194",
+}
+
+
+@pytest.mark.parametrize("path", sorted(_CONTAINERS))
+def test_head_hash_changes_only_with_prints_version(path: str) -> None:
+    """A ref stores `head_hash` under one `PRINTS_VERSION` and `fingerprint_version` and
+    is printed again under any other: a head print that moves here ships with a bump of
+    one of them, so a stored Go type ref is not read as a change of its head."""
+    from server.code.app.memory_links import file_definitions
+    from server.code.domain.anchor_state import fingerprint
+    from server.code.domain.declaration import fingerprint_version
+    from server.code.domain.symbol_prints import PRINTS_VERSION
+
+    heads = [d.head_hash for text in _edited(path) for d in file_definitions(path, text.encode())]
+    assert (fingerprint_version().split("-")[0], PRINTS_VERSION, fingerprint(heads)[:16]) == (
+        "9",
+        2,
+        _HEAD_HASHES.get(path),
+    ), "head_hash changed: bump PRINTS_VERSION in server/code/domain/symbol_prints.py and re-pin"

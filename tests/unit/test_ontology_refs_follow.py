@@ -2,14 +2,13 @@
 is baselined at the commit it was resolved at; a docstring edit, a comment edit and a
 method body edit move the baseline quietly, also after an exact rename; a method renamed
 in a referenced class, a parameter added, a message field retyped and a Go struct field
-renamed read Changed, with the members or the signatures before and after and the commit
-of the change; a definition renamed on a lane without a grammar reads Renamed, and a
-reformat there is quiet; a ref whose
-code comes back leaves the stale states with nothing left over; a file ref is never
-Changed; and rows printed under other rules are printed again without a flag (a checked
-text gone with a rewrite reads as the baseline), or baselined at head when their
-baseline cannot be printed again, while a change behind them is still found, also when
-the backlog outlasts a slice."""
+renamed or embedded read Changed, with the members or the signatures before and after
+and the commit of the change; a definition renamed on a lane without a grammar reads
+Renamed, and a reformat there is quiet; a ref whose code comes back leaves the stale
+states with nothing left over; a file ref is never Changed; and rows printed under other
+rules are printed again without a flag (a checked text gone with a rewrite reads as the
+baseline), or baselined at head when their baseline cannot be printed again, while a
+change behind them is still found, also when the backlog outlasts a slice."""
 
 from __future__ import annotations
 
@@ -64,6 +63,7 @@ type Dispatcher struct {
 	RenewsAt int64
 }
 """
+WISHLIST_GRAPHQL = "type Wishlist {\n  id: ID!\n  items: [String!]!\n}\n"
 # a definition without a grammar, and its rename: each keeps a word of its old name, as a
 # small definition's rename must for the follow to name it (`successor._kin`)
 RENAMES = [
@@ -84,14 +84,7 @@ RENAMES = [
         "model",
         "leaf",
     ),
-    (
-        "s.graphql",
-        "type Wishlist {\n  id: ID!\n  items: [String!]!\n}\n",
-        "Wishlist",
-        "SavedWishlist",
-        "struct",
-        "container",
-    ),
+    ("s.graphql", WISHLIST_GRAPHQL, "Wishlist", "SavedWishlist", "struct", "container"),
     (
         "r.md",
         "# Runbook\n\n## Refund window\n\nRefunds are accepted for 30 days.\n",
@@ -404,14 +397,27 @@ async def test_a_message_without_a_grammar_reads_its_fields_and_ignores_comments
     assert "string id = 1;" in row["members_now"]
 
 
-async def test_a_go_struct_field_renamed_reads_a_members_change_with_its_fields(
-    table: RefsTable, repo: _Repo
+@pytest.mark.parametrize(
+    ("old", "new", "members_now"),
+    [
+        ("PausedAt", "PausedSince", ["PausedSince int64", "RenewsAt int64"]),  # renamed
+        # an embedded field names nothing, and is listed by its line
+        (
+            "\tPausedAt",
+            "\tsync.Mutex\n\tPausedAt",
+            ["sync.Mutex", "PausedAt int64", "RenewsAt int64"],
+        ),
+    ],
+)
+async def test_a_go_struct_field_renamed_or_embedded_reads_a_members_change_with_its_fields(
+    table: RefsTable, repo: _Repo, old: str, new: str, members_now: list[str]
 ) -> None:
-    """A Go type's head print covers its fields; the ref reads its members changed, with
-    the field lines before and now, and two equal heads."""
+    """A Go type's fields are in its type, which `sig_hash` covers and `head_hash` does
+    not: the ref reads its members changed, with the field lines before and now, and two
+    equal heads."""
     c0 = repo.commit({"b.go": DISPATCHER_GO})
     await _baselined(table, c0, "b.go", "Dispatcher", kind="struct", def_kind="container")
-    c1 = repo.commit({"b.go": DISPATCHER_GO.replace("PausedAt", "PausedSince")})
+    c1 = repo.commit({"b.go": DISPATCHER_GO.replace(old, new)})
     row, result = await _followed(table, c0, c1)
     assert (row["shown_state"], row["change_kind"], row["last_change_commit"]) == (
         "changed",
@@ -421,7 +427,7 @@ async def test_a_go_struct_field_renamed_reads_a_members_change_with_its_fields(
     assert row["sig_hash"] == row["checked_sig_hash"]
     assert (row["members_before"], row["members_now"]) == (
         ["PausedAt int64", "RenewsAt int64"],
-        ["PausedSince int64", "RenewsAt int64"],
+        members_now,
     )
     assert result.flagged == 1
 
@@ -453,10 +459,10 @@ async def test_a_rename_without_a_grammar_reads_renamed(
 
 
 async def test_a_graphql_reformat_is_quiet(table: RefsTable, repo: _Repo) -> None:
-    text = RENAMES[3][1]
-    c0 = repo.commit({"s.graphql": text})
+    c0 = repo.commit({"s.graphql": WISHLIST_GRAPHQL})
     await _baselined(table, c0, "s.graphql", "Wishlist", kind="struct", def_kind="container")
-    c1 = repo.commit({"s.graphql": text.replace(": ", " : ").replace("[String!]", "[ String! ]")})
+    reformatted = WISHLIST_GRAPHQL.replace(": ", " : ").replace("[String!]", "[ String! ]")
+    c1 = repo.commit({"s.graphql": reformatted})
     row, result = await _followed(table, c0, c1)
     assert (row["shown_state"], row["change_kind"], result.quiet) == ("current", "", 1)
 
