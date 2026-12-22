@@ -92,6 +92,7 @@ from server.knowledge.domain.source_controls import (
     merge,
     merge_blocked,
     not_governable,
+    reads_people,
     restored_sentence,
     shortened,
     store_kind_refused,
@@ -852,11 +853,15 @@ def _follows(state: SourceState) -> bool:
     return state.stored is not None and state.stored.controls.follow_store
 
 
-async def require_unfollowed(src: KnowledgeSource) -> None:
-    """Refuse moving `src` to a config that reads people's meetings while it follows the
+async def require_unfollowed(src: KnowledgeSource, config: Mapping[str, Any]) -> None:
+    """Refuse moving `src` to a `config` that reads people's meetings while it follows the
     store, or while a `store_check` change that turns following on is pending: the store
     check asks about the meetings a source names by id (`store_scope_refused`). Controls or
-    changes that cannot be read refuse as well."""
+    changes that cannot be read refuse as well. An update runs it before its probe and
+    again under its sources lease, where `_follow_on` reads the config again: of a move to
+    people and following turned on, the one that lands second refuses."""
+    if not reads_people(config):
+        return
     state = await read_state(src)
     if state.stored is None:
         raise PreconditionFailedError(
@@ -1049,6 +1054,10 @@ async def _follow_on(
     async with source_ops.sources_lease(input.org, input.namespace):  # re-read, compare, write
         with sequential_reads():
             again = await source_ops._source_or_404(input.org, input.namespace, src.name)
+        # An update that moved the source to people's meetings since it was read
+        # (`require_unfollowed`, run under this lease too).
+        if refused := store_scope_refused(again.config, "follow_store"):
+            raise refused
         fresh = await read_state(again)
         now_check = await store_check.read_check(again)
         moved = (

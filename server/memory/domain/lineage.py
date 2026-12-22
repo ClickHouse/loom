@@ -57,8 +57,9 @@ _PR_ADDRESS: Final = re.compile(PR_ADDRESS_PATTERN)
 ITEM_TIME_MIN: Final = datetime(1970, 1, 1, tzinfo=UTC)
 ITEM_TIME_MAX: Final = datetime(2100, 1, 1, tzinfo=UTC)
 # The source kinds whose documents date by their creation (a meeting by its start), as the
-# knowledge kinds declare (`kinds.created_date_kinds`, which this layer cannot import).
-CREATED_DATE_KINDS: Final = frozenset({"recording"})
+# knowledge kinds declare (`kinds.created_date_kinds`, which this layer cannot import). A
+# tuple, as ITEM_TYPES is: membership compares a caller's unhashable value without raising.
+CREATED_DATE_KINDS: Final = ("recording",)
 EDGE_STATES: Final = ("live", "retired", "deleted", "kept", "refused")
 REMOVAL_CAUSES: Final = (
     "deleted",

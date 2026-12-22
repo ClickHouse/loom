@@ -1165,7 +1165,7 @@ _CREATED, _MODIFIED = "2026-11-04T10:00:00+00:00", "2026-11-04T11:15:00+00:00"
 def test_the_kinds_dated_by_creation_are_the_ones_the_kinds_declare() -> None:
     """Fails when a kind's default date moves in one list and not the other: search would
     date its copies by creation while retention dates them by modification."""
-    assert lineage.CREATED_DATE_KINDS == set(kinds.created_date_kinds())
+    assert lineage.CREATED_DATE_KINDS == kinds.created_date_kinds()
 
 
 @pytest.mark.parametrize(
@@ -1177,11 +1177,22 @@ def test_the_kinds_dated_by_creation_are_the_ones_the_kinds_declare() -> None:
         ({"source_kind": "recording", "source_created_at": "2100-01-01T00:00:00+00:00"}, _MODIFIED),
         ({"source_kind": "gdrive", "source_created_at": _CREATED}, _MODIFIED),
         ({"source_created_at": _CREATED}, _MODIFIED),
+        ({"source_kind": ["recording"], "source_created_at": _CREATED}, _MODIFIED),
+        ({"source_kind": {"recording": 1}, "source_created_at": _CREATED}, _MODIFIED),
     ],
-    ids=["recording", "recording-no-creation", "unreadable", "out-of-range", "gdrive", "no-kind"],
+    ids=[
+        "recording",
+        "recording-no-creation",
+        "unreadable",
+        "out-of-range",
+        "gdrive",
+        "no-kind",
+        "kind-a-list",
+        "kind-an-object",
+    ],
 )
 def test_a_recording_copy_dates_by_its_creation_and_every_other_by_its_modification(
-    metadata: dict[str, str], expected: str
+    metadata: dict[str, Any], expected: str
 ) -> None:
     item = lineage.item_time_of(metadata | {"source_modified_at": _MODIFIED})
     assert item == datetime.fromisoformat(expected)

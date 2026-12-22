@@ -2692,10 +2692,9 @@ async def _config_change(src: KnowledgeSource, sent: dict[str, Any]) -> _ConfigC
     if config == src.config:
         return None
     after, notified = recording_scope.parse(sent)
-    if after.scope != "ids":
-        from server.knowledge.app import source_controls  # it imports this module
+    from server.knowledge.app import source_controls  # it imports this module
 
-        await source_controls.require_unfollowed(src)
+    await source_controls.require_unfollowed(src, config)
     await source_gates.require_fleet(source_gates.gate_of(src.kind, [], {}, config))
     notice = ""
     if after.scope != "ids" and recording_scope.widens(
@@ -2984,6 +2983,11 @@ async def _commit_update(
         # The switch alone ran no probe: it is set on the source as it is now.
         if (plan is not None or config is not None) and _moved(fresh, src):
             raise OverloadedError("the source changed during the probe; retry", retry_after_s=1)
+        if config is not None:
+            from server.knowledge.app import source_controls  # it imports this module
+
+            # Following turned on during the probe, under this lease (`require_unfollowed`).
+            await source_controls.require_unfollowed(fresh, config)
         # After every refusal, so a refused update leaves the links switch as it was.
         if links.write:
             await _write_recording_links(fresh, links.value)

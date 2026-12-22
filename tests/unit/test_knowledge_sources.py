@@ -5111,6 +5111,35 @@ def test_a_source_that_reads_people_does_not_follow_the_store(
     assert fake.rows[(ORG, NS, "calls")].config == BY_SCOPE
 
 
+def test_following_turned_on_during_the_probe_refuses_the_move_under_the_lease(
+    fake: _Store, scoped: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A set_retention that turns following on while an update to people is probed lands
+    first under the sources lease: the update refuses there and stores nothing."""
+    from server.knowledge.domain import source_controls as controls_domain
+    from server.knowledge.store import source_controls as controls_store
+
+    ids = {"provider": "zoom", "ids": ["84512345678"]}
+    asyncio.run(app.handle_knowledge_source_add(_add_calls(ids)))
+    src = fake.rows[(ORG, NS, "calls")]
+    following = dataclasses.replace(
+        controls_domain.defaults("recording", src.source_id), follow_store=True
+    )
+    probe = source_probes.probe
+
+    async def _turned_on(*args: Any, **kw: Any) -> source_probes.Probe:
+        row = controls_store.controls_row(src, following, "", actor="x", version=1)
+        scoped["controls"]["calls"] = row
+        return await probe(*args, **kw)
+
+    monkeypatch.setattr(source_probes, "probe", _turned_on)
+    attested = BY_SCOPE | {"participants_notified": True}
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_update(_update_calls(config=attested)))
+    assert refused.value.to_detail()["reason"] == "follow_store_on"
+    assert fake.rows[(ORG, NS, "calls")].config == ids
+
+
 def test_an_update_replaces_only_a_recording_source_s_config(fake: _Store) -> None:
     asyncio.run(app.handle_knowledge_source_add(_add()))
     with pytest.raises(BadConfigError) as refused:

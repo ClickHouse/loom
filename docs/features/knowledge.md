@@ -3996,8 +3996,10 @@ people's meetings (`config.scope: "users"`) does not follow the store:
 `follow_store: true`, on an add or on `set_retention`, and `start_store_check` answer
 `BAD_CONFIG` reason `store_check_scope`. A source that follows the store keeps its
 meeting ids: an update to a config that reads people answers `BAD_CONFIG` reason
-`follow_store_on` until following is turned off, and `change_pending` while a confirmed
-check's change waits to turn it on.
+`follow_store_on` until following is turned off. It answers `PRECONDITION_FAILED` reason
+`change_pending` while a confirmed check's change waits to turn following on,
+`retention_unreadable` while Loom cannot read the source's controls, and
+`change_unreadable` while it cannot read a pending change.
 
 ### A Slack source
 

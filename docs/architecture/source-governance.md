@@ -965,8 +965,12 @@ and `follow_store` on them answers `BAD_CONFIG` (`follow_store_fixed`). The chec
 about the meetings a source names by id, so a recording source that reads people's
 meetings (`config.scope: "users"`) refuses `follow_store: true` and `start_store_check`
 with `BAD_CONFIG` (`store_check_scope`). A source that follows the store refuses an
-update to such a config with `BAD_CONFIG` (`follow_store_on`), and one whose confirmed
-check's change waits to turn following on refuses it with `change_pending`.
+update to such a config with `BAD_CONFIG` (`follow_store_on`). One whose confirmed check's
+change waits to turn following on refuses it with `PRECONDITION_FAILED`
+(`change_pending`), as does one whose controls or pending changes Loom cannot read
+(`retention_unreadable`, `change_unreadable`). The update tests this before its probe and
+again under the sources lease, and turning following on reads the config again under the
+same lease, so of the two writes, the one that comes second refuses.
 
 ### Evidence of deletion
 

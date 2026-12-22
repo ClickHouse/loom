@@ -11,8 +11,8 @@ here is invented.
 A test makes the store refuse: `gone` users answer 404 on their listing, `expire` counts
 the page tokens a user's listing refuses with 400, `rate_limited` names the (user,
 first day) listings that answer 429 with `Retry-After`, and `broken` the meetings whose
-transcript download answers 500. `listings` reads the request log
-back as (user, from, to, page token) tuples."""
+transcript download answers 500. `participants` are every meeting's, paged as listings
+are. `listings` reads the request log back as (user, from, to, page token) tuples."""
 
 from __future__ import annotations
 
@@ -59,6 +59,8 @@ class RecordingStore:
     expire: dict[str, int] = field(default_factory=dict)
     rate_limited: set[tuple[str, str]] = field(default_factory=set)
     broken: set[str] = field(default_factory=set)
+    # Every meeting's participants (`name`, `user_email`, `id`).
+    participants: list[dict[str, str]] = field(default_factory=list)
     # Every page token the store handed out, which no state or log may hold.
     tokens: list[str] = field(default_factory=list)
     _pages: dict[str, tuple[str, int]] = field(default_factory=dict)
@@ -141,8 +143,18 @@ class RecordingStore:
         if parts[0] == "users" and parts[2:] == ["recordings"]:
             return self._listing(unquote(parts[1]), request)
         if parts[0] == "past_meetings" and parts[-1] == "participants":
-            return httpx.Response(200, json={"participants": [], "next_page_token": ""})
+            return self._participants(unquote(parts[1]), request)
         return httpx.Response(404)
+
+    def _participants(self, uuid: str, request: httpx.Request) -> httpx.Response:
+        token = request.url.params.get("next_page_token", "")
+        if token and token not in self._pages:
+            return httpx.Response(400, json={"code": 300, "message": "invalid token"})
+        at = self._pages[token][1] if token else 0
+        page = self.participants[at : at + self.page_size]
+        more = at + self.page_size < len(self.participants)
+        following = self._token(uuid, at + self.page_size) if more else ""
+        return httpx.Response(200, json={"participants": page, "next_page_token": following})
 
     def _listing(self, user: str, request: httpx.Request) -> httpx.Response:
         params = request.url.params
@@ -170,10 +182,12 @@ class RecordingStore:
         following = self._token(user, at + self.page_size) if more else ""
         return httpx.Response(200, json={"meetings": page, "next_page_token": following})
 
-    def _token(self, user: str, at: int) -> str:
-        raw = f"page-{next(self._serial)}-{user}".encode()
+    def _token(self, owner: str, at: int) -> str:
+        """A page token for the page at `at` of a user's listing or a meeting's
+        participants."""
+        raw = f"page-{next(self._serial)}-{owner}".encode()
         token = base64.urlsafe_b64encode(raw).decode().rstrip("=")
-        self._pages[token] = (user, at)
+        self._pages[token] = (owner, at)
         self.tokens.append(token)
         return token
 

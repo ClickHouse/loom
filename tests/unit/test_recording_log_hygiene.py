@@ -1,8 +1,9 @@
 """What a recording source read by scope tells logs, traces and metrics holds ids and
 counts: no topic, transcript line, person's name or email, and no page token, through a
-full turn, a page token the store refuses, a rate limit and a probe. A span of a request
-whose path names a person, or whose query carries a page token, records its URL with
-both left out."""
+full turn that reads its meetings' participants, a page token the store refuses, a rate
+limit and a probe. A span of a request whose path names a person, or whose query carries
+a page token (a listing's or a participants page's), records its URL with both left
+out."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ import pytest
 from server.clients import recording
 from server.knowledge.app import source_probes, source_sync
 from server.observability import metrics, otel, pg_pipeline
-from tests.fixtures.recording_store import VTT, RecordingStore
+from tests.fixtures.recording_store import SCOPES, VTT, RecordingStore
 from tests.unit.test_knowledge_source_sync import _World, world  # noqa: F401
 from tests.unit.test_recording_discovery import (  # noqa: F401
     NAME,
@@ -34,8 +35,13 @@ from tests.unit.test_recording_discovery import (  # noqa: F401
 from tests.unit.upstream_budget_fake import FakeBudgets
 
 TOPICS = ["Quarterly roadmap review", "Hiring panel debrief", "Vendor contract talks"]
+PARTICIPANTS = [
+    {"id": "p-1", "name": "Mira Stone", "user_email": "mira@example.com"},
+    {"id": "p-2", "name": "Theo Marsh", "user_email": "theo@example.com"},
+]
 USER_SPAN = "https://api.zoom.us/v2/users/{user}"
 RECORDINGS_SPAN = f"{USER_SPAN}/recordings"
+PARTICIPANTS_SPAN = "https://api.zoom.us/v2/past_meetings/{uuid}/participants"
 
 
 def _secrets(meetings: RecordingStore) -> list[str]:
@@ -43,7 +49,8 @@ def _secrets(meetings: RecordingStore) -> list[str]:
     written and as a URL path or query encodes it."""
     lines = [line.split(": ", 1)[-1] for line in VTT.splitlines() if ": " in line]
     names = [line.split(": ", 1)[0] for line in VTT.splitlines() if ": " in line]
-    texts = (*TOPICS, *lines, *names, *USERS, *meetings.tokens)
+    people = [p[k] for p in meetings.participants for k in ("name", "user_email")]
+    texts = (*TOPICS, *lines, *names, *people, *USERS, *meetings.tokens)
     return sorted({form.casefold() for t in texts if t for form in (t, quote(t, safe=""))})
 
 
@@ -112,6 +119,9 @@ def test_nothing_a_scoped_turn_tells_holds_meeting_text_a_person_or_a_page_token
 ) -> None:
     caplog.set_level(logging.DEBUG)
     store.page_size = 1
+    # Every meeting's participants are read, a page each.
+    store.scopes = f"{SCOPES} {recording.PARTICIPANTS_SCOPE_NAMED}"
+    store.participants = PARTICIPANTS
     world.sources = [_scoped()]
     for n, email in enumerate(USERS):
         store.add_meeting(email, store.meeting(f"m-{n}-a", _days_ago(3), topic=TOPICS[n]))
@@ -138,8 +148,13 @@ def test_nothing_a_scoped_turn_tells_holds_meeting_text_a_person_or_a_page_token
     spans, readings = telemetry
     finished = spans.get_finished_spans()
     urls = {s.attributes.get("http.url") or s.attributes.get("url.full") for s in finished}
-    # The store's requests were traced: the listings and the probe's user lookups.
-    assert {USER_SPAN, RECORDINGS_SPAN} <= urls
+    # The store's requests were traced: the listings, the participants pages, a next page
+    # among them, and the probe's user lookups.
+    assert {USER_SPAN, RECORDINGS_SPAN, PARTICIPANTS_SPAN} <= urls
+    assert any(
+        r.url.path.endswith("/participants") and r.url.params.get("next_page_token")
+        for r in store.requests
+    )
     traced = "\n".join(s.to_json() for s in finished).casefold()
     assert [s for s in secrets if s in traced] == []
     measured = readings.get_metrics_data()
