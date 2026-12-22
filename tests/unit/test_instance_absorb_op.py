@@ -989,6 +989,77 @@ async def test_an_absorb_waits_while_the_cell_gate_is_shut(monkeypatch: pytest.M
         await instance_jobs._checked_orgs({"kind": "absorb", "orgs": ["globex"]})
 
 
+def _resumed_preflight(
+    monkeypatch: pytest.MonkeyPatch, held_here: set[str], begun: dict[str, list[str]]
+) -> list[list[str]]:
+    """`_preflight`'s checks of this deployment over a ClickHouse holding `held_here` and the
+    absorbs `begun` here; the orgs each read of the orgs held here asked for."""
+    asked: list[list[str]] = []
+
+    def held_orgs(client: Any, database: str, orgs: list[str]) -> dict[str, int]:
+        asked.append(list(orgs))
+        return {o: 1 for o in orgs if o in held_here}
+
+    monkeypatch.setattr(cc, "held_orgs", held_orgs)
+    monkeypatch.setattr(cc, "held_rows", lambda client, database, orgs: {})
+    monkeypatch.setattr(cc, "begun_absorbs", lambda client, database, prefix: dict(begun))
+    monkeypatch.setattr(ia, "_landed", lambda dst, database, key: False)
+    for name in ("_refuse_custom_retention", "_refuse_unrevoked", "_check_bucket_objects"):
+        monkeypatch.setattr(ia, name, lambda *args: None)
+    monkeypatch.setattr(ia, "_bucket_objects", lambda *args: {})
+    monkeypatch.setattr(ia, "_serving", lambda src, database: [])
+    monkeypatch.setattr(ia, "_plan", lambda *args, **kw: None)
+    return asked
+
+
+def test_a_resumed_pass_checks_an_org_the_source_took_on_since_as_new_here(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """sandbox is served here, and the source created its own sandbox between passes of an
+    absorb of every org it holds. The next pass checks sandbox as a first pass checks its
+    orgs and refuses, before the record names it and a unit deletes its rows here as the
+    absorb's own; acme, which the record holds, is not checked again."""
+    done = {cc.ORGS_RECORD: cc.Done(json.dumps(["acme"]), 1, 0)}
+    request = ia.Request(clickhouse="http://source:8123", live=True)
+    asked = _resumed_preflight(monkeypatch, {"sandbox"}, {"absorb:d:*": ["acme"]})
+    with pytest.raises(ia.AbsorbRefused, match="this deployment already holds sandbox"):
+        ia._preflight(request, _checked(), ["acme", "sandbox"], done, False, lambda line: None)
+    assert asked == [["sandbox"]]
+    asked.clear()
+    assert ia._preflight(request, _checked(), ["acme"], done, False, lambda line: None) == {}
+    assert asked == []
+    # One another absorb of the source began here is refused as on a first pass.
+    _resumed_preflight(
+        monkeypatch, set(), {"absorb:d:*": ["acme"], "absorb:d:sandbox": ["sandbox"]}
+    )
+    with pytest.raises(ia.AbsorbRefused, match="an absorb of sandbox from x was begun here"):
+        ia._preflight(request, _checked(), ["acme", "sandbox"], done, False, lambda line: None)
+
+
+def test_a_resumed_pass_checks_this_postgres_for_the_orgs_new_to_the_absorb(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checks: list[tuple[list[str], list[str]]] = []
+
+    class Side:
+        def check(self, orgs: list[str], fresh: list[str]) -> tuple[int, dict[str, str]]:
+            checks.append((orgs, fresh))
+            return 0, {}
+
+        def serving(self) -> list[str]:
+            return []
+
+        def plan(self, orgs: list[str], live: bool, copied: bool) -> dict[str, int]:
+            return {}
+
+    _resumed_preflight(monkeypatch, set(), {})
+    request = ia.Request(clickhouse="http://source:8123", live=True)
+    done = {cc.ORGS_RECORD: cc.Done(json.dumps(["acme"]), 1, 0)}
+    ia._preflight(request, _checked(Side()), ["acme", "sandbox"], done, False, lambda line: None)
+    ia._preflight(request, _checked(Side()), ["acme"], {}, False, lambda line: None)
+    assert checks == [(["acme", "sandbox"], ["sandbox"]), (["acme"], ["acme"])]
+
+
 def test_a_pass_refuses_while_a_process_of_the_source_beats_in_its_postgres(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

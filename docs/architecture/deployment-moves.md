@@ -251,7 +251,10 @@ instead of replacing:
 - **Appending.** The orgs are new here: a first pass refuses one this deployment holds
   an account, namespace or memory of (`held_orgs`), or rows of in any table the absorb
   copies, the SLI roll-up's included (`held_rows`, such as a ledger row of a token minted
-  here for it), as the Postgres side refuses its rows (`consolidate_pg.held`). So their
+  here for it), as the Postgres side refuses its rows (`consolidate_pg.held`). A later
+  pass refuses the same of each org new to the absorb's record, one the source took on
+  since, before the record names it: each pass deletes the orgs' rows in the units it
+  copies as its own (`instance_absorb._preflight`). So their
   rows collide with none: ids are random, every content key starts with `org`, and
   accounts are rows of their org. Each source partition's rows of the orgs are read
   into a staging copy of this deployment's table, checked there against the source's by
@@ -365,7 +368,7 @@ instead of replacing:
   released, took them on and let that absorb's orgs go. Under the Postgres authority an
   absorb takes the whole source once, and such an org comes by a merge. A later run copies
   again only a partition whose parts or tally changed, after deleting the orgs' rows the
-  earlier pass attached there (the orgs held nothing here before the first pass, so those
+  earlier pass attached there (an org held nothing here when it joined, so those
   rows are the absorb's own). Under the ClickHouse authority an org with no directory row
   here serves as its tokens claim, so a token for the orgs used here between passes would
   write rows that the next copy of their unit deletes: the plan of a pass while the source

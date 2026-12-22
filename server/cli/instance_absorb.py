@@ -343,7 +343,7 @@ def absorb(request: Request, say: Say = print, stop: Callable[[], bool] = lambda
 def _orgs_of_whole(checked: _Checked) -> list[str]:
     """The orgs the absorb of every org the source held copied rows of here, for a run of
     every org once the source holds none: the run resumes that absorb, which then fences
-    the source it landed from, or deletes what it copied. None when none was begun here."""
+    the source it landed from, or deletes what it copied. Empty when none was begun here."""
     from server.cli import consolidate_ch as cc
 
     dst, target = checked.here
@@ -610,14 +610,22 @@ def _preflight(
     """The checks before a copy, then its plan: what the source's Postgres still owes.
     `done` holds what earlier passes recorded, and `copied` says whether one's Postgres
     copy committed here."""
+    from server.cli import consolidate_ch as cc
+
     (src, source), (dst, target), side = checked.there, checked.here, checked.pg_side
     resuming = bool(done) or copied
-    _target_checks(dst, target.database, checked.telemetry.here, orgs, resuming)
+    # The orgs new to the absorb: each on a first pass, then any the source took on since,
+    # which joins the record unchecked otherwise, and whose rows here each pass's copy
+    # would then delete as its own.
+    fresh = sorted(set(orgs) - set(cc.recorded_orgs(done))) if resuming else orgs
+    _target_checks(dst, target.database, checked.telemetry.here, fresh)
+    if resuming and fresh:
+        _refuse_beside_named(checked, fresh)
     _refuse_custom_retention(src, source.database, orgs, side)
     _refuse_unrevoked(checked, orgs)
     found = {"ClickHouse": _bucket_objects(src, source.database, orgs)}
     if side is not None:
-        found["Postgres"] = side.check(orgs, resuming)
+        found["Postgres"] = side.check(orgs, fresh)
     _check_bucket_objects(found, say)
     live = _serving(src, source.database) + (side.serving() if side is not None else [])
     if live and not request.live:
@@ -803,11 +811,11 @@ class _Landing:
 
         before = cc.recorded_orgs(done)
         if committed and set(self.orgs) != set(before):
+            now = ", ".join(self.orgs) or "none of them"
             raise AbsorbRefused(
                 f"this absorb's Postgres copy brought {', '.join(before)}, and the source "
-                f"holds {', '.join(self.orgs)} now. The orgs have been served here since that "
-                "copy, so neither side is overwritten: keep the source stopped from the last "
-                "pass on"
+                f"holds {now} now. The orgs have been served here since that copy, so neither "
+                "side is overwritten: keep the source stopped from the last pass on"
             )
         return sorted(set(before) - set(self.orgs))
 
@@ -969,17 +977,18 @@ class _PgSide:
         got: tuple[list[str], list[str]] = self._run(work)
         return got
 
-    def check(self, orgs: list[str], resuming: bool) -> tuple[int, dict[str, str]]:
-        """Refuse orgs this Postgres holds rows of; return how many of the source's
-        Postgres rows name objects in its bucket (originals and context offloads), and one
-        object under each root."""
+    def check(self, orgs: list[str], fresh: list[str]) -> tuple[int, dict[str, str]]:
+        """Refuse the orgs new to the absorb (`fresh`) that this Postgres holds rows of;
+        return how many of the source's Postgres rows of `orgs` name objects in its bucket
+        (originals and context offloads), and one object under each root."""
         from server.cli import consolidate_pg as cp
 
         async def work(src: Any, here: Any) -> tuple[tuple[int, dict[str, str]], dict[str, int]]:
-            return await cp.bucket_objects(src, orgs), await cp.held(here, orgs)
+            held = await cp.held(here, fresh) if fresh else {}
+            return await cp.bucket_objects(src, orgs), held
 
         found, held = self._run(work)
-        if held and not resuming:
+        if held:
             raise AbsorbRefused(
                 "this deployment's Postgres already holds rows of these orgs ("
                 + ", ".join(f"{t} {n:,}" for t, n in sorted(held.items())[:5])
@@ -1154,15 +1163,13 @@ def _check_mode_steps(side: _PgSide | None) -> None:
         )
 
 
-def _target_checks(
-    dst: Any, database: str, sli: str | None, orgs: list[str], resuming: bool
-) -> None:
-    """On a first pass, refuse orgs this deployment's ClickHouse holds rows of, in its
-    database or in the SLI roll-up's beside it (`sli`): every pass, the first included,
+def _target_checks(dst: Any, database: str, sli: str | None, orgs: list[str]) -> None:
+    """Refuse orgs new to the absorb that this deployment's ClickHouse holds rows of, in
+    its database or in the SLI roll-up's beside it (`sli`): every pass, the first included,
     deletes the orgs' rows in each unit it copies as its own copies."""
     from server.cli import consolidate_ch as cc
 
-    if resuming:
+    if not orgs:
         return
     if held := cc.held_orgs(dst, database, orgs):
         raise AbsorbRefused(

@@ -605,7 +605,7 @@ def test_a_release_counts_from_when_the_source_was_recorded_copied_on_the_table(
             "INSERT INTO loom.deployment_moves (move_id, role, state, updated_at) VALUES "
             + ", ".join(rows)
         )
-        # The count as the driver reads it, a number: JSON quotes 64-bit ones.
+        # The count as the driver reads it, a number, whatever the release's JSON default.
         quote = "SET output_format_json_quote_64bit_integers = 0"
         client = migration_client(LocalCH(quote, ddl("deployment_moves"), insert))
         return instance_absorb._released_since(client, "loom", _RECORDED)
@@ -808,6 +808,7 @@ def _resumed(
     held: list[str],
     begun: dict[str, list[str]],
     landed: str | None = None,
+    side: Any = None,
 ) -> tuple[list[tuple[list[str], bool]], list[list[str]]]:
     """`absorb` over a source that holds `held`, with the absorbs `begun` here (each key
     with the orgs it copied rows of), the one keyed `landed` landed. The deletes of
@@ -815,7 +816,7 @@ def _resumed(
     source = argparse.Namespace(describe="the ClickHouse at team-a", database="loom")
     here = argparse.Namespace(database="loom")
     checked = instance_absorb._Checked(
-        (None, source), (None, here), None, "d1", held, instance_absorb._Telemetry(None, None)
+        (None, source), (None, here), side, "d1", held, instance_absorb._Telemetry(None, None)
     )
     records = {k: {cc.ORGS_RECORD: cc.Done(json.dumps(v), len(v), 0)} for k, v in begun.items()}
     monkeypatch.setattr(instance_absorb, "_checked", lambda request, say: checked)
@@ -853,6 +854,26 @@ def test_a_pass_none_of_whose_orgs_the_source_holds_now_deletes_what_was_copied_
     run = dataclasses.replace(request, dry_run=False)
     assert instance_absorb.absorb(run) == instance_absorb.Outcome([])
     assert (dropped, fenced) == ([(["acme"], False)], [])
+
+
+def test_a_pass_none_of_whose_orgs_the_source_holds_refuses_once_its_postgres_was_copied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority, once the absorb's Postgres copy committed, the orgs have
+    been served here: a pass deletes nothing of them, whatever the source holds now."""
+
+    class Side:
+        def copied(self, absorb_id: str) -> bool:
+            return True
+
+    dropped, _ = _resumed(monkeypatch, ["initech"], {"absorb:d1:acme": ["acme"]}, side=Side())
+    request = instance_absorb.Request(clickhouse="http://source:8123", orgs=("acme",))
+    with pytest.raises(
+        instance_absorb.AbsorbRefused,
+        match="copy brought acme, and the source holds none of them now",
+    ):
+        instance_absorb.absorb(dataclasses.replace(request, dry_run=False))
+    assert dropped == []
 
 
 def test_a_pass_with_nothing_of_its_orgs_left_here_refuses(
