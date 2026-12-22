@@ -214,7 +214,8 @@ and the text summary names them; a held-back memory row leaves the reader block 
 
 1. **Precision floor.** Memory hits below the floor are withheld; hits from another namespace need
    `LOOM_MCP_LOOM_SEARCH_FOREIGN_MARGIN` (0.08) more. `LOOM_MCP_LOOM_SEARCH_PRECISION_FLOOR` below 0 (the default)
-   derives the floor from the embedder's calibration; 0 turns it off.
+   derives the floor from the embedder's calibration; 0 turns it off. At [another time](#at-another-time) a hit the
+   words of its text matched (`matched_on: words`, `similarity` 0) has no vector to be judged by and is kept.
 2. **Home fact first** (`explain=true` withholds nothing; the fact still goes first). When the lead memory hit is a
    home-namespace fact, or a home fact is within 0.03 similarity of the lead, that fact goes first. The response then
    drops foreign memory hits more than 0.03 below it, home hits more than 0.15 below it, quoted Loom recalls, foreign

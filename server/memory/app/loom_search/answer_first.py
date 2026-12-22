@@ -161,8 +161,10 @@ def apply_precision_floor(
     """Withhold memory hits whose similarity is below the precision floor —
     a hit from another namespace below the floor plus
     `mcp_loom_search_foreign_margin` — and return the number withheld. A hit
-    without a similarity (a pinned or structural row) is kept. Pure apart from
-    reading the settings."""
+    without a similarity (a pinned or structural row) is kept, and so is a hit of a
+    search at another time that the words of its text matched: it has no vector
+    to be judged by, and its `similarity` of 0 says so. Pure apart from reading the
+    settings."""
     from server.settings import settings
 
     mem = payload.get("memory")
@@ -176,6 +178,8 @@ def apply_precision_floor(
 
     def keep(h: Any) -> bool:
         if not isinstance(h, dict) or h.get("similarity") is None:
+            return True
+        if h.get("matched_on") == "words":
             return True
         ns = str(h.get("namespace") or home_ns)
         return float(h.get("similarity") or 0.0) >= (f if not home_ns or ns == home_ns else foreign)

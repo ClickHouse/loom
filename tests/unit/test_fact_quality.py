@@ -523,6 +523,16 @@ def test_precision_floor_holds_foreign_rows_to_a_margin(monkeypatch):
     assert [h["memory_key"] for h in p["memory"]["results"]] == ["home_hi", "far_hi", "pinned"]
 
 
+def test_precision_floor_keeps_a_past_time_hit_its_words_matched():
+    # A version found by its words at another time has no vector: its similarity is 0.
+    p = _payload(
+        {"memory_key": "words", "namespace": "z", "similarity": 0.0, "matched_on": "words"},
+        {"memory_key": "vector", "namespace": "z", "similarity": 0.1, "matched_on": "vector"},
+    )
+    assert af.apply_precision_floor(p, "z", floor=0.37) == 1
+    assert [h["memory_key"] for h in p["memory"]["results"]] == ["words"]
+
+
 def test_precision_floor_zero_disables():
     p = _payload({"memory_key": "a", "similarity": 0.01})
     assert af.apply_precision_floor(p, "z", floor=0.0) == 0
