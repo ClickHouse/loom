@@ -1429,6 +1429,7 @@ async def test_a_split_backup_s_rows_of_a_deleted_value_go_whatever_holds_its_ke
     assert statuses == [f"would issue, {rows}", f"issued, {rows}", skipped]
 
 
+@pytest.mark.parametrize("memory_type", ["semantic", "meeting-notes"])
 async def test_a_delete_carried_over_an_older_head_keeps_a_later_write_s_rows(
     control_plane_url: str,
     mint_test_token: Any,
@@ -1437,12 +1438,14 @@ async def test_a_delete_carried_over_an_older_head_keeps_a_later_write_s_rows(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    memory_type: str,
 ) -> None:
     """The backup copied loom.memory while a short value written after the point was the
     key's head. The store then wrote a long value, deleted it and, a second later, wrote
     another, and the backup copied the derived tables, which hold the last one's search
     row and chunks live. The apply tombstones the short head, which the delete removed,
-    and leaves the later write's rows, which it never removed."""
+    and leaves the later write's rows, which it never removed; so it does for a type of
+    the operator's own, whose name holds what no identifier does."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -1459,16 +1462,17 @@ async def test_a_delete_carried_over_an_older_head_keeps_a_later_write_s_rows(
     o = _Org(control_plane_url, mint_test_token)
     key = f"older-{uuid.uuid4().hex[:8]}"
     k = {"agent": "a", "user_id": "u", "memory_key": key}
+    typed = {**k, "memory_type": memory_type}
     point = datetime.now(UTC).replace(microsecond=0)
     await asyncio.sleep(1.1)  # the backup starts after the point's second
-    await o.call("memory.set", {**k, "value": "a short head"})
+    await o.call("memory.set", {**typed, "value": "a short head"})
     backup = {"memory": _rows(ch_client, o.org, "memory")}
     value = f"the long head: {_HEAD_SECRET}. " + " ".join(f"note {i}" for i in range(400))
-    await o.call("memory.set", {**k, "value": value})
+    await o.call("memory.set", {**typed, "value": value})
     assert (await o.call("memory.delete", k))["tombstoned"]
     await asyncio.sleep(1.1)  # its chunks are created after the delete's second
     rewrite = f"the rewrite: {_REWRITE}. " + " ".join(f"line {i}" for i in range(400))
-    await o.call("memory.set", {**k, "value": rewrite})
+    await o.call("memory.set", {**typed, "value": rewrite})
     backup |= {t: _rows(ch_client, o.org, t) for t in (*_TABLES, "memory_chunks") if t != "memory"}
     ended = datetime.now(UTC)
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))

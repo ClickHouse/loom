@@ -1818,6 +1818,12 @@ def test_no_caller_writes_the_apply_trace_and_no_later_version_carries_it() -> N
     assert exact == f"restore-carry:{_iso(NOW)}@10:4/3/{DELETED_AT}/decision,semantic"
     assert delete_marks.restore_carry_delete(exact) == (10, 4)
     assert delete_marks.restore_carry_copied(exact) == 3
+    # A type is any string: one that holds what the trace is read by reads back whole.
+    odd = {"meeting-notes", "a,b", "x@y/z", "50%"}
+    named = delete_marks.restore_carry_trace(_iso(NOW), 10, None, 1, deleted, odd)
+    assert delete_marks.restore_carry_delete(named) == (10, None)
+    assert delete_marks.restore_carry_copied(named) == 1
+    assert delete_marks.restore_carry_removed(named) == (AFTER, odd)
     unnamed = f"restore-carry:{_iso(NOW)}"
     for malformed in (
         unnamed,

@@ -71,6 +71,7 @@ import json
 from collections.abc import Collection, Iterable
 from datetime import UTC, datetime
 from typing import NamedTuple
+from urllib.parse import quote, unquote
 
 from server.memory.domain.record_kinds import state_value
 
@@ -115,12 +116,12 @@ def restore_carry_trace(
     """The trace of the tombstone an apply of the record exported at `exported_at` writes
     for the delete of `version`, a memory.delete_version of `checked` when given, made at
     `deleted_at` (naive UTC, to the second), of rows of `types`, over the copy's head at
-    version `copied`, whose text it holds."""
+    version `copied`, whose text it holds. A type is any string (`MemoryType`): each is
+    percent-encoded, so none holds the `@`, `/` or `,` the trace is read by."""
     carried = f"{int(version)}" if checked is None else f"{int(version)}:{int(checked)}"
     at = int(deleted_at.replace(tzinfo=UTC).timestamp())
-    return f"{RESTORE_CARRY_TRACE}{exported_at}@{carried}/{int(copied)}/{at}/" + ",".join(
-        sorted(types)
-    )
+    named = ",".join(quote(t, safe="") for t in sorted(types))
+    return f"{RESTORE_CARRY_TRACE}{exported_at}@{carried}/{int(copied)}/{at}/{named}"
 
 
 class _Carried(NamedTuple):
@@ -143,13 +144,14 @@ def _carried_parts(trace: str | None) -> _Carried | None:
     copied, timed, at = copied.partition("/")
     at, typed, named = at.partition("/")
     version, colon, checked = carried.partition(":")
-    types = frozenset(named.split(","))
+    parts = named.split(",")
     if not (sep and slash and timed and typed and version.isdigit() and copied.isdigit()):
         return None
     if (colon and not checked.isdigit()) or not at.isdigit():
         return None
-    if not all(t.isidentifier() for t in types):
-        return None
+    types = frozenset(unquote(t) for t in parts)
+    if not all(parts) or {quote(t, safe="") for t in types} != set(parts):
+        return None  # each type as `restore_carry_trace` encodes it
     return _Carried(int(version), int(checked) if colon else None, int(copied), int(at), types)
 
 
@@ -157,14 +159,14 @@ def restore_carry_delete(trace: str | None) -> tuple[int, int | None] | None:
     """The version of the delete a `loom restore-carry` tombstone carries and, for a
     memory.delete_version, the version it checked (else None); None for any other trace."""
     parts = _carried_parts(trace)
-    return None if parts is None else (parts[0], parts[1])
+    return None if parts is None else (parts.version, parts.checked)
 
 
 def restore_carry_copied(trace: str | None) -> int | None:
     """The version of the copy's head a `loom restore-carry` tombstone was written over,
     whose text it holds; None for any other trace."""
     parts = _carried_parts(trace)
-    return None if parts is None else parts[2]
+    return None if parts is None else parts.copied
 
 
 def restore_carry_removed(trace: str | None) -> tuple[datetime, frozenset[str]] | None:

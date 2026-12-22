@@ -1257,14 +1257,14 @@ async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[st
             scope = (str(c["namespace"]), str(c["user_id"]), str(c["agent"]))
             cleared[scope] = max(_at(c["last"]), cleared.get(scope, UNIX_EPOCH))
 
-    def called(r: dict[str, Any], named: bool) -> bool:
+    def called(r: dict[str, Any], named_only: bool) -> bool:
         at = _at(r["tombstoned_at"])
         ns, user, agent = str(r["namespace"]), str(r["user_id"]), str(r["agent"])
         key: _UserKey = (ns, user, str(r["memory_key"]))
-        if _called(r, at, deletes.get(key, []), named=named):
+        if _called(r, at, deletes.get(key, []), named_only=named_only):
             return True
         calls = [cleared.get((ns, u, a)) for u in ("*", user) for a in ("*", agent)]
-        return not named and any(last is not None and last >= at for last in calls)
+        return not named_only and any(last is not None and last >= at for last in calls)
 
     # A redacted tombstone of a hashed value that no refusal holds (`_unhashed`) is a
     # delete only when a call's row names it: any other is left out, not named unproven.
@@ -1318,9 +1318,9 @@ def _answer(
     )
 
 
-def _called(r: dict[str, Any], at: datetime, calls: list[_Call], *, named: bool) -> bool:
+def _called(r: dict[str, Any], at: datetime, calls: list[_Call], *, named_only: bool) -> bool:
     """Whether a `memory.delete` call of its key, from the tombstone's second `at` on,
-    asked for the tombstone `r`; with `named`, one whose row names it. A call removes one
+    asked for the tombstone `r`; with `named_only`, one whose row names it. A call removes one
     row at most, under its own agent and session or, when those hold none, one of the
     user's (`handle_memory_delete`), and asked for `r` when its audit row names `r`'s
     version, agent and session, its own included: an expiry of a later version may land
@@ -1338,7 +1338,7 @@ def _called(r: dict[str, Any], at: datetime, calls: list[_Call], *, named: bool)
         and (
             c.removed == (version, agent, session)
             if c.answered
-            else not named and (c.agent, c.session) == (agent, session)
+            else not named_only and (c.agent, c.session) == (agent, session)
         )
         for c in calls
     )
