@@ -118,9 +118,8 @@ class ComplianceClient:
         `org`, `since`, `until`, `sections` or `read_rows`. A stream cut short raises
         PackIncomplete and deletes the partial file; a local write that fails raises as
         itself. Answers the plan with `path` and the `bytes` written."""
-        window = (org, since, until, sections)
         if plan is not None:
-            if read_rows or any(arg is not None for arg in window):
+            if read_rows or any(arg is not None for arg in (org, since, until, sections)):
                 raise TypeError("export() takes a plan or a window to plan, not both")
         elif since is None or until is None:
             raise TypeError("export() takes a plan, or since and until")
@@ -131,12 +130,14 @@ class ComplianceClient:
         target = os.fspath(path)
         partial = target + ".partial"
         written = await self._write(plan["stream"], partial)
-        os.replace(partial, target)
+        await asyncio.to_thread(os.replace, partial, target)
         return {**plan, "path": target, "bytes": written}
 
     async def _write(self, stream: dict[str, Any], partial: str) -> int:
         """The pack `stream` sends, written into `partial`; the bytes written. The file is
         deleted when the stream fails or ends before the pack's last byte."""
+        # The file is opened and written in a thread: gigabytes on a slow disk never stall
+        # the caller's other tasks.
         out = await asyncio.to_thread(_private_file, partial)
         written, tail = 0, b""
         try:
@@ -155,7 +156,7 @@ class ComplianceClient:
                             break
                         except Exception as e:
                             raise _incomplete(stream["path"], written) from e
-                        out.write(chunk)
+                        await asyncio.to_thread(out.write, chunk)
                         written += len(chunk)
                         tail = (tail + chunk[-_END_RECORD:])[-_END_RECORD:]
             if not _ends_whole(tail):

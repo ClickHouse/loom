@@ -249,6 +249,33 @@ async def test_steps_that_run_out_of_time_leave_the_export_failed(monkeypatch) -
     assert world.lease.released and world.metrics == ["failed"]
 
 
+async def test_a_cancel_that_is_not_the_timeout_is_recorded_as_cancelled(monkeypatch) -> None:
+    """A server that shuts down cancels the request during the steps: the export's row and
+    the trail say `cancelled`, never `prepare_timeout`."""
+    renewing = asyncio.Event()
+
+    class Hung(FakeLease):
+        async def renew(self) -> bool:
+            renewing.set()
+            await asyncio.Event().wait()  # a renewal that never answers
+            return True
+
+    world = World(monkeypatch, ["audit"])
+    world.lease = Hung()
+    request = asyncio.create_task(world.post())
+    await renewing.wait()
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+    assert [(r["state"], r["error"]) for r in world.got.rows] == [
+        ("running", ""),
+        ("failed", "cancelled"),
+    ]
+    assert [e for e, _ in world.got.audit] == ["compliance.export", "compliance.export_failed"]
+    assert world.got.audit[1][1]["reason"] == "cancelled"
+    assert world.lease.released
+
+
 async def test_a_lease_taken_long_before_the_stream_starts_it_with_a_whole_half_ttl(
     monkeypatch,
 ) -> None:

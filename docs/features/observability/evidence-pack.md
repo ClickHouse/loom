@@ -90,7 +90,10 @@ The plan and the stream refuse the same way:
 - **One export per org at a time**: another answers 409 `export_running`.
 - **Every section readable before the first byte**: each section's first page is read
   before the stream starts, so a section that cannot be read answers 503
-  `evidence_unavailable` naming it, as does an audit key that does not open.
+  `evidence_unavailable` naming it, as does an audit key that does not open. The read
+  summary is the exception: only its scope is checked before the stream, and each of its
+  monthly statements starts as its file is written, so one that fails there leaves an
+  incomplete pack rather than a 503.
 
 Each export writes a `compliance.export` audit row when it starts and a
 `compliance.exported` row naming the manifest's SHA-256 and the pack's size before
@@ -100,9 +103,10 @@ that left or an audit row that could not be written, holds no signature and neve
 verifies, even with its central directory rebuilt from the entries it holds; its export
 row is `failed` and a `compliance.export_failed` audit row names the reason. An export
 refused once its row is written ends the same way: its `compliance.export` audit row
-could not be written, its lease was lost, or the steps before the stream ran out of time
-(`prepare_timeout`). The export lease is given back before a whole pack's response ends,
-so the org's next export can start at once.
+could not be written, its lease was lost, the steps before the stream ran out of time
+(`prepare_timeout`), or the server stopped during them (`cancelled`). The export lease is
+given back before a whole pack's response ends, so the org's next export can start at
+once.
 
 ## Verifying
 
@@ -133,9 +137,9 @@ entry stays in every later pack, so a key pinned once still verifies the packs i
 
 ## Metrics
 
-`loom.compliance.exports` counts exports by `result` (`ok`, `refused`, `failed`);
-`loom.compliance.export_bytes` and `loom.compliance.export_duration` record each pack's
-size and time ([telemetry](./telemetry.md)).
+`loom.compliance.exports` counts exports and plans by `result` (`ok`, `refused`,
+`failed`); `loom.compliance.export_bytes` and `loom.compliance.export_duration` record each
+pack's size and time ([telemetry](./telemetry.md)).
 
 ## Where to use it
 

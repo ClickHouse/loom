@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { compliancePack, compliancePlan, type ComplianceExportOutput } from "../../api/compliance";
 import { ApiError } from "../../lib/errors";
 import { ROLLOUT_LINE } from "../../lib/errorWords";
-import { openFileSink, type FileSink } from "../../lib/fileSink";
+import { openFileSink, SinkTooLarge, type FileSink } from "../../lib/fileSink";
 import { AuditEvidencePack, ESTIMATING, INCOMPLETE } from "./AuditEvidencePack";
 
 vi.mock("../../api/compliance", async (importOriginal) => ({
@@ -252,6 +252,36 @@ describe("Evidence pack: Export", () => {
     expect(aborted()).toBe(true);
     expect(closed()).toBe(false);
     expect(screen.queryByText(/^Wrote /)).toBeNull();
+  });
+
+  it("ends the request when the file cannot take the pack, and names the CLI command", async () => {
+    // Without a save picker the buffer stops at its limit; the server is still sending.
+    const { sink, aborted } = recordingSink();
+    sink.write = async () => {
+      throw new SinkTooLarge("loom compliance export --from 2026-01-01 --to 2026-01-31");
+    };
+    vi.mocked(openFileSink).mockResolvedValueOnce(sink);
+    let signal: AbortSignal | undefined;
+    vi.mocked(compliancePack).mockImplementationOnce(async (_, s) => {
+      signal = s;
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(10));
+        },
+      });
+      return new Response(body, { status: 200, headers: { "content-type": "application/zip" } });
+    });
+    render(<AuditEvidencePack org="acme" />);
+    setDay("From", "2026-01-01");
+    setDay("To", "2026-01-31");
+    await check();
+    await screen.findByRole("region", { name: "Estimate" });
+    await userEvent.click(exportButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "run loom compliance export --from 2026-01-01 --to 2026-01-31",
+    );
+    expect(signal?.aborted).toBe(true);
+    expect(aborted()).toBe(true);
   });
 
   it("keeps the window fixed while a download runs", async () => {

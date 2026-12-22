@@ -152,9 +152,13 @@ export function AuditEvidencePack({ org }: { org: string }) {
       await sink.close();
       if (writing.current === ctrl) setExported({ state: "done", written: sink.written, filename });
     } catch (error) {
+      const cancelled = ctrl.signal.aborted;
+      // A failed write leaves the response unread: ending the request stops the pack on the
+      // server and frees the org's export for the next one, the CLI command's included.
+      ctrl.abort();
       await sink.abort();
       if (writing.current !== ctrl) return;
-      if (ctrl.signal.aborted) setExported({ state: "idle" });
+      if (cancelled) setExported({ state: "idle" });
       else if (error instanceof SinkTooLarge)
         setExported({ state: "failed", message: `This pack is larger than this browser can hold; run ${command}` });
       else setExported({ state: "failed", message: started ? INCOMPLETE : refusalLine(error) });

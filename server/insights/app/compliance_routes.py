@@ -4,7 +4,9 @@ zip. Nothing is stored but the export's row of ids, sizes and the manifest's dig
 One export per org runs at a time, under the org's lease, renewed once the steps before
 the stream end and while the response streams, and given back once the export's done row
 is written, before the response ends. Every section is read for its first page before
-the first byte is sent, so a section that cannot be read refuses the pack whole.
+the first byte is sent, so a section that cannot be read refuses the pack whole; of the
+read summary only the scope is checked then, and a monthly statement of it that fails as
+its file is written leaves an incomplete pack.
 The manifest names the audit key read at signing, after the files, and the
 `compliance.exported` audit row naming it is written before the manifest, its signature
 and the central directory leave the server: a pack whose row was not written holds no
@@ -18,7 +20,7 @@ import hashlib
 import logging
 import time
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -267,12 +269,18 @@ async def _take(org: str) -> leases.Lease:
     return lease
 
 
-async def _open(plan: pack.Plan, lease: leases.Lease, request_id: str, started: float) -> _Hold:
+async def _open(
+    plan: pack.Plan,
+    lease: leases.Lease,
+    request_id: str,
+    started: float,
+    deadline: asyncio.Timeout,
+) -> _Hold:
     """Steps after the lease: the org's abandoned exports failed, every section's first
     page read, the export's row and its `compliance.export` audit row written, and the
-    lease renewed. Once the row says `running`, whatever stops the steps (a refusal, or
-    the cancel `PREPARE_TIMEOUT_S` sends) writes it `failed` with the
-    `compliance.export_failed` audit row before it is raised."""
+    lease renewed. Once the row says `running`, whatever stops the steps writes it `failed`
+    with the `compliance.export_failed` audit row before it is raised: a refusal with its
+    reason, a cancel with `prepare_timeout` when `deadline` sent it, else `cancelled`."""
     await store.fail_running(plan.org, reason="abandoned")
     opened: dict[str, pack.Opened] = {}
     try:
@@ -297,10 +305,21 @@ async def _open(plan: pack.Plan, lease: leases.Lease, request_id: str, started: 
         for read in opened.values():
             await read.aclose()
         raise
-    reason = "audit_failed"
-    try:
+
+    async def abandon(reason: str) -> None:
+        await shielded.to_its_end(hold.abandon(reason), name="compliance.pack.abandon")
+
+    async def step[T](awaited: Awaitable[T]) -> T:
+        """`awaited`; a cancel writes the export `failed` before it is raised."""
         try:
-            await audit.emit_strict(
+            return await awaited
+        except asyncio.CancelledError:
+            await abandon("prepare_timeout" if deadline.expired() else "cancelled")
+            raise
+
+    try:
+        await step(
+            audit.emit_strict(
                 "compliance.export",
                 org=plan.org,
                 namespace="-",
@@ -308,26 +327,24 @@ async def _open(plan: pack.Plan, lease: leases.Lease, request_id: str, started: 
                 subject={**hold.subject(), "read_rows": plan.read_rows, "role": plan.role},
                 request_id=request_id,
             )
-        except Exception as e:  # an export that cannot be audited is refused
-            raise BackendUnavailableError(
-                pack.AUDIT_TEXT, reason="evidence_unavailable", retry_after_s=5
-            ) from e
-        # The steps since the take ran on the lease's first half-TTL: renewed here, the
-        # stream's renewal starts from a whole one.
-        reason = "lease_lost"
-        try:
-            ours = await lease.renew()
-        except Exception as e:  # noqa: BLE001 — a lease nobody could confirm is not held
-            log.warning("compliance pack %s: lease not renewed: %s", hold.export_id, e)
-            ours = False
-        if not ours:
-            raise BackendUnavailableError(
-                LEASE_LOST_TEXT, reason="evidence_unavailable", retry_after_s=5
-            )
-    except BaseException as e:  # a cancel is the prepare timeout's
-        why = reason if isinstance(e, Exception) else "prepare_timeout"
-        await shielded.to_its_end(hold.abandon(why), name="compliance.pack.abandon")
-        raise
+        )
+    except Exception as e:  # an export that cannot be audited is refused
+        await abandon("audit_failed")
+        raise BackendUnavailableError(
+            pack.AUDIT_TEXT, reason="evidence_unavailable", retry_after_s=5
+        ) from e
+    # The steps since the take ran on the lease's first half-TTL: renewed here, the
+    # stream's renewal starts from a whole one.
+    try:
+        ours = await step(lease.renew())
+    except Exception as e:  # noqa: BLE001 — a lease nobody could confirm is not held
+        log.warning("compliance pack %s: lease not renewed: %s", hold.export_id, e)
+        ours = False
+    if not ours:
+        await abandon("lease_lost")
+        raise BackendUnavailableError(
+            LEASE_LOST_TEXT, reason="evidence_unavailable", retry_after_s=5
+        )
     return hold
 
 
@@ -352,12 +369,12 @@ async def compliance_pack(
     set_current_auth(info)
     bind_request("compliance.pack", request_id)
     try:
-        async with asyncio.timeout(PREPARE_TIMEOUT_S):
+        async with asyncio.timeout(PREPARE_TIMEOUT_S) as deadline:
             plan = await pack.prepare(info, input, now=utc_now())
             disposition = _disposition(plan)
             lease = await _take(input.org)
             try:
-                hold = await _open(plan, lease, request_id, started)
+                hold = await _open(plan, lease, request_id, started, deadline)
             except BaseException:
                 await lease.release()
                 raise
