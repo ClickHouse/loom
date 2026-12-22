@@ -38198,6 +38198,9 @@ class CatalogSearchHit(TypedDict, total=False):
     description: NotRequired[Optional[str]]
     mode: NotRequired[Optional[str]]
     state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown"]]
+    source_uri: NotRequired[str]
+    ref: NotRequired[str]
+    matched_by: NotRequired[list[Literal["literal", "words", "meaning", "key", "title"]]]
     evidence: NotRequired[Literal["discovery"]]
     next: NotRequired[Optional["NextCall"]]
 

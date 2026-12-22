@@ -56,9 +56,10 @@ answered, keeps to the same deadline: cut there, none of its hits is served. On 
 250 ms before the deadline, so that the check keeps its time, and 250 ms after the preparation at the least. A call
 with no request budget waits for every section.
 
-`sections` names the corpora to search: `memory`, `knowledge`, `profile`, `conversations` and `tracker`, every one
-when unset. A corpus left out is not searched, answers `{"results": [], "skipped": "sections"}` (the tracker section
-is absent) and is not listed in `coverage`. `live` is asked for by its own argument.
+`sections` names the corpora to search: `memory`, `knowledge`, `profile`, `conversations`, `tracker` and `catalog`
+(the [catalogue cards](#catalogue-cards)), every one when unset, the catalogue cards on a first page only. A corpus
+left out is not searched, answers `{"results": [], "skipped": "sections"}` (the tracker and catalogue sections are
+absent) and is not listed in `coverage`. `live` is asked for by its own argument.
 
 `coverage` lists one leg per corpus searched, in that order ([read envelope](../reference/read-envelope.md#legs)):
 
@@ -121,7 +122,7 @@ that answered, and their matches stay.
 | `literal`          | `auto` (default) or `off`: look the query's identifiers up in the documents and rank a document holding one first ([identifiers in the query](./knowledge.md#identifiers-in-the-query)).                                                                                                                                 |
 | `min_similarity`   | 0–1: the similarity under which the knowledge section leaves a hit out; unset uses `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY`, and 0 serves the hits `coverage.trimmed.below_floor` counts.                                                                                                                         |
 | `top_k`            | Default 5, 1 to `search_top_k_max` (100 by default); a larger value is refused naming the setting ([sources, kinds and dates](#sources-kinds-and-dates)).                                                                                                                                                                |
-| `sections`         | The corpora to search ([above](#sections-the-deadline-and-coverage)); unset searches every one.                                                                                                                                                                                                                          |
+| `sections`         | The corpora to search ([above](#sections-the-deadline-and-coverage)); unset searches every one, the catalogue cards on a first page only.                                                                                                                                                                                |
 | `coverage`         | `summary` (default) keeps the coverage block within 1,000 characters, counting cut names in `namespaces_more`; `full` lists every leg, source and namespace.                                                                                                                                                             |
 | `tags`             | Filter memory and knowledge rows carrying any of them; profile, conversations and tracker search ignore tags. Coding-session rows carry `project:<folder>` and `repo:<id>`.                                                                                                                                              |
 | `tags_every`       | Default false. Keep the rows carrying every one of `tags` instead of any one.                                                                                                                                                                                                                                            |
@@ -256,6 +257,8 @@ section that serves it:
 - a conversation turn's `ref` (`session:<id>#<n>`) to the conversation section, which asks for one more turn per
   excluded one, up to its bound of 200, and serves at most `top_k`; when every turn it finds is excluded, its
   `empty_note` says so;
+- a catalogue card hit's `ref` (`card:` and 24 hex digits) to the catalogue section, and a card's `catalog://` address
+  both to it, which leaves out every hit that reads the card, and to the memory section;
 - any other string to the memory section, the scoped repository's decisions included, as a key `memory.search` leaves
   out (`exclude_keys`), also at [another time](#at-another-time), where the memory section alone answers.
 
@@ -268,6 +271,38 @@ A server a release behind names `exclude` and `collapse_documents` in `ignored_a
 `authoritative`) reorders the passages the legs ranked and never removes one. `rewrite: "on"` adds a leg ranked by a
 model's hypothetical answer to the query where `search_rewrite_enabled` allows it. The answer's `applied` names a
 preference or a rewrite the section served otherwise, and why. A server a release behind names both in `ignored_args`.
+
+### Catalogue cards
+
+The `catalog` section serves the catalogue cards the query names or means
+([catalogue hits](./knowledge.md#catalogue-hits)): the cards it names exactly first, then those whose index line
+reaches `mcp_loom_search_catalog_min_similarity`, by the fused rank of their similarity and the words they share with
+the query. A hit names the card's address (`source_uri`, which `knowledge.get` reads with `namespace`), a stable
+`ref` and `matched_by`: `key` for a card the query names exactly, else `meaning`, with `words` when its line holds a
+word of the query. `exclude` takes the ref, and a reply budget's cut parks the hit, which the page reads again as the
+caller is shown the card then. `sources` and `kinds` keep the selected sources' cards and items; an order by date
+skips the section (`order_recent`).
+
+`search_catalog_usage_prior_weight` (0, off, by default; at most 0.06) lifts the cards a caller itself read lately
+through their address, among the first 20 it is shown after those the query names exactly. A read counts once, from
+the card's start: a later page of it, or a `chars` or `lines` span that starts further in, is not counted. A card's
+score rises by up to the weight times the best card's score, in proportion to its reads of the last 30 days over
+those of the card read most. A card the query names exactly stays first at any weight, and a card past the first 20
+keeps its place.
+
+- Only the caller's own reads count: the `catalog_card` [read receipts](../architecture/read-receipts.md#kinds) of
+  the org it searches that name its token's subject and no end user, person, audience or bot. Another caller's reads,
+  another org's and those a trusted caller made for a person it named never move its order.
+- Only the cards the section showed the caller are asked for, so a card it cannot read is neither counted nor
+  served, and its key never reaches the statement.
+- Only a read the token's subject makes alone leaves a receipt, and only such a call reads the prior. A delegated
+  token, a bearer acting for another subject, an end user's agent, a token that reads as an end user or under a read
+  scope, and a request that names an end user or a person leave no `catalog_card` receipt and read no prior, so
+  another party's reads under the subject never lift the subject's cards.
+- With read receipts off, the order is the one without the prior. A read of the receipts that fails serves that order
+  too, named in `degraded` as `search.query: catalog_usage_unread`.
+- A card read while the request reads a mirror, as in a namespace with an active mirrored source, is filed in the
+  private store, which the prior does not read.
 
 ### Reranking the knowledge section
 
@@ -642,15 +677,16 @@ kinds; sent together, a source must hold both. `date: "created"` makes `since` a
 `until` compare when a document was created at its source; one that records no creation
 time is left out and counted in `coverage.trimmed.no_created_at`
 ([filtering by date](./knowledge.md#filtering-by-date)). The knowledge section applies
-them, and the live section asks only the selected sources. Memory, profile, conversations
-and tracker hold no source's documents, so under `sources` or `kinds` they are `skipped`
-with `filtered_out`, which leaves the answer `complete` and its summary with no absence
+them, the catalogue section `sources` and `kinds` (a date window skips it), and the live
+section asks only the selected sources. Memory, profile, conversations and tracker hold
+no source's documents, so under `sources` or `kinds` they are `skipped` with
+`filtered_out`, which leaves the answer `complete` and its summary with no absence
 sentence. `coverage.sources` then lists the selected sources alone, so a source left out
 cannot make the answer incomplete. Under a code scope the scoped repository's documents,
 which belong to no source, are left out of the knowledge section. A request whose
-`sections` leaves out `knowledge` and does not ask for `live` is refused with 422
-`VALIDATION_FAILED`, `reason` `sources_without_section` and `field` naming `sources`, or
-`kinds` when only that was sent.
+`sections` names neither `knowledge` nor `catalog` and that does not ask for `live` is
+refused with 422 `VALIDATION_FAILED`, `reason` `sources_without_section` and `field`
+naming `sources`, or `kinds` when only that was sent.
 
 Each list holds at most `search_sources_max` names (32 by default) and `top_k` is at most
 `search_top_k_max` (100 by default): a larger value is refused with `reason`
@@ -1077,6 +1113,7 @@ The SDK's `Session.offload` / `Session.fetch` wrap the pair for one session.
 | `LOOM_SEARCH_PAGE_TTL_S`                                                     | Seconds a page stays readable ([MemorySearch](../reference/configuration.md#memorysearch)).                                                       |
 | `LOOM_SEARCH_TOP_K_MAX`, `LOOM_SEARCH_SOURCES_MAX`                           | The most hits a section returns, and the most `sources` or `kinds` one search names ([MemorySearch](../reference/configuration.md#memorysearch)). |
 | `LOOM_SEARCH_EXCLUDE_MAX`                                                    | The most refs one search names in `exclude` ([MemorySearch](../reference/configuration.md#memorysearch)).                                         |
+| `LOOM_SEARCH_CATALOG_USAGE_PRIOR_WEIGHT`                                     | How far a caller's own card reads lift its catalogue cards ([catalogue cards](#catalogue-cards); [Mcp](../reference/configuration.md#mcp)).       |
 
 ## Limits
 

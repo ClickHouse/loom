@@ -28,7 +28,7 @@ from server.core.read_envelope import principal_set_digest
 if TYPE_CHECKING:
     from server.auth.authz import CachedGate
     from server.auth.fanout import Fanout
-    from server.auth.jwt import AuthInfo
+    from server.auth.jwt import AuthInfo, AuthorizationClaims
     from server.core.grant_cache import GrantMap
     from server.operations.base import Role
 
@@ -68,6 +68,14 @@ def caller_org(auth: Any) -> str | None:
     return None
 
 
+def process_caller(auth: AuthorizationClaims) -> bool:
+    """Whether a program, not a person, makes `auth`'s calls: a service account's token,
+    and a delegation token, which its bot (`act`) carries for the person in `subject`.
+    Such a caller writes and decides as a process (`provenance.writer_actor`), so no check
+    that tells a person from an agent takes a bot for the person it reads as."""
+    return auth.is_service_account or bool(auth.act)
+
+
 def quota_key_for(auth: AuthInfo | None) -> str:
     """The ClickHouse quota key of a verified caller, `<org>:<subject>`; '' without one."""
     if auth is None:
@@ -78,7 +86,8 @@ def quota_key_for(auth: AuthInfo | None) -> str:
 def principal_of(auth: AuthInfo | None) -> str:
     """The digest of the principal set a token asks as (`principal_set_digest`): its
     org, its subject, the parties acting for it (a delegated token's creator, the bearer
-    acting on behalf of the subject, the agent an end-user token names), its reach claim
+    acting on behalf of the subject, the agent an end-user token names, the bot a
+    delegation token reads as the subject for), its reach claim
     (the per-namespace roles, or else the namespaces) and what else in the token changes
     which rows it reads: the roles it wields, whether its principal uses it itself, the
     person it reads mirrored documents as, an answer token's mirror admission,
@@ -99,6 +108,7 @@ def principal_of(auth: AuthInfo | None) -> str:
             creator=auth.creator,
             impersonated_by=auth.impersonated_by,
             agent_principal=auth.agent_principal,
+            act=auth.act,
         ),
         audience="",
         reach=auth.ns_roles or [(ns, "") for ns in auth.namespaces],

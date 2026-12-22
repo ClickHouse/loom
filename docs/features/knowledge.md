@@ -2386,14 +2386,18 @@ leaves it as it is.
   The words a line shares with the question only order the hits: exact names first, then
   the reciprocal rank fusion of the similarity and the shared words.
 - A hit holds `type`, `name`, `namespace`, `kind`, `description`, `mode`, `state`,
-  `evidence` and `next`. `type` is `source` or `item`. `description` is the first
-  sentence of the card's or the item's; an item a namespace admin sees by name alone
-  carries no description and no mode. A card or an item the reader is not shown is no
-  hit, and is counted nowhere. `evidence` is `discovery`: a hit says where to look, not
-  what is true.
-- `next` reads the whole card: `knowledge.get` (`loom call knowledge.get`; over MCP,
-  `loom_fetch`) with `source_uri` `catalog://<namespace>/<card>`, each part
-  percent-encoded, and `namespace`. An item's hit reads its source's card. The card comes
+  `source_uri`, `ref`, `matched_by`, `evidence` and `next`. `type` is `source` or `item`.
+  `description` is the first sentence of the card's or the item's; an item a namespace
+  admin sees by name alone carries no description and no mode. A card or an item the
+  reader is not shown is no hit, and is counted nowhere. `ref` (`card:` and 24 hex
+  digits) is the same for the card on every search, and `exclude` takes it. `matched_by`
+  is `key` for a card the question names exactly, else `meaning`, with `words` when its
+  line holds a word of the question. `evidence` is `discovery`: a hit says where to look,
+  not what is true.
+- `source_uri` is the card's address, which `next` reads whole: `knowledge.get`
+  (`loom call knowledge.get`; over MCP, `loom_fetch`, where a hit leaves out a `next`
+  that reads its own address) with `source_uri` `catalog://<namespace>/<card>`, each
+  part percent-encoded, and `namespace`. An item's hit reads its source's card. The card comes
   back as Markdown: its description, kind, engine, mode with its ceilings, tier, clocks,
   facets, items, data sets, examples and last probe, as `knowledge.catalog` shows it to
   that reader, and a long card pages by `chars` as a document does. On the address of a
@@ -2410,11 +2414,12 @@ leaves it as it is.
   `namespace` that the reader is shown, as `next` spells it, which reads the card:
   `knowledge.list` with `uri_prefix` `catalog://` finds such documents, and once one is
   written again at another address, `knowledge.delete` removes the old one.
-- A hit carries no `ref`, so `exclude` names a card by the `catalog://` address its
-  `next` reads: a search whose `exclude` holds that address serves no hit that reads it,
-  so a source's address leaves out its items' hits too. Such an entry still counts toward
-  `search_exclude_max` and is compared with memory keys as any other ref is. `dedupe` and
-  `collapse_documents` fold nothing here, since each line is a distinct card.
+- `exclude` names a hit by its `ref`, which leaves out that hit alone, or a card by the
+  `catalog://` address its `next` reads: a search whose `exclude` holds that address
+  serves no hit that reads it, so a source's address leaves out its items' hits too. An
+  address still counts toward `search_exclude_max` and is compared with memory keys as
+  any other ref is. `dedupe` and `collapse_documents` fold nothing here, since each line
+  is a distinct card.
 - The section reads the namespaces the knowledge section reads: under `namespace_scope`
   `all_mine`, the addressed namespace and the caller's namespaces of
   `knowledge_search_fanout_kinds` (memory, collection and personal namespaces by
@@ -2431,15 +2436,23 @@ leaves it as it is.
   `as_of`) it is listed skipped (`not_at_record_time`): a card is read as it is now. It
   runs beside the other sections, so it adds time to an answer only when it is the last
   to finish. `reviewed_only`, a literal filter (`contains`, `match: "all"`,
-  `uri_prefix`), `tags`, `exclude_tags`, `since`, `until`, `sources` and `kinds` skip it
-  (`filtered_out`), then a question with no words (`no_query`), then `order: "recent"`
-  (`order_recent`): a card holds no source's documents, and cards are ranked by
-  relevance alone. `mcp_loom_search_catalog_enabled` (on by default, changeable at
+  `uri_prefix`), `tags`, `exclude_tags`, `since` and `until` skip it (`filtered_out`),
+  then a question with no words (`no_query`), then `order: "recent"` (`order_recent`):
+  cards are ranked by relevance alone. `sources` and `kinds` keep the selected sources'
+  cards and their items, read in the namespaces that hold a selected source.
+  `mcp_loom_search_catalog_enabled` (on by default, changeable at
   runtime) turns it off for the deployment: a search that names no `sections` then
   answers no `catalog` section, and one that names `catalog` gets it skipped
   (`not_configured`). When the question cannot be embedded, the section serves
   the cards it names exactly and its leg is `partial`, with the error's code and the
   namespaces its scope left unread.
+- A reply budget's cut parks a dropped hit by its card; the page reads the card again as
+  the reader is shown it then, and counts one gone or no longer shown in
+  `withheld.changed_since_page`. The caller's own reads of a card can lift it among the
+  first cards it is shown ([catalogue cards](./unified-search.md#catalogue-cards)): a
+  `knowledge.get` of a card's address from its start, by a request that reads as its
+  token's subject alone, leaves a `catalog_card` read receipt, and a later page of the
+  read leaves none.
 - The lines and their vectors are refreshed at once, after any refresh of the namespace
   the governance worker is running, by `knowledge.source.add`, `knowledge.source.remove`
   and a `knowledge.source.update` of a field a line holds (`description`,

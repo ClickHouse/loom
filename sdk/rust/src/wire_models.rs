@@ -110399,6 +110399,21 @@ pub enum CatalogSearchHitState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum CatalogSearchHitMatchedByItem {
+    #[serde(rename = "literal")]
+    Literal,
+    #[serde(rename = "words")]
+    Words,
+    #[serde(rename = "meaning")]
+    Meaning,
+    #[serde(rename = "key")]
+    Key,
+    #[serde(rename = "title")]
+    Title,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum CatalogSearchHitEvidence {
     #[serde(rename = "discovery")]
     Discovery,
@@ -110425,6 +110440,12 @@ pub struct CatalogSearchHit {
     #[serde(default = "default_catalog_search_hit_mode")]
     pub mode: Option<String>,
     pub state: CatalogSearchHitState,
+    #[serde(default = "default_catalog_search_hit_source_uri")]
+    pub source_uri: String,
+    #[serde(rename = "ref", default = "default_catalog_search_hit_ref")]
+    pub r#ref: String,
+    #[serde(default)]
+    pub matched_by: Option<Vec<CatalogSearchHitMatchedByItem>>,
     #[serde(default = "default_catalog_search_hit_evidence")]
     pub evidence: CatalogSearchHitEvidence,
     #[serde(default = "default_catalog_search_hit_next")]
@@ -139265,6 +139286,12 @@ fn default_catalog_search_hit_description() -> Option<String> {
 }
 fn default_catalog_search_hit_mode() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_search_hit_source_uri() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_catalog_search_hit_ref() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_catalog_search_hit_evidence() -> CatalogSearchHitEvidence {
     serde_json::from_str("\"discovery\"").expect("schema default")

@@ -1579,10 +1579,11 @@ review asks one question of each write: who is acting. It is the actor a documen
 is judged as (`document_rules.review_actor`, which is `provenance.acting_actor`): a
 `human:` actor is a person, every other one (a service account, a pipeline, a command)
 an agent. A token's kind decides: signing in, `loom login` and `--user-token` tokens are
-people; Standard and My coding agent tokens are agents. On a server without sign-in that
-only this machine reaches, the one user is a person on their own HTTP call from this
-machine and their agent on any other call ([the one user](#the-one-user)), so protection
-there holds against MCP calls only.
+people; Standard and My coding agent tokens are agents, and so is a bot's delegation
+token, which writes as `process:<person>` ([bots that read as a person](delegation.md)).
+On a server without sign-in that only this machine reaches, the one user is a person on
+their own HTTP call from this machine and their agent on any other call
+([the one user](#the-one-user)), so protection there holds against MCP calls only.
 
 Setting or removing protection and prefixes is a person's act (`require_person`): an
 agent's token, and any call not served over HTTP whatever its token, is refused with 403

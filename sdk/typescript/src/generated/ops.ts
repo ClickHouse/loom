@@ -21985,6 +21985,9 @@ export interface CatalogSearchHit {
   description?: string | null;
   mode?: string | null;
   state: "current" | "behind" | "not_syncing" | "paused" | "unknown";
+  source_uri?: string;
+  ref?: string;
+  matched_by?: Array<"literal" | "words" | "meaning" | "key" | "title">;
   evidence?: "discovery";
   next?: NextCall | null;
 }

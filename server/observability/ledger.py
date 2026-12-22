@@ -16,11 +16,14 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.observability.event_args import redact_args
 from server.observability.events import AgentEvent, get_emitter
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthorizationClaims
 
 log = logging.getLogger(__name__)
 
@@ -106,6 +109,13 @@ def current_trace_id() -> str:
     except Exception:  # noqa: BLE001 — a missing trace id must not drop the event
         pass
     return ""
+
+
+def acting_party(auth: AuthorizationClaims | None) -> str:
+    """What a ledger row's `impersonated_by` records for `auth`: the caller acting for its
+    subject (a trusted caller, an end user's issuer), or the bot a delegation token reads
+    as the person for; '' for a principal acting as itself, and with no token."""
+    return "" if auth is None else auth.impersonated_by or auth.act
 
 
 def _current_subject() -> str:

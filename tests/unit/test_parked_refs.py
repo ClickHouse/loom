@@ -18,6 +18,7 @@ import pytest
 
 from server.auth.context import principal_of, set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core.evidence import card_ref
 from server.core.read_envelope import NextCall, ReplyBudget, bind_budget
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
@@ -264,36 +265,36 @@ async def test_a_parked_list_holds_addresses_and_no_text(
     assert (blob["kept"], blob["kept_chars"]) == (1, 900)
 
 
-async def test_a_cut_that_drops_catalogue_hits_parks_the_documents_it_dropped_with_them(
+def _card_hit(name: str) -> CatalogSearchHit:
+    uri = f"catalog://{NS}/{name}"
+    return CatalogSearchHit(
+        type="source",
+        name=name,
+        namespace=NS,
+        kind="crawl",
+        state="current",
+        source_uri=uri,
+        ref=card_ref(NS, "source", name),
+        matched_by=["meaning"],
+        next=NextCall(op="knowledge.get", arguments={"source_uri": uri, "namespace": NS}),
+    )
+
+
+async def test_a_cut_that_drops_catalogue_hits_parks_them_as_their_cards(
     parked_blobs: list[dict[str, Any]],
 ) -> None:
     """A `search.query` cut counts its catalogue hits, served last, with the other hits
-    and drops them first. The page its `next` names reads the document, turn and record
-    it dropped with them; no catalogue hit is parked, since the next search names it."""
+    and drops them first. Each one the section noted parks as its card with how it
+    matched, and none of its text; one the book holds no note of parks as nothing."""
     answer = _search_answer([])
-    answer.catalog = {
-        "results": [
-            CatalogSearchHit(
-                type="source",
-                name=f"notes-{i}",
-                namespace=NS,
-                kind="crawl",
-                state="current",
-                next=NextCall(
-                    op="knowledge.get",
-                    arguments={
-                        "org": ORG,
-                        "namespace": NS,
-                        "source_uri": f"catalog://{NS}/notes-{i}",
-                    },
-                ),
-            )
-            for i in (1, 2)
-        ]
-    }
+    answer.catalog = {"results": [_card_hit("notes-1"), _card_hit("notes-2"), _card_hit("x")]}
     input = SearchInput(org=ORG, namespace=NS, query="launch plan", reply_chars=750)
     with parked.ref_book(), bind_budget(ReplyBudget(750, "call")):
         _note_documents()
+        for name in ("notes-1", "notes-2"):
+            parked.note(
+                "catalog", card_ref(NS, "source", name), parked.catalog_ref(NS, "source", name, "")
+            )
         fitted = await fit_answer(
             OPERATIONS_BY_NAME["search.query"],
             answer,
@@ -305,16 +306,75 @@ async def test_a_cut_that_drops_catalogue_hits_parks_the_documents_it_dropped_wi
     served = fitted.payload
     assert [h["ref"] for h in served["knowledge"]["results"]] == ["doc-ref-1"]
     assert not served["catalog"]["results"]
-    assert served["cut"]["dropped"] == 5
+    assert served["cut"]["dropped"] == 6
     [row] = parked_blobs
     blob_key = search_pages.page_blob_key(row["content"])
     page = served["cut"]["next"]
     assert page["op"] == "search.query"
     assert search_pages.parse_handle(page["arguments"]["page"]) == (blob_key, 0)
     refs = row["blob"]["refs"]
-    assert [r["section"] for r in refs] == ["knowledge", "conversations", "tracker"]
+    assert [r["section"] for r in refs] == [
+        "knowledge",
+        "conversations",
+        "tracker",
+        "catalog",
+        "catalog",
+    ]
     assert refs[0]["uri"] == "doc://b"
-    assert "catalog" not in json.dumps(refs)
+    assert refs[3:] == [
+        {"section": "catalog", "ns": NS, "card": ["source", name, ""], "matched_by": ["meaning"]}
+        for name in ("notes-1", "notes-2")
+    ]
+
+
+@pytest.mark.parametrize("filters", [{}, {"sources": ["wiki"], "kinds": ["slack"]}])
+async def test_a_page_serves_a_parked_card_as_the_reader_is_shown_it_now(
+    monkeypatch: pytest.MonkeyPatch, filters: dict[str, list[str]]
+) -> None:
+    """A page reads its parked cards in the namespaces the fresh search reads, the
+    knowledge section's scope under the first call's `sources` and `kinds`, which narrow
+    the namespaces before their limit applies; a source gone since selects nothing
+    instead of refusing the page. A card the reader is no longer shown counts
+    `changed_since_page`."""
+    from server.knowledge.app import catalog_section, knowledge_search
+    from server.knowledge.app.knowledge_search import SearchScope
+
+    asked: list[tuple[str, Any, list[Any]]] = []
+    scoped: list[tuple[Any, ...]] = []
+
+    async def readable(input: Any, *, refuse: bool = True) -> SearchScope:
+        scoped.append((input.org, input.namespace, input.namespace_scope, refuse))
+        scoped.append((input.sources, input.kinds))
+        return SearchScope((NS, "other"), ("unread",))
+
+    async def serve_parked(org: str, namespaces: Any, refs: Any) -> Any:
+        asked.append((org, namespaces, list(refs)))
+        shown = [(i, _card_hit(ref["card"][1]).model_dump()) for i, ref in refs]
+        return shown[:1], len(refs) - 1
+
+    monkeypatch.setattr(knowledge_search, "resolve_scope", readable)
+    monkeypatch.setattr(catalog_section, "serve_parked", serve_parked)
+    refs = [
+        {"section": "catalog", "ns": NS, "card": ["source", "notes-1", ""]},
+        {"section": "catalog", "ns": NS, "card": ["source", "gone", ""]},
+    ]
+    blob = {
+        "v": 3,
+        "op": "search.query",
+        "principal": principal_of(_auth()),
+        "args": {"org": ORG, "namespace": NS, "query": "launch", **filters},
+        "refs": refs,
+    }
+    answer = await parked.serve_page(op="search.query", found=("page/k", 0, blob))
+    assert answer is not None
+    sources, kinds = filters.get("sources", []), filters.get("kinds", [])
+    assert scoped == [(ORG, NS, "all_mine", False), (sources, kinds)]
+    assert [h["name"] for h in answer.hits("catalog")] == ["notes-1"]
+    assert answer.failed == 1
+    assert asked == [(ORG, frozenset({NS, "other"}), list(enumerate(refs)))]
+    cov = parked.page_coverage(answer, view="full")
+    assert [(leg.leg, leg.state, leg.hits) for leg in cov.legs] == [("catalog", "searched", 1)]
+    assert cov.withheld == {"changed_since_page": 1}
 
 
 async def test_a_page_names_its_list_and_what_validates_the_call(
