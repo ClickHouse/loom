@@ -1,9 +1,9 @@
-"""The Postgres runner's pools: one per (org, source id, generation) and process, built
-once however many calls ask at once and kept while its host still resolves to its
+"""The Postgres runner's pools: one per (org, source id, generation, host) and process,
+built once however many calls ask at once and kept while its host still resolves to its
 address; a newer generation, or an address the host no longer resolves to, retires the
 older pool, which closes once the calls on it end, as does the least recently used past
 the bound; a build that fails keeps nothing; and a check borrows a connection only of a
-pool that logs in as it would and has one idle."""
+pool that logs in as it would, at the address it vetted, and has one idle."""
 
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ async def _get(pools: postgres._Pools, row: SourceRow, pinned: Pinned) -> FakePo
     """The pool a call at `pinned` runs on, given back as the call ends."""
     held = await pools.get(row, pinned)
     pools.release(held)
-    return held.pool
+    return held.client.pool
 
 
 async def _closed(pools: postgres._Pools) -> None:
@@ -78,7 +78,7 @@ async def test_one_pool_per_key_built_once_for_calls_at_once(built: list[FakePoo
     assert first is second and first.users == 2 and len(built) == 1
     pools.release(first)
     pools.release(second)
-    assert await _get(pools, ROW, HERE) is first.pool and len(built) == 1
+    assert await _get(pools, ROW, HERE) is first.client.pool and len(built) == 1
     kw = built[0].kw
     assert (kw["host"], kw["password"], kw["max_size"], kw["min_size"]) == (
         "203.0.113.9",
@@ -103,7 +103,7 @@ async def test_a_newer_generation_retires_the_older_pool(built: list[FakePool]) 
     newer = await _get(pools, replace(ROW, generation=ROW.generation + 1), HERE)
     await _closed(pools)
     assert newer is not older and older.closed and not newer.closed
-    assert list(pools._held) == [(ROW.org, ROW.source_id, ROW.generation + 1)]
+    assert list(pools._held) == [(ROW.org, ROW.source_id, ROW.generation + 1, ROW.host)]
 
 
 async def test_a_call_in_flight_on_a_retired_pool_finishes(
@@ -127,11 +127,11 @@ async def test_a_build_for_an_older_generation_serves_its_callers_alone(
     pools = postgres._Pools()
     newer = await _get(pools, replace(ROW, generation=ROW.generation + 1), HERE)
     held = await pools.get(ROW, HERE)
-    assert held.pool is not newer and held.stale
-    assert list(pools._held) == [(ROW.org, ROW.source_id, ROW.generation + 1)]
+    assert held.client.pool is not newer and held.stale
+    assert list(pools._held) == [(ROW.org, ROW.source_id, ROW.generation + 1, ROW.host)]
     pools.release(held)
     await _closed(pools)
-    assert held.pool.closed and not newer.closed
+    assert held.client.pool.closed and not newer.closed
 
 
 async def test_past_the_bound_the_least_recently_used_pool_closes_after_its_call(
@@ -148,10 +148,10 @@ async def test_past_the_bound_the_least_recently_used_pool_closes_after_its_call
     c = await _get(pools, source(3), HERE)
     await _closed(pools)
     assert [k[1] for k in pools._held] == ["src-1", "src-3"]
-    assert not running.pool.closed and not a.closed and not c.closed
+    assert not running.client.pool.closed and not a.closed and not c.closed
     pools.release(running)
     await _closed(pools)
-    assert running.pool.closed
+    assert running.client.pool.closed
 
 
 async def test_a_build_that_fails_keeps_nothing(
@@ -175,15 +175,18 @@ async def test_a_check_borrows_only_from_a_pool_of_its_login_with_an_idle_connec
     pool = await _get(pools, ROW, HERE)
     target = checklist.candidate_of(ROW)
     # Every connection of the pool is in use.
-    assert pools.lend(target, "secret") is None
+    assert pools.lend(target, "secret", HERE.address) is None
     pool.idle = 1
-    for other, password in (
-        (target, "another"),
-        (replace(target, database="reports"), "secret"),
-        (replace(target, login="someone_else"), "secret"),
-        (replace(target, org="globex"), "secret"),
+    for other, password, address in (
+        (target, "another", HERE.address),
+        (replace(target, database="reports"), "secret", HERE.address),
+        (replace(target, login="someone_else"), "secret", HERE.address),
+        (replace(target, org="globex"), "secret", HERE.address),
+        # The check vetted another address than the pool's, though the host still
+        # resolves to the pool's too.
+        (target, "secret", ROTATED.address),
     ):
-        assert pools.lend(other, password) is None
-    held = pools.lend(target, "secret")
-    assert held is not None and held.pool is pool and held.users == 1
+        assert pools.lend(other, password, address) is None
+    held = pools.lend(target, "secret", HERE.address)
+    assert held is not None and held.client.pool is pool and held.users == 1
     pools.release(held)

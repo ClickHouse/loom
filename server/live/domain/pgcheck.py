@@ -2,21 +2,26 @@
 its subject naming what failed and its fix the statements the owner runs, each name in
 them quoted as a Postgres identifier.
 
-The statements read the catalog as the candidate role, inside one read-only transaction:
-`$1` is the login and `$2` the registered `schema.table` names. A privilege the role holds
-through `PUBLIC` or another role still names the table or object it reaches.
+The statements read the catalog as the candidate role, inside one read-only transaction.
+A privilege the role holds through `PUBLIC` or another role still names the table or
+object it reaches. The role's read-only default and statement timeout are read from the
+settings stored for it and its database, which every new login applies, never from the
+session: a pooled connection keeps the values of its own login.
 
 No I/O.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
 from server.live.domain import checks
 from server.live.domain.checks import PG_CONNECTION_LIMIT_MAX, CheckCode, CheckResult
+
+Rows = Sequence[Mapping[str, Any]]
 
 # A subject names this many entries, then how many more there are.
 _SUBJECT_ENTRIES: Final = 10
@@ -32,8 +37,25 @@ COLUMNS_READ_MAX: Final = 20_000
 _UNREAD: Final = "the catalog could not be read"
 # The connection limit a fix sets: half the most allowed, so the owner has room.
 _FIX_CONNECTION_LIMIT: Final = 16
-# Where a statement timeout counts as the role's own: a role, database or both setting.
-_ROLE_SOURCES: Final = frozenset({"user", "database", "database user"})
+# The settings items 4 and 11 judge.
+_READ_ONLY: Final = "default_transaction_read_only"
+_TIMEOUT: Final = "statement_timeout"
+SETTINGS: Final = (_READ_ONLY, _TIMEOUT)
+# Postgres's time units for a setting kept in milliseconds, largest first.
+_TIME_UNITS: Final = {
+    "d": 86_400_000.0,
+    "h": 3_600_000.0,
+    "min": 60_000.0,
+    "s": 1000.0,
+    "ms": 1.0,
+    "us": 1.0 / 1000,
+}
+# A stored duration: a decimal number, then its unit, if any. An integer with a leading
+# zero, which Postgres reads in octal, does not match.
+_DURATION: Final = re.compile(
+    r"\s*((?:0|[1-9][0-9]*)(?:\.[0-9]*)?(?:[eE][-+]?[0-9]+)?|\.[0-9]+(?:[eE][-+]?[0-9]+)?)"
+    r"\s*([a-z]*)\s*"
+)
 # The attributes that bypass privileges, as `pg_roles` and `ALTER ROLE` name them.
 _ATTRIBUTES: Final = (
     ("rolsuper", "SUPERUSER"),
@@ -85,11 +107,18 @@ _RELKINDS: Final = {
     "f": "foreign table",
 }
 
-READ_ONLY_SQL: Final = (
-    "SELECT setting = 'on' AS ok FROM pg_settings WHERE name = 'default_transaction_read_only'"
-)
-TIMEOUT_SQL: Final = (
-    "SELECT setting::bigint AS ms, source FROM pg_settings WHERE name = 'statement_timeout'"
+# The settings named in `$1` stored for the login in this database, for the login, and
+# for this database, in that order: the order in which the first wins when a login applies
+# them.
+SETTINGS_SQL: Final = (
+    "SELECT split_part(c, '=', 1) AS name, substr(c, strpos(c, '=') + 1) AS value, "
+    "s.setrole <> 0 AS for_role, s.setdatabase <> 0 AS in_database "
+    "FROM pg_db_role_setting s CROSS JOIN unnest(s.setconfig) AS c "
+    "WHERE s.setrole IN (0, (SELECT oid FROM pg_roles WHERE rolname = current_user)) "
+    "AND s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname = current_database())) "
+    "AND (s.setrole <> 0 OR s.setdatabase <> 0) "
+    "AND split_part(c, '=', 1) = ANY($1::text[]) "
+    "ORDER BY s.setrole = 0, s.setdatabase = 0"
 )
 ROLE_SQL: Final = (
     "SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolreplication, rolconnlimit "
@@ -206,6 +235,46 @@ def _result(code: CheckCode, ok: bool, *, subject: str = "", fix: str = "") -> C
     return checks.result(code, False, engine="postgres", subject=subject, fix=fix)
 
 
+def is_on(value: str) -> bool:
+    """Whether Postgres reads a stored boolean setting as true: `on`, `1`, or `true` or
+    `yes` or a prefix of either, in any case."""
+    v = value.lower()
+    return v in ("on", "1") or (v != "" and ("true".startswith(v) or "yes".startswith(v)))
+
+
+def duration_ms(value: str) -> int | None:
+    """A stored duration setting in whole milliseconds, as Postgres reads it: a number of
+    milliseconds, or of a unit, rounded to the next smaller unit, then to the millisecond.
+    None for text this does not read (a hexadecimal or octal number)."""
+    m = _DURATION.fullmatch(value)
+    if m is None or m[2] not in (*_TIME_UNITS, ""):
+        return None
+    ms = float(m[1])
+    if m[2]:
+        sizes = list(_TIME_UNITS.values())
+        size = _TIME_UNITS[m[2]]
+        ms *= size
+        if finer := sizes[sizes.index(size) + 1 :]:
+            ms = round(ms / finer[0]) * finer[0]
+    return round(ms)
+
+
+def _where(row: Mapping[str, Any]) -> str:
+    """What a stored setting is set for, as `ALTER ROLE` and `ALTER DATABASE` set it."""
+    if row["for_role"] and row["in_database"]:
+        return "role in database"
+    return "role" if row["for_role"] else "database"
+
+
+def stored_settings(rows: Rows) -> dict[str, tuple[str, str]]:
+    """Each setting `SETTINGS_SQL` read: (its value, what it is set for), the most specific
+    one, which a new login applies."""
+    found: dict[str, tuple[str, str]] = {}
+    for r in rows:
+        found.setdefault(str(r["name"]), (str(r["value"]), _where(r)))
+    return found
+
+
 def read_only_default(on: bool, login: str) -> CheckResult:
     """Item 4: the role's transactions are read-only unless a session asks otherwise."""
     fix = f"ALTER ROLE {pg_ident(login)} SET default_transaction_read_only = on;"
@@ -292,14 +361,22 @@ def other_hosts(rows: Sequence[Mapping[str, Any]], login: str) -> CheckResult:
     )
 
 
-def statement_timeout(ms: int, source: str, login: str, *, max_execution_s: float) -> CheckResult:
-    """Item 11: the role's own statement timeout, set for the role or the database, is
-    above zero and at most the live source's `max_execution_s`."""
+def statement_timeout(
+    stored: tuple[str, str] | None, login: str, *, max_execution_s: float
+) -> CheckResult:
+    """Item 11: the statement timeout stored for the role or the database ((value, what it
+    is set for); None when none is) is above zero and at most the live source's
+    `max_execution_s`. The subject never repeats the stored text."""
     most = int(max_execution_s * 1000)
-    ok = 0 < ms <= most and source in _ROLE_SOURCES
+    ms = duration_ms(stored[0]) if stored is not None else None
+    ok = ms is not None and 0 < ms <= most
+    if stored is None:
+        subject = "not set"
+    else:
+        subject = f"{'unreadable' if ms is None else f'{ms} ms'} ({stored[1]})"
     value = f"{most // 1000}s" if most % 1000 == 0 else f"{most}ms"
     fix = f"ALTER ROLE {pg_ident(login)} SET statement_timeout = '{value}';"
-    return _result("pg_statement_timeout", ok, subject=f"{ms} ms ({source})", fix=fix)
+    return _result("pg_statement_timeout", ok, subject=subject, fix=fix)
 
 
 def connection_limit(limit: int, login: str) -> CheckResult:
@@ -358,16 +435,12 @@ def objects_result(
     return result, described
 
 
-Rows = Sequence[Mapping[str, Any]]
-
-
 @dataclass(frozen=True, slots=True)
 class Catalog:
     """What the checklist's statements read as the candidate role: one row, or the rows,
     of each; None for a statement that failed."""
 
-    timeout: Mapping[str, Any] | None
-    read_only: Mapping[str, Any] | None
+    settings: Rows | None
     role: Mapping[str, Any] | None
     listed: Rows | None
     writes: Rows | None
@@ -389,9 +462,10 @@ def judge(
     JSON ("[]" when the tables could not be read). An item whose statement failed fails
     with its fixed subject."""
     role = c.role
+    stored = stored_settings(c.settings) if c.settings is not None else None
     found = [
-        read_only_default(bool(c.read_only["ok"]), login)
-        if c.read_only is not None
+        read_only_default(is_on(stored.get(_READ_ONLY, ("", ""))[0]), login)
+        if stored is not None
         else _unread("pg_read_only_default"),
         role_attributes(role, login) if role is not None else _unread("pg_role_attributes"),
         listed_roles([str(r["rolname"]) for r in c.listed], login)
@@ -405,10 +479,8 @@ def judge(
         else _unread("pg_select_outside_objects"),
         schema_create(c.creates, login) if c.creates is not None else _unread("pg_schema_create"),
         other_hosts(c.hosts, login) if c.hosts is not None else _unread("pg_other_hosts"),
-        statement_timeout(
-            int(c.timeout["ms"]), str(c.timeout["source"]), login, max_execution_s=max_execution_s
-        )
-        if c.timeout is not None
+        statement_timeout(stored.get(_TIMEOUT), login, max_execution_s=max_execution_s)
+        if stored is not None
         else _unread("pg_statement_timeout"),
         connection_limit(int(role["rolconnlimit"]), login)
         if role is not None

@@ -28,10 +28,21 @@ def _role(**held: bool | int) -> dict[str, Any]:
     }
 
 
+def _setting(name: str, value: str, *, for_role: bool = True, in_database: bool = False) -> Any:
+    """A row of `SETTINGS_SQL`: a setting stored for the role, the database, or both."""
+    return {"name": name, "value": value, "for_role": for_role, "in_database": in_database}
+
+
+# A role stored read-only by default, with a 30 s statement timeout.
+_SETTINGS = [
+    _setting("statement_timeout", "30s"),
+    _setting("default_transaction_read_only", "on"),
+]
+
+
 def _catalog(**kw: Any) -> pgcheck.Catalog:
     fields: dict[str, Any] = {
-        "timeout": {"ms": 30_000, "source": "user"},
-        "read_only": {"ok": True},
+        "settings": _SETTINGS,
         "role": _role(),
         "listed": [],
         "writes": [],
@@ -87,7 +98,7 @@ def test_a_read_only_role_passes_items_4_to_13_in_order() -> None:
     ("kw", "item", "sentence", "subject", "statement"),
     [
         (
-            {"read_only": {"ok": False}},
+            {"settings": [_setting("statement_timeout", "30s")]},
             4,
             "The role's transactions are not read-only by default.",
             "",
@@ -163,11 +174,11 @@ def test_a_read_only_role_passes_items_4_to_13_in_order() -> None:
             'REVOKE USAGE ON FOREIGN SERVER "other" FROM PUBLIC, "loom_reader";',
         ),
         (
-            {"timeout": {"ms": 0, "source": "default"}},
+            {"settings": [_setting("default_transaction_read_only", "on")]},
             11,
             "The role has no statement timeout at or below the live source's maximum execution "
             "time.",
-            "0 ms (default)",
+            "not set",
             "ALTER ROLE \"loom_reader\" SET statement_timeout = '60s';",
         ),
         (
@@ -216,26 +227,104 @@ def test_a_connection_limit_of_1_to_32_passes(limit: int) -> None:
 
 
 @pytest.mark.parametrize(
-    ("ms", "source", "ok"),
+    ("stored", "ok", "subject"),
     [
-        (60_000, "user", True),
-        (1, "database", True),
-        (30_000, "database user", True),
-        (60_001, "user", False),
-        (30_000, "configuration file", False),
-        (30_000, "session", False),
+        (("60s", "role"), True, ""),
+        (("1", "database"), True, ""),
+        (("0.5min", "role in database"), True, ""),
+        (("60001", "role"), False, "60001 ms (role)"),
+        (("0", "role"), False, "0 ms (role)"),
+        (("0x10", "role"), False, "unreadable (role)"),
+        (None, False, "not set"),
     ],
 )
-def test_the_statement_timeout_is_the_role_s_own_and_within_the_bound(
-    ms: int, source: str, ok: bool
+def test_the_statement_timeout_is_the_stored_one_and_within_the_bound(
+    stored: tuple[str, str] | None, ok: bool, subject: str
 ) -> None:
-    found = pgcheck.statement_timeout(ms, source, LOGIN, max_execution_s=60)
-    assert found.ok is ok
+    found = pgcheck.statement_timeout(stored, LOGIN, max_execution_s=60)
+    assert (found.ok, found.subject) == (ok, subject)
 
 
 def test_a_fractional_bound_is_fixed_in_milliseconds() -> None:
-    found = pgcheck.statement_timeout(0, "default", LOGIN, max_execution_s=2.5)
+    found = pgcheck.statement_timeout(None, LOGIN, max_execution_s=2.5)
     assert found.fix == "ALTER ROLE \"loom_reader\" SET statement_timeout = '2500ms';"
+
+
+def test_the_most_specific_stored_setting_is_judged() -> None:
+    """A login applies the setting stored for the role in its database over the role's,
+    and the role's over the database's, in `SETTINGS_SQL`'s order."""
+    in_database = _setting("statement_timeout", "0", in_database=True)
+    database = _setting("default_transaction_read_only", "on", for_role=False, in_database=True)
+    rows = [
+        in_database,
+        _setting("statement_timeout", "30s"),
+        _setting("default_transaction_read_only", "off"),
+        database,
+    ]
+    assert pgcheck.stored_settings(rows) == {
+        "statement_timeout": ("0", "role in database"),
+        "default_transaction_read_only": ("off", "role"),
+    }
+    failing = {i["code"]: i["subject"] for i in _judged(settings=rows) if not i["ok"]}
+    assert failing == {
+        "pg_read_only_default": "",
+        "pg_statement_timeout": "0 ms (role in database)",
+    }
+
+
+def test_settings_that_could_not_be_read_fail_items_4_and_11_as_unread() -> None:
+    failing = {i["code"]: i["subject"] for i in _judged(settings=None) if not i["ok"]}
+    assert failing == {
+        "pg_read_only_default": "the catalog could not be read",
+        "pg_statement_timeout": "the catalog could not be read",
+    }
+
+
+@pytest.mark.parametrize(
+    ("value", "ms"),
+    [
+        ("30s", 30_000),
+        ("30000", 30_000),
+        (" 10 min ", 600_000),
+        ("1.5h", 5_400_000),
+        ("1d", 86_400_000),
+        (".5s", 500),
+        ("1e3", 1000),
+        # A fraction rounds to the next smaller unit, then to the millisecond, half to even.
+        ("0.0001min", 0),
+        ("1.0005s", 1000),
+        ("2.5", 2),
+        ("3.5ms", 4),
+        ("1500us", 2),
+        # Hexadecimal and octal, and a unit Postgres does not have.
+        ("0x10", None),
+        ("010", None),
+        ("10 sec", None),
+        ("", None),
+    ],
+)
+def test_a_stored_duration_reads_as_postgres_reads_it(value: str, ms: int | None) -> None:
+    assert pgcheck.duration_ms(value) == ms
+
+
+@pytest.mark.parametrize(
+    ("value", "on"),
+    [
+        ("on", True),
+        ("true", True),
+        ("TRUE", True),
+        ("t", True),
+        ("ye", True),
+        ("1", True),
+        ("off", False),
+        ("o", False),
+        ("false", False),
+        ("0", False),
+        ("", False),
+    ],
+)
+def test_a_stored_boolean_reads_as_postgres_reads_it(value: str, on: bool) -> None:
+    assert pgcheck.is_on(value) is on
 
 
 def test_identifiers_are_quoted_with_their_quotes_doubled() -> None:

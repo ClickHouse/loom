@@ -82,14 +82,14 @@ CONNECTIONS_IN_USE_RETRY_S: Final = 10
 
 class ConnectionsInUse(BackendUnavailableError):
     """The target refused a check's login because every connection the login may hold is
-    in use, and this process held none of them idle to run the check on: the check did
-    not run, which says nothing of the registration. Nothing was stored; resend once a
-    connection is free."""
+    in use, and the check either found none of them idle in this process to run on, or
+    passed on one, which proves no new login: no verdict on the registration. Nothing was
+    stored; resend once a connection is free."""
 
     def __init__(
         self,
         message: str = (
-            "The login's connection limit is in use, so the check did not run; nothing was "
+            "The login's connection limit is in use, so the check could not log in; nothing was "
             "stored. Try again shortly."
         ),
     ) -> None:

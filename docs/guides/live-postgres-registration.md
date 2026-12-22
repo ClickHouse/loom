@@ -44,15 +44,22 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
   free for a check's login: a rotate logs in with the new password, and no pooled
   connection can stand in for it. A call the limit refuses reads `skipped: budget`, and
   the source's breaker stays closed. A check whose login the limit refuses runs on an
-  idle connection of its process's pool for the same login and password, when the
-  process holds one. With none, the check does not run: an add, a rotate, an approval or
-  `live.source.check` answers 503 with `reason` `connections_in_use` and stores nothing,
-  and the scheduled check tries again on the worker's next pass.
-- Set `default_transaction_read_only` and `statement_timeout` on the role, or on the
-  database for the role (`ALTER ROLE ... IN DATABASE ...`). The timeout must be above 0 and
-  at most the source's `limits.max_execution_s`. A session can turn the read-only default
-  off: what refuses writes is the role's privileges and the `BEGIN READ ONLY` every call
-  runs in.
+  idle connection of its process's pool for the same login, password and address, when
+  the process holds one. That connection judges the role but not its login: a failing
+  item refuses as usual, a scheduled check keeps the login's last result and does not
+  renew the passing check, and an add or a rotate stores nothing and answers 503 with
+  `reason` `connections_in_use`. With no idle connection, the check does not run: an add,
+  a rotate, an approval or `live.source.check` answers 503 with `reason`
+  `connections_in_use` and stores nothing, and the scheduled check tries again on the
+  worker's next pass.
+- Set `default_transaction_read_only` and `statement_timeout` on the role, on the role in
+  the database (`ALTER ROLE ... IN DATABASE ...`) or on the database. The checklist reads
+  them from what is stored there, the most specific first, as every new login applies
+  them, so a default set only in the server's configuration does not count, and a change
+  counts at once, even for connections that logged in before it. The timeout must be
+  above 0 and at most the source's `limits.max_execution_s`. A session can turn the
+  read-only default off: what refuses writes is the role's privileges and the
+  `BEGIN READ ONLY` every call runs in.
 - The role holds none of `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` and
   `REPLICATION`, and is a member of none of `pg_read_server_files`,
   `pg_write_server_files`, `pg_execute_server_program`, `pg_read_all_data`,
@@ -69,9 +76,10 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 - An extension can open a connection to another server, which a read-only transaction
   does not bind: revoke `EXECUTE` on the `dblink` functions and `USAGE` on each foreign
   server from `PUBLIC` and from the role.
-- The server's own logs, `pg_stat_activity` and `pg_stat_statements` show Loom's
-  statements under `application_name` `loom-live`, with their parameters where the
-  server logs them.
+- The server's own logs (with `%a` in `log_line_prefix`) and `pg_stat_activity` name
+  Loom's sessions by `application_name` `loom-live`, the logs with the parameters where
+  the server logs them, and `pg_stat_statements` counts Loom's statements under the
+  role.
 
 ## Register the source
 
@@ -103,14 +111,14 @@ text is never shown or logged. The command prints each failing item as
 | 1 `host`                      | The host resolves to an address Loom may reach.                                                                                                                   | List a private host in `LOOM_LIVE_PRIVATE_HOSTS`.               |
 | 2 `tls`                       | `secure` is true unless the address is loopback.                                                                                                                  | Send `secure: true`.                                            |
 | 3 `login`                     | The server accepts the login over TLS with a certificate valid for the host; a refused login, a certificate and an unreachable host each read their own sentence. | Check the login, the password and the certificate.              |
-| 4 `pg_read_only_default`      | `default_transaction_read_only` is on.                                                                                                                            | `ALTER ROLE "<login>" SET default_transaction_read_only = on;`  |
+| 4 `pg_read_only_default`      | The `default_transaction_read_only` stored for the role or the database is on.                                                                                    | `ALTER ROLE "<login>" SET default_transaction_read_only = on;`  |
 | 5 `pg_role_attributes`        | The role holds no attribute that bypasses privileges.                                                                                                             | `ALTER ROLE "<login>" NOSUPERUSER ...;`                         |
 | 6 `pg_listed_roles`           | The role is a member of no role listed above and can switch to no other role.                                                                                     | `REVOKE <role> FROM "<login>";`                                 |
 | 7 `pg_write_privileges`       | The role holds no table privilege that writes, no column `INSERT`, `UPDATE` or `REFERENCES`, and no sequence `UPDATE`.                                            | `REVOKE <privilege> ON <table> FROM "<login>";`                 |
 | 8 `pg_select_outside_objects` | The role reads no table or column of a table outside `objects`.                                                                                                   | `REVOKE SELECT ON <table> FROM "<login>";`                      |
 | 9 `pg_schema_create`          | The role creates nothing, in any schema or in the database.                                                                                                       | `REVOKE CREATE ON SCHEMA <schema> FROM PUBLIC, "<login>";`      |
 | 10 `pg_other_hosts`           | The role can use no foreign server and run no `dblink` function.                                                                                                  | `REVOKE EXECUTE ON FUNCTION <function> FROM PUBLIC, "<login>";` |
-| 11 `pg_statement_timeout`     | The role's own `statement_timeout` is above 0 and at most `limits.max_execution_s`.                                                                               | `ALTER ROLE "<login>" SET statement_timeout = '60s';`           |
+| 11 `pg_statement_timeout`     | The `statement_timeout` stored for the role or the database is above 0 and at most `limits.max_execution_s`.                                                      | `ALTER ROLE "<login>" SET statement_timeout = '60s';`           |
 | 12 `pg_connection_limit`      | The role's connection limit is 1 to 32 (-1, none, fails); leave one connection beyond what every Loom process's pool may hold.                                    | `ALTER ROLE "<login>" CONNECTION LIMIT 16;`                     |
 | 13 `pg_objects`               | Each table in `objects` exists and the role reads it, or some of its columns.                                                                                     | `GRANT SELECT ON <table> TO "<login>";`                         |
 

@@ -3,9 +3,10 @@
 item stays as approval left it, a failed run keeps the passing check's time and the stored
 objects, tells the owners' inbox on every run and audits only the turn to refused, a run
 cut at its bound writes only when it ran, a Postgres login at its role's connection limit
-runs on an idle connection of this process's pool or writes nothing, a registration
-changed under the check, or removed before it, is left as it is, and under `enforce` no
-check runs before the process reads the approved live hosts."""
+judges the role on an idle connection of this process's pool, keeping the login's result
+and the passing check's time, or writes nothing, a registration changed under the check,
+or removed before it, is left as it is, and under `enforce` no check runs before the
+process reads the approved live hosts."""
 
 from __future__ import annotations
 
@@ -27,8 +28,14 @@ from server.live.domain.model import SourceRow
 from server.memory.app import reminders
 from server.settings import settings
 from server.tasks.app.inbox_notices import InboxNotice
-from tests.fixtures.live.postgres import IdlePool, hold_idle
-from tests.unit.test_live_sources import _GOLDEN, _T, Store, store  # noqa: F401 — fixture reuse
+from tests.fixtures.live.postgres import CatalogConnection, IdlePool, Script, hold_idle
+from tests.unit.test_live_sources import (  # noqa: F401 — fixture reuse
+    _GOLDEN,
+    _T,
+    PUBLIC,
+    Store,
+    store,
+)
 
 _STORED_OBJECTS = '[{"object": "db.events", "columns": []}]'
 _POSTGRES: dict[str, Any] = {
@@ -38,25 +45,23 @@ _POSTGRES: dict[str, Any] = {
     "database": "app",
     "objects": ["public.orders"],
 }
-# What a read-only role that reads public.orders alone shows the checklist.
-_PASSING = pgcheck.Catalog(
-    timeout={"ms": 30_000, "source": "user"},
-    read_only={"ok": True},
-    role={
-        "rolsuper": False,
-        "rolbypassrls": False,
-        "rolcreaterole": False,
-        "rolcreatedb": False,
-        "rolreplication": False,
-        "rolconnlimit": 8,
-    },
-    listed=[],
-    writes=[],
-    outside=[],
-    creates=[],
-    hosts=[],
-    tables=[{"schema": "public", "name": "orders", "kind": "r", "comment": None, "readable": True}],
-    columns=[
+# A read-only role that reads public.orders alone, as the checklist reads its catalog.
+_CATALOG: dict[str, list[dict[str, Any]]] = {
+    postgres._VERSION_SQL: [{"v": "18.1", "n": 180_000}],
+    pgcheck.ROLE_SQL: [
+        {
+            "rolsuper": False,
+            "rolbypassrls": False,
+            "rolcreaterole": False,
+            "rolcreatedb": False,
+            "rolreplication": False,
+            "rolconnlimit": 8,
+        }
+    ],
+    pgcheck.OBJECTS_SQL: [
+        {"schema": "public", "name": "orders", "kind": "r", "comment": None, "readable": True}
+    ],
+    pgcheck.COLUMNS_SQL: [
         {
             "schema": "public",
             "name": "orders",
@@ -66,7 +71,24 @@ _PASSING = pgcheck.Catalog(
             "primary_key": True,
         }
     ],
-)
+}
+
+
+def _stored(**settings: str) -> list[dict[str, Any]]:
+    """`SETTINGS_SQL`'s rows for settings stored on the role."""
+    return [
+        {"name": n, "value": v, "for_role": True, "in_database": False} for n, v in settings.items()
+    ]
+
+
+def _pooled(stored: list[dict[str, Any]]) -> CatalogConnection:
+    """An idle pooled connection of the role, whose session started read-only with a 30 s
+    statement timeout, while the role's stored settings are now `stored`."""
+    return CatalogConnection(
+        Script(),
+        answers={**_CATALOG, pgcheck.SETTINGS_SQL: stored},
+        session={"default_transaction_read_only": "on", "statement_timeout": "30000"},
+    )
 
 
 @dataclass
@@ -277,27 +299,48 @@ async def test_a_postgres_login_at_its_connection_limit_writes_nothing(
     assert failures == ["connections_in_use"]
 
 
-async def test_a_postgres_login_at_its_connection_limit_runs_on_an_idle_pooled_connection(
+async def _borrowed(
+    monkeypatch: pytest.MonkeyPatch, store: Store, con: CatalogConnection
+) -> IdlePool:
+    """A stored Postgres registration whose login its role's connection limit refuses,
+    and this process's pool for it holding `con` idle at the vetted address."""
+    monkeypatch.setattr(asyncpg, "connect", _busy)
+    pool = IdlePool(con)
+    await hold_idle(monkeypatch, SourceRow.of(_ready(store, **_POSTGRES)), pool, address=PUBLIC)
+    return pool
+
+
+async def test_a_postgres_role_is_judged_on_an_idle_pooled_connection_without_its_login(
     store: Store, told: Told, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """This process's pool for the login holds an idle connection: the check runs on it,
-    as a new login would, and the passing check is renewed."""
-    monkeypatch.setattr(asyncpg, "connect", _busy)
-    before = _ready(store, **_POSTGRES)
-    pool = IdlePool(object())
-    await hold_idle(monkeypatch, SourceRow.of(before), pool)
-    ran_on: list[Any] = []
-
-    async def catalog(con: Any, objects: list[str]) -> tuple[pgcheck.Catalog, str]:
-        ran_on.append(con)
-        return _PASSING, "18.1"
-
-    monkeypatch.setattr(postgres, "_catalog", catalog)
+    """The role is judged on the borrowed connection, but no new login is: the login keeps
+    its stored result and the passing check its time, while the run's time is written."""
+    con = _pooled(_stored(default_transaction_read_only="on", statement_timeout="30s"))
+    pool = await _borrowed(monkeypatch, store, con)
     row = await handlers.recheck("acme", "team", "events", notify=True)
     assert row is not None and row["check_state"] == "ready"
-    assert row["check_ok_at"] == row["checked_at"] > _T
-    assert ran_on == [pool.con] and pool.lent == ["acquire", "release"]
-    assert told == Told()
+    assert row["check_ok_at"] == _T and row["checked_at"] > _T
+    items = {i["code"]: (i["item"], i["ok"]) for i in json.loads(row["check_items"])}
+    assert items["login"] == (3, True) and items["pg_statement_timeout"] == (11, True)
+    assert pool.lent == ["acquire", "release"] and told == Told()
+
+
+async def test_a_pooled_connection_s_session_settings_do_not_judge_the_role(
+    store: Store, told: Told, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner removed the role's statement timeout after the pooled connection logged
+    in, which still runs under it: a new login would have none, so the role is refused, on
+    what is stored for it, not on the session."""
+    con = _pooled(_stored(default_transaction_read_only="on"))
+    await _borrowed(monkeypatch, store, con)
+    out = await handlers.handle_check(
+        LiveSourceCheckInput(org="acme", namespace="team", name="events")
+    )
+    assert out.check_state == "refused"
+    failing = [(c.code, c.subject) for c in out.checks or [] if not c.ok]
+    assert failing == [("pg_statement_timeout", "not set")]
+    assert not any("pg_settings" in c[1] for c in con.calls if c[0] == "fetch")
+    assert store.rows[-1]["check_ok_at"] == _T
 
 
 async def test_the_objects_are_read_at_most_max_in_flight_at_once(store: Store) -> None:

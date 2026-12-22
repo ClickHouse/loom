@@ -147,6 +147,23 @@ class FakeStatement:
 
 
 @dataclass
+class CatalogConnection(FakeConnection):
+    """A connection the checklist reads the catalog on: a statement answers the rows
+    `answers` holds for it, and none when it holds none, which passes an item that lists
+    what fails. A read of `pg_settings` answers the values its session started with,
+    `session`, as a pooled connection keeps them from its own login."""
+
+    answers: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    session: dict[str, str] = field(default_factory=dict)
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        self.calls.append(("fetch", sql))
+        if "pg_settings" in sql:
+            return [{"name": n, "setting": v, "source": "user"} for n, v in self.session.items()]
+        return self.answers.get(sql, [])
+
+
+@dataclass
 class FakePool:
     """A pool whose connections answer `script`; `acquire_error` is raised while one is
     acquired, before any statement."""

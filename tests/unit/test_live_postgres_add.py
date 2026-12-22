@@ -2,8 +2,9 @@
 """A Postgres registration through the add handler: the port defaults to 5432, the
 database is required, ClickHouse's own options are refused before any connection, a
 refusal names each failing item with what it found and the statement that fixes it, a
-login refused at the role's connection limit stores nothing and says so, and another
-database moves the source as another host does."""
+login refused at the role's connection limit, or a check passed on a pooled connection
+instead, stores nothing and says so, and another database moves the source as another
+host does."""
 
 from __future__ import annotations
 
@@ -139,9 +140,20 @@ async def test_a_login_at_the_connection_limit_stores_nothing_and_says_so(
     assert isinstance(e, BackendUnavailableError)
     assert (e.extra["reason"], e.extra["retry_after_s"]) == ("connections_in_use", 10)
     assert e.message == (
-        "The login's connection limit is in use, so the check did not run; nothing was "
+        "The login's connection limit is in use, so the check could not log in; nothing was "
         "stored. Try again shortly."
     )
+    assert store.rows == []
+
+
+async def test_a_check_passed_on_a_pooled_connection_stores_nothing(
+    store: Store, faked: Checklist
+) -> None:
+    """The role passed every item on a connection a pool's login opened, and no new login
+    proved the password: nothing is stored, as for a login the limit refused outright."""
+    faked.results = [checks.result("host", True), checks.result("tls", True)]
+    e = await _refusal(handlers.handle_add(LiveSourceAddInput(**_FIRST)))
+    assert isinstance(e, BackendUnavailableError) and e.extra["reason"] == "connections_in_use"
     assert store.rows == []
 
 

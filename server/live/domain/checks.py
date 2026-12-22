@@ -325,6 +325,15 @@ def merge_items(
     return sorted([*kept, *items_of(new, login=login)], key=lambda d: d["item"])
 
 
+def login_unjudged(results: Sequence[CheckResult]) -> bool:
+    """Whether a run reached the target but judged no login: it ran on a connection that
+    another login opened (a Postgres check refused at the role's connection limit runs on
+    a pooled one), which proves nothing of a new login."""
+    return any(r.code == "tls" and r.ok for r in results) and all(
+        r.code != "login" for r in results
+    )
+
+
 def registration_state(results: Sequence[CheckResult], *, spec_ready: bool) -> CheckState:
     """`refused` when any result fails; `ready` when every one passes, an approved spec
     holds (`spec_ready`) and its golden check passed; `pending` otherwise."""

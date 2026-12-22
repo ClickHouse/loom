@@ -153,7 +153,7 @@ async def _close_pools() -> None:
 
     pools, postgres._POOLS = postgres._POOLS, postgres._Pools()
     for held in pools._held.values():
-        held.pool.terminate()
+        held.client.pool.terminate()
 
 
 @pytest_asyncio.fixture

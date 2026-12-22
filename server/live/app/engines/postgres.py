@@ -12,15 +12,16 @@ that bypasses privileges, can write, reads a table that is not registered, creat
 objects, reaches other servers, or has no statement timeout or connection limit of its
 own.
 
-A pool is kept per (org, source id, generation) and process, at most `POOLS_MAX`, the
-least recently used retired. It connects to the address pinned when it was built and is
-kept while the host still resolves to it, so a resolver that rotates its answer moves no
-pool; a newer generation, or an address the host no longer resolves to, retires the
-older pool, which closes once the calls on it end. A pool opens connections as calls
-need them, up to the registration's `max_in_flight`, and closes one idle for `IDLE_S`.
-The role's connection limit bounds what every process's pool holds together: a call it
-refuses reads `skipped: budget`, which says nothing of the database's health, and a
-check it refuses borrows an idle connection of this process's pool for the same login.
+A pool is kept per (org, source id, generation, host) and process, at most `POOLS_MAX`,
+the least recently used retired (`pinned_clients`). It connects to the address pinned
+when it was built and is kept while the host still resolves to it, so a resolver that
+rotates its answer moves no pool; a newer generation, or an address the host no longer
+resolves to, retires the older pool, which closes once the calls on it end. A pool opens
+connections as calls need them, up to the registration's `max_in_flight`, and closes one
+idle for `IDLE_S`. The role's connection limit bounds what every process's pool holds
+together: a call it refuses reads `skipped: budget`, which says nothing of the database's
+health, and a check it refuses borrows an idle connection to the same address of this
+process's pool for the same login, which judges the role but not the login.
 
 The password is unsealed only to build a pool, which keeps it for its connections, or to
 open a checklist connection, and no statement, parameter or server message is logged or
@@ -37,7 +38,6 @@ import logging
 import re
 import ssl
 import time
-from collections import OrderedDict
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
@@ -48,12 +48,12 @@ import asyncpg
 from asyncpg.pgproto import types as pgtypes
 
 from server.clients import upstream_draw
-from server.core.background import TaskSet, retrieve_task
+from server.core.background import retrieve_task
 from server.core.datetimes import utc_now
 from server.core.secrets_at_rest import unseal
-from server.core.single_flight import SingleFlight
 from server.live.app import broker, checklist, registrations
 from server.live.app.checklist import GOLDEN_STATEMENT_S, Candidate
+from server.live.app.pinned_clients import Held, PinnedClients
 from server.live.app.registrations import Pinned
 from server.live.domain import checks, jsonrows, outcomes, pgcheck, schema_text, spec
 from server.live.domain.checks import CheckResult
@@ -175,84 +175,31 @@ async def _discard(con: asyncpg.Connection) -> None:
     await con.execute(_DISCARD)
 
 
-@dataclass(slots=True)
-class _Held:
+@dataclass(frozen=True, slots=True)
+class _Pool:
     pool: asyncpg.Pool
-    loop: asyncio.AbstractEventLoop
-    # The address the pool's connections go to.
-    address: str
-    # Whom they log in as (`_login_of`), and the password: a check refused at the role's
-    # connection limit borrows a connection only of a pool that logs in as it would.
+    # Whom its connections log in as (`_login_of`), and the password: a check refused at
+    # the role's connection limit borrows a connection only of a pool that logs in as it
+    # would.
     login: tuple[Any, ...]
     password: str = field(repr=False)
-    # The calls and checks on the pool now; a retired pool closes after the last.
-    users: int = 0
-    retired: bool = False
-    # Built for a caller of an older generation than one held: kept by no one but its
-    # users, and retired after the last.
-    stale: bool = False
-
-
-_Key = tuple[str, str, int]
 
 
 def _login_of(target: Candidate | SourceRow) -> tuple[Any, ...]:
     """Where, and as whom, a connection to `target` logs in."""
-    return (target.org, target.host, target.port, target.secure, target.database, target.login)
+    return (target.org, target.database, *checklist.target(target))
 
 
-class _Pools:
-    """One pool per (org, source id, generation), at most `POOLS_MAX`, the least recently
-    used retired. A pool connects to the address pinned when it was built and is kept
-    while the host still resolves to it (`Pinned.admits`); another address builds a new
-    pool. A newer generation of a source retires the older pools, and one built for an
-    older generation than one held serves only the callers that asked for it. A retired
-    pool closes once no call or check holds it. Building is shared per key and address,
-    and a failed build is not kept."""
+class _Pools(PinnedClients[_Pool]):
+    """One pool per (org, source id, generation, host), at most `POOLS_MAX`, kept while
+    the host still resolves to its address (`PinnedClients`)."""
+
+    close_task = "live.postgres.close"
 
     def __init__(self, max_pools: int = POOLS_MAX) -> None:
-        self._held: OrderedDict[_Key, _Held] = OrderedDict()
-        self._building: SingleFlight[tuple[str, str, int, str], _Held] = SingleFlight()
-        self._closing = TaskSet()
-        self._max = max_pools
+        super().__init__(max_pools)
 
-    async def get(self, row: SourceRow, pinned: Pinned) -> _Held:
-        """The pool of `row` at an address `pinned` admits, with one more user, counted in
-        the step that finds it live: one retired while its build was awaited is built
-        again, so `release` never meets a pool that closed under its user."""
-        key = (row.org, row.source_id, row.generation)
-        while True:
-            held = self._held.get(key)
-            if (
-                held is not None
-                and held.loop is asyncio.get_running_loop()
-                and pinned.admits(held.address)
-            ):
-                self._held.move_to_end(key)
-            else:
-                build = functools.partial(self._build, key, row, pinned)
-                held = await self._building.run((*key, pinned.address), build)
-            if not held.retired:
-                held.users += 1
-                return held
-
-    def lend(self, target: Candidate | SourceRow, password: str) -> _Held | None:
-        """A pool of this process with an idle connection that logs in as `target` does,
-        with `password`, the most recently used first, with one more user; None when no
-        pool does."""
-        login, loop = _login_of(target), asyncio.get_running_loop()
-        for held in reversed(self._held.values()):
-            if (
-                held.login == login
-                and held.loop is loop
-                and held.pool.get_idle_size() > 0
-                and hmac.compare_digest(held.password.encode(), password.encode())
-            ):
-                held.users += 1
-                return held
-        return None
-
-    async def _build(self, key: _Key, row: SourceRow, pinned: Pinned) -> _Held:
+    async def open(self, row: SourceRow, pinned: Pinned) -> _Pool:
         password = unseal(CREDENTIAL_PURPOSE, row.credential_enc)
         if not password:
             raise LegFailure("unavailable", "registration_refused", breaker=False)
@@ -264,43 +211,32 @@ class _Pools:
             reset=_discard,
             timeout=CONNECT_S,
         )
-        held = _Held(pool, asyncio.get_running_loop(), pinned.address, _login_of(row), password)
-        org, source_id, generation = key
-        if any(k[:2] == (org, source_id) and k[2] > generation for k in self._held):
-            held.stale = True
-            return held
-        # The source's other pools are of older generations, or of this one at an address
-        # the host no longer resolves to.
-        for k in [k for k in self._held if k[:2] == (org, source_id)]:
-            self.retire(self._held.pop(k))
-        self._held[key] = held
-        while len(self._held) > self._max:
-            self.retire(self._held.popitem(last=False)[1])
-        return held
+        return _Pool(pool, _login_of(row), password)
 
-    def retire(self, held: _Held) -> None:
-        held.retired = True
-        if held.users == 0:
-            self._close(held)
+    async def close(self, client: _Pool) -> None:
+        try:
+            await asyncio.wait_for(client.pool.close(), CLOSE_GRACE_S)
+        except Exception as e:  # noqa: BLE001 — a pool that does not close in time is terminated all the same
+            log.debug("live postgres pool close: %s", type(e).__name__)
+            client.pool.terminate()
 
-    def _close(self, held: _Held) -> None:
-        # A pool of another event loop (a test's, ended) cannot close here: dropped.
-        if held.loop is asyncio.get_running_loop():
-            self._closing.spawn(_close_pool(held.pool), name="live.postgres.close", detached=True)
+    def lend(
+        self, target: Candidate | SourceRow, password: str, address: str
+    ) -> Held[_Pool] | None:
+        """A pool of this process with an idle connection to `address` that logs in as
+        `target` does, with `password`, the most recently used first, with one more user;
+        None when no pool does."""
+        login = _login_of(target)
 
-    def release(self, held: _Held) -> None:
-        held.users -= 1
-        if held.users == 0 and (held.retired or held.stale):
-            # Retired, so a caller of the same build that resumes after this builds again.
-            self.retire(held)
+        def fits(held: Held[_Pool]) -> bool:
+            return (
+                held.address == address
+                and held.client.login == login
+                and held.client.pool.get_idle_size() > 0
+                and hmac.compare_digest(held.client.password.encode(), password.encode())
+            )
 
-
-async def _close_pool(pool: asyncpg.Pool) -> None:
-    try:
-        await asyncio.wait_for(pool.close(), CLOSE_GRACE_S)
-    except Exception as e:  # noqa: BLE001 — a pool that does not close in time is terminated all the same
-        log.debug("live postgres pool close: %s", type(e).__name__)
-        pool.terminate()
+        return self.take(fits)
 
 
 _POOLS = _Pools()
@@ -312,7 +248,7 @@ async def _pool(row: SourceRow, pinned: Pinned) -> AsyncIterator[asyncpg.Pool]:
     retired meanwhile closes after it."""
     held = await _POOLS.get(row, pinned)
     try:
-        yield held.pool
+        yield held.client.pool
     finally:
         _POOLS.release(held)
 
@@ -589,40 +525,43 @@ async def _close(con: asyncpg.Connection) -> None:
 
 
 async def _borrow(
-    stack: AsyncExitStack, target: Candidate | SourceRow, password: str
+    stack: AsyncExitStack, target: Candidate | SourceRow, password: str, address: str
 ) -> asyncpg.Connection:
-    """An idle connection of a pool this process holds for `target`'s login and
-    `password` (`_Pools.lend`), given back to the pool, which resets it, when `stack`
+    """An idle connection to `address` of a pool this process holds for `target`'s login
+    and `password` (`_Pools.lend`), given back to the pool, which resets it, when `stack`
     closes. Raises `ConnectionsInUse` when no pool has one."""
-    held = _POOLS.lend(target, password)
+    held = _POOLS.lend(target, password, address)
     if held is None:
         raise checklist.ConnectionsInUse()
     stack.callback(_POOLS.release, held)
     # An idle connection is taken as it is, with no new login.
-    con = await held.pool.acquire()
-    stack.push_async_callback(held.pool.release, con)
+    con = await held.client.pool.acquire()
+    stack.push_async_callback(held.client.pool.release, con)
     return con
 
 
 @asynccontextmanager
 async def _session(
     target: Candidate | SourceRow, host: str, address: str, password: str
-) -> AsyncIterator[asyncpg.Connection | str]:
+) -> AsyncIterator[tuple[asyncpg.Connection | str, bool]]:
     """A connection for a check, closed or given back to its pool after the block, or the
-    login's refusal in fixed words (`_connect`). A login the role's connection limit
-    refused borrows an idle connection of this process's pool for the same login instead
-    (`_borrow`): Loom's own pools are what fill that limit, and their connection reads
-    the catalog and runs a statement as a new login would. Raises `ConnectionsInUse`
-    when there is none."""
+    login's refusal in fixed words (`_connect`), and whether the connection is borrowed.
+    A login the role's connection limit refused borrows an idle connection to the same
+    address of this process's pool for the same login instead (`_borrow`): Loom's own
+    pools are what fill that limit. Such a connection reads the catalog, the role's stored
+    settings among it, as a new login would, but proves nothing of a new login: the role
+    may since have lost the right to log in, or its password may have changed. Raises
+    `ConnectionsInUse` when there is none."""
     async with AsyncExitStack() as stack:
+        borrowed = False
         try:
             con = await _connect(target, host, address, password)
         except checklist.ConnectionsInUse:
-            con = await _borrow(stack, target, password)
+            con, borrowed = await _borrow(stack, target, password, address), True
         else:
             if not isinstance(con, str):
                 stack.push_async_callback(_close, con)
-        yield con
+        yield con, borrowed
 
 
 async def _rows(con: asyncpg.Connection, sql: str, *args: Any) -> list[dict[str, Any]] | None:
@@ -644,18 +583,16 @@ def _first(rows: list[dict[str, Any]] | None) -> dict[str, Any] | None:
 
 async def _catalog(con: asyncpg.Connection, objects: list[str]) -> tuple[pgcheck.Catalog, str]:
     """What items 4 to 13 judge, read on the login's connection in one read-only
-    transaction that rolls back, and the server's version. The role's own statement
-    timeout is read before the checklist's bound replaces it."""
+    transaction that rolls back, under the checklist's statement bound, and the server's
+    version."""
     tr = con.transaction(readonly=True)
     await tr.start()
     try:
-        timeout = _first(await _rows(con, pgcheck.TIMEOUT_SQL))
         await _rows(con, _CHECK_TIMEOUT)
         version = _first(await _rows(con, _VERSION_SQL))
         number = int(version["n"]) if version else 0
         catalog = pgcheck.Catalog(
-            timeout=timeout,
-            read_only=_first(await _rows(con, pgcheck.READ_ONLY_SQL)),
+            settings=await _rows(con, pgcheck.SETTINGS_SQL, list(pgcheck.SETTINGS)),
             role=_first(await _rows(con, pgcheck.ROLE_SQL)),
             listed=await _rows(con, pgcheck.listed_roles_sql(number), list(pgcheck.LISTED_ROLES)),
             writes=await _rows(con, pgcheck.write_privileges_sql(number)),
@@ -675,25 +612,29 @@ async def check(
 ) -> tuple[list[CheckResult], str, str]:
     """The Postgres checklist before the golden check, items 1 to 13: (results, the
     server's version, the objects' description as JSON). Items 3 to 13 share one
-    connection (`_session`). A login refused at the role's connection limit, with no
-    idle connection of this process's pool to borrow, raises `ConnectionsInUse`: nothing
-    was judged. `principal` is unused: Postgres counts a role's statements, never a
-    principal's."""
+    connection (`_session`). A borrowed connection judges items 4 to 13 and leaves the
+    login (3) without a result, which no new login proved. A login refused at the role's
+    connection limit, with no idle connection of this process's pool to borrow, or a
+    borrowed connection that fails, raises `ConnectionsInUse`: nothing was judged.
+    `principal` is unused: Postgres counts a role's statements, never a principal's."""
     results, address = await checklist.reach(c)
     if not address:
         return results, "", "[]"
-    async with _session(c, c.host, address, password) as con:
+    async with _session(c, c.host, address, password) as (con, borrowed):
         if isinstance(con, str):
             return [*results, checks.result("login", False, detail=con)], "", "[]"
         try:
             catalog, version = await _catalog(con, list(c.objects))
         except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as e:
             log.info("live postgres checklist failed: %s", type(e).__name__)
+            if borrowed:
+                raise checklist.ConnectionsInUse() from None
             return [*results, checks.result("login", False, detail=checks.LOGIN_FAILED)], "", "[]"
     found, described = pgcheck.judge(
         catalog, login=c.login, objects=c.objects, max_execution_s=c.limits.max_execution_s
     )
-    return [*results, checks.result("login", True), *found], version, described
+    login = [] if borrowed else [checks.result("login", True)]
+    return [*results, *login, *found], version, described
 
 
 # ---- the spec and its golden check
@@ -753,7 +694,7 @@ async def check_spec(
         try:
             async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
                 session = _session(row, pinned.host, pinned.address, password)
-                con = await stack.enter_async_context(session)
+                con, _ = await stack.enter_async_context(session)
         except TimeoutError:
             return checks.result("login", False, detail=checks.LOGIN_UNREACHABLE)
         if isinstance(con, str):

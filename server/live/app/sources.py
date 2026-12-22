@@ -283,7 +283,8 @@ async def _checked(
 ) -> tuple[list[CheckResult], str, str]:
     """The adapter's checklist on `candidate` within `CHECKLIST_S`: (results, the target's
     version, the objects' description). A failing check or a run past the bound refuses,
-    with nothing stored."""
+    with nothing stored, and a passing run that judged no login, on a pooled connection,
+    answers `ConnectionsInUse`."""
     try:
         async with asyncio.timeout(CHECKLIST_S):
             results, version, objects_json = await a.checklist(
@@ -300,6 +301,9 @@ async def _checked(
             reason="checklist",
             checks=checks.items_of(results, login=candidate.login),
         )
+    if checks.login_unjudged(results):
+        # No new login proved the credential: nothing is stored on a pooled connection's word.
+        raise checklist.ConnectionsInUse()
     return results, version, objects_json
 
 
@@ -636,7 +640,9 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
     the registration behind the others due, and refuses with `check_timeout`. A run whose
     login the target refused at the login's connection limit, with no idle connection of
     this process's pool to run on, writes nothing and refuses with `ConnectionsInUse`: a
-    busy role is no verdict on the registration, and the next pass tries again. With
+    busy role is no verdict on the registration, and the next pass tries again. A run on
+    an idle pooled connection judges no login (`checks.login_unjudged`): the login keeps
+    its stored result and the passing check its time. With
     `notify`, every run that reads refused tells the owners (`notices.notify_owner`): the
     inbox keeps one notice per registration and UTC day, and the audit row and the metric
     count the turn to refused once. Under `enforce` with the implicit listing on it refuses
@@ -676,19 +682,20 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
             metrics.record_live_check_failure(reason=ran)
             raise _not_judged(ran, current)
         results, version, objects_json = ran
-        golden = [
+        unjudged = checks.login_unjudged(results)
+        kept = [
             r
             for r in checks.results_of(current.check_items, engine=current.engine)
-            if r.code == "golden"
+            if r.code == "golden" or (unjudged and r.code == "login")
         ]
-        results = checks.merge(golden, results)
+        results = checks.merge(kept, results)
         ok = all(r.ok for r in results)
         row = await registrations.write_next(
             current,
             started,
             actor=actor,
             checked_at=now,
-            check_ok_at=now if ok else current.check_ok_at,
+            check_ok_at=now if ok and not unjudged else current.check_ok_at,
             check_items=json.dumps(checks.items_of(results, login=current.login)),
             check_state=checks.registration_state(results, spec_ready=bool(current.active_spec)),
             objects_json=objects_json if ok else current.objects_json,
