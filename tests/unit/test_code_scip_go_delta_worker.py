@@ -3314,8 +3314,9 @@ async def test_a_go_pass_that_applies_nothing_claims_its_tiers_rows_before_its_m
     """A window that changes no Go file, whose only module fails to build, or whose module
     builds an empty delta (the changed file it answers for holds no compiler row, so the
     delta marks none) applies nothing, but the pass still writes and ends marks
-    (`_mark_unbuilt`, `_end_unbuilt`, `mark_uncovered`): it claims the tier's rows first,
-    so a batch of the entry waits from there to the move, and a batch that moved the
+    (`_mark_unbuilt`, `mark_uncovered`, and once its move lands `_end_unbuilt`): it claims
+    the tier's rows first, so a batch of the entry waits from there to its last mark, and
+    a batch that moved the
     watermark after the pass read it, before the window's read or during the build,
     supersedes the pass, which then changes no mark and keeps that watermark."""
     from server.code.app.index import entry_lock, scip_delta
@@ -3385,9 +3386,9 @@ async def test_a_go_pass_that_applies_nothing_claims_its_tiers_rows_before_its_m
         assert seen == [] and state[w.WATERMARK] == _B
         assert result.skipped and "moved while the pass built" in result.skipped[0]
     else:
-        unbuilt = {"module failed": "unbuilt marks", "module built": "ended marks"}.get(case)
-        first = [(unbuilt, False)] if unbuilt else []
-        assert seen == [*first, ("move's marks", False)] and state[w.WATERMARK] == _T
+        first = [("unbuilt marks", False)] if case == "module failed" else []
+        last = [("ended marks", False)] if case == "module built" else []
+        assert seen == [*first, ("move's marks", False), *last] and state[w.WATERMARK] == _T
     await a_batch_applies("after")
     assert seen[-1] == ("after", True)
 

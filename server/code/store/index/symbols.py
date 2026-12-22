@@ -678,25 +678,13 @@ class SymbolsMixin(CodeRepoBase):
         return rowed
 
     async def scip_marks_written_since(
-        self,
-        org: str,
-        ns: str,
-        tier: str,
-        version: int,
-        *,
-        limit: int,
-        after: str = "",
-        revision: str = "",
+        self, org: str, ns: str, tier: str, version: int, *, limit: int, after: str = ""
     ) -> list[str]:
-        """The paths whose `tier` mark (`SCIP_STALE_PREFIX`) is ended, or holds `revision`
-        where it is given, a build's mark for a row it did not compile (`REVISION_MARK`),
-        which a later move ends once the row holds the build's bytes again
-        (`scip_delta.end_tied_marks`), by a row written at `version` or later: the files an
-        uploaded batch, or a native pass, whose move did not follow its apply may have
-        ended the mark of without writing a compiler row, as an apply that finds a file's
-        rows unchanged and writes none again may (`scip_delta._apply_file`,
-        `entry_lock.mark_unmoved_rows`), or given such a mark of its own commit in place of
-        one, as a Go retry with nothing to build does (`scip_go_delta._end_unbuilt`). The
+        """The paths whose `tier` mark (`SCIP_STALE_PREFIX`) is ended, by a row written at
+        `version` or later: the files an uploaded batch, or a native pass, whose move did not
+        follow its apply may have ended the mark of without writing a compiler row, as an
+        apply that finds a file's rows unchanged and writes none again may
+        (`scip_delta._apply_file`, `entry_lock.mark_unmoved_rows`). The
         newest row of each mark is read (`FINAL`): a mark set since, or ended and set again,
         stands as it was written, with its own end. At most `limit`, in path order from past
         `after`: the last path of a full page is the next page's `after`."""
@@ -708,8 +696,7 @@ class SymbolsMixin(CodeRepoBase):
                     arrayStringConcat(arraySlice(splitByChar(':', state_key), 3), ':') AS path
                 FROM loom.code_index_state FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
-                  AND startsWith(state_key, {mark:String})
-                  AND state_value IN ('', {revision:String})
+                  AND startsWith(state_key, {mark:String}) AND state_value = ''
                   AND version >= {since:UInt64}
             )
             WHERE path > {after:String}
@@ -720,7 +707,6 @@ class SymbolsMixin(CodeRepoBase):
                 "org": org,
                 "ns": ns,
                 "mark": f"{SCIP_STALE_PREFIX}{tier}:",
-                "revision": revision,
                 "since": max(0, int(version)),
                 "after": after,
                 "limit": int(limit),
@@ -890,9 +876,8 @@ class SymbolsMixin(CodeRepoBase):
         tombstone, written at `since` or later, or whose mark of `tier` was ended by a row
         written then or later: of the files `entry_lock.mark_unmoved_rows` marks once a
         claim reads the apply its tier's `applying_key` names expired
-        (`scip_paths_written_since`, `scip_marks_written_since`), those asked, but one the
-        apply gave a build's mark, which reads stale by that mark. The paths and their marks
-        travel in statements that each fit one HTTP form field."""
+        (`scip_paths_written_since`, `scip_marks_written_since`), those asked. The paths
+        and their marks travel in statements that each fit one HTTP form field."""
         prefix = f"{SCIP_STALE_PREFIX}{tier}:"
         written: set[str] = set()
         groups = chunks_multi(

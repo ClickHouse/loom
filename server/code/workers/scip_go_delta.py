@@ -103,7 +103,6 @@ from server.code.app.index.entry_lock import (
     check_unmoved,
     claim_tier_rows,
     give_pass_apply_up,
-    name_pass_apply,
 )
 from server.code.app.index.gitrepo import (
     UNQUOTED_PATHS,
@@ -993,18 +992,21 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         return not await _kept_when_nothing_built(repo, cfg)
 
     async with _owing(repo, cfg, owing, scip_commit):  # the harness reads the checkout
-        broken, unreachable, held, still_failing, applied = await _build(
+        broken, unreachable, held, still_failing, applied, built = await _build(
             repo, cfg, checkout, dirs, answers, runs, target, shape, result
         )
     result.modules_skipped.extend(f"{cfg.namespace}: {line}" for line in broken + unreachable)
     await _retire(repo, cfg, target, unowned)
     owed = await _retire_owed(repo, cfg, kept, batch_commit, target)
     # Before the watermark: a pass stopped in between runs the window again, and each module
-    # it retried from its base, its marks ended under no move (`_end_unbuilt`); once the
-    # move lands, only the modules still failing stay owed.
+    # it retried runs again from its base, its unbuilt marks in force; once the move lands,
+    # those of each module a run built end (`_end_unbuilt`), and only the modules still
+    # failing stay owed.
     if (owing_retry := {**retry, **still_failing}) != retry:
         await repo.set_state(cfg.org, cfg.namespace, RETRY, json.dumps(owing_retry, sort_keys=True))
     await _move_watermark(repo, cfg, target, stamp, kept, owed, past)
+    for base, modules in built:
+        await _end_unbuilt(repo, cfg, dirs, base, target, modules)
     if owing_retry != still_failing:
         value = json.dumps(still_failing, sort_keys=True) if still_failing else ""
         await repo.set_state(cfg.org, cfg.namespace, RETRY, value)
@@ -1155,17 +1157,18 @@ async def _build(
     target: str,
     shape: dict[str, object],
     result: CodeScipGoDeltaResult,
-) -> tuple[list[str], list[str], list[str], dict[str, str], int]:
+) -> tuple[list[str], list[str], list[str], dict[str, str], int, list[tuple[str, set[str]]]]:
     """Run the harness once per base in `runs` and apply each module's delta, marking or
-    retiring the files a module built leaves out (`_apply_run`) and ending the unbuilt
-    marks of the modules each run built (`_end_unbuilt`), then mark the files of every
-    module no run built (`_mark_unbuilt`), which `_run_repo` needs written before the
+    retiring the files a module built leaves out (`_apply_run`), then mark the files of
+    every module no run built (`_mark_unbuilt`), which `_run_repo` needs written before the
     watermark. The checkout's modules (`dirs`) and each base's answered paths (`answers`,
     `_answers_of`) are read once a pass. Returns
     the module failure lines (masked, or the failure a module's marker names when the
     output lost its line) that fail the tier, those whose dependency cannot be fetched
     here, a line per module of a held run (`refusal_held`), the modules to run again with
-    the base each ran from (their dirs as printed), and the number of deltas applied."""
+    the base each ran from (their dirs as printed), the number of deltas applied, and
+    each run's base with the modules it built, whose unbuilt marks from that base
+    `_run_repo` ends once its move lands (`_end_unbuilt`)."""
     failed: list[str] = []
     unreachable_lines: list[str] = []
     held: list[str] = []
@@ -1173,6 +1176,7 @@ async def _build(
     unfetched: dict[str, str] = {}
     # base -> the modules its run did not build: failed, unreachable, held (`_mark_unbuilt`)
     unbuilt: dict[str, set[str]] = {}
+    ended: list[tuple[str, set[str]]] = []  # each run's base and the modules it built
     applied = 0
     for base, modules in sorted(runs.items()):
         if modules and await refusal_held(repo, cfg, WATERMARK, base, target, result, shape):
@@ -1245,7 +1249,7 @@ async def _build(
                 not_built.add(m)
             if not_built:
                 unbuilt[base] = not_built
-            await _end_unbuilt(repo, cfg, dirs, base, target, (built & selected) - not_built)
+            ended.append((base, (built & selected) - not_built))
     # A failed or held module's record names the unreachable ones too: they run again
     # with it, so a retry that builds it alone cannot clear their note.
     if held or failed:
@@ -1253,7 +1257,7 @@ async def _build(
     for base, names in sorted(unbuilt.items()):
         reached = await _answers_of(answers, repo, cfg, checkout, (base, target), dirs)
         await _mark_unbuilt(repo, cfg, checkout, dirs, reached, base, names)
-    return sorted(failed), sorted(unreachable_lines), held, still_failing, applied
+    return sorted(failed), sorted(unreachable_lines), held, still_failing, applied, ended
 
 
 async def _apply_run(
@@ -1393,11 +1397,9 @@ async def _end_unbuilt(
     One whose fast-tier row holds other bytes (`uncovered_of`) is marked as a build marks
     a row it did not compile (`REVISION_MARK`), a mark the unbuilt one may have replaced.
     The pass claims the tier's rows first, also when the run applied nothing
-    (`claim_tier_rows`), and names its apply before it ends a mark, as a delta's apply
-    does (`name_pass_apply`): a run that found nothing to build applies none, and a move
-    that does not follow would leave the marks ended under a watermark that vouches for
-    none of the run's builds. The key it leaves has the next claim mark them again
-    (`mark_unmoved_rows`)."""
+    (`claim_tier_rows`). The pass ends them once its move lands (`_run_repo`): a run that
+    found nothing to build applies no delta, so a move that does not follow would leave
+    them ended under a watermark that vouches for none of the run's builds."""
     from server.code.app.index import scip_delta
 
     if not built:
@@ -1419,7 +1421,6 @@ async def _end_unbuilt(
             f"{SCIP_STALE_PREFIX}{PRODUCER}:{p}": REVISION_MARK + target if p in untied else ""
             for p in ended
         }
-        await name_pass_apply(repo, cfg.org, cfg.namespace, target)
         await repo.set_states(cfg.org, cfg.namespace, marks)
 
 

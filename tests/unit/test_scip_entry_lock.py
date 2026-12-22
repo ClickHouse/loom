@@ -1036,7 +1036,7 @@ class _Applying:
         return sorted(p for p in held if p > after)[:limit]
 
     async def scip_marks_written_since(
-        self, org: str, ns: str, tier: str, version: int, *, limit: int, after: str, revision: str
+        self, org: str, ns: str, tier: str, version: int, *, limit: int, after: str
     ) -> list[str]:
         held = (p for p, at in self.marks.items() if at >= version and tier == "typescript")
         return sorted(p for p in held if p > after)[:limit]

@@ -272,31 +272,24 @@ async def test_a_reverted_change_to_a_go_module_that_did_not_build_reads_fresh_a
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("untied", [False, True], ids=["ended", "untied"])
-async def test_a_retry_that_ends_a_mark_with_no_delta_and_whose_move_fails_leaves_the_file_stale(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, untied: bool
+async def test_a_retry_with_nothing_to_build_whose_move_fails_keeps_its_marks_and_its_retry(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """`3` reverts the change `a` failed on, and `a`'s run from `1` finds no Go change, so it
-    ends `a/x.go`'s mark with no delta, or, where the file's fast-tier row holds bytes `3`
-    lacks, puts a build's mark for a row it did not compile in its place. Its move then
-    fails: the watermark stays at `2`, and the retry key, which the move would have
-    cleared, still names `a`. The pass named its end of the mark under the tier's
-    `applying_key`, so the file reads stale until a pass recovers it. `4` puts `2`'s change
-    back, so the window from `2` holds no Go change: the next pass's claim marks the file
-    stale again, a mark the move's end of the marks of rows that hold a build's bytes again
-    leaves (`end_tied_marks`), and it runs `a` again from `1`, which fails as it did at
-    `2`, while the watermark moves to `4`. The clock margin is zero here, so the claim's
-    scan of the rows written since the key leaves `1`'s and `2`'s builds out."""
-    from server.code.app.index import scip_delta as delta_module
+    """`3` reverts the change `a` failed on, and `a`'s run from `1` finds no Go change. Its
+    move then fails: the watermark stays at `2`, and `a/x.go`'s unbuilt mark and the retry
+    key, which only a move that lands ends and clears, stand. `4` puts `2`'s change back,
+    so the window from `2` holds no Go change: the next pass runs `a` again from `1`, which
+    fails as it did at `2`, while the watermark moves to `4` with the file stale. `5`
+    reverts the change once more: `a`'s run from `1` finds nothing to build, its move
+    lands, and the file reads current, its retry cleared."""
     from server.code.app.index.entry_lock import tier_rows
-    from server.code.domain.index import compiler_tiers
 
-    monkeypatch.setattr(compiler_tiers, "CLOCK_MARGIN_S", 0)
     org, ns = unique_org("scip-go-unmoved-end"), "code-go-unmoved-end"
     repo, cfg, _ = await _go_partial_run(ch_client, monkeypatch, tmp_path, org, ns)
-    c4 = "4" * 40
-    monkeypatch.setitem(_WINDOWS, (C2, c4), [])
-    monkeypatch.setitem(_WINDOWS, (C1, c4), [GO_A, GO_B])
+    c4, c5 = "4" * 40, "5" * 40
+    windows = {(C2, c4): [], (C1, c4): [GO_A, GO_B], (c4, c5): [GO_A], (C1, c5): [GO_B]}
+    for window, changed in windows.items():
+        monkeypatch.setitem(_WINDOWS, window, changed)
     key = go_worker.WATERMARK
     owed = json.dumps({"a": C1})
 
@@ -305,31 +298,26 @@ async def test_a_retry_that_ends_a_mark_with_no_delta_and_whose_move_fails_leave
         async with tier_rows(key, org, ns):  # as `run_tier` runs each entry
             return await go_worker._run_repo(repo, cfg, go_worker.CodeScipGoDeltaResult())
 
-    async def uncovered(repo: Any, org: str, ns: str, commit: str, paths: Any, **_: Any):
-        return {p for p in paths if p == GO_A} if untied and commit == C3 else set()
-
-    async def tied(repo: Any, org: str, ns: str, held: dict[str, str]) -> set[str]:
-        return set(held)  # each build's mark reads as its row holding the build's bytes
-
     _fast_tier_writes(ch_client, org, ns, [GO_A], _ago(30))  # the revert rewrites the file
     with monkeypatch.context() as patch:
-        patch.setattr(delta_module, "uncovered_of", uncovered)
         patch.setattr(go_worker, "_move_watermark", AsyncMock(side_effect=TimeoutError("move")))
         with pytest.raises(TimeoutError):
             await native_pass(C3)
     assert await repo.get_state(org, ns, key) == C2
     assert await repo.get_state(org, ns, f"{key}_retry") == owed
-    assert await repo.get_state(org, ns, f"{key}_applying") == f"pass:{C3}"
+    assert await repo.scip_stale_marks(org, ns, "go", value=f"unbuilt:{C1}") == {GO_A}
     assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == {GO_A}
     _fast_tier_writes(ch_client, org, ns, [GO_A], _ago(20))  # `4` writes `2`'s bytes again
-    monkeypatch.setattr(delta_module, "_tied", tied)
     with pytest.raises(TierDegraded):
         await native_pass(c4)
     assert await repo.get_state(org, ns, key) == c4
     assert await repo.get_state(org, ns, f"{key}_retry") == owed
-    assert await repo.get_state(org, ns, f"{key}_applying") == ""
-    assert await repo.scip_stale_marks(org, ns, "go", value=C3) == {GO_A}
     assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == {GO_A}
+    _fast_tier_writes(ch_client, org, ns, [GO_A], _ago(10))  # `5` reverts it again
+    assert await native_pass(c5)
+    assert await repo.get_state(org, ns, key) == c5
+    assert await repo.get_state(org, ns, f"{key}_retry") == ""
+    assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == set()
 
 
 @pytest.mark.asyncio
@@ -516,11 +504,9 @@ async def test_the_marks_ended_since_a_version_are_read_and_a_mark_in_force_is_n
     ch_client: Any,
 ) -> None:
     """A tier's mark whose newest row ended it at the version or past it counts its file, in
-    path order from past `after`, and so does one that holds the build's mark asked for
-    (`revision`); one ended before, one set since (a Go module's `unbuilt:` mark, or a
-    build's mark of another commit), one ended and set again since, and another tier's do
-    not, so the unmoved apply's scan leaves those as they were written
-    (`mark_unmoved_rows`)."""
+    path order from past `after`; one ended before, one set since (a Go module's
+    `unbuilt:` mark), one ended and set again since, and another tier's do not, so the
+    unmoved apply's scan leaves those as they were written (`mark_unmoved_rows`)."""
     org, ns = unique_org("scip-marks-since"), "code-marks-since"
     repo = await _repo()
     since = 10**18
@@ -532,8 +518,6 @@ async def test_the_marks_ended_since_a_version_are_read_and_a_mark_in_force_is_n
         ("go", "e.go", "", since + 1),
         ("typescript", "f.ts", "", since + 1),
         ("go", "dir:x.go", "", since + 1),  # a path holding ':'
-        ("go", "f.go", f"revision:{'a' * 40}", since + 1),  # the build's mark asked for
-        ("go", "g.go", f"revision:{'b' * 40}", since + 1),  # another build's
     ]
     again = [("go", "e.go", "b" * 40, since + 3)]  # ended, then set again since
     for written in (rows, again):  # two parts, as two writes leave them before a merge
@@ -543,14 +527,10 @@ async def test_the_marks_ended_since_a_version_are_read_and_a_mark_in_force_is_n
             column_names=["org", "namespace", "state_key", "state_value", "version"],
         )
 
-    async def page(after: str = "", limit: int = 2, revision: str = "") -> list[str]:
-        return await repo.scip_marks_written_since(
-            org, ns, "go", since, limit=limit, after=after, revision=revision
-        )
+    async def page(after: str = "", limit: int = 2) -> list[str]:
+        return await repo.scip_marks_written_since(org, ns, "go", since, limit=limit, after=after)
 
     assert [await page(), await page("b.go")] == [["a.go", "b.go"], ["dir:x.go"]]
-    asked = f"revision:{'a' * 40}"
-    assert await page("b.go", revision=asked) == ["dir:x.go", "f.go"]
 
 
 @pytest.mark.asyncio
