@@ -82,6 +82,47 @@ async def test_hybrid_search_emits_canonical_filters() -> None:
 
 
 @pytest.mark.asyncio
+async def test_scan_breaks_distance_ties_by_chunk_key_before_fusion() -> None:
+    ch = StubCH()
+    near = dict(_row(), source_uri="z", distance=0.1)
+    first = dict(_row(), source_uri="a")
+    second = dict(_row(), source_uri="b")
+    ch.query_all_returns.extend([[near, first, second], [near, second, first]])
+
+    for _ in range(2):
+        hits = await hybrid_search(_q(), ch=ch)
+        assert [hit.source_uri for hit in hits] == ["z", "a", "b"]
+
+
+@pytest.mark.asyncio
+async def test_scan_orders_a_tie_across_the_limit_before_taking_the_page() -> None:
+    ch = StubCH()
+    near = dict(_row(), source_uri="z", distance=0.1)
+    first = dict(_row(), source_uri="a")
+    second = dict(_row(), source_uri="b")
+    third = dict(_row(), source_uri="c")
+    ch.query_all_returns.extend([[near, third, second], [near, first]])
+
+    hits = await hybrid_search(_q(top_k=2, tags=["policy"]), ch=ch)
+
+    assert [hit.source_uri for hit in hits] == ["z", "a"]
+    (scan, wider), (exact, params) = ch.query_all_calls
+    assert wider == dict(params, top_k=3) and params["top_k"] == 2
+    assert scan.split("ORDER BY")[0] == exact.split("ORDER BY")[0]
+    assert "ORDER BY distance ASC, namespace, source_uri, chunk_idx, doc_version" in exact
+    assert "vector_search_use_quantized_codes" not in exact
+
+
+@pytest.mark.asyncio
+async def test_scan_discards_the_extra_row_without_reading_again_at_a_clear_cut() -> None:
+    ch = StubCH()
+    ch.query_all_returns.append([_row(), dict(_row(), source_uri="far", distance=0.5)])
+    hits = await hybrid_search(_q(top_k=1), ch=ch)
+    assert [hit.source_uri for hit in hits] == ["kb://policy.md"]
+    assert len(ch.query_all_calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_tag_filter_applies_hasany() -> None:
     ch = StubCH()
     ch.query_all_returns.append([])

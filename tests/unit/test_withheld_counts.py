@@ -197,18 +197,24 @@ def _hit(uri: str, *, held: bool = False) -> dict[str, Any]:
     }
 
 
-async def test_the_vector_scan_counts_its_copies_under_a_tally(monkeypatch: Any) -> None:
+@pytest.mark.parametrize(("last_distance", "expected"), [(0.2, {"unverified_copy": 1}), (0.1, {})])
+async def test_the_vector_scan_counts_its_copies_under_a_tally(
+    monkeypatch: Any, last_distance: float, expected: dict[str, int]
+) -> None:
+    """A copy ahead of b counts. At equal distance the chunk key puts it after b."""
+
     async def withheld(org: str, namespaces: Any, *, ch: Any = None) -> Withheld:
         return HELD
 
     monkeypatch.setattr(copy_freshness, "withheld", withheld)
     ch = RecordingCH(strict=False).on(
-        "AS held", [_hit("a"), _hit(_copy(ONE, 1), held=True), _hit("b")]
+        "AS held",
+        [_hit("a"), _hit(_copy(ONE, 1), held=True), dict(_hit("b"), distance=last_distance)],
     )
     with coverage_tally.collect() as tally:
         hits = await search._scan(_query(), ch)
     assert [h.source_uri for h in hits] == ["a", "b"]
-    assert tally.counts() == {"unverified_copy": 1}
+    assert tally.counts() == expected
     [statement] = ch.calls
     assert "NOT (" not in statement.sql
 
