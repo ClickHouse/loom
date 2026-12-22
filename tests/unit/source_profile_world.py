@@ -1,6 +1,6 @@
 """A fake store for a source's link profile: the rules table's rows by version, the audit
-rows, and an open gate, a namespace admin and a free sources lease unless a test says
-otherwise."""
+rows, and an open gate, a namespace admin, a free sources lease and the source still
+registered unless a test says otherwise."""
 
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ class ProfileWorld:
         self.order: list[str] = []
         self.admin = True
         self.gate = True
+        self.removed = False
 
     def store(self, p: SourceProfile, version: int, extra: dict[str, Any] | None = None) -> None:
         """`p` stored at `version` by an earlier apply."""
@@ -91,6 +92,10 @@ class ProfileWorld:
         self.order.append("lease")
         yield
 
+    async def get_source(self, org: str, namespace: str, name: str, **_: Any) -> Any:
+        """The registry as a read under the lease finds it."""
+        return None if self.removed or name != SOURCE.name else SOURCE
+
 
 @pytest.fixture
 def profile_world(monkeypatch: pytest.MonkeyPatch) -> ProfileWorld:
@@ -107,5 +112,6 @@ def profile_world(monkeypatch: pytest.MonkeyPatch) -> ProfileWorld:
     monkeypatch.setattr(source_profile, "writer_actor", lambda: "ops@acme.com")
     monkeypatch.setattr(sources, "require_source_admin", w.require_admin)
     monkeypatch.setattr(sources, "sources_lease", w.lease)
+    monkeypatch.setattr(sources.store, "get_source", w.get_source)
     monkeypatch.setattr(item_links_write, "links_open", w.links_open)
     return w

@@ -9,9 +9,8 @@ export interface ProfileRuleKind {
   label: string;
   /** What the list is for, under its heading. */
   caption: string;
-  /** The rule a new one starts from, by kind. With more than one kind, "Add rule" is a menu
-   *  of them. */
-  templates: Readonly<Record<string, ProfileRule>>;
+  /** The rule a new one starts from. */
+  template: ProfileRule;
   summary(rule: ProfileRule): string;
 }
 
@@ -38,16 +37,14 @@ export const PROFILE_RULE_KINDS: readonly ProfileRuleKind[] = [
     key: "links",
     label: "Field rules",
     caption: "Metadata fields whose values are links to other items, people or entities.",
-    templates: {
-      field: { id: "fixed_by", field: "fixed_by", relation: "fixed_by", to: "address", template: "{value}" },
-    },
+    template: { id: "fixed_by", field: "fixed_by", relation: "fixed_by", to: "address", template: "{value}" },
     summary: linkSummary,
   },
   {
     key: "trust",
     label: "Trust",
     caption: "The origins whose links are strong; any other link is a lead.",
-    templates: { entry: { id: "own_fields", field: "fixed_by" } },
+    template: { id: "own_fields", field: "fixed_by" },
     summary: trustSummary,
   },
 ];

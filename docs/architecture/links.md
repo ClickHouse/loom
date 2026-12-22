@@ -505,9 +505,9 @@ A derive reads each written source item's stored row, never a fetch: its contrib
 text step over 16,384 characters runs off the event loop (`anchoring.off_loop`). Two are
 registered, both of the `links` class: field rules (`field:` asserters) and URLs in the
 text (`stated:`), as [profiles and trust](#profiles-and-trust) says. A derive also writes
-the item's lookup alias and its derivation record. The lookup alias maps the canonical form of the item's address to its stored address, so a link
-that names the canonical form finds a mirrored copy. A derive never fails the document
-write it follows: a failed wave is logged and counted (`loom.links.derive_deferred`),
+the item's lookup alias and its derivation record. The lookup alias maps the canonical
+form of the item's address to its stored address, so a link that names the canonical
+form finds a mirrored copy. A derive never fails the document write it follows: a failed wave is logged and counted (`loom.links.derive_deferred`),
 and its items' records read `pending`. The next sync turn the server runs for the source
 that wrote an item takes its `pending` record up again (`catch_up`, below): it derives a
 live item from its stored text and retracts a deleted one by its record. A source
@@ -746,26 +746,46 @@ the profile version and a digest per class it ran (`links=<16 hex>`, over the cl
 fields and `trust`). `behind` marks a copy whose record's digest differs from the stored
 profile's for the classes this build runs, so a profile change derives unchanged copies
 again from their stored text; a class another build runs is not compared, and a build
-that runs no class marks none behind. A profile that cannot be read fails the wave, as a
-failed derive does.
+that runs no class marks none behind. A profile row that does not decode, or a read of
+the profiles that fails, fails the wave, as a failed derive does; a store that cannot
+answer stops the turn's catch-up, and a row that does not decode defers that wave alone.
+
+A record a build before the profile writers wrote holds no digest, and the defaults'
+`links` digest is not empty, so the first turns after the upgrade mark every stored copy
+of a source whose turns compare their copies behind: each is derived again from its
+stored text, as a profile change derives it, at most 2,000 copies a turn
+(`CATCH_UP_WAVES` waves of `WAVE_MAX`). Each copy derived writes a new record version
+and the links its text states; a copy of a source whose turns compare no stored copies
+takes the defaults at its next write.
 
 **Preview.** A dry run (`source_profile.preview`) samples up to 400 of the source's
 stored addresses in a stable order (`cityHash64`), keeps the first 200 the caller reads,
 and runs the writer's plan on each with the candidate profile (`preview_plan`), writing
 nothing. It answers the rule changes by key, the sums over the sample, and up to 50 items
-with up to 20 added and removed links each.
+with up to 20 links of each side: `added` (a key the item does not hold), `changed` (a
+key it holds whose authority, trust entry or attributes the change rewrites, shown as
+it would be stored) and `removed`.
 
 **Moves.** When a sync finds an item at a new address, `record_move` writes, before the
 fetch, `moved` aliases from the old address and from each address the old one had moved
-from, under the item's new address, skipping any that already resolves to it; the
-writer is the old owner's lookup alias identity. A `moved` alias carries the new item's
-identity columns and goes with it.
+from, under the item's new address, skipping any that already resolves to it. The
+aliases carry the identity columns of the old copy's stored row, which the sync writes
+the new copy with, so a user's erasure selects them with the item. A new address with no
+live derivation record takes a `pending` one under the source's key before its aliases:
+until the fetch writes the item, the source's catch-up retracts them by it, as for any
+pending item with no stored row, and the source's removal retracts them with its other
+items; the next pass that meets the move writes them again.
 
 **Gate.** A profile write waits for the link writers' gate (`links_open`) and answers
 `rollout_incomplete` (503) before it, so every live replica's exclusion reader skips
 the profile rows; a refused profile on `knowledge.source.add` stores no source.
-A dry run writes nothing and runs before the gate. A build that predates `profile` names
-it and `dry_run` in `ignored_args` and changes nothing.
+A dry run writes nothing and runs before the gate. A build that predates `profile` writes
+nothing for a profile update: its transport refuses a dry run, whose `dry_run` it has no
+field for (422 `UNKNOWN_ARGUMENT`), and its handler reads an apply as an update that
+names no change (403 for a writer, 422 `BAD_CONFIG` for an administrator). On
+`knowledge.source.add` it stores the source without the profile and names `profile` in
+`ignored_args`.
+
 ## Reading links
 
 `knowledge.get` with `links` walks the served item's links, or those of the items it

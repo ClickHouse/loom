@@ -31,15 +31,12 @@ from server.knowledge.api.models_sources import (
     ProfileAnswer,
     ProfilePreview,
 )
-from server.knowledge.app import item_links_write
+from server.knowledge.app import copy_freshness, item_links_write
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain.addresses import strip_mirror
 from server.knowledge.domain.item_links import INVALIDS, REFUSALS, LinkAssertion, LiveRow
-from server.knowledge.domain.source_profile import (
-    ProfileUnreadable,
-    SourceProfile,
-    StoredProfile,
-)
+from server.knowledge.domain.source_profile import SourceProfile, StoredProfile
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import source_rules
@@ -99,10 +96,11 @@ async def read_profile_rows(
 async def for_sources(
     org: str, keys: Iterable[tuple[str, str]]
 ) -> dict[tuple[str, str], StoredProfile]:
-    """The stored profile of each (registration namespace, source name) of `keys`: one
-    statement per namespace, memoised in the bound sync pass. A key with no rows reads
-    the defaults. ProfileUnreadable for a read that failed or a row that does not
-    decode: nothing is derived under a profile that cannot be read."""
+    """The profile of each (registration namespace, source name) of `keys`: the one a
+    derive of its items applies and `behind` compares their records with. One statement
+    per namespace, memoised in the bound sync pass; a key with no rows reads the
+    defaults. ProfileUnreadable for a row that does not decode, so nothing is derived
+    under it; a failed read raises as the store raised it, so a retry may pass."""
     memo = _PASS.get()
     found: dict[tuple[str, str], StoredProfile] = {}
     missing: dict[str, list[str]] = {}
@@ -113,10 +111,7 @@ async def for_sources(
             missing.setdefault(ns, []).append(name)
     with query_tag("knowledge.source.profile"):
         for ns, names in missing.items():
-            try:
-                rows = await read_profile_rows(org, ns, names)
-            except Exception as e:  # an unread profile is an unreadable one: nothing derived
-                raise ProfileUnreadable(type(e).__name__) from e
+            rows = await read_profile_rows(org, ns, names)
             for name in names:
                 found[(ns, name)] = profiles.decode(rows.get(name, []))
                 if memo is not None:
@@ -125,14 +120,9 @@ async def for_sources(
 
 
 async def read(src: KnowledgeSource) -> StoredProfile:
-    """The source's stored profile, the defaults at version 0 while none is stored.
-    ProfileUnreadable as `for_sources` raises it."""
+    """The source's profile (`for_sources`), the defaults at version 0 while none is
+    stored."""
     return (await for_sources(src.org, [(src.namespace, src.name)]))[(src.namespace, src.name)]
-
-
-async def effective(src: KnowledgeSource) -> StoredProfile:
-    """The profile a derive of the source's items applies: its stored profile."""
-    return await read(src)
 
 
 # ---- checking ----
@@ -220,19 +210,24 @@ def _answer(stored: StoredProfile, p: SourceProfile, changed: bool) -> ProfileAn
 
 async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
     """Store `sent` merged over the source's profile, for a namespace admin, once every
-    live replica runs the link writers: under the sources lease, the audit row first (each
-    rule's kind, id, version, hash and length before and after; never a rule's text),
-    then the rows of the kinds this build runs at one version, the trust rows dropped
-    from the policy written removed. A merged profile equal to the stored one writes
-    nothing. Each item's links follow at the next sync pass, from its stored text."""
+    live replica runs the link writers: under the sources lease, the source read again
+    (a removed one is not found, one added again under its name is refused), the audit
+    row first (each rule's kind, id, version, hash and length before and after; never a
+    rule's text), then the rows of the kinds this build runs at one version, the trust
+    rows dropped from the policy written removed. A merged profile equal to the stored
+    one writes nothing. Each item's links follow at the next sync pass, from its stored
+    text."""
     # Imported here: the sources handlers import this module.
-    from server.knowledge.app.sources import require_source_admin, sources_lease
+    from server.knowledge.app import sources as source_ops
 
-    await require_source_admin(
+    await source_ops.require_source_admin(
         src.org, src.namespace, "a namespace administrator changes a source's profile"
     )
     await require_open()
-    async with sources_lease(src.org, src.namespace):
+    async with source_ops.sources_lease(src.org, src.namespace):
+        # A source removed while this waited for the lease has its profile rows dropped:
+        # none is written back for it, or for a later source of its name.
+        src = await source_ops._fresh_under_lease(src, "knowledge.source.update")
         with query_tag("knowledge.source.profile"):
             with sequential_reads():
                 rows = (await read_profile_rows(src.org, src.namespace, [src.name]))[src.name]
@@ -307,11 +302,12 @@ def _rows(
 
 async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
     """What storing `sent` merged over the source's profile would do, with nothing
-    written: the rule ids it adds, removes and changes, and
-    the links it would add and remove on up to PREVIEW_ITEMS stored items the caller may
-    read, drawn in a stable order from twice as many (`sample_source_uris`). An item the
-    caller may not read is neither listed nor counted. The update op's gate admits a
-    writer of the namespace: a writer previews what an admin applies."""
+    written: the rule ids it adds, removes and changes, and the links it would add,
+    rewrite (a new authority, trust entry or attributes) and remove on up to
+    PREVIEW_ITEMS stored items the caller may read, drawn in a stable order from twice as
+    many (`sample_source_uris`). An item the caller may not read is neither listed nor
+    counted. The update op's gate admits a writer of the namespace: a writer previews
+    what an admin applies."""
     with query_tag("knowledge.source.profile"):
         with sequential_reads():
             before = await read(src)
@@ -324,18 +320,9 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
         if namespace:
             for rows in await _readable(src, namespace):
                 p = await item_links_write.preview_plan(src.namespace, rows, stored)
-                titles = {r.source_uri: r.title for r in rows}
-                for o in p.owners:
-                    uri = o.entry.item.owner_uri
-                    sample.add(_shown_uri(src, uri), titles.get(uri, ""), o)
+                for row, o in zip(rows, p.owners, strict=True):
+                    sample.add(strip_mirror(row.source_uri, row.tags), row.title, o)
     return sample.answer(rules)
-
-
-def _shown_uri(src: KnowledgeSource, uri: str) -> str:
-    """A copy's address as its source names it: a mirrored copy's without its suffix."""
-    if src.access == domain.MIRRORED_ACCESS:
-        return uri.removesuffix(domain.mirror_uri_suffix(src.source_id))
-    return uri
 
 
 def _tag(src: KnowledgeSource) -> str:
@@ -345,14 +332,19 @@ def _tag(src: KnowledgeSource) -> str:
 
 
 async def _readable(src: KnowledgeSource, namespace: str) -> list[list[DocumentRow]]:
-    """The first PREVIEW_ITEMS stored items of the source the caller may read, in chunks,
-    by the one visibility check of a links read (`item_links_read.visible`): an ordinary
-    item by the caller's reach and labels, a mirrored copy by its access list."""
+    """The first PREVIEW_ITEMS stored items of the source the caller may read, in chunks:
+    those a read of the namespace serves (`copy_freshness.served`), by the one
+    visibility check of a links read (`item_links_read.visible`), an ordinary item by the
+    caller's reach and labels, a mirrored copy by its access list."""
     # Imported here: the links read reaches the source access module, whose write path
     # imports this one.
     from server.knowledge.app import item_links_read
 
-    uris = await sources_store.sample_source_uris(src.org, namespace, _tag(src), 2 * PREVIEW_ITEMS)
+    uris = await copy_freshness.served(
+        src.org,
+        namespace,
+        await sources_store.sample_source_uris(src.org, namespace, _tag(src), 2 * PREVIEW_ITEMS),
+    )
     if not uris:
         return []
     scope = await item_links_read.scope_for(src.org, src.namespace)
@@ -406,7 +398,10 @@ class _Sample:
     def add(self, uri: str, title: str, o: item_links_write.Owned) -> None:
         self.sampled += 1
         reasons = o.counts.reasons
-        added = [_link(w.assertion) for w in o.links.inserts]
+        added: list[PreviewLink] = []
+        changed: list[PreviewLink] = []  # kept, with a new authority, entry or attributes
+        for w in o.links.inserts:
+            (changed if w.key in o.rewrites else added).append(_link(w.assertion))
         removed = [_link(t) for t in o.links.tombstones]
         invalid = {r: n for r, n in reasons.items() if r in INVALIDS}
         dropped = {
@@ -416,28 +411,30 @@ class _Sample:
         }
         if o.counts.capped:
             dropped["capped"] = o.counts.capped
-        unchanged = max(0, o.kept - len(added))
+        unchanged = max(0, o.kept - len(added) - len(changed))
         self.totals.update(
             added=len(added),
+            changed=len(changed),
             removed=len(removed),
             unchanged=unchanged,
             refused=sum(o.counts.refused.values()),
             invalid=sum(invalid.values()),
             dropped=sum(dropped.values()),
-            items_changed=int(bool(added or removed)),
+            items_changed=int(bool(added or changed or removed)),
         )
-        if not (added or removed or o.counts.refused or invalid or dropped):
+        if not (added or changed or removed or o.counts.refused or invalid or dropped):
             return
         if len(self.items) == PREVIEW_LISTED:
             self.truncated = True
             return
-        if len(added) > PREVIEW_LINKS or len(removed) > PREVIEW_LINKS:
+        if max(len(added), len(changed), len(removed)) > PREVIEW_LINKS:
             self.truncated = True
         self.items.append(
             PreviewItem(
                 source_uri=uri,
                 title=title,
                 added=added[:PREVIEW_LINKS],
+                changed=changed[:PREVIEW_LINKS],
                 removed=removed[:PREVIEW_LINKS],
                 unchanged=unchanged,
                 refused=dict(o.counts.refused),
@@ -447,7 +444,16 @@ class _Sample:
         )
 
     def answer(self, rules: Mapping[str, profiles.RuleChanges]) -> ProfilePreview:
-        keys = ("items_changed", "added", "removed", "unchanged", "refused", "invalid", "dropped")
+        keys = (
+            "items_changed",
+            "added",
+            "changed",
+            "removed",
+            "unchanged",
+            "refused",
+            "invalid",
+            "dropped",
+        )
         return ProfilePreview(
             sampled=self.sampled,
             items=self.items,

@@ -64,8 +64,8 @@ def trust_row_id(entry_id: str) -> str:
 
 
 class ProfileUnreadable(Exception):
-    """A stored profile row that does not decode, or a profile read that failed: nothing
-    is derived under it."""
+    """A stored profile row that does not decode: nothing is derived under it, and a
+    retry reads the same row."""
 
 
 class LinkFieldRule(ClosedModel):

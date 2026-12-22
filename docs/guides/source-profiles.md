@@ -84,8 +84,9 @@ the entry says. The preview names the entry that made each link strong.
 
 A dry run checks the change and previews it on a stable sample of up to 200 of the
 source's stored items that you can read, with nothing written: the rule ids it adds,
-removes and changes, the links each item would gain and lose (up to 50 items and 20
-links a side), and the counts of what the registry refuses and what is dropped. A writer
+removes and changes, the links each item would gain, keep with a new authority, trust
+entry or attributes, and lose (up to 50 items and 20 links of each), and the counts of
+what the registry refuses and what is dropped. A writer
 of the namespace may preview a change, and a namespace administrator applies it. A
 refused rule names its place, such as `profile.links[1].relation`.
 
@@ -134,7 +135,13 @@ curl -s "$LOOM_URL/v1/knowledge.source.update" -H "Authorization: Bearer $LOOM_T
 
 The answer holds `preview`. The same call without `dry_run` answers `profile` with the
 stored version, its digest and whether it changed. A server that does not run profiles
-yet names `profile` in `ignored_args` and changes nothing.
+yet writes nothing for either call: it refuses the dry run with 422 `UNKNOWN_ARGUMENT`,
+naming `dry_run` and `profile` in `ignored_args`, and reads the apply as an update that
+names no change, which it refuses (403 for a writer, 422 `BAD_CONFIG` for an
+administrator). Such a server stores a source that `knowledge.source.add` registers
+without its profile and names `profile` in `ignored_args`;
+`loom knowledge source add --profile-file` then exits 1 with the command that sets the
+profile after the upgrade.
 
 ## Recipes
 

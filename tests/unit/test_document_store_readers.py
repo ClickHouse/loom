@@ -331,6 +331,7 @@ APPLIES = frozenset(
         "knowledge.app.search._held_where",
         "knowledge.app.search._where",
         "knowledge.app.source_corpus.load",
+        "knowledge.app.source_profile._readable",
         "knowledge.app.tune._chunking",
         "knowledge.app.tune._routes",
         "knowledge.app.vector_index_read.plan",

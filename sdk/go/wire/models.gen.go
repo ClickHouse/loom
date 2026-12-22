@@ -21896,6 +21896,7 @@ type PreviewItem struct {
 	SourceURI string            `json:"source_uri"`
 	Title     *string           `json:"title,omitempty"`
 	Added     *[]PreviewLink    `json:"added,omitempty"`
+	Changed   *[]PreviewLink    `json:"changed,omitempty"`
 	Removed   *[]PreviewLink    `json:"removed,omitempty"`
 	Unchanged *int64            `json:"unchanged,omitempty"`
 	Refused   *map[string]int64 `json:"refused,omitempty"`

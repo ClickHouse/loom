@@ -51,7 +51,6 @@ export function ProfileRuleList({ kind, rules, onChange, refusals, disabled = fa
   const headingId = useId();
   const fieldId = useId();
   const [draft, setDraft] = useState<Draft | null>(null);
-  const templates = Object.values(kind.templates);
   const save = () => {
     if (!draft) return;
     const rule = parsed(draft.text);
@@ -75,7 +74,7 @@ export function ProfileRuleList({ kind, rules, onChange, refusals, disabled = fa
             htmlType="button"
             disabled={disabled}
             aria-label={`Add rule to ${kind.label}`}
-            onClick={() => setDraft({ row: null, text: shown(templates[0]), error: "" })}
+            onClick={() => setDraft({ row: null, text: shown(kind.template), error: "" })}
           >
             Add rule
           </Button>

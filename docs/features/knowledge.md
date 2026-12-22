@@ -2797,8 +2797,9 @@ key left out keeps what is stored, and `[]` clears a list. It is sent alone, wit
 nothing written, and without it to apply. A writer of the namespace previews; a
 namespace admin applies, and the change is audited (`knowledge.source.profile_changed`).
 `knowledge.source.add` takes `profile` too, and a refused profile stores no source.
-`knowledge.source.inspect` answers a namespace admin the stored `profile` with every
-default and its `profile_version`. A worker source takes no profile. The dashboard edits
+`knowledge.source.inspect` answers the stored `profile` with every default and its
+`profile_version`, the form `--profile-file` takes; a stored row it cannot decode leaves
+both out, and `degraded` names `profile_unread`. A worker source takes no profile. The dashboard edits
 it in a source's details → **Content** → **Link profile**, and the server CLI with
 `loom knowledge source update --profile-file <file>` (a dry run unless `--apply`). The
 rules, the preview and recipes are in [source profiles](../guides/source-profiles.md).

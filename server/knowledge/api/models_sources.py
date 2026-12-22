@@ -415,7 +415,7 @@ class ProfileAnswer(BaseModel):
 
 
 class PreviewLink(BaseModel):
-    """One link a profile change would add or remove."""
+    """One link a profile change would add, rewrite or remove."""
 
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
 
@@ -443,6 +443,9 @@ class PreviewItem(BaseModel):
     title: Annotated[str, CONTENT] = ""
     # The links it would gain, at most 20.
     added: list[PreviewLink] = Field(default_factory=list)
+    # The links it keeps with a new authority, trust entry or attributes, as they would
+    # be stored, at most 20.
+    changed: list[PreviewLink] = Field(default_factory=list)
     # The links it would lose, at most 20.
     removed: list[PreviewLink] = Field(default_factory=list)
     # The links it keeps as stored.
@@ -464,8 +467,8 @@ class ProfilePreview(BaseModel):
     sampled: int
     # The items with a change, a drop or a refusal, at most 50.
     items: list[PreviewItem] = Field(default_factory=list)
-    # The sums over every sampled item: items_changed, added, removed, unchanged,
-    # refused, invalid, dropped.
+    # The sums over every sampled item: items_changed, added, changed, removed,
+    # unchanged, refused, invalid, dropped.
     totals: dict[str, int] = Field(default_factory=dict)
     # The rule ids an apply would add, remove and change, by profile key; `settings`
     # names the changed switches.
@@ -3217,14 +3220,15 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         default=None,
         exclude_if=lambda value: value is None,
         description="The source's stored link profile, every key of this server's profile "
-        "with its defaults, in the form `profile` on knowledge.source.update takes; "
-        "namespace admins only, absent otherwise and for a worker source.",
+        "with its defaults, in the form `profile` on knowledge.source.update takes; absent "
+        "for a worker source, and when a stored profile could not be read (`degraded` names "
+        "profile_unread).",
     )
     profile_version: int | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
-        description="The stored link profile's version, 0 while none is stored; namespace "
-        "admins only, absent otherwise and for a worker source.",
+        description="The stored link profile's version, 0 while none is stored; absent "
+        "with `profile`.",
     )
 
     @model_serializer(mode="wrap")

@@ -71100,6 +71100,8 @@ pub struct PreviewItem {
     pub title: String,
     #[serde(default = "default_preview_item_added")]
     pub added: Vec<PreviewLink>,
+    #[serde(default = "default_preview_item_changed")]
+    pub changed: Vec<PreviewLink>,
     #[serde(default = "default_preview_item_removed")]
     pub removed: Vec<PreviewLink>,
     #[serde(default = "default_preview_item_unchanged")]
@@ -154190,6 +154192,9 @@ fn default_preview_link_authority_rule() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_preview_item_added() -> Vec<PreviewLink> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_preview_item_changed() -> Vec<PreviewLink> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_preview_item_removed() -> Vec<PreviewLink> {

@@ -3335,7 +3335,7 @@ def _profile_unserved(args: argparse.Namespace, line: str, detail: dict[str, Any
     """A 422 that refuses a profile key as unknown comes from a server that predates the
     key: said so, by the key's name. Any other refusal as it is."""
     for error in detail.get("errors") or ():
-        loc = error.get("loc") if isinstance(error, dict) else None
+        loc = error.get("loc")
         if error.get("type") == "extra_forbidden" and isinstance(loc, list) and len(loc) == 2:
             if loc[0] == "profile":
                 return [
@@ -3357,7 +3357,8 @@ def _counted(counts: Mapping[str, Any]) -> str:
 
 def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
     """A profile preview in words: how many items it read, the rule changes, the totals,
-    then each listed item with its added and removed links and what it dropped."""
+    then each listed item with its added (+), rewritten (~) and removed (-) links and
+    what it dropped."""
     sampled = int(preview.get("sampled") or 0)
     lines = [f"Previewed {sampled} item{'' if sampled == 1 else 's'}"]
     for key, changes in sorted((preview.get("rules") or {}).items()):
@@ -3370,6 +3371,7 @@ def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
     for item in preview.get("items") or ():
         lines.append(f"  {item.get('source_uri')}: {int(item.get('unchanged') or 0)} unchanged")
         lines += [_link_line("+", link) for link in item.get("added") or ()]
+        lines += [_link_line("~", link) for link in item.get("changed") or ()]
         lines += [_link_line("-", link) for link in item.get("removed") or ()]
         for word in ("refused", "invalid", "dropped"):
             if counts := item.get(word):

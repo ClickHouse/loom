@@ -146,6 +146,8 @@ State = Literal["current", "retracted", "pending"]
 
 # The profile of an item no stored profile governs: the defaults.
 _DEFAULT_PROFILE: Final = StoredProfile(SourceProfile())
+# The columns of a stored row whose values a moved item's aliases carry.
+_IDENTITY: Final = ("source_class", "agent", "user_id", "session_id")
 
 # The links counted into the source's sync state, and each mirrored source's registry
 # namespace and name by its id (one read a pass), while a sync turn runs.
@@ -224,7 +226,8 @@ class Entry:
 @dataclass(frozen=True, slots=True)
 class Owned:
     """What one owner's write does: its link and alias diffs, its counts, its record as
-    read (None: none, or not read) and how many of its wanted links it keeps."""
+    read (None: none, or not read), how many of its wanted links it keeps, and the keys
+    of its link inserts that rewrite a live link (a new payload) rather than add one."""
 
     entry: Entry
     links: LinkDiff
@@ -232,6 +235,7 @@ class Owned:
     counts: WriteCounts
     record: DerivationRecord | None
     kept: int = 0
+    rewrites: frozenset[OwnedKey] = frozenset()
 
     @property
     def writes(self) -> bool:
@@ -437,7 +441,10 @@ async def plan(
         written = WriteCounts.of(
             counts, written=len(links.inserts), retracted=retracted, capped=capped
         )
-        planned.append(Owned(e, links, alias, written, record, len(kept)))
+        rewrites = frozenset(
+            w.key for w in links.inserts if (r := owned.get(w.key)) is not None and not r.removed
+        )
+        planned.append(Owned(e, links, alias, written, record, len(kept), rewrites))
     return Plan(org, namespace, tuple(planned), now, now_ns)
 
 
@@ -763,16 +770,20 @@ async def _derive(org: str, pairs: Sequence[tuple[DocumentRow, str]]) -> frozens
     """Derive the source items of `pairs` (row, actor) from their stored text under
     their source's profile, a namespace at a time, with `current` records that hold the
     profile's version and class digests. The sources derived, (registration namespace,
-    name), for the caller's `_after_removal` once its other steps ran. A profile that
-    cannot be read raises ProfileUnreadable before anything is written."""
+    name), for the caller's `_after_removal` once its other steps ran. A profile row
+    that does not decode raises ProfileUnreadable, and a failed read as the store raised
+    it, before anything is written."""
     items = await _derived_items(org, pairs)
     classes = derive_classes()
+    named = frozenset(d.source for d in items)
     # a profile is read only for a registered contributor to apply
-    stored = await source_profile.for_sources(org, {d.source for d in items}) if classes else {}
+    stored = await source_profile.for_sources(org, named) if classes else {}
+    profiles = {s: stored.get(s, _DEFAULT_PROFILE) for s in named}
+    # each source's class digests once, however many of its items the wave derives
+    digests = {s: class_digests(p.profile, classes) for s, p in profiles.items()}
     for ns, derived in _by_namespace(items).items():
-        profiles = [stored.get(d.source, _DEFAULT_PROFILE) for d in derived]
         made = (
-            await contribute([_derive_input(d, p) for d, p in zip(derived, profiles, strict=True)])
+            await contribute([_derive_input(d, profiles[d.source]) for d in derived])
             if _CONTRIBUTORS
             else [Contribution() for _ in derived]
         )
@@ -784,16 +795,16 @@ async def _derive(org: str, pairs: Sequence[tuple[DocumentRow, str]]) -> frozens
                 aliases=(_lookup(d.row), *c.aliases),
                 counts=dict(c.counts),
                 content_sha256=d.row.content_sha256,
-                profile_version=p.version,
-                profile_digests=class_digests(p.profile, classes),
+                profile_version=profiles[d.source].version,
+                profile_digests=digests[d.source],
             )
-            for d, c, p in zip(derived, made, profiles, strict=True)
+            for d, c in zip(derived, made, strict=True)
         ]
         p = await plan(
             org, ns, entries, asserters=owned_classes(), aliases=DERIVE_ALIAS_REASONS, records=True
         )
         await _write(p, records="current")
-    return frozenset(d.source for d in items)
+    return named
 
 
 async def _after_removal(org: str, sources: Iterable[tuple[str, str]]) -> None:
@@ -1072,7 +1083,8 @@ async def behind(src: KnowledgeSource, copies: list[dict[str, str]]) -> None:
             src.org, namespace, [c["source_uri"] for c in copies]
         )
         classes = derive_classes()
-        profile = (await source_profile.effective(src)).profile if classes else None
+        # the profile a derive applies (`source_profile.for_sources`), as `_derive` reads it
+        profile = (await source_profile.read(src)).profile if classes else None
         wanted = class_digests(profile, classes) if profile is not None else {}
     except Exception as e:  # noqa: BLE001 — unread records mark nothing; the next pass reads them again
         log.warning("derivation records of a source in %s unread: %s", src.org, type(e).__name__)
@@ -1276,10 +1288,13 @@ async def record_move(src: KnowledgeSource, old_uri: str, new_uri: str) -> None:
     """The item a sync found at `new_uri`, which its upstream moved from `old_uri`, owns
     `moved` aliases to its address from the old one and from every address the old
     item's own `moved` aliases name, beside the ones it already holds, so a link to any
-    earlier address resolves to it and reports the move. The aliases carry the old item's
-    identity, which the sync writes the new one with. Nothing before the gate. Raises on
-    a store error: a move is in no text a later derive could read, and the sync meets it
-    again."""
+    earlier address resolves to it and reports the move. The aliases carry the identity
+    of the old item's stored row, which the sync writes the new one with, so they go
+    with its user. A new owner with no live derivation record takes a `pending` one under
+    the source's key first: until the item is written, the source's catch-up and its
+    removal find the aliases by it and retract them. Nothing before the gate, or with
+    no row stored at `old_uri`. Raises on a store error: a move is in no text a later
+    derive could read, and the sync meets it again."""
     if not await links_open():
         return
     try:
@@ -1292,33 +1307,30 @@ async def record_move(src: KnowledgeSource, old_uri: str, new_uri: str) -> None:
     org = src.org
     with query_step_tag("knowledge.links.move"):
         with sequential_reads():
+            heads = await documents_store.head_columns(
+                org, namespace, [old_uri], _IDENTITY, deleted=True
+            )
             live = await store.live_aliases(org, namespace, [old_uri, new_uri])
-        held = {
-            uri: [a for a in live.get(uri, {}).values() if not a.removed]
-            for uri in (old_uri, new_uri)
-        }
+            record = (await store.derivation_records(org, namespace, [new_uri])).get(new_uri)
+        if (head := heads.get(old_uri)) is None:
+            return  # nothing stored there: no item whose identity the aliases carry
         earlier = [
             a.alias_address
             for uri in (new_uri, old_uri)
-            for a in held[uri]
-            if a.reason == AliasReason.MOVED
+            for a in live.get(uri, {}).values()
+            if not a.removed and a.reason == AliasReason.MOVED
         ]
         aliases = [
             AliasAssertion(address, target, AliasReason.MOVED)
             for address in dict.fromkeys((old, *earlier))
             if canonical(address) != target  # a move back names no alias to itself
         ]
-        lookup = next((a for a in held[old_uri] if a.reason == AliasReason.LOOKUP_FORM), None)
-        writer = (
-            Writer(
-                actor=SYNC_WORKER_ACTOR,
-                source_class=lookup.source_class,
-                agent=lookup.agent,
-                user_id=lookup.user_id,
-                session_id=lookup.session_id,
-            )
-            if lookup is not None
-            else Writer(actor=SYNC_WORKER_ACTOR, source_class="imported")
+        writer = Writer(
+            actor=SYNC_WORKER_ACTOR,
+            source_class=str(head["source_class"]),
+            agent=str(head["agent"]),
+            user_id=str(head["user_id"]),
+            session_id=str(head["session_id"]),
         )
         item = ItemRef(org, namespace, new_uri, 0, _record_key(src), src.namespace)
         p = await plan(
@@ -1329,6 +1341,10 @@ async def record_move(src: KnowledgeSource, old_uri: str, new_uri: str) -> None:
             aliases=frozenset({AliasReason.MOVED.value}),
             records=False,
         )
+        (o,) = p.owners
+        if o.writes and (record is None or record.state == "retracted"):
+            at = passing(p.now_ns, record.version) if record else p.now_ns
+            await store.insert_derivations([_record_row(o.entry, WriteCounts(), "pending", at)])
         await _write(p, records=None)
 
 
@@ -1337,7 +1353,7 @@ async def preview_plan(
 ) -> Plan:
     """What a derive of `rows`, stored copies of one source in one namespace, under
     `profile` would do to their links: the registered contributors over each row, then
-    `plan` alone, nothing written and no record read."""
+    `plan` alone, one owner a row in their order, nothing written and no record read."""
     derived = [
         _Derived(
             r,

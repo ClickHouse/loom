@@ -15,11 +15,18 @@ from typing import Any
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
-from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
+from server.core.ch_errors import retry_may_pass
+from server.core.errors import (
+    AuthInsufficientError,
+    NotFoundError,
+    OverloadedError,
+    ValidationError,
+)
 from server.identity.domain import relations
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceAddOutput,
+    KnowledgeSourceInspectOutput,
     KnowledgeSourceUpdateInput,
     ProfilePreview,
 )
@@ -38,7 +45,7 @@ from server.knowledge.store.documents import DocumentRow
 from tests.fixtures.links.relation_seed_world import world as relation_world
 from tests.unit.source_profile_world import SOURCE, ProfileWorld
 from tests.unit.source_profile_world import profile_world as profile_world  # the fixture
-from tests.unit.test_item_links_write import Store
+from tests.unit.test_item_links_write import Store, stored
 from tests.unit.test_item_links_write import doc as links_doc
 from tests.unit.test_item_links_write import links as links  # the fixture
 
@@ -403,8 +410,86 @@ async def test_an_invalid_change_writes_nothing(profile_world: ProfileWorld) -> 
     assert profile_world.rows == [] and profile_world.audits == []
 
 
-def _head(uri: str, ns: str = "eng") -> dict[str, Any]:
-    return {"namespace": ns, "source_uri": uri, "superseded_at": None}
+async def test_an_apply_that_waited_on_a_removal_writes_nothing(
+    profile_world: ProfileWorld,
+) -> None:
+    """A removal drops the source's profile rows under the lease: an apply that waited
+    for it writes none back, so a later source of the name starts from the defaults."""
+    profile_world.removed = True
+    with pytest.raises(NotFoundError):
+        await source_profile.apply(SOURCE, _profile(links=[FIXED_BY]))
+    assert profile_world.order == ["lease"]
+    assert profile_world.rows == [] and profile_world.audits == []
+
+
+async def test_a_failed_profile_read_raises_as_the_store_raised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A store that cannot answer now is no unreadable profile: a retry may pass."""
+
+    async def down(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        raise ConnectionError("store unavailable")
+
+    monkeypatch.setattr(rules_store, "profile_rows", down)
+    with pytest.raises(ConnectionError) as e:
+        await source_profile.read(SOURCE)
+    assert retry_may_pass(e.value)
+
+
+async def test_inspect_answers_the_profile_and_notes_one_that_does_not_decode(
+    profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        sources.degradations, "partial", lambda op, effect, e: noted.append((op, effect))
+    )
+    profile_world.store(_profile(links=[FIXED_BY], trust=[OWN]), 2)
+    out = KnowledgeSourceInspectOutput(name="tickets", kind="linear", namespace="eng")
+    await sources._fill_profile(SOURCE, out)
+    assert out.profile_version == 2 and out.profile is not None
+    assert [r.id for r in out.profile.links] == ["fixed_by"] and noted == []
+    profile_world.rows[0]["value"] = "[]"
+    unread = KnowledgeSourceInspectOutput(name="tickets", kind="linear", namespace="eng")
+    await sources._fill_profile(SOURCE, unread)
+    assert unread.profile is None and unread.profile_version is None
+    assert noted == [("knowledge.source.inspect", "profile_unread")]
+
+
+def _ticket(uri: str, content: str, **metadata: Any) -> DocumentRow:
+    """A stored item of the `tickets` source in `eng`."""
+    row = links_doc(uri, tags=("source:tickets",), content=content)
+    return row.model_copy(update={"metadata": json.dumps(metadata), "namespace": "eng"})
+
+
+def _sampling(
+    monkeypatch: pytest.MonkeyPatch, rows: list[DocumentRow], hidden: frozenset[str] = frozenset()
+) -> None:
+    """The preview's sample is `rows` in order, `hidden` among them unreadable to the
+    caller; a read of a hidden row's text fails the test."""
+
+    async def sample(org: str, namespace: str, tag: str, n: int, **_: Any) -> list[str]:
+        assert (namespace, tag, n) == ("eng", "source:tickets", 400)
+        return [r.source_uri for r in rows]
+
+    async def scope(org: str, namespace: str, **_: Any) -> Any:
+        return object()
+
+    async def heads(org: str, ns: str, uris: list[str], columns: Any, **_: Any) -> dict[str, Any]:
+        return {u: {"namespace": "eng", "source_uri": u, "superseded_at": None} for u in uris}
+
+    async def visible(org: str, scope: Any, owners: Any, ends: Any = ()) -> set[tuple[str, str]]:
+        return {(r["namespace"], r["source_uri"]) for r in owners if r["source_uri"] not in hidden}
+
+    async def got(org: str, ns: str, uris: list[str], **_: Any) -> list[DocumentRow]:
+        assert not hidden & set(uris)
+        return [r for r in rows if r.source_uri in uris]
+
+    monkeypatch.setattr(source_profile.sources_store, "sample_source_uris", sample)
+    monkeypatch.setattr(item_links_read, "scope_for", scope)
+    monkeypatch.setattr(source_profile.documents_store, "head_columns", heads)
+    monkeypatch.setattr(item_links_read, "visible", visible)
+    monkeypatch.setattr(source_profile.documents_store, "get_many_by_uris", got)
+    monkeypatch.setattr(item_links_write, "load_relations", source_profile.load_relations)
 
 
 async def test_preview_writes_nothing_and_hides_unreadable_items(
@@ -412,36 +497,8 @@ async def test_preview_writes_nothing_and_hides_unreadable_items(
 ) -> None:
     readable = [f"https://tracker.example.com/acme/{n}" for n in (1, 2, 3)]
     hidden = "https://tracker.example.com/acme/secret"
-
-    async def sample(org: str, namespace: str, tag: str, n: int, **_: Any) -> list[str]:
-        assert (namespace, tag, n) == ("eng", "source:tickets", 400)
-        return [readable[0], hidden, *readable[1:]]
-
-    async def scope(org: str, namespace: str, **_: Any) -> Any:
-        return object()
-
-    async def heads(org: str, ns: str, uris: list[str], columns: Any, **_: Any) -> dict[str, Any]:
-        return {u: _head(u) for u in uris}
-
-    async def visible(org: str, scope: Any, owners: Any, ends: Any = ()) -> set[tuple[str, str]]:
-        return {(r["namespace"], r["source_uri"]) for r in owners if r["source_uri"] != hidden}
-
-    def row(uri: str) -> DocumentRow:
-        base = links_doc(uri, tags=("source:tickets",), content=f"see {uri}/fix")
-        return base.model_copy(
-            update={"metadata": json.dumps({"parent": "40"}), "namespace": "eng"}
-        )
-
-    async def rows(org: str, ns: str, uris: list[str], **_: Any) -> list[DocumentRow]:
-        assert hidden not in uris
-        return [row(u) for u in uris]
-
-    monkeypatch.setattr(source_profile.sources_store, "sample_source_uris", sample)
-    monkeypatch.setattr(item_links_read, "scope_for", scope)
-    monkeypatch.setattr(source_profile.documents_store, "head_columns", heads)
-    monkeypatch.setattr(item_links_read, "visible", visible)
-    monkeypatch.setattr(source_profile.documents_store, "get_many_by_uris", rows)
-    monkeypatch.setattr(item_links_write, "load_relations", source_profile.load_relations)
+    rows = [_ticket(u, f"see {u}/fix", parent="40") for u in [readable[0], hidden, *readable[1:]]]
+    _sampling(monkeypatch, rows, frozenset({hidden}))
     got = await source_profile.preview(SOURCE, SourceProfile.model_validate({"links": [PARENT]}))
     assert got.sampled == 3 and [i.source_uri for i in got.items] == readable
     first = got.items[0]
@@ -451,9 +508,40 @@ async def test_preview_writes_nothing_and_hides_unreadable_items(
         ("stated:text", "references", readable[0], f"{readable[0]}/fix"),
     ]
     assert got.totals["added"] == 6 and got.totals["items_changed"] == 3
+    assert got.totals["changed"] == 0
     assert got.rules["links"].added == ["parent"]
     assert links.calls == [] and profile_world.rows == [] and profile_world.audits == []
     assert hidden not in got.model_dump_json()
+
+
+async def test_a_trust_change_lists_the_links_it_rewrites_apart_from_new_ones(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A trust entry makes a link the item holds strong: the preview lists it under
+    `changed` with its new authority, never as a link the item would gain."""
+    uri = "https://tracker.example.com/acme/41"
+    change = "https://code.example.com/acme/app/changes/9"
+    row = _ticket(uri, "no address in the text", fixed_by=change)
+    links.profiles = [
+        {"namespace": "eng", "source_name": "tickets", **r}
+        for r in _rows(_profile(links=[FIXED_BY]))
+    ]
+    await item_links_write.on_wave([stored(row)])
+    mark = links.mark()
+    _sampling(monkeypatch, [row])
+    got = await source_profile.preview(SOURCE, _profile(trust=[OWN]))
+    (item,) = got.items
+    assert (item.added, item.removed, item.unchanged) == ([], [], 0)
+    assert [(a.relation, a.from_, a.to, a.authority, a.authority_rule) for a in item.changed] == [
+        ("fixes", change, uri, "strong", "own")
+    ]
+    assert {k: got.totals[k] for k in ("added", "changed", "unchanged", "items_changed")} == {
+        "added": 0,
+        "changed": 1,
+        "unchanged": 0,
+        "items_changed": 1,
+    }
+    assert links.since(mark) == []
 
 
 async def test_refused_add_profile_stores_no_source(

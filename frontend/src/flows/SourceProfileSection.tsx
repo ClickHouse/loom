@@ -56,7 +56,7 @@ const linkLine = (sign: string, l: PreviewLink) =>
   `${sign} ${l.relation} ${l.from} -> ${l.to} (${l.authority}${l.authority_rule ? `, ${l.authority_rule}` : ""})`;
 
 /** A dry run's answer: how many items it read, the rule changes, the totals and each
- *  listed item's links. */
+ *  listed item's links, added (+), rewritten (~) and removed (-). */
 function Preview({ preview }: { preview: ProfilePreview }) {
   const rules = Object.entries(preview.rules ?? {}).flatMap(([key, changes]) =>
     (["added", "removed", "changed"] as const)
@@ -81,13 +81,15 @@ function Preview({ preview }: { preview: ProfilePreview }) {
             <li key={item.source_uri} className="space-y-0.5 py-1">
               <div className="break-all font-mono">{item.source_uri}</div>
               {item.title && <div>{item.title}</div>}
-              {[...item.added.map((l) => linkLine("+", l)), ...item.removed.map((l) => linkLine("-", l))].map(
-                (line) => (
-                  <div key={line} className="break-all font-mono">
-                    {line}
-                  </div>
-                ),
-              )}
+              {[
+                ...item.added.map((l) => linkLine("+", l)),
+                ...item.changed.map((l) => linkLine("~", l)),
+                ...item.removed.map((l) => linkLine("-", l)),
+              ].map((line) => (
+                <div key={line} className="break-all font-mono">
+                  {line}
+                </div>
+              ))}
               <div className="text-text-muted">{fmtInt(item.unchanged)} unchanged</div>
               {(["refused", "invalid", "dropped"] as const).map(
                 (word) =>

@@ -527,11 +527,12 @@
                   "asserter": "field:fixed_by"
                 }
               ],
+              "changed": [],
               "removed": [],
               "unchanged": 0
             }
           ],
-          "totals": { "items_changed": 1, "added": 1, "removed": 0, "unchanged": 0 },
+          "totals": { "items_changed": 1, "added": 1, "changed": 0, "removed": 0, "unchanged": 0 },
           "rules": {
             "links": { "added": ["fixed_by", "parent"] },
             "trust": { "added": ["own_fields"] }

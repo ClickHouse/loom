@@ -1,5 +1,5 @@
-// A source's link profile as `knowledge.source.inspect` answers it to a namespace admin,
-// and what a dry run or an apply of a change to it answers (docs/guides/source-profiles.md).
+// A source's link profile as `knowledge.source.inspect` answers it, and what a dry run or
+// an apply of a change to it answers (docs/guides/source-profiles.md).
 import { ApiError } from "./errors";
 import { isRecord } from "./guards";
 
@@ -39,6 +39,8 @@ export interface PreviewItem {
   source_uri: string;
   title?: string;
   added: PreviewLink[];
+  /** Links the item keeps with a new authority, trust entry or attributes. */
+  changed: PreviewLink[];
   removed: PreviewLink[];
   unchanged: number;
   refused?: Record<string, number>;

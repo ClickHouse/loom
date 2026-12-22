@@ -2042,13 +2042,24 @@ async def handle_knowledge_source_inspect(
         await _fill_decisions(src, output)
         await _fill_retirements(src, output, viewer)
         await _fill_rate(src, output, viewer, detail, details=details)
-        if not domain.is_worker_source(src) and await viewer.admin(src):
+        if not domain.is_worker_source(src):
             # A worker source takes no profile (`_set_profile`): none is answered.
-            stored = await source_profile.read(src)
-            output.profile, output.profile_version = stored.profile, stored.version
+            await _fill_profile(src, output)
         _fill_governance([src], [output], views)
         output.archive_imports = await _archive_imports(src, viewer)
         return output
+
+
+async def _fill_profile(src: KnowledgeSource, output: KnowledgeSourceInspectOutput) -> None:
+    """The source's stored link profile and its version, as the profile file of
+    `update --profile-file` holds it. A stored row that does not decode leaves both out and
+    is noted: the rest of the answer stands."""
+    try:
+        stored = await source_profile.read(src)
+    except profiles.ProfileUnreadable as e:
+        degradations.partial("knowledge.source.inspect", "profile_unread", e)
+        return
+    output.profile, output.profile_version = stored.profile, stored.version
 
 
 async def _list_rates(

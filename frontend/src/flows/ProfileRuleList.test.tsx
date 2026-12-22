@@ -61,7 +61,7 @@ describe("ProfileRuleList", () => {
     expect(screen.getByText("No rules.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Add rule to Field rules" }));
     const field = screen.getByRole("textbox", { name: "Rule JSON" });
-    expect(JSON.parse((field as HTMLTextAreaElement).value)).toEqual(LINKS.templates.field);
+    expect(JSON.parse((field as HTMLTextAreaElement).value)).toEqual(LINKS.template);
     typeJson("{not json");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(screen.getByRole("textbox", { name: "Rule JSON" })).toHaveAccessibleDescription(/^Not valid JSON: /);
@@ -102,11 +102,8 @@ describe("ProfileRuleList", () => {
     expect(screen.getByText("rule closing_refs, author alice")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Add rule to Trust" }));
     const field = screen.getByRole("textbox", { name: "Rule JSON" });
-    expect(JSON.parse((field as HTMLTextAreaElement).value)).toEqual(TRUST.templates.entry);
+    expect(JSON.parse((field as HTMLTextAreaElement).value)).toEqual(TRUST.template);
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(changed).toHaveBeenLastCalledWith([
-      { id: "own", rule: "closing_refs", author: "alice" },
-      TRUST.templates.entry,
-    ]);
+    expect(changed).toHaveBeenLastCalledWith([{ id: "own", rule: "closing_refs", author: "alice" }, TRUST.template]);
   });
 });

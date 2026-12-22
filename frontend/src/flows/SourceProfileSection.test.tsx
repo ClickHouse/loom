@@ -28,11 +28,22 @@ const PREVIEW: ProfilePreview = {
           asserter: "field:fixed_by",
         },
       ],
+      changed: [
+        {
+          relation: "fixes",
+          from: "tracker://acme/ENG-3",
+          to: "tracker://acme/ENG-1",
+          basis: "declared",
+          authority: "strong",
+          authority_rule: "own",
+          asserter: "field:fixes",
+        },
+      ],
       removed: [],
       unchanged: 3,
     },
   ],
-  totals: { added: 1, items_changed: 1 },
+  totals: { added: 1, changed: 1, items_changed: 1 },
   rules: { links: { added: ["parent"], removed: ["old"], changed: ["fixed_by"] } },
   truncated: false,
 };
@@ -150,9 +161,10 @@ describe("SourceProfileSection", () => {
         .getAllByRole("listitem")
         .map((li) => li.textContent),
     ).toEqual(["links added: parent", "links removed: old", "links changed: fixed_by"]);
-    expect(screen.getByText("added 1, items changed 1")).toBeInTheDocument();
+    expect(screen.getByText("added 1, changed 1, items changed 1")).toBeInTheDocument();
     const items = screen.getByRole("list", { name: "Items previewed" });
     expect(items).toHaveTextContent("+ fixed_by tracker://acme/ENG-1 -> tracker://acme/ENG-2 (lead)");
+    expect(items).toHaveTextContent("~ fixes tracker://acme/ENG-3 -> tracker://acme/ENG-1 (strong, own)");
     expect(items).toHaveTextContent("3 unchanged");
   });
 

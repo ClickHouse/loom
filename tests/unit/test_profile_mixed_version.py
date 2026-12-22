@@ -7,17 +7,23 @@ not know stored half; and a body of one key that clears another."""
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import BaseModel, create_model
 from pydantic import ValidationError as PydanticValidationError
 
-from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceAddInput,
+    KnowledgeSourceUpdateInput,
+)
 from server.knowledge.app import item_links_write, source_profile
 from server.knowledge.app.item_links_write import on_wave
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain.source_profile import SourceProfile
 from server.knowledge.store import source_rules
+from server.transport import arg_check
 from tests.unit.source_profile_world import AT, SOURCE, ProfileWorld
 from tests.unit.source_profile_world import profile_world as profile_world  # the fixture
 from tests.unit.test_item_links_write import NS, Store, doc, stored
@@ -85,6 +91,29 @@ def test_unknown_profile_field_is_refused_with_nothing_written() -> None:
         )
     (error,) = e.value.errors()
     assert (error["type"], error["loc"]) == ("extra_forbidden", ("profile", "extractors"))
+
+
+def _older(name: str, model: type[BaseModel], *dropped: str) -> Any:
+    """The op `name` as a build whose `model` predates the fields `dropped` reads it."""
+    fields: Any = {f: (i.annotation, i) for f, i in model.model_fields.items() if f not in dropped}
+    older = create_model(f"Older{model.__name__}", __config__=model.model_config, **fields)
+    return SimpleNamespace(name=name, read_only=False, input_model=older)
+
+
+def test_a_build_before_profiles_writes_nothing_a_profile_call_asks() -> None:
+    """A dry run is refused before any handler; an apply reaches the update handler as a
+    call that names no change, which it refuses; an add stores the source and names
+    `profile` as not applied."""
+    update = _older("knowledge.source.update", KnowledgeSourceUpdateInput, "profile", "dry_run")
+    add = _older("knowledge.source.add", KnowledgeSourceAddInput, "profile")
+    body = {"org": "acme", "namespace": NS, "name": "tickets", "profile": {"links": [FIXED_BY]}}
+    dry = arg_check.refusal(update, arg_check.ignored_block(update, {**body, "dry_run": True}))
+    assert dry is not None and dry["code"] == "UNKNOWN_ARGUMENT"
+    assert dry["ignored_args"] == ["dry_run", "profile"]
+    applied = arg_check.ignored_block(update, body)
+    assert applied == {"ignored_args": ["profile"]} and arg_check.refusal(update, applied) is None
+    added = arg_check.ignored_block(add, {**body, "kind": "gdrive"})
+    assert added == {"ignored_args": ["profile"]} and arg_check.refusal(add, added) is None
 
 
 async def test_links_only_body_keeps_trust(profile_world: ProfileWorld) -> None:

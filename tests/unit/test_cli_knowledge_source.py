@@ -3233,11 +3233,21 @@ PREVIEW = {
                     "asserter": "fixed_by",
                 }
             ],
+            "changed": [
+                {
+                    "relation": "fixes",
+                    "from": "linear://acme/ENG-3",
+                    "to": "linear://acme/ENG-1",
+                    "authority": "strong",
+                    "authority_rule": "own",
+                    "asserter": "field:fixes",
+                }
+            ],
             "removed": [],
             "unchanged": 0,
         }
     ],
-    "totals": {"added": 1, "items_changed": 1},
+    "totals": {"added": 1, "changed": 1, "items_changed": 1},
     "rules": {"links": {"added": ["fixed_by"], "removed": [], "changed": []}},
     "truncated": False,
 }
@@ -3262,9 +3272,10 @@ def test_a_profile_file_is_previewed_unless_apply_is_given(
     assert out.splitlines() == [
         "Previewed 1 item",
         "  links added: fixed_by",
-        "  totals: added 1, items_changed 1",
+        "  totals: added 1, changed 1, items_changed 1",
         "  linear://acme/ENG-1: 0 unchanged",
         "    + fixed_by linear://acme/ENG-1 -> linear://acme/ENG-2 (lead, fixed_by)",
+        "    ~ fixes linear://acme/ENG-3 -> linear://acme/ENG-1 (strong, field:fixes)",
     ]
     assert err.strip() == cli.PROFILE_APPLY_HINT
     assert _run([*UPDATE, "--profile-file", path, "--dry-run"]) == 0

@@ -107,25 +107,95 @@ async def test_a_derive_under_another_builds_classes_marks_nothing_behind(
     assert "links_behind" not in copies[0]
 
 
-async def test_move_carries_older_moves(links: Store) -> None:
-    a, b, c = (f"https://tracker.example.com/acme/{n}" for n in ("a", "b", "c"))
-    await on_wave([stored(doc(a))])
-    await item_links_write.record_move(SOURCE, a, b)
-    assert links.live_alias_reasons(b) == {a: "moved"}
-    await on_wave([stored(doc(b))])  # the derive keeps the moved alias
-    assert links.live_alias_reasons(b) == {a: "moved", b: "lookup_form"}
-    await item_links_write.record_move(SOURCE, b, c)
-    assert links.live_alias_reasons(c) == {a: "moved", b: "moved"}
-    moved = [r for r in links.newest_aliases().values() if r["owner_uri"] == c]
+A, B, C = (f"https://tracker.example.com/acme/{n}" for n in ("a", "b", "c"))
+
+
+@pytest.fixture
+def heads(monkeypatch: pytest.MonkeyPatch) -> dict[str, DocumentRow]:
+    """The stored rows a move reads the old item's identity from, by address."""
+    held: dict[str, DocumentRow] = {}
+
+    async def head_columns(
+        org: str, ns: str, uris: list[str], columns: Any, **_: Any
+    ) -> dict[str, Any]:
+        return {u: {c: getattr(held[u], c) for c in columns} for u in uris if u in held}
+
+    monkeypatch.setattr(item_links_write.documents_store, "head_columns", head_columns)
+    return held
+
+
+async def test_move_carries_older_moves(links: Store, heads: dict[str, DocumentRow]) -> None:
+    heads[A] = doc(A)
+    await on_wave([stored(heads[A])])
+    await item_links_write.record_move(SOURCE, A, B)
+    assert links.live_alias_reasons(B) == {A: "moved"}
+    heads[B] = doc(B)
+    await on_wave([stored(heads[B])])  # the derive keeps the moved alias
+    assert links.live_alias_reasons(B) == {A: "moved", B: "lookup_form"}
+    await item_links_write.record_move(SOURCE, B, C)
+    assert links.live_alias_reasons(C) == {A: "moved", B: "moved"}
+    moved = [r for r in links.newest_aliases().values() if r["owner_uri"] == C]
     assert {r["user_id"] for r in moved} == {"ada@example.com"}  # the item's identity
-    assert {r["canonical_address"] for r in moved} == {c}
+    assert {r["canonical_address"] for r in moved} == {C}
 
 
-async def test_a_move_back_names_no_alias_to_itself(links: Store) -> None:
-    a, b = "https://tracker.example.com/acme/a", "https://tracker.example.com/acme/b"
-    await item_links_write.record_move(SOURCE, a, b)
-    await item_links_write.record_move(SOURCE, b, a)
-    assert links.live_alias_reasons(a) == {b: "moved"}
+async def test_a_move_back_names_no_alias_to_itself(
+    links: Store, heads: dict[str, DocumentRow]
+) -> None:
+    heads[A], heads[B] = doc(A), doc(B)
+    await item_links_write.record_move(SOURCE, A, B)
+    await item_links_write.record_move(SOURCE, B, A)
+    assert links.live_alias_reasons(A) == {B: "moved"}
+
+
+async def test_move_aliases_carry_the_old_rows_identity_with_no_lookup_alias(
+    links: Store, heads: dict[str, DocumentRow]
+) -> None:
+    """An item stored before the link writers' gate holds no lookup alias: the aliases
+    still go with its user."""
+    heads[A] = doc(A).model_copy(update={"user_id": "bo@example.com", "session_id": "s9"})
+    await item_links_write.record_move(SOURCE, A, B)
+    (moved,) = [r for r in links.newest_aliases().values() if r["owner_uri"] == B]
+    assert (moved["user_id"], moved["session_id"], moved["agent"]) == (
+        "bo@example.com",
+        "s9",
+        "sync",
+    )
+
+
+async def test_a_move_from_no_stored_row_writes_nothing(
+    links: Store, heads: dict[str, DocumentRow]
+) -> None:
+    await item_links_write.record_move(SOURCE, A, B)
+    assert links.calls == []
+
+
+async def test_an_unwritten_moved_item_leaves_no_alias_behind(
+    links: Store, heads: dict[str, DocumentRow]
+) -> None:
+    """The new item takes a pending record before its aliases, so while its fetch has
+    not written it, the source's catch-up and its removal both find and retract them."""
+    heads[A] = doc(A)
+    await item_links_write.record_move(SOURCE, A, B)
+    assert links.tables() == ["records", "aliases"]
+    record = links.record(B)
+    assert record is not None and (record["state"], record["source_name"]) == ("pending", "docs")
+    mark = links.mark()
+    await item_links_write.record_move(SOURCE, A, B)  # the next pass meets the move again
+    assert links.since(mark) == []
+    await item_links_write.retract_source(SOURCE)
+    assert links.live_alias_reasons(B) == {}
+    assert links.record(B)["state"] == "retracted"  # type: ignore[index]
+
+
+async def test_a_moved_item_written_keeps_its_aliases_and_takes_a_current_record(
+    links: Store, heads: dict[str, DocumentRow]
+) -> None:
+    heads[A] = doc(A)
+    await item_links_write.record_move(SOURCE, A, B)
+    await on_wave([stored(doc(B))])
+    assert links.live_alias_reasons(B) == {A: "moved", B: "lookup_form"}
+    assert links.record(B)["state"] == "current"  # type: ignore[index]
 
 
 async def test_a_move_before_the_gate_writes_nothing(
