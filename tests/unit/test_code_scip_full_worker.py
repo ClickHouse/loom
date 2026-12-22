@@ -8,6 +8,7 @@ import os
 import select
 import sys
 import time
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -239,14 +240,21 @@ A, B = "a" * 40, "b" * 40
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("external", [True, False], ids=["shipped", "local"])
-@pytest.mark.parametrize("when", ["before", "during", "began-and-ended"])
+@pytest.mark.parametrize(
+    ("writer", "when"),
+    [
+        *product(["shipped", "local"], ["before", "during", "began-and-ended"]),
+        ("backfill", "before"),
+        ("backfill", "during"),
+    ],
+)
 async def test_crossref_links_no_test_over_rows_of_two_commits(
-    tmp_path, external: bool, when: str
+    tmp_path, writer: str, when: str
 ) -> None:
     """B's rows land in part under the head A, before the pass reads or while it does, or B
     lands whole while it reads. The link holds at neither commit, so none is written and A is
     not recorded. The next pass, with B landed, links and records B."""
+    external = writer == "shipped"
     cfg = repo_config(
         org="o",
         namespace="code-a",
@@ -254,14 +262,17 @@ async def test_crossref_links_no_test_over_rows_of_two_commits(
         git_dir=str(tmp_path / "bare.git"),
         indexer="external" if external else "local",
     )
-    begun = (
-        {"index_shipment_unfinished": "batch-b"} if external else {"commit_slice": f"{A}..{B}:1"}
-    )
+    begun = {
+        "shipped": {"index_shipment_unfinished": "batch-b"},
+        "local": {"commit_slice": f"{A}..{B}:1"},
+        "backfill": {"backfill_cursor:index": "64"},
+    }[writer]
     landed = {
         "git_head": B,
         "index_shipment": "batch-b",
         "index_shipment_unfinished": "",
         "commit_slice": "",
+        "backfill_cursor:index": "",
     }
     state = {"git_head": A, **(begun if when == "before" else {})}
     during = {"before": {}, "during": begun, "began-and-ended": landed}[when]

@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from server.code.app.index.bootstrap import CURSOR_KEY
 from server.code.app.index.pass_stream import SLICE_KEY
 from server.code.domain.index.state import SHIPMENT_KEY, SHIPMENT_UNFINISHED_KEY
 from server.core import org_registry
@@ -28,14 +29,14 @@ WATERMARK = "crossref_commit"
 
 def _settled(rows: Mapping[str, str], *, external: bool) -> tuple[str, str] | None:
     """The head the entry's rows are at and the shipment it applied last. None while they are
-    of two commits: a shipment not applied to its end, or a commit written on top of the
-    head (its slice cursor names that base)."""
+    of two commits: a shipment not applied to its end, a commit written on top of the head
+    (its slice cursor names that base), or a backfill that has not ended."""
     head = rows.get("git_head", "")
     base, dots, _ = rows.get(SLICE_KEY, "").partition("..")
     if external:
         busy = bool(rows.get(SHIPMENT_UNFINISHED_KEY))
     else:
-        busy = bool(dots) and base == head
+        busy = bool(rows.get(CURSOR_KEY)) or (bool(dots) and base == head)
     return None if busy or not head else (head, rows.get(SHIPMENT_KEY, ""))
 
 
@@ -53,7 +54,7 @@ async def _run_entry(repo: CodeRepo, cfg: RepoConfig, result: CodeCrossrefResult
     from server.code.domain.index.repos import externally_indexed
 
     org, ns, external = cfg.org, cfg.namespace, externally_indexed(cfg)
-    keys = [*HEAD_KEYS, WATERMARK, SLICE_KEY, SHIPMENT_KEY, SHIPMENT_UNFINISHED_KEY]
+    keys = [*HEAD_KEYS, WATERMARK, SLICE_KEY, CURSOR_KEY, SHIPMENT_KEY, SHIPMENT_UNFINISHED_KEY]
     # one read: the head, the tree published with it and the watermark, so the tier is
     # judged on the head the pass records; a failed read fails this entry
     rows = await repo.get_states(org, ns, keys)
