@@ -439,7 +439,9 @@ class _Source:
         }
         self.inserts: dict[str, list[dict[str, object]]] = {}
 
-    def query(self, sql: str, parameters: dict[str, object] | None = None) -> object:
+    def query(
+        self, sql: str, parameters: dict[str, object] | None = None, settings: object = None
+    ) -> object:
         from server.auth.local_orgs import COLUMNS
 
         if "deployment_moves" in sql and "'released'" in sql:
@@ -485,7 +487,9 @@ class _Here:
     def __init__(self, orgs: list[str]) -> None:
         self.orgs = orgs
 
-    def query(self, sql: str, parameters: dict[str, object] | None = None) -> object:
+    def query(
+        self, sql: str, parameters: dict[str, object] | None = None, settings: object = None
+    ) -> object:
         asked = (parameters or {}).get("orgs") or []
         held = [(o, 1) for o in self.orgs if o in asked] if "namespaces" in sql else []
         return argparse.Namespace(result_rows=held)
@@ -976,21 +980,21 @@ def test_an_org_that_left_the_source_between_passes_takes_what_was_copied_of_it(
             deleted.append(("state", orgs))
             return 1
 
-    landing = instance_absorb._Landing(
-        there=(None, None),
-        here=(dst, argparse.Namespace(database="loom")),
-        orgs=["acme", "initech"],
-        absorb_id="absorb:d1:*",
-        landed=None,
-        side=Side(),  # type: ignore[arg-type]
-        fence=None,  # type: ignore[arg-type]
-        telemetry=instance_absorb._Telemetry(None, "loom_telemetry"),
-        checked=None,  # type: ignore[arg-type]
+    checked = instance_absorb._Checked(
+        (None, None),
+        (dst, argparse.Namespace(database="loom")),
+        Side(),  # type: ignore[arg-type]
+        "d1",
+        ["acme", "initech"],
+        instance_absorb._Telemetry(None, "loom_telemetry"),
     )
-    checks: list[tuple[list[str], str]] = []
-    monkeypatch.setattr(
-        instance_absorb, "_check_recorded", lambda c, orgs, own: checks.append((orgs, own))
-    )
+    landing = instance_absorb._Landing(checked, ["acme", "initech"], "absorb:d1:*", None, None)  # type: ignore[arg-type]
+    checks: list[tuple[list[str], str, bool]] = []
+
+    def check(c: Any, orgs: list[str], own: str, *, resuming: bool) -> None:
+        checks.append((orgs, own, resuming))
+
+    monkeypatch.setattr(instance_absorb, "_check_recorded", check)
     lines: list[str] = []
     if committed:
         with pytest.raises(
@@ -1008,7 +1012,7 @@ def test_an_org_that_left_the_source_between_passes_takes_what_was_copied_of_it(
     # The new org is recorded before a row of it lands, and checked again once recorded;
     # the one that left goes from the record after its rows.
     assert dst.records == [["acme", "globex", "initech"], ["acme", "initech"]]
-    assert checks == [(["initech"], "absorb:d1:*")]
+    assert checks == [(["initech"], "absorb:d1:*", True)]
     assert deleted == [
         ("named", ["globex"], "s3://central/loom"),
         ("objects", ["s3://c/o"]),
@@ -1708,17 +1712,7 @@ def test_a_first_pass_another_deployment_s_record_refuses_leaves_no_record(
         ["acme", "sandbox"],
         instance_absorb._Telemetry(None, None),
     )
-    landing = instance_absorb._Landing(
-        checked.there,
-        checked.here,
-        ["acme", "sandbox"],
-        "absorb:d:*",
-        None,
-        None,
-        None,  # type: ignore[arg-type]
-        checked.telemetry,
-        checked,
-    )
+    landing = instance_absorb._Landing(checked, ["acme", "sandbox"], "absorb:d:*", None, None)  # type: ignore[arg-type]
     with pytest.raises(instance_absorb.AbsorbRefused, match="names sandbox from deployment d2"):
         landing._track_orgs({}, False, lambda line: None)
     assert cc.recorded(client, "loom", "absorb:d:*") == {}
@@ -1733,3 +1727,33 @@ def test_a_first_pass_another_deployment_s_record_refuses_leaves_no_record(
     assert absorbs_here.unlanded_in(client, "loom") == []
     landing._track_orgs({}, False, lambda line: None)
     assert cc.recorded_orgs(cc.recorded(client, "loom", "absorb:d:*")) == ["acme", "sandbox"]
+
+
+def test_the_reads_that_decide_an_org_is_new_here_see_what_other_replicas_took(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An absorb's check once its record is written must see another absorb's record and
+    the rows an import wrote through another replica, and so must the server's read of the
+    absorbs not landed."""
+    from server.core import ch
+
+    sent: list[dict[str, Any]] = []
+
+    class Client:
+        def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
+            sent.append(dict(settings or {}))
+            return argparse.Namespace(result_rows=[])
+
+    class Server:
+        async def query_all(self, sql: str, **kw: Any) -> list[Any]:
+            assert ch.sequential_reads_active()
+            return []
+
+    monkeypatch.setattr(cc, "org_tables", lambda client, database: {"memory": None})
+    client = Client()
+    cc.held_orgs(client, "loom", ["acme"])
+    cc.held_rows(client, "loom", ["acme"])
+    cc.begun_absorbs(client, "loom", absorbs_here.ABSORB_PREFIX)
+    absorbs_here.unlanded_in(client, "loom")
+    assert len(sent) == 6 and all(s["select_sequential_consistency"] == 1 for s in sent)
+    assert asyncio.run(absorbs_here.unlanded(Server(), ["acme"])) == {}

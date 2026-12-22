@@ -13,7 +13,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from server.core.ch import decision_settings
+from server.core.ch import decision_settings, sequential_reads
 from server.core.ch_names import quote
 
 # The start of every absorb's record key: `absorb:<source deployment id>:<orgs>`.
@@ -64,17 +64,22 @@ def _parsed(key: Any, orgs: Any, source: Any) -> Unlanded:
 
 def unlanded_in(client: Any, database: str) -> list[Unlanded]:
     """The absorbs of `database` not landed, read through a `clickhouse_connect` client: an
-    absorb's checks, run against the database its operator names."""
-    rows = client.query(_statement(database), parameters=_PARAMS, settings=decision_settings())
+    absorb's checks, run against the database its operator names. Each read sees what
+    another replica took (exact on SharedMergeTree and on one server), as an absorb's check
+    once its record is written must see another absorb's record."""
+    settings = {**decision_settings(), "select_sequential_consistency": 1}
+    rows = client.query(_statement(database), parameters=_PARAMS, settings=settings)
     return [_parsed(*row) for row in rows.result_rows]
 
 
 async def unlanded(ch: Any, orgs: list[str]) -> dict[str, tuple[str, str]]:
     """Each of `orgs` an absorb begun here and not landed names, with the id of the
-    deployment it comes from and that deployment's address as the absorb recorded it."""
+    deployment it comes from and that deployment's address as the absorb recorded it. Read
+    with sequential consistency, so a record another replica took is seen."""
     if not orgs:
         return {}
-    rows = await ch.query_all(_statement("loom"), params=_PARAMS, settings=decision_settings())
+    with sequential_reads():
+        rows = await ch.query_all(_statement("loom"), params=_PARAMS, settings=decision_settings())
     asked, out = set(orgs), dict[str, tuple[str, str]]()
     for absorb in (_parsed(r["move_id"], r["orgs"], r["source"]) for r in rows):
         for org in set(absorb.orgs) & asked:

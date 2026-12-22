@@ -323,17 +323,7 @@ def absorb(request: Request, say: Say = print, stop: Callable[[], bool] = lambda
     copied = pg_side is not None and pg_side.copied(absorb_id)
     _check_pass(request, copied)
     owed = _preflight(request, checked, orgs, done, copied, say)
-    copy = _Landing(
-        (src, source),
-        (dst, target),
-        orgs,
-        absorb_id,
-        landed,
-        pg_side,
-        fence,
-        checked.telemetry,
-        checked,
-    )
+    copy = _Landing(checked, orgs, absorb_id, landed, fence)
     left = copy.orgs_left(done, copied)
     if request.dry_run:
         if left:
@@ -376,9 +366,7 @@ def _drop_left(
     any change of the orgs refuses."""
     side = checked.pg_side
     committed = side is not None and side.copied(absorb_id)
-    copy = _Landing(
-        checked.there, checked.here, [], absorb_id, None, side, fence, checked.telemetry, checked
-    )
+    copy = _Landing(checked, [], absorb_id, None, fence)
     left = copy.orgs_left(done, committed) if done else []
     if not left:
         raise AbsorbRefused(f"{checked.there[1].describe} holds none of {', '.join(named)} now")
@@ -544,14 +532,15 @@ def _refuse_beside_named(checked: _Checked, orgs: list[str], *, own: str = "") -
     )
 
 
-def _refuse_begun_elsewhere(checked: _Checked, orgs: list[str]) -> None:
+def _refuse_begun_elsewhere(checked: _Checked, orgs: list[str], *, resuming: bool) -> None:
     """Refuse orgs new to the absorb that an absorb from another deployment names in its
     record here and has not landed. That absorb records an org before the org's first rows
     land, and until it lands each of its passes deletes the org's rows here, in every unit
     it copies, as its own copies: those of an org of the same name this absorb would land
     meanwhile. Once it landed it deletes nothing, and the org's rows are held here
     (`_target_checks`). The refusal names each such absorb's source, and leads with the
-    merge under other names, which keeps two teams' orgs of one name apart."""
+    merge under other names, which keeps two teams' orgs of one name apart; `resuming`
+    says the orgs joined the source since this absorb's first pass."""
     dst, target = checked.here
     ours = _key_prefix(checked.deployment_id)
     begun: dict[tuple[str, str], set[str]] = {}
@@ -564,31 +553,59 @@ def _refuse_begun_elsewhere(checked: _Checked, orgs: list[str]) -> None:
         f"{', '.join(sorted(o))} from deployment {d}" + (f" ({s})" if s else "")
         for (d, s), o in sorted(begun.items())
     )
-    renamed = " ".join(f"--org {o}=<another name>" for o in sorted(set().union(*begun.values())))
-    merge = f"`loom instance merge --from-env <the source's settings file> {renamed}`"
-    how = (
-        "Under the Postgres authority an absorb brings every org the source holds: bring "
-        f"these under other names with {merge} and delete them on the source before this "
-        "absorb, or merge every org of the source"
-        if checked.pg_side is not None
-        else f"Bring these under other names with {merge}, and the others with --org"
-    )
+    named = sorted(set().union(*begun.values()))
+    renamed = " ".join(f"--org {o}=<another name>" for o in named)
     raise AbsorbRefused(
         f"an absorb begun here and not landed names {which}: each of its passes deletes the "
-        f"rows of its orgs here as its own copies. {how}; to add them to that absorb's orgs "
-        "instead, let it land first"
+        f"rows of its orgs here as its own copies. "
+        + _begun_elsewhere_advice(
+            f"`loom instance merge --from-env <the source's settings file> {renamed}`",
+            postgres=checked.pg_side is not None,
+            resuming=resuming,
+        )
     )
 
 
-def _check_recorded(checked: _Checked, orgs: list[str], own: str) -> None:
+def _begun_elsewhere_advice(merge: str, *, postgres: bool, resuming: bool) -> str:
+    """What `_refuse_begun_elsewhere` asks for. Under the ClickHouse authority the source's
+    other orgs come by --org, and an org the source took on since a `*` absorb began leaves
+    the source by `org.delete`, as that absorb's next pass takes every org the source holds.
+    Under the Postgres authority an absorb brings every org its source holds, and that
+    source, with no org directory, lets none go: the orgs come by a merge, and once such
+    an absorb began, it cannot land while the source holds them."""
+    if postgres and resuming:
+        return (
+            "The source took these on since this absorb began, and under the Postgres "
+            "authority an absorb brings every org its source holds, which that source cannot "
+            "let go: this absorb cannot land while the source holds them"
+        )
+    if postgres:
+        return (
+            "Under the Postgres authority an absorb brings every org its source holds, which "
+            f"that source cannot let go: merge the source's orgs instead, with {merge} and an "
+            "--org for each of its other orgs, or once that absorb landed, these into its orgs"
+        )
+    if resuming:
+        return (
+            f"The source took these on since this absorb began: bring them under other names "
+            f"with {merge}, or once that absorb landed into its orgs, then delete them on the "
+            "source with org.delete and run this absorb again"
+        )
+    return (
+        f"Bring these under other names with {merge}, and the others with --org; to add "
+        "them to that absorb's orgs instead, let it land first"
+    )
+
+
+def _check_recorded(checked: _Checked, orgs: list[str], own: str, *, resuming: bool) -> None:
     """The checks of the orgs new to an absorb (`_preflight`), again once the pass's record
     `own` names them: another absorb that recorded one, or an import or a merge that wrote
-    rows of one, since this pass checked is seen here. An absorb or an import that checks
-    later sees this record and refuses (`absorbs_here`), so of two that checked at once at
-    most one copies."""
+    rows of one, since this pass checked is seen here. Of two absorbs that checked at once,
+    the later to record sees the other's record, so at most one copies; an import or a
+    create that checked before this record and writes after this check is not seen."""
     dst, target = checked.here
     _refuse_beside_named(checked, orgs, own=own)
-    _refuse_begun_elsewhere(checked, orgs)
+    _refuse_begun_elsewhere(checked, orgs, resuming=resuming)
     _target_checks(dst, target.database, checked.telemetry.here, orgs)
     if checked.pg_side is not None:
         checked.pg_side.refuse_held(orgs)
@@ -686,7 +703,7 @@ def _preflight(
     if resuming and fresh:
         _refuse_beside_named(checked, fresh)
     # Before the rows held here, whose refusal advises a merge that absorb would delete.
-    _refuse_begun_elsewhere(checked, fresh)
+    _refuse_begun_elsewhere(checked, fresh, resuming=resuming)
     _target_checks(dst, target.database, checked.telemetry.here, fresh)
     _refuse_custom_retention(src, source.database, orgs, side)
     _refuse_unrevoked(checked, orgs)
@@ -722,17 +739,31 @@ def _refuse_unrevoked(checked: _Checked, orgs: list[str]) -> None:
 @dataclass
 class _Landing:
     """A pass's copy and, after its last run, the cutover: the record here, then the
-    source's fence."""
+    source's fence. Its stores are those its source's checks read (`checked`)."""
 
-    there: tuple[Any, Any]  # the source's client, its endpoint
-    here: tuple[Any, Any]  # this deployment's
+    checked: _Checked
     orgs: list[str]
     absorb_id: str
     landed: dict[str, Any] | None  # the record an earlier run left here
-    side: _PgSide | None
     fence: _Fence
-    telemetry: _Telemetry
-    checked: _Checked
+
+    @property
+    def there(self) -> tuple[Any, Any]:
+        """The source's client and endpoint."""
+        return self.checked.there
+
+    @property
+    def here(self) -> tuple[Any, Any]:
+        """This deployment's client and endpoint."""
+        return self.checked.here
+
+    @property
+    def side(self) -> _PgSide | None:
+        return self.checked.pg_side
+
+    @property
+    def telemetry(self) -> _Telemetry:
+        return self.checked.telemetry
 
     def run(
         self,
@@ -858,13 +889,15 @@ class _Landing:
         before = cc.recorded_orgs(done)
         left = self.orgs_left(done, committed)
         if new := sorted(set(orgs) - set(before)):
+            resuming = cc.ORGS_RECORD in done
             cc.record_orgs(dst, target.database, self.absorb_id, [*before, *orgs])
             try:
-                _check_recorded(self.checked, new, self.absorb_id)
-            except AbsorbRefused:
-                # The record as it was: none on a first pass, which a record of no org
-                # would make a pass begun (`done`, `_refuse_beside_whole`).
-                if before:
+                _check_recorded(self.checked, new, self.absorb_id, resuming=resuming)
+            except BaseException:
+                # The record as it was, whatever stopped the check: a record naming orgs no
+                # check passed would leave them unchecked by the next pass, and on a first
+                # pass any record reads as a pass begun (`done`, `_refuse_beside_whole`).
+                if resuming:
                     cc.record_orgs(dst, target.database, self.absorb_id, before)
                 else:
                     cc.forget_orgs(dst, target.database, self.absorb_id)
@@ -1086,14 +1119,23 @@ class _PgSide:
         return objects
 
     def refuse_held(self, orgs: list[str]) -> None:
-        """Refuse `orgs` that this Postgres holds rows of."""
+        """Refuse `orgs` that this Postgres holds rows of, read from it alone."""
         from server.cli import consolidate_pg as cp
+        from server.cli import move_pg
 
-        async def work(_src: Any, here: Any) -> dict[str, int]:
-            held: dict[str, int] = await cp.held(here, orgs)
-            return held
+        async def go() -> dict[str, int]:
+            here = await move_pg.connect(self.here)
+            try:
+                held: dict[str, int] = await cp.held(here, orgs)
+                return held
+            finally:
+                await here.close()
 
-        _refuse_held_here(self._run(work))
+        try:
+            held = asyncio.run(go())
+        except OSError as e:
+            raise AbsorbRefused(f"this deployment's Postgres could not be reached: {e}") from None
+        _refuse_held_here(held)
 
     def plan(self, orgs: list[str], live: bool, copied: bool) -> dict[str, int]:
         """Print what the Postgres copy brings, or that an earlier run's committed, and what

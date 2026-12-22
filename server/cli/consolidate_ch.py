@@ -207,6 +207,13 @@ def org_tally(
     return int(n), int(h)
 
 
+# The reads that decide whether an org is new here, which see what another replica took:
+# an absorb's check once its record is written must see another absorb's record and the
+# rows an import wrote. Exact on SharedMergeTree and on one server; a ReplicatedMergeTree
+# replica waits only for inserts written with a quorum.
+FRESH_READS: Mapping[str, Any] = {**move_ch.READ_SETTINGS, "select_sequential_consistency": 1}
+
+
 def held_orgs(client: Any, database: str, orgs: Sequence[str]) -> dict[str, int]:
     """The orgs this side holds any account, namespace or memory of: an absorb lands only
     orgs a deployment does not hold."""
@@ -217,6 +224,7 @@ def held_orgs(client: Any, database: str, orgs: Sequence[str]) -> dict[str, int]
                 f"SELECT org, count() FROM {move_ch.quoted(database)}.{table} "
                 "WHERE org IN {orgs:Array(String)} GROUP BY org",
                 parameters={"orgs": list(orgs)},
+                settings=dict(FRESH_READS),
             ).result_rows
         except Exception as e:  # a missing table holds nothing; anything else is raised
             if ch_errors.error_code(e) != ch_errors.UNKNOWN_TABLE_CODE:
@@ -239,7 +247,7 @@ def held_rows(client: Any, database: str, orgs: Sequence[str]) -> dict[str, dict
             f"SELECT org, count() FROM {move_ch.quoted(database)}.{move_ch.quoted(name)} "
             f"WHERE {where} GROUP BY org ORDER BY org",
             parameters=params,
-            settings=dict(move_ch.READ_SETTINGS),
+            settings=dict(FRESH_READS),
         ).result_rows
         if rows:
             out[name] = {str(org): int(n) for org, n in rows}
@@ -972,6 +980,7 @@ def begun_absorbs(client: Any, database: str, prefix: str) -> dict[str, list[str
         "FINAL WHERE startsWith(move_id, {p:String}) AND table_name = {t:String} "
         "AND partition_id = {i:String}",
         parameters={"p": prefix, "t": ORGS_RECORD[0], "i": ORGS_RECORD[1]},
+        settings=dict(FRESH_READS),
     ).result_rows
     return {str(m): [str(o) for o in json.loads(s)] for m, s in rows}
 

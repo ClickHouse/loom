@@ -169,11 +169,15 @@ async def in_use(org: str) -> bool:
     tables (`directory.org_in_use`), is named by this deployment's configuration, or is
     brought by an absorb begun here and not landed (`absorbs_here`): a sign-up may not take
     it. An org whose tokens were minted but have written nothing is not seen."""
+    if await _read(org) is not None or await absorbs_here.unlanded(get_client(), [org]):
+        return True
+    return await _used(org)
+
+
+async def _used(org: str) -> bool:
+    """Whether this deployment's configuration names `org`, or a table holds a row of it
+    (`directory.org_in_use`)."""
     if org in cell.configured_orgs_here() | {settings.self_signup_org}:
-        return True
-    if await _read(org) is not None:
-        return True
-    if await absorbs_here.unlanded(get_client(), [org]):
         return True
     return await directory().org_in_use(org)
 
@@ -227,14 +231,14 @@ async def create(
             raise OrgExistsError(
                 f"org {quoted_name(name)} exists: another request created it", name
             )
-        # For every origin, a platform admin's included, which `in_use` is not asked for.
+        # `in_use` with the row read above and the absorbs read for every origin.
         if absorbed := await absorbs_here.unlanded(get_client(), [name]):
             raise OrgExistsError(
                 f"org {quoted_name(name)} exists: an absorb from deployment "
                 f"{absorbed[name][0]} brings it here and has not landed",
                 name,
             )
-        if origin != "admin" and await in_use(name):
+        if origin != "admin" and await _used(name):
             raise OrgExistsError(f"org {quoted_name(name)} exists: it is in use", name)
         now = _now()
         new = {

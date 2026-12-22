@@ -930,10 +930,11 @@ def _landing() -> Any:
     from server.cli import instance_absorb as ia
 
     source = move_ch.server_endpoint(ServerAddress("h", 8123, "loom", "", False, "team_a"))
-    return ia._Landing(
-        ("src", source), ("dst", source), ["acme"], "absorb:d:*", None, None, None,  # type: ignore[arg-type]
-        ia._Telemetry("team_a_telemetry", "loom_telemetry"), None,  # type: ignore[arg-type]
+    checked = ia._Checked(
+        ("src", source), ("dst", source), None, "d", ["acme"],
+        ia._Telemetry("team_a_telemetry", "loom_telemetry"),
     )  # fmt: skip
+    return ia._Landing(checked, ["acme"], "absorb:d:*", None, None)  # type: ignore[arg-type]
 
 
 def test_an_absorb_refuses_a_last_pass_whose_ledger_roll_ups_stay_behind(
@@ -1589,7 +1590,9 @@ def test_the_roll_ups_wait_past_the_source_s_last_postgres_beat(
 
     for side in (Side(), None):
         with pytest.raises(Waited):
-            dataclasses.replace(_landing(), side=side)._settle(lambda _: None, lambda: False)
+            landing = _landing()
+            landing.checked = dataclasses.replace(landing.checked, pg_side=side)
+            landing._settle(lambda _: None, lambda: False)
     assert seen == [1_700_000_000_000, 0, 1_600_000_000_000, 0]
 
 

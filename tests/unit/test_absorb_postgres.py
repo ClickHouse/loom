@@ -435,17 +435,15 @@ def test_a_pass_under_the_postgres_authority_lands_the_originals_after_its_copy(
         cc, "absorb_telemetry", lambda a, roll_ups: seen.append(("sli", roll_ups)) or None
     )
     endpoint = move_ch.Endpoint("x", "loom", lambda: None, "server")
-    landing = ia._Landing(
-        there=(object(), endpoint),
-        here=(object(), endpoint),
-        orgs=["globex"],
-        absorb_id="absorb:d:globex",
-        landed=None,
-        side=object() if postgres else None,  # type: ignore[arg-type]
-        fence=object(),  # type: ignore[arg-type]
-        telemetry=ia._Telemetry("team_telemetry", "loom_telemetry"),
-        checked=None,  # type: ignore[arg-type]
+    checked = ia._Checked(
+        (object(), endpoint),
+        (object(), endpoint),
+        object() if postgres else None,  # type: ignore[arg-type]
+        "d",
+        ["globex"],
+        ia._Telemetry("team_telemetry", "loom_telemetry"),
     )
+    landing = ia._Landing(checked, ["globex"], "absorb:d:globex", None, object())  # type: ignore[arg-type]
     request = ia.Request(clickhouse="http://source:8123", live=True, dry_run=False)
     lines: list[str] = []
     landing.run(request, {}, {}, lines.append, lambda: False)
@@ -699,3 +697,37 @@ def test_each_postgres_connection_is_closed_whatever_fails(
         with pytest.raises(failed[0], match=failed[1]):
             side._run(work)
         assert closed == ["postgres://here/loom", "postgres://loom@there/loom"]
+
+
+def test_the_check_after_the_record_reads_this_postgres_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Once its record names the orgs, a pass reads only this deployment's Postgres for their
+    rows: a source that stopped answering does not fail the check as this one would."""
+    opened: list[str] = []
+
+    class Conn:
+        async def close(self) -> None:
+            opened.append("closed")
+
+    async def connect(dsn: str, *, password: str | None = None) -> Conn:
+        if "down" in dsn:
+            raise OSError("connection refused")
+        opened.append(dsn)
+        return Conn()
+
+    async def held(conn: Any, orgs: list[str]) -> dict[str, int]:
+        return {"memory_current": 2} if "sandbox" in orgs else {}
+
+    monkeypatch.setattr(move_pg, "connect", connect)
+    monkeypatch.setattr(cp, "held", held)
+    side = instance_absorb._PgSide("postgres://down/loom", None, "postgres://here/loom")
+    side.refuse_held(["acme"])
+    with pytest.raises(
+        instance_absorb.AbsorbRefused, match=r"holds rows of these orgs \(memory_current 2\)"
+    ):
+        side.refuse_held(["sandbox"])
+    assert opened == ["postgres://here/loom", "closed"] * 2
+    down = instance_absorb._PgSide("postgres://there/loom", None, "postgres://down/loom")
+    with pytest.raises(instance_absorb.AbsorbRefused, match="this deployment's Postgres could"):
+        down.refuse_held(["acme"])

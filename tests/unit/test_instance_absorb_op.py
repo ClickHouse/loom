@@ -294,7 +294,7 @@ def test_an_org_a_released_source_took_on_comes_once_it_holds_none_of_those_it_g
     monkeypatch.setattr(ia, "_preflight", lambda *args: {})
     keys: list[str] = []
 
-    def landing(here: Any, there: Any, orgs: list[str], absorb_id: str, *args: Any) -> None:
+    def landing(checked: Any, orgs: list[str], absorb_id: str, *args: Any) -> None:
         keys.append(absorb_id)
         raise _Planned
 
@@ -485,7 +485,7 @@ def test_every_pass_refuses_a_person_the_source_revoked_outright(
         return "revoked on the source's ClickHouse"
 
     for name in ("_target_checks", "_refuse_begun_elsewhere", "_refuse_custom_retention"):
-        monkeypatch.setattr(ia, name, lambda *args: None)
+        monkeypatch.setattr(ia, name, lambda *args, **kwargs: None)
     monkeypatch.setattr(absorb_revocations, "ch_refusal", ch_refusal)
     request = ia.Request(clickhouse="http://source:8123", dry_run=True)
     checked = _checked(Side() if postgres else None)
@@ -1118,7 +1118,9 @@ def test_an_org_another_deployment_s_absorb_names_here_waits_until_that_absorb_l
     as its own copies, so a pass from d that brings sandbox, first or resumed, is refused,
     before the rows held here, whose refusal advises a merge that absorb would delete. The
     refusal names d2's source and every org its absorbs name, and leads with a merge under
-    other names. Once it landed, sandbox is checked as any org new here."""
+    other names; on a resumed pass, whose orgs the source took on since its first, with
+    their deletion on the source, as the next pass of `*` takes every org the source holds.
+    Once it landed, sandbox is checked as any org new here."""
     done = {cc.ORGS_RECORD: cc.Done(json.dumps(["acme"]), 1, 0)} if resuming else {}
     other, more = "absorb:d2:sandbox,zeta", "absorb:d2:beta"
     begun = {"absorb:d:*": ["acme"], other: ["sandbox", "zeta"], more: ["beta"]}
@@ -1127,13 +1129,22 @@ def test_an_org_another_deployment_s_absorb_names_here_waits_until_that_absorb_l
     brought = ["acme", "beta", "sandbox"]
     with pytest.raises(ia.AbsorbRefused) as refused:
         ia._preflight(request, _checked(), brought, done, False, lambda line: None)
+    merge = (
+        "`loom instance merge --from-env <the source's settings file> --org beta=<another "
+        "name> --org sandbox=<another name>`"
+    )
+    advice = (
+        f"The source took these on since this absorb began: bring them under other names "
+        f"with {merge}, or once that absorb landed into its orgs, then delete them on the "
+        "source with org.delete and run this absorb again"
+        if resuming
+        else f"Bring these under other names with {merge}, and the others with --org; to add "
+        "them to that absorb's orgs instead, let it land first"
+    )
     assert str(refused.value) == (
         "an absorb begun here and not landed names beta, sandbox from deployment d2 "
         "(http://team-b:8123/loom): each of its passes deletes the rows of its orgs here as "
-        "its own copies. Bring these under other names with `loom instance merge --from-env "
-        "<the source's settings file> --org beta=<another name> --org sandbox=<another "
-        "name>`, and the others with --org; to add them to that absorb's orgs instead, let "
-        "it land first"
+        f"its own copies. {advice}"
     )
     assert asked == []
     _resumed_preflight(monkeypatch, {"sandbox"}, begun, moved={other, more})
@@ -1145,23 +1156,31 @@ def test_an_org_another_deployment_s_absorb_names_here_waits_until_that_absorb_l
     assert asked == [["acme"]]
 
 
-def test_under_the_postgres_authority_the_refusal_merges_the_org_and_deletes_it_there(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("resuming", [False, True])
+def test_under_the_postgres_authority_the_refusal_merges_every_org_of_the_source(
+    monkeypatch: pytest.MonkeyPatch, resuming: bool
 ) -> None:
-    """An absorb under the Postgres authority brings every org its source holds, so an org
-    of a name another deployment's absorb brings is merged under another name and deleted
-    on the source before the absorb: a run of the other orgs alone is refused."""
+    """An absorb under the Postgres authority brings every org its source holds, and that
+    source, with no org directory, lets none go: before the first pass the orgs come by a
+    merge of every org, and once the absorb began, an org the source took on since whose
+    name another deployment's absorb brings keeps it from landing."""
     _resumed_preflight(monkeypatch, set(), {"absorb:d2:sandbox": ["sandbox"]})
     with pytest.raises(ia.AbsorbRefused) as refused:
-        ia._refuse_begun_elsewhere(_checked(object()), ["acme", "sandbox"])
+        ia._refuse_begun_elsewhere(_checked(object()), ["acme", "sandbox"], resuming=resuming)
+    advice = (
+        "The source took these on since this absorb began, and under the Postgres authority "
+        "an absorb brings every org its source holds, which that source cannot let go: this "
+        "absorb cannot land while the source holds them"
+        if resuming
+        else "Under the Postgres authority an absorb brings every org its source holds, which "
+        "that source cannot let go: merge the source's orgs instead, with `loom instance "
+        "merge --from-env <the source's settings file> --org sandbox=<another name>` and an "
+        "--org for each of its other orgs, or once that absorb landed, these into its orgs"
+    )
     assert str(refused.value) == (
         "an absorb begun here and not landed names sandbox from deployment d2 "
         "(http://team-b:8123/loom): each of its passes deletes the rows of its orgs here as "
-        "its own copies. Under the Postgres authority an absorb brings every org the source "
-        "holds: bring these under other names with `loom instance merge --from-env <the "
-        "source's settings file> --org sandbox=<another name>` and delete them on the source "
-        "before this absorb, or merge every org of the source; to add them to that absorb's "
-        "orgs instead, let it land first"
+        f"its own copies. {advice}"
     )
 
 
@@ -1240,33 +1259,50 @@ def test_a_pass_checks_its_new_orgs_again_once_recorded_and_puts_its_record_back
     monkeypatch.setattr(cc, "held_rows", lambda c, db, orgs: {})
     side = _HeldSide({"sandbox"}) if "Postgres" in since else None
     checked = _checked(side, held=("acme", "sandbox"))
-    landing = ia._Landing(
-        checked.there,
-        checked.here,
-        ["acme", "sandbox"],
-        own,
-        None,
-        side,  # type: ignore[arg-type]
-        None,  # type: ignore[arg-type]
-        checked.telemetry,
-        checked,
-    )
+    landing = ia._Landing(checked, ["acme", "sandbox"], own, None, None)  # type: ignore[arg-type]
     if resuming:
         records.orgs[own] = ["acme"]
     before = dict(records.orgs)
-    with pytest.raises(ia.AbsorbRefused, match=_WINDOW[since]):
+    with pytest.raises(ia.AbsorbRefused, match=_WINDOW[since]) as refused:
         landing._track_orgs(records.recorded(None, "loom", own), False, lambda line: None)
     assert records.orgs == before
+    if since == "an absorb from another deployment":
+        # A resumed pass's new orgs joined the source since its first: they leave it.
+        assert ("took these on since" in str(refused.value)) is resuming
     if not resuming:
         assert records.recorded(None, "loom", own) == {}
         ia._refuse_beside_whole(checked)
     # Once nothing took sandbox here, the pass records it, its own record not refusing it.
     records.orgs = {k: v for k, v in records.orgs.items() if k == own}
     held.clear()
-    landing.side = None
     landing.checked = _checked(None, held=("acme", "sandbox"))
     landing._track_orgs(records.recorded(None, "loom", own), False, lambda line: None)
     assert records.orgs == {own: ["acme", "sandbox"]}
+
+
+@pytest.mark.parametrize("resuming", [False, True])
+def test_a_check_that_fails_after_the_record_puts_the_record_back(
+    monkeypatch: pytest.MonkeyPatch, resuming: bool
+) -> None:
+    """A ClickHouse error while the pass checks its new orgs again leaves the record as it
+    was: a record naming orgs no check passed would leave them unchecked by the next pass,
+    and a first pass's would read as begun."""
+    own = "absorb:d:*"
+    records = _Records(monkeypatch)
+
+    def timed_out(*args: Any) -> None:
+        raise RuntimeError("Code: 159. TIMEOUT_EXCEEDED")
+
+    monkeypatch.setattr(cc, "held_orgs", lambda c, db, orgs: {})
+    monkeypatch.setattr(cc, "held_rows", timed_out)
+    checked = _checked(None, held=("acme", "sandbox"))
+    landing = ia._Landing(checked, ["acme", "sandbox"], own, None, None)  # type: ignore[arg-type]
+    if resuming:
+        records.orgs[own] = ["acme"]
+    before = dict(records.orgs)
+    with pytest.raises(RuntimeError, match="TIMEOUT_EXCEEDED"):
+        landing._track_orgs(records.recorded(None, "loom", own), False, lambda line: None)
+    assert records.orgs == before
 
 
 def test_a_pass_whose_record_s_check_refuses_records_no_move_here(
@@ -1285,17 +1321,7 @@ def test_a_pass_whose_record_s_check_refuses_records_no_move_here(
     monkeypatch.setattr(ia, "_record_move", lambda client, db, row, say: moves.append(row))
     monkeypatch.setattr(absorb_objects, "here", lambda: None)
     checked = _checked()
-    landing = ia._Landing(
-        checked.there,
-        checked.here,
-        ["acme"],
-        "absorb:d:acme",
-        None,
-        None,
-        None,  # type: ignore[arg-type]
-        checked.telemetry,
-        checked,
-    )
+    landing = ia._Landing(checked, ["acme"], "absorb:d:acme", None, None)  # type: ignore[arg-type]
     request = ia.Request(clickhouse="http://source:8123", live=True, dry_run=False)
     with pytest.raises(ia.AbsorbRefused, match="from deployment d2"):
         landing.run(request, {}, {}, lambda line: None, lambda: False)
@@ -1344,7 +1370,7 @@ def test_a_pass_refuses_while_a_process_of_the_source_beats_in_its_postgres(
 
     checks = ("_target_checks", "_refuse_begun_elsewhere", "_refuse_custom_retention")
     for name in (*checks, "_check_bucket_objects"):
-        monkeypatch.setattr(ia, name, lambda *args: None)
+        monkeypatch.setattr(ia, name, lambda *args, **kwargs: None)
     monkeypatch.setattr(ia, "_bucket_objects", lambda *args, **kwargs: {})
     monkeypatch.setattr(ia, "_serving", lambda src, database: [])
     request = ia.Request(clickhouse="http://source:8123", dry_run=True)
