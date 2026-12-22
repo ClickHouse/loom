@@ -976,6 +976,7 @@ Preserve a namespace's documents for a legal matter: the documents of each sourc
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `hold` | `Hold` | The hold placed, or on a dry run the hold it would be (hold_id ""). |
 | `placed` | `bool` | False on a dry run. |
+| `warnings` | `list[str]` | One sentence per rolling source the hold names: its copies stay past their window, and the purge a revoked credential asks for waits until the hold is released. |
 
 ## `knowledge.legal_hold.release`
 
@@ -1027,6 +1028,7 @@ Add or remove a hold's targets, or change its matter.
 | `hold` | `Hold` |  |
 | `would_run` | `WouldRun` | What removing the targets lets run; empty fields when nothing waits. |
 | `changed` | `bool` | False on a dry run and when nothing changed. |
+| `warnings` | `list[str]` | As on a place: one sentence per rolling source the hold names after the change. |
 
 ## `knowledge.list`
 
@@ -1926,6 +1928,7 @@ A namespace's document sources, each with its sync state and who reads its copie
 | `accepts_sources` | `bool` | False where add would refuse the namespace (PERSONAL_NAMESPACE, NAMESPACE_INACTIVE). |
 | `self_service` | `bool` | Whether knowledge.source.add and rotate answer on this deployment (LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED); the page offers neither when false. |
 | `slack_private_channels` | `bool` | Whether this deployment lets a slack source read private channels (LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED) and the caller may add sources here; False otherwise. |
+| `revoked_sources` | `list[KnowledgeSourceRevoked]` | The sources `sources` no longer lists whose copies are being purged after a revocation of their credential, such as a connected source whose account was disconnected, by name, 100 at most: an assigned source's to every reader of the… |
 
 ## `knowledge.source.list_org`
 

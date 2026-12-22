@@ -15027,7 +15027,23 @@ in ClickHouse as before.
      mixed-version gate checks N-1's answers by field and by header, N's refusal and
      `audience: pending` while N-1 serves.
 
-661. **An erasure beside a legal hold keeps what the address of a held head not yet
+661. **A tracker source's app client credentials** (`348_linear_app_credential_gate.sql`,
+     no statement; `LINEAR_APP_CREDENTIAL_MIGRATION`). N-1 reads every `linear` credential
+     as an API key, so it would send a JSON object of `client_id` and `client_secret` to
+     the tracker as one. N's `knowledge.source.add` and `knowledge.source.rotate` store
+     such a credential only once `machines.fleet_at` says every live process runs the gate
+     migration (503 `OVERLOADED`, `retry_after_s` 30 until then; a dry run stores nothing
+     and is answered), so no N-1 process is live when the first one is stored. An update
+     sends no credential, and the minted token lives in each process's memory alone, so
+     nothing else changes shape. Rolled back to N-1 with such a credential stored, N-1
+     reads it as an API key: it refuses one that holds a space before any request and
+     sends any other to the tracker's API, which refuses it, so the source's turns end
+     `credential_invalid`, writing and retiring nothing, until N runs again; rotate such a
+     source to an API key before a rollback to keep it read.
+     `tests/unit/test_linear_app_credential_gate.py` checks the gate; the mixed-version
+     gate does not check this rule.
+
+662. **An erasure beside a legal hold keeps what the address of a held head not yet
      published holds** (`steps_held._unpublished` and `steps_held._stored_at` under the
      Postgres authority; no migration, no stored form, no step name): where a document
      is held only through a head committed in Postgres and not yet published, N keeps

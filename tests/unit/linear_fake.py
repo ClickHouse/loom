@@ -1,6 +1,7 @@
 """A project tracker's GraphQL API for the team and workspace turn's tests: teams, issues
 with their comments, and the other data sets, answered from memory through a mock
-transport. Every team, issue, comment and node is made up by the test that adds it."""
+transport, and its token endpoint, which mints an app's read-only tokens. Every team,
+issue, comment, node and token is made up by the test that adds it."""
 
 from __future__ import annotations
 
@@ -52,6 +53,8 @@ class FakeTracker:
         self.answers: dict[str, Any] = {}
         # Nodes to a page, whatever a request asks; None: as many as it asks.
         self.page_size: int | None = None
+        self.mints = 0  # the token requests answered
+        self.mint_status = 200  # what the token endpoint answers; past 200 it refuses
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> FakeTracker:
         client = httpx.AsyncClient(transport=httpx.MockTransport(self.answer))
@@ -132,10 +135,18 @@ class FakeTracker:
 
     # The API.
     def answer(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth/token":
+            self.mints += 1
+            if self.mint_status != 200:
+                return httpx.Response(self.mint_status, json={"error": "invalid_client"})
+            token = {"access_token": f"app-token-{self.mints}", "expires_in": 2_591_999}
+            return httpx.Response(200, json={**token, "scope": "read"})
         body = json.loads(request.content)
         found = _OP.search(body["query"])
         op = found[1] if found else "Organization"
-        self.requests.append({"op": op, "variables": body.get("variables") or {}})
+        variables = body.get("variables") or {}
+        authorization = request.headers.get("authorization", "")
+        self.requests.append({"op": op, "variables": variables, "authorization": authorization})
         if op in self.answers:
             answer = self.answers[op]
             return answer(request) if callable(answer) else answer

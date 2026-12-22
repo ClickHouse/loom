@@ -1055,3 +1055,18 @@ def stack_items(input: Any, out: Any) -> list[Item]:
     of each knowledge entry (`_document`)."""
     rows = [Item(MEMORY, namespace, key) for namespace, key in stack_keys(input, out)]
     return rows + [e._document for e in out.entries if e._document is not None]
+
+
+async def delete_for_source(org: str, namespace: str, source_id: str) -> None:
+    """Delete the receipts of both stores that name one source's items in `namespace`,
+    inside the caller's delete path: the items are copies the source derived."""
+    await store.delete_for_source(org, namespace, source_id)
+
+
+async def delete_for_addresses(
+    org: str, namespace: str, uris: Sequence[str], *, recalled_only: bool = False
+) -> None:
+    """Delete the receipts of both stores that name a document at one of `uris` in
+    `namespace`, inside the caller's delete path: a recalled document's receipt names its
+    address and no source (`store.delete_for_addresses`)."""
+    await store.delete_for_addresses(org, namespace, uris, recalled_only=recalled_only)
