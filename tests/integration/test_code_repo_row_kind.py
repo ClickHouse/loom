@@ -189,6 +189,7 @@ async def test_an_operator_entry_over_an_inactive_access_row_writes_a_fresh_one(
         "pinned": 0,
         "indexer": "local",
         "name_stem": "",
+        "inherits_trunk_access": 2,
     }
 
 
@@ -243,6 +244,7 @@ async def test_an_external_entry_reads_back_whole_as_an_entry_no_worker_clones(o
         "scip_ts_projects": [],
         "indexer": "external",
         "name_stem": "",
+        "inherits_trunk_access": 2,
         "content_store": "",
         "pinned": 0,
         **columns,

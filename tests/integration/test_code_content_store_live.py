@@ -598,7 +598,7 @@ async def test_a_store_row_no_branch_names_is_not_sent_to_the_provider(
     from server.embedding.embedder import get_embedder
 
     store, ns = "crs-" + "1" * 24, "recover-a"
-    monkeypatch.setitem(repos._content_stores, (ORG, ns), store)
+    _branches(monkeypatch, store, ns)
     # a chunk id no other test names: the check for a live member row is the org's
     stub = {
         **_row(ns, 0, "a.py", 1, "deleted text"),
@@ -625,7 +625,7 @@ async def test_only_a_vector_that_lands_is_counted(
     from server.embedding.embedder import get_embedder
 
     store, ns = "crs-" + "2" * 24, "recover-b"
-    monkeypatch.setitem(repos._content_stores, (ORG, ns), store)
+    _branches(monkeypatch, store, ns)
     stub = {
         **_row(ns, 0, "a.py", 1, "kept text"),
         "chunk_id": "00000000-0000-4000-8000-0000000000a2",

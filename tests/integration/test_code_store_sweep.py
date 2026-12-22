@@ -14,6 +14,7 @@ from server.code.store.index import CodeRepo, content_store
 from server.code.store.index.content_store import write_chunk_rows
 from tests.integration import test_code_content_store_live as live
 from tests.integration.test_code_content_store_live import IDS, MODEL
+from tests.unit.code_fixtures import repo_config
 
 ORG = ""  # one org per test: the freeing counts a member row whatever its namespace
 STORE = ""
@@ -57,6 +58,11 @@ async def repo(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
         return REG
 
     monkeypatch.setattr(CodeRepo, "registry_rows", registry_rows)
+    monkeypatch.setattr(
+        repos,
+        "configured_repos",
+        lambda: [repo_config(org=ORG, namespace=n, repo=REPO, content_store=STORE) for n in (A, B)],
+    )
     store_sweep._own_since.clear()
     return CodeRepo()
 

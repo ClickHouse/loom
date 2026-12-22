@@ -70,9 +70,9 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("ignore_file", "Nullable(String)"),
     ("indexer", "LowCardinality(String)"),
     ("name_stem", "LowCardinality(String)"),
+    ("inherits_trunk_access", "UInt8"),
     ("content_store", "LowCardinality(String)"),
     ("pinned", "UInt8"),
-    ("inherits_trunk_access", "UInt8"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)
