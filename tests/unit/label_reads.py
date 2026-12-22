@@ -3,19 +3,21 @@ condition from `label_scope`.
 
 A function reads a table when one of its strings names it after `FROM` or `JOIN`, directly
 (`loom.documents`), through a constant assigned the name (`TABLE = "loom.documents"`, this
-module's or one it imports), or through a module-level string it uses that does. A
-function is guarded when it calls a `label_scope` condition (`where`, `where_pg`,
-`namespaces_sql`, `pg_namespaces`, `admits`), asks for a labelled org scope
-(`resolve_org_scope` or `every_namespace_scope` with `labelled=True`), calls a guarded
-function that reads no labelled table itself (a condition builder, in its module or
-imported), or is nested in a guarded function.
+module's or one it imports), or through a module-level string it uses that does. It also
+reads the tables of each statement builder it calls (a function `analyse` is told builds a
+statement around the condition its caller hands it), so a caller that hands a builder the
+plain namespace term is a read without the condition. A function is guarded when it calls
+a `label_scope` condition (`where`, `where_pg`, `namespaces_sql`, `pg_namespaces`,
+`admits`), asks for a labelled org scope (`resolve_org_scope` or `every_namespace_scope`
+with `labelled=True`), calls a guarded function that reads no labelled table itself (a
+condition builder, in its module or imported), or is nested in a guarded function.
 """
 
 from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -43,6 +45,7 @@ class Function:
     name: str
     node: ast.FunctionDef | ast.AsyncFunctionDef
     parent: Function | None
+    method: bool  # defined in a class body: no plain or module call names it
     texts: list[str] = field(default_factory=list)
     names: set[str] = field(default_factory=set)  # module-level names it loads
     calls: set[tuple[str, str]] = field(default_factory=set)  # (module or "", function)
@@ -133,7 +136,7 @@ def parse(name: str, path: str, source: str) -> Module:
             if child is skip:
                 continue
             if isinstance(child, _SCOPES):
-                inner = Function(name, child.name, child, fn)
+                inner = Function(name, child.name, child, fn, isinstance(node, ast.ClassDef))
                 module.functions.append(inner)
                 visit(child, inner)
                 continue
@@ -191,8 +194,27 @@ def _tables_of(text: str, named: dict[str, str]) -> set[str]:
     return found & TABLES
 
 
-def analyse(modules: Iterable[Module]) -> dict[str, Module]:
-    """Each function's tables and whether it is guarded, over `modules` together."""
+def _callees(fn: Function, by_key: dict[tuple[str, str], list[Function]]) -> list[Function]:
+    """The functions `fn` calls: a module's own, or one nested in `fn` or in a function
+    that encloses it. A call never names a method, or a function nested in another
+    one, which a builtin, a parameter or a local of the same name would otherwise
+    match."""
+    enclosing: set[int] = set()
+    scope: Function | None = fn
+    while scope is not None:
+        enclosing.add(id(scope))
+        scope = scope.parent
+    return [
+        g
+        for call in fn.calls
+        for g in by_key.get(call, ())
+        if (g.parent is None and not g.method) or id(g.parent) in enclosing
+    ]
+
+
+def analyse(modules: Iterable[Module], builders: Collection[str] = ()) -> dict[str, Module]:
+    """Each function's tables and whether it is guarded, over `modules` together; a caller
+    of a function `builders` names (`module:function`) reads that function's tables too."""
     index = {m.name: m for m in modules}
     for m in index.values():
         named: dict[str, str] = {}
@@ -229,24 +251,27 @@ def analyse(modules: Iterable[Module]) -> dict[str, Module]:
     for m in index.values():
         for fn in m.functions:
             by_key.setdefault((m.name, fn.name), []).append(fn)
+    functions = [fn for m in index.values() for fn in m.functions]
+    callees = {id(fn): _callees(fn, by_key) for fn in functions}
     changed = True
     while changed:
         changed = False
-        for m in index.values():
-            for fn in m.functions:
-                if fn.guarded:
-                    continue
-                if (
-                    fn.direct
-                    or (fn.parent is not None and fn.parent.guarded)
-                    or any(
-                        g.guarded and not g.tables
-                        for call in fn.calls
-                        for g in by_key.get(call, ())
-                    )
-                ):
-                    fn.guarded = True
+        for fn in functions:
+            for g in callees[id(fn)]:
+                if g.key in builders and not g.tables <= fn.tables:
+                    fn.tables |= g.tables
                     changed = True
+    changed = True
+    while changed:
+        changed = False
+        for fn in functions:
+            if not fn.guarded and (
+                fn.direct
+                or (fn.parent is not None and fn.parent.guarded)
+                or any(g.guarded and not g.tables for g in callees[id(fn)])
+            ):
+                fn.guarded = True
+                changed = True
     return index
 
 

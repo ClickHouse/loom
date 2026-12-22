@@ -40,8 +40,9 @@ _LABELLED = frozenset({"loom.documents", "loom.chunks"})
 
 def _skip_under_postgres(base: str) -> None:
     with httpx.Client(base_url=base, timeout=30.0) as c:
-        health = c.get("/health").json()
-    if health.get("storage_authority") == "postgres":
+        health = c.get("/v1/health")
+    assert health.status_code == 200, health.text
+    if health.json()["storage_authority"] == "postgres":
         pytest.skip("the seed writes the label columns to ClickHouse alone")
 
 

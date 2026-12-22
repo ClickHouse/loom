@@ -3,9 +3,11 @@
 A function of `server/` whose statement reads a table of `LABELLED_TABLES` or
 `DEPENDENT_TABLES` calls a `label_scope` condition (or a labelled org scope, or a
 condition builder that does), or is listed in `LABEL_SCOPE_EXEMPT` with its reason. A
-converted function keeps no namespace term of its own beside the condition: AND-ing the
-two would leave out the rows the condition admits under another name. An exempt entry
-that no longer names an unguarded read fails, so the list only shrinks.
+function that calls a statement builder (listed under `_BUILDER`) reads the builder's
+tables, so it takes the condition or is listed too. A converted function keeps no
+namespace term of its own beside the condition: AND-ing the two would leave out the rows
+the condition admits under another name. An exempt entry that no longer names an
+unguarded read fails, so the list only shrinks.
 """
 
 from __future__ import annotations
@@ -36,7 +38,10 @@ _KEYED = (
     "that share it need, and the function that serves a row applies the label test "
     "(`admits`, `documents.label_hidden`) to the rows it returns"
 )
-_BUILDER = "builds its statement around the namespace condition its caller took from label_scope"
+_BUILDER = (
+    "builds or runs a statement, or a term of one, under the namespace condition its caller "
+    "took from label_scope, handed to it directly or in the reads object that holds it"
+)
 _STATISTICS = "a corpus statistic or a namespace-wide fact a reply reports: no row is served"
 _UPKEEP = (
     "upkeep that serves no caller: index fills, reconciles, purges, garbage collection and "
@@ -107,11 +112,25 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.knowledge.app.lexical_leg:_held_rows",
+            "server.knowledge.app.lexical_leg:_page",
+            "server.knowledge.app.lexical_leg:_prune",
+            "server.knowledge.app.lexical_leg:_ranked_postings",
+            "server.knowledge.app.lexical_leg:_rows",
+            "server.knowledge.app.lexical_leg:group",
+            "server.knowledge.app.lexical_leg:next",
+            "server.knowledge.app.lexical_leg:read",
+            "server.knowledge.app.lexical_leg:tie_group",
+            "server.knowledge.domain.live_chunks:has_live_chunks_sql",
             "server.knowledge.domain.live_chunks:live_chunk_keys_sql",
             "server.knowledge.store.chunk_terms:_candidates",
             "server.knowledge.store.chunk_terms:group_nearest",
+            "server.knowledge.store.chunk_terms:ranked",
+            "server.knowledge.store.chunk_terms:seed_scores",
             "server.knowledge.store.document_drafts:_effective_open",
+            "server.knowledge.store.document_drafts:open_keys_term",
             "server.knowledge.store.document_parses:_current_of_live",
+            "server.knowledge.store.document_parses:_links_of_live",
             "server.knowledge.store.lexical:keys_ranked",
             "server.knowledge.store.lexical:keys_tie_group",
             "server.knowledge.store.lexical:ranked",
@@ -188,6 +207,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.source_governance:thread_page",
             "server.knowledge.store.sources:_copy_rows",
             "server.knowledge.store.sources:_count_by_source",
+            "server.knowledge.store.sources:_live_chunk_keys",
             "server.knowledge.store.sources:assigned_copies",
             "server.knowledge.store.sources:assigned_held",
             "server.knowledge.store.sources:assigned_stored",
@@ -747,7 +767,8 @@ def _in_category(path: str) -> bool:
 
 @pytest.fixture(scope="module")
 def server() -> dict[str, Module]:
-    return label_reads.analyse(label_reads.server_modules(ROOT))
+    builders = {key for key, reason in LABEL_SCOPE_EXEMPT.items() if reason == _BUILDER}
+    return label_reads.analyse(label_reads.server_modules(ROOT), builders)
 
 
 def _reads(index: dict[str, Module]) -> list[tuple[Module, label_reads.Function]]:
@@ -899,17 +920,51 @@ async def org_wide_unlabelled(ch, org):
 
 def not_a_read():
     return "SELECT 1 FROM loom.chunk_supersessions"
+
+
+def _statement(names):
+    return f"SELECT 1 FROM loom.chunks WHERE {names}"
+
+
+async def through_statement_builder(ch, org, ns):
+    params = {"org": org}
+    names = await label_scope.where(params, org=org, targets=[ns])
+    return await ch.query_all(_statement(names), params)
+
+
+async def plain_into_statement_builder(ch, ns):
+    return await ch.query_all(_statement("namespace = {ns:String}"), {"ns": ns})
+
+
+async def with_nested_condition(ch, org, ns):
+    params = {"org": org}
+
+    async def narrowing():
+        return await label_scope.where(params, org=org, targets=[ns])
+
+    return await ch.query_all(f"SELECT 1 FROM loom.documents WHERE {await narrowing()}", params)
+
+
+class Reads:
+    async def narrowing(self, params, org, ns):
+        return await label_scope.where(params, org=org, targets=[ns])
+
+
+async def calls_its_parameter(ch, narrowing):
+    return await ch.query_all(f"SELECT 1 FROM loom.documents WHERE {await narrowing()}", {})
 """
 
 
 def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
     """Fails when the check passes a read of a labelled table that takes no condition
-    (named directly or through a constant) or filters by the names alone (`key_sql` over
-    a computed `scope`), or a converted read that keeps its own namespace term; or fails
-    one that takes the condition itself, through a condition builder or through a
-    labelled org scope."""
+    (named directly, through a constant, or through a statement builder it hands the
+    plain namespace term), filters by the names alone (`key_sql` over a computed
+    `scope`), or calls a parameter named as a guarded nested function or method; or a
+    converted read that keeps its own namespace term; or fails one that takes the
+    condition itself, through a condition builder, a labelled org scope or a nested
+    function, or hands it to a statement builder."""
     module = label_reads.parse("server.fixture", "server/fixture.py", _FIXTURE)
-    index = label_reads.analyse([module])
+    index = label_reads.analyse([module], {"server.fixture:_statement"})
     reads = {fn.name: fn for fn in index["server.fixture"].functions if fn.tables}
     assert set(reads) == {
         "unguarded",
@@ -920,12 +975,20 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
         "through_builder",
         "org_wide",
         "org_wide_unlabelled",
+        "_statement",
+        "through_statement_builder",
+        "plain_into_statement_builder",
+        "with_nested_condition",
+        "calls_its_parameter",
     }
     assert {name for name, fn in reads.items() if not fn.guarded} == {
         "unguarded",
         "through_constant",
         "names_alone",
         "org_wide_unlabelled",
+        "_statement",
+        "plain_into_statement_builder",
+        "calls_its_parameter",
     }
     kept = {name for name, fn in reads.items() if fn.guarded and label_reads.own_term(fn, module)}
     assert kept == {"converted_keeping_its_term"}

@@ -82,7 +82,8 @@ _HOLDS = f"""((o.base_revision > 0 AND h.live = 1 AND h.revision = o.base_revisi
        AND h.live = 1 AND h.revision = 0))"""
 
 # The effective-open drafts of the namespaces `{dns}`: stored `open` and still on their
-# base (`_HOLDS`), read against the documents `names` keeps (the label scope's condition).
+# base (`_HOLDS`), read against the documents `names` keeps (the label scope's condition),
+# or against every head of `{dns}` for None.
 # `org` names the org's parameter, so a list statement can bind its own;
 # `detail` adds what a lister serves (the author's agent, the stored dry run and both
 # sizes); `docs` keeps the drafts of `{docs}` only; `excluded`
@@ -101,11 +102,12 @@ _LIVE_BYTES = ", content.size AS live_bytes"
 
 
 def _effective_open(
-    org: str, names: str, *, detail: bool = False, docs: bool = False, excluded: str = ""
+    org: str, names: str | None, *, detail: bool = False, docs: bool = False, excluded: str = ""
 ) -> str:
     # What both reads of the drafts table keep.
     kept = " AND (namespace, source_uri) IN {docs:Array(Tuple(String, String))}" if docs else ""
     kept += excluded
+    names = names or "namespace IN {dns:Array(String)}"
     return f"""
 SELECT o.namespace AS namespace, o.source_uri AS source_uri, o.actor AS actor,
        o.created_at AS created_at{_DETAIL_OUTER if detail else ""}
@@ -287,11 +289,15 @@ async def open_counts(
     *,
     actor: str = "",
     exclude: Callable[[dict[str, Any]], str] | None = None,
+    scoped: bool = True,
     ch: _CHClient | None = None,
 ) -> dict[str, OpenCounts]:
     """namespace -> its effective-open drafts, those `actor` wrote and the oldest one's
     `created_at`, for those of `namespaces` that hold one (S-D3), but those at the
-    addresses `exclude` leaves out (`documents.excluded_sql`)."""
+    addresses `exclude` leaves out (`documents.excluded_sql`). A draft is judged against
+    the heads the label scope's condition keeps; `scoped=False` judges it against every
+    head, as a write's draft limits do, so a writer is charged for every open draft
+    whatever heads it may read."""
     if not namespaces:
         return {}
     params: dict[str, Any] = {
@@ -300,7 +306,7 @@ async def open_counts(
         "actor": actor,
         "n": len(namespaces),
     }
-    names = await label_scope.where(params, org=org, targets=namespaces)
+    names = await label_scope.where(params, org=org, targets=namespaces) if scoped else None
     effective = _effective_open("org", names, excluded=excluded_sql(params, exclude))
     rows = await (ch or _default_client()).query_all(
         "SELECT namespace, count() AS total, countIf(actor = {actor:String}) AS mine,"
@@ -394,7 +400,7 @@ def open_keys_term(params: dict[str, Any], org: str, namespaces: Sequence[str]) 
         return "0"
     params["dorg"] = org
     params["dns"] = sorted(set(namespaces))
-    effective = _effective_open("dorg", "namespace IN {dns:Array(String)}")
+    effective = _effective_open("dorg", None)
     return f"(namespace, source_uri) IN (SELECT namespace, source_uri FROM ({effective}))"
 
 

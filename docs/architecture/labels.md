@@ -185,9 +185,8 @@ Every other candidate is re-read on `chunks` under the condition. A keyed read o
 document head applies `admits` to the row it returns, and a read of heads without text
 (`documents.revision_heads`, `admitted_heads`) leaves out a head the condition hides, so
 a hidden document answers as missing, at every time, and none of its drafts is served.
-An org-wide read never serves a
-shadow row; a member reads a labelled row by naming its namespace. Write paths read every
-row, so each rewrite carries the row's label columns.
+An org-wide read never serves a shadow row; a member reads a labelled row by naming its
+namespace. Write paths read every row, so each rewrite carries the row's label columns.
 
 `tests/unit/test_label_scope_reads.py` fails for a function that reads a labelled or
 dependent table without the condition and is not listed in its `LABEL_SCOPE_EXEMPT` with a

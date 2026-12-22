@@ -3,12 +3,11 @@
 Every read is of one namespace and one embedding model, the prefix of the table's sort
 key, under the namespace condition of the label scope, and of live chunks only
 (`live_chunk_sql`); a placeholder chunk (`embedding_dim = 0`) and a chunk of a passage the
-original hid (`hidden = 1`) are never compared. The vectors
-are read as fixed-width RowBinary rows
-(`server.knowledge.domain.near_duplicates.decode_rows`), never decoded into Python
-lists: pages of chunks as BFloat16 for the projection, and the full vectors of the
-candidate sections alone, summed as Float32, for the verification. Every list a
-statement binds is cut to what one form field carries (`server.core.ch_params`).
+original hid (`hidden = 1`) are never compared. The vectors are read as fixed-width
+RowBinary rows (`server.knowledge.domain.near_duplicates.decode_rows`), never decoded into
+Python lists: pages of chunks as BFloat16 for the projection, and the full vectors of the
+candidate sections alone, summed as Float32, for the verification. Every list a statement
+binds is cut to what one form field carries (`server.core.ch_params`).
 """
 
 from __future__ import annotations

@@ -276,7 +276,7 @@ def namespaces_sql(
         if hidden:
             condition += f" AND NOT ({' OR '.join(hidden)})"
     else:
-        alternatives, s = [], 0
+        alternatives, slot = [], 0
         for i, (entries, members) in enumerate(_groups(scope).items()):
             if len(members) == 1:
                 params[f"{prefix}_t{i}"] = members[0]
@@ -285,12 +285,12 @@ def namespaces_sql(
                 params[f"{prefix}_g{i}"] = members
                 names = [f"{col} IN {{{prefix}_g{i}:Array(String)}}"]
             for shadow, ids in _readable_shadows(scope, members):
-                params[f"{prefix}_s{s}"], params[f"{prefix}_l{s}"] = shadow, ids
+                params[f"{prefix}_s{slot}"], params[f"{prefix}_l{slot}"] = shadow, ids
                 names.append(
-                    f"({col} = {{{prefix}_s{s}:String}}"
-                    f" AND {a}label_set_id IN {{{prefix}_l{s}:Array(UInt64)}})"
+                    f"({col} = {{{prefix}_s{slot}:String}}"
+                    f" AND {a}label_set_id IN {{{prefix}_l{slot}:Array(UInt64)}})"
                 )
-                s += 1
+                slot += 1
             part = " OR ".join(names)
             if entries:
                 params[f"{prefix}_u{i}"] = list(entries)

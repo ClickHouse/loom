@@ -319,7 +319,7 @@ class DraftBatch:
         if self._counts is None:
             with sequential_reads():
                 waiting = await store.open_counts(
-                    self.org, [self.namespace], actor=self.stamp["actor"]
+                    self.org, [self.namespace], actor=self.stamp["actor"], scoped=False
                 )
             counted = waiting.get(self.namespace)
             self._counts = DraftCounts(

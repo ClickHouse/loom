@@ -598,6 +598,7 @@ async def test_a_batch_reads_its_drafts_once_and_writes_them_in_one_insert(
     reads.assert_awaited_once()
     assert reads.await_args.args == ("o", "ns", uris)
     counts.assert_awaited_once()
+    assert counts.await_args.kwargs["scoped"] is False  # every head counts toward the limits
     full.assert_awaited_once_with("o", [("ns", "a.md", stale.draft_id)])
     ((written,), _) = insert.await_args
     assert [(r.source_uri, r.state, r.token_creator) for r in written] == [
@@ -605,6 +606,29 @@ async def test_a_batch_reads_its_drafts_once_and_writes_them_in_one_insert(
         ("a.md", "open", "dana"),
     ]
     assert written[0].state_note == "revision 4 was published"
+
+
+@pytest.mark.document_drafts
+async def test_a_writers_draft_limits_judge_every_head_and_a_readers_count_its_own() -> None:
+    """A reader's count of open drafts judges them against the heads the label condition
+    keeps; the count a write charges its limits with judges them against every head, so
+    a draft over a head the writer may not read still counts."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from server.knowledge.store import document_drafts as store
+    from tests.unit.ch_fake import RecordingCH
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"ns": ("r#0:default_label",)})
+
+    label_scope.install(loader)
+    ch = RecordingCH().on("FROM loom.document_drafts", [])
+    await store.open_counts("o", ["ns"], ch=ch)
+    await store.open_counts("o", ["ns"], actor=AGENT, scoped=False, ch=ch)
+    read, charged = ch.calls
+    assert "hasAny(reach_removed" in read.sql
+    assert "reach_removed" not in charged.sql
+    assert "namespace IN {dns:Array(String)}" in charged.sql.split("FROM loom.documents")[1]
 
 
 async def test_outdating_writes_over_the_newest_version_of_each_draft_still_overtaken(

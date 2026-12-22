@@ -11,7 +11,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from server.core import label_scope
+from server.core import label_scope, naming
 from server.core.label_scope import GrantFacts, LabelScope, Removal
 from tests.unit import clickhouse_local
 
@@ -177,7 +177,9 @@ def test_present_names_the_target_of_a_shadow() -> None:
     """Fails when a reply would name a reserved shadow, or a plain, mirror or code-store
     name is changed."""
     assert label_scope.present("c~derived") == "c"
-    for name in ("c", "acme-docs", "code:acme/repo"):
+    mirror, store = naming.new_mirror_name(), "crs-" + "0f" * 12
+    assert naming.is_mirror_name(mirror) and naming.is_store_name(store)
+    for name in ("c", "acme-docs", mirror, store):
         assert label_scope.present(name) == name
 
 
