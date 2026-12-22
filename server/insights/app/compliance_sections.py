@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import AsyncGenerator, Mapping
-from datetime import datetime, timedelta
+from contextlib import aclosing
 from typing import Any, Final, Protocol
 
 from server.auth.context import current_auth
@@ -23,7 +23,7 @@ from server.erasure.app import as_caller as erasures
 from server.insights.api.models_audit import AuditListInput
 from server.insights.api.models_reads import ReceiptRow
 from server.insights.app.audit import handle_audit_list, org_wide_scope
-from server.insights.app.reads import reads_scope, receipt_row
+from server.insights.app.reads import reads_scope, receipt_row, whole_second
 from server.insights.domain.compliance import ROW_BYTES, Window
 from server.insights.store import compliance as store
 from server.insights.store import receipts
@@ -106,12 +106,6 @@ class SectionReader(Protocol):
         ...
 
 
-def _second_up(at: datetime) -> datetime:
-    """`at` rounded up to a whole second: a receipt's `ts` holds whole seconds, so the
-    rounded bound keeps exactly the rows the exact one keeps."""
-    return at.replace(microsecond=0) + timedelta(seconds=1) if at.microsecond else at
-
-
 class _Audit:
     """`audit.list` over the window with no namespace named: the org-wide view of every
     namespace the caller reads, newest first."""
@@ -163,8 +157,8 @@ class _ReadsSummary:
         groups = await receipts.summary_estimate(
             org,
             scope,
-            since=_second_up(window.since),
-            until=_second_up(window.until),
+            since=whole_second(window.since),
+            until=whole_second(window.until),
             ch=get_client(),
         )
         return groups * ROW_BYTES["reads_summary"]
@@ -174,14 +168,17 @@ class _ReadsSummary:
         yield []
         if scope is None:
             return
-        async for page in receipts.summary_page(
+        summary = receipts.summary_page(
             org,
             scope,
-            since=_second_up(window.since),
-            until=_second_up(window.until),
+            since=whole_second(window.since),
+            until=whole_second(window.until),
             ch=get_client(),
-        ):
-            yield [project("reads_summary", g) for g in page]
+        )
+        # Closed with this reader, so a pack cut mid-month gives its statement back now.
+        async with aclosing(summary) as pages:
+            async for page in pages:
+                yield [project("reads_summary", g) for g in page]
 
 
 class _Reads:
@@ -197,8 +194,8 @@ class _Reads:
         n = await receipts.count_window(
             org,
             scope,
-            since=_second_up(window.since),
-            until=_second_up(window.until),
+            since=whole_second(window.since),
+            until=whole_second(window.until),
             ch=get_client(),
         )
         return n * ROW_BYTES["reads"]
@@ -215,8 +212,8 @@ class _Reads:
                 scope,
                 "",
                 {},
-                since=_second_up(window.since),
-                until=_second_up(window.until),
+                since=whole_second(window.since),
+                until=whole_second(window.until),
                 after=after,
                 limit=PAGE,
                 ch=get_client(),
@@ -248,6 +245,18 @@ class _Erasures:
             n += len(ids)
         return n * ROW_BYTES["erasures"]
 
+    async def _batches(self, org: str, window: Window) -> AsyncGenerator[list[str], None]:
+        """The ids `_ids` lists, the first `STATUS_READS` of them alone: the probe reads
+        that batch, enough to prove the read, and the rest as the file is written."""
+        first = True
+        async for ids in self._ids(org, window):
+            if first:
+                first = False
+                yield ids[:STATUS_READS]
+                ids = ids[STATUS_READS:]
+            if ids:
+                yield ids
+
     async def pages(self, org: str, window: Window) -> AsyncGenerator[list[dict[str, Any]], None]:
         gate = asyncio.Semaphore(STATUS_READS)
 
@@ -255,7 +264,7 @@ class _Erasures:
             async with gate:
                 return await erasures.status(erasure_id)
 
-        async for ids in self._ids(org, window):
+        async for ids in self._batches(org, window):
             # Read side by side, kept in the list's order; one failure cancels the rest.
             async with asyncio.TaskGroup() as reads:
                 found = [reads.create_task(status(i)) for i in ids]

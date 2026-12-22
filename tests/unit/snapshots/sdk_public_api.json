@@ -3262,6 +3262,7 @@
       "methods": {
         "export": [
           "path",
+          "plan",
           "org",
           "since",
           "until",
@@ -3274,10 +3275,6 @@
           "until",
           "sections",
           "read_rows"
-        ],
-        "write": [
-          "plan",
-          "partial"
         ]
       }
     },

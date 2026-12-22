@@ -62,6 +62,10 @@ Then it writes from each build and reads from the other, and checks:
 - while N-1 serves without the private receipt store, N answers `audit.reads` with a 503
   `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1 has stopped, N serves
   it (beside an N-1 with the store, at once);
+- while N-1 serves without the evidence pack's export table, N answers `compliance.export`
+  and `POST /v1/compliance/pack` with a 503 `OVERLOADED` `rollout_incomplete` and a
+  30-second retry, and N-1 answers `compliance.export` as 404; once N-1 has stopped, N
+  plans and streams the pack (beside an N-1 with the table, at once);
 - while N-1 serves, N refuses `outbound_hosts_mode=enforce` with a 409
   `fleet_not_ready` and stores nothing, so `ops.capabilities` still answers `egress: off`
   (skipped where N-1 carries the egress gate migration);
@@ -919,6 +923,7 @@ class Scenario:
         self.sealed_values_across()
         self.access_lists_wait_for_the_fleet()
         self.receipt_reads_wait_for_the_fleet()
+        self.evidence_pack_waits_for_the_fleet()
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
         self.person_sources_wait_for_the_fleet()
@@ -1961,6 +1966,64 @@ class Scenario:
             while self.refusal("N", op, probe)[0] == 503 and time.monotonic() < deadline:
                 time.sleep(2)
             self.check(served(), "N lists read receipts once N-1 has stopped")
+        finally:
+            base.start()
+
+    def evidence_pack_waits_for_the_fleet(self) -> None:
+        """N writes no evidence pack while a replica of a base build without the export
+        table serves: that build neither reads nor erases the export rows. N answers the
+        plan and the stream route 503 `OVERLOADED` `rollout_incomplete` with a 30-second
+        retry before it reads anything, and a base build without the op answers it 404.
+        Once every process runs the table's migration, N plans and streams the pack: beside
+        a base build that carries it at once, and otherwise after the base build stops. A
+        fresh deployment may not have made its audit key yet: a 503 `evidence_unavailable`
+        then counts as served, being past the fleet gate."""
+        admin = mint(self.org, "*", role="org_admin")
+        until = datetime.now(UTC) + timedelta(hours=1)
+        probe = {
+            "org": self.org,
+            "since": (until - timedelta(days=1)).isoformat(),
+            "until": until.isoformat(),
+        }
+        paths = ("compliance.export", "compliance/pack")
+
+        def answers() -> list[tuple[int, Any, Any]]:
+            return [
+                (status, detail.get("retry_after_s"), detail.get("reason"))
+                for status, detail in (self.answer("N", p, probe, token=admin) for p in paths)
+            ]
+
+        def served() -> bool:
+            return all(
+                status == 200 or (status, reason) == (503, "evidence_unavailable")
+                for status, _, reason in answers()
+            )
+
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_compliance_exports.sql")):
+            self.check(
+                served(), "N plans and streams an evidence pack beside an N-1 with the table"
+            )
+            return
+        self.check(
+            answers() == [(503, 30, "rollout_incomplete")] * len(paths),
+            "N refuses compliance.export and its pack route with a 503 rollout_incomplete and "
+            "a 30-second retry while N-1 serves",
+        )
+        self.check(
+            self.answer("N-1", "compliance.export", probe, token=admin)[0] == 404,
+            "N-1 answers compliance.export, which it does not have, as 404",
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            while (
+                any(reason == "rollout_incomplete" for _, _, reason in answers())
+                and time.monotonic() < deadline
+            ):
+                time.sleep(2)
+            self.check(served(), "N plans and streams an evidence pack once N-1 has stopped")
         finally:
             base.start()
 

@@ -1,12 +1,13 @@
 """`compliance.export`: the plan of one org's evidence pack, and the pack writer the stream
 route (`compliance_routes`) runs.
 
-The plan and the route run the same `prepare`: the fleet gate, the window, the audit key,
-each file's size estimate against `compliance_export_max_bytes`. The writer streams a zip
-of one JSON-lines file per section, each line a row as the caller's own read answers it,
-then the manifest, its signed note and the central directory, held back until the export's
-audit row is written: a pack cut short or left unaudited has no signature and no central
-directory, and never verifies.
+The plan and the route run the same checks (`prepare`): the fleet gate, the window, the
+audit key, each file's size estimate against `compliance_export_max_bytes`. The plan reads
+whether an export of the org runs before its counts; the route takes the org's lease after
+them. The writer streams a zip of one JSON-lines file per section, each line a row as the
+caller's own read answers it, then the manifest, its signed note and the central
+directory, held back until the export's audit row is written: a pack cut short or left
+unaudited has no signature and no central directory, and never verifies.
 """
 
 from __future__ import annotations
@@ -46,14 +47,14 @@ from server.insights.domain.compliance import (
     MANIFEST_SENTENCES,
     ZIP_TIME,
     PackFile,
-    Role,
+    PackRole,
     Window,
     check_window,
     files_of,
     readable_bytes,
 )
 from server.observability.metrics import record_compliance_export
-from server.operations.base import Role as AuthRole
+from server.operations.base import Role
 from server.settings import settings
 
 KEY_TEXT: Final = "The audit key could not be opened; no pack was exported."
@@ -82,7 +83,7 @@ class Plan:
     window: Window
     sections: tuple[str, ...]  # the pack's files, in their order
     read_rows: bool
-    role: Role
+    role: PackRole
     estimates: dict[str, int]
     # The key active at prepare, which the plan answers; the manifest names the key read
     # at signing, after the files.
@@ -106,23 +107,34 @@ def section_unavailable(section: str) -> BackendUnavailableError:
     return error
 
 
-def role_of(auth: AuthInfo | None) -> Role:
+def role_of(auth: AuthInfo | None) -> PackRole:
     """The role a pack is written for: a platform admin's, or the auth-off single user's,
     or an org admin's."""
-    return (
-        "platform_admin" if auth is None or auth.has_role(AuthRole.PLATFORM_ADMIN) else "org_admin"
-    )
+    return "platform_admin" if auth is None or auth.has_role(Role.PLATFORM_ADMIN) else "org_admin"
 
 
-async def prepare(auth: AuthInfo | None, input: ComplianceExportInput, *, now: datetime) -> Plan:
-    """The pack's plan, or the refusal the plan and the route both answer."""
+async def check_request(input: ComplianceExportInput, *, now: datetime) -> Window:
+    """The window the pack covers, or the refusals answered before anything is read: the
+    fleet gate and the window's bounds."""
     if not await machines.fleet_at(get_client(), COMPLIANCE_EXPORTS_MIGRATION):
         raise OverloadedError(
             machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
         )
-    window = check_window(
+    return check_window(
         input.since, input.until, now=now, max_days=settings.compliance_export_max_window_days
     )
+
+
+async def _estimate(section: str, org: str, window: Window) -> int:
+    try:
+        return await READERS[section].estimate(org, window)
+    except Exception as e:  # any section that cannot be read refuses the pack
+        raise section_unavailable(section) from e
+
+
+async def plan_window(auth: AuthInfo | None, input: ComplianceExportInput, window: Window) -> Plan:
+    """The plan of the pack over `window`: the audit key, and each file's size estimate
+    against `compliance_export_max_bytes`."""
     try:
         key = await audit_keys.active()
     except audit_keys.AuditKeyUnavailable as e:
@@ -130,17 +142,15 @@ async def prepare(auth: AuthInfo | None, input: ComplianceExportInput, *, now: d
             KEY_TEXT, reason="evidence_unavailable", retry_after_s=5
         ) from e
     sections = files_of(input.sections, input.read_rows)
-    # Each estimate is its own count over the window: run side by side, judged in file order.
-    sizes = await asyncio.gather(
-        *(READERS[s].estimate(input.org, window) for s in sections), return_exceptions=True
-    )
-    estimates: dict[str, int] = {}
-    for section, size in zip(sections, sizes, strict=True):
-        if isinstance(size, BaseException):
-            if isinstance(size, Exception):  # any section that cannot be read refuses the pack
-                raise section_unavailable(section) from size
-            raise size
-        estimates[section] = size
+    # Each estimate is its own count over the window: run side by side, and the first
+    # section that cannot be read cancels the others.
+    try:
+        async with asyncio.TaskGroup() as counts:
+            sizes = [counts.create_task(_estimate(s, input.org, window)) for s in sections]
+    except* BackendUnavailableError as refused:
+        unread = refused.exceptions[0]
+        raise unread from unread.__cause__  # the section's refusal, caused by its read
+    estimates = {s: size.result() for s, size in zip(sections, sizes, strict=True)}
     total, limit = sum(estimates.values()), settings.compliance_export_max_bytes
     if total > limit:
         raise ValidationError(
@@ -154,13 +164,21 @@ async def prepare(auth: AuthInfo | None, input: ComplianceExportInput, *, now: d
     )
 
 
+async def prepare(auth: AuthInfo | None, input: ComplianceExportInput, *, now: datetime) -> Plan:
+    """The pack's plan, or the refusal the plan and the route both answer."""
+    return await plan_window(auth, input, await check_request(input, now=now))
+
+
 async def handle_compliance_export(input: ComplianceExportInput) -> ComplianceExportOutput:
     try:
-        plan = await prepare(current_auth(), input, now=utc_now())
+        window = await check_request(input, now=utc_now())
+        # Read before the counts, so a running export is answered without them; the route
+        # takes the org's lease after its own counts instead.
         if await leases.has_live_holder(lease_name(input.org)):
             raise PreconditionFailedError(
                 RUNNING_TEXT.format(org=input.org), reason="export_running"
             )
+        plan = await plan_window(current_auth(), input, window)
     except LoomServerError as e:
         if 400 <= e.status_code < 500:
             record_compliance_export("refused", 0, 0.0)
@@ -272,14 +290,10 @@ class PackSink:
 
     def discard(self) -> None:
         """Close a pack that stopped without its central directory ever being sent (a
-        zip closed later, as it is collected, would write one into the pipe)."""
+        zip closed later, as it is collected, would write one into the pipe). Its body was
+        closed first, and with it any file it held open."""
         self._pipe.dropping = True
-        try:
-            self._zip.close()
-        except ValueError:
-            # A file still open for writing: the zip stays unclosed, and its pipe drops
-            # whatever its collection writes.
-            pass
+        self._zip.close()
 
 
 @dataclass

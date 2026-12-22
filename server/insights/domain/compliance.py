@@ -26,13 +26,14 @@ Section = Literal["audit", "reads_summary", "erasures"]
 # File order in the pack: every Section, and "reads" after "reads_summary".
 SECTIONS: Final[tuple[str, ...]] = ("audit", "reads_summary", "reads", "erasures")
 
-Role = Literal["org_admin", "platform_admin"]
+# The role a pack is written for, as its manifest names it.
+PackRole = Literal["org_admin", "platform_admin"]
 
 FORMAT: Final = "loom-evidence-pack/1"
 SCOPE: Final = "caller_reach"
 # One fixed sentence per role of what that role's reads leave out: the same bytes in every
 # pack of the role, whatever the org holds.
-MANIFEST_SENTENCES: Final[Mapping[Role, str]] = {
+MANIFEST_SENTENCES: Final[Mapping[PackRole, str]] = {
     "org_admin": (
         "This pack holds what an org admin's own reads return for the window. Those reads leave "
         "out restricted namespaces without the admin's direct grant and literal claim, and "
@@ -133,7 +134,7 @@ class PackFile:
 class Manifest:
     org: str
     window: Window
-    role: Role
+    role: PackRole
     sections: tuple[str, ...]
     read_rows: bool
     files: tuple[PackFile, ...]

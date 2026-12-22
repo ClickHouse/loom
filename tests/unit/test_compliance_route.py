@@ -1,6 +1,7 @@
 """`POST /v1/compliance/pack` around the pack itself: the org's lease (409 while another
-export holds it, given back on every refusal), the probe of every section before the
-first byte, the lease renewed once the steps before the stream are done, a client that
+export holds it, given back on every refusal, and neither read nor told to a caller the
+org refuses or to a fleet short of the export table), the probe of every section before
+the first byte, the lease renewed once the steps before the stream are done, a client that
 leaves mid-stream recorded as `client_gone`, and the org's exports left `running` by a
 stopped process written `failed` with a version above their own."""
 
@@ -12,17 +13,22 @@ from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 from starlette.requests import ClientDisconnect
 
+from server.auth.jwt import AuthInfo
 from server.core import leases
-from server.core.errors import BackendUnavailableError, PreconditionFailedError
+from server.core.errors import BackendUnavailableError, OverloadedError, PreconditionFailedError
 from server.insights.api.models_compliance import ComplianceExportInput
+from server.insights.app import admin_routes
 from server.insights.app import compliance_routes as routes
 from server.insights.store import compliance as store
+from server.operations.base import Role
 from tests.unit._audit_key_fake import fake_audit_key
 from tests.unit._evidence_pack import SINCE, UNTIL, capture, plan_of
 
 AUDIT = [{"ts": "2026-01-02T00:00:00.000Z", "event_type": "memory.set", "org": "acme"}]
+real_prepare = routes.pack.prepare
 
 
 class FakeLease:
@@ -70,6 +76,7 @@ class Request:
 class World:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, sections: Sequence[str]) -> None:
         self.lease: FakeLease | None = FakeLease()
+        self.takes = 0
         self.metrics: list[str] = []
         self.abandoned: list[str] = []
         self.got = capture(monkeypatch)
@@ -84,6 +91,7 @@ class World:
 
         async def take(name: str, *, ttl_s: float, raise_busy: bool) -> Any:
             assert name == "compliance.export:acme" and raise_busy
+            self.takes += 1
             if self.lease is None:
                 raise leases.LeaseBusy(name, "another-process")
             return self.lease
@@ -103,9 +111,9 @@ class World:
         )
         fake_audit_key(monkeypatch)
 
-    async def post(self) -> Any:
+    async def post(self, info: AuthInfo | None = None) -> Any:
         body = ComplianceExportInput(org="acme", since=SINCE, until=UNTIL)
-        return await routes.compliance_pack(Request(), body, None)  # type: ignore[arg-type]
+        return await routes.compliance_pack(Request(), body, info)  # type: ignore[arg-type]
 
 
 async def test_a_second_export_of_the_org_is_refused_while_one_runs(monkeypatch) -> None:
@@ -116,6 +124,46 @@ async def test_a_second_export_of_the_org_is_refused_while_one_runs(monkeypatch)
     assert running.value.to_detail()["reason"] == "export_running"
     assert world.got.rows == [] and world.got.audit == []
     assert world.metrics == ["refused"]
+
+
+async def test_another_orgs_admin_is_refused_before_the_lease_is_read(monkeypatch) -> None:
+    """While an export of the org runs, an admin of another org gets the 403 it gets when
+    none runs, never the 409 that would tell it one does, and the lease is not read."""
+    world = World(monkeypatch, ["audit"])
+    world.lease = None  # another export holds it
+    monkeypatch.setattr(routes, "admit_org", admin_routes.admit_org)
+    other = AuthInfo(
+        subject="bo",
+        org="globex",
+        namespaces=("*",),
+        roles=(Role.ORG_ADMIN,),
+        is_service_account=False,
+    )
+    with pytest.raises(HTTPException) as refused:
+        await world.post(other)
+    assert refused.value.status_code == 403
+    assert refused.value.detail["code"] == "AUTH_INSUFFICIENT"
+    assert "running" not in str(refused.value.detail)
+    assert world.takes == 0 and world.abandoned == []
+    assert world.got.rows == [] and world.got.audit == []
+
+
+async def test_a_fleet_short_of_the_table_refuses_before_the_lease(monkeypatch) -> None:
+    """The route runs the plan's checks: a live process below the export table's migration
+    answers 503 `rollout_incomplete` with a wait, and the lease is never taken."""
+    world = World(monkeypatch, ["audit"])
+
+    async def behind(ch: Any, migration: int) -> bool:
+        return False
+
+    monkeypatch.setattr(routes.pack, "prepare", real_prepare)
+    monkeypatch.setattr(routes.pack.machines, "fleet_at", behind)
+    monkeypatch.setattr(routes.pack, "get_client", lambda: None)
+    with pytest.raises(OverloadedError) as rollout:
+        await world.post()
+    detail = rollout.value.to_detail()
+    assert (detail["reason"], detail["retry_after_s"]) == ("rollout_incomplete", 30)
+    assert world.takes == 0 and world.metrics == ["failed"]
 
 
 async def test_a_section_the_probe_cannot_read_gives_the_lease_back(monkeypatch) -> None:

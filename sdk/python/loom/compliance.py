@@ -4,7 +4,8 @@ the pack covers it, each file's size estimate, the role's fixed sentence), and
 
   plan = await agent.compliance.plan(since=datetime(2026, 1, 1, tzinfo=UTC),
                                      until=datetime(2026, 2, 1, tzinfo=UTC))
-  await agent.compliance.export("evidence.zip", since=..., until=...)
+  await agent.compliance.export("evidence.zip", plan=plan)
+  await agent.compliance.export("evidence.zip", since=..., until=...)  # plans it first
 
 `loom compliance verify <pack>` (or `loom.compliance_verify.verify_pack`) checks a pack
 offline. Org admin of the org, or platform admin for any org.
@@ -13,6 +14,7 @@ offline. Org admin of the org, or platform admin for any org.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 from collections.abc import Sequence
 from datetime import datetime
@@ -38,8 +40,12 @@ class PackIncomplete(LoomError):
 
 
 def _private_file(path: str) -> BinaryIO:
-    """`path` opened for writing, readable by its owner alone from its creation."""
-    return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb")
+    """`path` created for writing, readable by its owner alone from its creation. A file an
+    earlier run left there is removed first; a file or link put there since is refused
+    (`O_EXCL`), never followed or truncated."""
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(path)
+    return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb")
 
 
 def _iso(at: datetime) -> str:
@@ -99,32 +105,37 @@ class ComplianceClient:
         self,
         path: str | os.PathLike[str],
         *,
+        plan: dict[str, Any] | None = None,
         org: str | None = None,
-        since: datetime,
-        until: datetime,
+        since: datetime | None = None,
+        until: datetime | None = None,
         sections: Sequence[str] | None = None,
         read_rows: bool = False,
     ) -> dict[str, Any]:
-        """`plan()`, then the pack it names streamed into `<path>.partial`, renamed to
-        `path` once the stream ended cleanly. A stream cut short raises PackIncomplete and
-        deletes the partial file. Answers the plan with `path` and the `bytes` written."""
-        plan = await self.plan(
-            org=org, since=since, until=until, sections=sections, read_rows=read_rows
-        )
+        """The pack `plan` names (an answer of `plan()`), or else the pack of the plan of
+        [since, until), streamed into `<path>.partial` and renamed to `path` once the stream
+        ended cleanly. A stream cut short raises PackIncomplete and deletes the partial
+        file; a local write that fails raises as itself. Answers the plan with `path` and
+        the `bytes` written."""
+        if plan is None:
+            if since is None or until is None:
+                raise TypeError("export() takes a plan, or since and until")
+            plan = await self.plan(
+                org=org, since=since, until=until, sections=sections, read_rows=read_rows
+            )
         target = os.fspath(path)
         partial = target + ".partial"
-        written = await self.write(plan, partial)
+        written = await self._write(plan["stream"], partial)
         os.replace(partial, target)
         return {**plan, "path": target, "bytes": written}
 
-    async def write(self, plan: dict[str, Any], partial: str) -> int:
-        """The pack `plan` names, streamed into `partial`; the bytes written. The file is
-        deleted when the stream fails or ends before the pack's last byte; a local write
-        that fails raises as itself."""
-        stream = plan["stream"]
+    async def _write(self, stream: dict[str, Any], partial: str) -> int:
+        """The pack `stream` sends, written into `partial`; the bytes written. The file is
+        deleted when the stream fails or ends before the pack's last byte."""
+        out = await asyncio.to_thread(_private_file, partial)
         written, tail = 0, b""
         try:
-            with await asyncio.to_thread(_private_file, partial) as out:
+            with out:
                 async with self._agent.transport.stream(
                     stream["path"], json=stream["body"], read_timeout_s=STREAM_READ_TIMEOUT_S
                 ) as resp:
@@ -134,8 +145,6 @@ class ComplianceClient:
                             chunk = await anext(chunks)
                         except StopAsyncIteration:
                             break
-                        except LoomError:
-                            raise
                         except Exception as e:
                             raise _incomplete(stream["path"], written) from e
                         out.write(chunk)
@@ -145,10 +154,8 @@ class ComplianceClient:
                 # A body that ended cleanly but short, as a proxy may end a cut stream.
                 raise _incomplete(stream["path"], written)
         except BaseException:
-            try:
+            with contextlib.suppress(OSError):
                 os.remove(partial)
-            except OSError:
-                pass
             raise
         return written
 

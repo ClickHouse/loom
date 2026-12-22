@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -89,8 +90,10 @@ def _auth(role: Role) -> AuthInfo:
 class _Reader:
     def __init__(self, size: int, fails: bool = False) -> None:
         self.size, self.fails = size, fails
+        self.counted = 0
 
     async def estimate(self, org, window) -> int:
+        self.counted += 1
         if self.fails:
             raise RuntimeError("store down")
         return self.size
@@ -152,6 +155,8 @@ async def test_an_export_running_refuses_the_plan(ready, monkeypatch) -> None:
     with pytest.raises(PreconditionFailedError) as running:
         await pack.handle_compliance_export(_input())
     assert running.value.to_detail()["reason"] == "export_running"
+    # Answered before the counts: no section was estimated.
+    assert all(reader.counted == 0 for reader in ready.values())
 
 
 async def test_a_pack_over_max_bytes_is_refused_with_each_files_estimate(ready, monkeypatch):
@@ -173,6 +178,29 @@ async def test_a_section_that_cannot_be_estimated_refuses_naming_it(ready) -> No
         await pack.prepare(_auth(Role.ORG_ADMIN), _input(), now=NOW)
     assert down.value.to_detail()["reason"] == "evidence_unavailable"
     assert down.value.to_detail()["section"] == "erasures"
+    assert isinstance(down.value.__cause__, RuntimeError)
+
+
+async def test_a_section_that_fails_refuses_without_waiting_for_the_others(ready) -> None:
+    """The first estimate that fails cancels the counts still running."""
+    cancelled = asyncio.Event()
+
+    class Slow(_Reader):
+        async def estimate(self, org, window) -> int:
+            try:
+                await asyncio.Event().wait()  # a count that never ends
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+            return 0
+
+    ready["audit"] = Slow(0)
+    ready["erasures"].fails = True
+    with pytest.raises(BackendUnavailableError) as down:
+        async with asyncio.timeout(5):
+            await pack.prepare(_auth(Role.ORG_ADMIN), _input(), now=NOW)
+    assert down.value.to_detail()["section"] == "erasures"
+    assert cancelled.is_set()
 
 
 async def test_no_audit_key_refuses_the_plan(ready, monkeypatch) -> None:

@@ -27,7 +27,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import os
 import sys
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final
@@ -208,9 +207,7 @@ async def _export(args: argparse.Namespace, base_url: str | None) -> int:
                 if args.json:
                     print(json.dumps(plan, indent=2))
                 return EXIT_OK
-            out = args.out or _filename(plan)
-            written = await agent.compliance.write(plan, out + ".partial")
-            os.replace(out + ".partial", out)
+            exported = await agent.compliance.export(args.out or _filename(plan), plan=plan)
     except PackIncomplete as e:
         print(f"loom compliance export: {e}", file=sys.stderr)
         return EXIT_CUT
@@ -221,8 +218,8 @@ async def _export(args: argparse.Namespace, base_url: str | None) -> int:
         print(f"loom compliance export: {e}", file=sys.stderr)
         return EXIT_REFUSED
     if args.json:
-        print(json.dumps({**plan, "path": out, "bytes": written}, indent=2))
+        print(json.dumps(exported, indent=2))
     else:
-        print(f"Wrote {out} ({readable_bytes(written)}).")
-        print(f"Check it with: loom compliance verify {out}")
+        print(f"Wrote {exported['path']} ({readable_bytes(exported['bytes'])}).")
+        print(f"Check it with: loom compliance verify {exported['path']}")
     return EXIT_OK

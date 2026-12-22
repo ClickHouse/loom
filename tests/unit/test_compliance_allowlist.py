@@ -163,6 +163,31 @@ async def test_the_erasure_reader_reads_statuses_side_by_side_in_order(monkeypat
     assert failed.group_contains(RuntimeError, match="store down")
 
 
+async def test_the_erasure_probe_reads_one_batch_and_the_rest_as_the_file_is_written(
+    monkeypatch,
+) -> None:
+    """The first page holds the first STATUS_READS statuses alone, so the steps before the
+    stream read a handful whatever the window holds; the rest of the list follows."""
+    requested = [(f"e{i}", datetime(2026, 1, 20 - i, tzinfo=UTC)) for i in range(10)]
+    asked: list[str] = []
+
+    async def requested_page(org: str, *, cursor: str | None, limit: int):
+        return requested, None
+
+    async def status(erasure_id: str) -> dict[str, Any]:
+        asked.append(erasure_id)
+        return {"erasure_id": erasure_id}
+
+    monkeypatch.setattr(sections.erasures, "requested_page", requested_page)
+    monkeypatch.setattr(sections.erasures, "status", status)
+    pages = sections.READERS["erasures"].pages("acme", WINDOW)
+    first = await anext(pages)
+    assert [r["erasure_id"] for r in first] == [f"e{i}" for i in range(sections.STATUS_READS)]
+    assert len(asked) == sections.STATUS_READS
+    rest = [r["erasure_id"] for page in [p async for p in pages] for r in page]
+    assert rest == [f"e{i}" for i in range(sections.STATUS_READS, 10)]
+
+
 async def test_the_key_history_holds_public_keys_only(monkeypatch) -> None:
     keys = fake_audit_key(monkeypatch)
     keys.rotate()

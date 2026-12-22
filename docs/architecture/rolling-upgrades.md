@@ -15622,7 +15622,9 @@ in ClickHouse as before.
      `abandoned` before it starts. A rollback leaves the table, which N-1 neither reads nor
      erases and whose rows hold ids, the window, sizes and the manifest's digest, never a
      pack's content. `tests/unit/test_compliance_window.py` checks the gate's migration
-     and refusal; the mixed-version gate does not check this rule.
+     and refusal, and `tests/unit/test_compliance_route.py` the route's; the mixed-version
+     gate checks N's refusal of both while N-1 serves, N-1's 404, and N's plan and pack
+     once N-1 stops.
 
 ## What checks them
 

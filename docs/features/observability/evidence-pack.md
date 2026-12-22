@@ -67,8 +67,9 @@ shows, with database access, that the stored rows were not edited before the exp
 it (`until` clamped to now), each file's estimated size, the role and its sentence, the
 active audit key and the stream route with the body to send it. `POST
 /v1/compliance/pack` with that body streams the zip. The SDK's `agent.compliance.export(path,
-since=..., until=...)` and `loom compliance export` do both, writing `<file>.partial` and
-renaming it once the stream ended whole. `--check` prints the plan only.
+since=..., until=...)` and `loom compliance export` do both (`export(path, plan=...)` takes a
+plan already read), writing `<file>.partial`, created anew and readable by its owner alone,
+and renaming it once the stream ended whole. `--check` prints the plan only.
 
 `loom compliance export` takes dates: `--from 2026-01-01` starts at that day's 00:00Z and
 `--to 2026-01-31` covers that whole day (the window ends at 2026-02-01T00:00:00Z); a

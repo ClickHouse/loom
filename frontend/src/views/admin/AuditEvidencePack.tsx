@@ -16,7 +16,16 @@ import {
 } from "../../api/compliance";
 import { DateRange, type DayRange } from "../../components/DateRange";
 import { Alert } from "../../components/ui/Alert";
-import { cliCommand, defaultDays, packFilename, readableBytes, utcMinute, windowOf } from "../../lib/compliance";
+import {
+  cliCommand,
+  defaultDays,
+  endsWhole,
+  packFilename,
+  packTail,
+  readableBytes,
+  utcMinute,
+  windowOf,
+} from "../../lib/compliance";
 import { ApiError, errorRequestId } from "../../lib/errors";
 import { humanizeError, isRolloutIncomplete, ROLLOUT_LINE } from "../../lib/errorWords";
 import { openFileSink, SinkTooLarge } from "../../lib/fileSink";
@@ -130,12 +139,16 @@ export function AuditEvidencePack({ org }: { org: string }) {
       started = true;
       const reader = response.body?.getReader();
       if (!reader) throw new Error(INCOMPLETE);
+      let tail: Uint8Array = new Uint8Array(0);
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
         await sink.write(value);
+        tail = packTail(tail, value);
         if (writing.current === ctrl) setExported({ state: "writing", written: sink.written });
       }
+      // A body that ended cleanly but short, as a proxy may end a cut stream, is no pack.
+      if (!endsWhole(tail)) throw new Error(INCOMPLETE);
       await sink.close();
       if (writing.current === ctrl) setExported({ state: "done", written: sink.written, filename });
     } catch (error) {

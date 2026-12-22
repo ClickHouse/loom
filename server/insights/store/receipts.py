@@ -12,7 +12,8 @@ returns.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -348,7 +349,7 @@ async def summary_page(
     until: datetime,
     ch: CHClient,
     limit: int = SUMMARY_PAGE,
-) -> AsyncIterator[list[dict[str, Any]]]:
+) -> AsyncGenerator[list[dict[str, Any]], None]:
     """The summary of [since, until), one calendar month at a time, oldest first, in pages
     of at most `limit` groups. A month is a partition, so one statement per month reads
     each receipt once; its groups are streamed with no time limit, as the pack's reader
@@ -356,11 +357,13 @@ async def summary_page(
     for lo, hi in months(since, until):
         params = {**scope.params, "org": org, "lo": lo, "hi": hi}
         page: list[dict[str, Any]] = []
-        async for group in stream_rows(ch, summary_sql(scope), params):
-            page.append(group)
-            if len(page) >= limit:
-                yield page
-                page = []
+        # Closed with this generator, so a reader that stops mid-month ends the response.
+        async with aclosing(stream_rows(ch, summary_sql(scope), params)) as groups:
+            async for group in groups:
+                page.append(group)
+                if len(page) >= limit:
+                    yield page
+                    page = []
         if page:
             yield page
 

@@ -48,6 +48,7 @@ class FakeCH:
         self.groups = groups
         self.statements: list[tuple[str, dict[str, Any]]] = []
         self.settings: list[dict[str, Any]] = []
+        self.open = 0  # responses not yet given back
 
     @asynccontextmanager
     async def raw_stream(
@@ -68,7 +69,11 @@ class FakeCH:
             for i in range(0, len(body), 37):
                 yield body[i : i + 37]
 
-        yield chunks()
+        self.open += 1
+        try:
+            yield chunks()
+        finally:
+            self.open -= 1
 
     async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
         self.statements.append((sql, params))
@@ -102,6 +107,40 @@ async def test_one_statement_a_month_each_paged_as_it_streams() -> None:
     for settings in ch.settings:
         assert settings["max_execution_time"] == 0
         assert settings["output_format_json_quote_64bit_integers"] == 0
+
+
+async def test_a_summary_closed_mid_month_gives_its_response_back_at_once() -> None:
+    jan = [_group(f"2026-01-{d}", "ana@example.com") for d in range(20, 25)]
+    ch = FakeCH({datetime(2026, 1, 1, tzinfo=UTC): jan})
+    pages = receipts.summary_page("acme", SCOPE, since=JAN_20, until=FEB_10, ch=ch, limit=2)
+    assert len(await anext(pages)) == 2 and ch.open == 1
+    await pages.aclose()
+    assert ch.open == 0
+
+
+async def test_the_section_closes_the_summary_it_reads(monkeypatch) -> None:
+    """A pack cut inside the summary closes the summary's read with the section's, not when
+    the read is collected."""
+    closed: list[bool] = []
+
+    async def summary_page(*args: Any, **kwargs: Any):
+        try:
+            yield [_group("2026-01-21", "ana")]
+            yield [_group("2026-01-22", "ana")]
+        finally:
+            closed.append(True)
+
+    async def reads_scope(org: str, namespace: str | None, auth: Any) -> ReadsScope:
+        return SCOPE
+
+    monkeypatch.setattr(sections, "reads_scope", reads_scope)
+    monkeypatch.setattr(sections, "current_auth", lambda: None)
+    monkeypatch.setattr(sections, "get_client", lambda: None)
+    monkeypatch.setattr(sections.receipts, "summary_page", summary_page)
+    pages = sections.READERS["reads_summary"].pages("acme", Window(JAN_20, FEB_10))
+    assert await anext(pages) == [] and await anext(pages) == [_group("2026-01-21", "ana")]
+    await pages.aclose()
+    assert closed == [True]
 
 
 async def test_the_private_store_joins_only_a_scope_that_reads_it() -> None:

@@ -63,3 +63,29 @@ export function packFilename(org: string, since: string, until: string): string 
   const day = (iso: string) => iso.slice(0, 10).replaceAll("-", "");
   return `evidence-${org}-${day(since)}-${day(until)}.zip`;
 }
+
+// A whole pack ends in the zip's end-of-central-directory record: 22 bytes, no archive
+// comment, which only a stream that reached its end carries.
+const END_RECORD = 22;
+
+/** The last bytes of a pack once `chunk` follows `tail`: at most the end record's 22. */
+export function packTail(tail: Uint8Array, chunk: Uint8Array): Uint8Array {
+  const last = chunk.subarray(Math.max(0, chunk.length - END_RECORD));
+  const joined = new Uint8Array(tail.length + last.length);
+  joined.set(tail);
+  joined.set(last, tail.length);
+  return joined.subarray(Math.max(0, joined.length - END_RECORD));
+}
+
+/** Whether a pack's last bytes are its end record: `PK\x05\x06`, and no comment after. */
+export function endsWhole(tail: Uint8Array): boolean {
+  return (
+    tail.length === END_RECORD &&
+    tail[0] === 0x50 &&
+    tail[1] === 0x4b &&
+    tail[2] === 0x05 &&
+    tail[3] === 0x06 &&
+    tail[20] === 0 &&
+    tail[21] === 0
+  );
+}

@@ -1,8 +1,8 @@
 """`loom compliance export` and the `loom compliance` family: the window the dates name,
 the org the session holds, the plan printed before any download, `--check` writing
-nothing, the file written whole or not at all, refusals, an unreachable server and a file
-that cannot be written exiting 1, and the SDK's and the server's `compliance` parsers
-building side by side."""
+nothing, the file written whole or not at all and never through a file or link left at
+its name, refusals, an unreachable server and a file that cannot be written exiting 1,
+and the SDK's and the server's `compliance` parsers building side by side."""
 
 from __future__ import annotations
 
@@ -11,12 +11,14 @@ import base64
 import errno
 import io
 import json
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from loom import Agent, compliance
 from loom import cli as sdk_cli
 from loom.cli_compliance import window_of
 
@@ -189,6 +191,52 @@ def test_a_stream_that_ends_cleanly_but_short_exits_2_and_leaves_no_file(
     assert sdk_cli.main([*argv, "--out", "pack.zip"]) == 2
     assert "the partial file was deleted" in capsys.readouterr().err
     assert list(env.glob("pack.zip*")) == []
+
+
+@pytest.mark.parametrize("left", ["file", "link"])
+def test_a_partial_file_left_at_the_name_is_replaced_never_written_through(
+    env, monkeypatch, left: str
+) -> None:
+    """The partial file is created anew, readable by its owner alone: a file an earlier
+    run left there, readable by others, is removed first, and a link there is removed,
+    never followed to its target."""
+    _serve(monkeypatch, PACK)
+    victim = env / "victim"
+    victim.write_bytes(b"kept")
+    partial = env / "pack.zip.partial"
+    if left == "link":
+        partial.symlink_to(victim)
+    else:
+        partial.write_bytes(b"stale")
+        partial.chmod(0o644)
+    argv = ["compliance", "export", "--from", "2026-01-01", "--to", "2026-01-31"]
+    assert sdk_cli.main([*argv, "--out", "pack.zip"]) == 0
+    assert victim.read_bytes() == b"kept"
+    written = env / "pack.zip"
+    assert written.read_bytes() == PACK and written.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_link_put_at_the_name_after_the_removal_is_refused(tmp_path, monkeypatch) -> None:
+    victim = tmp_path / "victim"
+    victim.write_bytes(b"kept")
+    partial = tmp_path / "pack.zip.partial"
+    # Another user's link lands between the removal and the creation.
+    monkeypatch.setattr(compliance.os, "remove", lambda path: os.symlink(victim, path))
+    with pytest.raises(FileExistsError):
+        compliance._private_file(str(partial))
+    assert victim.read_bytes() == b"kept"
+
+
+async def test_export_plans_the_window_when_it_is_given_no_plan(env, monkeypatch) -> None:
+    seen = _serve(monkeypatch, PACK)
+    async with Agent("acme", base_url=SERVER, api_key=_jwt("acme")) as agent:
+        with pytest.raises(TypeError):
+            await agent.compliance.export("pack.zip")
+        since, until = window_of("2026-01-01", "2026-01-31")
+        out = await agent.compliance.export("pack.zip", since=since, until=until)
+    assert [path for path, _ in seen] == ["/v1/compliance.export", "/v1/compliance/pack"]
+    assert (out["path"], out["bytes"], out["key_id"]) == ("pack.zip", len(PACK), "ak-1")
+    assert (env / "pack.zip").read_bytes() == PACK
 
 
 def test_a_file_that_cannot_be_written_exits_1_saying_so(env, monkeypatch, capsys) -> None:

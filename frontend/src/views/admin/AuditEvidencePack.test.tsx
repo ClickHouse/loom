@@ -68,6 +68,9 @@ function recordingSink(): { sink: FileSink; chunks: Uint8Array[]; closed: () => 
   return { sink, chunks, closed: () => closed, aborted: () => aborted };
 }
 
+/** The 22-byte end-of-central-directory record a whole pack ends in. */
+const END_RECORD = new Uint8Array([0x50, 0x4b, 0x05, 0x06, ...new Array<number>(18).fill(0)]);
+
 function streamOf(chunks: Uint8Array[], fail = false): Response {
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -203,7 +206,12 @@ describe("Evidence pack: Export", () => {
   it("posts the plan's body to the pack route and writes each chunk as it arrives", async () => {
     const { sink, chunks, closed } = recordingSink();
     vi.mocked(openFileSink).mockResolvedValueOnce(sink);
-    const parts = [new Uint8Array([0x50, 0x4b]), new Uint8Array(1000)];
+    const parts = [
+      new Uint8Array([0x50, 0x4b]),
+      new Uint8Array(1000),
+      END_RECORD.subarray(0, 10),
+      END_RECORD.subarray(10),
+    ];
     vi.mocked(compliancePack).mockResolvedValueOnce(streamOf(parts));
     render(<AuditEvidencePack org="acme" />);
     await check();
@@ -213,7 +221,7 @@ describe("Evidence pack: Export", () => {
     const sent = vi.mocked(compliancePack).mock.calls[0][0];
     expect(sent.stream.path).toBe("/v1/compliance/pack");
     expect(sent.stream.body).toEqual(vi.mocked(compliancePlan).mock.calls[0][0]);
-    expect(chunks.map((c) => c.byteLength)).toEqual([2, 1000]);
+    expect(chunks.map((c) => c.byteLength)).toEqual([2, 1000, 10, 12]);
     expect(vi.mocked(openFileSink).mock.calls[0][0]).toMatch(/^evidence-acme-\d{8}-\d{8}\.zip$/);
     expect(await screen.findByText(/^Wrote evidence-acme-/)).toBeInTheDocument();
   });
@@ -229,6 +237,21 @@ describe("Evidence pack: Export", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(INCOMPLETE);
     expect(aborted()).toBe(true);
     expect(closed()).toBe(false);
+  });
+
+  it("says a stream that ended cleanly but short left an incomplete file, and discards it", async () => {
+    // A proxy may end a cut stream as if it were whole: no error, and no end record.
+    const { sink, closed, aborted } = recordingSink();
+    vi.mocked(openFileSink).mockResolvedValueOnce(sink);
+    vi.mocked(compliancePack).mockResolvedValueOnce(streamOf([new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0, 0])]));
+    render(<AuditEvidencePack org="acme" />);
+    await check();
+    await screen.findByRole("region", { name: "Estimate" });
+    await userEvent.click(exportButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent(INCOMPLETE);
+    expect(aborted()).toBe(true);
+    expect(closed()).toBe(false);
+    expect(screen.queryByText(/^Wrote /)).toBeNull();
   });
 
   it("keeps the window fixed while a download runs", async () => {
