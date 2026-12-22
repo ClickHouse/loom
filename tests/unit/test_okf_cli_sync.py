@@ -1793,3 +1793,54 @@ def test_an_import_ends_with_the_notes_of_its_answers(
         printed.append(capsys.readouterr())
     assert printed[0].err == "" and printed[1].out == printed[0].out
     assert len(answered) >= 2 and printed[1].err == run_notes_of(answered)
+
+
+def test_a_forgotten_refusal_exits_0_and_other_refusals_exit_1(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import json
+
+    serve = loom.post
+
+    async def post_forgotten(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op == "memory.set" and body.get("memory_key") == "deleted":
+            loom.calls.append((op, body))
+            raw = json.dumps(
+                {"detail": {"code": "VALIDATION_FAILED", "reason": "forgotten"}}
+            ).encode()
+            raise cli_okf._OpRefused("memory.set → 422 forgotten", raw)
+        return await serve(op, body)
+
+    monkeypatch.setattr(loom, "post", post_forgotten)
+    root = _bundle(tmp_path / "b", [_entry("kept"), _entry("deleted")])
+
+    assert _run(root) == 0
+    first = capsys.readouterr().out
+    assert "1 written" in first and "0 failed" in first
+    assert "1 refused by a previous deletion" in first
+
+    assert _run(root) == 0
+    second = capsys.readouterr().out
+    assert "0 written" in second and "1 unchanged" in second and "0 failed" in second
+    assert "1 refused by a previous deletion" in second
+
+    kept_writes = [
+        body for op, body in loom.calls if op == "memory.set" and body.get("memory_key") == "kept"
+    ]
+    assert len(kept_writes) == 1
+
+    async def post_other(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op == "memory.set" and body.get("memory_key") == "other":
+            loom.calls.append((op, body))
+            raw = json.dumps(
+                {"detail": {"code": "VALIDATION_FAILED", "reason": "other"}}
+            ).encode()
+            raise cli_okf._OpRefused("memory.set → 422 other", raw)
+        return await serve(op, body)
+
+    monkeypatch.setattr(loom, "post", post_other)
+    other_root = _bundle(tmp_path / "b2", [_entry("other")])
+    assert _run(other_root) == 1
