@@ -14649,7 +14649,30 @@ in ClickHouse as before.
      check N's side, and `tests/unit/test_repo_job_sandbox_hostile.py` the reads
      inside the sandbox; the mixed-version gate does not check this rule.
 
-650. **An erasure beside a legal hold keeps what the address of a held head not yet
+650. **Several documents in one `knowledge.get`** (no migration; wire change). N's
+     `knowledge.get` takes `items`, the documents to read in one call, and no longer
+     needs `source_uri` when `items` is sent. N-1 needs `source_uri`, so it refuses a
+     call with `items` alone with 422 `VALIDATION_FAILED`, never a partial answer; a
+     caller that meets the refusal reads each document with its own call. Nothing is
+     stored: N reads each item as a read of one document does, and the read receipts it
+     writes are those N-1 writes for the same documents. `knowledge_fetch_max_items`
+     starts at 20 and bounds only N's calls. `tests/unit/test_knowledge_get_items.py`
+     checks N's side, and the mixed-version gate checks that this build serves two items
+     and the base build refuses them (`fetch_items_across`).
+
+651. **The `context` toolset** (no migration; no stored shape). `?toolset=context`, and
+     `core+context` and `coding+context`, are toolsets N knows and N-1 does not. N-1
+     answers such a request as any unknown toolset, with the deployment's default
+     listing, so a client on `?toolset=context` that N-1 serves lists write tools, its
+     `loom_op` routes writes and a tool called by name is served by the token's role. N
+     refuses all three on `context`. The read-only routing holds once every replica runs
+     N: an operator who relies on it finishes the upgrade before handing out `context`
+     connections. A `LOOM_MCP_TOOLSET=context` default is set after the upgrade too,
+     since N-1 reads it as unknown and lists `core`. Nothing is written, so a rollback
+     leaves nothing behind. `tests/unit/test_mcp_context_toolset.py` checks N's side;
+     the mixed-version gate does not check this rule.
+
+652. **An erasure beside a legal hold keeps what the address of a held head not yet
      published holds** (`steps_held._unpublished` and `steps_held._stored_at` under the
      Postgres authority; no migration, no stored form, no step name): where a document
      is held only through a head committed in Postgres and not yet published, N keeps
@@ -14709,6 +14732,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - this build answers `search.query` with a `catalog` section and a base build without
   the section answers it without one, and each answers the `catalog://` address of a
   card the namespace does not hold as `found: false` (`catalog_section_across`, rule 612);
+- this build answers a `knowledge.get` whose `items` name two documents with both, in
+  the order named, and a base build without `items` refuses it with 422 because it
+  needs `source_uri` (`fetch_items_across`, rule 650; a base build with `items` answers
+  as this build does);
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is not
   live are stored by neither on a build that knows `expected_revision`, which answers
   `conflict`; a base build that does not names the field in `ignored_args` on the upsert

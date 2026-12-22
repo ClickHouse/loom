@@ -211,6 +211,7 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> Any:
             "version": 10,
             "revision": 0,
             "title": uri,
+            "source_class": "",
             "tags": [],
             "ingested_at": _at(written).replace(tzinfo=UTC),
             "dated_at": _at(source_date or written),

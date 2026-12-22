@@ -575,8 +575,12 @@ TEXT_KEYS: frozenset[str] = frozenset(
 # Stored as their count: the names a search filters by may name a customer or a team,
 # the refs it excludes name memory keys, and the namespaces a search names may be ones the
 # caller cannot read, which no row names. `fields`, the output fields a read keeps, is a
-# list whose length says how narrow the reply was asked to be.
-COUNTED_KEYS: frozenset[str] = frozenset({"sources", "kinds", "exclude", "namespaces", "fields"})
+# list whose length says how narrow the reply was asked to be, and `items`, the entries a
+# call of any op sends as one list (the documents a `knowledge.get` reads, the rows of a
+# bulk write or a push), how many it sends.
+COUNTED_KEYS: frozenset[str] = frozenset(
+    {"sources", "kinds", "exclude", "namespaces", "fields", "items"}
+)
 
 _MAX_IDENT_CHARS = 200
 _MAX_LIST_ITEMS = 20
@@ -1091,6 +1095,16 @@ def _catalog_column(result: dict[str, Any]) -> dict[str, str]:
     return {RESULT_PREFIX + "catalog_hits": str(len(hits))} if isinstance(hits, list) else {}
 
 
+def _deferred_column(result: dict[str, Any]) -> dict[str, str]:
+    """`out_deferred`: how many items of a `knowledge.get` of several documents the reply
+    budget deferred; nothing for a read of one document."""
+    items = result.get("items")
+    if not isinstance(items, list):
+        return {}
+    deferred = sum(1 for item in items if isinstance(item, dict) and item.get("deferred"))
+    return {RESULT_PREFIX + "deferred": str(deferred)}
+
+
 def _joined_within(entries: list[str], limit: int) -> str:
     """`entries` joined by `,`, as many as fit in `limit` characters with `,+N` counting
     the rest."""
@@ -1218,6 +1232,8 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
             out.update(_folded_column(op_name, result))
         if op_name == "search.query":
             out.update(_catalog_column(result))
+        if op_name == "knowledge.get":
+            out.update(_deferred_column(result))
         if op_name == "context.pack":
             out.update(_pack_size_columns(result))
         if op_name == "insights.query":

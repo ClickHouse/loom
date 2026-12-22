@@ -232,6 +232,29 @@ export interface CostView {
   window_days: number;
 }
 
+/** A move of a data set's mode the catalogue advises from its reads, live legs and spend.
+ *  `to` is the value an admin sends unchanged as the data set's `modes` entry on
+ *  `knowledge.source.update`. */
+export interface ModeMove {
+  data_set: string;
+  current: RungView;
+  to: RungView;
+  /** Codes: `reads_high`, `latency_over_share`, `rate_limited`, `repeats`, `reads_low`,
+   *  `cost_high`, `capped_by_terms`, `capped_by_capability`. */
+  reasons: string[];
+  /** The figures read, by name; null for anyone but a namespace or platform admin. */
+  signals: Record<string, number> | null;
+  /** Whether the reader may set the data set's mode. */
+  applicable: boolean;
+}
+
+/** The moves that apply now, from the figures of the `window_days` before `computed_at`. */
+export interface ModeAdvice {
+  computed_at: string;
+  window_days: number;
+  moves: ModeMove[];
+}
+
 /** A lint finding on a card's text: `refuse` keeps it from being saved or served, `advise`
  *  does not. */
 export interface CardLintFinding {
@@ -339,6 +362,8 @@ export interface CatalogCard {
    *  server sent and computes none of them. */
   rate: KnowledgeSourceRate | null;
   cost_30d: CostView | null;
+  /** Null when no move applies; absent from an older server's card. */
+  mode_advice?: ModeAdvice | null;
   /** The contract `mode`, `capabilities` and `data_sets` are read from; null unless
    *  `fields` names `contract`, on a repository set's card, and when the source's card
    *  could not be read. */

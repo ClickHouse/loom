@@ -39,6 +39,7 @@ def _row(uri: str, **fields: Any) -> DocumentListRow:
             "namespace": "team",
             "source_uri": uri,
             "title": uri,
+            "source_class": "",
             "tags": [],
             "ingested_at": AT,
             "superseded_at": None,
@@ -62,6 +63,7 @@ def _copy(monkeypatch: pytest.MonkeyPatch) -> DocumentListRow:
     monkeypatch.setattr(source_listing, "_family", lambda item: ("team", "drive:plan"))
     stored = {
         "title": "Plan",
+        "source_class": "",
         "tags": [f"source-id:{SOURCE}", "roadmap"],
         "ingested_at": AT,
         "chunk_count": 1,

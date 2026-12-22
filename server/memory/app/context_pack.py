@@ -1894,7 +1894,9 @@ async def _pack_memories(st: _PackState) -> None:
         exclude_keys=input.exclude_keys,
         auto_touch=False,
         quality_filter=True,  # facts, not junk
-        bodies="full",  # the pack budgets tokens itself, not the excerpt tier
+        # The write-time clip whatever the namespace's retrieval defaults set; the pack
+        # budgets tokens itself.
+        bodies="full",
         short_summaries=True,  # a summary's head, so it leaves the budget to the rest
         recipe=(
             "quality"

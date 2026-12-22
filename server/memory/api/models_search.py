@@ -25,6 +25,7 @@ from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.domain.code_change import CodeState, compared
+from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.fact_scope import FactScope, ServeLine
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
@@ -42,7 +43,8 @@ from server.operations.reply_shape import ReplyChars, ReplyResume
 
 
 SEARCH_TOP_K_MAX = 500  # not a setting: the wire bound of memory.search's top_k
-SEARCH_BODY_BUDGET_MAX = 32000  # not a setting: the wire bound of body_budget_tokens
+SEARCH_BODY_BUDGET_MIN = 200  # not a setting: the wire bounds of body_budget_tokens
+SEARCH_BODY_BUDGET_MAX = 32000  # not a setting: the same bounds
 SEARCH_ENTITY_FILTER_MAX = 64  # not a setting: the raw entity-filter input bound
 
 
@@ -179,12 +181,8 @@ class MemorySearchFields(BaseModel):
     # asked. A run that opts in and relies on one names it in run.complete's
     # memories_used, so a later run.grade can count the outcome against it.
     include_proposed: bool = False
-    # Carry per-hit `explanation` and `score_components`; deprecated default: from the
-    # next minor release an unset `explain` is off at every `top_k`.
-    # None = the server default: on at top_k <= memory_search_excerpt_bodies_k
-    # (15), off above it. True / False pin it for this call. Above the same k an
-    # unpinned `bodies` serves the excerpt tier (memory_search_excerpt_chars)
-    # instead of the full clip.
+    # Carry per-hit `explanation` and `score_components`: only `true` does; unset and
+    # `false` send neither.
     explain: bool | None = None
     # The legs the caller can show. None = every leg
     # (memory.ask, the MCP tools, the SDKs). The dashboard's
@@ -342,8 +340,7 @@ class MemorySearchFields(BaseModel):
     # (about half the bytes per query on a 30k-row namespace). None = the
     # server setting LOOM_MEMORY_SEARCH_KEY_AXIS.
     key_axis: bool | None = None
-    # What each hit carries back; deprecated default: from the next minor release an
-    # unset `bodies` serves the write-time clip at every `top_k`. A hit's key is a handle;
+    # What each hit carries back. A hit's key is a handle;
     # the body is context the agent can be made to repeat, so a caller that only needs to
     # know WHAT matched should not receive it.
     #   "full"    — content_excerpt as stored (write-time clip; the default).
@@ -355,8 +352,8 @@ class MemorySearchFields(BaseModel):
     #   "unit"    — the STORED VALUE, whole, filled in the order served until
     #               body_budget_tokens is spent; the rest keep the clip and
     #               carry `next` (a memory.get call; for a shared row, this
-    #               search with a larger budget when the largest one serves it
-    #               whole, else empty, and empty under search.query) with
+    #               search with a larger budget when the largest one the reply
+    #               holds serves it whole, else empty) with
     #               body_truncated=true. A record keeps the text the records
     #               leg renders.
     #               For a consumer that must reuse an exact earlier value
@@ -369,13 +366,14 @@ class MemorySearchFields(BaseModel):
     #               is served that passage instead, once per passage, in the
     #               order served, within body_budget_tokens (the
     #               facts index the traces, the traces are what is read).
-    # Unset above memory_search_excerpt_bodies_k, the excerpt tier is served.
     bodies: Literal["full", "excerpt", "none", "unit", "source"] = "full"
     # Cap 32,000: a run trace is ~4,000 tokens whole, and a constraint that
     # cites three earlier steps needs three whole traces plus the base; a
     # 12,000 cap clips the third to 1,200 chars without its result. The
     # caller sets the budget; bodies="unit" is opt-in.
-    body_budget_tokens: int = Field(default=4000, ge=200, le=SEARCH_BODY_BUDGET_MAX)
+    body_budget_tokens: int = Field(
+        default=4000, ge=SEARCH_BODY_BUDGET_MIN, le=SEARCH_BODY_BUDGET_MAX
+    )
     # True serves a `kind:summary` row by its first 200 characters
     # (LOOM_MEMORY_SEARCH_EXCERPT_CHARS) under `full` and `excerpt`, with `next` naming the
     # memory.get that reads that row; a decision or constraint stays whole. Default false.
@@ -517,9 +515,9 @@ class MemorySearchFields(BaseModel):
     # Internal: the request's first pass settled `namespace_scope`; a pass that re-enters
     # with this input keeps that scope and reads no deployment default.
     _scope_settled: bool = False
-    # Internal: the caller takes no `body_budget_tokens` (search.query), so a shared row
-    # the body budget cut is named no larger budget: its `next` is empty.
-    _no_larger_budget: bool = False
+    # Internal: the call a shared row the body budget cut names in `next` when a larger
+    # budget serves it whole; search.query's memory leg names search.query.
+    _larger_budget_next: str = LARGER_BUDGET_NEXT
     # Internal: the page `page` names, as a caller that checked it read it
     # (`search_pages.read_parked`, search.query), so it is read once.
     _parked: Any = None
@@ -683,8 +681,7 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
             for name in _PAST_TIME_HIT_FIELDS:
                 data.pop(name, None)
         # The fields the handler elided for this response
-        # (`explanation` / `score_components` above the excerpt k without
-        # `explain: true`). Empty for every response that pinned nothing.
+        # (`explanation` / `score_components` without `explain: true`).
         for name in self._elide:
             data.pop(name, None)
         return without_unset_trust(data, self)

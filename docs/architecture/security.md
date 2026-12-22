@@ -1380,7 +1380,8 @@ exist:
 - `memory.provenance` serves the namespace, id and key a copy was made from only to a
   caller who reads that namespace at viewer, and `memory.proposals` (a stated memory's
   source) and `knowledge.citations.check` answer a reference into a namespace the caller
-  does not read as one that does not exist. The three ask one check
+  does not read as one that does not exist, and so does `knowledge.get` for an item of
+  `items` in another namespace than the call's. The four ask one check
   (`restricted_access.reads_named_namespace`), and a restricted namespace that passes
   writes its own `namespace.restricted_access` row. A row's `source_trace` is its
   writer's own text and is served as written, so the dashboard's **Propose to
@@ -1745,8 +1746,10 @@ and the handler of `namespace.register` for an update of a namespace that is reg
 and the handler of `code.draft_doc` asks for the namespace it writes to: the one the call
 names, else the repository's trunk. A call to such an op whose handler admits the caller
 on no single namespace is judged by no namespace's rules
-([history policies](../features/tasks-and-decisions.md#history-policies) lists them). In
-`enforce`:
+([history policies](../features/tasks-and-decisions.md#history-policies) lists them). The
+handler of `knowledge.get` with `items` asks for each other namespace an item is read in,
+once it has admitted the caller there as a viewer and before it reads any item
+(`policy_gate.gate_namespace`). In `enforce`:
 
 - a denial is 403 `POLICY_FORBIDDEN`;
 - an evaluation error denies a write-shaped op (`writer` or above) and allows a read.

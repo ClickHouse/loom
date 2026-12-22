@@ -13,10 +13,11 @@ from typing import Any
 
 import pytest
 
-from server.core import leases
+from server.core import leases, pg, rmt_carry
 from server.core.errors import BackendUnavailableError
 from tests.unit.claims_fake import FakeLockTable
 from tests.unit.clock_fake import ManualClock
+from tests.unit.pg_pool_fake import SilentStandbys, pooled
 
 
 class _ScheduledLockTable(FakeLockTable):
@@ -1019,3 +1020,55 @@ async def test_a_renewal_thread_that_fails_to_start_leaves_no_key_and_no_registr
         await leases.take("job", ttl_s=0.6, renew=True)
     assert keeper.table.keys == {}
     assert not leases._thread_renewals._held
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("settle_writes", [False, True])
+async def test_a_block_cut_off_from_a_commit_on_says_its_write_may_be_in_force(
+    monkeypatch: pytest.MonkeyPatch, lease_table: FakeLockTable, settle_writes: bool
+) -> None:
+    """A claim's bound can end a commit's standby wait before the client's command timeout
+    does: the statement is committed on the primary and its answer is never heard, so the
+    refusal must not read as a call that wrote nothing."""
+    conn = SilentStandbys()
+    pooled(monkeypatch, conn)
+    with pytest.raises(leases.ClaimExpired, match="may be in force; read what") as cut:
+        async with leases.holding(
+            "signup:x", ttl_s=60, ch=lease_table, settle_writes=settle_writes
+        ) as held:
+            assert held
+            await pg.execute_in_transaction("UPDATE t SET a = 1")
+    assert conn.landed == ["UPDATE t SET a = 1"]
+    assert cut.value.extra["outcome_unknown"] is True
+    assert cut.value.extra["retry_after_s"] == 1, "its keys are released"
+
+    with pytest.raises(leases.ClaimExpired, match="did not finish in time") as slow:
+        async with leases.holding(
+            "signup:y", ttl_s=60, ch=lease_table, settle_writes=settle_writes
+        ) as held:
+            assert held
+            await asyncio.sleep(3600)
+    assert slow.value.extra["outcome_unknown"] is False, "cut off before any commit"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_block_cut_off_with_a_send_unanswered_says_its_write_may_be_in_force(
+    lease_table: FakeLockTable,
+) -> None:
+    """Under a claim that settles its writes, a send the server has not answered when the
+    bound cuts the block may still run there."""
+    with pytest.raises(leases.ClaimExpired, match="may be in force; read what") as cut:
+        async with leases.holding("job:x", ttl_s=60, ch=lease_table, settle_writes=True) as held:
+            assert held
+            rmt_carry.note_send("insert-1")
+            await asyncio.sleep(3600)
+    assert cut.value.extra["outcome_unknown"] is True
+    assert cut.value.extra["retry_after_s"] == 60, "its keys are left to expire"
+
+    with pytest.raises(leases.ClaimExpired, match="did not finish in time") as answered:
+        async with leases.holding("job:y", ttl_s=60, ch=lease_table, settle_writes=True) as held:
+            assert held
+            rmt_carry.note_send("insert-2")
+            rmt_carry.note_ended("insert-2")
+            await asyncio.sleep(3600)
+    assert answered.value.extra["outcome_unknown"] is False

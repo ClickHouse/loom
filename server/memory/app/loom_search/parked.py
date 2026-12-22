@@ -92,13 +92,18 @@ from server.knowledge.domain.session_refs import parse_ref
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import search_pages
-from server.memory.app.loom_search.fanout import conversation_words, memory_section
+from server.memory.app.loom_search.fanout import (
+    conversation_words,
+    memory_section,
+    memory_shaping,
+)
 from server.memory.app.loom_search.plan import Named, knowledge_input, named_set
 from server.memory.app.search.output import (
     REFILL_PER_MISSING_HIT,
     parked_rows_output,
     serve_parked_rows,
 )
+from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
 from server.memory.domain.search_types import RecentNote
 from server.observability import degradations, metrics
 from server.observability.capture_consent import narrow_to
@@ -806,23 +811,21 @@ async def _serve_memory(
     asked: SearchInput, blob: Mapping[str, Any], refs: list[tuple[int, ParkedRef]]
 ) -> tuple[list[tuple[int, Any]], int]:
     rows = [dict(ref.get("row") or {}) for _, ref in refs]
-    served, missed = await serve_parked_rows(
-        MemorySearchInput(
-            org=asked.org,
-            namespace=asked.namespace,
-            agent="*",
-            query=asked.query,
-            tags=list(asked.tags),
-            tags_every=asked.tags_every,
-            exclude_tags=list(asked.exclude_tags),
-            recipe=asked.recipe,
-            bodies=asked.bodies,
-            short_summaries=True,
-            reviewed_only=asked.reviewed_only,
-        ),
-        rows,
-        read_scope=blob.get(READ_SCOPE_KEY),
+    shaped = MemorySearchInput(
+        org=asked.org,
+        namespace=asked.namespace,
+        agent="*",
+        query=asked.query,
+        tags=list(asked.tags),
+        tags_every=asked.tags_every,
+        exclude_tags=list(asked.exclude_tags),
+        recipe=asked.recipe,
+        short_summaries=True,
+        reviewed_only=asked.reviewed_only,
+        **memory_shaping(asked),
     )
+    shaped._larger_budget_next = SEARCH_QUERY_LARGER_BUDGET_NEXT
+    served, missed = await serve_parked_rows(shaped, rows, read_scope=blob.get(READ_SCOPE_KEY))
     return [(refs[at][0], hit) for at, hit in served], missed
 
 

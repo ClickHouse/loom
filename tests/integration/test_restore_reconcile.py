@@ -49,7 +49,8 @@ pytestmark = pytest.mark.asyncio
 _SEQUENTIAL = {"select_sequential_consistency": 1}
 # The ClickHouse tables one org's memory lives in, the copy a drill restores.
 _CH_TABLES = ("memory", "memory_versions", "memory_embeddings", "erasure_requests")
-# The Postgres tables that hold an org's rows. The journal holds the revisions.
+# The Postgres tables that hold an org's rows. The journal holds the revisions. The content
+# keys go with the rows sealed under them: a restore brings both back.
 _PG_TABLES = (
     "scope_generations",
     "memory_current",
@@ -66,6 +67,7 @@ _PG_TABLES = (
     "erasure_ledger",
     "memory_refusals",
     "corrections",
+    "content_keys",
 )
 _SECRET = "the vault code is 4417"
 # The source a drill's legal hold covers.
@@ -768,9 +770,10 @@ async def test_a_postgres_restore_is_reconciled(
     from server.core import pg
     from server.knowledge.domain import correction_plan as plan_rules
     from server.knowledge.store import pg_corrections
+    from server.memory.domain.sealed_memory import key_sql
 
     o = _Org(control_plane_url, mint_test_token)
-    await o.set("u1", "k1", f"alpha: {_SECRET}")
+    erased = await o.set("u1", "k1", f"alpha: {_SECRET}")
     leaked = await o.set("u2", "k2", f"beta note: {_SECRET}")
     published, cid = await _published(o, mint_test_token, f"gamma note: {_SECRET}")
     await _settled(o.org)
@@ -808,6 +811,13 @@ async def test_a_postgres_restore_is_reconciled(
         "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND user_id = 'u1'", o.org
     )
     assert heads == 1  # the erased memory is a live head again
+    # The head has the key it is sealed under, which the replay's reads select beside it.
+    keyless = await pg.fetchval(
+        "SELECT count(*) FROM loom.memory_current c WHERE c.org = $1 AND c.user_id = 'u1' "
+        f"AND {key_sql('c')} IS NULL",
+        o.org,
+    )
+    assert keyless == 0
     # The restored correction's plan quotes the published version again.
     restored = await pg_corrections.latest(o.org, o.ns, cid)
     assert restored is not None and _SECRET in restored["plan"]
@@ -816,6 +826,12 @@ async def test_a_postgres_restore_is_reconciled(
     assert rc == 0
     assert not await pg.fetchval(
         "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND user_id = 'u1'", o.org
+    )
+    # The replay deletes the erased memory's key with its rows.
+    assert not await pg.fetchval(
+        "SELECT count(*) FROM loom.content_keys WHERE org = $1 AND key_id = $2",
+        o.org,
+        uuid.UUID(erased["memory_id"]),
     )
     # The search finds neither the erased memory nor the redacted text, and the head the
     # restore brought back serves no secret.
