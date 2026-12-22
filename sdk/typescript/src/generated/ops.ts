@@ -9221,6 +9221,7 @@ export interface KnowledgeGetInput {
   lines?: LineRange | null;
   chars?: CharRange | null;
   reply_unit?: "chars" | "passages" | null;
+  reply_participant_offset?: number | null;
   fields?: string[] | null;
   include_hidden?: boolean;
   include_turns?: boolean;
@@ -9304,8 +9305,10 @@ export interface DiscussionDocument {
   low_confidence_spans?: LowConfidenceSpan[];
   /** The transcriber that wrote a machine transcript (backend, model, and what it lacks); null for a store's or an uploaded transcript. */
   transcribed_by?: TranscribedByOut | null;
-  /** The meeting's participants; emails to namespace admins only. */
+  /** This page's participants, in order: a read serves each once, on its first pages, and emails go to namespace admins only. */
   participants?: DiscussionParticipant[];
+  /** How many participants the meeting or chat has, on every page of a read. */
+  participant_count?: number;
   /** This page of the document's turns, 200 at most, with include_turns; empty without it. */
   turns?: Turn[];
   /** Send as turns_cursor to read the next 200 turns; null on the last page. */
@@ -26250,7 +26253,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.formats", group: "knowledge", method: "formats", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.gaps.draft", group: "knowledge", method: "gapsDraft", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.gaps.list", group: "knowledge", method: "gapsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
-  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"chars": "", "draft": "", "draft_id": "", "include_hidden": "", "include_turns": "", "lines": "", "machine_authored": "", "reply_unit": "", "turns_cursor": "", "reply_offset": ""} },
+  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"chars": "", "draft": "", "draft_id": "", "include_hidden": "", "include_turns": "", "lines": "", "machine_authored": "", "reply_participant_offset": "", "reply_unit": "", "turns_cursor": "", "reply_offset": ""} },
   { name: "knowledge.grep", group: "knowledge", method: "grep", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"include_hidden": "", "reply_offset": ""} },
   { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false, appliedFields: {"recheck_hidden": "", "transcription": ""} },
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },

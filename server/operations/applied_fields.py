@@ -172,7 +172,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # release behind serves the whole text for `chars`, and a read at a past time whole,
     # from the start, whatever position its continuation names: `reply_unit`, which only
     # such a continuation sends, is what it names in `ignored_args`. One before
-    # `machine_authored` serves the text bots and agents wrote, as `include` does.
+    # `machine_authored` serves the text bots and agents wrote, as `include` does. One
+    # before `reply_participant_offset` serves every participant of a meeting again on the
+    # page a continuation of its participants reads.
     "knowledge.get": {
         "chars": "",
         "draft": "",
@@ -181,6 +183,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_turns": "",
         "lines": "",
         "machine_authored": "",
+        "reply_participant_offset": "",
         "reply_unit": "",
         "turns_cursor": "",
     },

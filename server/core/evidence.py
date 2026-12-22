@@ -114,7 +114,7 @@ class FetchEvidence(BaseModel):
     range: TextRange | None = None
     # True when the pages of this read, this one included, cover the whole text of one
     # version: the span starts at 0, this page ends at `body_total`, and every page read
-    # the same version.
+    # the same version; for a meeting or chat, every participant was served too.
     complete: bool | None = None
     # `complete` when `complete` is true, else `partial`.
     evidence: Literal["complete", "partial"] | None = None

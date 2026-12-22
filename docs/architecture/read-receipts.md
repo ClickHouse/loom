@@ -97,11 +97,13 @@ the fitted reply keeps (`deferring` and `flush_deferred`). A call that continues
 answer holds its receipts too, with or without a budget, and writes them only for the
 items its page serves: earlier pages wrote the rest. A call continues one when it names a
 position earlier pages served, a `reply_offset` past 0 or a `reply_item_offset`, as every
-`cut.next` that replays a call does (`read_envelope.continues`); a `reply_offset` of 0
-alone is a first call. A receipt held from an answer made under private work is written
-under private work again, so it goes to the private store. A held receipt names the same
-reader as one written with the answer, since the flush reads the identity of the same
-request. A refused reply, or one that ends in an error, writes none.
+`cut.next` that replays a call does, or, on a `knowledge.get` of a meeting or chat, how
+many participants earlier pages served (`reply_participant_offset`), which a page beside a
+span with no text names with a `reply_offset` of 0 (`read_envelope.continues`); a
+`reply_offset` of 0 alone is a first call. A receipt held from an answer made under
+private work is written under private work again, so it goes to the private store. A held
+receipt names the same reader as one written with the answer, since the flush reads the
+identity of the same request. A refused reply, or one that ends in an error, writes none.
 
 The server takes a continuation's position as sent, and cannot tell one a caller sets on
 its first call from one a `cut.next` gave. Such a call is served from that position and

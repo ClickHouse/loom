@@ -50,11 +50,16 @@ def test_identifiers_are_kept_verbatim_and_identity_is_not_duplicated():
 
 def test_the_position_a_continued_call_reads_from_is_kept():
     """A call that continues a cut reply is told from the call it continues by the
-    position it names, its `reply_offset` and `reply_item_offset`, which a count of a
-    read's calls skips; the digest it is sent with is not kept."""
+    position it names, its `reply_offset`, `reply_item_offset` or the participants of a
+    meeting earlier pages served (`reply_participant_offset`), which a count of a read's
+    calls skips; the digest it is sent with is not kept."""
     sent = {"source_uri": "doc://a", "reply_offset": 0, "reply_item_offset": 7}
     out = project_args({**sent, "reply_set": "a" * 32})
     assert (out["reply_offset"], out["reply_item_offset"]) == ("0", "7")
+    later = project_args(
+        {"source_uri": "doc://a", "reply_offset": 0, "reply_participant_offset": 40}
+    )
+    assert (later["reply_offset"], later["reply_participant_offset"]) == ("0", "40")
     assert "reply_set" not in out
     assert "reply_offset" not in project_args({"source_uri": "doc://a"})
 

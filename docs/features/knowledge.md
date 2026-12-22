@@ -4016,7 +4016,8 @@ give and the command that adds the source with the flag, and writes nothing.
 
 `knowledge.get` answers a transcript's `discussion`: its precision, participants and
 recording files, and with `include_turns: true` a page of 200 turns and a
-`next_turns_cursor` to read the next. In the Python SDK it is
+`next_turns_cursor` to read the next. A paged read serves the participants once, on its
+first pages, and every page counts them in `participant_count`. In the Python SDK it is
 `agent.knowledge.get(uri, include_turns=True)`; `loom docs cat --turns <address>`
 prints each turn's speaker, offset, UTC time and text; the Documents page's preview lists the
 turns above the extracted text.
@@ -5592,8 +5593,10 @@ one with the SDK's untyped call, such as `agent.call("knowledge.search", ...)` i
 `your_draft`, `draft`, and on a read at another time `as_recorded`, `since` and
 `history_coverage`) and what says which span it holds and how the read continues
 (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`). An
-answer whose `fields` leave out `content` covers the whole span in one page, and a
-`cut.next` carries the call's `fields`.
+answer whose `fields` leave out `content` covers the whole span in one page; when it keeps
+the `discussion` of a meeting or chat whose participants pass the reply budget, that page
+holds as many as fit, and each page its `cut.next` reads holds the next of them and no
+text. A `cut.next` carries the call's `fields`.
 
 ### Matching the namespace's glossary
 
@@ -6033,8 +6036,9 @@ Every answer that finds the document says what it served:
   `line_start` and `line_end`, lines from 1 and both included; the lines are null for a
   span that holds no character.
 - `complete`: true when the pages read so far cover the whole text of one version: the
-  span starts at 0, this page ends at `body_total` and every page read the same text.
-  `evidence` says `complete` or `partial` beside it.
+  span starts at 0, this page ends at `body_total` and every page read the same text. For
+  a meeting or chat it also means every participant was served. `evidence` says
+  `complete` or `partial` beside it.
 - `revision` and `content_sha256` stay the whole document's, so never write a range back
   as the whole text.
 
@@ -6046,8 +6050,11 @@ its `char_end` answers the hit's `content`.
 budget holds gets the first page: `truncated: true` and a `cut` whose `next` is the call
 that reads on. Send `cut.next` as given, with no change, until an answer has none; the
 pages' `content` joins, with nothing between, to the `content` of one read with no
-budget, and the last page of a whole read says `complete: true`. A page ends after a line
-break where it can, and never between a carriage return and its line feed; a page of
+budget, and the last page of a whole read says `complete: true`. A meeting's or chat's
+`discussion.participants` are served on the first pages alone, as many a page as fit
+beside its text, so a cut can also mean participants are left: join them across the
+pages, and `discussion.participant_count` says how many there are. A page ends after a
+line break where it can, and never between a carriage return and its line feed; a page of
 `lines` holds whole lines unless one line alone is longer than the budget. If the
 document changes between two pages, the later pages say `set_changed: true` and
 `complete: false`: the pages do not join, so read it again. A page with `truncated: true`,

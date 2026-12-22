@@ -148,7 +148,7 @@ from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project
-from server.operations.reply_shape import ReplyChars, ReplyResume
+from server.operations.reply_shape import REPLY_OFFSET_MAX, ReplyChars, ReplyResume
 from server.settings.catalog import DERIVED_FROM_CEILING, REPLACES_CEILING
 
 # ============================================================
@@ -1337,6 +1337,12 @@ class KnowledgeGetInput(ReplyResume, PerItemInput):
     reply_unit: Literal["chars", "passages"] | None = Field(
         default=None, json_schema_extra=MCP_HIDDEN
     )
+    # Sent by a `cut.next`, never set by a caller: how many of a meeting's or chat's
+    # participants earlier pages served, while some are left. Unset, a page that reads on
+    # (`reply_offset`, `turns_cursor`) serves none: the read's first pages served them.
+    reply_participant_offset: int | None = Field(
+        default=None, ge=0, le=REPLY_OFFSET_MAX, json_schema_extra=MCP_HIDDEN
+    )
     # Only these answer fields, by name, beside `found`, `source_uri`, `namespace`,
     # `source_class`, what says which answer it is (`replaced_by`, `your_draft`, `draft`,
     # and at another time `as_recorded`, `since`, `history_coverage`) and what says which
@@ -1373,10 +1379,15 @@ class KnowledgeGetInput(ReplyResume, PerItemInput):
 
     @model_validator(mode="after")
     def _unit_of_a_page(self) -> KnowledgeGetInput:
-        # It names what a `reply_offset` counts: without one there is no page to count.
+        # Each names where a page goes on, which only a `reply_offset` continues.
         if self.reply_offset is None and self.reply_unit is not None:
             raise ValueError(
                 "reply_unit continues a page: send it with reply_offset, as cut.next gives it"
+            )
+        if self.reply_offset is None and self.reply_participant_offset is not None:
+            raise ValueError(
+                "reply_participant_offset continues a page: send it with reply_offset, as "
+                "cut.next gives it"
             )
         return self
 
@@ -1805,10 +1816,10 @@ class KnowledgeGetOutput(FetchEvidence):
     # With machine_authored `exclude`: the turns bots or agents wrote left out of
     # `content`, or 1 when one of them wrote the whole document. Absent at 0.
     machine_omitted: int = 0
-    # The document's meeting or chat fields: kind, topic, participants, links, time
-    # precision and, with include_turns, a page of turns; null for any other document, on
-    # a read at a past time, and when its turn map could not be read on a read without
-    # include_turns (`degraded` names `discussion_unread`).
+    # The document's meeting or chat fields: kind, topic, participants (on the read's
+    # first pages), links, time precision and, with include_turns, a page of turns; null
+    # for any other document, on a read at a past time, and when its turn map could not be
+    # read on a read without include_turns (`degraded` names `discussion_unread`).
     discussion: DiscussionDocument | None = None
     # True when the reply holds part of the span asked for: `cut` says where it stopped.
     truncated: bool = False

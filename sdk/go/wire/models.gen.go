@@ -7677,6 +7677,7 @@ type DiscussionDocument struct {
 	LowConfidenceSpans  *[]LowConfidenceSpan       `json:"low_confidence_spans,omitempty"`
 	TranscribedBy       Optional[TranscribedByOut] `json:"transcribed_by,omitempty"`
 	Participants        *[]DiscussionParticipant   `json:"participants,omitempty"`
+	ParticipantCount    *int64                     `json:"participant_count,omitempty"`
 	Turns               *[]Turn                    `json:"turns,omitempty"`
 	NextTurnsCursor     Optional[string]           `json:"next_turns_cursor,omitempty"`
 }
@@ -10748,27 +10749,28 @@ type KnowledgeGapsListOutput struct {
 
 // KnowledgeGetInput is the request to knowledge.get.
 type KnowledgeGetInput struct {
-	ReplyChars        Optional[int64]     `json:"reply_chars,omitempty"`
-	ReplyOffset       Optional[int64]     `json:"reply_offset,omitempty"`
-	ReplyItemOffset   Optional[int64]     `json:"reply_item_offset,omitempty"`
-	ReplySet          Optional[string]    `json:"reply_set,omitempty"`
-	Org               string              `json:"org"`
-	Namespace         string              `json:"namespace"`
-	SourceURI         string              `json:"source_uri"`
-	IncludeSuperseded *bool               `json:"include_superseded,omitempty"`
-	KnownAsOf         Optional[string]    `json:"known_as_of,omitempty"`
-	Revision          Optional[int64]     `json:"revision,omitempty"`
-	Lines             Optional[LineRange] `json:"lines,omitempty"`
-	Chars             Optional[CharRange] `json:"chars,omitempty"`
-	ReplyUnit         Optional[string]    `json:"reply_unit,omitempty"`
-	Fields            Optional[[]string]  `json:"fields,omitempty"`
-	IncludeHidden     *bool               `json:"include_hidden,omitempty"`
-	IncludeTurns      *bool               `json:"include_turns,omitempty"`
-	TurnsCursor       Optional[string]    `json:"turns_cursor,omitempty"`
-	MachineAuthored   *string             `json:"machine_authored,omitempty"`
-	Draft             Optional[string]    `json:"draft,omitempty"`
-	DraftID           Optional[string]    `json:"draft_id,omitempty"`
-	IncludePerItem    json.RawMessage     `json:"include_per_item,omitempty"`
+	ReplyChars             Optional[int64]     `json:"reply_chars,omitempty"`
+	ReplyOffset            Optional[int64]     `json:"reply_offset,omitempty"`
+	ReplyItemOffset        Optional[int64]     `json:"reply_item_offset,omitempty"`
+	ReplySet               Optional[string]    `json:"reply_set,omitempty"`
+	Org                    string              `json:"org"`
+	Namespace              string              `json:"namespace"`
+	SourceURI              string              `json:"source_uri"`
+	IncludeSuperseded      *bool               `json:"include_superseded,omitempty"`
+	KnownAsOf              Optional[string]    `json:"known_as_of,omitempty"`
+	Revision               Optional[int64]     `json:"revision,omitempty"`
+	Lines                  Optional[LineRange] `json:"lines,omitempty"`
+	Chars                  Optional[CharRange] `json:"chars,omitempty"`
+	ReplyUnit              Optional[string]    `json:"reply_unit,omitempty"`
+	ReplyParticipantOffset Optional[int64]     `json:"reply_participant_offset,omitempty"`
+	Fields                 Optional[[]string]  `json:"fields,omitempty"`
+	IncludeHidden          *bool               `json:"include_hidden,omitempty"`
+	IncludeTurns           *bool               `json:"include_turns,omitempty"`
+	TurnsCursor            Optional[string]    `json:"turns_cursor,omitempty"`
+	MachineAuthored        *string             `json:"machine_authored,omitempty"`
+	Draft                  Optional[string]    `json:"draft,omitempty"`
+	DraftID                Optional[string]    `json:"draft_id,omitempty"`
+	IncludePerItem         json.RawMessage     `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeGetOutput is the response from knowledge.get.

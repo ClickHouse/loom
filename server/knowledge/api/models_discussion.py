@@ -179,7 +179,12 @@ class DiscussionDocument(_DiscussionFields):
 
     participants: list[DiscussionParticipant] = Field(
         default_factory=list,
-        description="The meeting's participants; emails to namespace admins only.",
+        description="This page's participants, in order: a read serves each once, on its first "
+        "pages, and emails go to namespace admins only.",
+    )
+    participant_count: int = Field(
+        default=0,
+        description="How many participants the meeting or chat has, on every page of a read.",
     )
     turns: list[Turn] = Field(
         default_factory=list,

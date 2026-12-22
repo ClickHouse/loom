@@ -156,11 +156,12 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "mid_model",
         "mid_routes",
         "offset",
-        # The position a call that continues a cut reply reads from, and how far into
-        # the item there, which only a `cut.next` sends: a count of a read's calls counts
-        # the first page alone.
+        # The position a call that continues a cut reply reads from, how far into the
+        # item there, and the participants of a meeting earlier pages served, which only
+        # a `cut.next` sends: a count of a read's calls counts the first page alone.
         "reply_offset",
         "reply_item_offset",
+        "reply_participant_offset",
         "char_limit",
         "ttl_seconds",
         "weight",
@@ -392,10 +393,15 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         # Who called, in the client's own tag, and the class the call ran in.
         "consumer",
         "traffic_class",
-        # How much was asked for.
+        # How much was asked for, and where a call that continues a cut reply reads on:
+        # counts, which name nothing.
         "limit",
         "offset",
         "page_offset",
+        "reply_offset",
+        "reply_item_offset",
+        "reply_participant_offset",
+        "snippet_chars",
         "top_k",
         "top_k_ceiling",
         "token_budget",
@@ -409,9 +415,13 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "expected_revision",
         "session_document_tokens",
         "offer_shown_at",
-        # Flags and modes of the call.
+        # Flags and modes of the call, and the form of its reply or rendering (`format`):
+        # every op whose namespace the gate does not decide takes `format` as a closed
+        # `Literal`, which a test checks of every key here:
+        # `test_every_kept_key_of_an_op_whose_namespace_the_gate_does_not_decide_names_nothing`.
         "action",
         "mode",
+        "format",
         "kind",
         "role",
         "scope",

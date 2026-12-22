@@ -572,13 +572,16 @@ class KnowledgeClient:
         token over HTTP only; anyone else gets a 403).
 
         A meeting or chat document answers `discussion`: its kind, item time, time
-        precision and participants. `include_turns=True` adds a page of 200 turns to
-        `discussion.turns` with `discussion.next_turns_cursor`; pass it back as
-        `turns_cursor`. The server refuses `include_turns` or `turns_cursor` with
-        `known_as_of` or `revision` (`PAST_TIME_UNSUPPORTED`: turns are read as the
-        document is now) and with `lines` (turn ranges count the whole text), and
-        `turns_cursor` without `include_turns`. Raises `NotAppliedError` when the server
-        that answered does not know `include_turns`.
+        precision and participants. Under `reply_chars` the first page serves the
+        participants that fit and each page `cut.next` reads serves the next of those
+        left, while `discussion.participant_count` counts them all. `include_turns=True`
+        adds a page of 200 turns to `discussion.turns` with
+        `discussion.next_turns_cursor`; pass it back as `turns_cursor`. The server refuses
+        `include_turns` or `turns_cursor` with `known_as_of` or `revision`
+        (`PAST_TIME_UNSUPPORTED`: turns are read as the document is now) and with `lines`
+        (turn ranges count the whole text), and `turns_cursor` without `include_turns`.
+        Raises `NotAppliedError` when the server that answered does not know
+        `include_turns`.
 
         `draft="mine"` also returns your open draft of the document with its text, in the
         answer's `draft`. `draft_id` (36 characters, from the answer's `your_draft` or
@@ -651,7 +654,9 @@ class KnowledgeClient:
         each page's `cut.next`, posted as given, until a page names none. The pages'
         `content` joins, with nothing between, to the `content` of one read with no
         budget, and the last page says whether the read covered the whole text
-        (`complete`).
+        (`complete`). A meeting's or chat's participants come on the first pages, those
+        left on each page after until all are served: join `discussion.participants`
+        across the pages for the whole list.
 
         `reply_chars` is the size of each page; without it the server serves the span in
         one answer. A page with `truncated: True`, no `cut.next` and no `range` ends the

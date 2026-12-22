@@ -208,6 +208,7 @@ async def document_discussion(
             DiscussionParticipant(name=p.name, email=(p.email or None) if admin else None)
             for p in tm.participants
         ],
+        participant_count=len(tm.participants),
         turns=[wire_turn(t) for t in page],
         next_turns_cursor=_cursor(row, after) if include_turns and after < len(tm.turns) else None,
         transcribed_by=by,
