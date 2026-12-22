@@ -327,7 +327,12 @@ _FRESH = {
     ("app.sources", "retire_owner_inactive"),
 }
 # Writers that write the state their caller read: each of their callers must read it.
-_HANDED = {("app.source_sync", "_write_mirrored_state"), ("app.sources", "_update_state")}
+_HANDED = {
+    ("app.source_sync", "_write_mirrored_state"),
+    ("app.sources", "_update_state"),
+    # A slack source's own state, which each caller reads through `state_of`.
+    ("app.slack_sources", "write_own"),
+}
 _READ_MODIFY_WRITE = {
     ("app.source_sync", "_write_state"),
     ("app.source_sync", "_write_mined"),
@@ -343,6 +348,7 @@ _MAPS_HELPERS = {
     ("app.source_sync", "mirror_state"),
     ("app.sources", "_read_state"),
     ("app.source_worker_turns", "current"),
+    ("app.slack_sources", "state_of"),
 }
 # Reads that write nothing but mine by the maps: without them every pass in Postgres mode
 # mines each document again and drops the waits.

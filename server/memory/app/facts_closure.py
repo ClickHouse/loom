@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import shlex
-from typing import Any
+from typing import Any, Final
 
+from server.core.ch import query_step_tag
 from server.core.ch_params import chunks, fitting
 from server.core.datetimes import iso_utc_ms
 from server.core.errors import ValidationError
@@ -42,6 +43,9 @@ from server.memory.store.fact_graph import _traverse_hop_sql
 NEEDS_ONE_RELATION = (
     "closure follows exactly one relation: send relations=[<name>] and labeled=false"
 )
+# The name a closure's hop statements carry in `system.query_log.log_comment`, after the
+# request's tag: a plain walk's hops carry the request's tag alone
+TAG: Final = "memory.facts_closure"
 
 
 async def closure_walk(input: FactsTraverseInput, ch: Any) -> FactsTraverseOutput:
@@ -61,13 +65,14 @@ async def closure_walk(input: FactsTraverseInput, ch: Any) -> FactsTraverseOutpu
     roots = Side(root=setup.seeds[0], spellings=tuple(setup.seeds[1:]))
     walk = ClosureWalk(roots, max_hops=walk_hops(input), max_nodes=int(input.max_nodes))
     seed = setup.seeds[0]
-    while not walk.done():
-        rows, seen = await _hop(walk, sql, setup, ch)
-        if walk.hop == 0:
-            # The first of the seed's names with an edge, as a walk names the seed.
-            with_edges = {str(r["src"]) for r in rows}
-            seed = next((s for s in setup.seeds if s in with_edges), seed)
-        walk.take(rows, seen)
+    with query_step_tag(TAG):
+        while not walk.done():
+            rows, seen = await _hop(walk, sql, setup, ch)
+            if walk.hop == 0:
+                # The first of the seed's names with an edge, as a walk names the seed.
+                with_edges = {str(r["src"]) for r in rows}
+                seed = next((s for s in setup.seeds if s in with_edges), seed)
+            walk.take(rows, seen)
     nodes = sorted((_node(walk, n) for n in walk.nodes.values()), key=lambda n: (n.hop, n.entity))
     seed_cid = await colour_by_community(ch, input.org, input.namespace, seed, nodes)
     return FactsTraverseOutput(
@@ -155,21 +160,29 @@ def not_transitive_text(
 ) -> tuple[str, str]:
     """(the refusal's words, the relation they name) for `rel`, a stored form no accepted
     transitive verb of the namespace has: an accepted verb not marked transitive, a
-    retired one, or none. Each command names `--namespace`, so a shell whose default
-    namespace is another one changes this one."""
+    pending one, a retired one, or none. Each command names `--namespace`, so a shell
+    whose default namespace is another one changes this one."""
     same = [d for d in index.relations.values() if lemma_relation(d.name) == rel]
     accepted = next((d for d in same if d.status == "accepted"), None)
+    pending = next((d for d in same if d.status == "pending"), None)
     retired = next((d for d in same if d.status == "tombstoned"), None)
     ns = shlex.quote(namespace)
 
-    def mark(name: str) -> str:
-        command = f"loom ontology set {shlex.quote(name)} --kind relation_verb --transitive"
-        return f"`{command} --namespace {ns} --apply`"
+    def mark(name: str, *, accept: bool = False) -> str:
+        status = " --status accepted" if accept else ""
+        command = f"loom ontology set {shlex.quote(name)} --kind relation_verb{status}"
+        return f"`{command} --transitive --namespace {ns} --apply`"
 
     if accepted is not None:
         text = f"relation {accepted.name} is not marked transitive in namespace {namespace}; "
         text += f"an admin marks it with {mark(accepted.name)} "
         return text + "(namespace.register_ontology transitive=true)", accepted.name
+    if pending is not None:
+        # one register accepts and marks it
+        text = f"relation {pending.name} is pending in namespace {namespace}; an admin "
+        text += f"accepts and marks it with {mark(pending.name, accept=True)} "
+        text += "(namespace.register_ontology status=accepted transitive=true)"
+        return text, pending.name
     if retired is not None:
         restore = f"loom ontology restore {shlex.quote(retired.name)} --kind relation_verb"
         text = f"relation {retired.name} is retired in namespace {namespace}; "

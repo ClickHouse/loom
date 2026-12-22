@@ -37,7 +37,7 @@ log = logging.getLogger("loom.repo_docs")
 
 
 if TYPE_CHECKING:
-    from server.knowledge.app.knowledge_search import CheckedSearch, SearchRequest
+    from server.knowledge.app.knowledge_search import CheckedSearch, SearchRequest, SearchScope
     from server.knowledge.app.source_access import ReadPlan
     from server.knowledge.app.source_list_proofs import ListProofs
     from server.knowledge.app.source_search_proofs import SearchProofs
@@ -207,6 +207,7 @@ class RepoSearch:
             # The archived hits the repository leg's `lifecycle` left out count as the
             # base's do, and each option it served otherwise is named once.
             output._archived_trimmed += self.extra.output._archived_trimmed
+            output._no_created_at += self.extra.output._no_created_at
             output.applied = output.applied + [
                 a for a in self.extra.output.applied if a not in output.applied
             ]
@@ -233,6 +234,7 @@ def repo_input(input: KnowledgeSearchInput, repo_namespace: str) -> KnowledgeSea
         exclude_tags=list(input.exclude_tags),
         since=input.since,
         until=input.until,
+        date=input.date,
         contains=input.contains,
         contains_whole=input.contains_whole,
         match=input.match,
@@ -245,15 +247,21 @@ def repo_input(input: KnowledgeSearchInput, repo_namespace: str) -> KnowledgeSea
 
 
 async def resolve_repo_search(
-    input: KnowledgeSearchInput, *, repo_namespace: str
+    input: KnowledgeSearchInput, *, repo_namespace: str, scope: SearchScope | None = None
 ) -> RepoSearchRequest:
+    """The search `input` asks for, over `scope` when given (`resolve_search`), and the
+    search of `repo_namespace`'s documents that joins it. They do not join a search with
+    a source filter, since they belong to no source, nor one ordered by date: ranked by
+    relevance and past its cursor, they would break its order and come back on every
+    page."""
     from server.knowledge.app.knowledge_search import resolve_search
 
     input = input.model_copy(deep=True)
-    base = await resolve_search(input)
+    base = await resolve_search(input, scope=scope)
     extra = None
     deadline = asyncio.get_running_loop().time() + settings.knowledge_repo_docs_timeout_s
-    if repo_namespace and input.query.strip():
+    joins = not (input.sources or input.kinds) and input.order != "recent"
+    if repo_namespace and input.query.strip() and joins:
         try:
             async with asyncio.timeout_at(deadline):
                 extra = await resolve_search(repo_input(input, repo_namespace))

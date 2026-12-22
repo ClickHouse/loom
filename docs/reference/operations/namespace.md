@@ -598,6 +598,7 @@ Register an entity type or relation verb for a namespace.
 | `to_types` | `list[str] \| None` | `None` | Endpoint types allowed at the to end, as from_types. |
 | `attributes` | `list[RelationAttributeIn] \| None` | `None` | Typed attributes a link of this relation carries, at most knowledge_relation_attributes_max. |
 | `aliases` | `list[str] \| None` | `None` | Other spellings of the name. |
+| `entity` | `EntitySpec \| None` | `None` | entity_type only: the entity kind's identity spec (key pattern, match keys, name fields, context, tie rule). |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -815,7 +816,7 @@ Draft changes to a namespace's rules, categories, guide, ontology and document s
 | `max_ontology_proposals` | `int` | `5` | Ontology drafts returned of each kind, relation verbs on the most memories first, 0 to 10 (default 5); at most 8 entity types. |
 | `draft_entity_types` | `bool` | `False` | Also draft entity types: one model call over the entities the namespace's facts are most about, for the org's admin or an admin of the namespace, under its spend cap (default false). |
 | `sources` | `list[Literal['memories', 'code']]` | *(computed)* | Where drafts come from: "memories" (the rows, the audit, the entity graph and the documents; the default) and "code" (entity types from the domain types in the namespace's indexed repositories, with code refs; no model call). |
-| `max_code_proposals` | `int` | `20` | Entity types drafted from code, most used first, 0 to 50 (default 20). |
+| `max_code_proposals` | `int` | `20` | Entity types drafted from code, 0 to 50 (default 20), the best ranked first: a schema type weighs 3, a struct or record 2, and a class, enum, type or interface that 5 definitions use 1, times log2(2 + uses). |
 | `code_repos` | `list[str]` | *(computed)* | The repositories to draft from code, at most 8, in any form `--repo` takes; empty: the namespace's repositories. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 

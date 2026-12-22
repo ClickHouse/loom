@@ -6120,6 +6120,18 @@ export interface SourceWithoutReader {
   kind: string;
 }
 
+export interface SpeakerReceiptId {
+  kind: string;
+  id_sha256: string;
+  step: string;
+}
+
+export interface SpeakerReceiptMirror {
+  code: string;
+  choice: "include" | "leave";
+  count?: number | null;
+}
+
 export interface ErasureStatusOutput {
   found: boolean;
   erasure_id: string;
@@ -6156,6 +6168,16 @@ export interface ErasureStatusOutput {
   found_after_preview?: number | null;
   name_only_not_erased?: number | null;
   deleted_documents_purged?: number | null;
+  copies_purged?: number | null;
+  already_removed?: number | null;
+  left_out?: number | null;
+  code_rows_stripped?: number | null;
+  matched_ids?: SpeakerReceiptId[] | null;
+  mirror_lines?: SpeakerReceiptMirror[] | null;
+  upstream_holders?: string[] | null;
+  held_outside?: string[] | null;
+  unattributed?: string | null;
+  scope_sentence?: string | null;
 }
 
 export interface ErasureSuppressionsListInput {
@@ -6900,6 +6922,22 @@ export interface InsightsCatalogOutput {
   max_rows_to_read: number;
 }
 
+export interface DocSetSpec {
+  query?: string | null;
+  match?: "any" | "all";
+  contains?: string | null;
+  /** With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. */
+  contains_whole?: boolean;
+  tags?: string[];
+  tags_every?: boolean;
+  uri_prefix?: string[];
+  sources?: string[];
+  kinds?: string[];
+  since?: string | null;
+  until?: string | null;
+  date?: "modified" | "created";
+}
+
 export interface InsightsQueryInput {
   reply_chars?: number | null;
   org: string;
@@ -6908,6 +6946,8 @@ export interface InsightsQueryInput {
   sql: string;
   /** Rows to return at most (default 100); the deployment's cap (LOOM_CH_ANALYSIS_MAX_RESULT_ROWS) wins when lower. */
   limit?: number;
+  /** Named document sets, each the documents the caller may read that its filters keep, which the statement reads as tables `docs_<name>` holding no text; at most `i */
+  doc_sets?: Record<string, DocSetSpec> | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -6916,12 +6956,39 @@ export interface AnalysisColumn {
   type: string;
 }
 
+export interface DocSetReport {
+  name: string;
+  documents?: number;
+  from_mirrors?: number;
+  form?: "external" | "parameter";
+  truncated?: boolean;
+  cut?: Cut | null;
+  resolve_ms?: number;
+}
+
+export interface Cut {
+  reason: "deadline" | "cap" | "limit" | "hub" | "nodes" | "reply_budget" | "transport_ceiling";
+  dropped?: number | null;
+  clipped?: number | null;
+  remaining?: number | null;
+  next?: NextCall | null;
+  next_live?: NextCall | null;
+}
+
+export interface NextCall {
+  op: string;
+  arguments?: Record<string, unknown>;
+}
+
 export interface InsightsQueryOutput {
   columns?: AnalysisColumn[];
   rows?: unknown[][];
   row_count?: number;
   truncated?: boolean;
   sql_digest?: string;
+  doc_sets?: DocSetReport[];
+  statement?: string;
+  coverage?: Coverage | null;
 }
 
 export interface InsightsSqlAccessInput {
@@ -7305,20 +7372,6 @@ export interface KnowledgeCatalogInput {
   include_per_item?: boolean | "own" | null;
 }
 
-export interface Cut {
-  reason: "deadline" | "cap" | "limit" | "hub" | "nodes" | "reply_budget" | "transport_ceiling";
-  dropped?: number | null;
-  clipped?: number | null;
-  remaining?: number | null;
-  next?: NextCall | null;
-  next_live?: NextCall | null;
-}
-
-export interface NextCall {
-  op: string;
-  arguments?: Record<string, unknown>;
-}
-
 export interface CatalogCard {
   type?: "source" | "repository_set" | "registration";
   name: string;
@@ -7338,6 +7391,7 @@ export interface CatalogCard {
   capabilities?: Record<string, WordView>;
   clocks?: ClocksView | null;
   data_sets?: DataSetView[];
+  contract?: ContractView | null;
   items?: CatalogItem[];
   pending_notice?: PendingItem[];
   tags_pending?: boolean | null;
@@ -7347,6 +7401,7 @@ export interface CatalogCard {
   probe?: ProbeView | null;
   missing_fields?: string[];
   rate?: KnowledgeSourceRate | null;
+  cost_30d?: CostView | null;
   continued?: boolean;
 }
 
@@ -7387,6 +7442,37 @@ export interface ClockView {
 export interface DataSetView {
   name: string;
   mode: ModeView;
+}
+
+export interface ContractView {
+  version?: 2;
+  engine: string;
+  spec_digest?: string;
+  words?: Record<string, WordView>;
+  lag_bounds: LagBoundsView;
+  terms: TermsView;
+  credential_mode: string;
+  data_sets?: DataSetView[];
+  qualification?: QualificationView | null;
+}
+
+export interface LagBoundsView {
+  content_s: number;
+  permissions_s: number;
+  discoverability_s: number;
+  deletion_s: number;
+}
+
+export interface TermsView {
+  storage: string;
+  bounded_days?: number | null;
+  note?: string;
+}
+
+export interface QualificationView {
+  stage: string;
+  api_version?: string;
+  ran_at: string; // date-time
 }
 
 export interface CatalogItem {
@@ -7433,6 +7519,13 @@ export interface KnowledgeSourceRate {
   rate_rps?: number | null;
   paused_until?: string;
   rate_limited_24h?: number;
+}
+
+export interface CostView {
+  embedding_usd: number;
+  extraction_usd: number;
+  includes_mirrors: boolean;
+  window_days?: number;
 }
 
 export interface PushedSet {
@@ -10130,6 +10223,9 @@ export interface KnowledgeSearchInput {
   since_seconds?: number | null;
   since?: string | null;
   until?: string | null;
+  date?: "modified" | "created";
+  sources?: string[];
+  kinds?: string[];
   top_k?: number;
   namespace_scope?: "this" | "all_mine";
   namespaces?: string[];
@@ -11081,6 +11177,8 @@ export interface KnowledgeSourceInspectOutput {
   decisions?: SourceDecisions;
   /** The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it  */
   card?: SourceCardSummary | null;
+  /** The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its qualificati */
+  contract?: ContractView | null;
   /** The source's declared upstream rate as stored, with nulls for none, to a namespace admin for a source that takes one, and a connected source's only to an admin  */
   rate_budget?: KnowledgeSourceRateBudget | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else */
@@ -11186,6 +11284,8 @@ export interface KnowledgeSourceEntry {
   cascade?: CascadeCounts | null;
   /** The source's card: the admin's description, tags and grade, and to a namespace admin the lint findings on its description; null when it could not be read. */
   card?: SourceCardSummary | null;
+  /** The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its qualificati */
+  contract?: ContractView | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else */
   rate?: KnowledgeSourceRate | null;
   /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
@@ -11616,6 +11716,35 @@ export interface KnowledgeSourceSyncNowOutput {
   copies?: string;
 }
 
+export interface RungChoice {
+  /** none, live, cache (with ttl_s), rolling (with days) or index; delegated is reserved and refused. */
+  name: "none" | "live" | "cache" | "rolling" | "index" | "delegated";
+  /** rolling only: the window in days. */
+  days?: number | null;
+  /** cache only: how long a result is kept, in seconds. */
+  ttl_s?: number | null;
+}
+
+export interface LagBoundsInput {
+  /** The content clock's bound. */
+  content_s?: number | null;
+  /** The permissions clock's bound. */
+  permissions_s?: number | null;
+  /** The discoverability clock's bound. */
+  discoverability_s?: number | null;
+  /** The deletion clock's bound. */
+  deletion_s?: number | null;
+}
+
+export interface TermsInput {
+  /** allowed, bounded or forbidden. */
+  storage: "allowed" | "bounded" | "forbidden";
+  /** bounded only: the days a copy is kept. */
+  bounded_days?: number | null;
+  /** Why, in a sentence; optional. */
+  note?: string;
+}
+
 export interface KnowledgeSourceUpdateInput {
   /** The org. */
   org: string;
@@ -11675,6 +11804,12 @@ export interface KnowledgeSourceUpdateInput {
   archived_on?: string | "" | null;
   /** The sources that replace this one, at most 8: a bare name, or this namespace's namespace/name, must be an active source of this namespace, an entry of another n */
   preferred_sources?: string[] | null;
+  /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, a */
+  modes?: Record<string, RungChoice | null> | null;
+  /** Namespace admins only: each clock's lag bound in seconds, at most the spec's; null keeps them. */
+  lag_bounds?: LagBoundsInput | null;
+  /** Namespace admins only: the terms Loom keeps copies under, at most the spec's; null keeps them. */
+  terms?: TermsInput | null;
   /** Namespace admins only, and for a connected source its owner, sent with no other change (beside `paused` for a source assigned to a worker): the source's declare */
   rate_budget?: KnowledgeSourceRateBudget | null;
   /** Namespace admins only, sent with no other change but `secret_allow_patterns`: what the source's document writes do with a credential-shaped value. redact masks  */
@@ -11717,6 +11852,8 @@ export interface KnowledgeSourceUpdateOutput {
   recording_links?: boolean;
   /** The source's card as stored after the call, with this call's lint advice; null when the call set no card field. A call that sets the card answers the items, `in */
   card?: SourceCardSummary | null;
+  /** The source's contract after the call; null when the call set no contract field. */
+  contract?: ContractView | null;
 }
 
 export interface KnowledgeSourceWorkerClaimInput {
@@ -11861,6 +11998,24 @@ export interface KnowledgeSourceWorkerCheck {
   reason?: string;
 }
 
+export interface DeclaredContract {
+  /** The spec's data sets; [] for one, `documents`. */
+  data_sets?: DeclaredDataSet[];
+  /** The spec's lag bound of each clock. */
+  lag_bounds?: LagBoundsInput;
+  /** The upstream's terms; null for allowed. */
+  terms?: TermsInput | null;
+  /** service, connected, obo or none. */
+  credential_mode?: "service" | "connected" | "obo" | "none";
+}
+
+export interface DeclaredDataSet {
+  /** The data set's name. */
+  name: string;
+  /** The words claimed for it. */
+  words?: string[];
+}
+
 export interface KnowledgeSourceWorkerRateLimitAnswer {
   /** The upstream answer's HTTP status. */
   status: number;
@@ -11902,6 +12057,8 @@ export interface KnowledgeSourceWorkerCommitInput {
   reader_stats?: Record<string, number> | null;
   /** With `done`, on a turn whose claim named `qualify`: the conformance report of the spec the turn ran, stored when its `spec_digest` is the assigned profile's dig */
   qualification?: KnowledgeSourceWorkerQualification | null;
+  /** With `done`, from a worker whose claim answer lists `contract_declared`: the contract the bound spec declares, stored for the assigned profile's digest. */
+  contract?: DeclaredContract | null;
   /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
@@ -12133,6 +12290,12 @@ export interface KnowledgeSourceWorkerAssignInput {
   discover_org_wide?: boolean | null;
   /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which h */
   preview_sha256?: string;
+  /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, a */
+  modes?: Record<string, RungChoice | null> | null;
+  /** Namespace admins only: each clock's lag bound in seconds, at most the spec's; null keeps them. */
+  lag_bounds?: LagBoundsInput | null;
+  /** Namespace admins only: the terms Loom keeps copies under, at most the spec's; null keeps them. */
+  terms?: TermsInput | null;
 }
 
 export interface KnowledgeSourceWorkerAssignOutput {
@@ -12142,6 +12305,8 @@ export interface KnowledgeSourceWorkerAssignOutput {
   changed?: boolean;
   /** How this call switched who reads the source's copies: `narrow` (namespace to mirrored) or `widen` (mirrored to namespace); '' for no switch. The copies at the p */
   switch?: "" | "narrow" | "widen";
+  /** The source's contract after the call; null when the call set no contract field. */
+  contract?: ContractView | null;
 }
 
 export interface KnowledgeSourceWorkerAssignPreviewInput {
@@ -12179,6 +12344,12 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   discover_org_wide?: boolean | null;
   /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which h */
   preview_sha256?: string;
+  /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, a */
+  modes?: Record<string, RungChoice | null> | null;
+  /** Namespace admins only: each clock's lag bound in seconds, at most the spec's; null keeps them. */
+  lag_bounds?: LagBoundsInput | null;
+  /** Namespace admins only: the terms Loom keeps copies under, at most the spec's; null keeps them. */
+  terms?: TermsInput | null;
 }
 
 export interface KnowledgeSourceWorkerAssignPreviewOutput {
@@ -18503,6 +18674,7 @@ export interface OntologyEntry {
   stale_hidden?: boolean;
   rejected?: boolean;
   delivered?: boolean;
+  entity?: EntitySpec | null;
 }
 
 export interface RelationAttribute {
@@ -18510,6 +18682,27 @@ export interface RelationAttribute {
   type: string;
   enum?: string[];
   required?: boolean;
+}
+
+export interface EntitySpec {
+  key_pattern: string;
+  names?: string[];
+  match_keys?: MatchKeySpec[];
+  context?: string[];
+  identity_attributes?: string[];
+  tie_rule?: TieRule;
+  suggest_min_score?: number;
+  person?: boolean;
+}
+
+export interface MatchKeySpec {
+  name: string;
+  contact?: boolean;
+}
+
+export interface TieRule {
+  context?: string | null;
+  window_s?: number;
 }
 
 export interface VocabularyDelivery {
@@ -18674,6 +18867,7 @@ export interface NamespaceRegisterOntologyInput {
   to_types?: string[] | null;
   attributes?: RelationAttributeIn[] | null;
   aliases?: string[] | null;
+  entity?: EntitySpec | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -21415,6 +21609,10 @@ export interface SearchQueryInput {
   as_of?: string | null;
   since?: string | null;
   until?: string | null;
+  date?: "modified" | "created";
+  sources?: string[];
+  kinds?: string[];
+  order?: "relevance" | "recent" | null;
   recipe?: "" | "fast" | "balanced" | "quality" | "verbatim" | "code" | "temporal" | "graph";
   bodies?: "full" | "excerpt" | "none" | "unit";
   explain?: boolean;
@@ -21478,6 +21676,7 @@ export interface SearchQueryOutput {
   live?: LiveSearchResults | null;
   applied?: Applied[];
   abstain_code?: string | null;
+  set_changed?: boolean | null;
   memory?: SearchSection;
   knowledge?: SearchSection;
   profile?: Record<string, unknown>;
@@ -24649,7 +24848,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "inbox.principals", group: "inbox", method: "principals", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "inbox.register", group: "inbox", method: "register", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "insights.catalog", group: "insights", method: "catalog", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 20, audit: false, readOnly: true },
-  { name: "insights.query", group: "insights", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
+  { name: "insights.query", group: "insights", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"doc_sets": "doc_sets"} },
   { name: "insights.sql_access", group: "insights", method: "sqlAccess", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "instance.bundle.get_part", group: "instance", method: "bundleGetPart", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, replays: false },
   { name: "instance.bundle.put_part", group: "instance", method: "bundlePutPart", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, replays: false },
@@ -24711,7 +24910,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.schema_checks.list", group: "knowledge", method: "schemaChecksList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "knowledge.schema_checks.run", group: "knowledge", method: "schemaChecksRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 32000, audit: false, readOnly: false, clientTimeoutMs: 135000 },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
-  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"contains_whole": "", "exclude_tags": "", "include_hidden": "", "include_turns": "", "lifecycle": "", "page": "", "reply_chars": ""} },
+  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"contains_whole": "", "date": "", "exclude_tags": "", "include_hidden": "", "include_turns": "", "kinds": "", "lifecycle": "", "page": "", "reply_chars": "", "sources": ""} },
   { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "archived_on": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": ""} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
@@ -24730,7 +24929,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": ""} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract"} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, replays: false },
@@ -24738,8 +24937,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.worker.stored", group: "knowledge", method: "sourceWorkerStored", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
   { name: "knowledge.source.worker_accounts", group: "knowledge", method: "sourceWorkerAccounts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "knowledge.source.worker_approve", group: "knowledge", method: "sourceWorkerApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
-  { name: "knowledge.source.worker_assign", group: "knowledge", method: "sourceWorkerAssign", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"access": "", "permission_lag_bound_s": "", "discover_org_wide": ""} },
-  { name: "knowledge.source.worker_assign_preview", group: "knowledge", method: "sourceWorkerAssignPreview", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, replays: false, appliedFields: {"access": "", "permission_lag_bound_s": "", "discover_org_wide": ""} },
+  { name: "knowledge.source.worker_assign", group: "knowledge", method: "sourceWorkerAssign", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"access": "", "permission_lag_bound_s": "", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract"} },
+  { name: "knowledge.source.worker_assign_preview", group: "knowledge", method: "sourceWorkerAssignPreview", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, replays: false, appliedFields: {"access": "", "permission_lag_bound_s": "", "discover_org_wide": "", "modes": "", "lag_bounds": "", "terms": ""} },
   { name: "knowledge.source.worker_capabilities", group: "knowledge", method: "sourceWorkerCapabilities", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "knowledge.source.worker_disconnect", group: "knowledge", method: "sourceWorkerDisconnect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_enroll", group: "knowledge", method: "sourceWorkerEnroll", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false, replays: false },
@@ -24983,7 +25182,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.reliance", group: "run", method: "reliance", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.revision_runs", group: "run", method: "revisionRuns", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
-  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"contains": "", "contains_whole": "", "exclude_tags": "", "include_turns": "", "lifecycle": "", "live_deadline_ms": "", "match": "", "reply_chars": "", "since": "", "tags_every": "", "until": "", "uri_prefix": ""} },
+  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"contains": "", "contains_whole": "", "date": "", "exclude_tags": "", "include_turns": "", "kinds": "", "lifecycle": "", "live_deadline_ms": "", "match": "", "order": "", "reply_chars": "", "since": "", "sources": "", "tags_every": "", "until": "", "uri_prefix": ""} },
   { name: "session.brief_close", group: "session", method: "briefClose", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "session.brief_delete", group: "session", method: "briefDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "session.brief_get", group: "session", method: "briefGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },

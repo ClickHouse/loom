@@ -19,6 +19,10 @@ whose access list no longer admits the reader, a read that failed. A page of a s
 `include_hidden` is refused, before any read, to whom the search would refuse it
 (`document_rules.require_person`): the page call does not name the field, its list does.
 The refusal raises, and the page lists the documents leg `refused`.
+
+A page of a search ordered by date also asks whether its listing changed since the first
+page: the digest of the scope it reads (`scope_digest`) and whether a document it lists
+was written since (`written_since`).
 """
 
 from __future__ import annotations
@@ -26,8 +30,11 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import functools
+import hashlib
+import json
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
+from datetime import datetime
 from typing import Any
 
 from server.core import request_work
@@ -37,24 +44,33 @@ from server.core.read_envelope import Applied
 from server.embedding import get_embedder
 from server.identity.app.namespace_lifecycle import reach_of
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput, _SearchHit
-from server.knowledge.app import bm25, document_rules, hit_marks, lifecycle, search, source_access
-from server.knowledge.app.knowledge_search import _as_search_hits, dressed_hits, scoped_query
+from server.knowledge.app import document_rules, hit_marks, lifecycle, search, source_access
+from server.knowledge.app.knowledge_search import (
+    SearchRequest,
+    _as_search_hits,
+    dressed_hits,
+    query_words,
+    scoped_query,
+)
 from server.knowledge.app.readable import readable_subset
 from server.knowledge.app.repo_docs import repo_input
 from server.knowledge.app.search import ChunkHit
-from server.knowledge.app.source_search import hydrate
+from server.knowledge.app.source_search import collect_leg, hydrate
 from server.knowledge.domain import lifecycle as lifecycle_domain
 from server.knowledge.domain import mark_notes
 from server.knowledge.domain.document_access import public_tags
 from server.knowledge.domain.search_order import UNSCORED_SOURCE
 from server.knowledge.store import source_candidates
 from server.knowledge.store.source_candidates import HIT_FIELDS, ChunkKey, VersionKey
+from server.observability import degradations
 
 # A parked ref of a document chunk, with its index in the parked list.
 Ref = tuple[int, Mapping[str, Any]]
 # The keys a keyed chunk read takes at a time.
 # not a setting: `source_candidates.chunks_at` refuses more in one statement.
 _BATCH = 64
+# not a setting: the hex digits of a listing's scope digest
+_SCOPE_DIGEST_CHARS = 32
 
 
 async def serve_parked_chunks(
@@ -172,7 +188,7 @@ async def _own_chunks(
         model=model,
         query_vec=[],
         top_k=len(refs),
-        words=bm25.tokenize(input.query),
+        words=query_words(input),
     )
     # A chunk at its parked version keeps its write time, which met `since_seconds` when
     # the search ran: counted back from now again, the window could leave out only hits
@@ -258,4 +274,66 @@ async def _mirrored_chunks(
     return out
 
 
-__all__ = ["serve_parked_chunks", "served_note"]
+def scope_digest(request: SearchRequest) -> str:
+    """The digest of what the search `request` lists: the namespaces it reads, the sources
+    its filter selected (their ids, and where their documents live with the tag that
+    marks them), and the kinds, date basis and window it keeps. A later page whose scope
+    digests otherwise lists another set."""
+    input, selection = request.input, request.sources
+    scope = {
+        "namespaces": sorted(request.namespaces),
+        "sources": None if selection is None else sorted(s.source_id for s in selection.sources),
+        "homes": None if selection is None else [list(h) for h in selection.homes],
+        "kinds": sorted(input.kinds),
+        "date": input.date,
+        "since": input.since.isoformat() if input.since is not None else None,
+        "until": input.until.isoformat() if input.until is not None else None,
+    }
+    canonical = json.dumps(scope, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()[:_SCOPE_DIGEST_CHARS]
+
+
+async def written_since(
+    request: SearchRequest, plan: source_access.ReadPlan, listed_at: datetime
+) -> bool | None:
+    """Whether a document the search by date `request` lists was written in the second
+    of `listed_at`, when its first page was read, or after: write times hold whole
+    seconds, so a write earlier in that second reads as one too. One read of its order
+    statement over its namespaces' own documents, ended at the first row
+    (`recent_statement`'s `written_after`), and when none, the same statement over the
+    copies in their mirrors that `plan` reads, ended at the first copy the caller's
+    access admits (`source_search.collect_leg`). None when a mirror could not be read,
+    which is noted in `degraded`."""
+    input = request.input
+    if request.selects_nothing() or not request.namespaces:
+        return False
+    words = query_words(input)
+    query = scoped_query(
+        input,
+        list(request.namespaces),
+        model=get_embedder().model_name,
+        query_vec=[],
+        top_k=1,
+        words=words,
+        tokens=words,
+        source_homes=request.sources.homes if request.sources is not None else (),
+    )
+    ch = get_client()
+    where, params = await search._where(query, ch)
+    sql, bound = source_candidates.recent_statement(
+        where,
+        {**params, "toks": query.tokens},
+        page_k=1,
+        written_after=listed_at,
+        list_all=query.list_all,
+    )
+    if await ch.query_all(sql, params=bound):
+        return True
+    copies = await collect_leg(plan, query, "recent", limit=1, written_after=listed_at)
+    if plan.failed or plan.unread:
+        degradations.partial("search.query", "set_changed_unread", "mirror_unread")
+        return None
+    return bool(copies)
+
+
+__all__ = ["scope_digest", "serve_parked_chunks", "served_note", "written_since"]

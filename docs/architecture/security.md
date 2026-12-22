@@ -3814,7 +3814,9 @@ while it starts: a send made before that, such as the fetch of a missing local m
 file, goes by the process's startup settings. A run that must send nothing sets both
 `LOOM_OUTBOUND_HOSTS_MODE=enforce` and `LOOM_OUTBOUND_HOSTS_IMPLICIT=false` in its
 environment, or `outbound_hosts_mode` and `outbound_hosts_implicit` in its settings
-file.
+file. A start whose model file is missing, and whose fetch is refused or fails, logs one
+line that names the directory to copy in and
+[run with no network](../operations/run-with-no-network.md), which gives that setup.
 
 Saving false is refused (409 `PRECONDITION_FAILED`, reason `fleet_not_ready`) while a
 live process runs a release that does not read the setting, which would keep listing the

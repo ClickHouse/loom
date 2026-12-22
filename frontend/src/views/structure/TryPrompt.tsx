@@ -210,11 +210,12 @@ interface Tried {
  * Settings → Structure → Try a prompt, under the team vocabulary, folded until opened: what
  * agents would be told for a prompt as the first of a session, and what opening a file then
  * adds, with the exact text. The Repository select shows only when the listed terms' refs
- * point into two or more repositories; with one it is sent without a control, and with none
- * File path is off. A polite live region says each answer's summary line, and only that, so
- * every Try is heard; a refusal of the file's repository shows on its field, which takes the
- * focus so its words are read, and any other failure on the panel's line. A server without
- * the try op (a 404, during an upgrade) hides the panel, and `onGone` takes the focus.
+ * point into two or more repositories; with one it is sent without a control, and with no
+ * readable ref File path is off. A polite live region says each answer's summary line, and
+ * only that, so every Try is heard; a refusal of the file's repository shows on its field,
+ * which takes the focus so its words are read, and any other failure on the panel's line. A
+ * server without the try op (a 404, during an upgrade) hides the panel, and `onGone` takes
+ * the focus.
  */
 export function TryPrompt({
   scope,
@@ -248,6 +249,16 @@ export function TryPrompt({
   const prompted = prompt.trim() !== "";
   const filePath = repos.length ? path.trim() : "";
   const repo = repos.length === 1 ? `repo:${repos[0].id}` : chosen && `repo:${chosen}`;
+  // With no readable ref File path is off, and says why: the listing could not read every
+  // repository or grant (the refs it hid may be readable), the refs are in repositories the
+  // reader cannot read, or no term has one.
+  const pathHint: DocsTextKey = repos.length
+    ? "ui.structure.try.path_hint"
+    : entries.some((e) => e.code_refs_unread)
+      ? "ui.structure.try.path_unread"
+      : entries.some((e) => e.code_refs_hidden > 0)
+        ? "ui.structure.try.path_hidden"
+        : "ui.structure.try.path_none";
   const run = async () => {
     if (busy || (!prompted && !filePath)) return;
     setBusy(true);
@@ -330,7 +341,7 @@ export function TryPrompt({
                   )}
                 />
                 <p id={`${id}path-hint`} className="m-0 mt-1 text-xs text-text-muted">
-                  {t(repos.length ? "ui.structure.try.path_hint" : "ui.structure.try.path_none")}
+                  {t(pathHint)}
                 </p>
               </div>
               {repos.length > 1 && (

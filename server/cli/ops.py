@@ -140,13 +140,15 @@ class RechunkCounts:
         return 1 if self.failed else 0
 
 
-async def _selection(org: str, namespace: str, source: str) -> tuple[str, dict[str, Any] | None]:
-    """Where the run reads and writes, and the listing filter that selects its documents:
-    the namespace and every document, or for `source` its home and the copies it owns, as
-    `source_exclusions._copies` finds them (an assigned source's address prefix, else its
-    tag); None, reading nothing, for a mirrored source whose namespace has no mirror yet.
-    RechunkRefused for a source that is not active, or whose home this build cannot
-    name."""
+async def _selection(
+    org: str, namespace: str, source: str
+) -> tuple[str, dict[str, Any] | None, str]:
+    """Where the run reads and writes, the listing filter that selects its documents and
+    the id of the source its spend books to: the namespace, every document and no source,
+    or for `source` its home and the copies it owns, as `source_exclusions._copies` finds
+    them (an assigned source's address prefix, else its tag); None, reading nothing, for a
+    mirrored source whose namespace has no mirror yet. RechunkRefused for a source that is
+    not active, or whose home this build cannot name."""
     from server.core.tag_sql import TagFilter
     from server.knowledge.app.mirrors import live_mirror
     from server.knowledge.domain import sources as domain
@@ -154,7 +156,7 @@ async def _selection(org: str, namespace: str, source: str) -> tuple[str, dict[s
     from server.knowledge.store import sources as sources_repo
 
     if not source:
-        return namespace, {}
+        return namespace, {}, ""
     name = domain.normalize_name(source)
     src = await sources_repo.get_source(org, namespace, name)
     if src is None:
@@ -162,15 +164,15 @@ async def _selection(org: str, namespace: str, source: str) -> tuple[str, dict[s
     if src.access == domain.MIRRORED_ACCESS:
         mirror = await live_mirror(org, namespace)
         if not mirror:
-            return namespace, None
+            return namespace, None, src.source_id
         src = dataclasses.replace(src, mirror=mirror)
     try:
         home, tag = domain.home(src)
     except ValueError as e:
         raise RechunkRefused(str(e)) from None
     if domain.is_assigned(src):
-        return home, {"uri_prefixes": [assigned_prefix(src.source_id)]}
-    return home, {"tag_filter": TagFilter((tag,), "exact_any")}
+        return home, {"uri_prefixes": [assigned_prefix(src.source_id)]}, src.source_id
+    return home, {"tag_filter": TagFilter((tag,), "exact_any")}, src.source_id
 
 
 def _rewrite_body(row: DocumentRow) -> KnowledgeUpsertInput:
@@ -426,6 +428,7 @@ async def rechunk_documents(
     after at most one page's spend past it. `progress` is called with the run's counts
     as it starts and then about every `PROGRESS_EVERY_S`. RechunkRefused when the run
     cannot start."""
+    from server.core import source_context
     from server.core.ch import query_tag
     from server.embedding import get_embedder
     from server.knowledge.app import private_sync
@@ -435,7 +438,7 @@ async def rechunk_documents(
 
     started = time.monotonic()
     with query_tag(RECHUNK_OPERATION):
-        home, select = await _selection(org, namespace, source)
+        home, select, source_id = await _selection(org, namespace, source)
         embedder = get_embedder()
         counts = RechunkCounts(
             org,
@@ -451,8 +454,14 @@ async def rechunk_documents(
         if select is None:
             return counts
         run = _Rechunk(counts, embedder, select, page_size, progress)
-        # A mirror's work runs in its private scope, which also keeps its log lines out.
-        with private_sync.scope() if run.private else nullcontext():
+        # A source's run books its spend to the source, as its sync turns do. A mirror's
+        # work runs in its private scope, which also keeps its log lines out.
+        with (
+            source_context.for_source(source_id, operation=RECHUNK_OPERATION)
+            if source_id
+            else nullcontext(),
+            private_sync.scope() if run.private else nullcontext(),
+        ):
             try:
                 if progress:
                     await progress(counts)

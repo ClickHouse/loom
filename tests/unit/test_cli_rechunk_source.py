@@ -16,6 +16,7 @@ import pytest
 
 from server.cli import ops
 from server.cli.app import main
+from server.core import source_context
 from server.embedding import embedder as served
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.app import discussion_writes, mirrors, vector_reuse, writes
@@ -210,7 +211,10 @@ class _World:
         assert acc is not None, "the spend is booked inside the document's own accumulator"
         snap = acc.drain()
         if cost_event.spent(snap):
-            self.booked.append((kind, kw, snap.cost_usd))
+            # The source the writers book the row to (`args['source_id']`).
+            turn = source_context.current()
+            booked_to = {"source_id": turn.source_id if turn else ""}
+            self.booked.append((kind, {**kw, **booked_to}, snap.cost_usd))
 
     def _emit(self, **kw: Any) -> None:
         self._drained("shared", kw)
@@ -311,7 +315,9 @@ def test_a_mirrored_source_reads_writes_and_books_in_its_mirror(world: _World) -
     # The stored list goes back as it was read, byte for byte.
     assert access_list.to_json(upsert["permissions"]) == ACCESS
     assert world.cap_reads[0] == (ORG, MIRROR, False)
-    assert [(kind, kw["namespace"]) for kind, kw, _ in world.booked] == [("private", MIRROR)]
+    assert [(kind, kw["namespace"], kw["source_id"]) for kind, kw, _ in world.booked] == [
+        ("private", MIRROR, "s-2")
+    ]
 
 
 def test_a_mirrored_source_with_no_mirror_reads_nothing(world: _World) -> None:
@@ -353,8 +359,20 @@ def test_a_changed_class_counts_its_new_windows_reused_windows_and_cost(
     assert upsert["read_version"] == prose.version
     [(kind, kw, booked)] = world.booked
     assert (kind, kw["namespace"], kw["operation"]) == ("shared", NS, "cli.rechunk")
+    assert kw["source_id"] == "s-1"
     assert booked == pytest.approx(c.cost_usd)
     assert counts.duration_s > 0 and counts.priced
+
+
+def test_a_sources_run_books_its_spend_to_the_source_and_a_namespaces_run_to_none(
+    world: _World,
+) -> None:
+    """The source's card sums the rows booked to it, so a run of the namespace, which
+    rewrites documents of no one source, books to none."""
+    world.add(_row("notes/a.md", _prose(), 1))
+    _run(source="handbook", dry_run=False)
+    _run(dry_run=False)
+    assert [kw["source_id"] for _, kw, _ in world.booked] == ["s-1", ""]
 
 
 def test_dry_run_estimates(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:

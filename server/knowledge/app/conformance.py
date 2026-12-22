@@ -7,6 +7,12 @@ A report proves words only for the spec digest it judged, and only from the live
 no report, an unreadable one, one for another digest and an offline one prove nothing.
 A native kind's words are proven by the release (`native_proof`). The report's reasons
 are shown to the namespace's admins alone.
+
+A worker's done commit also carries the contract its spec declares (data sets, lag bounds,
+terms, credential mode), stored for the assigned digest beside the report. A contract of
+another digest, or none, declares one data set and no bound tighter than the
+deployment's, and one of the assigned digest this build cannot read also forbids copies;
+it proves nothing either way, since only the report proves words.
 """
 
 from __future__ import annotations
@@ -16,22 +22,32 @@ from datetime import datetime, timedelta
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
+import pydantic
+
+from server.knowledge.api.models_contract import DeclaredContract
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerQualification,
     KnowledgeSourceWorkerWordResult,
 )
+from server.knowledge.domain import kinds
 from server.knowledge.domain.assigned_source import AssignedSourceRefused, assigned_config
+from server.knowledge.domain.contract_choice import DEFAULT_DATA_SET
 from server.knowledge.domain.native_proof import NATIVE_PROVEN, native_digest
 from server.knowledge.domain.source_contract import (
     NATIVE_WORDS,
     PARTIAL_WORDS,
     WORDS,
     Capabilities,
+    Contract,
+    DataSet,
+    LagBounds,
     QualificationReport,
+    Terms,
     Word,
     WordState,
     capabilities_from,
     parse_report,
+    tighter_bounds,
 )
 from server.knowledge.domain.source_worker_schedule import parsed_time
 from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
@@ -39,7 +55,12 @@ from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
 # The word of a claim answer's `server_features` that says the server stores the report a
 # turn's last commit carries.
 CONTRACT_V2: Final = "contract_v2"
+# The word that says the server stores the contract a done commit declares.
+CONTRACT_DECLARED: Final = "contract_declared"
 REPORT_KEY: Final = "qualification"  # the stored report, in the sync detail
+# {digest, contract}: the contract the last done commit declared, and the digest it was
+# stored for.
+CONTRACT_KEY: Final = "declared_contract"
 # {digest, at, timed_out}: the last report a turn sent, and with `timed_out` how many of
 # the digest's stored reports in a row ran out of time.
 TRIED_KEY: Final = "qualify_tried"
@@ -210,7 +231,7 @@ def _pending(caps: Capabilities, claimed: Iterable[Word]) -> Capabilities:
     return Capabilities(MappingProxyType(states), caps.spec_digest)
 
 
-def _shown(caps: Capabilities) -> Capabilities:
+def shown(caps: Capabilities) -> Capabilities:
     """`caps` without its reasons, for a reader who is no admin."""
     states = {
         word: WordState(state.declared, state.proven, state.proven_at)
@@ -219,24 +240,101 @@ def _shown(caps: Capabilities) -> Capabilities:
     return Capabilities(MappingProxyType(states), caps.spec_digest)
 
 
-def capabilities_for(
-    src: KnowledgeSource, detail: Mapping[str, Any], *, admin: bool
-) -> Capabilities:
-    """The source's words as its card shows them. A native kind's are the release's; a
-    worker source's are those of the report its sync state holds, read fail closed: none
-    or an unreadable one proves nothing, another digest's proves none of the words it
-    claims, and an offline one none either. Without `admin` no reason is shown."""
+def qualified(
+    src: KnowledgeSource, detail: Mapping[str, Any]
+) -> tuple[Capabilities, QualificationReport | None]:
+    """The source's words as an admin's card shows them, each unproven one with why, and
+    the stored report of the spec the source runs, from one read of that report. A native
+    kind's words are the release's, and it has no report. A worker source's are those of
+    the report its sync state holds, read fail closed: none or an unreadable one proves
+    nothing, another digest's proves none of the words it claims and is not answered, and
+    an offline one proves none either. `shown` drops the reasons for anyone else."""
     digest = spec_digest(src)
     if not is_worker_source(src):
-        caps = _native(src.kind, digest)
-    else:
-        raw = detail.get(REPORT_KEY)
-        report = parse_report(raw)
-        if report is None:
-            caps = capabilities_from((), None, digest, unreadable=raw is not None)
-        else:
-            claimed = [r.word for r in report.results if r.outcome != "not_claimed"]
-            caps = capabilities_from(claimed, report, digest)
-            if report.stage != "live" and digest and report.spec_digest == digest:
-                caps = _pending(caps, claimed)
-    return caps if admin else _shown(caps)
+        return _native(src.kind, digest), None
+    raw = detail.get(REPORT_KEY)
+    report = parse_report(raw)
+    if report is None:
+        return capabilities_from((), None, digest, unreadable=raw is not None), None
+    claimed = [r.word for r in report.results if r.outcome != "not_claimed"]
+    caps = capabilities_from(claimed, report, digest)
+    if not digest or report.spec_digest != digest:
+        return caps, None
+    return (caps if report.stage == "live" else _pending(caps, claimed)), report
+
+
+def contract_recorded(
+    detail: dict[str, Any], contract: DeclaredContract | None, *, profile_digest: str, done: bool
+) -> dict[str, Any]:
+    """The sync detail with the contract a commit declared stored for the assigned digest.
+    Only a done commit stores it: a None contract, or a commit that is not done, leaves
+    the detail as it is."""
+    if contract is None or not done:
+        return detail
+    stored = {"digest": profile_digest, "contract": contract.model_dump(mode="json")}
+    return {**detail, CONTRACT_KEY: stored}
+
+
+def declared_of(detail: Mapping[str, Any], digest: str) -> DeclaredContract | None:
+    """The stored contract declared for `digest`; None for none and another digest's. A
+    key this build does not know is ignored, so a contract a later build stored keeps its
+    data sets, bounds and terms here; one it still cannot read declares one data set and
+    terms that forbid copies, so it never raises a rung."""
+    stored = detail.get(CONTRACT_KEY)
+    if not digest or not isinstance(stored, Mapping) or stored.get("digest") != digest:
+        return None
+    try:
+        return DeclaredContract.model_validate(stored.get("contract"), extra="ignore")
+    except pydantic.ValidationError:
+        return DeclaredContract.model_validate({"terms": {"storage": "forbidden"}})
+
+
+def contract_for(
+    src: KnowledgeSource, detail: Mapping[str, Any], caps: Capabilities, *, bounds: LagBounds
+) -> Contract:
+    """The source's contract over `bounds`, the deployment's lag bounds for it, with `caps`,
+    its words as `qualified` read them. A native kind's holds one data set with the words
+    its release declares and its kind's terms; a worker source's, the contract stored for
+    its assigned digest as `declared_of` reads it, each declared bound only tightening
+    `bounds` and a data set declaring no word claiming every word the report claims; a
+    worker source with no contract stored for that digest, one data set, `bounds` and
+    terms that allow copies. The words are proven only by the report, read fail closed."""
+    claimed = frozenset(word for word, state in caps.words.items() if state.declared)
+    if not is_worker_source(src):
+        spec = kinds.spec(src.kind)
+        return Contract(
+            version=2,
+            engine="native",
+            data_sets=(DataSet(DEFAULT_DATA_SET, claimed),),
+            capabilities=caps,
+            lag_bounds=bounds,
+            terms=spec.ceiling if spec is not None else Terms("allowed"),
+            credential_mode="connected" if src.credential_mode == "connected" else "service",
+            rate_budget=None,
+        )
+    declared = declared_of(detail, caps.spec_digest)
+    if declared is None:
+        return Contract(
+            version=2,
+            engine="worker",
+            data_sets=(DataSet(DEFAULT_DATA_SET, claimed),),
+            capabilities=caps,
+            lag_bounds=bounds,
+            terms=Terms("allowed"),
+            credential_mode="service",
+            rate_budget=None,
+        )
+    data_sets = tuple(
+        DataSet(d.name, frozenset(w for w in WORDS if w in d.words) if d.words else claimed)
+        for d in declared.data_sets
+    )
+    return Contract(
+        version=2,
+        engine="worker",
+        data_sets=data_sets or (DataSet(DEFAULT_DATA_SET, claimed),),
+        capabilities=caps,
+        lag_bounds=tighter_bounds(bounds, declared.lag_bounds.sent()),
+        terms=declared.terms.terms() if declared.terms is not None else Terms("allowed"),
+        credential_mode=declared.credential_mode,
+        rate_budget=None,
+    )

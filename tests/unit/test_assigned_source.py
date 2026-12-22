@@ -373,6 +373,12 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     "discover_org_wide",
     # At most 64 characters, compared with the hash the server computes and never stored.
     "preview_sha256",
+    # The contract an admin sets on the source's card, never in its config: a rung name and
+    # whole numbers by data set name, whole seconds by clock, and terms of a closed storage
+    # word, whole days and a note a reader is shown as the card's description is.
+    "modes",
+    "lag_bounds",
+    "terms",
 }
 # What an endpoint, a tool call and a credential look like.
 _CARRIED = ["https://tools.example/mcp", "host.example:8443", "Bearer abc.def-ghi", "a b"]

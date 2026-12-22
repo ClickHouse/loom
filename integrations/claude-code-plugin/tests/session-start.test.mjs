@@ -9,7 +9,8 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { hostEnv } from "./host-env.mjs";
+import { hostEnv, withTmpdir } from "./host-env.mjs";
+import { MANIFEST } from "./vocabulary-manifest.mjs";
 import { switchesShown } from "./shown-notices.mjs";
 import {
   bookmarkBranch,
@@ -83,6 +84,7 @@ import { autoBriefKey } from "../lib/session-brief.mjs";
 import { renderCollectionsLine } from "../lib/collections-line.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
 import { workPointerProvider, workStartNotice } from "../lib/workstream-start.mjs";
+import { readVocabularyMatch, readVocabularyPaths } from "../lib/vocabulary.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: [] };
 
@@ -749,9 +751,14 @@ const REPOS = {
   ],
 };
 
+const STATUS = Symbol("status");
+/** An answer with an HTTP status other than 200, for fakeLoom. */
+const reply = (status, body) => ({ [STATUS]: status, body });
+
 /** A fake Loom that knows one indexed repository, x/y, and has no primer to give
- *  unless `pack` answers a `context.pack` body; `packs` holds the bodies it was sent,
- *  and `headers` each op's last request headers.
+ *  unless `pack` answers a `context.pack` body (null: a refusal, 403; reply: another
+ *  status); `packs` holds the bodies it was sent, and `headers` each op's last request
+ *  headers.
  *  `repos` is its `code.repos` answer: null is one the hook reads as no answer.
  *  `answers` maps any other op (`health` for GET /v1/health) to a function of
  *  no argument that returns its body, null for a refusal (403); an op it does
@@ -790,10 +797,11 @@ async function fakeLoom({
                 : answers[op]
                   ? answers[op]()
                   : {};
-      const refused = body === null && (op === "collection.list" || op in answers);
+      const refused = body === null && (op === "context.pack" || op === "collection.list" || op in answers);
+      const [code, answer] = body?.[STATUS] ? [body[STATUS], body.body] : [refused ? 403 : 200, body];
       setTimeout(() => {
-        res.writeHead(refused ? 403 : 200, { "content-type": "application/json" });
-        res.end(JSON.stringify(body));
+        res.writeHead(code, { "content-type": "application/json" });
+        res.end(JSON.stringify(answer));
       }, delays[op] ?? delayMs);
     });
   });
@@ -2423,6 +2431,52 @@ test("conflicts: the slot-5 line weekly unless the count rose, and the review no
   const rose = JSON.parse(await start());
   assert.match(rose.systemMessage, /4 conflicted rows/);
   assert.match(rose.hookSpecificOutput.additionalContext, /\n4 memories in code-x conflict;/);
+});
+
+test("the start's pack leaves the team vocabulary files and tells its possibly stale terms", async (t) => {
+  const loom = await fakeLoom({
+    pack: () => ({ vocabulary_manifest: MANIFEST, section_meta: { vocabulary: { stale_count: 2 } } }),
+  });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const out = JSON.parse(await startSession(loom.url, dir, home, { env: memoryPlugin(loom.url) }));
+  assert.equal(loom.packs[0].vocabulary_manifest, true);
+  const [match, paths] = withTmpdir(home, () => [readVocabularyMatch("s1"), readVocabularyPaths("s1")]);
+  assert.deepEqual(
+    match.entries.map((e) => e.id),
+    MANIFEST.entries.map((e) => e.id),
+  );
+  assert.deepEqual(paths.paths, MANIFEST.paths);
+  const link = `${loom.url}/settings?namespace=code-x&tab=structure&filter=stale`;
+  assert.ok(
+    out.hookSpecificOutput.additionalContext.includes(
+      `\n2 team vocabulary terms may no longer match the code; if a Team vocabulary line marked [possibly stale] comes up, tell the user and link ${link}.\n`,
+    ),
+    out.hookSpecificOutput.additionalContext,
+  );
+  assert.match(out.systemMessage, /Team vocabulary: 2 terms may no longer match the code\. Review them: /);
+});
+
+test("a start's pack refused leaves no team vocabulary file, and one that could not decide a stub", async (t) => {
+  let answer = null;
+  const loom = await fakeLoom({ pack: () => answer });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const start = () => startSession(loom.url, dir, home, { env: memoryPlugin(loom.url) });
+  const match = () => withTmpdir(home, () => readVocabularyMatch("s1"));
+  // The server refuses every later request of the token too: no prompt asks it.
+  await start();
+  assert.equal(match(), null);
+  answer = { section_meta: { vocabulary: { dropped: true } } };
+  await start();
+  assert.equal(match()?.stub, true);
+  answer = null;
+  await start();
+  assert.equal(match(), null);
+  // A 403 whose grant check could not read its store can pass on a later prompt.
+  answer = reply(403, { detail: { code: "AUTH_INSUFFICIENT", category: "dependency", retryable: true } });
+  await start();
+  assert.equal(match()?.stub, true);
 });
 
 test("user corrections: the counting notice once, the offer's line and trailer in slot 6, nothing from a 404", async (t) => {

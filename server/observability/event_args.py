@@ -16,6 +16,8 @@ keeps. Three classes, by field NAME, independent of operation:
 * **free text** — never stored; replaced by `sha256:<16 hex>/<length>` so
   "the same query" or "the same value" is answerable (and exact repeats
   countable) without persisting the text. `value`, `query`, `content`, …
+* **counted** — a list stored as how many entries it holds, never what they
+  are: the source names and kinds a search filters by.
 * everything else — dropped. Identity fields are already columns; nested
   structures are neither identifiers nor text we can digest meaningfully.
 
@@ -38,6 +40,7 @@ from typing import Any
 from server.auth.directory import DirectoryNotWired, directory
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.operations.toolsets import ASSISTANT_FOUND_FIELD
+from server.settings.catalog import DOC_SETS_CEILING
 
 # Fields that already live in dedicated columns on the row; never duplicated
 # into the map.
@@ -105,6 +108,10 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "sections",
         "coverage",
         "search_mode",
+        # A search's order and the date its window compares, each one of a fixed set of
+        # words.
+        "order",
+        "date",
         # A search's enum and numeric knobs, never text: whether a literal matched as a
         # whole identifier, whether every query word must match, whether the literal
         # passes ran, and the similarity floor asked for.
@@ -395,6 +402,8 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "sections",
         "coverage",
         "search_mode",
+        "order",
+        "date",
         "contains_whole",
         "match",
         "literal",
@@ -540,6 +549,9 @@ TEXT_KEYS: frozenset[str] = frozenset(
     }
 )
 
+# Stored as their count: the names a search filters by may name a customer or a team.
+COUNTED_KEYS: frozenset[str] = frozenset({"sources", "kinds"})
+
 _MAX_IDENT_CHARS = 200
 _MAX_LIST_ITEMS = 20
 # A numeric map (`prompt_blocks`: up to 17 named blocks with
@@ -679,6 +691,8 @@ def project_args(raw: Any) -> dict[str, str]:
                 rendered = _identifier(value)
             elif key in TEXT_KEYS:
                 rendered = _text(value)
+            elif key in COUNTED_KEYS:
+                rendered = str(len(value)) if isinstance(value, (list, tuple)) else None
             else:
                 continue
             if rendered is not None:
@@ -784,6 +798,32 @@ def _retrieval_work_columns(work: Any) -> dict[str, str]:
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         return {}
     return out
+
+
+def _doc_set_columns(result: Mapping[str, Any], *, names: bool) -> dict[str, str]:
+    """`out_doc_sets` of an `insights.query` answer: its document sets, at most
+    `DOC_SETS_CEILING`, as many as one request may name, as compact JSON `[{name,
+    documents, from_mirrors, form, truncated, cut, resolve_ms}]`, `cut` the reason it was
+    cut or null. Set names, counts and flags only; `names` False leaves the names out."""
+    sets = result.get("doc_sets")
+    entries: list[dict[str, Any]] = []
+    for report in sets[:DOC_SETS_CEILING] if isinstance(sets, list) else ():
+        if not isinstance(report, Mapping):
+            continue
+        cut = report.get("cut")
+        entry = {"name": report.get("name")} if names else {}
+        entry |= {
+            "documents": report.get("documents"),
+            "from_mirrors": report.get("from_mirrors"),
+            "form": report.get("form"),
+            "truncated": report.get("truncated"),
+            "cut": cut.get("reason") if isinstance(cut, Mapping) else None,
+            "resolve_ms": report.get("resolve_ms"),
+        }
+        entries.append(entry)
+    if not entries:
+        return {}
+    return {RESULT_PREFIX + "doc_sets": json.dumps(entries, separators=(",", ":"))}
 
 
 def _json_list(entries: list[Any]) -> str:
@@ -1082,6 +1122,8 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
             out.update(coverage_columns(result))
         if op_name == "context.pack":
             out.update(_pack_size_columns(result))
+        if op_name == "insights.query":
+            out.update(_doc_set_columns(result, names=names))
         # A conditional poll returns the same id and version as a read of that revision.
         if op_name == "memory.get" and isinstance(unchanged := result.get("unchanged"), bool):
             out[RESULT_PREFIX + "unchanged"] = "true" if unchanged else "false"
@@ -1155,6 +1197,7 @@ def marked_request_args(args: dict[str, str]) -> dict[str, str]:
 
 
 __all__ = [
+    "COUNTED_KEYS",
     "COVERAGE_OPS",
     "IDENTIFIER_KEYS",
     "IDENTITY_KEYS",
