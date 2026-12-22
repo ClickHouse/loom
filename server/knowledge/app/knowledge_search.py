@@ -498,7 +498,7 @@ async def dressed_hits(
             chars=input.snippet_chars,
             contains=input.contains,
             whole=input.contains_whole,
-            query=input.query,
+            terms=query_words(input),
         )
         # The reads go to the stored addresses: a hit `fill` drops is not applied.
         page = asyncio.gather(

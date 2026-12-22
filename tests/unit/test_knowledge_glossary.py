@@ -554,10 +554,11 @@ _TERM = "annual recurring revenue"  # ARR's term
 
 
 def _cut(found: Any, *, query: str, contains: str | None = None) -> Any:
-    """`found` cut to 40 characters as a search under `snippet_chars` cuts it."""
-    from server.knowledge.app import hit_evidence
+    """`found` cut to 40 characters as a search of `query` under `snippet_chars` cuts it."""
+    from server.knowledge.app import hit_evidence, knowledge_search
 
-    hit_evidence.place_snippets([found], chars=40, contains=contains, whole=False, query=query)
+    terms = knowledge_search.query_words(_input(query=query))
+    hit_evidence.place_snippets([found], chars=40, contains=contains, whole=False, terms=terms)
     hit_evidence.snip([found])
     assert found.snippet_truncated
     return found

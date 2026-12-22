@@ -603,7 +603,7 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
                 chars=input.snippet_chars,
                 contains=input.contains,
                 whole=input.contains_whole,
-                query=input.query,
+                terms=live.query_words(input),
             )
             await discussion_hits.attach_discussion(
                 org, top, include_turns=input.include_turns, narrow=input.narrow_spans

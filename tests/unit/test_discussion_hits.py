@@ -199,7 +199,7 @@ def _snipped(needle_at: int, chars: int, **over: Any) -> _SearchHit:
     words = ("lorem ipsum dolor sit amet " * 20)[:400]
     hit = _hit(0, 400, **over)
     hit.content = words[:needle_at] + "kestrel" + words[needle_at + 7 :]
-    hit_evidence.place_snippets([hit], chars=chars, contains="kestrel", whole=False, query="")
+    hit_evidence.place_snippets([hit], chars=chars, contains="kestrel", whole=False, terms=())
     return hit
 
 

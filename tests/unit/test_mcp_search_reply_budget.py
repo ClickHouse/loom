@@ -18,7 +18,7 @@ from server.core import request_work
 from server.core.read_envelope import Coverage, LegCoverage, NextCall
 from server.memory.app.ask.reader_render import render_reader_block
 from server.memory.app.loom_search import handler as handler_mod
-from server.transport import mcp_tools, reply_budget
+from server.transport import mcp_outcome, mcp_tools, reply_budget
 from server.transport.mcp_runs import caller_session
 from tests.unit.test_loom_search_mcp_render import _make_harness, _principal
 
@@ -245,3 +245,25 @@ def test_a_shaped_answer_is_parked_once_when_its_text_binds(
         structured = result["structuredContent"]
         assert len(result["content"][0]["text"]) <= chars and reply_chars(structured) <= chars
         assert parks == [structured["cut"]["dropped"]], (chars, parks)
+
+
+def test_a_seeded_answer_is_shaped_only_when_it_is_measured_or_sent() -> None:
+    """Fails when the answer the text was rendered from is shaped before the fit measures
+    it: a fit that measures another payload, one a clamped budget named, leaves the seed's
+    shaping unused. The seed is shaped once, and its text is not rendered again."""
+    shaped: list[Any] = []
+
+    def shape(payload: Any) -> Any:
+        shaped.append(payload)
+        return payload
+
+    seed: dict[str, Any] = {"results": []}
+    clamped: dict[str, Any] = {"results": [], "applied": []}
+    sent = mcp_outcome._SentText(lambda p, _: f"text of {sorted(p)}", shape, seed=(seed, "seed"))
+    assert shaped == []
+    sent.measure(clamped)
+    assert shaped == [clamped]
+    sent = mcp_outcome._SentText(lambda p, _: f"text of {sorted(p)}", shape, seed=(seed, "seed"))
+    sent.measure(seed)
+    assert sent.blocks(seed) == ("seed", seed)
+    assert shaped == [clamped, seed]

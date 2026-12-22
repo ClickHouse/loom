@@ -374,6 +374,14 @@ class SearchInput(ReplyChars, PerItemInput):
             "knowledge.search defaults to relevance."
         ),
         "dedupe": "Copies of one passage fold by default; knowledge.search folds none by default.",
+        "fields": (
+            "Takes the hit fields of every section, such as memory_key, where knowledge.search "
+            "refuses a name its document and live hits lack."
+        ),
+        "format": (
+            "A table renders the hits of every section; knowledge.search renders its "
+            "document and live hits."
+        ),
     }
 
     @field_validator("contains")

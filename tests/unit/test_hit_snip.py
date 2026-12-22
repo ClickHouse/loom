@@ -3,9 +3,14 @@ range that names it in the document's default text, and the read of the whole pa
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from typing import Any
+
+import pytest
+
 from server.core.evidence import hit_ref
-from server.knowledge.api.models_knowledge import _SearchHit
-from server.knowledge.app import hit_evidence
+from server.knowledge.api.models_knowledge import KnowledgeSearchInput, _SearchHit
+from server.knowledge.app import discussion_hits, hit_evidence, hit_marks, knowledge_search
 from server.knowledge.domain import hit_range
 from tests.fixtures.read_surface import WHOLE_ID_NEEDLE
 
@@ -41,8 +46,10 @@ def _hit(stored: str, start: int, end: int, *, line_start: int | None = 1, place
     return hit
 
 
-def _snip(hit: _SearchHit, chars: int | None, contains: str | None = None, query: str = "") -> None:
-    hit_evidence.place_snippets([hit], chars=chars, contains=contains, whole=False, query=query)
+def _snip(
+    hit: _SearchHit, chars: int | None, contains: str | None = None, terms: Sequence[str] = ()
+) -> None:
+    hit_evidence.place_snippets([hit], chars=chars, contains=contains, whole=False, terms=terms)
     hit_evidence.snip([hit])
 
 
@@ -102,8 +109,38 @@ def test_contains_is_one_needle_not_its_characters():
 def test_without_a_literal_the_window_follows_the_query_words():
     passage = _placed(_filler(1_200), 799, " kestrel ")
     hit = _hit(passage, 0, 1_200)
-    _snip(hit, 120, query="where is the kestrel")
+    _snip(hit, 120, terms=["kestrel"])
     assert "kestrel" in hit.content
+
+
+async def test_a_search_by_date_places_the_window_by_the_words_it_matched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a page of a search ordered by date places its snippets by the lexical
+    leg's words: the query's one short word, which only a search by date matches, is none
+    of them, and the window falls to the passage's head."""
+
+    async def unread(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(discussion_hits, "attach_discussion", unread)
+    monkeypatch.setattr(hit_marks, "read", unread)
+    monkeypatch.setattr(hit_marks, "reader_rules", unread)
+    hit = _hit(_placed(_filler(1_200), 799, " UI "), 0, 1_200)
+    asked = KnowledgeSearchInput(
+        org="acme", namespace=NS, query="UI", order="recent", snippet_chars=120
+    )
+    await knowledge_search.dressed_hits(
+        asked,
+        [hit],
+        documents=True,
+        lmap=None,
+        read_lifecycles=False,
+        proofs=None,
+        keep_order=True,
+        filled={},
+    )
+    assert hit.snippet_truncated and " UI " in hit.content
 
 
 def test_the_lines_of_a_snipped_range_count_from_the_passage_start():

@@ -20,7 +20,6 @@ from typing import Any
 from server.core.evidence import Authority
 from server.core.read_envelope import NextCall
 from server.knowledge.api.models_knowledge import _SearchHit
-from server.knowledge.app.bm25 import tokenize
 from server.knowledge.app.hit_documents import stored_at
 from server.knowledge.domain import hit_range, snippet
 from server.knowledge.domain.lifecycle import LifecycleMap
@@ -100,18 +99,17 @@ def place_snippets(
     chars: int | None,
     contains: str | None,
     whole: bool,
-    query: str,
+    terms: Sequence[str],
 ) -> None:
     """Set on each of `hits` the part of its passage a snippet of at most `chars`
     characters serves (`snippet.window`): around the literal `contains` (a whole
-    identifier when `whole`), else the part holding the most words of `query`, else its
-    head; None for a hit that fits. Nothing when `chars` is None. Run on the whole
-    passage, before the hits' discussion is read, which then describes that part;
-    `snip` cuts it."""
+    identifier when `whole`), else the part holding the most of `terms`, the query's words
+    as the search matched them, else its head; None for a hit that fits. Nothing when
+    `chars` is None. Run on the whole passage, before the hits' discussion is read, which
+    then describes that part; `snip` cuts it."""
     if chars is None:
         return
     needles = (contains,) if contains else ()
-    terms = tokenize(query)
     for hit in hits:
         text = hit.content
         start, end = snippet.window(text, chars=chars, needles=needles, whole=whole, terms=terms)

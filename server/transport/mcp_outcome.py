@@ -161,7 +161,7 @@ def page_expired_result() -> dict[str, Any]:
     }
 
 
-# A `_SentText` that has rendered no payload yet.
+# What a `_SentText` has not rendered or shaped yet.
 _UNRENDERED: Final = object()
 
 
@@ -170,7 +170,8 @@ class _SentText:
     content a payload is sent as (`shape`, `reply_shaping.shaped`) and its text (`render`,
     from the payload and that content). The reply sent reuses what the last measure
     rendered, which is the fitted payload's. `lead` is the length of the text blocks the
-    reply sends before the text, and `seed` a payload and the text already rendered of it."""
+    reply sends before the text, and `seed` a payload and the text already rendered of it,
+    shaped only when it is measured or sent."""
 
     def __init__(
         self,
@@ -183,16 +184,17 @@ class _SentText:
         self._render, self._shape, self._lead = render, shape, lead
         self._payload: Any = _UNRENDERED
         self._text: str = ""
-        self._sent: Any = None
+        self._sent: Any = _UNRENDERED
         if seed is not None:
             self._payload, self._text = seed
-            self._sent = shape(self._payload)
 
     def blocks(self, payload: Any) -> tuple[str, Any]:
         """The text of `payload` and the structured content it is sent as."""
         if payload is not self._payload:
             sent = self._shape(payload)
             self._payload, self._text, self._sent = payload, self._render(payload, sent), sent
+        elif self._sent is _UNRENDERED:  # the seed, whose text came with it
+            self._sent = self._shape(payload)
         return self._text, self._sent
 
     def measure(self, payload: Any) -> int:

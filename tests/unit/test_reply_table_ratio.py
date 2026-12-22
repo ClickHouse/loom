@@ -17,6 +17,7 @@ from server.knowledge.api.models_knowledge import (
     _SearchHit,
 )
 from server.knowledge.app import hit_evidence
+from server.knowledge.app.bm25 import tokenize
 from server.transport.lean_results import mcp_op_result, tool_text
 from server.transport.reply_shaping import shaped
 from tests.fixtures.read_surface import document_hits
@@ -35,7 +36,8 @@ def _input(**fields: Any) -> KnowledgeSearchInput:
 def _body(snippet_chars: int | None = None) -> dict[str, Any]:
     hits = document_hits()
     assert len(hits) == 20
-    hit_evidence.place_snippets(hits, chars=snippet_chars, contains=None, whole=False, query=QUERY)
+    terms = tokenize(QUERY)
+    hit_evidence.place_snippets(hits, chars=snippet_chars, contains=None, whole=False, terms=terms)
     hit_evidence.snip(hits)
     return KnowledgeSearchOutput(results=hits, embedding_model="m").model_dump(mode="json")
 

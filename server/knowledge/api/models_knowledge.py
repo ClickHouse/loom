@@ -441,12 +441,6 @@ class _SearchHit(Evidence):
             data.pop("snippet_truncated", None)  # only a hit `snippet_chars` cut carries it
         return data
 
-    @property
-    def passage_text(self) -> str:
-        """The hit's whole passage: `content`, or the text a snippet cut it from. What
-        decides which hits an answer holds reads it, so `snippet_chars` changes none."""
-        return self.content if self._passage is None else self._passage
-
     use_guidance: UseGuidance | None = None
     source_uri: str
     chunk_idx: int
@@ -607,13 +601,6 @@ class _SearchHit(Evidence):
     # None before its row is read, which counts as rolling. Not served: a reader that
     # keeps text derived from the hit past its request reads it.
     _rolling: bool | None = PrivateAttr(default=None)
-    # The part `[start, end)` of the whole passage a snippet serves
-    # (`hit_evidence.place_snippets`), None when the hit is not cut: its discussion
-    # describes that part, and `hit_evidence.snip` cuts `content` to it. Not served.
-    _snippet: tuple[int, int] | None = PrivateAttr(default=None)
-    # The whole passage `hit_evidence.snip` cut `content` from; None when the hit is not
-    # cut. Not served: `passage_text` reads it.
-    _passage: str | None = PrivateAttr(default=None)
     # The transcriber that wrote a machine transcript (`media.transcribed_by_of`); None for
     # any other document. Not served: the discussion block carries it.
     _transcribed_by: TranscribedBy | None = PrivateAttr(default=None)
@@ -639,6 +626,19 @@ class _SearchHit(Evidence):
     # hit's own included, as the search ranked them. Not served: `search.query`'s
     # similarity floor keeps the hit when one of them clears it.
     _copy_ranks: tuple[CopyRank, ...] = PrivateAttr(default=())
+    # The part `[start, end)` of the whole passage a snippet serves
+    # (`hit_evidence.place_snippets`), None when the hit is not cut: its discussion
+    # describes that part, and `hit_evidence.snip` cuts `content` to it. Not served.
+    _snippet: tuple[int, int] | None = PrivateAttr(default=None)
+    # The whole passage `hit_evidence.snip` cut `content` from; None when the hit is not
+    # cut. Not served: `passage_text` reads it.
+    _passage: str | None = PrivateAttr(default=None)
+
+    @property
+    def passage_text(self) -> str:
+        """The hit's whole passage: `content`, or the text a snippet cut it from. What
+        decides which hits an answer holds reads it, so `snippet_chars` changes none."""
+        return self.content if self._passage is None else self._passage
 
 
 class KnowledgeSearchInput(ReplyChars, PerItemInput):
