@@ -210,8 +210,8 @@ _EDITS = [
     ("s.prisma", '@default("http://example.com")', '@default( "http://example.com" )', _TEXT),
     ("A.cs", "public int Id { get; set; }", "public int Id {get;set;}", _TEXT),
     ("A.kt", "fun close(reason: String)", "fun close(reason : String)", _TEXT),
-    # a string ends at its line: the next line of one loses its spaces, and so does the
-    # code after a quote that closes no string
+    # a string ends at its line: the next line of one loses its spaces, and so do the
+    # lines after a quote that closes no string
     ("db/v.sql", "b , c", "b, c", _TEXT),
     ("n.php", "array( 1, 2 )", "array(1, 2)", _TEXT),
     ("n.php", "f( $a )", "f($a)", _TEXT),

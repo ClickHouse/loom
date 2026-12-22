@@ -21,8 +21,8 @@ skips its strings, and the prints are read from what is left:
 
 Every print but `body` writes the definition's own name `_`, so a definition the follow
 finds renamed reads renamed, not changed. In a language whose whitespace beside
-punctuation is layout (`_FREE_SPACING`), every print but `body` also drops that
-whitespace outside strings, which end at their line, so `id : ID!` prints as `id:ID!`.
+punctuation is layout (`_FREE_SPACING`), every print but `body` also drops most of that
+whitespace, by the rule `_kept` states: `id : ID!` prints as `id:ID!`.
 
 A language with no comment syntax here (Markdown, plain text) only has its whitespace
 folded: a comment edit there is a change. Memory links and document anchors do not read
@@ -96,17 +96,11 @@ COMMENT_SYNTAX: Final[Mapping[str, CommentSyntax]] = {
 
 
 # The languages whose lexer splits tokens at punctuation, so whitespace beside it is
-# layout, which `_kept` drops or keeps: `id : ID!` is `id: ID!`. Known limit: PHP's
-# `1 . 2`, a concatenation, prints as the number `1.2`. Ruby and the shell are not among
+# layout, as `_kept` states: `id : ID!` is `id: ID!`. Ruby and the shell are not among
 # them (a space there separates a call's arguments: `f -1` is not `f - 1`), nor Swift (it
 # decides whether an operator is prefix, postfix or infix), Scala (an identifier can end
 # in operator characters after `_`: `empty_? : Boolean` is not `empty_?: Boolean`), YAML
-# (`key:value` is no pair) or markup, whose text keeps its spaces. A string keeps them,
-# and it ends at its line (`_strings`): the text of a heredoc (PHP, HCL), a Jsonnet `|||`
-# block, a SQL `$$` body and the lines of a multi-line string after its first lose them
-# outside the quotes on that line: a quote there opens a string that runs to the next
-# same quote, or to the line's end when none follows (`It's late, isn't it , sorry`
-# quotes `'s late, isn'`, and the space before the last comma is layout).
+# (`key:value` is no pair) or markup, whose text keeps its spaces.
 _FREE_SPACING: Final = frozenset(
     {
         "sql",
@@ -146,27 +140,16 @@ def _scanner(syntax: CommentSyntax) -> re.Pattern[str]:
 
 
 _SCANNERS: Final = {language: _scanner(s) for language, s in COMMENT_SYNTAX.items()}
-# The characters that can join one operator, so `_kept` keeps a space between two of them.
-# Known limit: `#`, `@` and a backtick are not among them, so a space beside one is
-# layout: `x # -1` prints as `x #-1` does, though PostgreSQL reads `#-` as one operator.
+# the characters `_kept` reads on either side of a whitespace run
 _OPERATORS: Final = frozenset("-+*/%=<>!&|^~?.")
 _SIGNS: Final = frozenset("-+")
-# The operator characters that join no operator with a sign after them, except for the
-# known limits below, so `_kept` drops a space between the two: `x = -1` is `x=-1` and
-# `a > -1` is `a>-1`. Every other operator character keeps that space: `- -1` is not
-# `--1`, and PostgreSQL reads `%-` and `?-` as one operator each. `.` joins no sign, and
-# keeps it too, so that the error there is an extra flag, never a missed one. Known
-# limits: PostgreSQL joins a sign to an operator that holds one of ~ ! @ # % ^ & | ` ?
-# (`!=-`, `@>-`) and to the operator characters after the sign (`<->`), and HCL's `<<-`
-# opens a heredoc, so an edit between `!= -1` and `!=-1`, between `a <-> b` and
-# `a < -> b`, or between `<<-EOT` and `<< -EOT`, reads unchanged.
 _BEFORE_SIGN: Final = frozenset("=<>*/")
-# The layout pass, run over the lines before they are folded, so a string ends at its
-# line: it matches a string, and whitespace with punctuation on either side of it, which
-# `_kept` drops or keeps. Each whitespace alternative matches a run only from its first
-# character (`(?<!` before a possessive `\s++`): one free to start inside a run would read
-# the rest of it again from each of its characters, quadratic in a run between two words,
-# which neither matches.
+# `_LAYOUT` matches a string, or a whitespace run with punctuation on either side, for
+# `_kept` to print. It runs over the lines before they are folded, so a string ends at its
+# line. Each whitespace alternative matches a run only from its first character (`(?<!`
+# before a possessive `\s++`): one free to start inside a run would read the rest of it
+# again from each of its characters, quadratic in a run between two words, which neither
+# matches.
 _LAYOUT: Final = {
     language: re.compile(
         f"(?P<string>{_strings(COMMENT_SYNTAX[language])})"
@@ -207,10 +190,33 @@ def _folded(text: str) -> str:
 
 
 def _kept(m: re.Match[str]) -> str:
-    """What `_LAYOUT` matched, as a print holds it: a string as written, and whitespace
-    beside punctuation dropped, but kept between any two operator characters, as two can
-    join one operator (`i++ + j` is not `i + ++j`), unless a sign follows one of
-    `_BEFORE_SIGN`."""
+    """What `_LAYOUT` matched, as a print holds it, by the layout rule of a
+    `_FREE_SPACING` language, which the other comments here point to:
+
+    - A string, from a quote to the next same quote on its line or to the line's end
+      (`_strings`), is held as written; `_printed`'s fold then makes each of its
+      whitespace runs one space (`'a  b'` prints as `'a b'`). So on a later line of a
+      multi-line string or a heredoc the text outside such quotes is code: in
+      `It's late, isn't it , sorry` the string is `'s late, isn'`, and the last space is
+      dropped. On the line a multi-line string closes on, its closing quote opens a string
+      as any quote there does, so `c' AS t` does not print as `c'AS t`.
+    - A whitespace run beside a character that is no word character is dropped:
+      `id : ID!` is `id:ID!`. A run between two word characters is no match and stays:
+      `NOT NULL` is not `NOTNULL`.
+    - But a run between two `_OPERATORS` is kept, as two can join one operator (`i++ + j`
+      is not `i + ++j`). It is kept also where the two join none (`x = !y`, `$a . -1`): an
+      extra flag costs less than a missed one. But a run between one of `_BEFORE_SIGN`
+      and a sign is dropped, as those join no operator outside the limits below:
+      `x = -1` is `x=-1`, while `- -1` is not `--1` and PostgreSQL reads `%-` as one
+      operator.
+
+    Known limits, spaces that change the code printed as layout: PostgreSQL joins a sign
+    to an operator that holds one of ~ ! @ # % ^ & | ` ? (`!=-`, `@>-`) and to the operator
+    characters after the sign (`<->`), and HCL's `<<-` opens a heredoc, so `!= -1` prints
+    as `!=-1`, `a <-> b` as `a < -> b` and `<<-EOT` as `<< -EOT`. `#`, `@` and a backtick
+    are no `_OPERATORS`, so `x # -1` prints as `x #-1`, though PostgreSQL reads `#-` as one
+    operator. PHP's `1 . 2`, a concatenation, prints as the number `1.2`.
+    """
     if m.group("string") is not None:
         return m.group()
     text, start, end = m.string, m.start(), m.end()
@@ -220,10 +226,9 @@ def _kept(m: re.Match[str]) -> str:
 
 
 def _printed(text: str, own_name: re.Pattern[str] | None, language: str) -> str:
-    """`text`'s lines as a print holds them, folded: the whitespace beside punctuation
-    dropped where `language` makes it layout, and the definition's own name (`own_name`)
-    written `_`. The fold reaches inside strings, so `'a  b'` prints as `'a b'` (a known
-    limit)."""
+    """`text`'s lines as a print holds them: laid out by `_kept` where `language` makes
+    whitespace beside punctuation layout, folded, and the definition's own name
+    (`own_name`) written `_`."""
     layout = _LAYOUT.get(language)
     text = _folded(text if layout is None else layout.sub(_kept, text))
     return text if own_name is None else own_name.sub("_", text)

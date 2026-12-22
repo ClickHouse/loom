@@ -63,21 +63,7 @@ A repository is checked within a minute of its index moving (`LOOM_ONTOLOGY_CODE
 
 ### What a change flags
 
-Only a material change flags a term. A comment or docstring edit, a method's body edit, or a reformat in a language the table marks quiet moves the ref's baseline and flags nothing. What a reformat is depends on how the language is read:
-
-- Python, TypeScript, JavaScript, Go, Java, Rust, C and C++ are parsed. A reformat is an edit that leaves the same tokens, nested the same way, apart from what a formatter adds or removes (a trailing comma, a JavaScript `;`). A reindent that moves a Python `def` out of its class is no reformat, and neither is Go's `ch < -1` edited to `ch <-1`, since `<-` is one operator in Go.
-- In SQL, proto, Thrift, Prisma, FlatBuffers, GraphQL, C#, Kotlin and PHP, a reformat is a change of whitespace outside strings that joins or splits no two words (`NOT NULL` is not `NOTNULL`) and no two operator characters (`-`, `+`, `*`, `/`, `%`, `=`, `<`, `>`, `!`, `&`, `|`, `^`, `~`, `?`, `.`), as two can join one operator (`a - -1` is not `a --1`). That holds where they join none too, so `x = !y` edited to `x =!y` is a change. The exception is a space between `=`, `<`, `>`, `*` or `/` and a sign after it, which is layout: `x = -1` is `x=-1`.
-- In Swift, Scala and Ruby a space beside punctuation can change what the code means (Ruby's `f -1` is not `f - 1`), so a reindent is quiet there, but a space added or removed beside punctuation is a change, which flags in a head or in a type's own lines: Scala's `def near(x: Double)` to `def near(x : Double)`, or Ruby's `attr_reader :a, :b` to `attr_reader :a,:b` in a class.
-
-Some spacing edits that change the code flag nothing (known limits):
-
-- An edit between `!= -1` and `!=-1`, between `@> -1` and `@>-1`, or between `a <-> b` and `a < -> b`, though PostgreSQL reads `!=-`, `@>-` and `<->` as one operator each.
-- An edit between `x # -1` and `x #-1`, though PostgreSQL reads `#-` as one operator: `#`, `@` and a backtick are not operator characters here, so a space beside one is layout.
-- An edit between PHP's `1 . 2`, a concatenation, and `1.2`, a number.
-- A spacing edit beside punctuation on a later line of a multi-line string or of a PHP heredoc, outside the quotes on that line. A string ends at its line here, so a quote on such a line opens one that runs to the next same quote, or to the line's end when none follows, and the rest of the line is read as code: in `It's late, isn't it , sorry`, the string is `'s late, isn'`, and an edit to `it, sorry` flags nothing.
-- Outside the parsed languages, a change of a whitespace run inside a string, such as two spaces to one or a tab to a space, flags nothing, as each run prints as one space.
-
-One reformat flags: on the line where a multi-line string closes, the code after its closing quote is read as a string to the line's end, so a space added or removed beside punctuation there flags, such as `c' AS t` edited to `c'AS t`.
+Only a material change flags a term. In a language the table marks quiet, a comment or docstring edit or a method's body edit moves the ref's baseline and flags nothing. How far a reformat is quiet depends on how the language is read. Python, TypeScript, JavaScript, Go, Java, Rust, C and C++ are parsed, so a reformat there that leaves the same tokens, nested the same way, flags nothing. The other languages are read without a parser: a reformat there that changes only whitespace outside strings usually flags nothing, but a few spacing edits can flag or stay quiet, such as one near a quote, inside a string or between two operator characters, or one beside punctuation in Swift, Scala and Ruby, where such a space can change what the code means (Ruby's `f -1` is not `f - 1`). The code index architecture's [definition prints](../architecture/code-index-architecture.md#definition-prints) states the exact rule.
 
 A change to a definition's head (its parameters, bases, decorators or return type), a member added, removed, renamed or retyped, or a column or field changed flags it. A file ref never reads changed; it reads missing once the file is removed.
 
