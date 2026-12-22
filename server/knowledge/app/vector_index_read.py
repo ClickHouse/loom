@@ -62,6 +62,8 @@ from server.observability import degradations
 log = logging.getLogger(__name__)
 
 # The keys one keyed read of `page` takes.
+# not a setting: the statements a cut search sends at once are counted from it
+# (`keyed_reads`).
 _KEYED_BATCH = 64
 
 
