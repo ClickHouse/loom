@@ -1159,6 +1159,75 @@ def _top_level_records(data: bytes) -> Iterator[tuple[int, bytes]]:
         yield field, data[start:stop]
 
 
+class _WireReader:
+    """Reads the protobuf wire format of one message as the parser does (`_record_spans`)."""
+
+    MAX_DEPTH = 100  # the parser's own group nesting limit
+    MAX_FIELD = (1 << 29) - 1
+
+    def __init__(self, data: bytes) -> None:
+        self.data, self.end = data, len(data)
+
+    def varint(self, p: int, max_bytes: int = 10) -> tuple[int, int]:
+        shift = result = 0
+        start = p
+        while True:
+            if p >= self.end:
+                raise ValueError(f"record at {start} runs past the end inside a varint")
+            b = self.data[p]
+            result |= (b & 0x7F) << shift
+            p += 1
+            if not b & 0x80:
+                return result, p
+            shift += 7
+            if shift >= 7 * max_bytes:
+                raise ValueError(f"varint at {start} is longer than {max_bytes} bytes")
+
+    def word32(self, p: int) -> tuple[int, int]:
+        """A tag or a length: the parser reads it as a 32-bit varint."""
+        value, after = self.varint(p, 5)
+        if value >> 32:
+            raise ValueError(f"varint at {p} does not fit in 32 bits")
+        return value, after
+
+    def tag_at(self, p: int) -> tuple[int, int, int]:
+        tag, after = self.word32(p)
+        field = tag >> 3
+        if not 1 <= field <= self.MAX_FIELD:
+            raise ValueError(f"field number {field} at {p} is outside 1..{self.MAX_FIELD}")
+        return field, tag & 7, after
+
+    def span(self, p: int, size: int) -> int:
+        if p + size > self.end:
+            raise ValueError(f"record at {p} runs {p + size - self.end} bytes past the end")
+        return p + size
+
+    def skip(self, p: int, wire: int, field: int, depth: int) -> int:
+        """The position after one value of an unknown field."""
+        if wire == 0:
+            return self.varint(p)[1]
+        if wire == 1:
+            return self.span(p, 8)
+        if wire == 5:
+            return self.span(p, 4)
+        if wire == 2:
+            length, p = self.word32(p)
+            return self.span(p, length)
+        if wire == 3:
+            if depth >= self.MAX_DEPTH:
+                raise ValueError(f"group at {p} nests deeper than {self.MAX_DEPTH}")
+            while True:
+                if p >= self.end:
+                    raise ValueError(f"group {field} at {p} is not closed before the end")
+                inner, inner_wire, p = self.tag_at(p)
+                if inner_wire == 4:
+                    if inner != field:
+                        raise ValueError(f"group {field} is closed by group {inner} at {p}")
+                    return p
+                p = self.skip(p, inner_wire, inner, depth + 1)
+        raise ValueError(f"unexpected wire type {wire} at {p}")
+
+
 def _record_spans(data: bytes) -> Iterator[tuple[int, int, int]]:
     """Yield (field, start, stop) for every length-delimited top-level record of
     a message: its payload is `data[start:stop]`.
@@ -1172,78 +1241,17 @@ def _record_spans(data: bytes) -> Iterator[tuple[int, int, int]]:
     and redundant trailing zero bytes inside the five-byte limit are accepted,
     as the parser accepts them.
     """
-    end, max_depth = len(data), 100  # the parser's own group nesting limit
-    max_field = (1 << 29) - 1
-
-    def varint(p: int, max_bytes: int = 10) -> tuple[int, int]:
-        shift = result = 0
-        start = p
-        while True:
-            if p >= end:
-                raise ValueError(f"record at {start} runs past the end inside a varint")
-            b = data[p]
-            result |= (b & 0x7F) << shift
-            p += 1
-            if not b & 0x80:
-                return result, p
-            shift += 7
-            if shift >= 7 * max_bytes:
-                raise ValueError(f"varint at {start} is longer than {max_bytes} bytes")
-
-    def word32(p: int) -> tuple[int, int]:
-        """A tag or a length: the parser reads it as a 32-bit varint."""
-        value, after = varint(p, 5)
-        if value >> 32:
-            raise ValueError(f"varint at {p} does not fit in 32 bits")
-        return value, after
-
-    def tag_at(p: int) -> tuple[int, int, int]:
-        tag, after = word32(p)
-        field = tag >> 3
-        if not 1 <= field <= max_field:
-            raise ValueError(f"field number {field} at {p} is outside 1..{max_field}")
-        return field, tag & 7, after
-
-    def span(p: int, size: int) -> int:
-        if p + size > end:
-            raise ValueError(f"record at {p} runs {p + size - end} bytes past the end")
-        return p + size
-
-    def skip(p: int, wire: int, field: int, depth: int) -> int:
-        """The position after one value of an unknown field."""
-        if wire == 0:
-            return varint(p)[1]
-        if wire == 1:
-            return span(p, 8)
-        if wire == 5:
-            return span(p, 4)
-        if wire == 2:
-            length, p = word32(p)
-            return span(p, length)
-        if wire == 3:
-            if depth >= max_depth:
-                raise ValueError(f"group at {p} nests deeper than {max_depth}")
-            while True:
-                if p >= end:
-                    raise ValueError(f"group {field} at {p} is not closed before the end")
-                inner, inner_wire, p = tag_at(p)
-                if inner_wire == 4:
-                    if inner != field:
-                        raise ValueError(f"group {field} is closed by group {inner} at {p}")
-                    return p
-                p = skip(p, inner_wire, inner, depth + 1)
-        raise ValueError(f"unexpected wire type {wire} at {p}")
-
+    wire = _WireReader(data)
     pos = 0
-    while pos < end:
-        field, wire, pos = tag_at(pos)
-        if wire == 2:  # length-delimited
-            length, pos = word32(pos)
-            stop = span(pos, length)
+    while pos < wire.end:
+        field, kind, pos = wire.tag_at(pos)
+        if kind == 2:  # length-delimited
+            length, pos = wire.word32(pos)
+            stop = wire.span(pos, length)
             yield field, pos, stop
             pos = stop
         else:
-            pos = skip(pos, wire, field, 0)
+            pos = wire.skip(pos, kind, field, 0)
 
 
 def _read_document_path(payload: bytes) -> tuple[bytes, ValueError | None]:
@@ -1708,136 +1716,167 @@ def _jvm_in_body(
     return line < end
 
 
-def _convert_document(doc: Any, run: _Run) -> dict[str, Any] | None:
-    """One document's file entry: its definitions, and the edges from them;
-    None for a document the delta leaves out."""
-    rel = doc.relative_path
-    is_ts, ctors = run.is_ts, run.ctors
-    if is_ts and (rel.startswith("node_modules/") or "/node_modules/" in rel):
-        return None  # a dependency's declaration file is not the repository
-    lines = run.src.lines(rel)
-    if run.exclude_generated and _is_generated(rel, lines):
-        run.skipped_generated += 1  # the stub's source is in the index
-        return None
-    if lines is None and run.is_jvm:
-        run.jvm_without_source += 1
+class _DocScan:
+    """One document's occurrences, sorted into what its file entry is built from.
+
+    Call attribution, two data regimes:
+     - scip-python (and other modern emitters) attach enclosing_range
+       to definitions -> attribute a reference to the INNERMOST
+       containing definition span (exact).
+     - scip-clang 0.4.0 emits no enclosing_range -> fall back to
+       nearest-preceding-definition (correct for sequential C++ TUs,
+       noise only for globals between function bodies). Spans win when
+       present: the fallback misattributes calls between nested defs."""
+
+    def __init__(self) -> None:
+        self.symbols: list[dict[str, Any]] = []
+        self.fn_defs: list[tuple[int, int, str, str]] = []  # (line, column, qname, sig)
+        # every definition's (line, column), any kind — a barrier for the fallback
+        self.all_defs: list[tuple[int, int]] = []
+        self.fn_spans: list[tuple[int, int, str, str]] = []  # (start, end, qname, sig)
+        self.refs: list[tuple[int, int, str]] = []
+        self.type_refs: list[tuple[int, int, str]] = []  # TypeScript only
+        # TypeScript only: (edge kind, line, column, symbol)
+        self.held_refs: list[tuple[str, int, int, str]] = []
+        # (line, column, class qname) under a factory; the column picks the function the
+        # call is in when several start on its line
+        self.factory_refs: list[tuple[int, int, str]] = []
+
+
+def _factory_ref(
+    occ: Any, qname: str, lines: list[str] | None, factory_ends: list[tuple[int, int]]
+) -> tuple[int, int, str] | None:
+    """A type reference that is the only trace of a construction through a factory: the
+    (line, column, class) its constructor call sits at, or None."""
+    if _factory_type_ref(lines, occ.range):
+        # `std::make_shared<T>(...)`: the type token is the only trace
+        # of the construction in this TU — a call to T's constructor
+        return (_line_of(occ.range), _col_of(occ.range), qname)
+    # the type on the line after `make_shared<`: the edge sits on
+    # the factory's line, where the call begins
+    factory = _factory_type_ref_span(lines, occ.range, factory_ends)
+    return None if factory is None else (factory[0] + 1, factory[1], qname)
+
+
+def _scan_definition(
+    scan: _DocScan,
+    occ: Any,
+    parsed: tuple[str, str, str],
+    run: _Run,
+    lines: list[str] | None,
+    docs_by_symbol: dict[str, str],
+) -> None:
+    """A definition occurrence's symbol row, and its function's start and span."""
+    qname, kind, sig = parsed
+    line = _line_of(occ.range)
+    span = _span_of(occ.enclosing_range)
+    if run.is_ts and not span[0] and kind == "function" and lines is not None:
+        # scip-typescript attaches no enclosing
+        # range to `const X = forwardRef((…) => …)`; the
+        # formatter's statement span stands in, so the
+        # references inside the component attribute to it
+        span = _ts_statement_span(lines, line)
+    scan.symbols.append(
+        {
+            "qualified_name": qname,
+            # The JVM chain is dotted inside the last `::` segment
+            # (`…App::App.main`); the fast tier's Java lane names a
+            # member bare, so the row's name is the chain's last dot
+            # segment — the same spelling answers name lookups.
+            "name": (
+                qname.split("::")[-1].rsplit(".", 1)[-1] if run.is_jvm else qname.split("::")[-1]
+            ),
+            "kind": kind,
+            "signature": sig,
+            "line_start": line,
+            "line_end": span[1] if span[1] >= line else line,
+            "doc": docs_by_symbol.get(occ.symbol, ""),
+            "scip_symbol": occ.symbol,
+        }
+    )
+    if kind == "function":
+        scan.fn_defs.append((line, _col_of(occ.range), qname, sig))
+        if span[0]:
+            scan.fn_spans.append((span[0], span[1], qname, sig))
+
+
+def _scan_reference(
+    scan: _DocScan, occ: Any, kind: str, run: _Run, lines: list[str] | None
+) -> None:
+    """A reference occurrence as a call, a type use or a held edge, or nothing."""
+    is_ts = run.is_ts
+    at = (_line_of(occ.range), _col_of(occ.range))
+    if kind == "function" and is_ts and _ts_typeof_ref(lines, occ.range):
+        # `ComponentProps<typeof Button>` names the
+        # value in a TYPE position — a uses_type, not a call
+        scan.type_refs.append((*at, occ.symbol))
+    elif kind == "function":
+        # only function-shaped refs become call edges; type refs
+        # (Widget#) and namespace refs are not calls
+        scan.refs.append((*at, occ.symbol))
+    elif is_ts and kind in _TS_TYPE_KINDS and not occ.symbol_roles & 0x2:
+        # A TypeScript type reference from inside a
+        # unit is a `uses_type` edge (the compiler resolved it)
+        scan.type_refs.append((*at, occ.symbol))
+    elif is_ts and kind == "const" and _ts_definition_unseen(occ.symbol):
+        # A term this index holds no definition of (a member the pass did not
+        # index): whether it is a function is the store's to say
+        edge_kind = "uses_type" if _ts_typeof_ref(lines, occ.range) else "calls"
+        scan.held_refs.append((edge_kind, *at, occ.symbol))
+
+
+def _scan_document(doc: Any, run: _Run, lines: list[str] | None) -> _DocScan:
+    """Every occurrence of `doc`, sorted into its `_DocScan`."""
+    ctors = run.ctors
     docs_by_symbol = {
         si.symbol: "\n".join(si.documentation)[:2000] for si in doc.symbols if si.documentation
     }
-    symbols = []
-    # Call attribution, two data regimes:
-    #  - scip-python (and other modern emitters) attach enclosing_range
-    #    to definitions -> attribute a reference to the INNERMOST
-    #    containing definition span (exact).
-    #  - scip-clang 0.4.0 emits no enclosing_range -> fall back to
-    #    nearest-preceding-definition (correct for sequential C++ TUs,
-    #    noise only for globals between function bodies). Spans win when
-    #    present: the fallback misattributes calls between nested defs.
-    fn_defs: list[tuple[int, int, str, str]] = []  # (line, column, qname, sig)
-    # every definition's (line, column), any kind — a barrier for the fallback
-    all_defs: list[tuple[int, int]] = []
-    fn_spans: list[tuple[int, int, str, str]] = []  # (start, end, qname, sig)
-    refs: list[tuple[int, int, str]] = []
-    type_refs: list[tuple[int, int, str]] = []  # TypeScript only
-    # TypeScript only: (edge kind, line, column, symbol)
-    held_refs: list[tuple[str, int, int, str]] = []
-    # (line, column, class qname) under a factory; the column picks the function the
-    # call is in when several start on its line
-    factory_refs: list[tuple[int, int, str]] = []
+    scan = _DocScan()
     seen_defs: set[str] = set()
     factory_ends = _factory_ends(doc, lines, bool(ctors) or not run.ctors_complete)
     for occ in doc.occurrences:
         parsed = _parse_symbol(occ.symbol)
         if parsed is None:
             continue
-        qname, kind, sig = parsed
-        line = _line_of(occ.range)
+        qname, kind, _sig = parsed
         if (
             kind == "class"
             and not occ.symbol_roles & 0x1
             and occ.symbol.rstrip().endswith("#")
             and (qname in ctors or not run.ctors_complete)
         ):
-            if _factory_type_ref(lines, occ.range):
-                # `std::make_shared<T>(...)`: the type token is the only trace
-                # of the construction in this TU — a call to T's constructor
-                factory_refs.append((line, _col_of(occ.range), qname))
-            else:
-                # the type on the line after `make_shared<`: the edge sits on
-                # the factory's line, where the call begins
-                factory = _factory_type_ref_span(lines, occ.range, factory_ends)
-                if factory is not None:
-                    factory_refs.append((factory[0] + 1, factory[1], qname))
+            factory = _factory_ref(occ, qname, lines, factory_ends)
+            if factory is not None:
+                scan.factory_refs.append(factory)
         if occ.symbol_roles & 0x1:  # SymbolRole.Definition
-            all_defs.append((line, _col_of(occ.range)))
-            if occ.symbol in seen_defs:
-                continue
-            seen_defs.add(occ.symbol)
-            span = _span_of(occ.enclosing_range)
-            if is_ts and not span[0] and kind == "function" and lines is not None:
-                # scip-typescript attaches no enclosing
-                # range to `const X = forwardRef((…) => …)`; the
-                # formatter's statement span stands in, so the
-                # references inside the component attribute to it
-                span = _ts_statement_span(lines, line)
-            symbols.append(
-                {
-                    "qualified_name": qname,
-                    # The JVM chain is dotted inside the last `::` segment
-                    # (`…App::App.main`); the fast tier's Java lane names a
-                    # member bare, so the row's name is the chain's last dot
-                    # segment — the same spelling answers name lookups.
-                    "name": (
-                        qname.split("::")[-1].rsplit(".", 1)[-1]
-                        if run.is_jvm
-                        else qname.split("::")[-1]
-                    ),
-                    "kind": kind,
-                    "signature": sig,
-                    "line_start": line,
-                    "line_end": span[1] if span[1] >= line else line,
-                    "doc": docs_by_symbol.get(occ.symbol, ""),
-                    "scip_symbol": occ.symbol,
-                }
-            )
-            if kind == "function":
-                fn_defs.append((line, _col_of(occ.range), qname, sig))
-                if span[0]:
-                    fn_spans.append((span[0], span[1], qname, sig))
-        elif kind == "function" and is_ts and _ts_typeof_ref(lines, occ.range):
-            # `ComponentProps<typeof Button>` names the
-            # value in a TYPE position — a uses_type, not a call
-            type_refs.append((line, _col_of(occ.range), occ.symbol))
-        elif kind == "function":
-            # only function-shaped refs become call edges; type refs
-            # (Widget#) and namespace refs are not calls
-            refs.append((line, _col_of(occ.range), occ.symbol))
-        elif is_ts and kind in _TS_TYPE_KINDS and not occ.symbol_roles & 0x2:
-            # A TypeScript type reference from inside a
-            # unit is a `uses_type` edge (the compiler resolved it)
-            type_refs.append((line, _col_of(occ.range), occ.symbol))
-        elif is_ts and kind == "const" and _ts_definition_unseen(occ.symbol):
-            # A term this index holds no definition of (a member the pass did not
-            # index): whether it is a function is the store's to say
-            edge_kind = "uses_type" if _ts_typeof_ref(lines, occ.range) else "calls"
-            held_refs.append((edge_kind, line, _col_of(occ.range), occ.symbol))
+            scan.all_defs.append((_line_of(occ.range), _col_of(occ.range)))
+            if occ.symbol not in seen_defs:
+                seen_defs.add(occ.symbol)
+                _scan_definition(scan, occ, parsed, run, lines, docs_by_symbol)
+        else:
+            _scan_reference(scan, occ, kind, run, lines)
+    return scan
 
-    if factory_refs and not run.ctors_complete:
-        # converted without the type's constructors, the call would have no edge and the
-        # apply would retire the one the file had; skipped, the file keeps its rows, marked
-        raise _OverloadsIncomplete("a factory call, and the constructor scan skipped a document")
-    fn_defs.sort()
-    fn_starts = [(d_line, d_col) for d_line, d_col, _dq, _dsig in fn_defs]
-    all_defs.sort()
-    # innermost-first when spans exist: sort widest-first per start so a
-    # later (narrower) containing span overwrites a wider one
-    fn_spans.sort(key=lambda t: (t[0], -t[1]))
-    # the source the JVM fallback bounds bodies by: none where the split list's lines may
-    # not be the producer's
-    body_lines = None if rel in run.src.unaligned else lines
-    body_ends: dict[int, int] = {}
 
-    def _jvm_fallback(d_line: int, d_col: int, line: int, col: int) -> bool:
+class _Enclosing:
+    """The function a reference at (line, column) of one document is inside, as
+    (qualified name, signature), or None."""
+
+    def __init__(self, scan: _DocScan, run: _Run, body_lines: list[str] | None) -> None:
+        scan.fn_defs.sort()
+        scan.all_defs.sort()
+        # innermost-first when spans exist: sort widest-first per start so a
+        # later (narrower) containing span overwrites a wider one
+        scan.fn_spans.sort(key=lambda t: (t[0], -t[1]))
+        self.fn_defs, self.all_defs, self.fn_spans = scan.fn_defs, scan.all_defs, scan.fn_spans
+        self.fn_starts = [(d_line, d_col) for d_line, d_col, _dq, _dsig in scan.fn_defs]
+        self.run = run
+        # the source the JVM fallback bounds bodies by: none where the split list's lines
+        # may not be the producer's
+        self.body_lines = body_lines
+        self.body_ends: dict[int, int] = {}
+
+    def _jvm_fallback(self, d_line: int, d_col: int, line: int, col: int) -> bool:
         """The JVM fallback binds a reference only inside the preceding callable's
         body; a missing edge is the price of every doubt. A document whose callables
         carry spans bounds every body, and the reference is outside each. A
@@ -1849,24 +1888,26 @@ def _convert_document(doc: Any, run: _Run) -> dict[str, Any] | None:
         bounds the body (`_jvm_in_body`), which a definition line holding a character
         other than ASCII does not; a document none of whose lines may be the
         producer's (`_UNALIGNED_RE`) has no source to bound it by."""
-        if fn_spans:
+        if self.fn_spans:
             return False
+        all_defs = self.all_defs
         lo = bisect.bisect_left(all_defs, (d_line, d_col))
         hi = bisect.bisect_right(all_defs, (d_line, d_col))  # the next definition
         return (
             hi - lo == 1
             and not (hi < len(all_defs) and all_defs[hi] < (line, col))
-            and _jvm_in_body(body_lines, d_line, d_col, line, col, body_ends)
+            and _jvm_in_body(self.body_lines, d_line, d_col, line, col, self.body_ends)
         )
 
-    def _enclosing(line: int, col: int) -> tuple[str, str] | None:
+    def __call__(self, line: int, col: int) -> tuple[str, str] | None:
+        run = self.run
         encl = None
-        for s_start, s_end, dq, dsig in fn_spans:
+        for s_start, s_end, dq, dsig in self.fn_spans:
             if s_start <= line <= s_end:
                 encl = (dq, dsig)  # innermost wins
             elif s_start > line:
                 break
-        if encl is None and not is_ts and not run.is_python:
+        if encl is None and not run.is_ts and not run.is_python:
             # the nearest-preceding fallback is scip-clang's regime
             # (no enclosing_range); scip-typescript has spans, and an
             # import line between two functions must bind to neither.
@@ -1874,37 +1915,27 @@ def _convert_document(doc: Any, run: _Run) -> dict[str, Any] | None:
             # converter writes none, and scip-java's typed enclosing ranges
             # are not read, `_read_typed_ranges`): `_jvm_fallback` bounds
             # the body before the edge binds.
-            i = bisect.bisect_right(fn_starts, (line, col))
+            i = bisect.bisect_right(self.fn_starts, (line, col))
             if i:
-                d_line, d_col, dq, dsig = fn_defs[i - 1]
-                if not run.is_jvm or _jvm_fallback(d_line, d_col, line, col):
+                d_line, d_col, dq, dsig = self.fn_defs[i - 1]
+                if not run.is_jvm or self._jvm_fallback(d_line, d_col, line, col):
                     encl = (dq, dsig)
         return encl
 
+
+def _factory_edges(scan: _DocScan, run: _Run, enclosing: _Enclosing) -> list[dict[str, Any]]:
+    """Factory constructions: one `calls` edge per known constructor overload
+    of the type argument. The compiler resolved the TYPE exactly; which
+    overload the factory forwards to is not in the index (the hash carries
+    no arity), so a class with several constructors gets one edge per
+    overload at 0.8 — the parser tier's grade for a member resolved through
+    its class — and a single-constructor class keeps 1.0."""
     edges = []
-    for edge_kind, pending in (("calls", refs), ("uses_type", type_refs)):
-        for ref_line, ref_col, sym in pending:
-            encl = _enclosing(ref_line, ref_col)
-            target = _parse_symbol(sym)
-            if encl is None or target is None:
-                continue
-            tq, _tkind, tsig = target
-            # self-reference filter compares the OVERLOAD, not just the name:
-            # render(double) calling render(int) is a real edge
-            if (tq, tsig) != encl:
-                edges.append(_edge(edge_kind, encl, tq, tsig, ref_line))
-    held_edges = _held_edges(held_refs, _enclosing)
-    # Factory constructions: one `calls` edge per known constructor overload
-    # of the type argument. The compiler resolved the TYPE exactly; which
-    # overload the factory forwards to is not in the index (the hash carries
-    # no arity), so a class with several constructors gets one edge per
-    # overload at 0.8 — the parser tier's grade for a member resolved through
-    # its class — and a single-constructor class keeps 1.0.
-    for line, col, cls in factory_refs:
-        encl = _enclosing(line, col)
+    for line, col, cls in scan.factory_refs:
+        encl = enclosing(line, col)
         if encl is None:
             continue
-        sigs = ctors.get(cls, [])
+        sigs = run.ctors.get(cls, [])
         ctor_name = f"{cls}::{cls.rsplit('::', 1)[-1]}"
         for tsig in sigs:
             if (ctor_name, tsig) == encl:
@@ -1914,17 +1945,11 @@ def _convert_document(doc: Any, run: _Run) -> dict[str, Any] | None:
                 edge["confidence"] = 0.8
             edges.append(edge)
             run.factory_edges += 1
-    # the relationship edges (overrides / inherits) hang off the
-    # implementer's definition line in this document
-    def_lines: dict[str, int] = {}
-    for occ in doc.occurrences:
-        if occ.symbol_roles & 0x1 and occ.symbol not in def_lines:
-            def_lines[occ.symbol] = _line_of(occ.range)
-    edges.extend(
-        _relationship_edges(
-            doc.symbols, def_lines, run.ancestors, ancestors_complete=run.ancestors_complete
-        )
-    )
+    return edges
+
+
+def _unique_edges(edges: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`edges` without repeats, in order."""
     seen = set()
     uniq_edges = []
     for e in edges:
@@ -1941,7 +1966,67 @@ def _convert_document(doc: Any, run: _Run) -> dict[str, Any] | None:
         if k not in seen:
             seen.add(k)
             uniq_edges.append(e)
-    entry = {"path": rel, "deleted": False, "symbols": symbols, "edges": uniq_edges}
+    return uniq_edges
+
+
+def _document_edges(
+    doc: Any, run: _Run, scan: _DocScan, enclosing: _Enclosing
+) -> list[dict[str, Any]]:
+    """The edges from the document's definitions: calls and type uses, constructions
+    through factories, then overrides and inherits."""
+    edges = []
+    for edge_kind, pending in (("calls", scan.refs), ("uses_type", scan.type_refs)):
+        for ref_line, ref_col, sym in pending:
+            encl = enclosing(ref_line, ref_col)
+            target = _parse_symbol(sym)
+            if encl is None or target is None:
+                continue
+            tq, _tkind, tsig = target
+            # self-reference filter compares the OVERLOAD, not just the name:
+            # render(double) calling render(int) is a real edge
+            if (tq, tsig) != encl:
+                edges.append(_edge(edge_kind, encl, tq, tsig, ref_line))
+    edges += _factory_edges(scan, run, enclosing)
+    # the relationship edges (overrides / inherits) hang off the
+    # implementer's definition line in this document
+    def_lines: dict[str, int] = {}
+    for occ in doc.occurrences:
+        if occ.symbol_roles & 0x1 and occ.symbol not in def_lines:
+            def_lines[occ.symbol] = _line_of(occ.range)
+    edges.extend(
+        _relationship_edges(
+            doc.symbols, def_lines, run.ancestors, ancestors_complete=run.ancestors_complete
+        )
+    )
+    return _unique_edges(edges)
+
+
+def _convert_document(doc: Any, run: _Run) -> dict[str, Any] | None:
+    """One document's file entry: its definitions, and the edges from them;
+    None for a document the delta leaves out."""
+    rel = doc.relative_path
+    if run.is_ts and (rel.startswith("node_modules/") or "/node_modules/" in rel):
+        return None  # a dependency's declaration file is not the repository
+    lines = run.src.lines(rel)
+    if run.exclude_generated and _is_generated(rel, lines):
+        run.skipped_generated += 1  # the stub's source is in the index
+        return None
+    if lines is None and run.is_jvm:
+        run.jvm_without_source += 1
+    scan = _scan_document(doc, run, lines)
+    if scan.factory_refs and not run.ctors_complete:
+        # converted without the type's constructors, the call would have no edge and the
+        # apply would retire the one the file had; skipped, the file keeps its rows, marked
+        raise _OverloadsIncomplete("a factory call, and the constructor scan skipped a document")
+    enclosing = _Enclosing(scan, run, None if rel in run.src.unaligned else lines)
+    edges = _document_edges(doc, run, scan, enclosing)
+    held_edges = _held_edges(scan.held_refs, enclosing)
+    entry: dict[str, Any] = {
+        "path": rel,
+        "deleted": False,
+        "symbols": scan.symbols,
+        "edges": edges,
+    }
     if held_edges:
         entry["held_edges"] = held_edges
     return entry
@@ -2258,7 +2343,7 @@ def delta_version_for(producer: str) -> int:
     return JVM_DELTA_VERSION if _JVM_PRODUCER_RE.match(producer.lower()) else 1
 
 
-def main() -> int:
+def _arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser()
     ap.add_argument("--index", required=True, help="path to index.scip")
     ap.add_argument("--commit", required=True)
@@ -2325,7 +2410,11 @@ def main() -> int:
         "the index's project_root; '' reads none. A JVM document whose source it does not "
         "hold carries no call edges, and one warning counts them",
     )
-    args = ap.parse_args()
+    return ap
+
+
+def main() -> int:
+    args = _arg_parser().parse_args()
     if args.source_root and not Path(args.source_root).is_dir():
         # A root that names nothing maps no package directory: every TypeScript symbol
         # would be dropped and the delta would still look complete.
