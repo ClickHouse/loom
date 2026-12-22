@@ -14281,6 +14281,7 @@ type LiveCallEstimate struct {
 	Ceiling        int64           `json:"ceiling"`
 	Estimable      bool            `json:"estimable"`
 	CountsWithheld *bool           `json:"counts_withheld,omitempty"`
+	Points         Optional[int64] `json:"points,omitempty"`
 }
 
 // LiveCallIn is a model used by Loom operations.
@@ -14289,6 +14290,7 @@ type LiveCallIn struct {
 	Op           Optional[string]            `json:"op,omitempty"`
 	Source       Optional[string]            `json:"source,omitempty"`
 	SQL          Optional[string]            `json:"sql,omitempty"`
+	Promql       Optional[string]            `json:"promql,omitempty"`
 	Params       *map[string]json.RawMessage `json:"params,omitempty"`
 	Fields       Optional[[]string]          `json:"fields,omitempty"`
 	EstimateOnly *bool                       `json:"estimate_only,omitempty"`
@@ -14576,6 +14578,7 @@ type LiveSourceAddInput struct {
 	ValueColumns    Optional[[]string]          `json:"value_columns,omitempty"`
 	RequiredFilters Optional[map[string]string] `json:"required_filters,omitempty"`
 	AdHocSQL        Optional[bool]              `json:"ad_hoc_sql,omitempty"`
+	Promql          Optional[PromqlOptions]     `json:"promql,omitempty"`
 	IncludePerItem  json.RawMessage             `json:"include_per_item,omitempty"`
 }
 
@@ -14715,6 +14718,7 @@ type LiveSourceRow struct {
 	RequiredFilters   Optional[map[string]string]   `json:"required_filters,omitempty"`
 	HopGrantPublicKey Optional[string]              `json:"hop_grant_public_key,omitempty"`
 	HopGrantIssuer    Optional[string]              `json:"hop_grant_issuer,omitempty"`
+	Promql            Optional[PromqlOptions]       `json:"promql,omitempty"`
 	AdHocSQLStored    Optional[bool]                `json:"ad_hoc_sql_stored,omitempty"`
 	AdHocSQLOff       Optional[string]              `json:"ad_hoc_sql_off,omitempty"`
 	Pending           Optional[LivePendingSpec]     `json:"pending,omitempty"`
@@ -14761,6 +14765,7 @@ type LiveSourceRowHTTPResponse struct {
 	RequiredFilters   Optional[map[string]string]   `json:"required_filters,omitempty"`
 	HopGrantPublicKey Optional[string]              `json:"hop_grant_public_key,omitempty"`
 	HopGrantIssuer    Optional[string]              `json:"hop_grant_issuer,omitempty"`
+	Promql            Optional[PromqlOptions]       `json:"promql,omitempty"`
 	AdHocSQLStored    Optional[bool]                `json:"ad_hoc_sql_stored,omitempty"`
 	AdHocSQLOff       Optional[string]              `json:"ad_hoc_sql_off,omitempty"`
 	Pending           Optional[LivePendingSpec]     `json:"pending,omitempty"`
@@ -14890,6 +14895,13 @@ type MarkedWrong struct {
 type MatchKeySpec struct {
 	Name    string `json:"name"`
 	Contact *bool  `json:"contact,omitempty"`
+}
+
+// Matcher is a model used by Loom operations.
+type Matcher struct {
+	Label string  `json:"label"`
+	Op    *string `json:"op,omitempty"`
+	Value string  `json:"value"`
 }
 
 // MemoriesWrittenLeft is a model used by Loom operations.
@@ -22185,6 +22197,15 @@ type ProjectionFailureRow struct {
 	Status           *string                     `json:"status,omitempty"`
 	CreatedAt        Optional[string]            `json:"created_at,omitempty"`
 	ResolvedAt       Optional[string]            `json:"resolved_at,omitempty"`
+}
+
+// PromqlOptions is a model used by Loom operations.
+type PromqlOptions struct {
+	PathPrefix       *string    `json:"path_prefix,omitempty"`
+	Auth             *string    `json:"auth,omitempty"`
+	TenantHeader     *string    `json:"tenant_header,omitempty"`
+	TenantValue      *string    `json:"tenant_value,omitempty"`
+	EnforcedMatchers *[]Matcher `json:"enforced_matchers,omitempty"`
 }
 
 // ProposalAdviceReason is a model used by Loom operations.

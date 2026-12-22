@@ -430,7 +430,11 @@ What a client gets with and without a plugin is in
   search there. Under an `audience` that narrows the call, a `loom_fetch` of `items`
   that names no `namespace`, each item naming its own, is addressed to the first item's
   namespace both the caller and the audience read, else the first item's; an item that
-  names no namespace reads in the default one.
+  names no namespace reads in the default one. A grants-only bot's content read reads for
+  no audience: its `audience` is not looked up and does not address the call, so the gate
+  refuses it on the namespace it names or the one filled in, in the words of a namespace
+  that does not exist (`AUTH_INSUFFICIENT`), never `audience_unresolved`, whatever the
+  audience.
 - **Code scope.** A client may send `X-Loom-Code-Scope: <org>/<namespace>` (the
   Claude Code plugin sends the repository its checkout resolved to). It applies
   to every `code.*` call that names no namespace, and authorization then runs on
@@ -983,14 +987,14 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 | `readonly`, `standard`                         |    47 |  54,388 |  54.4 | 13,597 |
 | `assistant`, `standard`                        |    36 |  57,130 |  57.1 | 14,282 |
 | `all`, `standard`                              |    80 | 114,562 | 114.6 | 28,640 |
-| `context`, `standard`                          |     4 |  11,886 |  11.9 |  2,971 |
-| `core+context`, `standard`                     |    11 |  28,255 |  28.3 |  7,063 |
-| `coding+context`, `standard`                   |    26 |  50,189 |  50.2 | 12,547 |
+| `context`, `standard`                          |     4 |  11,945 |  11.9 |  2,986 |
+| `core+context`, `standard`                     |    11 |  28,314 |  28.3 |  7,078 |
+| `coding+context`, `standard`                   |    26 |  50,248 |  50.2 | 12,562 |
 
 `compact` and `full` keep a roster's tools and change the schemas. On the toolsets
 without a `compact` row, `compact` is `atomic` 17,832 bytes, `tasks` 14,129,
-`tracker` 14,275, `readonly` 41,918, `assistant` 45,528, `all` 84,602, `context` 10,036,
-`core+context` 19,878 and `coding+context` 38,295. `full` on `all` is 486,813 bytes
+`tracker` 14,275, `readonly` 41,918, `assistant` 45,528, `all` 84,602, `context` 10,095,
+`core+context` 19,937 and `coding+context` 38,354. `full` on `all` is 486,813 bytes
 (121,703 tokens).
 
 What selects the array:
@@ -1011,7 +1015,7 @@ What selects the array:
   `loom_code_symbol`, `loom_code_callers`, `loom_code_grep`, `loom_code_enclosing`,
   `loom_code_outline` and `loom_code_context_pack` to `core`. `all` becomes 97 tools,
   137,326 bytes, 34,331 tokens, `readonly` 64 tools, 77,152 bytes, 19,288 tokens, and
-  `core+context` 19 tools, 42,120 bytes, 10,530 tokens. `coding` and `tracker` already
+  `core+context` 19 tools, 42,179 bytes, 10,544 tokens. `coding` and `tracker` already
   list their code tools, and `context` alone lists none.
 - `LOOM_MCP_CODE_UPLOAD_TOOLS=true` adds `loom_code_scip_ingest` and
   `loom_code_scip_status` to `all` when code tools are listed (99 tools, 138,361

@@ -14907,6 +14907,7 @@ export interface LiveCallIn {
   op?: string | null;
   source?: string | null;
   sql?: string | null;
+  promql?: string | null;
   params?: Record<string, string | number | boolean | Array<string | number | boolean | null> | null>;
   fields?: string[] | null;
   estimate_only?: boolean;
@@ -15009,6 +15010,7 @@ export interface LiveCallEstimate {
   ceiling: number;
   estimable: boolean;
   counts_withheld?: boolean;
+  points?: number | null;
 }
 
 export interface LiveReceipt {
@@ -15051,6 +15053,28 @@ export interface LiveLimits {
   permission_lag_s?: number;
 }
 
+export interface PromqlOptions {
+  /** The path before /api/v1, such as /prometheus; default none. */
+  path_prefix?: string;
+  /** bearer: the credential is a token; basic: login and the credential as password; none: no credential. Default bearer. */
+  auth?: "bearer" | "basic" | "none";
+  /** A header naming the tenant every request reads, such as X-Scope-OrgID; default none. */
+  tenant_header?: string;
+  /** The tenant header's value, printable ASCII; with tenant_header. */
+  tenant_value?: string;
+  /** Label matchers added to every selector of every query; a returned series a matcher contradicts is withheld. */
+  enforced_matchers?: Matcher[];
+}
+
+export interface Matcher {
+  /** The label name; not __name__. */
+  label: string;
+  /** How the label is matched: =, !=, =~ or !~ (an RE2 regular expression matched whole); default =. */
+  op?: "=" | "!=" | "=~" | "!~";
+  /** The value or regular expression. */
+  value: string;
+}
+
 export interface LiveSourceAddInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -15058,13 +15082,13 @@ export interface LiveSourceAddInput {
   namespace: string;
   /** The source's name in the namespace. */
   name: string;
-  /** The database engine; default clickhouse. */
-  engine?: "clickhouse" | "postgres";
+  /** The engine: clickhouse or postgres for a database, or promql for a Prometheus-compatible query API; default clickhouse. */
+  engine?: "clickhouse" | "postgres" | "promql";
   /** Whose credential the source reads with; default service. */
   credential_mode?: "service" | "connected" | "obo" | "none";
   /** The database's host name or IP literal. */
   host?: string | null;
-  /** The port: ClickHouse's HTTP interface, default 8443, or Postgres's, default 5432. */
+  /** The port: ClickHouse's HTTP interface, default 8443, Postgres's, default 5432, or a PromQL API's, default 443. */
   port?: number | null;
   /** Whether the connection uses TLS; default true. */
   secure?: boolean;
@@ -15086,8 +15110,10 @@ export interface LiveSourceAddInput {
   value_columns?: string[] | null;
   /** `{table: column}` every statement over the table must filter on; the table must be one of `objects`. */
   required_filters?: Record<string, string> | null;
-  /** Let readers run read-only SQL on the source; left out keeps the stored value, null turns it off. */
+  /** Let readers run read-only SQL, or PromQL on a promql source, on the source; left out keeps the stored value, null turns it off. */
   ad_hoc_sql?: boolean | null;
+  /** A promql source's options; required on its first add, kept when a re-add leaves it out. */
+  promql?: PromqlOptions | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -15197,6 +15223,7 @@ export interface LiveSourceRow {
   required_filters?: Record<string, string> | null;
   hop_grant_public_key?: string | null;
   hop_grant_issuer?: string | null;
+  promql?: PromqlOptions | null;
   ad_hoc_sql_stored?: boolean | null;
   ad_hoc_sql_off?: "deployment" | "role" | null;
   pending?: LivePendingSpec | null;

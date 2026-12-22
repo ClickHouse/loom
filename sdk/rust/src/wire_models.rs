@@ -77684,6 +77684,8 @@ pub struct LiveCallEstimate {
     pub estimable: bool,
     #[serde(default = "default_live_call_estimate_counts_withheld")]
     pub counts_withheld: bool,
+    #[serde(default = "default_live_call_estimate_points")]
+    pub points: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78005,6 +78007,12 @@ pub struct LiveCallIn {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub promql: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub params: Option<std::collections::HashMap<String, Option<LiveCallInParamsValue>>>,
@@ -78051,6 +78059,7 @@ impl LiveCallIn {
             op: None,
             source: None,
             sql: None,
+            promql: None,
             params: None,
             fields: None,
             estimate_only: None,
@@ -78089,6 +78098,14 @@ impl LiveCallIn {
     }
     pub fn sql_null(mut self) -> Self {
         self.sql = Some(None);
+        self
+    }
+    pub fn promql(mut self, promql: impl Into<String>) -> Self {
+        self.promql = Some(Some(promql.into()));
+        self
+    }
+    pub fn promql_null(mut self) -> Self {
+        self.promql = Some(None);
         self
     }
     pub fn params(
@@ -78512,6 +78529,54 @@ pub struct LiveLimits {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum PromqlOptionsAuth {
+    #[serde(rename = "bearer")]
+    Bearer,
+    #[serde(rename = "basic")]
+    Basic,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MatcherOp {
+    #[serde(rename = "=")]
+    EqualsSign,
+    #[serde(rename = "!=")]
+    ExclamationMarkEqualsSign,
+    #[serde(rename = "=~")]
+    EqualsSignTilde,
+    #[serde(rename = "!~")]
+    ExclamationMarkTilde,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Matcher {
+    pub label: String,
+    #[serde(default = "default_matcher_op")]
+    pub op: MatcherOp,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PromqlOptions {
+    #[serde(default = "default_promql_options_path_prefix")]
+    pub path_prefix: String,
+    #[serde(default = "default_promql_options_auth")]
+    pub auth: PromqlOptionsAuth,
+    #[serde(default = "default_promql_options_tenant_header")]
+    pub tenant_header: String,
+    #[serde(default = "default_promql_options_tenant_value")]
+    pub tenant_value: String,
+    #[serde(default = "default_promql_options_enforced_matchers")]
+    pub enforced_matchers: Vec<Matcher>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum LiveSourceRowAdHocSqlOff {
     #[serde(rename = "deployment")]
     Deployment,
@@ -78783,6 +78848,12 @@ pub struct LiveSourceRow {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub promql: Option<Option<PromqlOptions>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub ad_hoc_sql_stored: Option<Option<bool>>,
     #[serde(
         default,
@@ -78835,6 +78906,8 @@ pub enum LiveSourceAddInputEngine {
     Clickhouse,
     #[serde(rename = "postgres")]
     Postgres,
+    #[serde(rename = "promql")]
+    Promql,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78950,6 +79023,127 @@ impl LiveSourceAddInputLiveLimits {
     }
     pub fn permission_lag_s(mut self, permission_lag_s: f64) -> Self {
         self.permission_lag_s = Some(permission_lag_s);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceAddInputPromqlOptionsAuth {
+    #[serde(rename = "bearer")]
+    Bearer,
+    #[serde(rename = "basic")]
+    Basic,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceAddInputMatcherOp {
+    #[serde(rename = "=")]
+    EqualsSign,
+    #[serde(rename = "!=")]
+    ExclamationMarkEqualsSign,
+    #[serde(rename = "=~")]
+    EqualsSignTilde,
+    #[serde(rename = "!~")]
+    ExclamationMarkTilde,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceAddInputMatcher {
+    pub label: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub op: Option<LiveSourceAddInputMatcherOp>,
+    pub value: String,
+}
+impl LiveSourceAddInputMatcher {
+    pub fn new(label: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            op: None,
+            value: value.into(),
+        }
+    }
+    pub fn op(mut self, op: LiveSourceAddInputMatcherOp) -> Self {
+        self.op = Some(op);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceAddInputPromqlOptions {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub path_prefix: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub auth: Option<LiveSourceAddInputPromqlOptionsAuth>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tenant_header: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tenant_value: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub enforced_matchers: Option<Vec<LiveSourceAddInputMatcher>>,
+}
+impl Default for LiveSourceAddInputPromqlOptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl LiveSourceAddInputPromqlOptions {
+    pub fn new() -> Self {
+        Self {
+            path_prefix: None,
+            auth: None,
+            tenant_header: None,
+            tenant_value: None,
+            enforced_matchers: None,
+        }
+    }
+    pub fn path_prefix(mut self, path_prefix: impl Into<String>) -> Self {
+        self.path_prefix = Some(path_prefix.into());
+        self
+    }
+    pub fn auth(mut self, auth: LiveSourceAddInputPromqlOptionsAuth) -> Self {
+        self.auth = Some(auth);
+        self
+    }
+    pub fn tenant_header(mut self, tenant_header: impl Into<String>) -> Self {
+        self.tenant_header = Some(tenant_header.into());
+        self
+    }
+    pub fn tenant_value(mut self, tenant_value: impl Into<String>) -> Self {
+        self.tenant_value = Some(tenant_value.into());
+        self
+    }
+    pub fn enforced_matchers(mut self, enforced_matchers: Vec<LiveSourceAddInputMatcher>) -> Self {
+        self.enforced_matchers = Some(enforced_matchers);
         self
     }
 }
@@ -79077,6 +79271,12 @@ pub struct LiveSourceAddInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub promql: Option<Option<LiveSourceAddInputPromqlOptions>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl std::fmt::Debug for LiveSourceAddInput {
@@ -79101,6 +79301,7 @@ impl std::fmt::Debug for LiveSourceAddInput {
             .field("value_columns", &self.value_columns)
             .field("required_filters", &self.required_filters)
             .field("ad_hoc_sql", &self.ad_hoc_sql)
+            .field("promql", &self.promql)
             .field("include_per_item", &self.include_per_item)
             .finish_non_exhaustive()
     }
@@ -79128,6 +79329,7 @@ impl LiveSourceAddInput {
             value_columns: None,
             required_filters: None,
             ad_hoc_sql: None,
+            promql: None,
             include_per_item: None,
         }
     }
@@ -79257,6 +79459,14 @@ impl LiveSourceAddInput {
     }
     pub fn ad_hoc_sql_null(mut self) -> Self {
         self.ad_hoc_sql = Some(None);
+        self
+    }
+    pub fn promql(mut self, promql: LiveSourceAddInputPromqlOptions) -> Self {
+        self.promql = Some(Some(promql));
+        self
+    }
+    pub fn promql_null(mut self) -> Self {
+        self.promql = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -79649,6 +79859,12 @@ pub struct LiveSourceListOutputLiveSourceRow {
         deserialize_with = "present_nullable"
     )]
     pub hop_grant_issuer: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub promql: Option<Option<PromqlOptions>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -152333,6 +152549,9 @@ fn default_live_call_estimate_parts() -> Option<Integer> {
 fn default_live_call_estimate_counts_withheld() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_live_call_estimate_points() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_live_call_result_estimate() -> Option<LiveCallEstimate> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -152434,6 +152653,24 @@ fn default_live_limits_max_in_flight() -> Integer {
 }
 fn default_live_limits_permission_lag_s() -> f64 {
     serde_json::from_str("60.0").expect("schema default")
+}
+fn default_promql_options_path_prefix() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_promql_options_auth() -> PromqlOptionsAuth {
+    serde_json::from_str("\"bearer\"").expect("schema default")
+}
+fn default_promql_options_tenant_header() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_promql_options_tenant_value() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_matcher_op() -> MatcherOp {
+    serde_json::from_str("\"=\"").expect("schema default")
+}
+fn default_promql_options_enforced_matchers() -> Vec<Matcher> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_live_spec_diff_added() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

@@ -28363,12 +28363,13 @@ class LiveQueryInput(TypedDict, total=False):
 
 
 class LiveCallIn(TypedDict, total=False):
-    "One call: an approved operation, or one ad hoc statement on a live source."
+    "One call: an approved operation, or ad hoc SQL or PromQL on a live source."
 
     id: NotRequired[Optional[str]]
     op: NotRequired[Optional[str]]
     source: NotRequired[Optional[str]]
     sql: NotRequired[Optional[str]]
+    promql: NotRequired[Optional[str]]
     params: NotRequired[
         dict[str, Union[str, int, float, bool, list[Union[str, int, float, bool, None]], None]]
     ]
@@ -28512,6 +28513,7 @@ class LiveCallEstimate(TypedDict, total=False):
     ceiling: Required[int]
     estimable: Required[bool]
     counts_withheld: NotRequired[bool]
+    points: NotRequired[Optional[int]]
 
 
 class LiveReceipt(TypedDict, total=False):
@@ -28525,13 +28527,13 @@ class LiveReceipt(TypedDict, total=False):
 
 
 class LiveSourceAddInput(TypedDict, total=False):
-    "Register a ClickHouse or Postgres database for live reads, or re-add one to change"
+    "Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for"
 
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     name: Required[str]
-    engine: NotRequired[Literal["clickhouse", "postgres"]]
+    engine: NotRequired[Literal["clickhouse", "postgres", "promql"]]
     credential_mode: NotRequired[Literal["service", "connected", "obo", "none"]]
     host: NotRequired[Optional[str]]
     port: NotRequired[Optional[int]]
@@ -28547,6 +28549,7 @@ class LiveSourceAddInput(TypedDict, total=False):
     value_columns: NotRequired[Optional[list[str]]]
     required_filters: NotRequired[Optional[dict[str, str]]]
     ad_hoc_sql: NotRequired[Optional[bool]]
+    promql: NotRequired[Optional["PromqlOptions"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -28563,14 +28566,32 @@ class LiveLimits(TypedDict, total=False):
     permission_lag_s: NotRequired[float]
 
 
+class PromqlOptions(TypedDict, total=False):
+    "A PromQL live source's options for its query API."
+
+    path_prefix: NotRequired[str]
+    auth: NotRequired[Literal["bearer", "basic", "none"]]
+    tenant_header: NotRequired[str]
+    tenant_value: NotRequired[str]
+    enforced_matchers: NotRequired[list["Matcher"]]
+
+
+class Matcher(TypedDict, total=False):
+    "One label matcher a PromQL live source adds to every selector of every query."
+
+    label: Required[str]
+    op: NotRequired[Literal["=", "!=", "=~", "!~"]]
+    value: Required[str]
+
+
 class LiveSourceAddBody(TypedDict, total=False):
-    "Register a ClickHouse or Postgres database for live reads, or re-add one to change"
+    "Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for"
 
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     name: Required[str]
-    engine: NotRequired[Literal["clickhouse", "postgres"]]
+    engine: NotRequired[Literal["clickhouse", "postgres", "promql"]]
     credential_mode: NotRequired[Literal["service", "connected", "obo", "none"]]
     host: NotRequired[Optional[str]]
     port: NotRequired[Optional[int]]
@@ -28586,6 +28607,7 @@ class LiveSourceAddBody(TypedDict, total=False):
     value_columns: NotRequired[Optional[list[str]]]
     required_filters: NotRequired[Optional[dict[str, str]]]
     ad_hoc_sql: NotRequired[Optional[bool]]
+    promql: NotRequired[Optional["PromqlOptions"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -28620,6 +28642,7 @@ class LiveSourceRow(TypedDict, total=False):
     required_filters: NotRequired[Optional[dict[str, str]]]
     hop_grant_public_key: NotRequired[Optional[str]]
     hop_grant_issuer: NotRequired[Optional[str]]
+    promql: NotRequired[Optional["PromqlOptions"]]
     ad_hoc_sql_stored: NotRequired[Optional[bool]]
     ad_hoc_sql_off: NotRequired[Optional[Literal["deployment", "role"]]]
     pending: NotRequired[Optional["LivePendingSpec"]]
