@@ -3116,7 +3116,7 @@ def test_the_card_reads_statement_is_scoped_to_the_cards_and_the_window() -> Non
         "FROM loom.read_receipts WHERE",
         "org = {org:String} AND kind = {kind:String}",
         "(namespace, item_key) IN {cards:Array(Tuple(String, String))}",
-        "actor = {actor:String} AND user_id = '-'",
+        "actor = {actor:String} AND user_id = {no_user:String}",
         "person = '' AND empty(audience) AND bot = ''",
         "ts >= now() - toIntervalDay({days:UInt16})",
         "GROUP BY namespace, item_key LIMIT {n:UInt32}",
@@ -3127,6 +3127,7 @@ def test_the_card_reads_statement_is_scoped_to_the_cards_and_the_window() -> Non
         "kind": CATALOG_CARD,
         "cards": [("n", "source:chat"), ("m", "source:chat")],
         "actor": "alice",
+        "no_user": "-",
         "days": 30,
         "n": 2,
     }

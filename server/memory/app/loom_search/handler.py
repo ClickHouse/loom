@@ -166,10 +166,10 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         version = found[2].get("v") if found is not None else None
         if found is None or version not in _PAGE_VERSIONS:
             return _page_expired(input)
-        if version in parked.REFS_VERSIONS:
+        if version == parked.PAGE_VERSION_REFS:
             page = await parked.search_query_page(input, found)
             return page if page is not None else _page_expired(input)
-        if version in parked.RECENT_VERSIONS:
+        if version == parked.PAGE_VERSION_RECENT:
             page = await parked.search_query_recent_page(input, found)
             return page if page is not None else _page_expired(input)
         # The pages above run on their first call's stored arguments, which a setting
@@ -201,7 +201,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
 
 # The parked pages a `search.query` page reads: the memory leg's own, a cut reply's refs,
 # and a listing ordered by date.
-_PAGE_VERSIONS = frozenset({PAGE_VERSION, *parked.REFS_VERSIONS, *parked.RECENT_VERSIONS})
+_PAGE_VERSIONS = frozenset({PAGE_VERSION, parked.PAGE_VERSION_REFS, parked.PAGE_VERSION_RECENT})
 
 
 async def _listing(

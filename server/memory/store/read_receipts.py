@@ -222,7 +222,7 @@ async def card_reads(
         FROM loom.read_receipts
         WHERE org = {org:String} AND kind = {kind:String}
           AND (namespace, item_key) IN {cards:Array(Tuple(String, String))}
-          AND actor = {actor:String} AND user_id = '-'
+          AND actor = {actor:String} AND user_id = {no_user:String}
           AND person = '' AND empty(audience) AND bot = ''
           AND ts >= now() - toIntervalDay({days:UInt16})
         GROUP BY namespace, item_key
@@ -233,6 +233,7 @@ async def card_reads(
             "kind": kind,
             "cards": pairs,
             "actor": actor,
+            "no_user": SENTINEL,
             "days": days,
             "n": len(pairs),
         },

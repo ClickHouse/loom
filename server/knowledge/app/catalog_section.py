@@ -78,7 +78,6 @@ from server.knowledge.domain.catalog_card import (
     first_sentence,
     rung_text,
 )
-from server.knowledge.domain.catalog_usage import ReadKey
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.catalog import IndexEntry
@@ -172,7 +171,7 @@ class _Shown:
 
     card: RankedCard
     hit: CatalogSearchHit
-    read_key: ReadKey
+    read_key: catalog_usage.ReadKey
 
     @property
     def exact(self) -> bool:

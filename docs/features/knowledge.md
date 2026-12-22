@@ -2473,9 +2473,6 @@ leaves it as it is.
   and no source's name reaches a tool description.
 - During a rolling upgrade a replica of the previous release answers no `catalog`
   section, and its `knowledge.get` of a `catalog://` address answers `found: false`.
-  Its `search.query` refuses `catalog` in `sections` with 422, and answers a page of a
-  list whose call named `catalog` there `page_expired`, so the caller runs the search
-  again.
 
 ### A source's contract
 
