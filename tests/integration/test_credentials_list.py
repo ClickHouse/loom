@@ -5,16 +5,18 @@ caller gets, an org admin's without a restricted namespace hidden from it, equal
 org's in which that namespace holds nothing, and a namespace admin's to the namespaces it
 administers; changes outside a view that leave its answer as it was; each removal taking
 its row out of every list; the refusals for another org, the deployment and a role below
-admin; a page walk; and the age a value's token dates, with `credential_max_age_days`
-marking it overdue.
+admin; the deployment's values in force; a page walk; and the age a value's token dates,
+with `credential_max_age_days` marking it overdue.
 
-Not run here, as each needs the Postgres authority: a sign-in connection's row and its
-removal (`org.sso.delete`), a read-service connection's account row and its removal
-(`knowledge.source.worker_disconnect`)."""
+The Postgres authority's rows are listed in their own suites: a sign-in connection's with
+its removal (`org.sso.delete`) in test_org_oidc_connections_pg.py, and a read-service
+connection's account with its removal (`knowledge.source.worker_disconnect`) in
+test_worker_disconnect.py."""
 
 from __future__ import annotations
 
 import json
+import secrets
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -25,7 +27,7 @@ import pytest
 import pytest_asyncio
 from cryptography.fernet import Fernet
 
-from server.identity.domain.credentials import Cursor, encode_cursor
+from server.identity.domain.credentials import Cursor, credential_id, encode_cursor
 from tests.integration import _in_process
 from tests.integration._resources import unique_org
 
@@ -277,33 +279,76 @@ async def test_another_org_the_deployment_and_a_role_below_admin_are_refused(
         assert r.status_code == 403, (body, r.text[:300])
         assert "chat" not in r.text
     # A cursor names the list it pages, and pages no other.
-    stray = encode_cursor(Cursor(0, ("x",), "org", other))
+    stray = encode_cursor(Cursor("loom.knowledge_sources.credential_enc", ("x",), "org", other))
     r = await _post(served, _org_admin(mint_test_token, org), {"cursor": stray})
     assert r.status_code == 422, r.text[:300]
 
 
 async def test_a_platform_admin_lists_another_org_and_the_deployment(
-    served: Any, mint_test_token: Any
+    served: Any, mint_test_token: Any, ch_client: Any
 ) -> None:
-    org, ns = unique_org("cred-platform"), "support"
+    """Fails when the deployment list misses an org's row, the signing key in force or the
+    analysis service's secret, or lists a retired key, which no rotation would take off."""
+    org, ns, tag = unique_org("cred-platform"), "support", uuid.uuid4().hex[:8]
     await _source(org, ns, "chat")
     platform = mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"])
+    # Sealed under a key no root opens, so no process of the suite signs with either key or
+    # opens the secret; each is deleted at the end.
+    sealed, now = _sealed_days_ago(3), datetime.now(UTC)
+    live, retired, analysis = f"cred-live-{tag}", f"cred-retired-{tag}", 1 + secrets.randbelow(255)
+    seeded = (
+        ("loom.signing_keys", "kid", live),
+        ("loom.signing_keys", "kid", retired),
+        ("loom.analysis_secrets", "id", str(analysis)),
+    )
+    ids = {
+        value: credential_id(f"{table}.{'sealed' if key == 'id' else 'sealed_key'}", (value,))
+        for table, key, value in seeded
+    }
+    ch_client.insert(
+        "loom.signing_keys",
+        [
+            [live, "RS256", sealed, now, now + timedelta(days=3650), None],
+            [retired, "RS256", sealed, now, now - timedelta(days=1), now],
+        ],
+        column_names=["kid", "algorithm", "sealed_key", "created_at", "activate_at", "retired_at"],
+    )
+    ch_client.insert(
+        "loom.analysis_secrets",
+        [[analysis, sealed, 2**62]],
+        column_names=["id", "sealed", "version"],
+    )
+    try:
+        mine = await _listed(served, platform, {"org": org})
+        assert _sources_of(mine) == [(ns, "chat")]
 
-    mine = await _listed(served, platform, {"org": org})
-    assert _sources_of(mine) == [(ns, "chat")]
-
-    # The deployment list walks every org's rows; this org's is among them.
-    seen: list[dict[str, Any]] = []
-    cursor = None
-    while True:
-        page = await _listed(
-            served, platform, {"scope": "deployment", "limit": 500, "cursor": cursor}
-        )
-        seen += page["credentials"]
-        cursor = page["next_cursor"]
-        if cursor is None or any(c["org"] == org for c in seen):
-            break
+        # The deployment list walks the deployment's values (the signing keys first, the
+        # analysis secret after every org's sealed sources) and every org's rows.
+        seen: list[dict[str, Any]] = []
+        cursor = None
+        while True:
+            page = await _listed(
+                served, platform, {"scope": "deployment", "limit": 500, "cursor": cursor}
+            )
+            seen += page["credentials"]
+            cursor = page["next_cursor"]
+            if cursor is None or any(c["credential_id"] == ids[str(analysis)] for c in seen):
+                break
+    finally:
+        for table, key, value in seeded:
+            ch_client.command(
+                f"DELETE FROM {table} WHERE toString({key}) = {{v:String}}",
+                parameters={"v": value},
+            )
     assert [(c["org"], c["namespace"]) for c in seen if c["org"] == org] == [(org, ns)]
+    by_id = {c["credential_id"]: c for c in seen}
+    key, secret = by_id[ids[live]], by_id[ids[str(analysis)]]
+    assert (key["kind"], key["owner_scope"], key["org"]) == ("signing_key", "deployment", "")
+    assert _uses(key) == [("", "token_signing", "")]
+    assert key["age_days"] == 3 and key["root"] == "none" and key["held_by"] == "loom"
+    assert (secret["kind"], _uses(secret)) == ("service_secret", [("", "analysis", "")])
+    assert ids[retired] not in by_id
+    assert sealed[:12] not in json.dumps(seen)
 
 
 async def test_a_page_walk_visits_the_rows_one_listing_returns(
@@ -536,7 +581,8 @@ async def _tracker(org: str, name: str, namespaces: dict[str, bool], *, mapping:
             },
             created_by="ana@example.com",
             mapping_json=mapping,
-        )
+        ),
+        password=f"tracker-{PLAIN}",
     )
     await registry.refresh_db_sources(force=True)
 
@@ -683,6 +729,8 @@ async def test_each_kind_is_listed_by_age_or_by_reference_and_never_by_value(
         assert served_row["age_days"] is None and served_row["root"] is None
     assert not any(c["owner"] == WORKER for c in rows)
     [link] = [c for c in rows if c["kind"] == "read_service_connection"]
+    # An operator's record, owned by the collection of the source that names it.
+    assert (link["owner_scope"], link["namespace"], link["owner"]) == ("namespace", ops, "")
     assert link["reference"]["worker_id"] == str(worker_id)
     assert link["reference"]["connection_id"] == str(connection)
     assert link["reference"]["generation"] == 3
@@ -711,7 +759,9 @@ class _Restricted:
     and ordinary N (with TN). S, R's source, alone uses K1; bot B (key K2) holds a role on
     R and N; Q's connected account K3 feeds a source in each of R and N; K4, Una's
     connected account, feeds none; the sync-worker profile P1 serves only R's source W;
-    the tracker source Tq feeds TR and TN. A twin holds nothing in R."""
+    R's source M reads through a read-service connection with no account row; the tracker
+    source Tq feeds TR and TN. Pat consented to B on R and N, and Ray on R alone. A twin
+    holds nothing in R, and Pat's consent there names N alone."""
 
     org: str
     bot: str
@@ -723,6 +773,8 @@ class _Restricted:
     TN = "tracker-n"
     Q = "quinn@example.com"
     UNA = "una@example.com"
+    PAT = "pat@example.com"
+    RAY = "ray@example.com"
     R_ADMIN = "ro@example.com"  # an admin of R and TR by a direct grant, and of nothing else
     GRANTED = "granted@example.com"  # an org admin with a direct admin grant on R and TR
 
@@ -753,12 +805,27 @@ async def _restricted(
         await _source(org, w.R, "plans")
         q_r = await _connected_source(org, w.R, "q-plans", w.Q, stored["k3_id"])
         await _assigned(org, w.R, "wiki", digest=DIGEST, source_id=stored["p1"])
+        await _worker_source(org, w.R, "mirror", connection=uuid.UUID(stored["m"]))
     await _tracker(org, "tq", {w.TN: False} if twin else {w.TR: True, w.TN: False})
     bot = f"b{uuid.uuid4().hex[:8]}"
     await _bot(
         client, mint, org, bot, [f"{w.N}=viewer"] if twin else [f"{w.R}=writer", f"{w.N}=viewer"]
     )
+    await _consent(org, bot, w.PAT, [w.N] if twin else [w.R, w.N])
+    if not twin:
+        await _consent(org, bot, w.RAY, [w.R])
     return _Restricted(org, bot, q_r)
+
+
+async def _consent(org: str, bot: str, person: str, namespaces: list[str]) -> None:
+    """`person`'s live consent to `bot` on `namespaces`, as an approval records it."""
+    from server.auth import consent
+
+    seen = consent.Seen()
+    await consent.record(
+        org, bot, person, roles=[(ns, "viewer") for ns in namespaces], days=30, seen=seen
+    )
+    assert seen.landed
 
 
 @pytest_asyncio.fixture
@@ -769,6 +836,7 @@ async def stored() -> dict[str, str]:
         "k3_id": _connection_id(),
         "k4_id": _connection_id(),
         "p1": str(uuid.uuid4()),
+        "m": str(uuid.uuid4()),
     }
 
 
@@ -793,8 +861,9 @@ async def test_an_org_admin_sees_what_a_twin_org_without_the_restricted_namespac
     served: Any, mint_test_token: Any, ch_client: Any, stored: dict[str, str]
 ) -> None:
     """Fails when an org admin without R's grant is listed K1, a use in R or TR, a bot's role
-    on R or the profile serving R, or when its answer differs from a twin org's in which R
-    holds nothing, or when a page walk visits other rows."""
+    on R, the profile serving R, R's read-service connection or Ray's consent on R, or when
+    its answer differs from a twin org's in which R holds nothing, or when a page walk
+    visits other rows."""
     w = await _restricted(served, mint_test_token, ch_client, "cred-cut", stored=stored)
     twin = await _restricted(
         served, mint_test_token, ch_client, "cred-twin", twin=True, stored=stored
@@ -808,10 +877,12 @@ async def test_an_org_admin_sees_what_a_twin_org_without_the_restricted_namespac
     assert _uses(cut[("connected_account", w.UNA)]) == []
     assert _uses(cut[("tracker_source", "tq")]) == [(w.TN, "tq", "")]
     assert _uses(cut[("bot_key", w.bot)]) == [(w.N, w.bot, "viewer")]
-    assert ("source", "plans") not in cut
+    assert _uses(cut[("delegation", w.PAT)]) == [(w.N, w.bot, "")]
+    assert ("source", "plans") not in cut and ("delegation", w.RAY) not in cut
     assert not any(c["reference"] and c["reference"]["worker_subject"] for c in mine["credentials"])
+    assert not any(c["kind"] == "read_service_connection" for c in mine["credentials"])
     body = json.dumps(mine)
-    for hidden in (w.R, w.TR, "plans", "q-plans", "wiki", WORKER):
+    for hidden in (w.R, w.TR, "plans", "q-plans", "wiki", WORKER, w.RAY, stored["m"]):
         assert hidden not in body
     assert _shape(mine, w.bot) == _shape(theirs, twin.bot)
     _never_empty_holders(mine)
@@ -920,6 +991,10 @@ async def test_each_reader_gets_its_own_cut_of_the_restricted_fixture(
     assert _uses(cut[("connected_account", w.Q)]) == [(w.R, "q-plans", "")]
     assert _uses(cut[("tracker_source", "tq")]) == [(w.TR, "tq", "")]
     assert cut[("source", "wiki")]["reference"]["worker_subject"] == WORKER
+    link = cut[("read_service_connection", "")]
+    assert (link["namespace"], link["reference"]["connection_id"]) == (w.R, stored["m"])
+    assert _uses(cut[("delegation", w.PAT)]) == [(w.R, w.bot, "")]
+    assert _uses(cut[("delegation", w.RAY)]) == [(w.R, w.bot, "")]
     assert not any(c["kind"] == "bot_key" for c in theirs["credentials"])
     assert ("connected_account", w.UNA) not in cut
     assert w.N not in json.dumps(theirs) and w.TN not in json.dumps(theirs)
@@ -937,7 +1012,7 @@ async def test_each_reader_gets_its_own_cut_of_the_restricted_fixture(
         (w.N, w.bot, "viewer"),
         (w.R, w.bot, "writer"),
     ]
-    assert ("source", "plans") not in seen
+    assert ("source", "plans") not in seen and ("delegation", w.RAY) not in seen
 
     # An org admin with a direct grant on R reaches R's rows.
     reach = mint_test_token(
@@ -948,7 +1023,7 @@ async def test_each_reader_gets_its_own_cut_of_the_restricted_fixture(
         is_service_account=False,
     )
     reached = _cut(await _listed(served, reach))
-    assert ("source", "plans") in reached
+    assert ("source", "plans") in reached and ("delegation", w.RAY) in reached
     assert (w.R, "q-plans", "") in _uses(reached[("connected_account", w.Q)])
     assert (w.TR, "tq", "") in _uses(reached[("tracker_source", "tq")])
 
@@ -971,15 +1046,17 @@ async def test_each_reader_gets_its_own_cut_of_the_restricted_fixture(
     blind = await _listed(served, _org_admin(mint_test_token, w.org))
     assert all(c["owner_scope"] != "namespace" for c in blind["credentials"])
     assert all(c["uses"] == [] and c["scope"] == [] for c in blind["credentials"])
+    assert all(c["kind"] != "delegation" for c in blind["credentials"])
 
 
 async def test_each_removal_takes_its_row_out_of_every_list(
-    served: Any, mint_test_token: Any, ch_client: Any
+    served: Any, mint_test_token: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a removed source, repository, tracker source, query-history registration,
-    disabled bot or revoked owner's account stays in any caller's list, or when the
-    removed registry row still holds its sealed value."""
+    disabled bot, disconnected account or revoked owner's account stays in any caller's
+    list, or when the removed registry row still holds its sealed value."""
     from server.code.app.index import repo_registry
+    from server.knowledge.app import connected_accounts
     from server.knowledge.store import query_history
 
     org, tag = unique_org("cred-gone"), uuid.uuid4().hex[:6]
@@ -1003,13 +1080,14 @@ async def test_each_removal_takes_its_row_out_of_every_list(
     )
     bot = f"b{uuid.uuid4().hex[:8]}"
     await _bot(served, mint_test_token, org, bot, [f"{ns}=viewer"])
-    departed = f"una-{tag}@example.com"
-    await _account(
-        org,
-        departed,
-        _connection_id(),
-        enc=_sealed_back("connected_accounts.credential", "k4", days=0),
-    )
+    departed, leaving = f"una-{tag}@example.com", f"lee-{tag}@example.com"
+    for owner in (departed, leaving):
+        await _account(
+            org,
+            owner,
+            _connection_id(),
+            enc=_sealed_back("connected_accounts.credential", "k4", days=0),
+        )
 
     ns_admin = mint_test_token(
         org=org, namespaces=[ns, tn], roles=["admin"], subject="na@example.com"
@@ -1030,6 +1108,7 @@ async def test_each_removal_takes_its_row_out_of_every_list(
         ("repository", f"acme/cred-{tag}"),
         ("bot_key", bot),
         ("connected_account", departed),
+        ("connected_account", leaving),
     }
     seen: set[tuple[str, str]] = set()
     for bearer, body in callers.values():
@@ -1050,6 +1129,13 @@ async def test_each_removal_takes_its_row_out_of_every_list(
     await _admin_call(
         served, mint_test_token, org, "revoke_subject", {"org": org, "subject": departed}
     )
+
+    # `connection.disconnect`'s removal, for its owner; no provider is called from a test.
+    async def no_provider(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(connected_accounts, "_revoke", no_provider)
+    await connected_accounts.disconnect(org, leaving, "notion")
 
     for who, (bearer, body) in callers.items():
         answer = await _listed(served, bearer, body)
@@ -1083,7 +1169,8 @@ async def test_each_removal_takes_its_row_out_of_every_list(
         parameters={"org": org},
     )
 
-    # The removed registry rows hold no sealed value.
+    # The removed registry rows hold no sealed value. A removal's detached namespace
+    # erasure may already have deleted the row, which leaves no value either.
     found = await query_history.find(org, ns, "warehouse")
     assert found is not None and found["password_enc"] == ""
     for table, column, key, name in (
@@ -1091,9 +1178,9 @@ async def test_each_removal_takes_its_row_out_of_every_list(
         ("loom.qa_sources", "password_enc", "name", "tq"),
         ("loom.code_repos", "github_token_enc", "namespace", code),
     ):
-        [[value]] = ch_client.query(
+        rows = ch_client.query(
             f"SELECT {column} FROM {table} FINAL WHERE org = {{org:String}} "
             f"AND {key} = {{name:String}}",
             parameters={"org": org, "name": name},
         ).result_rows
-        assert value == "", table
+        assert rows in ([], [("",)]), table

@@ -1,6 +1,5 @@
 """The credential inventory's reads: one keyset-paged statement per sealed-column entry,
-on ClickHouse or, for an entry the Postgres authority holds, on Postgres; and the org's
-live delegations.
+on ClickHouse or, for an entry the Postgres authority holds, on Postgres.
 
 Every table and column identifier comes from `server.core.sealed_columns`, never from a
 caller. A row carries its value's 12-character head, which dates it, and, when asked, the
@@ -18,7 +17,6 @@ from server.core.repo_base import _CHClient, _default_client
 from server.core.sealed_columns import STORED, STORED_PG, SealedColumn
 from server.core.secrets_at_rest import HEAD_CHARS
 
-CONSENTS: Final = "loom.delegation_consents"
 # The entries a credential lives in, in the order a page walks them.
 _LISTED: Final = tuple(c for c in STORED if c.listed)
 _LISTED_PG: Final = tuple(c for c in STORED_PG if c.listed)
@@ -49,10 +47,11 @@ def _named(column: str, alias: str, *, none: str = "''") -> str:
 
 
 def _fixed_filters(entry: SealedColumn) -> list[str]:
-    """The entry's own filter, and for a table whose removal clears the value, its live rows
-    alone: a removed row that still holds one (a build's removal before the clearing) is no
-    credential, and the reseal, which reads every row, clears it."""
-    return [f for f in (entry.where, "active" if entry.clear_retired else "") if f]
+    """The entry's own filter, its rows in force, and for a table whose removal clears the
+    value, its live rows alone: a removed row that still holds one (a build's removal before
+    the clearing) is no credential, and the reseal, which reads every row, clears it."""
+    live = "active" if entry.clear_retired else ""
+    return [f for f in (entry.where, entry.in_force, live) if f]
 
 
 def _ch_statement(
@@ -173,15 +172,3 @@ async def entry_page(
     for row in rows:
         row["key"] = tuple(str(row.pop(f"k{i}")) for i in range(len(entry.key)))
     return rows
-
-
-async def live_consents(org: str | None, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
-    """The live delegations of `org` (every org's with None): not revoked and not expired,
-    in key order."""
-    by_org = "org = {org:String} AND " if org is not None else ""
-    return await (ch or _default_client()).query_all(
-        "SELECT org, bot_id, person_id, consent_id, ns_roles, granted_at "
-        f"FROM {CONSENTS} FINAL WHERE {by_org}revoked = 0 AND expires_at > now64(3) "
-        "ORDER BY org, bot_id, person_id, consent_id",
-        params={"org": org} if org is not None else {},
-    )

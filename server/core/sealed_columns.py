@@ -36,7 +36,7 @@ CredentialKind = Literal[
 # The scope a credential was created in: a namespace, the org, or the deployment.
 OwnerScope = Literal["namespace", "org", "deployment"]
 # What a credential that no source, repository or bot uses serves.
-Serves = Literal["", "sign_in", "assistant", "analysis", "model_provider", "token_signing"]
+Serves = Literal["", "sign_in", "analysis", "model_provider", "token_signing"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +50,9 @@ class SealedColumn:
     key: tuple[str, ...]  # the columns that name one row, in the table's sort order
     path: tuple[str, ...] = ()  # the JSON path inside the column; () is the column itself
     where: str = ""  # a fixed filter over constants, in the store's SQL
+    # A fixed filter naming the rows whose value serves now, which the inventory lists and
+    # counts alone; the reseal reads past it, since a value kept for no use is still sealed.
+    in_force: str = ""
     kind: CredentialKind | None = None
     owner_scope: OwnerScope = "org"
     namespace: str = ""  # the column of the owning namespace (owner scope `namespace`)
@@ -70,6 +73,19 @@ class SealedColumn:
     why_unlisted: str = ""  # required when `listed` is false
 
 
+# Each save of the model configuration writes a row of its own and leaves the last one as
+# it was: the one in force is the greatest version among the committed rows
+# (`server.insights.domain.provider_setup.committed_configuration`).
+_COMMITTED: Final = "state IN ('active', 'environment')"
+_COMMITTED_CH: Final = (
+    f"{_COMMITTED} AND version = "
+    f"(SELECT max(version) FROM loom.provider_configuration FINAL WHERE {_COMMITTED})"
+)
+_COMMITTED_PG: Final = (
+    f"{_COMMITTED} AND version = "
+    f"(SELECT max(version) FROM loom.provider_configuration WHERE {_COMMITTED})"
+)
+
 # Each table holds its values in a ReplacingMergeTree(version): a row written at a higher
 # version replaces the one read. Kid `default` holds the root's own record, which `loom
 # signing-key record-root` writes. Under the Postgres authority a table `STORED_PG` lists is
@@ -81,6 +97,8 @@ STORED: Final[tuple[SealedColumn, ...]] = (
         "signing_key",
         ("kid",),
         where="kid != 'default'",
+        # A retired key signs nothing more, and its row keeps the sealed value.
+        in_force="retired_at IS NULL",
         kind="signing_key",
         owner_scope="deployment",
         serves="token_signing",
@@ -208,6 +226,7 @@ STORED: Final[tuple[SealedColumn, ...]] = (
         "envelope",
         "model-provider-configuration",
         ("config_id",),
+        in_force=_COMMITTED_CH,
         kind="model_provider",
         owner_scope="deployment",
         serves="model_provider",
@@ -259,9 +278,8 @@ STORED: Final[tuple[SealedColumn, ...]] = (
         "sealed",
         "assistant.service",
         ("id",),
-        kind="service_secret",
-        owner_scope="deployment",
-        serves="assistant",
+        listed=False,
+        why_unlisted="a retired assistant's provisioning, kept sealed and read by nothing",
     ),
     # A live session's identity-provider refresh token. Sign-in state's sealed copies (a
     # code, a device grant, an approval or link in flight, in Keeper or under the Postgres
@@ -287,6 +305,8 @@ STORED_PG: Final[tuple[SealedColumn, ...]] = (
         "signing_key",
         ("kid",),
         where="kid <> 'default'",
+        # A retired key signs nothing more, and its row keeps the sealed value.
+        in_force="retired_at IS NULL",
         kind="signing_key",
         owner_scope="deployment",
         serves="token_signing",
@@ -320,6 +340,7 @@ STORED_PG: Final[tuple[SealedColumn, ...]] = (
         "envelope",
         "model-provider-configuration",
         ("config_id",),
+        in_force=_COMMITTED_PG,
         kind="model_provider",
         owner_scope="deployment",
         serves="model_provider",

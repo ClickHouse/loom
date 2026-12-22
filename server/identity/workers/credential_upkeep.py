@@ -5,8 +5,9 @@
 A credential's age is the one `credentials.list` shows, by the same rule
 (`server.identity.domain.credentials.age_start`): from the column the registry names (a
 connected account's connection time), else from its sealed value's own header, which a
-reseal keeps; a delegation's from its consent. Every org is read, each entry keyset-paged
-on its key; no value is read and no row is written.
+reseal keeps; a delegation's from its consent. Every org is read, each entry's rows in
+force keyset-paged on its key, and each org's live consents through the consent store; no
+value is read and no row is written.
 """
 
 from __future__ import annotations
@@ -16,9 +17,9 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Final
 
-from server.core.ch import set_query_tag
+from server.auth import consent
 from server.core.datetimes import utc_now
-from server.identity.domain.credentials import age_days, age_start, overdue, stored_time
+from server.identity.domain.credentials import age_days, age_start, overdue
 from server.identity.store import credentials as store
 from server.observability import credential_age
 from server.settings import settings
@@ -36,7 +37,6 @@ class PassResult:
 
 async def run_pass() -> PassResult:
     with record_pass(WORKER):
-        set_query_tag(f"worker.{WORKER}")
         max_age = int(settings.credential_max_age_days)
         now = utc_now()
         counts: Counter[str] = Counter(
@@ -57,10 +57,18 @@ async def run_pass() -> PassResult:
                     if len(page) < _PAGE:
                         break
                     after = page[-1]["key"]
-            consents = await store.live_consents(None)
-            counted += len(consents)
-            counts["delegation"] += sum(
-                overdue(age_days(stored_time(r["granted_at"]), now), max_age) for r in consents
-            )
+            for org in await consent.live_orgs():
+                at = ("", "", "")
+                while True:
+                    found, more = await consent.listing(
+                        org, persons=None, view=None, after=at, limit=_PAGE
+                    )
+                    counted += len(found)
+                    counts["delegation"] += sum(
+                        overdue(age_days(c.granted_at, now), max_age) for c in found
+                    )
+                    if not more:
+                        break
+                    at = (found[-1].bot, found[-1].person, found[-1].consent_id)
         credential_age.set_overdue(counts, at=time.monotonic())
         return PassResult(counted=counted, overdue=sum(counts.values()))

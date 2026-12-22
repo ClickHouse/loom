@@ -16486,7 +16486,6 @@ class CredentialUse(TypedDict, total=False):
             "bot_role",
             "bot",
             "sign_in",
-            "assistant",
             "analysis",
             "model_provider",
             "token_signing",

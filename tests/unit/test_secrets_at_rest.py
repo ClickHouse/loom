@@ -141,7 +141,7 @@ def test_the_root_is_the_first_whose_key_verifies_and_nothing_is_decrypted(
 ) -> None:
     """Fails when a value under the previous root reads as the current one, a foreign value
     reads as opening, or telling the root decrypts the value."""
-    from server.core.secrets_at_rest import sealed_root
+    from server.core.secrets_at_rest import root_keys, sealed_root
 
     monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
     monkeypatch.setattr(settings, "jwt_secret_previous", "")
@@ -157,6 +157,10 @@ def test_the_root_is_the_first_whose_key_verifies_and_nothing_is_decrypted(
     assert sealed_root("code_repos.token", new) == "jwt"
     assert sealed_root("code_repos.token", old) == "jwt_previous"
     assert sealed_root("qa_sources.password", new) == "none"  # another purpose's key
+    # The keys derived once for many values answer the same.
+    keys = root_keys("code_repos.token")
+    assert [root for root, _ in keys] == ["jwt", "jwt_previous"]
+    assert (sealed_root("", new, keys), sealed_root("", old, keys)) == ("jwt", "jwt_previous")
     monkeypatch.setattr(settings, "jwt_secret_previous", "")
     assert sealed_root("code_repos.token", old) == "none"
 

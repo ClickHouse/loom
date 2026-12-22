@@ -1414,7 +1414,8 @@ First step: open Users → Credentials with Overdue only, or run `loom call cred
 overdue_only:=true` as an org admin (`scope=deployment` as a platform admin for every org).
 Each overdue row names its kind, owner and holder, and how its value goes. Replace each
 value through its holder (for example `knowledge.source.rotate` or `live.source.rotate`),
-or have its owner reconnect a connected account. The mark clears at the next hourly count.
+have its owner reconnect a connected account, or rotate a signing key or save the model
+configuration again, which retires the old value. The mark clears at the next hourly count.
 Set `credential_max_age_days` to 0 to turn the mark and the alert off.
 
 ## LoomUpstreamThrottled

@@ -59,6 +59,9 @@ export function Credentials({ org, whoami }: { org: string; whoami: WhoAmI | nul
           if (!live()) return;
           setData(out);
           setMaxAge(out.max_age_days);
+          // With no age limit nothing is overdue, and the control goes: so does its filter,
+          // which reads page one again.
+          if (out.max_age_days === 0) setOverdueOnly(false);
         },
         (e: unknown) => {
           if (!live()) return;

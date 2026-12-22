@@ -38915,8 +38915,6 @@ pub enum CredentialUseKind {
     Bot,
     #[serde(rename = "sign_in")]
     SignIn,
-    #[serde(rename = "assistant")]
-    Assistant,
     #[serde(rename = "analysis")]
     Analysis,
     #[serde(rename = "model_provider")]

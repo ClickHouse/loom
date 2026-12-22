@@ -250,9 +250,10 @@ ORDER BY connection_id LIMIT $3
 """
 
 # The active accounts of one org, or of every org with a null org: the credential
-# inventory's read-service connections, keyed as the primary key orders them.
+# inventory's read-service connections, paged as the primary key orders them.
 _ACTIVE_ACCOUNTS = """
-SELECT org, subject, worker_id::text AS worker_id, connection_id::text AS connection_id, generation
+SELECT org, namespace, subject, worker_id::text AS worker_id,
+       connection_id::text AS connection_id, generation
 FROM loom.mcp_worker_accounts
 WHERE active AND ($1::text IS NULL OR org = $1)
   AND ($2::text IS NULL OR (org, connection_id) > ($2, $3::uuid))
@@ -529,8 +530,8 @@ async def accounts_of_org(
 
 async def active_accounts(org: str | None) -> list[dict[str, object]]:
     """Every active account of `org`, or of every org with None, in (org, connection)
-    order, read a page at a time: each one's org, owner, worker, connection and
-    generation."""
+    order, read a page at a time: each one's org, collection, owner, worker, connection
+    and generation."""
     if org is not None and pg.unstorable(org):
         return []
     out: list[dict[str, object]] = []

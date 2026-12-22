@@ -5485,8 +5485,8 @@ export interface FeedReference {
 }
 
 export interface CredentialUse {
-  /** source, repository, registration, query_history_registration, tracker_namespace, bot_role, bot, or what a deployment value serves (sign_in, assistant, analysis, */
-  kind: "source" | "repository" | "registration" | "query_history_registration" | "tracker_namespace" | "bot_role" | "bot" | "sign_in" | "assistant" | "analysis" | "model_provider" | "token_signing" | "audit_journal";
+  /** source, repository, registration, query_history_registration, tracker_namespace, bot_role, bot, or what a deployment value serves (sign_in, analysis, model_prov */
+  kind: "source" | "repository" | "registration" | "query_history_registration" | "tracker_namespace" | "bot_role" | "bot" | "sign_in" | "analysis" | "model_provider" | "token_signing" | "audit_journal";
   /** Its namespace; empty for a use of the org. */
   namespace?: string;
   /** The holder's name: a source, repository, registration or bot. */

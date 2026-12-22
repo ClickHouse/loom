@@ -122,6 +122,21 @@ describe("Users → Credentials", () => {
     await waitFor(() => expect(list.mock.calls.at(-1)?.[1]).toMatchObject({ overdue_only: true }));
   });
 
+  // Fails when the age limit goes while Overdue only is ticked and its filter stays on,
+  // hidden, leaving an empty list.
+  it("clears Overdue only once the age limit goes", async () => {
+    list.mockResolvedValueOnce(answer([row("a")], { max_age_days: 30 }));
+    list.mockResolvedValueOnce(answer([]));
+    list.mockResolvedValue(answer([row("a")]));
+    render(<Credentials org="acme" whoami={who(["org_admin"])} />);
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Overdue only" }));
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+    expect(list.mock.calls[1][1]).toMatchObject({ overdue_only: true });
+    expect(list.mock.calls[2][1]).toMatchObject({ overdue_only: false });
+    expect(await screen.findByText("ana@example.com")).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "Overdue only" })).toBeNull();
+  });
+
   // Fails when Load more drops the cursor or replaces the rows it adds to.
   it("loads the next page on its cursor", async () => {
     list.mockResolvedValueOnce(answer([row("a")], { next_cursor: "next-1" }));

@@ -1,7 +1,7 @@
 """The sealed-column registry (`server/core/sealed_columns.py`): every entry says what it is,
 or why it is no credential, and names only columns its table has, on ClickHouse
 (schemas/schema.sql) and, for a Postgres entry or one the Postgres authority holds, in
-schemas/pg_migrations."""
+schemas/pg_migrations; and a value kept for no use is resealed but never listed."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.core.sealed_columns import REMOVAL_BY_KIND, STORED, STORED_PG, SealedColumn
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.schema_ddl import column_names
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -100,9 +101,98 @@ def test_a_retired_row_is_never_read_as_a_credential() -> None:
 
 
 def test_a_postgres_head_entry_carries_no_clickhouse_filter() -> None:
-    """A `pg_head` entry is read on Postgres with its ClickHouse entry's `where`, so it may
+    """A `pg_head` entry is read on Postgres with its ClickHouse entry's filters, so it may
     hold none: a ClickHouse filter would reach Postgres as its SQL."""
-    assert [_label(e) for e in STORED if e.pg_head and e.where] == []
+    assert [_label(e) for e in STORED if e.pg_head and (e.where or e.in_force)] == []
+
+
+def test_a_value_kept_for_no_use_is_out_of_the_inventory_alone() -> None:
+    """A retired signing key and a replaced model configuration keep their sealed value: the
+    inventory and its hourly count read the rows in force alone, so a rotation clears an
+    overdue mark, while the reseal reads every row."""
+    from server.identity.store import credentials as store
+
+    held = [e for e in (*STORED, *STORED_PG) if e.in_force]
+    assert {e.table for e in held} == {"loom.signing_keys", "loom.provider_configuration"}
+    for entry in held:
+        statement = store._pg_statement if entry in STORED_PG else store._ch_statement
+        assert entry.in_force in statement(entry, org=False, after=False, values=False)
+
+
+async def test_the_reseal_reads_past_the_rows_in_force(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the reseal skips a retired key or a replaced configuration, which would
+    leave it sealed under a root the deployment is retiring."""
+    from server.cli import secrets as cli
+    from server.core import pg
+
+    sent: list[str] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+            sent.append(sql)
+            return []
+
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+            return None
+
+        async def insert(self, table: str, rows: list[Any], settings: Any = None) -> None:
+            raise AssertionError("a dry run writes nothing")
+
+    async def by_rows(table: str, *_: Any, **__: Any) -> tuple[int, list[str]] | None:
+        # The tables resealed row by row under their own leases are other tests' to read.
+        return None if table in {e.table for e in STORED if e.in_force} else (0, [])
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(cli, "_reseal_registry", by_rows)
+    await cli.reseal_all(_CH(), dry_run=True)  # type: ignore[arg-type]
+    for entry in (e for e in STORED if e.in_force):
+        read = [q for q in sent if f"FROM {entry.table} FINAL WHERE {entry.column} != ''" in q]
+        assert read and not any(entry.in_force in q for q in read), _label(entry)
+
+    filters: list[str] = []
+
+    async def reseal_table(
+        table: str, keys: Any, column: str, path: Any, purpose: str, where: str, dry: bool
+    ) -> tuple[int, list[str]]:
+        filters.append(where)
+        return 0, []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(cli, "_reseal_pg_table", reseal_table)
+    await cli.reseal_postgres(dry_run=True)
+    assert filters and not any(e.in_force in f for e in STORED_PG if e.in_force for f in filters)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_the_deployment_entries_list_the_values_in_force() -> None:
+    """On the real statements: the signing key in force and not the retired one, and of two
+    saves of the model configuration the committed one, not the replaced or pending save."""
+    from server.identity.store import credentials as store
+
+    head = "gAAAAABpAAAA" + "x" * 20
+    local = LocalCH(
+        ddl("signing_keys"),
+        ddl("provider_configuration"),
+        "INSERT INTO loom.signing_keys (kid, algorithm, sealed_key, activate_at, retired_at) "
+        f"VALUES ('k-new', 'RS256', '{head}', '2026-01-01 00:00:00', NULL), "
+        f"('k-old', 'RS256', '{head}', '2025-01-01 00:00:00', '2026-01-01 00:00:00'), "
+        f"('default', 'HS256', '{head}', '2025-01-01 00:00:00', NULL)",
+        "INSERT INTO loom.provider_configuration (config_id, state, envelope, version) VALUES "
+        f"('00000000-0000-4000-8000-000000000001', 'active', '{head}', 1), "
+        f"('00000000-0000-4000-8000-000000000002', 'active', '{head}', 2), "
+        f"('00000000-0000-4000-8000-000000000003', 'queued', '{head}', 3)",
+    )
+    found = {}
+    for entry in STORED:
+        if entry.listed and entry.kind in ("signing_key", "model_provider"):
+            page = await store.entry_page(
+                store.Source(entry, False), org=None, after=None, limit=10, ch=local
+            )
+            found[entry.kind] = [r["key"] for r in page]
+    assert found == {
+        "signing_key": [("k-new",)],
+        "model_provider": [("00000000-0000-4000-8000-000000000002",)],
+    }
 
 
 def test_each_kind_has_one_removal_sentence() -> None:

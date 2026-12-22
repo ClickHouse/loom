@@ -67,6 +67,14 @@ BOT = row(
     uses=(Use("bot_role", "r", "b", role="writer"), Use("bot_role", "n", "b", role="viewer")),
 )
 UNUSED = row(kind="connected_account", owner_scope="org", namespace="")
+# Consents of bot b: on r alone, and on r and n.
+CONSENT_R = row(kind="delegation", owner_scope="org", namespace="", uses=(Use("bot", "r", "b"),))
+CONSENT_RN = row(
+    kind="delegation",
+    owner_scope="org",
+    namespace="",
+    uses=(Use("bot", "r", "b"), Use("bot", "n", "b")),
+)
 
 
 @pytest.mark.parametrize(
@@ -89,6 +97,13 @@ UNUSED = row(kind="connected_account", owner_scope="org", namespace="")
         (BOT, NS_ADMIN, False),  # never to a namespace admin, whatever its roles name
         (IN_N, UNTOLD, False),
         (UNUSED, UNTOLD, True),
+        # A consent reaches a reader through its namespaces alone.
+        (CONSENT_R, ORG_ADMIN, False),  # r is hidden from it
+        (CONSENT_RN, ORG_ADMIN, True),
+        (CONSENT_R, PLATFORM, True),
+        (CONSENT_R, NS_ADMIN, False),
+        (CONSENT_RN, NS_ADMIN, True),
+        (CONSENT_RN, UNTOLD, False),
     ],
 )
 def test_who_a_row_is_listed_to(credential: Row, view: View, shown: bool) -> None:

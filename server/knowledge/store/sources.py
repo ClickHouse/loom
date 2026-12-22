@@ -666,12 +666,7 @@ async def connected_sources(
 async def all_active_sources(*, ch: _CHClient | None = None) -> list[KnowledgeSource]:
     """Every active source of every org, in (org, namespace, name) order: the sync
     worker's work list."""
-    if pg.enabled():
-        return [_source(r) for r in await pg_sources.rows("active")]
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE active ORDER BY org, namespace, name"
-    )
-    return [_source(r) for r in rows]
+    return await active_sources_of(None, ch=ch)
 
 
 async def active_sources_of(
@@ -2998,6 +2993,7 @@ __all__ = [
     "SubjectSource",
     "TABLE",
     "active_count",
+    "active_sources_of",
     "all_active_sources",
     "assigned_across",
     "assigned_copies",

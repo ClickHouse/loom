@@ -18,11 +18,11 @@ other settings also moves.
   source's secret, a repository's token, a live registration's credential, a query-history
   registration's password, a connected account's token, a tracker source's password, an
   org's sign-in connection secret, and the deployment's signing keys, model-provider
-  configuration and service secrets.
+  configuration and analysis service secrets.
 - **References.** A source synced through a sync-worker profile names that profile on its
   own row, by worker subject and profile digest; a profile has no row of its own. Each
   read-service connection has a row naming its worker, connection and generation, with the
-  sources that read through it. The operator's secret store keeps both values, so a
+  sources of its collection that read through it. The operator's secret store keeps both values, so a
   reference row has no age.
 - **Bot keys and delegations.** Each active bot's key, of which Loom keeps only the public
   half, and each live delegation a person gave a bot.
@@ -32,31 +32,38 @@ other settings also moves.
 
 A sealed value the reseal walks but that is no credential (a crawl's checked claim, an
 account's address, a rebuild's progress, a sign-in session's refresh token, a held span or
-its key) is never listed.
+its key) is never listed. Nor is a value kept for no use: a retired signing key, a model
+configuration a later save replaced, or a retired assistant's provisioning. The reseal
+still seals each of them again.
 
 ## Who sees which credential
 
 Each credential has an owning scope, the scope it was created in:
 
 - a namespace, for a source's, push source's, repository's, live registration's and
-  query-history registration's credential;
-- the org, for a connected account, a read-service connection, a bot key, a delegation, a
-  tracker source's password and a sign-in connection's secret;
-- the deployment, for the signing keys, the model-provider configuration and the service
-  secrets.
+  query-history registration's credential, and for a read-service connection the collection
+  its account was made in (for a record the operator wrote, the collection of the sources
+  that name it);
+- the org, for a connected account, a bot key, a delegation, a tracker source's password
+  and a sign-in connection's secret;
+- the deployment, for the signing keys, the model-provider configuration and the analysis
+  service secrets.
 
 A row is listed to a platform admin when the deployment owns it, to the org's admins and
 platform admins when the org owns it, and to every admin whose view holds its owning
 namespace or the namespace of one of its uses. A bot key is listed to the org's admins and
-platform admins alone, never to a namespace admin. No other caller learns that the row
-exists: it is not counted, does not shorten a page and never names a cursor.
+platform admins alone, never to a namespace admin. A delegation is listed, as
+`delegation.list` lists it, to each admin whose view holds one of its namespaces. No other
+caller learns that the row exists: it is not counted, does not shorten a page and never
+names a cursor.
 
-An org admin's view is the org less the restricted namespaces hidden from it and the
-collections it may not read; a namespace admin's is the namespaces it administers. Each row
+An org admin's view is the org less the restricted namespaces hidden from it, the
+collections it may not read and the repositories its reach does not cover; a namespace
+admin's is the namespaces it administers. Each row
 shows only the uses, the verified scope and the verifications inside the reader's view. A
 platform admin sees a bot key's roles as `/v1/admin/bots.list` lists them; an org admin
 sees the roles on namespaces in its view. When the view cannot be told, no namespace-owned
-row is listed and the other rows show no use and no scope.
+row and no delegation is listed, and the other rows show no use and no scope.
 
 Every view prints the same line above its rows:
 
@@ -68,7 +75,9 @@ A sealed value's rotation age counts from when it was sealed, read from the valu
 header without opening it. A reseal (`loom secrets reseal`) keeps that time, so it is not
 a rotation; a replaced value starts again. A connected account's age counts from when it
 was connected or reconnected, since each provider refresh reseals its token. A
-delegation's counts from its consent. References and bot keys have no age.
+delegation's counts from its consent. References and bot keys have no age. A signing key's
+rotation retires the old key, and a saved model configuration replaces the last one, which
+takes the old value off the list and out of the count.
 
 With `credential_max_age_days` above 0, a credential older than that is marked overdue,
 and the hourly count raises [`LoomCredentialRotationDue`](../operations/alerts.md#loomcredentialrotationdue).

@@ -9,7 +9,7 @@ what the caller is shown (`server.identity.domain.credentials.listed`), so a row
 view leaves out never shortens a page, is never counted and never names a cursor. A
 `holders` call reads the named holders' rows alone, by their namespace and name, and skips
 every row source whose rows name no holder. A sealed value is read only to tell which root
-opens it, and never leaves this module.
+opens it, once its row is shown, and never leaves this module.
 """
 
 from __future__ import annotations
@@ -17,12 +17,12 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
 from typing import Any, Final
 
-from server.auth import authz, machines, org_view
+from server.auth import authz, consent, machines, org_view
 from server.auth.context import caller_org, current_auth
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import AuthInsufficientError, ValidationError
@@ -33,7 +33,7 @@ from server.core.sealed_columns import (
     CredentialKind,
     SealedColumn,
 )
-from server.core.secrets_at_rest import sealed_root
+from server.core.secrets_at_rest import Root, RootKeys, root_keys, sealed_root
 from server.identity.api.models_credentials import (
     CredentialEntry,
     CredentialHolder,
@@ -79,7 +79,7 @@ class _RowSource:
 
 # The row sources past the registry's entries, each read whole.
 PROFILES: Final = _RowSource("sync_worker_profile", "source", 3)
-CONNECTIONS: Final = _RowSource("read_service_connection", "read_service_connection", 2)
+CONNECTIONS: Final = _RowSource("read_service_connection", "read_service_connection", 3)
 BOTS: Final = _RowSource("bot_key", "bot_key", 2)
 DELEGATIONS: Final = _RowSource("delegation", "delegation", 4)
 TRACKERS: Final = _RowSource("tracker_source", "tracker_source", 2)
@@ -110,7 +110,8 @@ _NAMES_HOLDER: Final[dict[CredentialKind, HolderKind]] = {
     "connected_account": "source",
     "read_service_connection": "source",
 }
-# Rows of one registry entry read a statement at a time when a page needs every one.
+# Rows of one registry entry, or consents, read a statement at a time when a page needs
+# every one.
 _REGISTRY_PAGE: Final = 500  # not a setting: a bound on one statement of a request
 _DEPLOYMENT_REFUSED: Final = "listing every org's credentials needs a platform admin"
 _OTHER_ORG: Final = "listing another org's credentials needs a platform admin"
@@ -140,8 +141,20 @@ class _Views:
     def __init__(self, auth: Any, platform: bool) -> None:
         self._auth = auth
         self._platform = platform
-        self._org_wide: dict[str, Callable[[str], bool] | None] = {}
+        self._seen: dict[str, org_view.OrgWideView | None] = {}
+        self._wide: dict[str, View] = {}
         self._admin: dict[tuple[str, str], bool] = {}
+
+    def org_wide(self, org: str) -> bool:
+        """Whether the caller reads `org` by its org-wide view: as an org admin of it or a
+        platform admin."""
+        return self._auth is not None and authz.org_wide_admin(self._auth, org)
+
+    async def seen(self, org: str) -> org_view.OrgWideView | None:
+        """The caller's org-wide view of `org`; None when it cannot be told."""
+        if org not in self._seen:
+            self._seen[org] = await org_view.org_wide_view(self._auth, org)
+        return self._seen[org]
 
     async def of(self, org: str, namespaces: Iterable[str]) -> View:
         if self._auth is None:
@@ -149,11 +162,15 @@ class _Views:
         if not org:
             # A deployment value: its uses name no namespace.
             return View(org_wide=self._platform, platform=self._platform, admits=lambda _: False)
-        if authz.org_wide_admin(self._auth, org):
-            if org not in self._org_wide:
-                seen = await org_view.org_wide_view(self._auth, org)
-                self._org_wide[org] = None if seen is None else partial(_admits_org_wide, view=seen)
-            return View(org_wide=True, platform=self._platform, admits=self._org_wide[org])
+        if self.org_wide(org):
+            if org not in self._wide:
+                seen = await self.seen(org)
+                self._wide[org] = View(
+                    org_wide=True,
+                    platform=self._platform,
+                    admits=None if seen is None else lambda ns: org_view.admits_org_wide(ns, seen),
+                )
+            return self._wide[org]
         for ns in namespaces:
             if (org, ns) not in self._admin:
                 self._admin[(org, ns)] = await authz.row_in_scope(org, ns, Role.ADMIN)
@@ -164,8 +181,33 @@ class _Views:
         )
 
 
-def _admits_org_wide(ns: str, *, view: org_view.OrgWideView) -> bool:
-    return org_view.admits_org_wide(ns, view)
+@dataclass(frozen=True, slots=True)
+class _Sealed:
+    """A row's stored value, read only to tell which root opens it once the row is shown;
+    it reaches no row, answer or log."""
+
+    purpose: str
+    value: str = field(repr=False)
+
+
+class _Roots:
+    """Which root opens each value a page shows, each purpose's keys derived once a call."""
+
+    def __init__(self) -> None:
+        self._keys: dict[str, RootKeys] = {}
+
+    def of(self, sealed: _Sealed | None) -> Root | None:
+        if sealed is None:
+            return None
+        keys = self._keys.get(sealed.purpose)
+        if keys is None:
+            keys = self._keys[sealed.purpose] = root_keys(sealed.purpose)
+        return sealed_root(sealed.purpose, sealed.value, keys)
+
+
+# A row as read, with the value its root is told from; the value is None for a row Loom
+# holds no value of.
+_Read = tuple[Row, _Sealed | None]
 
 
 @dataclass
@@ -224,13 +266,18 @@ async def _registry_uses(
     return ()
 
 
+def _sealed(entry: SealedColumn, raw: dict[str, Any]) -> _Sealed | None:
+    value = str(raw.pop("sealed", "") or "")
+    return _Sealed(entry.purpose, value) if value else None
+
+
 async def _registry_row(
     source: str, entry: SealedColumn, raw: dict[str, Any], facts: _Facts
-) -> Row:
+) -> _Read:
     ns, name = str(raw["namespace"]), str(raw["name"])
-    sealed = str(raw.pop("sealed", "") or "")
+    sealed = _sealed(entry, raw)
     assert entry.kind is not None  # only listed entries are read
-    return Row(
+    row = Row(
         source=source,
         key=tuple(raw["key"]),
         kind=entry.kind,
@@ -242,12 +289,8 @@ async def _registry_row(
         scope=_scope(ns if entry.owner_scope == "namespace" else "", raw.get("scope")),
         uses=await _registry_uses(entry, raw, facts),
         age_start=rules.age_start(entry, raw),
-        root=sealed_root(entry.purpose, sealed) if sealed else None,
     )
-
-
-def _after(rows: Sequence[Row], after: Sequence[str] | None) -> list[Row]:
-    return [r for r in rows if after is None or r.key > tuple(after)]
+    return row, sealed
 
 
 async def _profile_rows(facts: _Facts) -> list[Row]:
@@ -274,14 +317,18 @@ async def _profile_rows(facts: _Facts) -> list[Row]:
 
 
 async def _connection_rows(facts: _Facts) -> list[Row]:
+    """Each read-service connection, owned by the collection its account was made in, or
+    for one an operator wrote, by the collection of the sources that name it: an org admin
+    is listed only one its view holds."""
     refs = await facts.refs()
     return [
         Row(
             source=CONNECTIONS.name,
-            key=(c.org, c.connection_id),
+            key=(c.org, c.namespace, c.connection_id),
             kind="read_service_connection",
             org=c.org,
-            owner_scope="org",
+            owner_scope="namespace",
+            namespace=c.namespace,
             owner=c.owner,
             held_by="operator_secret_store",
             reference=WorkerRef(
@@ -316,23 +363,40 @@ async def _bot_rows(org: str | None) -> list[Row]:
     return sorted(rows, key=lambda r: r.key)
 
 
-async def _delegation_rows(org: str | None) -> list[Row]:
+def _delegation_row(c: consent.Consent) -> Row:
+    return Row(
+        source=DELEGATIONS.name,
+        key=(c.org, c.bot, c.person, c.consent_id),
+        kind="delegation",
+        org=c.org,
+        owner_scope="org",
+        owner=c.person,
+        uses=tuple(Use("bot", ns, c.bot) for ns in c.namespaces),
+        age_start=c.granted_at,
+    )
+
+
+async def _delegation_rows(org: str | None, views: _Views) -> list[Row]:
+    """Each live consent of `org` (every org's with None), read as `delegation.list` reads
+    it: for an org-wide reader, those on a namespace its view holds, and none while that
+    view cannot be told; for a namespace admin, every one, which `rules.listed` cuts."""
     out = []
-    for r in await store.live_consents(org):
-        bot = str(r["bot_id"])
-        namespaces = [str(ns) for ns, _role in r["ns_roles"]] or [""]
-        out.append(
-            Row(
-                source=DELEGATIONS.name,
-                key=(str(r["org"]), bot, str(r["person_id"]), str(r["consent_id"])),
-                kind="delegation",
-                org=str(r["org"]),
-                owner_scope="org",
-                owner=str(r["person_id"]),
-                uses=tuple(Use("bot", ns, bot) for ns in namespaces),
-                age_start=rules.stored_time(r["granted_at"]),
+    for one in [org] if org is not None else await consent.live_orgs():
+        view = None  # every consent of the org
+        if views.org_wide(one):
+            view = await views.seen(one)
+            if view is None:
+                continue
+        after = ("", "", "")
+        while True:
+            found, more = await consent.listing(
+                one, persons=None, view=view, after=after, limit=_REGISTRY_PAGE
             )
-        )
+            out += [_delegation_row(c) for c in found]
+            if not more:
+                break
+            last = found[-1]
+            after = (last.bot, last.person, last.consent_id)
     return out
 
 
@@ -357,7 +421,7 @@ def _feed(fact: tracker_sources.CredentialFacts) -> Feed | None:
     )
 
 
-async def _tracker_rows(org: str | None, named: Sequence[tuple[str, str]]) -> list[Row]:
+async def _tracker_rows(org: str | None, named: Sequence[tuple[str, str]]) -> list[_Read]:
     """Each tracker source, merged on (org, name) with its registered password's row; with
     `named` ('', name) holders, those alone."""
     entry = next(s for s in store.sources() if s.entry.kind == "tracker_source")
@@ -376,27 +440,24 @@ async def _tracker_rows(org: str | None, named: Sequence[tuple[str, str]]) -> li
     out = []
     for key in sorted(set(registered) | set(facts)):
         raw, fact = registered.get(key), facts.get(key)
-        sealed = str((raw or {}).pop("sealed", "") or "")
         own = raw is not None or (fact is not None and fact.origin != "config")
-        out.append(
-            Row(
-                source=TRACKERS.name,
-                key=key,
-                kind="tracker_source",
-                org=key[0],
-                owner_scope="org",
-                holder=Holder("tracker_source", "", key[1]),
-                owner=str((raw or {}).get("owner") or ""),
-                held_by="loom" if own else "operator_secret_store",
-                feed=_feed(fact) if fact is not None else None,
-                scope=_scope("", (raw or {}).get("scope")),
-                uses=tuple(
-                    Use("tracker_namespace", ns, key[1]) for ns in (fact.namespaces if fact else ())
-                ),
-                age_start=rules.age_start(entry.entry, raw) if raw is not None else None,
-                root=sealed_root(entry.entry.purpose, sealed) if sealed else None,
-            )
+        row = Row(
+            source=TRACKERS.name,
+            key=key,
+            kind="tracker_source",
+            org=key[0],
+            owner_scope="org",
+            holder=Holder("tracker_source", "", key[1]),
+            owner=str((raw or {}).get("owner") or ""),
+            held_by="loom" if own else "operator_secret_store",
+            feed=_feed(fact) if fact is not None else None,
+            scope=_scope("", (raw or {}).get("scope")),
+            uses=tuple(
+                Use("tracker_namespace", ns, key[1]) for ns in (fact.namespaces if fact else ())
+            ),
+            age_start=rules.age_start(entry.entry, raw) if raw is not None else None,
         )
+        out.append((row, _sealed(entry.entry, raw) if raw is not None else None))
     return out
 
 
@@ -417,7 +478,8 @@ async def _rows_from(
     org: str | None,
     holders: frozenset[tuple[HolderKind, str, str]],
     facts: _Facts,
-) -> AsyncIterator[list[Row]]:
+    views: _Views,
+) -> AsyncIterator[list[_Read]]:
     """The rows of `source` past the key `after`, in key order, a chunk at a time; for a
     `holders` call, a registry entry's and the tracker sources' of the named holders alone,
     read by name."""
@@ -430,14 +492,17 @@ async def _rows_from(
             if len(page) < chunk:
                 return
             after = page[-1]["key"]
-    read: dict[str, Callable[[], Awaitable[list[Row]]]] = {
-        PROFILES.name: partial(_profile_rows, facts),
-        CONNECTIONS.name: partial(_connection_rows, facts),
-        BOTS.name: partial(_bot_rows, org),
-        DELEGATIONS.name: partial(_delegation_rows, org),
-        TRACKERS.name: partial(_tracker_rows, org, named),
-    }
-    rows = _after(await read[source.name](), after)
+    bound = () if after is None else tuple(after)
+    if source.name == TRACKERS.name:
+        rows = [r for r in await _tracker_rows(org, named) if r[0].key > bound]
+    else:
+        read: dict[str, Callable[[], Awaitable[list[Row]]]] = {
+            PROFILES.name: partial(_profile_rows, facts),
+            CONNECTIONS.name: partial(_connection_rows, facts),
+            BOTS.name: partial(_bot_rows, org),
+            DELEGATIONS.name: partial(_delegation_rows, org, views),
+        }
+        rows = [(r, None) for r in await read[source.name]() if r.key > bound]
     for start in range(0, len(rows), chunk):
         yield rows[start : start + chunk]
 
@@ -456,7 +521,7 @@ def _named_holders(row: Row, view: View | None = None) -> set[tuple[HolderKind, 
     return named
 
 
-def _entry(row: Row, view: View, max_age: int, now: datetime) -> CredentialEntry:
+def _entry(row: Row, view: View, max_age: int, now: datetime, root: Root | None) -> CredentialEntry:
     age = rules.age_days(row.age_start, now)
     # A namespace-owned row reaches a reader through its owning namespace, or else
     # through a use alone, which then names neither that namespace nor its holder.
@@ -501,7 +566,7 @@ def _entry(row: Row, view: View, max_age: int, now: datetime) -> CredentialEntry
         sealed_at=row.age_start,
         age_days=age,
         overdue=rules.overdue(age, max_age),
-        root=row.root,
+        root=root,
         uses=[
             CredentialUse(kind=u.kind, namespace=u.namespace, name=u.name, role=u.role)
             for u in row.uses
@@ -568,7 +633,7 @@ async def handle_credentials_list(input: CredentialsListInput) -> CredentialsLis
     read_org = None if input.scope == "deployment" else org
     views = _Views(auth, platform)
     holders = frozenset((h.kind, h.namespace, h.name) for h in input.holders)
-    org_wide = auth is None or authz.org_wide_admin(auth, org)
+    org_wide = auth is None or views.org_wide(org)
     read = [s for s in sources[first:] if _wanted(s, input, holders, org_wide)]
     # A `holders` call reads the uses of the sources it names alone, unless a row it reads
     # lists every source that uses it.
@@ -576,15 +641,22 @@ async def handle_credentials_list(input: CredentialsListInput) -> CredentialsLis
     if holders and not any(s.kind in _USED_BY_SOURCES for s in read):
         named = frozenset((ns, name) for kind, ns, name in holders if kind == "source")
     facts = _Facts(read_org, named)
+    roots = _Roots()
     kept: list[tuple[str, tuple[str, ...], CredentialEntry]] = []
     for source in read:
         if len(kept) > input.limit:
             break
         after = cursor.key if cursor is not None and source.name == cursor.source else None
         async for chunk in _rows_from(
-            source, after, chunk=input.limit + 1, org=read_org, holders=holders, facts=facts
+            source,
+            after,
+            chunk=input.limit + 1,
+            org=read_org,
+            holders=holders,
+            facts=facts,
+            views=views,
         ):
-            for row in chunk:
+            for row, sealed in chunk:
                 # A row naming none of the holders asked for even uncut is passed over
                 # before its view is asked, so a section's call asks no namespace it need not.
                 if holders and not holders & _named_holders(row):
@@ -595,9 +667,11 @@ async def handle_credentials_list(input: CredentialsListInput) -> CredentialsLis
                 seen = rules.cut_uses(row, view)
                 if holders and not holders & _named_holders(seen, view):
                     continue
-                entry = _entry(seen, view, max_age, now)
-                if input.overdue_only and not entry.overdue:
+                if input.overdue_only and not rules.overdue(
+                    rules.age_days(seen.age_start, now), max_age
+                ):
                     continue
+                entry = _entry(seen, view, max_age, now, roots.of(sealed))
                 kept.append((row.source, row.key, entry))
                 if len(kept) > input.limit:
                     break

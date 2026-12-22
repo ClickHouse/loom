@@ -1,7 +1,8 @@
 """The hourly count of overdue credentials (`credential_upkeep`) and its gauge: it counts the
-registry's listed entries only, each by the age `credentials.list` shows, reads no value,
-counts nothing while `credential_max_age_days` is 0, and its reading stops once it is older
-than two of the worker's intervals."""
+registry's listed entries only, their rows in force alone, each by the age `credentials.list`
+shows, and each org's live consents through the consent store; it reads no value, counts
+nothing while `credential_max_age_days` is 0, and its reading stops once it is older than two
+of the worker's intervals."""
 
 from __future__ import annotations
 
@@ -12,11 +13,13 @@ from typing import Any
 
 import pytest
 
-from server.core.sealed_columns import SealedColumn
+from server.auth.consent import Consent
+from server.core.sealed_columns import STORED, SealedColumn
 from server.identity.store import credentials as store
 from server.identity.workers import credential_upkeep as upkeep
 from server.observability import credential_age
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 NOW = datetime(2026, 3, 1, tzinfo=UTC)
 
@@ -62,22 +65,31 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         calls.append({"table": source.entry.table, **kw})
         return pages[source.entry.table]
 
-    async def live_consents(org: str | None) -> list[dict[str, Any]]:
-        assert org is None
-        return [
-            {"granted_at": NOW - timedelta(days=31)},
-            {"granted_at": NOW},
-            {"granted_at": datetime(1970, 1, 1)},
-        ]
+    async def live_orgs() -> list[str]:
+        return ["acme"]
 
+    async def listing(
+        org: str, *, persons: Any, view: Any, after: tuple[str, str, str], limit: int
+    ) -> tuple[list[Consent], bool]:
+        """Every consent of the org, uncut, one a page."""
+        assert (org, persons, view) == ("acme", None, None)
+        consents = [
+            Consent("acme", "b", person, person, (("n", "viewer"),), granted, NOW, False)
+            for person, granted in (("ana", NOW - timedelta(days=31)), ("bo", NOW))
+        ]
+        found = [c for c in consents if (c.bot, c.person, c.consent_id) > after]
+        world["consent_pages"] += 1
+        return found[:1], len(found) > 1
+
+    world: dict[str, Any] = {"calls": calls, "consent_pages": 0}
     monkeypatch.setattr(upkeep.store, "sources", lambda: sources)
     monkeypatch.setattr(upkeep.store, "entry_page", entry_page)
-    monkeypatch.setattr(upkeep.store, "live_consents", live_consents)
+    monkeypatch.setattr(upkeep.consent, "live_orgs", live_orgs)
+    monkeypatch.setattr(upkeep.consent, "listing", listing)
     monkeypatch.setattr(upkeep, "utc_now", lambda: NOW)
-    monkeypatch.setattr(upkeep, "set_query_tag", lambda _tag: None)
     monkeypatch.setattr(upkeep, "record_pass", lambda _name: contextlib.nullcontext())
     credential_age.forget()
-    yield {"calls": calls}
+    yield world
     credential_age.forget()
 
 
@@ -87,9 +99,10 @@ async def test_the_pass_counts_each_kind_by_the_age_the_list_shows(
     monkeypatch.setattr(settings, "credential_max_age_days", 30)
     result = await upkeep.run_pass()
     assert credential_age.readings() == {"repository": 1, "connected_account": 1, "delegation": 1}
-    assert (result.counted, result.overdue) == (7, 3)
-    # Every org's rows, no value read, keyset by key.
-    assert {(c["org"], c["values"], c["after"]) for c in world["calls"]} == {(None, False, None)}
+    assert (result.counted, result.overdue) == (6, 3)
+    # Every org's rows, no value read, keyset by key; the consents a page at a time.
+    assert {(c["org"], c["values"]) for c in world["calls"]} == {(None, False)}
+    assert world["consent_pages"] == 2
 
 
 async def test_no_limit_counts_nothing_and_reads_nothing(
@@ -139,3 +152,50 @@ def test_the_gauge_reports_by_kind_on_the_lease_holder_alone(
 
 def test_a_listed_entry_alone_is_counted() -> None:
     assert all(s.entry.listed for s in store.sources())
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_a_retired_key_and_a_replaced_configuration_are_not_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a value kept for no use is counted, on the real statements: a rotation
+    retires the old signing key and a save replaces the model configuration, and neither
+    would ever clear the mark."""
+    old = _head(NOW - timedelta(days=40)) + "x" * 20
+    local = LocalCH(
+        ddl("signing_keys"),
+        ddl("provider_configuration"),
+        "INSERT INTO loom.signing_keys (kid, algorithm, sealed_key, activate_at, retired_at) "
+        f"VALUES ('k-new', 'RS256', '{old}', '2026-01-01 00:00:00', NULL), "
+        f"('k-old', 'RS256', '{old}', '2025-01-01 00:00:00', '2026-01-01 00:00:00'), "
+        f"('default', 'HS256', '{old}', '2025-01-01 00:00:00', NULL)",
+        "INSERT INTO loom.provider_configuration (config_id, state, envelope, version) VALUES "
+        f"('00000000-0000-4000-8000-000000000001', 'active', '{old}', 1), "
+        f"('00000000-0000-4000-8000-000000000002', 'active', '{old}', 2), "
+        f"('00000000-0000-4000-8000-000000000003', 'queued', '{old}', 3)",
+    )
+    deployment = [
+        store.Source(e, False)
+        for e in STORED
+        if e.listed and e.kind in ("signing_key", "model_provider")
+    ]
+
+    async def no_orgs() -> list[str]:
+        return []
+
+    monkeypatch.setattr(upkeep.store, "sources", lambda: deployment)
+    monkeypatch.setattr(store, "_default_client", lambda: local)
+    monkeypatch.setattr(upkeep.consent, "live_orgs", no_orgs)
+    monkeypatch.setattr(upkeep, "utc_now", lambda: NOW)
+    monkeypatch.setattr(upkeep, "record_pass", lambda _name: contextlib.nullcontext())
+    monkeypatch.setattr(settings, "credential_max_age_days", 30)
+    credential_age.forget()
+    try:
+        result = await upkeep.run_pass()
+        readings = credential_age.readings()
+    finally:
+        credential_age.forget()
+    # The key in force and the committed configuration alone: not the retired key, the
+    # replaced save or the pending one.
+    assert readings == {"signing_key": 1, "model_provider": 1, "delegation": 0}
+    assert result.counted == 2

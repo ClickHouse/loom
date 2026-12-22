@@ -1,6 +1,7 @@
 """`credentials.list` over fake row sources: each caller is listed what its view holds and
 nothing else, a hidden row never shortens a page or names a cursor, a page walk visits the
-rows one listing returns, and no sealed value or head reaches the answer."""
+rows one listing returns, no sealed value or head reaches the answer, and a value's root is
+told only for a row shown."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.auth.consent import Consent
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.sealed_columns import STORED, SealedColumn
 from server.identity.api.models_credentials import CredentialsListInput
@@ -85,6 +87,16 @@ ROWS: dict[SealedColumn, list[dict[str, Any]]] = {
 }
 
 
+def _consent(person: str, consent_id: str, *namespaces: str) -> Consent:
+    roles = tuple((ns, "viewer") for ns in namespaces)
+    granted = NOW - timedelta(days=1)
+    return Consent("acme", "b", person, consent_id, roles, granted, NOW + timedelta(days=9), False)
+
+
+# Bot b's consents: one on n, one on r alone and one on both.
+CONSENTS = [_consent("ana", "c9", "n"), _consent("bo", "c10", "r"), _consent("cy", "c11", "n", "r")]
+
+
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     state: dict[str, Any] = {"auth": None, "admin_of": set(), "org_wide": False, "platform": False}
@@ -109,7 +121,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         p_use = SourceUse("acme", "r", "wiki", "mcp", "worker", None)
         return SourceReferences(
             profiles={("acme", "r", "wiki"): Profile("sync@example.com", "ab" * 32)},
-            connections=[Connection("acme", "c-1", "w-1", 2, "quinn", (n_use,))],
+            connections=[
+                Connection("acme", "n", "c-1", "w-1", 2, "quinn", (n_use,)),
+                # An operator's record, named only by r's source.
+                Connection("acme", "r", "c-2", "w-2", 1, "", (p_use,)),
+            ],
             uses_by_connection={("acme", "conn-q"): (n_use, r_use)},
             uses_by_source={
                 ("acme", "n", "drive"): SourceUse("acme", "n", "drive", "gdrive", "shared", NOW),
@@ -128,17 +144,22 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             }
         ]
 
-    async def consents(org: str | None) -> list[dict[str, Any]]:
-        return [
-            {
-                "org": "acme",
-                "bot_id": "b",
-                "person_id": "ana",
-                "consent_id": "c9",
-                "ns_roles": [("n", "viewer")],
-                "granted_at": NOW - timedelta(days=1),
-            }
+    async def listing(
+        org: str, *, persons: Any, view: Any, after: tuple[str, str, str], limit: int, **_: Any
+    ) -> tuple[list[Consent], bool]:
+        """The consent store's read: a view keeps the consents on a namespace it admits."""
+        state["consent_views"].append(view)
+        found = [
+            c
+            for c in CONSENTS
+            if c.org == org
+            and (view is None or any(ns not in view.hidden for ns in c.namespaces))
+            and (c.bot, c.person, c.consent_id) > after
         ]
+        return found[:limit], len(found) > limit
+
+    async def live_orgs() -> list[str]:
+        return ["acme"]
 
     async def facts(org: str | None, names: Any = None) -> list[Any]:
         return [
@@ -162,13 +183,30 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["asked"].append(ns)
         return ns in state["admin_of"]
 
+    def sealed_root(purpose: str, enc: str, keys: Any = None) -> str:
+        state["roots"].append(enc)
+        return "jwt"
+
+    def root_keys(purpose: str) -> tuple[()]:
+        state["keys"].append(purpose)
+        return ()
+
     state.update(
-        untold=False, asked=[], named={}, refs_named=[], bots_read=False, monkeypatch=monkeypatch
+        untold=False,
+        asked=[],
+        named={},
+        refs_named=[],
+        bots_read=False,
+        consent_views=[],
+        roots=[],
+        keys=[],
+        monkeypatch=monkeypatch,
     )
     sources = [store.Source(e, False) for e in STORED if e in ROWS]
     monkeypatch.setattr(handler.store, "sources", lambda: sources)
     monkeypatch.setattr(handler.store, "entry_page", entry_page)
-    monkeypatch.setattr(handler.store, "live_consents", consents)
+    monkeypatch.setattr(handler.consent, "listing", listing)
+    monkeypatch.setattr(handler.consent, "live_orgs", live_orgs)
     monkeypatch.setattr(handler.source_credentials, "references", references)
     monkeypatch.setattr(handler.machines, "listed", bots)
     monkeypatch.setattr(handler.tracker_sources, "credential_facts", facts)
@@ -180,7 +218,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(handler, "current_auth", lambda: state["auth"])
     monkeypatch.setattr(handler, "caller_org", lambda auth: "acme")
     monkeypatch.setattr(handler, "utc_now", lambda: NOW)
-    monkeypatch.setattr(handler, "sealed_root", lambda purpose, enc: "jwt")
+    monkeypatch.setattr(handler, "sealed_root", sealed_root)
+    monkeypatch.setattr(handler, "root_keys", root_keys)
     monkeypatch.setattr(settings, "credential_max_age_days", 30)
     return state
 
@@ -199,6 +238,20 @@ def _kinds(out: Any) -> list[tuple[str, str]]:
     return [(c.kind, c.owner or (c.holder.name if c.holder else "")) for c in out.credentials]
 
 
+def _links(out: Any) -> list[tuple[str, str]]:
+    """Each read-service connection listed: its collection and connection."""
+    rows = [c for c in out.credentials if c.kind == "read_service_connection"]
+    assert all(c.owner_scope == "namespace" and c.reference for c in rows)
+    return [(c.namespace, c.reference.connection_id) for c in rows]
+
+
+def _delegations(out: Any) -> dict[str, list[str]]:
+    """Each delegation listed: its person and the namespaces of its uses."""
+    return {
+        c.owner: [u.namespace for u in c.uses] for c in out.credentials if c.kind == "delegation"
+    }
+
+
 async def test_an_org_admin_sees_the_orgs_rows_cut_to_its_view(world: dict[str, Any]) -> None:
     _as(world, "org_admin")
     out = await _list()
@@ -215,6 +268,10 @@ async def test_an_org_admin_sees_the_orgs_rows_cut_to_its_view(world: dict[str, 
     assert tracker.feed is not None and tracker.feed.last_run == "no feed run recorded"
     # The sync-worker profile serves only r's source.
     assert not any(c.reference and c.reference.worker_subject for c in out.credentials)
+    # A read-service connection belongs to its collection: r's is hidden from it.
+    assert _links(out) == [("n", "c-1")]
+    # A consent reaches it through the namespaces its view holds: bo's names r alone.
+    assert _delegations(out) == {"ana": ["n"], "cy": ["n"]}
     assert out.uses_note == handler.USES_NOTE and out.max_age_days == 30
     text = out.model_dump_json()
     for raw in (r for rows in ROWS.values() for r in rows):
@@ -235,6 +292,9 @@ async def test_a_namespace_admin_sees_its_namespaces_rows_and_no_bot_key(
     quinn = next(c for c in out.credentials if c.owner == "quinn")
     assert [(u.namespace, u.name) for u in quinn.uses] == [("r", "plans")]
     assert quinn.scope == []  # the account's scopes are the org's
+    assert _links(out) == [("r", "c-2")]
+    assert _delegations(out) == {"bo": ["r"], "cy": ["r"]}
+    assert world["consent_views"] == [None]  # every consent, cut to its namespaces
     profile = next(c for c in out.credentials if c.reference and c.reference.worker_subject)
     assert profile.held_by == "operator_secret_store" and profile.age_days is None
     assert len(world["asked"]) == len(set(world["asked"]))  # each namespace asked once
@@ -263,6 +323,9 @@ async def test_an_untold_view_lists_no_namespace_row_and_no_use(world: dict[str,
     out = await _list()
     assert all(c.owner_scope != "namespace" for c in out.credentials)
     assert all(c.uses == [] and c.scope == [] for c in out.credentials)
+    # No delegation: none is read while the view cannot be told.
+    assert all(c.kind != "delegation" for c in out.credentials)
+    assert world["consent_views"] == []
 
 
 async def test_a_page_walk_visits_the_rows_one_listing_returns(world: dict[str, Any]) -> None:
@@ -369,3 +432,30 @@ async def test_a_holders_call_reads_the_named_holders_rows_alone(world: dict[str
     world["named"] = {}
     await _list(holders=[{"kind": "tracker_source", "name": "issues"}])
     assert world["named"] == {TRACKER: [("", "issues")]}
+
+
+async def test_an_org_admins_consents_are_read_with_its_view(world: dict[str, Any]) -> None:
+    """Fails when the consent store is read without the org admin's view, as
+    `delegation.list` reads it."""
+    _as(world, "org_admin")
+    await _list(kinds=["delegation"])
+    [view] = world["consent_views"]
+    assert view is not None and view.hidden == frozenset({"r"})
+
+
+async def test_a_values_root_is_told_for_a_row_shown_alone(world: dict[str, Any]) -> None:
+    """Fails when a root is told for a row the view, a holders filter or overdue_only leaves
+    out, or when a purpose's keys are derived more than once in a call."""
+    _as(world, "writer")
+    world["admin_of"] = {"n"}
+    out = await _list()
+    shown = [c for c in out.credentials if c.root is not None]
+    assert shown and len(world["roots"]) == len(shown)
+    assert len(world["keys"]) == len(set(world["keys"]))
+    world["roots"].clear()
+    await _list(holders=[{"kind": "source", "namespace": "n", "name": "drive"}])
+    assert len(world["roots"]) == 1
+    _as(world, "org_admin")
+    world["roots"].clear()
+    overdue = await _list(overdue_only=True)
+    assert len(world["roots"]) == sum(c.root is not None for c in overdue.credentials)

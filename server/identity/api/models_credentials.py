@@ -30,7 +30,7 @@ class CredentialUse(BaseModel):
         description=(
             "source, repository, registration, query_history_registration, "
             "tracker_namespace, bot_role, bot, or what a deployment value serves (sign_in, "
-            "assistant, analysis, model_provider, token_signing, audit_journal)."
+            "analysis, model_provider, token_signing, audit_journal)."
         )
     )
     namespace: str = Field("", description="Its namespace; empty for a use of the org.")

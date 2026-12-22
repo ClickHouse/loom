@@ -4,9 +4,10 @@ each reader sees, its rotation age, and the cursor of a page.
 A credential is listed to the admins of the scope that owns it and to the admins of each
 namespace one of its uses names. Deployment-owned values go to platform admins; org-owned
 ones to the org's admins and platform admins; a namespace-owned one to the admins whose
-view holds its namespace. A bot key goes to org and platform admins alone. Each reader sees
-only the uses, the verified scope and the verifications inside its view, with no count of
-the rest, and a view that cannot be told holds no namespace (docs/features/credentials.md).
+view holds its namespace. A bot key goes to org and platform admins alone, and a delegation
+to each admin whose view holds one of its namespaces. Each reader sees only the uses, the
+verified scope and the verifications inside its view, with no count of the rest, and a view
+that cannot be told holds no namespace (docs/features/credentials.md).
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from typing import Any, Literal
 
 from server.core.datetimes import as_aware_utc
 from server.core.sealed_columns import CredentialKind, OwnerScope, SealedColumn
-from server.core.secrets_at_rest import Root, sealed_at
+from server.core.secrets_at_rest import sealed_at
 
 UseKind = Literal[
     "source",
@@ -33,7 +34,6 @@ UseKind = Literal[
     "bot_role",
     "bot",
     "sign_in",
-    "assistant",
     "analysis",
     "model_provider",
     "token_signing",
@@ -118,7 +118,6 @@ class Row:
     scope: tuple[Reach, ...] = ()
     uses: tuple[Use, ...] = ()
     age_start: datetime | None = None
-    root: Root | None = None
     uses_total: int = 0
 
 
@@ -147,7 +146,9 @@ def listed(row: Row, view: View) -> bool:
         return view.platform
     if row.kind == "bot_key":
         return view.org_wide
-    if row.owner_scope == "org" and view.org_wide:
+    # A consent reaches a reader through its namespaces alone, as `delegation.list` lists
+    # it: one on none of the namespaces an org admin's view holds is not that admin's.
+    if row.owner_scope == "org" and view.org_wide and row.kind != "delegation":
         return True
     admits = view.admits
     if admits is None:

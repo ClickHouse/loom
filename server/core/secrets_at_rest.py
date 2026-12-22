@@ -17,6 +17,8 @@ log = logging.getLogger(__name__)
 
 # The root a stored value opens under: the root secret, or the one it replaced.
 Root = Literal["jwt", "jwt_previous", "none"]
+# Each configured root with its key for one purpose (`root_keys`).
+RootKeys = tuple[tuple[Root, Any], ...]
 # A token opens with its version byte, then its creation time in 8 big-endian seconds: 9
 # bytes, the first 12 characters of its text.
 HEAD_CHARS = 12
@@ -112,19 +114,25 @@ def sealed_at(enc: str) -> datetime | None:
         return None  # a time no token holds: past what a datetime can carry
 
 
-def sealed_root(purpose: str, enc: str) -> Root:
-    """The first root whose key verifies the token's signature, which decrypts nothing;
-    'none' when neither does."""
-    from cryptography.fernet import InvalidToken
-
+def root_keys(purpose: str) -> RootKeys:
+    """Each configured root with its key for `purpose`, in the order `sealed_root` tries
+    them: the root secret, then the previous one during a rotation."""
     roots: list[tuple[Root, str]] = [("jwt", str(settings.jwt_secret))]
     if settings.jwt_secret_previous:
         roots.append(("jwt_previous", str(settings.jwt_secret_previous)))
-    for root, secret in roots:
-        if not secret:
-            continue
+    return tuple((root, _fernet(purpose, secret)) for root, secret in roots if secret)
+
+
+def sealed_root(purpose: str, enc: str, keys: RootKeys | None = None) -> Root:
+    """The first root whose key verifies the token's signature, which decrypts nothing;
+    'none' when neither does. `keys` are `root_keys(purpose)`, derived once for many
+    values."""
+    from cryptography.fernet import InvalidToken
+
+    token = enc.encode()
+    for root, key in root_keys(purpose) if keys is None else keys:
         try:
-            _fernet(purpose, secret).extract_timestamp(enc.encode())
+            key.extract_timestamp(token)
         except (InvalidToken, ValueError):
             continue
         return root

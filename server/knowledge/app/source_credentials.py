@@ -48,10 +48,12 @@ class Profile:
 
 @dataclass(frozen=True, slots=True)
 class Connection:
-    """A read-service connection: an active account's, or one a source's registration
-    names with no account row (a record the operator wrote, with no owner)."""
+    """A read-service connection in the collection it serves: an active account's, made in
+    that collection, or one a source's registration there names with no account row (a
+    record the operator wrote, with no owner)."""
 
     org: str
+    namespace: str
     connection_id: str
     worker_id: str
     generation: int
@@ -62,7 +64,7 @@ class Connection:
 @dataclass(frozen=True, slots=True)
 class SourceReferences:
     profiles: Mapping[tuple[str, str, str], Profile]  # (org, namespace, source)
-    connections: Sequence[Connection]  # in (org, connection id) order
+    connections: Sequence[Connection]  # in (org, namespace, connection id) order
     uses_by_connection: Mapping[tuple[str, str], tuple[SourceUse, ...]]  # connected accounts
     uses_by_source: Mapping[tuple[str, str, str], SourceUse]
 
@@ -105,10 +107,12 @@ async def references(
         states |= {(one, ns, name): state for (ns, name), state in found.items()}
     uses: dict[tuple[str, str, str], SourceUse] = {}
     profiles: dict[tuple[str, str, str], Profile] = {}
-    by_connection: dict[tuple[str, str], list[SourceUse]] = defaultdict(list)
+    # A worker source reads through the account of its own collection: (org, namespace,
+    # connection) names one.
+    by_connection: dict[tuple[str, str, str], list[SourceUse]] = defaultdict(list)
     by_account: dict[tuple[str, str], list[SourceUse]] = defaultdict(list)
     # The connections the worker sources' registrations name: (worker, generation).
-    configured: dict[tuple[str, str], tuple[str, int]] = {}
+    configured: dict[tuple[str, str, str], tuple[str, int]] = {}
     for src in srcs:
         key = (src.org, src.namespace, src.name)
         use = SourceUse(
@@ -131,7 +135,7 @@ async def references(
                 # reference, as the source's own row.
                 profiles[key] = Profile("", "")
                 continue
-            connection = (src.org, str(config.owner_connection_id))
+            connection = (src.org, src.namespace, str(config.owner_connection_id))
             by_connection[connection].append(use)
             configured.setdefault(
                 connection, (str(config.worker_id), int(config.owner_connection_generation))
@@ -139,12 +143,11 @@ async def references(
         elif src.credential_mode == "connected" and src.connection_id:
             by_account[(src.org, src.connection_id)].append(use)
     accounts = await enrollment.active_accounts(org) if pg.enabled() and named is None else []
-    connections: dict[tuple[str, str], Connection] = {}
+    connections: dict[tuple[str, str, str], Connection] = {}
     for row in accounts:
-        connection = (str(row["org"]), str(row["connection_id"]))
+        connection = (str(row["org"]), str(row["namespace"]), str(row["connection_id"]))
         connections[connection] = Connection(
-            connection[0],
-            connection[1],
+            *connection,
             str(row["worker_id"]),
             int(str(row["generation"])),
             str(row["subject"]),
