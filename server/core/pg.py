@@ -1174,6 +1174,15 @@ def may_have_committed(e: BaseException) -> bool:
     return isinstance(e, PostgresUnavailableError) and bool(e.extra.get("outcome_unknown"))
 
 
+def timeout_cut_a_commit(e: TimeoutError) -> bool:
+    """Whether the bound that raised `e` cut a write from its commit on: `asyncio.timeout`
+    raises `e` from the cancel that cut its block, which carries the mark
+    (`mark_commit_in_flight`). A write awaited behind a shield, in a task group or in a
+    `gather` whose sibling ended first is not seen: the cancel that reaches the block is
+    then another one."""
+    return e.__cause__ is not None and may_have_committed(e.__cause__)
+
+
 async def connect_dedicated(
     *,
     statement_timeout_ms: int = 0,

@@ -1952,6 +1952,12 @@ type FailedCountsOut = wire.FailedCountsOut
 // FeedReference is a model used by Loom operations.
 type FeedReference = wire.FeedReference
 
+// FetchItem is a model used by Loom operations.
+type FetchItem = wire.FetchItem
+
+// FetchItemOut is a model used by Loom operations.
+type FetchItemOut = wire.FetchItemOut
+
 // FindingEvidence is a model used by Loom operations.
 type FindingEvidence = wire.FindingEvidence
 
@@ -9640,9 +9646,12 @@ func (s KnowledgeService) GapsList(ctx context.Context, opts ...Option[Knowledge
 
 // Get calls knowledge.get.
 // Use WithInput to supply additional request fields.
+// If sourceURI is empty, options or the server supply the value.
 func (s KnowledgeService) Get(ctx context.Context, sourceURI string, opts ...Option[KnowledgeGetInput]) (*KnowledgeGetOutput, error) {
 	in := applyOptions(opts)
-	in.SourceURI = sourceURI
+	if sourceURI != "" {
+		in.SourceURI = Ptr(sourceURI)
+	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}
@@ -15299,7 +15308,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.add":                          {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
 	"knowledge.bulk_add":                     {{"entries[].derived_from", "sources_linked"}, {"entries[].expected_revision", "outcomes"}, {"entries[].replaces", "replaces_linked"}},
 	"knowledge.delete":                       {{"expected_revision", "outcome"}},
-	"knowledge.get":                          {{"chars", ""}, {"draft", ""}, {"draft_id", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lines", ""}, {"machine_authored", ""}, {"reply_unit", ""}, {"turns_cursor", ""}, {"reply_offset", ""}},
+	"knowledge.get":                          {{"chars", ""}, {"draft", ""}, {"draft_id", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"items", "items"}, {"lines", ""}, {"machine_authored", ""}, {"reply_unit", ""}, {"turns_cursor", ""}, {"reply_offset", ""}},
 	"knowledge.catalog":                      {{"cursor", ""}},
 	"knowledge.citations.check":              {{"include_turns", ""}, {"reply_offset", ""}},
 	"knowledge.grep":                         {{"include_hidden", ""}, {"reply_offset", ""}},

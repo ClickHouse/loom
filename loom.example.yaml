@@ -3671,6 +3671,10 @@ settings:
   # `locator.authors_total` counts them all. [live]
   # knowledge_hit_authors_max: 20
 
+  # The most documents, 1 to 200, one knowledge.get names in `items`; a call naming more
+  # is refused with 422 `limit_exceeded`, which names this setting. [live]
+  # knowledge_fetch_max_items: 20
+
   # The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived
   # source's or namespace's hit score by; a namespace's archived_down_rank_factor
   # overrides it for its hits. [live]

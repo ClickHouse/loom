@@ -1,22 +1,21 @@
-"""The follow engine's subject for vocabulary refs, on a real git history: a pending row
-is baselined at the commit it was resolved at; a docstring edit, a comment edit and a
-method body edit move the baseline quietly, also after an exact rename; a method renamed
-in a referenced class, a parameter added, a message field retyped and a Go struct field
+"""The follow engine's subject for vocabulary refs, on a real git history: a pending row is
+baselined at the commit it was resolved at; a docstring edit, a comment edit and a method
+body edit move the baseline quietly, also after an exact rename; a method renamed in a
+referenced class, a parameter added, a message field retyped and a Go struct field
 renamed or embedded read Changed, with the members or the signatures before and after and
 the commit of the change; a definition renamed on a lane without a grammar reads Renamed,
 or Unresolved for a small one under an unrelated name, and a reformat there is quiet; a
 Markdown section reads Changed with its lines around the change, read again against its
 baseline at each change (when that has left the mirror, the lists it holds stay until a
 later change, after which, as when it holds none, it lists its lines at head); a ref
-whose code comes back leaves the stale
-states with nothing left over; a file ref is never Changed; and rows printed under other
-rules are printed again without a flag (a checked text gone with a rewrite reads as the
-baseline, and a change the older rules read settles as these read it), or baselined at
-head when their baseline cannot be printed again (a flagged row keeps its flag, its next
-change judged against the text it was last checked at when that was its baseline's, whose
-fingerprint it takes under new rules, and read as a new change when that text has left
-the mirror too), while a change behind them is still found, also when the backlog
-outlasts a slice."""
+whose code comes back leaves the stale states with nothing left over; a file ref is never
+Changed; and rows printed under other rules are printed again without a flag (a checked
+text gone with a rewrite reads as the baseline, and a change the older rules read settles
+as these read it), or baselined at head when their baseline cannot be printed again (a
+flagged row keeps its flag, its next change judged against the text it was last checked
+at when that was its baseline's, whose fingerprint it takes under new rules, and read as
+a new change when that text has left the mirror too), while a change behind them is still
+found, also when the backlog outlasts a slice."""
 
 from __future__ import annotations
 

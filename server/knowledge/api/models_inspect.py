@@ -342,6 +342,9 @@ class InspectDocument(BaseModel):
 
     source_uri: str
     title: str
+    # Its source class: `imported` or `external` for text copied from outside Loom, whose
+    # title, change notes and repository path an MCP reply fences.
+    source_class: str = ""
     # The format the row records, else the format a source sync converted it from, else
     # the stored content type, else the file extension; "(none)" when none is known.
     format: str
