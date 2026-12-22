@@ -291,9 +291,10 @@ class DateRangeEmptyError(ValidationError):
 
 
 class PastTimeUnsupportedError(ValidationError):
-    """422 — the request carries a time field (`known_as_of`, `as_of`, `as_of_basis`) the
-    op cannot honour, or combines one with an argument that only today's state answers.
-    The message names the field and the op. Nothing was read at another time."""
+    """422 — a time field (`known_as_of`, `as_of`, `as_of_basis`) the op cannot honour, or
+    one sent with an argument only today's state answers (`lines` or `chars` on a passages
+    answer of `knowledge.get`). The message names the field and the op. Nothing was read
+    at another time."""
 
     code = "PAST_TIME_UNSUPPORTED"
     status_code = 422

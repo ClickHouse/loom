@@ -970,7 +970,7 @@ module ClickHouse
       CODE = "PASSWORD_LOGIN_SSO"
     end
 
-    # `PAST_TIME_UNSUPPORTED`: HTTP 422. 422 — the request carries a time field (`known_as_of`, `as_of`, `as_of_basis`) the op cannot honour, or combines one with an argument that only today's state answers.
+    # `PAST_TIME_UNSUPPORTED`: HTTP 422. 422 — a time field (`known_as_of`, `as_of`, `as_of_basis`) the op cannot honour, or one sent with an argument only today's state answers (`lines` or `chars` on a passages answer of `knowledge.get`).
     class PastTimeUnsupported < Error
       CODE = "PAST_TIME_UNSUPPORTED"
     end

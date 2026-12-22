@@ -68,7 +68,9 @@ A bot needs no `loom login`: register it once (`loom bot create`, or a platform 
 `loom call /v1/admin/bots.create`), then run it with `LOOM_CLIENT_ID` and either its
 private key (`LOOM_CLIENT_KEY_FILE`, `LOOM_CLIENT_KEY`, or an AWS Secrets Manager secret in
 `LOOM_CLIENT_KEY_SECRET`) or, in a CI job, `LOOM_WORKLOAD_AUDIENCE`.
-The SDK gets and renews its token itself: an hour, less when the bot's maximum is shorter. See
+The SDK gets and renews its token itself: an hour, less when the bot's maximum is shorter.
+`LOOM_DPOP=1` binds the token to a key the process holds, where the server binds bot tokens
+([tokens bound to the bot's key](../operations/sso.md#tokens-bound-to-the-bots-key-dpop)). See
 [single sign-on](../operations/sso.md#bots-and-ci).
 
 ## `loom call`: the whole API

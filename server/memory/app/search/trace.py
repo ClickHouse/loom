@@ -221,6 +221,9 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
     if named(input.run_id):
         where.append("run_id = {rid:String}")
         params["rid"] = input.run_id
+    # `ts` counts whole seconds, and searches often share one, as the legs of one call do.
+    # Rows of one second are ordered by every column served, so a `cut.next` that replays
+    # the call serves them in the order the first page did.
     rows = await get_client().query_all(
         f"""
         SELECT ts, agent, query, returned_keys, returned_scores, top_k,
@@ -228,7 +231,9 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
                latency_ms, run_id, operation
         FROM loom.search_trace_log
         WHERE {" AND ".join(where)}
-        ORDER BY ts DESC
+        ORDER BY ts DESC, agent, query, returned_keys, returned_scores, top_k,
+                 result_count, abstain, retrieval_risk, embedding_model,
+                 latency_ms, run_id, operation
         LIMIT {{lim:UInt32}}
         """,
         params=params,

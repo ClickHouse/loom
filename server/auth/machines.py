@@ -25,8 +25,6 @@ ClickHouse table.
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
 import logging
 import time
@@ -37,6 +35,7 @@ import httpx
 import jwt
 
 from server.auth import bot_flags, pg_machines
+from server.auth.dpop import thumbprint
 from server.auth.keyring import MIN_RSA_BITS
 from server.core import governance_journal, mode_steps, pg, pg_registry, star_patterns
 from server.core.ch import get_client, own_write_reads
@@ -642,14 +641,6 @@ async def _copy_page(ch: _CHClient, after: str | None, limit: int) -> list[dict[
     )
 
 
-# The members an RFC 7638 thumbprint hashes, per key type.
-_THUMBPRINT_MEMBERS = {
-    "EC": ("crv", "kty", "x", "y"),
-    "RSA": ("e", "kty", "n"),
-    "OKP": ("crv", "kty", "x"),
-}
-
-
 def public_jwks(public_pem: bytes) -> str:
     """A JWKS holding one public key (PEM: P-256, RSA of 2048 bits or more, or
     Ed25519), with its algorithm and its RFC 7638 thumbprint as `kid`."""
@@ -666,10 +657,7 @@ def public_jwks(public_pem: bytes) -> str:
         jwk, alg = OKPAlgorithm.to_jwk(key, as_dict=True), "EdDSA"
     else:
         raise ValueError("use a P-256, Ed25519 or RSA (2048 bits or more) public key")
-    members = _THUMBPRINT_MEMBERS[jwk["kty"]]
-    canonical = json.dumps({m: jwk[m] for m in members}, separators=(",", ":"), sort_keys=True)
-    kid = base64.urlsafe_b64encode(hashlib.sha256(canonical.encode()).digest()).rstrip(b"=")
-    return json.dumps({"keys": [{**jwk, "alg": alg, "use": "sig", "kid": kid.decode()}]})
+    return json.dumps({"keys": [{**jwk, "alg": alg, "use": "sig", "kid": thumbprint(jwk)}]})
 
 
 def generate_key() -> tuple[bytes, bytes]:

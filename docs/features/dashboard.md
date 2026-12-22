@@ -409,6 +409,14 @@ dialog with nothing picked, and **New collection** beside the Destination create
 collection to add to, saying who will see it before Create. See
 [document sources](knowledge.md#document-sources).
 
+For the kind **Google Drive**, **File types to pull** takes the types to read as file
+patterns separated by commas, semicolons or spaces, `*.gdoc, *.gslides, *.pdf, *.pptx`
+by default; Google Docs, Slides and Sheets files are `*.gdoc`, `*.gslides` and
+`*.gsheet`. A chip under the field per type Loom reads adds its pattern, **Use the
+default file types** puts the default patterns back, and Check and Add stay off while
+the field names a type Loom can't read, a file name, a path, a wildcard, or nothing
+([the patterns](knowledge.md#document-sources)).
+
 For the kind **Slack channels** (a namespace admin's shared credential), the form takes
 the channels' links or ids, one per line, the bot token, how many days of earlier
 threads to read, and an optional contact for removal requests, which is added to the

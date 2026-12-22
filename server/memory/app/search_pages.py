@@ -26,30 +26,40 @@ after its own code read). A later page carries no `code_changed_since` or
 `code_moved` for a fact hit. It shows a link state only when its own code read
 found one, and otherwise the hit's guidance reads the code state `unknown` or
 `not_applicable`.
+
+A reply budget's cut of a `memory.search` answer parks the hits it dropped as a page of
+the same version (`memory_search_parker`, `park_cut_hits`): the cut's `cut.next` reads it
+as any page is read, with no retrieval, and each later cut of a page parks its own
+dropped hits again. Such a page says so (`reply_cut`): the call that answered recorded
+every hit of its answer as served, so a page of them records none again.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import nullcontext
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from server.core import pg
-from server.core.ch import sequential_reads
+from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now
+from server.core.read_envelope import NextCall
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
 from server.memory.domain.code_change import UNLINKED
-from server.memory.domain.search_types import RowKey, hit_row_key
+from server.memory.domain.search_types import PageFilters, RowKey, hit_row_key
 from server.memory.store.sql import read_your_writes_enabled
 from server.observability import degradations
 from server.settings import settings
 
 if TYPE_CHECKING:
-    from server.memory.api.models_search import _MemorySearchHit
+    from pydantic import BaseModel
+
+    from server.auth.jwt import AuthInfo
+    from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 
 PAGE_PREFIX = "page/"
 # The `memory.search` ranked tail. A search a reply budget cut parks its dropped hits as
@@ -177,6 +187,7 @@ def encode_page(
     reviewed_only: bool = False,
     date_window: list[str | None] | None = None,
     tag_filter: list[Any] | None = None,
+    reply_cut: bool = False,
 ) -> str:
     """`degraded`: the notes of the ranking and of the read that recorded the tail's
     heads, which each page names. `reviewed_only`: the search kept reviewed rows only, so
@@ -184,7 +195,9 @@ def encode_page(
     the `since` and `until` the tail was kept inside (`parked_window`), written only when
     the search named one. `tag_filter`: the hard tag filter the tail was kept by, as
     `[tags, match, exclude]`, null without one; the key is on every page, so a page
-    without it was parked by a build that stored no filter."""
+    without it was parked by a build that stored no filter. `reply_cut`: the tail is the
+    hits a reply budget cut from an answer whose call recorded them as served
+    (`served_reads.search_keys`); the key is written only then."""
     hits = [parked_row(h) for h in tail]
     page: dict[str, Any] = {
         "v": PAGE_VERSION,
@@ -209,11 +222,97 @@ def encode_page(
     if date_window is not None:
         page["date_window"] = date_window
     page["tag_filter"] = tag_filter
+    if reply_cut:
+        page["reply_cut"] = True
     return json.dumps(
         page,
         ensure_ascii=False,
         separators=(",", ":"),
     )
+
+
+async def park_cut_hits(
+    *,
+    dropped: Sequence[Any],
+    first_page: Sequence[Any],
+    input: MemorySearchInput,
+    candidates_total: int,
+    namespaces_searched: list[str],
+    namespaces_skipped: list[str],
+    filters: PageFilters,
+    degraded: Sequence[str],
+) -> NextCall:
+    """Park the hits a reply budget's cut dropped from a `memory.search` answer to `input`,
+    after the `first_page` it kept, as a page of their own under the input's identity, with
+    every key a searched tail's page holds; the call that reads it. A page that cannot be
+    stored raises: the fit cuts the reply with no `next`, saying so in `degraded`
+    (`reply_budget.CUT_NEXT_DROPPED`). The call is `input` as sent, a null included as
+    `read_envelope.offset_next` keeps one, with the page's handle, so the page serves every
+    parked hit (`top_k`) shaped as the first answer was (`bodies`). Each parked row keeps
+    what a page's checks read: its identity, version and chunk (`parked_row`). The page
+    says it holds a cut's hits (`reply_cut`), which the answer's call recorded as served."""
+    content = encode_page(
+        query=input.query,
+        top_k=int(input.top_k),
+        candidates_total=candidates_total,
+        tail=list(dropped),
+        first_page=first_page,
+        namespaces_searched=namespaces_searched,
+        namespaces_skipped=namespaces_skipped,
+        degraded=degraded,
+        reviewed_only=filters.reviewed_only,
+        date_window=filters.date_window,
+        tag_filter=filters.tag_filter,
+        reply_cut=True,
+    )
+    key = await store_page(
+        get_client(),
+        **page_owner(input),
+        content=content,
+        summary="memory.search reply budget cut",
+    )
+    sent = input.model_dump(mode="json", exclude_unset=True)
+    arguments = {k: v for k, v in sent.items() if k != "page"}
+    return NextCall(op="memory.search", arguments={**arguments, "page": make_handle(key, 0)})
+
+
+def memory_search_parker(
+    result: Any, auth: AuthInfo | None, input: BaseModel
+) -> Callable[[list[Any], int], Awaitable[NextCall | None]]:
+    """The transport's parker factory for `memory.search` (`reply_budget.PARKERS`), over the
+    handler's answer, the caller and the input the handler ran on. Its parker parks the hits
+    a cut drops, read from the answer's models by position (`park_cut_hits`), under the
+    filters the answer's rows were kept by: a page's own (`_page_filters`), which its call
+    need not send again, else the search's. It names no page with nothing dropped (the
+    answer names the rest of its list in `next_page`), for an answer at another time, whose
+    rows a page read today cannot serve, and for items that are not the answer cut."""
+
+    async def park(dropped: list[Any], kept: int) -> NextCall | None:
+        # The search modules import this one for their pages.
+        from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+        from server.memory.app.search import date_window, output
+
+        if not dropped or not isinstance(result, MemorySearchOutput):
+            return None
+        if not isinstance(input, MemorySearchInput) or input.as_of or input.known_as_of:
+            return None
+        if kept + len(dropped) != len(result.results):
+            return None
+        filters = result._page_filters or PageFilters(
+            input.reviewed_only, date_window.parked_window(input), output.parked_tag_filter(input)
+        )
+        return await park_cut_hits(
+            dropped=result.results[kept:],
+            first_page=result.results[:kept],
+            input=input,
+            candidates_total=result.candidates_total,
+            namespaces_searched=result.namespaces_searched,
+            namespaces_skipped=result.namespaces_skipped,
+            filters=filters,
+            degraded=degradations.current(),
+        )
+
+    return park
 
 
 def page_blob_key(content: str) -> str:
@@ -238,6 +337,33 @@ def parse_handle(handle: str) -> tuple[str, int] | None:
 # The fire-and-forget idiom; the page is read seconds later by a caller that
 # already holds the key.
 PARK_INSERT_SETTINGS: dict[str, int] = {"async_insert": 1, "wait_for_async_insert": 0}
+
+
+class PageOwner(TypedDict):
+    org: str
+    namespace: str
+    agent: str
+    user_id: str
+    session_id: str
+    run_id: str
+
+
+def page_owner(input: BaseModel) -> PageOwner:
+    """The org, namespace and identity a page parked for the call `input` is kept under
+    (`store_page`), which the erasure of its namespace or its user covers: the call's own,
+    '-' (an agent '*') for one it does not name."""
+
+    def named(field: str, absent: str = "-") -> str:
+        return str(getattr(input, field, "") or absent)
+
+    return PageOwner(
+        org=str(getattr(input, "org", "")),
+        namespace=str(getattr(input, "namespace", "")),
+        agent=named("agent", "*"),
+        user_id=named("user_id"),
+        session_id=named("session_id"),
+        run_id=named("run_id"),
+    )
 
 
 async def store_page(

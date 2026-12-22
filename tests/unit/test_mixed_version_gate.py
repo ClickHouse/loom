@@ -2889,3 +2889,30 @@ def test_a_part_the_base_build_answers_is_read_by_the_outcome_the_helper_names(
         ("http://base", "gate-n-1", "gate://gate-n-1/a"),
         ("http://head", "gate-n-1", "read"),
     ]
+
+
+def test_the_head_build_serves_the_outline_from_a_position() -> None:
+    """Fails when the gate misses the head tree's outline input taking the resume fields,
+    so a later base build that ships them is checked as one that ignores them."""
+    assert mixed_version.outline_resumes(mixed_version.ROOT)
+
+
+@pytest.mark.parametrize(
+    ("models_line", "resumes"),
+    [
+        ("class KnowledgeOutlineInput(PerItemInput, ReplyResume):\n", True),
+        ("class KnowledgeOutlineInput(PerItemInput):\n", False),
+        (None, False),
+    ],
+    ids=["resume-among-bases", "no-resume", "no-models-file"],
+)
+def test_a_base_build_serves_the_outline_from_a_position_once_its_input_resumes(
+    tmp_path, models_line: str | None, resumes: bool
+) -> None:
+    """Fails when the gate reads the order of the outline input's bases, or a tree without
+    the knowledge models, as anything but whether the input takes the resume fields."""
+    if models_line is not None:
+        models = tmp_path / "server" / "knowledge" / "api" / "models_knowledge.py"
+        models.parent.mkdir(parents=True)
+        models.write_text(models_line)
+    assert mixed_version.outline_resumes(tmp_path) is resumes

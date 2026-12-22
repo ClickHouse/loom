@@ -1371,6 +1371,37 @@ def test_a_listing_with_more_documents_says_which_call_lists_them() -> None:
     assert KNOWLEDGE_CUT_LINE not in text["content"][0]["text"]
 
 
+def test_a_cut_listing_text_names_its_next_documents_while_the_cut_names_no_next() -> None:
+    """The text of a cut listing is rendered with the knowledge section's page of its next
+    documents and the reply's notes when the reply kept that page (its cut names no
+    `next`), and without the page when the cut's `next` reads past it."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.mcp_outcome import _kept_hits
+
+    shape = OPERATIONS_BY_NAME["search.query"].reply_shape
+    full = _listing_page(["docs/a.md", "docs/b.md"])
+    note = "search.query: cut_next_dropped (RuntimeError)"
+    knowledge = {**full["knowledge"], "results": full["knowledge"]["results"][:1]}
+    unstored = {
+        **full,
+        "knowledge": knowledge,
+        "cut": {"reason": "reply_budget", "dropped": 1},
+        "degraded": [note],
+    }
+    shown, _ = _kept_hits(full, unstored, shape)
+    assert shown["knowledge"]["cut"] == full["knowledge"]["cut"]
+    assert shown["degraded"] == [note]
+    next_call = {"op": "search.query", "arguments": {"page": "page/c@0"}}
+    parked = {
+        **full,
+        "knowledge": {"results": knowledge["results"]},
+        "cut": {"reason": "reply_budget", "dropped": 1, "next": next_call},
+    }
+    shown, _ = _kept_hits(full, parked, shape)
+    assert "cut" not in shown["knowledge"] and "degraded" not in shown
+    assert len(shown["knowledge"]["results"]) == 1
+
+
 def test_a_page_shows_every_document_it_served() -> None:
     """A page of a listing first called with `top_k` 20 serves 20 documents, and its call
     sends no `top_k`. Fails when its text shows fewer than the page served, so a reader of

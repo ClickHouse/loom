@@ -318,6 +318,20 @@
           "type": "boolean",
           "description": "True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, and the dashboard acts as the single user. Under the single-user identity provider, which auth off infers, an op call without one takes the install's org and acts as the single user where only this machine reaches the server (`server.auth.single_user`); under another, it names its org. Under either, a code call that names no org takes code_org, or over MCP, when it names no namespace either, its connection's code scope (X-Loom-Code-Scope); never the install's org. identity_provider=single-user forces auth off regardless."
         },
+        "auth_security_event_transmitters_json": {
+          "default": "",
+          "type": "string",
+          "description": "Transmitters whose session-revoked events end a person's earlier tokens: JSON or base64 {issuer: {\"jwks_url\", \"audience\", \"orgs\"}}. Empty: /v1/auth/security-events answers 404."
+        },
+        "auth_sender_constrained_tokens": {
+          "default": "off",
+          "enum": [
+            "off",
+            "on"
+          ],
+          "type": "string",
+          "description": "`on`: a bot that sends a DPoP proof to /oauth/token gets a token bound to its key (RFC 9449); `off` binds no new token (a bound one still needs its proof)."
+        },
         "background_workers": {
           "default": "auto",
           "enum": [

@@ -184,6 +184,50 @@ class EndUserIssuer:
         return any(star_patterns.matches(o, org) for o in self.orgs)
 
 
+@functools.lru_cache(maxsize=4)
+def _security_event_transmitters(raw: str) -> dict[str, Transmitter]:
+    """Decoded once per raw value: every pushed event reads it."""
+    if not raw:
+        return {}
+    parsed = decode_json_or_b64(raw, "auth_security_event_transmitters_json")
+    if not isinstance(parsed, dict):
+        raise ValueError("auth_security_event_transmitters_json must map issuer to its stream")
+    return {str(issuer): Transmitter.parse(str(issuer), spec) for issuer, spec in parsed.items()}
+
+
+@dataclass(frozen=True)
+class Transmitter:
+    """One security event transmitter: where its keys are, the audience its events name
+    this receiver by, and the orgs whose directories may map an event's email to people."""
+
+    jwks_url: str
+    audience: str
+    orgs: tuple[str, ...]
+
+    @classmethod
+    def parse(cls, issuer: str, spec: object) -> Transmitter:
+        if not isinstance(spec, dict):
+            raise ValueError(f"transmitter {issuer!r}: expected {{jwks_url, audience, orgs}}")
+        unknown = sorted(set(spec) - {"jwks_url", "audience", "orgs"})
+        if unknown:
+            raise ValueError(f"transmitter {issuer!r}: unknown fields {unknown}")
+        jwks_url, audience, orgs = spec.get("jwks_url"), spec.get("audience"), spec.get("orgs")
+        if not isinstance(jwks_url, str) or not jwks_url.startswith("https://"):
+            raise ValueError(f"transmitter {issuer!r}: `jwks_url` is an https URL")
+        if not isinstance(audience, str) or not 0 < len(audience) <= 256:
+            raise ValueError(f"transmitter {issuer!r}: `audience` is 1 to 256 characters")
+        if (
+            not isinstance(orgs, list)
+            or not orgs
+            or not all(isinstance(o, str) and o.strip() for o in orgs)
+        ):
+            raise ValueError(f"transmitter {issuer!r}: `orgs` lists the orgs its events reach")
+        # An event revokes in each org by name, so a pattern would reach orgs no one listed.
+        if any("*" in o for o in orgs):
+            raise ValueError(f"transmitter {issuer!r}: name its orgs, with no `*`")
+        return cls(jwks_url=jwks_url, audience=audience, orgs=tuple(o.strip() for o in orgs))
+
+
 def _one_mailbox(raw: str) -> str:
     """`raw` when an email's From header and its SMTP envelope both read it as the same
     one address with a domain: an unquoted `,` or `;` in a display name makes two. The
@@ -756,6 +800,17 @@ class AuthSettings(BaseModel):
         """issuer → what it may sign. Empty when none set."""
         return _end_user_issuers(self.jwt_end_user_issuers_json.strip())
 
+    # `on`: a bot that sends a DPoP proof to /oauth/token gets a token bound to its key
+    # (RFC 9449); `off` binds no new token (a bound one still needs its proof).
+    auth_sender_constrained_tokens: Annotated[Literal["off", "on"], LIVE] = "off"
+    # Transmitters whose session-revoked events end a person's earlier tokens: JSON or base64
+    # {issuer: {"jwks_url", "audience", "orgs"}}. Empty: /v1/auth/security-events answers 404.
+    auth_security_event_transmitters_json: str = ""
+
+    def security_event_transmitters(self) -> dict[str, Transmitter]:
+        """issuer → its stream. Empty when none set."""
+        return _security_event_transmitters(self.auth_security_event_transmitters_json.strip())
+
     @model_validator(mode="after")
     def _end_user_issuers_stand_apart(self) -> AuthSettings:
         issuers = self.end_user_issuers()
@@ -766,6 +821,11 @@ class AuthSettings(BaseModel):
                 f"{both} are both end-user and trusted issuers (LOOM_JWT_ISSUER, "
                 "LOOM_JWT_TRUSTED_ISSUERS)"
             )
+        # An event's signing key never verifies a token, so a transmitter issues none.
+        token_issuers = set(issuers) | self.trusted_issuers()
+        signing = sorted(set(self.security_event_transmitters()) & token_issuers)
+        if signing:
+            raise ValueError(f"{signing} are both security event transmitters and token issuers")
         # A federated key verifies any token of a trusted `iss`, Loom-shaped ones
         # included, so an end-user service's key is never one.
         federated = self.federated_key_numbers()

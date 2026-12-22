@@ -487,7 +487,7 @@ async def handle_namespace_search_categories(
           AND embedding_model = {model:String}
           AND embedding_dim = {dim:UInt32}
           AND tombstoned_at IS NULL
-        ORDER BY distance ASC
+        ORDER BY distance ASC, category_id ASC
         LIMIT {top_k:UInt32}
         """,
         params={
