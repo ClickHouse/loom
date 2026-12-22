@@ -6257,7 +6257,9 @@ settings:
 
   # Above this top_k a search that pinned no `bodies` serves excerpts, and per-hit
   # explanation / score_components ride only under `explain: true`. Keys, order and
-  # scores are unchanged. 0 = never. [live]
+  # scores are unchanged. 0 = never. Deprecated: the next minor release removes this
+  # setting; a search that pins no `bodies` then serves the write-time clip at every
+  # `top_k`, and an unset `explain` is off at every `top_k`. [live]
   # memory_search_excerpt_bodies_k: 15
 
   # Seconds loom_search's read of the scoped repository's decisions may take; a slower

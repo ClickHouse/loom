@@ -7253,6 +7253,12 @@ pub struct KnowledgeGetInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub fields: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub include_hidden: Option<bool>,
@@ -7309,6 +7315,7 @@ impl KnowledgeGetInput {
             lines: None,
             chars: None,
             reply_unit: None,
+            fields: None,
             include_hidden: None,
             include_turns: None,
             turns_cursor: None,
@@ -7400,6 +7407,14 @@ impl KnowledgeGetInput {
     }
     pub fn reply_unit_null(mut self) -> Self {
         self.reply_unit = Some(None);
+        self
+    }
+    pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.fields = Some(Some(fields.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn fields_null(mut self) -> Self {
+        self.fields = Some(None);
         self
     }
     pub fn include_hidden(mut self, include_hidden: bool) -> Self {
@@ -7709,6 +7724,8 @@ pub struct KnowledgeSearchHit {
     pub span_similarity: f64,
     #[serde(default = "default_knowledge_search_hit_siblings_folded")]
     pub siblings_folded: Integer,
+    #[serde(default = "default_knowledge_search_hit_snippet_truncated")]
+    pub snippet_truncated: bool,
     #[serde(default = "default_knowledge_search_hit_alternates")]
     pub alternates: Vec<Alternate>,
     #[serde(default = "default_knowledge_search_hit_agent")]
@@ -7878,6 +7895,12 @@ pub struct KnowledgeLiveResults {
     pub sources: Vec<LiveSourceOutcome>,
     #[serde(default = "default_knowledge_live_results_reason")]
     pub reason: KnowledgeLiveResultsReason,
+    #[serde(default = "default_knowledge_live_results_columns")]
+    pub columns: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_live_results_rows")]
+    pub rows: Option<Vec<Vec<Value>>>,
+    #[serde(default = "default_knowledge_live_results_constants")]
+    pub constants: Option<std::collections::HashMap<String, Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -7950,6 +7973,12 @@ pub struct KnowledgeSearchOutput {
     pub dedupe_collapsed: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_knowledge_search_output_abstain_code")]
     pub abstain_code: Option<String>,
+    #[serde(default = "default_knowledge_search_output_columns")]
+    pub columns: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_search_output_rows")]
+    pub rows: Option<Vec<Vec<Value>>>,
+    #[serde(default = "default_knowledge_search_output_constants")]
+    pub constants: Option<std::collections::HashMap<String, Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -8050,6 +8079,15 @@ pub enum KnowledgeSearchInputCoverage {
     Summary,
     #[serde(rename = "full")]
     Full,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSearchInputFormat {
+    #[serde(rename = "objects")]
+    Objects,
+    #[serde(rename = "table")]
+    Table,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -8346,6 +8384,24 @@ pub struct KnowledgeSearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub snippet_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub fields: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub format: Option<KnowledgeSearchInputFormat>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub lifecycle: Option<KnowledgeSearchInputLifecycle>,
@@ -8416,6 +8472,9 @@ impl KnowledgeSearchInput {
             glossary_namespaces: None,
             live_sources: None,
             coverage: None,
+            snippet_chars: None,
+            fields: None,
+            format: None,
             lifecycle: None,
             machine_authored: None,
             include_hidden: None,
@@ -8637,6 +8696,26 @@ impl KnowledgeSearchInput {
     }
     pub fn coverage(mut self, coverage: KnowledgeSearchInputCoverage) -> Self {
         self.coverage = Some(coverage);
+        self
+    }
+    pub fn snippet_chars(mut self, snippet_chars: impl Into<Integer>) -> Self {
+        self.snippet_chars = Some(Some(snippet_chars.into()));
+        self
+    }
+    pub fn snippet_chars_null(mut self) -> Self {
+        self.snippet_chars = Some(None);
+        self
+    }
+    pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.fields = Some(Some(fields.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn fields_null(mut self) -> Self {
+        self.fields = Some(None);
+        self
+    }
+    pub fn format(mut self, format: KnowledgeSearchInputFormat) -> Self {
+        self.format = Some(format);
         self
     }
     pub fn lifecycle(mut self, lifecycle: KnowledgeSearchInputLifecycle) -> Self {
@@ -119716,8 +119795,14 @@ pub struct LiveSearchResults {
     pub live: LiveSearchResultsLive,
     #[serde(default = "default_live_search_results_results")]
     pub results: Vec<LiveSearchHit>,
+    #[serde(default = "default_live_search_results_op_results")]
+    pub op_results: Vec<LiveRowHit>,
+    #[serde(default = "default_live_search_results_columns")]
+    pub columns: Option<Vec<String>>,
     #[serde(default = "default_live_search_results_rows")]
-    pub rows: Vec<LiveRowHit>,
+    pub rows: Option<Vec<Vec<Value>>>,
+    #[serde(default = "default_live_search_results_constants")]
+    pub constants: Option<std::collections::HashMap<String, Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119829,6 +119914,12 @@ pub struct CatalogSearchSection {
     pub skipped: Option<String>,
     #[serde(default)]
     pub cut_off: Option<String>,
+    #[serde(default)]
+    pub columns: Option<Vec<String>>,
+    #[serde(default)]
+    pub rows: Option<Vec<Vec<Value>>>,
+    #[serde(default)]
+    pub constants: Option<std::collections::HashMap<String, Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -119963,6 +120054,15 @@ pub enum SearchInputCoverage {
     Summary,
     #[serde(rename = "full")]
     Full,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SearchInputFormat {
+    #[serde(rename = "objects")]
+    Objects,
+    #[serde(rename = "table")]
+    Table,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120231,6 +120331,24 @@ pub struct SearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub snippet_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub fields: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub format: Option<SearchInputFormat>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub lifecycle: Option<SearchInputLifecycle>,
@@ -120371,6 +120489,9 @@ impl SearchInput {
             include_turns: None,
             sections: None,
             coverage: None,
+            snippet_chars: None,
+            fields: None,
+            format: None,
             lifecycle: None,
             exclude: None,
             dedupe: None,
@@ -120583,6 +120704,26 @@ impl SearchInput {
     }
     pub fn coverage(mut self, coverage: SearchInputCoverage) -> Self {
         self.coverage = Some(coverage);
+        self
+    }
+    pub fn snippet_chars(mut self, snippet_chars: impl Into<Integer>) -> Self {
+        self.snippet_chars = Some(Some(snippet_chars.into()));
+        self
+    }
+    pub fn snippet_chars_null(mut self) -> Self {
+        self.snippet_chars = Some(None);
+        self
+    }
+    pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.fields = Some(Some(fields.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn fields_null(mut self) -> Self {
+        self.fields = Some(None);
+        self
+    }
+    pub fn format(mut self, format: SearchInputFormat) -> Self {
+        self.format = Some(format);
         self
     }
     pub fn lifecycle(mut self, lifecycle: SearchInputLifecycle) -> Self {
@@ -133433,6 +133574,9 @@ fn default_knowledge_search_hit_span_similarity() -> f64 {
 fn default_knowledge_search_hit_siblings_folded() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_search_hit_snippet_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_alternate_revision() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -133604,6 +133748,15 @@ fn default_knowledge_live_results_sources() -> Vec<LiveSourceOutcome> {
 fn default_knowledge_live_results_reason() -> KnowledgeLiveResultsReason {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_live_results_columns() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_live_results_rows() -> Option<Vec<Vec<Value>>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_live_results_constants() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_search_output_live() -> Option<KnowledgeLiveResults> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -133627,6 +133780,15 @@ fn default_knowledge_search_output_dedupe_collapsed() -> std::collections::HashM
     serde_json::from_str("{}").expect("schema default")
 }
 fn default_knowledge_search_output_abstain_code() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_search_output_columns() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_search_output_rows() -> Option<Vec<Vec<Value>>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_search_output_constants() -> Option<std::collections::HashMap<String, Value>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_delete_output_found() -> bool {
@@ -150000,8 +150162,17 @@ fn default_live_row_hit_live() -> LiveRowHitLive {
 fn default_live_row_hit_source_class() -> LiveRowHitSourceClass {
     serde_json::from_str("\"external\"").expect("schema default")
 }
-fn default_live_search_results_rows() -> Vec<LiveRowHit> {
+fn default_live_search_results_op_results() -> Vec<LiveRowHit> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_search_results_columns() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_search_results_rows() -> Option<Vec<Vec<Value>>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_search_results_constants() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_search_output_live() -> Option<LiveSearchResults> {
     serde_json::from_str("null").expect("schema default")

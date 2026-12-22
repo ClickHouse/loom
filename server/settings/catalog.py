@@ -5480,7 +5480,9 @@ class MemorySearchSettings(BaseModel):
     memory_search_excerpt_chars: Annotated[int, LIVE] = Field(default=200, ge=1)
     # Above this top_k a search that pinned no `bodies` serves excerpts, and
     # per-hit explanation / score_components ride only under `explain: true`.
-    # Keys, order and scores are unchanged. 0 = never.
+    # Keys, order and scores are unchanged. 0 = never. Deprecated: the next minor
+    # release removes this setting; a search that pins no `bodies` then serves the
+    # write-time clip at every `top_k`, and an unset `explain` is off at every `top_k`.
     memory_search_excerpt_bodies_k: Annotated[int, LIVE] = 15
     # Seconds loom_search's read of the scoped repository's decisions may take; a slower
     # read adds nothing and the memory section serves the home search alone.

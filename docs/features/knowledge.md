@@ -5519,6 +5519,67 @@ searches it costs one read of the text of every chunk of the namespace and one w
 of its postings. `loom lexical-stats-rebuild` is another command: it recomputes the
 document frequencies the ranking uses and writes no postings.
 
+### Shaping a reply
+
+Three fields make a search answer smaller. None of them changes which hits it holds or
+their order:
+
+- **`snippet_chars`** (40 to 4,000) cuts each hit's `content` to at most that many
+  characters. The window holds the first match of `contains` (a whole identifier under
+  `contains_whole`), else the part of the passage that holds the most query words (the
+  earliest of equals), else the passage's head. Its ends move inward to whitespace. A cut
+  hit carries `snippet_truncated: true`, its `text_range` names the window, and its
+  `next` is the `knowledge.get` call that reads the whole passage by `chars`. The
+  `discussion` of a meeting or chat hit (its turns, speakers, turn count, offset and
+  low-confidence spans) and the authors its `locator` names are those of the window;
+  `span_start` and `span_end` keep their offsets in the whole passage. A hit that fits is
+  not cut. No embedding call is made.
+- **`fields`** keeps only the named hit fields. Every hit also keeps `source_uri`,
+  `namespace`, `ref`, `next` and `source_class`, and a result of `live_sources` keeps
+  `id`, `url`, `source` and `source_class`. An unknown name answers 422
+  `VALIDATION_FAILED` with reason `unknown_field`, `field` naming the first unknown name
+  sent and `known_fields` the names the op serves. The search runs only once every name
+  is known.
+- **`format: "table"`** sends the hits as `columns`, `rows` and `constants` in place of
+  `results`, and the results of `live_sources` likewise in place of `live.results`.
+  `columns` lists the hit fields in first-seen order, a field that holds an object of
+  plain values as one `<field>.<key>` column per key, except `metadata`, `properties`
+  and `value`, whose keys their writer chose and which stay one cell. `rows` holds one
+  array a hit, `null` where the hit lacks the field. `constants` holds the columns present and
+  equal on every hit (a value equals only one of its own type, so `1`, `1.0` and `true`
+  differ), which `rows` leaves out; with one hit it is empty. An answer with no
+  hit keeps `results: []`. The rest of the answer, `coverage` and `cut` among it, stays
+  as it is.
+
+Over MCP, the text of a hit copied from outside Loom or read live is fenced in a shaped
+answer as in a whole one ([provenance](provenance.md#copied-text-reaching-a-model)):
+a projected hit keeps the `source_class` the fence reads, and a table's row is fenced as
+the hit it stands for.
+
+The reply budget measures the answer as it is sent, so a `reply_chars` budget holds more
+hits when they are shaped. The read receipts and a cut's parked hits are those of the
+hits sent, whole.
+
+```bash
+loom call knowledge.search --namespace NS query="rollback window" snippet_chars=300 \
+  fields=title fields=content fields=text_range format=table
+```
+
+The typed results of the SDKs read whole hits under `results`: the Python client's
+`knowledge.search` refuses `fields` and `format: "table"` before it sends anything, and
+the result types the other SDKs generate do not hold a projected or table answer. Read
+one with the SDK's untyped call, such as `agent.call("knowledge.search", ...)` in Python.
+`snippet_chars` works with every client; the Python `SearchHit` carries
+`snippet_truncated`, `text_range` and `next`.
+
+`knowledge.get` takes `fields` too: the answer keeps the named fields beside `found`,
+`source_uri`, `namespace`, `source_class`, what says which answer it is (`replaced_by`,
+`your_draft`, `draft`, and on a read at another time `as_recorded`, `since` and
+`history_coverage`) and what says which span it holds and how the read continues
+(`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`). An
+answer whose `fields` leave out `content` covers the whole span in one page, and a
+`cut.next` carries the call's `fields`.
+
 ### Matching the namespace's glossary
 
 Experimental and off by default. A team writes its documents with terms spelled out
@@ -5554,7 +5615,9 @@ takes the place of the lowest-ranked hit that neither the lexical nor the exact-
 matched. A hit that matched the query's words or keys is never displaced, so a page
 full of such hits gets nothing added. Each added hit carries the name it holds in
 `glossary_name`, a field an ordinary hit does not carry, and keeps the pass's lexical
-`score`. An added hit carries no `span`. A query is recorded as a
+`score`. An added hit carries no `span`. With `snippet_chars`, a passage is added by its
+whole text and cut around the `contains` match, else around the most words of the names
+the pass searched. A query is recorded as a
 [knowledge gap](#knowledge-gaps) only when the ordinary hits miss it and the glossary
 adds nothing.
 

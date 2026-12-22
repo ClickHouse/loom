@@ -179,7 +179,8 @@ class MemorySearchFields(BaseModel):
     # asked. A run that opts in and relies on one names it in run.complete's
     # memories_used, so a later run.grade can count the outcome against it.
     include_proposed: bool = False
-    # Carry per-hit `explanation` and `score_components`.
+    # Carry per-hit `explanation` and `score_components`; deprecated default: from the
+    # next minor release an unset `explain` is off at every `top_k`.
     # None = the server default: on at top_k <= memory_search_excerpt_bodies_k
     # (15), off above it. True / False pin it for this call. Above the same k an
     # unpinned `bodies` serves the excerpt tier (memory_search_excerpt_chars)
@@ -341,9 +342,10 @@ class MemorySearchFields(BaseModel):
     # (about half the bytes per query on a 30k-row namespace). None = the
     # server setting LOOM_MEMORY_SEARCH_KEY_AXIS.
     key_axis: bool | None = None
-    # What each hit carries back. A hit's key is a handle; the
-    # body is context the agent can be made to repeat, so a
-    # caller that only needs to know WHAT matched should not receive it.
+    # What each hit carries back; deprecated default: from the next minor release an
+    # unset `bodies` serves the write-time clip at every `top_k`. A hit's key is a handle;
+    # the body is context the agent can be made to repeat, so a caller that only needs to
+    # know WHAT matched should not receive it.
     #   "full"    — content_excerpt as stored (write-time clip; the default).
     #   "excerpt" — the first LOOM_MEMORY_SEARCH_EXCERPT_CHARS (200) chars; a
     #               decision or constraint row keeps its stored clip;
@@ -367,6 +369,7 @@ class MemorySearchFields(BaseModel):
     #               is served that passage instead, once per passage, in the
     #               order served, within body_budget_tokens (the
     #               facts index the traces, the traces are what is read).
+    # Unset above memory_search_excerpt_bodies_k, the excerpt tier is served.
     bodies: Literal["full", "excerpt", "none", "unit", "source"] = "full"
     # Cap 32,000: a run trace is ~4,000 tokens whole, and a constraint that
     # cites three earlier steps needs three whole traces plus the base; a
