@@ -4322,14 +4322,16 @@ def test_an_import_by_a_package_s_own_name_reads_an_output_path_as_a_source_wher
 
 @pytest.mark.parametrize(
     "lib",
-    ["packages/lib", ":lib", os.fsdecode(b"packages/caf\xe9")],
-    ids=["binary", "binary-under-pathspec-magic", "binary-not-utf8"],
+    ["packages/lib", ":lib", "packages/ca\rfe"],
+    ids=["binary", "binary-under-pathspec-magic", "binary-carriage-return"],
 )
 def test_a_source_git_reads_as_binary_still_names_its_package(tmp_path: Path, lib: str) -> None:
     """`src/use.gen.ts` imports `@x/lib` by the package's own name, and `.gitattributes`
     reads it as binary (`-diff`); the package's directory is plain, begins with `:`, which
-    a pathspec reads as magic, or is not UTF-8. The check still finds the import, so
-    adding `src/index.native.ts` under the config's `[".native", ""]` moves it."""
+    a pathspec reads as magic, or holds a carriage return, which a window's list keeps
+    (`_read_lines`) and a split of git's output into lines would end a line at. The check
+    still finds the import, so adding `src/index.native.ts` under the config's
+    `[".native", ""]` moves it, and the config check counts it."""
     _write(tmp_path, f"{lib}/package.json", json.dumps(_LIB_INDEX))
     _write(tmp_path, f"{lib}/tsconfig.json", json.dumps({"compilerOptions": _NATIVE}))
     _write(tmp_path, f"{lib}/src/index.ts", "export const f = 1;\n")
@@ -4340,6 +4342,30 @@ def test_a_source_git_reads_as_binary_still_names_its_package(tmp_path: Path, li
     _commit(tmp_path, "native")
     added = [f"{lib}/src/index.native.ts"]
     assert _MOD.sources_moved(tmp_path, base, added, [], [lib], paths=False)
+    assert _run("has-config", tmp_path, added[0], "--base", base, lib).returncode == 0
+
+
+def test_the_own_name_grep_reads_git_s_paths_as_the_file_names_the_scopes_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`git grep` prints a path as the bytes git holds, and a package scope's directory is
+    the name the walk of the checkout gives it (`os.fsdecode`): a hit in
+    `packages/caf\\xe9`, whose name is not UTF-8, names that package. The hit is git's
+    output, recorded, as a filesystem that holds UTF-8 names alone, such as APFS, refuses
+    a directory of that name."""
+    monkeypatch.syspath_prepend(str(_SCRIPT.parent))
+    rewrite = importlib.import_module("scip_ts_paths")
+    package = ("@x/lib", tmp_path / os.fsdecode(b"packages/caf\xe9"), _LIB_INDEX)
+    hit = b'packages/caf\xe9/src/use.gen.ts\0"@x/lib\n'
+    run = subprocess.run
+
+    def recorded(args: list[str], *rest: Any, **kwargs: Any) -> subprocess.CompletedProcess:
+        if "grep" in args:
+            return subprocess.CompletedProcess(args, 0, hit, b"")
+        return run(args, *rest, **kwargs)
+
+    monkeypatch.setattr(_MOD.subprocess, "run", recorded)
+    assert _MOD._naming_themselves(tmp_path, rewrite, [package], [package]) == {package[1]}
 
 
 @pytest.mark.parametrize("known", [True, False], ids=["node16", "unknown-options"])
