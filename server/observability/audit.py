@@ -16,6 +16,7 @@ from datetime import UTC, date, datetime
 from enum import Enum
 from types import UnionType
 from typing import Any, Literal, Union, get_args, get_origin
+from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import BaseModel
 
@@ -355,35 +356,53 @@ def digest(value: Any) -> dict[str, Any]:
     return {"sha256": sha256_value(value), "chars": size}
 
 
-# The most characters a subject keeps of one identifier it names in clear, and the most
-# entries of a list of them, so a row stays small whatever a stored value holds.
+# The most characters a subject keeps of one identifier it names in clear, so a row stays
+# small whatever a stored value holds.
 # not a setting: it bounds one audit row, and no deployment gains from another value
 NAMED_CHARS = 256
-NAMED_ITEMS = 20
+
+
+def _kept(text: str, whole: str) -> dict[str, Any]:
+    """`text`, the part of `whole` a subject names, cut to `NAMED_CHARS` characters, with
+    the digest of `whole`: two values the same in the part kept read apart."""
+    cut = text if len(text) <= NAMED_CHARS else text[: NAMED_CHARS - 1] + "…"
+    return {"text": cut, **digest(whole)}
 
 
 def named(value: Any) -> Any:
     """An identifier a subject names in clear because it is configuration and no secret (a
-    token issuer, a key URL, a client id, a mail domain): text as given up to `NAMED_CHARS`
-    characters, else its first ones ending in `…`. Any other value as given."""
+    token issuer, an audience, a client id, a mail domain): text as given up to
+    `NAMED_CHARS` characters. A longer one is `{"text", "sha256", "chars"}`: its first
+    characters ending in `…`, and the digest of the whole. Any other value as given."""
     if not isinstance(value, str) or len(value) <= NAMED_CHARS:
         return value
-    return value[: NAMED_CHARS - 1] + "…"
+    return _kept(value, value)
 
 
-def named_list(values: Any) -> Any:
-    """A list of identifiers a subject names in clear: its first `NAMED_ITEMS` entries,
-    each as `named` keeps it, then `+N` for the N left out. Any other value as given."""
-    if not isinstance(values, list):
-        return values
-    more = len(values) - NAMED_ITEMS
-    return [named(v) for v in values[:NAMED_ITEMS]] + ([f"+{more}"] if more > 0 else [])
+def named_url(value: Any) -> Any:
+    """A URL a subject names in clear (a key URL, an identity provider's issuer): as
+    `named` keeps it when it holds no userinfo, query or fragment. Those can carry a
+    credential, so a URL with one is `{"text", "sha256", "chars"}`: its scheme, host, port
+    and path, and the digest of the whole. Text with no scheme and host is a digest alone.
+    Any other value as given."""
+    if not isinstance(value, str):
+        return value
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return digest(value)
+    _userinfo, at, host_port = parts.netloc.rpartition("@")
+    if not parts.scheme or not host_port:
+        return digest(value)
+    if not (at or parts.query or parts.fragment):
+        return named(value)
+    return _kept(urlunsplit((parts.scheme, host_port, parts.path, "", "")), value)
 
 
 def answered(response: Any, field: str) -> Any:
     """`field` of an op's answer as the transport dumped it, for a subject that records
-    the call's outcome; None where the answer holds none, so a subject never raises on
-    one it cannot read."""
+    the call's outcome; None for an answer that is not an object or holds no such field,
+    so the subject does not raise on it."""
     return response.get(field) if isinstance(response, dict) else None
 
 

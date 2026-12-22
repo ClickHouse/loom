@@ -76,8 +76,9 @@ async def _require_enforced() -> None:
 def set_audit_subject(input: OrgIssuersSetInput, response: Any) -> dict[str, Any]:
     """What org.issuers.set's audit row records: the issuer as the answer lists it, so its
     key URL, audiences and switch as stored, sent or kept, in clear (`audit.named`: they are
-    configuration, no secret); `created`, false for a change of a stored issuer; and the
-    names of the required claims the call sent, never their values."""
+    configuration, no secret), the key URL without the userinfo and the query that can hold
+    a credential (`audit.named_url`); `created`, false for a change of a stored issuer; and
+    the names of the required claims the call sent, never their values."""
     sent = {
         "issuer": input.issuer,
         "jwks_url": input.jwks_url,
@@ -88,11 +89,12 @@ def set_audit_subject(input: OrgIssuersSetInput, response: Any) -> dict[str, Any
         (i for i in audit.answered(response, "issuers") or [] if i.get("issuer") == input.issuer),
         sent,  # deleted again before the answer was read: what the call sent
     )
+    audiences = written.get("audiences")
     subject = {
         "org": input.org,
         "issuer": audit.named(written.get("issuer")),
-        "jwks_url": audit.named(written.get("jwks_url")),
-        "audiences": audit.named_list(written.get("audiences")),
+        "jwks_url": audit.named_url(written.get("jwks_url")),
+        "audiences": None if audiences is None else [audit.named(a) for a in audiences],
         "enabled": written.get("enabled"),
         "required_claims": None if input.required_claims is None else sorted(input.required_claims),
     }
@@ -102,8 +104,8 @@ def set_audit_subject(input: OrgIssuersSetInput, response: Any) -> dict[str, Any
 
 
 def delete_audit_subject(input: OrgIssuersDeleteInput, response: Any) -> dict[str, Any]:
-    """What org.issuers.delete's audit row records: the issuer, in clear, and whether one
-    was there to delete."""
+    """What org.issuers.delete's audit row records: the issuer the call named, in clear,
+    and whether the org had it to delete."""
     return {
         "org": input.org,
         "issuer": audit.named(input.issuer),

@@ -24,6 +24,7 @@ from server.identity.api.models_org_sso import (
     OrgSsoSetInput,
 )
 from server.identity.app import org_sso
+from server.observability import audit
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.principals import acting_as, principal
@@ -450,6 +451,19 @@ async def test_the_audit_row_records_the_connection_as_written_never_its_secret(
         assert delete(asked, answer) == named | removed
     for name in ("org.sso.set", "org.sso.get", "org.sso.delete"):
         assert "org" in OPERATIONS_BY_NAME[name].input_model.model_fields
+
+
+async def test_the_audit_row_names_a_domain_and_digests_any_other_entry(table: _Table) -> None:
+    made = _set(email_domains=["@Acme.example", "Robin@Other.example", "d" * 5000])
+    subject = org_sso.set_audit_subject(
+        made, (await org_sso.handle_set(made)).model_dump(mode="json")
+    )
+    assert subject["email_domains"] == [
+        "acme.example",
+        audit.digest("d" * 5000),
+        audit.digest("robin@other.example"),
+    ]
+    assert "robin" not in repr(subject)
 
 
 async def test_with_clickhouse_alone_the_deployments_idp_reads_as_before(
