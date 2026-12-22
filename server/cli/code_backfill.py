@@ -952,7 +952,8 @@ async def _rebind_subclasses(
     from server.code.store.index import version_now
 
     counters = edge_counters()
-    python = covered & set(await run.repo.live_paths_for_lang(run.org, run.ns, "python"))
+    with sequential_reads():
+        python = covered & set(await run.repo.live_paths_for_lang(run.org, run.ns, "python"))
     if not python:
         return counters
     for _ in range(edge_pass.REBIND_ROUNDS):

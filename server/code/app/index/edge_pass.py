@@ -291,7 +291,8 @@ async def _rebind_slice(files: _Resolver, at: _Position, paths: list[str], limit
 
     repo, org, ns = files.repo, files.cfg.org, files.cfg.namespace
     owed_round = not files.expired()  # read before any discovery query spends the budget
-    python = set(paths) & set(await repo.live_paths_for_lang(org, ns, "python"))
+    with sequential_reads():  # a lagging replica's empty list would end the pass here
+        python = set(paths) & set(await repo.live_paths_for_lang(org, ns, "python"))
     while python and at.round < REBIND_ROUNDS:
         stamp = at.stamp or version_now()
         found = await below_rewritten_classes(repo, org, ns, python, at.since)

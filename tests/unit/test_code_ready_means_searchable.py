@@ -296,7 +296,7 @@ def _python(
 
     async def live(*_a: Any) -> list[str]:
         on_live()
-        return paths
+        return paths if sequential_reads_active() else []  # a replica behind the index
 
     async def read(_repo: Any, _o: str, _n: str, python: set[str], since: int) -> list[str]:
         asked.append(since)

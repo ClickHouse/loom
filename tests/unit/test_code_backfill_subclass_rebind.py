@@ -90,7 +90,7 @@ class _Store:
         return sorted(c for c in found if c[0] > after)[: edge_store.INHERITS_WRITTEN_PAGE]
 
     async def live_paths_for_lang(self, org: str, ns: str, lang: str) -> list[str]:
-        assert lang == "python"
+        assert lang == "python" and sequential_reads_active()
         return sorted({path for path, _c, _b in CLASSES} | {"expressions.py"})
 
     async def edges_for_symbols(
