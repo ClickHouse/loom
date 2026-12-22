@@ -70,10 +70,10 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 TABLE: Final = "loom.delegation_consents"
-# schemas/migrations/327_delegation_consents.sql: the consent link and the authorization page
+# schemas/migrations/328_delegation_consents.sql: the consent link and the authorization page
 # wait until every live process runs it (`machines.fleet_at`), so no process without the
 # page sees a delegation sign-in.
-DELEGATION_CONSENTS_MIGRATION: Final = 327
+DELEGATION_CONSENTS_MIGRATION: Final = 328
 PERSON: Final = "person"
 # The authorization page a consent link opens (server/auth/delegation_page.py).
 PAGE_PATH: Final = "/oauth/delegate"
