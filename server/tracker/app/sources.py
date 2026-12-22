@@ -832,7 +832,8 @@ async def _admit_namespace(org: str, spec: dict[str, Any]) -> dict[str, Any] | N
 
 def _join_policy(spec: dict[str, Any], replaces: dict[str, Any] | None) -> str:
     """A namespace's join rule: `approval` for a restricted one, or the `closed` rule of
-    the soft-deleted row it takes back; the spec's own rule, `open` by default, otherwise."""
+    the soft-deleted restricted row it takes back; otherwise the spec's own rule, `open`
+    by default."""
     from server.identity.domain.take_back import kept_join_rule
 
     if spec["restricted"]:

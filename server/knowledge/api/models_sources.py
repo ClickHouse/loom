@@ -20,6 +20,7 @@ from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.principals import READS_AS_MAX_LABELS
+from server.core.read_envelope import SourceState
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_catalog import (
     ArchivedOnField,
@@ -857,7 +858,8 @@ class ProbeOut(BaseModel):
         "",
         description="A fixed code: credential_invalid, credential_refused, unreachable, "
         "unknown_user, upstream_disabled, timeout, rate_limited, budget_unavailable or "
-        "kind_unsupported; '' for a passing probe. Never upstream text.",
+        "kind_unsupported; '' for a passing probe and for a code this server does not know. "
+        "Never upstream text.",
     )
 
 
@@ -1235,12 +1237,37 @@ class KnowledgeSourceSync(BaseModel):
         default=None,
         description="The source's last probe: a passing check that released it from "
         "upstream_disabled, or a scheduled probe while its last turn failed or its upstream "
-        "API is turned off; null before one.",
+        "API is turned off. Null before one, for a stored record this server cannot read, "
+        "and for a source not shown to every reader of its namespace (mirrored, connected, "
+        "crawl or a worker's).",
     )
     failed_counts: FailedCountsOut | None = Field(
         default=None,
         description="The source's failed items by class; null before a turn that read its "
         "waits, and for a source whose copies are in a mirror.",
+    )
+    health: SourceState | None = Field(
+        default=None,
+        description="How current the source's copies are, by the rule a read's coverage and "
+        "the catalogue card use: current, behind, not_syncing, paused (its admin paused it, "
+        "or, for a namespace admin, its upstream budget is paused) or unknown (no sync state "
+        "yet, or a status this server does not know). Null for a source not shown to every "
+        "reader of its namespace (mirrored, connected, crawl or a worker's), and on every "
+        "read but knowledge.source.list.",
+    )
+    last_success_age_s: int | None = Field(
+        default=None,
+        ge=0,
+        description="Seconds since the source's last successful sync pass, or since it was "
+        "registered when none has succeeded; a failing source's age runs from its last "
+        "successful pass. Null when no time is known, where health is null, and on every "
+        "read but knowledge.source.list.",
+    )
+    lag_bound_s: int | None = Field(
+        default=None,
+        description="Seconds the source's copies may age before it reads behind. Null when "
+        "its admin paused it or it reads unknown, where health is null, and on every read "
+        "but knowledge.source.list.",
     )
     cut_reason: str = Field(
         default="",

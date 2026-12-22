@@ -361,7 +361,7 @@ def test_an_arm_whose_reranker_did_not_run_as_it_says_fails(rerank, reranked, fa
         check_reranked(rerank, reranked)
 
 
-def test_an_arm_naming_no_reranker_pins_none() -> None:
+def test_an_arm_that_leaves_rerank_out_pins_none() -> None:
     queries = [
         {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
     ]
@@ -400,10 +400,10 @@ def test_a_recorded_setting_is_the_value_in_force_of_that_name_alone() -> None:
 
 
 def test_a_search_query_report_records_the_default_reranker_unasked() -> None:
-    """Fails when a `search.query` arm, which the deployment's default reranker ranks,
-    can write a report that does not record that reranker, so the gate could pair two arms
-    whose reranker changed; or when a `knowledge.search` arm, which pins its reranker,
-    reads a setting it was not asked for."""
+    """Fails when a `search.query` arm, which the deployment's default reranker ranks when
+    it leaves `rerank` out, can write a report that does not record that reranker, so the gate
+    could pair two arms whose reranker changed; or when a `knowledge.search` arm, which
+    pins its reranker, reads a setting it was not asked for."""
     rerank, weights = "knowledge_search_rerank_default", "search_fusion_weights"
     assert settings_to_record([], "search.query") == [rerank]
     assert settings_to_record([weights, rerank], "search.query") == [weights, rerank]
@@ -414,16 +414,22 @@ def test_a_search_query_report_records_the_default_reranker_unasked() -> None:
 def test_a_search_query_arm_sets_only_the_knobs_that_op_takes() -> None:
     """Fails when an arm through `search.query` may set a field that op does not take,
     which it would name in `ignored_args` after the run started, or may not set its
-    similarity floor or the literal passes."""
+    similarity floor, the literal passes or the knowledge options it shares with
+    `knowledge.search`."""
     assert QUERY_FIELDS <= set(SearchInput.model_fields) - set(FIXED_FIELDS)
     assert {"literal", "min_similarity"} <= QUERY_FIELDS
     assert parse_params(["literal=off", "min_similarity=0"], "search.query") == {
         "literal": "off",
         "min_similarity": 0,
     }
-    for field in ("search_mode", "rerank", "sections"):
-        with pytest.raises(SystemExit, match="not a ranking knob an arm may set on search"):
-            parse_params([f"{field}=x"], "search.query")
+    # `search.query` takes the knowledge options of `knowledge.search`, so an arm may set
+    # them on either op; a field that ranks nothing is refused.
+    assert parse_params(["search_mode=lexical", "rerank=none"], "search.query") == {
+        "search_mode": "lexical",
+        "rerank": "none",
+    }
+    with pytest.raises(SystemExit, match="not a ranking knob an arm may set on search"):
+        parse_params(["sections=x"], "search.query")
     with pytest.raises(SystemExit, match="the harness fixes"):
         parse_params(["top_k=3"], "search.query")
     with pytest.raises(SystemExit, match="not a ranking knob an arm may set on knowledge"):
@@ -432,8 +438,8 @@ def test_a_search_query_arm_sets_only_the_knobs_that_op_takes() -> None:
 
 def test_a_search_query_arm_scores_the_knowledge_section_it_asks_for_alone() -> None:
     """Fails when an arm through `search.query` asks for other sections, sends a field
-    that op does not take, scores anything but the knowledge section's hits, or holds
-    the deployment's reranker against it."""
+    that op does not take or a reranker it does not name, scores anything but the
+    knowledge section's hits, or holds the deployment's reranker against it."""
     queries = [
         {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
     ]
@@ -454,6 +460,64 @@ def test_a_search_query_arm_scores_the_knowledge_section_it_asks_for_alone() -> 
     assert "rerank" not in body and body["literal"] == "off"
     assert report["params"] == {"literal": "off"} and report["reranked"] == 1
     assert report["metrics"]["all"]["mrr"] == 1.0
+
+
+@pytest.mark.parametrize(
+    ("named", "reranked_by", "why"),
+    [
+        ("builtin:openai", "builtin:openai", None),
+        ("none", "", None),
+        ("builtin:openai", "", "the rerank arm did not run"),
+        ("none", "builtin:openai", "names none"),
+    ],
+    ids=["rerank-ran", "baseline", "rerank-never-ran", "baseline-reranked"],
+)
+def test_a_search_query_arm_that_names_a_reranker_is_held_to_it(
+    named: str, reranked_by: str, why: str | None
+) -> None:
+    """Fails when a `search.query` arm that names a reranker, or names none to turn the
+    default off, does not send it, or writes a report though its answers' knowledge
+    sections say otherwise, or writes none though they agree."""
+    queries = [
+        {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
+    ]
+    hit = {"source_uri": "a.md", "content": "y", "similarity": 0.5, "lexical_score": 1.0}
+    answer = {"knowledge": {"results": [hit], "reranked_by": reranked_by}, "memory": {}}
+    sent: list[dict] = []
+
+    def run() -> dict:
+        return search(
+            lambda path, body: sent.append(body) or answer,
+            "o",
+            "n",
+            queries,
+            {"rerank": named},
+            "search.query",
+        )
+
+    if why:
+        with pytest.raises(SystemExit, match=why):
+            run()
+        return
+    report = run()
+    assert sent[0]["rerank"] == named and report["params"] == {"rerank": named}
+    assert report["reranked"] == int(bool(reranked_by))
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+def test_an_arm_may_not_send_an_empty_reranker(op: str) -> None:
+    """Fails when an arm may send a `rerank` that names nothing: the server reads it as
+    its default, which no `knowledge.search` arm runs with, and a report would hold the arm
+    to a reranker it never named. A value is stripped first, as the server reads it."""
+    for value in ("rerank=", 'rerank=""', "rerank=null", "rerank= ", 'rerank=" "'):
+        with pytest.raises(SystemExit, match="rerank is refused: name a reranker or none"):
+            parse_params([value], op)
+    # A value JSON reads as no string is no reranker's name either.
+    for value in ("rerank=true", "rerank=1", "rerank=[]"):
+        with pytest.raises(SystemExit, match="rerank is refused: name a reranker or none"):
+            parse_params([value], op)
+    assert parse_params(["rerank=none"], op) == {"rerank": "none"}
+    assert parse_params(["rerank= none"], op) == {"rerank": "none"}
 
 
 @pytest.mark.parametrize(

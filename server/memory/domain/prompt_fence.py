@@ -58,8 +58,12 @@ def _fence_secret() -> bytes:
     return (own or str(settings.jwt_secret)).encode("utf-8")
 
 
+# The length of a nonce `new_nonce` draws, in lower case hex characters.
+NONCE_CHARS: Final = 8
+
+
 def new_nonce(*parts: str) -> str:
-    """8 hex chars a body cannot forge without having seen them.
+    """`NONCE_CHARS` hex chars a body cannot forge without having seen them.
 
     With `parts` (the question and every fenced body of the
     prompt being rendered) the nonce is HMAC(secret, parts) — the same prompt
@@ -69,14 +73,18 @@ def new_nonce(*parts: str) -> str:
     nonce. Without `parts` it is random per call (the consolidation prompts,
     which nothing caches)."""
     if not parts:
-        return secrets.token_hex(4)
+        return secrets.token_hex(NONCE_CHARS // 2)
     msg = _FENCE_DOMAIN + "\x00".join(parts).encode("utf-8", "surrogatepass")
-    return hmac.new(_fence_secret(), msg, hashlib.sha256).hexdigest()[:8]
+    return hmac.new(_fence_secret(), msg, hashlib.sha256).hexdigest()[:NONCE_CHARS]
+
+
+# The characters a fence marker's label keeps (`fence_label`).
+_LABEL_CHARS: Final = r"\w.:/#@+-"
 
 
 def fence_label(label: str) -> str:
     """`label` reduced to the characters a fence marker keeps."""
-    return re.sub(r"[^\w.:/#@+-]", "_", str(label or "memory"))[:200]
+    return re.sub(rf"[^{_LABEL_CHARS}]", "_", str(label or "memory"))[:200]
 
 
 def fence_block(kind: str, label: str, text: str, nonce: str) -> str:
@@ -86,6 +94,11 @@ def fence_block(kind: str, label: str, text: str, nonce: str) -> str:
     safe_kind = re.sub(r"[^a-z]", "", kind)[:16] or "data"
     body = (text or "").replace(f"<</{safe_kind} {nonce}>>", f"<</{safe_kind} _>>")
     return f"<<{safe_kind} {fence_label(label)} {nonce}>>\n{body}\n<</{safe_kind} {nonce}>>"
+
+
+# The opening marker line of a `data` block (`fence_block`) under a nonce `new_nonce`
+# drew, with the line break after it; the nonce captured.
+DATA_FENCE_OPEN: Final = re.compile(rf"<<data [{_LABEL_CHARS}]+ ([0-9a-f]{{{NONCE_CHARS}}})>>\n")
 
 
 def fence(label: str, text: str, nonce: str) -> str:
@@ -126,6 +139,9 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "span",
     "locator",
     "tags",
+    # a memory's entity names, and the files a file read matched it by
+    "entities",
+    "matched_files",
     "metadata",
     "properties",
     "change_note",
@@ -144,15 +160,34 @@ UNTRUSTED_TEXT_FIELDS: Final = (
 # fields, a field that holds an object of plain values split into one `<field>.<key>`
 # column per key, and the cells every item shares under `constants`.
 _TABLE_CELLS: Final = ("rows", "constants")
+# The fields fenced on a record of any class: the entity names a memory search hit was
+# reached through (`via_path`) or matched by (`entity_via`). They come from the entity
+# graph and the namespace's identity, which other memories' text wrote, any of which may
+# be copied, and the graph keeps no memory behind an edge, so the hit's own class cannot
+# tell.
+UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via"})
+# The fields fenced on a record of any class held under one key: the names an `identity`
+# entry shows for a name the caller asked (`server.memory.api.models_identity`), which
+# the namespace's identity holds as other memories' text wrote them, as `entity_via` is;
+# and the glossary term a check flag suggests (`CheckFlagOut.suggestion`), a term or alias
+# of one of the namespace's definitions, which may be copied, and the flag keeps no class
+# of it. Not every `display_name`: a person's or a source's is Loom's.
+UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
+    "identity": frozenset({"display_name", "members_used"}),
+    "check_flags": frozenset({"suggestion"}),
+}
 # The fields of `UNTRUSTED_TEXT_FIELDS` whose mappings' keys their writer chose too, so
 # the keys are fenced as well: a document's metadata (any key on a pushed row) and
 # frontmatter properties, and a memory's value. Not a locator's keys (`line_start`,
 # `authors`), which Loom names.
 UNTRUSTED_KEYED_FIELDS: Final = frozenset({"metadata", "properties", "value"})
 # The fields of `UNTRUSTED_TEXT_FIELDS` fenced exactly as written, their links kept: a
-# repository path and an uploaded file's name name the file a writer changes or a reader
-# opens, and with a link written as text they would name another.
-UNTRUSTED_EXACT_FIELDS: Final = frozenset({"repo_path", "local_path", "original_filename"})
+# repository path, a file a memory matched and an uploaded file's name name the file a
+# writer changes or a reader opens, and with a link written as text they would name
+# another.
+UNTRUSTED_EXACT_FIELDS: Final = frozenset(
+    {"repo_path", "matched_files", "local_path", "original_filename"}
+)
 # The fields fenced only on a record held under one key: the display name and email of a
 # meeting's or chat's participant, which its upstream or the uploader sets, an email being
 # any text up to 320 characters. Not every `name`: a source's, a coverage note's or a code
@@ -193,9 +228,11 @@ def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
     memory, a memory `memory.copy_to` copied included, since a read cannot tell it from
     an import; or when it names no class, or an empty one, inside an untrusted one (a
     chat document's `discussion`, a draft whose write declared none). A table of items is
-    fenced as the items its rows stand for (`_fenced_table`). Pure: a part that fences
-    nothing is the same object, and only the containers above a fenced field are
-    copied."""
+    fenced as the items its rows stand for (`_fenced_table`). The fields of
+    `UNTRUSTED_ANY_CLASS_FIELDS`, and on a record under a key of
+    `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` its fields there, are fenced on a mapping of any
+    class. Pure: a part that fences nothing is the same object, and only the containers
+    above a fenced field are copied."""
     return _fence(value, nonce, False, "")
 
 
@@ -206,6 +243,7 @@ def _fence(value: Any, nonce: str, untrusted: bool, under: str) -> tuple[Any, in
         if value.get("source_class"):
             untrusted = value["source_class"] in UNTRUSTED_CLASSES
         scoped = UNTRUSTED_FIELDS_UNDER.get(under, frozenset())
+        any_class = UNTRUSTED_ANY_CLASS_FIELDS_UNDER.get(under, frozenset())
         headings = HEADING_FIELDS_UNDER.get(under, frozenset())
         columns = _table_columns(value)
         changed: dict[Any, Any] = {}
@@ -216,6 +254,8 @@ def _fence(value: Any, nonce: str, untrusted: bool, under: str) -> tuple[Any, in
             if key in headings or (columns is not None and key in _TABLE_CELLS):
                 continue
             if untrusted and (key in UNTRUSTED_TEXT_FIELDS or key in scoped):
+                new, n = _fenced_text(item, str(key), nonce)
+            elif key in UNTRUSTED_ANY_CLASS_FIELDS or key in any_class:
                 new, n = _fenced_text(item, str(key), nonce)
             elif isinstance(item, Mapping | list | tuple):
                 new, n = _fence(item, nonce, untrusted, str(key))
@@ -285,13 +325,16 @@ def _fenced_cells(
 ) -> tuple[Sequence[Any], int]:
     """`cells`, one item's values under the column `names`, fenced as the item's fields
     are: the cell of a text column (`_text_label`) when the item is untrusted, under the
-    label its field takes in the item, a record or a list in any other as held under its
-    column (`_fence`); and how many strings were fenced."""
+    label its field takes in the item, the cell of a column of `UNTRUSTED_ANY_CLASS_FIELDS`
+    whatever the item's class, a record or a list in any other as held under its column
+    (`_fence`); and how many strings were fenced."""
     out: list[Any] | None = None
     count = 0
     for i, (name, cell) in enumerate(zip(names, cells, strict=False)):
         if untrusted and (label := _text_label(name)) is not None:
             new, n = _fenced_text(cell, label, nonce)
+        elif name in UNTRUSTED_ANY_CLASS_FIELDS:
+            new, n = _fenced_text(cell, name, nonce)
         elif isinstance(cell, Mapping | list | tuple):
             new, n = _fence(cell, nonce, untrusted, name)
         else:
