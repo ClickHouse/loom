@@ -2347,7 +2347,7 @@ async def sync_item(
     run.left -= 1
     outcome = await fetch_and_write()
     if outcome == "stop" and turn.streak >= failures.STREAK:
-        outcome = await _after_streak(src, turn)
+        outcome = await after_streak(src, turn)
     if outcome == "stop":
         return False
     if outcome not in ("waiting", "given_up"):
@@ -2374,12 +2374,13 @@ def _fetches_stopped(run: Pass, turn: TurnResult) -> bool:
     return turn.dependency_hold is not None
 
 
-async def _after_streak(src: KnowledgeSource, turn: TurnResult) -> str:
+async def after_streak(src: KnowledgeSource, turn: TurnResult) -> str:
     """Dependency failures in a row stopped the turn's fetches: each dependency they name
     is asked now (`resolve_uncharged`). `stop` once one is held, or the budget store
     stopped answering; else each answered and charged its items, the streak is over and
     the turn goes on (`waiting`), so a few items that fail on their own (writes past
-    their deadline) never stop it."""
+    their deadline) never stop it. `sync_item` asks it, and so does a kind that writes an
+    item outside it (a Slack thread's re-read)."""
     await resolve_uncharged(src, turn)
     if turn.dependency_hold is not None or turn.status == BUDGET_UNAVAILABLE:
         return "stop"
@@ -2743,7 +2744,7 @@ def wait(f: dict[str, Any], turn: TurnResult, reason: str, error: str, *, servic
     not answering) is not charged yet: an item written later charges it
     (`TurnResult.answered`), else the turn's end asks the dependency
     (`resolve_uncharged`), and `failures.STREAK` of them in a row stop the fetches for
-    that check at once (`stop`, which `sync_item` answers); `service` names the extractor
+    that check at once (`stop`, which `after_streak` answers); `service` names the extractor
     service an extractor failure came from, the one that check asks. Any other is charged
     now (`_charge`)."""
     if (draws := upstream_draw.current()) is not None and draws.unavailable:

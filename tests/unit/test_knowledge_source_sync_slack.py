@@ -1208,6 +1208,50 @@ def test_the_reply_round_rereads_an_older_thread_and_rewrites_an_edited_reply(
     assert result.kind_state["slack_reply_edits_reflected_at"]  # an empty round is served
 
 
+def test_store_failures_in_a_row_in_a_reply_round_ask_the_store_and_the_round_goes_on(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the re-read's writes skip the check `sync_item` runs on its own: three
+    store failures in a row stop the round, and every later one stops it at once, though
+    the store answers its check."""
+    from server.core.errors import BackendUnavailableError
+    from server.knowledge.app import dependency_checks
+
+    src = _added(world)
+    old = world.now[0] - timedelta(days=10)
+    threads = [
+        _thread(world, DESIGN, old + timedelta(hours=h), [old + timedelta(hours=h, minutes=5)])
+        for h in range(4)
+    ]
+    _turn(world, src, monkeypatch)
+    uris = sorted(docs.written())
+    assert len(uris) == 4
+    for ts in threads:
+        world.slack.threads[(DESIGN, ts)][1]["text"] = "reply edited"
+    world.advance(900)
+    asked: list[str] = []
+
+    async def down(dep: str, **_: Any) -> bool:
+        asked.append(dep)
+        return False
+
+    async def write_item(src: KnowledgeSource, f: Any, item: DiscussionItem, **kw: Any) -> bool:
+        if item.meta.address in uris[:3]:
+            raise BackendUnavailableError("the store did not take the write")
+        return await docs.write_item(src, f, item, **kw)
+
+    monkeypatch.setattr(dependency_checks, "down", down)
+    monkeypatch.setattr(source_sync_slack.discussion_writes, "write_item", write_item)
+    written = len(docs.items)
+    result = _turn(world, src, monkeypatch)
+    assert asked == ["store"]
+    assert [item.meta.address for _, item, _ in docs.items[written:]] == [uris[3]]
+    assert result.streak == 0 and result.dependency_hold is None
+    # charged once the store answered, as `sync_item`'s check charges them
+    reasons = {result.waits[f"{DESIGN}/{ts}"][2] for ts in threads[:3]}
+    assert reasons == {"write_failed:BackendUnavailableError"}
+
+
 def test_the_quota_spreads_a_round_over_its_target_at_the_measured_spacing() -> None:
     def turn_with(gap: float, started: str = "") -> Any:
         rounds = {k: source_sync_slack._round_state({"started": started}) for k in ("r",)}

@@ -3422,7 +3422,7 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
     if t.run.left <= 0:
         return "stop"
     t.run.left -= 1
-    return await _write(
+    outcome = await _write(
         t,
         f,
         uri,
@@ -3433,6 +3433,11 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
         reactions=reactions,
         cutoff=cutoff,
     )
+    # Dependency failures in a row stop the writes for the check `sync_item` runs on its
+    # own writes: the round goes on once each dependency answered.
+    if outcome == "stop" and t.result.streak >= failures.STREAK:
+        outcome = await sync.after_streak(t.src, t.result)
+    return outcome
 
 
 def _kept_on_reread(
