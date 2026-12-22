@@ -1107,6 +1107,8 @@ def _init_auth_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
+    for outcome in READ_AUDIENCE_OUTCOMES:
+        _read_audience.add(0, attributes={"outcome": outcome})
     # Deployment-wide and unlabelled: an alert on its hourly increase is the platform's
     # one view of a sign-up flood; refusing on it would let a few addresses stop everyone.
     _orgs_signed_up = meter.create_counter(

@@ -449,8 +449,9 @@ async def _call_tool(
 ) -> dict[str, Any]:
     """One MCP `tools/call`, in phases (each below this function, in order):
     resolve the tool → session-content admission → bind the caller's identity → stamp
-    the session run's id → argument refusal + validation → the audience → authorization
-    → the org's slot for a call whose token names no org → admission (traffic class,
+    the session run's id → argument refusal + validation → the audience, and where it
+    narrows the call an unaddressed search's namespace → authorization → the org's
+    slot for a call whose token names no org → admission (traffic class,
     namespace rate tier, audit row and registration, read scope, policy) → the session
     run begins → a decision takes the caller's claimed run in its place → stamp admitted
     trace identity → idempotency replay (as `gates.idempotency_check` admits) → capture
@@ -484,6 +485,7 @@ async def _call_tool(
         return refused
     # A scope the call names, which a retry example (made of the rest) would drop.
     explicit_identity = not filled_identity_keys(op).isdisjoint(arguments)
+    addressed = present(arguments.get("namespace")) is not None
     try:
         request_id, defaults = await _bind_caller_identity(op, arguments, auth, client_name)
     except (
@@ -524,6 +526,12 @@ async def _call_tool(
     with ExitStack() as slots:
         slots.callback(request_work.drop_policy_call)  # the call ends with this block
         slots.enter_context(reach.bound(bound))  # from the gate to the response
+        validated = await _address_for_audience(
+            req_id, op, input_obj, arguments, auth, request_id, addressed=addressed
+        )
+        if isinstance(validated, dict):
+            return validated  # nothing both the caller and the audience read to search
+        input_obj = validated
 
         target = await _authorize_call(req_id, op, input_obj, arguments, auth, request_id)
         if isinstance(target, dict):
@@ -1378,6 +1386,57 @@ async def _call_reach(
     except LoomServerError as e:
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
         return _ok(req_id, refusal_result(e))
+
+
+async def _address_for_audience(
+    req_id: Any,
+    op: Operation,
+    input_obj: BaseModel,
+    arguments: dict[str, Any],
+    auth: Any,
+    request_id: str,
+    *,
+    addressed: bool,
+) -> BaseModel | dict[str, Any]:
+    """Under an audience that narrows the call, a `loom_search` that named no namespace
+    is addressed to one the audience reads too. The defaults fill in the caller's own
+    namespace, which a group, `everyone` or `public` audience never reads, so the gate
+    would refuse the whole search in the words of a namespace that does not exist. The
+    filled-in namespace stays when the audience reads it; otherwise the search takes the
+    caller's home among its knowledge fan-out, read under the bound reach so it holds
+    only what both read, else the first of them (`search_home`). With none of them, it
+    is refused as having nothing to search. A named namespace is never rewritten. Returns
+    the input, or the refusal as a tool result; a store that cannot answer is ledgered
+    and raised, as the gate's."""
+    from server.auth.fanout import resolve_fanout
+    from server.settings import settings
+
+    bound = reach.current()
+    if op.name != SEARCH_OP or addressed or bound is None or not bound.narrowed:
+        return input_obj
+    org, filled = str(getattr(input_obj, "org", "")), str(getattr(input_obj, "namespace", ""))
+    try:
+        if await reach.audience_role(org, filled, bound.audience) is not None:
+            return input_obj
+        # The knowledge leg's own fan-out, so the search reads it again from the memo.
+        fanout = await resolve_fanout(
+            org, settings.knowledge_search_max_namespaces, settings.knowledge_search_fanout_kinds
+        )
+    except LoomServerError as e:
+        _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
+        raise
+    if not fanout.namespaces:
+        err = LoomValidationError(
+            "loom_search reaches none of your namespaces that its audience reads, so it has "
+            "nothing to search for that audience; name in `namespace` one both you and the "
+            "audience read",
+            operation=SEARCH_OP,
+        )
+        _emit_refused(op.name, arguments, error_code=err.code, request_id=request_id)
+        return _ok(req_id, refusal_result(err))
+    namespace = await search_home(auth, org, list(fanout.namespaces), filled)
+    arguments["namespace"] = namespace  # the ledger rows name the namespace admitted
+    return input_obj.model_copy(update={"namespace": namespace})
 
 
 async def _authorize_call(

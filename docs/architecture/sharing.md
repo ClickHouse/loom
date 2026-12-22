@@ -268,11 +268,15 @@ token bound to an audience and an `X-Loom-Audience` header with `audience_unsupp
 with a token or without, once the token is verified; `/v1/whoami` reports the audience
 instead, and `/v1/health` serves its anonymous view. Over MCP, a tool call names its
 audience in its `audience` argument, and a request that sends the header, a session's
-`DELETE` included, is refused: one connection serves many turns. A token bound
-to an audience gets its `initialize` and
-`server/discover` instructions without the caller's profile, and the primer's other
-surfaces (the `loom` prompt, `resources/read` and the `loom_activate` tool) refuse it with
-`audience_unsupported`: the primer is the caller's own.
+`DELETE` included, is refused: one connection serves many turns. The namespace MCP fills
+into a `loom_search` that names none is the caller's own, which a group, `everyone` or
+`public` audience never reads, so under such an audience the search is addressed to the
+caller's home among the namespaces of its knowledge fan-out that both read, else the
+first of them, and is refused as having nothing to search when there is none. A token
+bound to an audience gets its `initialize` and `server/discover` instructions without
+the caller's profile, and the primer's other surfaces (the `loom` prompt,
+`resources/read` and the `loom_activate` tool) refuse it with `audience_unsupported`:
+the primer is the caller's own.
 
 | Refusal                              | When                                                                                                               |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |

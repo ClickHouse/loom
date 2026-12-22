@@ -414,7 +414,10 @@ What a client gets with and without a plugin is in
   listed, else `(name not shown)`. A restricted namespace still refuses every other
   org, platform admins included. `loom_search` takes no `namespace` argument: it
   searches the caller's home namespace and its other memory-kind namespaces, up to the
-  fan-out cap. Naming another org, it searches the caller's namespaces of that org, the
+  fan-out cap. Under an `audience` that does not read that home, it addresses the
+  caller's home among the namespaces both the caller and the audience read, such as a
+  collection a group reads, and is refused with `VALIDATION_FAILED` when they share
+  none. Naming another org, it searches the caller's namespaces of that org, the
   one named after the caller first. When it reaches none there, it is refused with
   `VALIDATION_FAILED`: it has nothing to search there.
 - **Code scope.** A client may send `X-Loom-Code-Scope: <org>/<namespace>` (the

@@ -1,7 +1,9 @@
-"""An unaddressed `loom_search` over MCP under an audience reads only what the audience
-reads: MCP resolves the caller's fan-out to address the search before it binds the
-call's reach, and the search's plan and memory leg must not reuse that fan-out under
-the audience."""
+"""An unaddressed `loom_search` over MCP under an audience is addressed to a namespace
+the audience reads and reads only what the audience reads. The defaults fill in the
+caller's own namespace, which a group audience never reads, so MCP addresses the search
+again once the call's reach is bound; and MCP resolves the caller's fan-out to address
+the search before it binds that reach, so the search's plan and memory leg must not
+reuse that fan-out under the audience."""
 
 from __future__ import annotations
 
@@ -13,7 +15,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import server.auth.context as ctx
-from server.auth import authz, reach, sharing
+from server.auth import aliases, authz, reach, sharing
 from server.auth.jwt import AuthInfo
 from server.core.grant_cache import GrantMap
 from server.core.read_envelope import Coverage
@@ -22,15 +24,22 @@ from server.settings import settings
 from tests.unit._search_plan import answered
 
 ORG = "acme"
-# The caller reads both; the audience `group:q` reads the first alone.
-SHARED, CALLERS_ONLY = "team-x", "finance-y"
+# The caller's own namespace, which the defaults fill in, and two collections it reads.
+HOME, SHARED, CALLERS_ONLY = "alice", "col-support", "col-finance"
+# What each audience reads: a group reads collections alone, a person ordinary
+# namespaces too, and `group:r` reads nothing the caller reads.
+AUDIENCE_READS = {
+    "group:q": frozenset({SHARED}),
+    "group:r": frozenset({"col-other"}),
+    "user:bob": frozenset({HOME, SHARED}),
+}
 
 
 def _caller() -> AuthInfo:
     return AuthInfo(
-        subject="alice",
+        subject=HOME,
         org=ORG,
-        namespaces=(SHARED, CALLERS_ONLY),
+        namespaces=(HOME, SHARED, CALLERS_ONLY),
         roles=(Role.VIEWER,),
         is_service_account=False,
     )
@@ -38,8 +47,9 @@ def _caller() -> AuthInfo:
 
 @pytest.fixture
 def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """MCP wired to a caller who reads both namespaces through the real gate and its
-    audience step; the sections record what the plan and the memory leg read."""
+    """MCP wired to a caller who reads its home and both collections through the real
+    gate and its audience step; the sections record the namespace the search was
+    addressed to and what the plan and the memory leg read."""
     import server.auth.fanout as fanout_mod
     import server.core.ratelimit as ratelimit_mod
     import server.identity.app.namespace_autoregister as autoreg
@@ -52,21 +62,24 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     seen: dict[str, Any] = {}
 
     async def _caller_reads(auth: Any, *_a: Any, **_k: Any) -> None:
-        return None  # the caller's own check admits both namespaces
+        return None  # the caller's own check admits every namespace
 
     async def _audience_reads(org: str, audience: reach.Audience) -> frozenset[str]:
-        return frozenset({SHARED})
+        return AUDIENCE_READS[audience.wire()]
 
     async def _mine(org: str, subject: str | None = None) -> list[str]:
         # The caller's namespaces, each kept where the gate lets the token read it.
         auth = ctx.current_auth()
         assert auth is not None
-        return await ctx._gate_readable(auth, org, [SHARED, CALLERS_ONLY])
+        return await ctx._gate_readable(auth, org, [HOME, SHARED, CALLERS_ONLY])
 
     async def _kinds(org: str, readable: list[str], kinds: str | None) -> list[str]:
-        return readable
+        # A collection's kind is its name's; every other namespace here is memory-kind.
+        wanted = set((kinds or settings.memory_search_fanout_kinds).split(","))
+        return [ns for ns in readable if (sharing.collection_kind(ns) or "memory") in wanted]
 
     async def _sections(plan: Any, *_a: Any) -> tuple[dict[str, Any], Coverage]:
+        seen["namespace"] = plan.input.namespace
         seen["plan"] = plan.namespaces
         # The memory search's own read (`search.scope`): the request's fan-out.
         seen["memory"] = (await fanout_mod.resolve_fanout(plan.input.org)).namespaces
@@ -81,7 +94,7 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return "interactive", "registry"
 
     async def _defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
-        return {"org": ORG, "namespace": SHARED, "agent": "a"}
+        return {"org": ORG, "namespace": HOME, "agent": "a"}
 
     class _Limiter:
         def check_caller(self, *_a: Any, **_k: Any) -> None:
@@ -93,7 +106,10 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(authz, "_check_caller", _caller_reads)
     monkeypatch.setattr(reach, "_namespaces", _audience_reads)
     monkeypatch.setattr(reach, "state", AsyncMock(return_value="enforced"))
-    monkeypatch.setattr(sharing, "groups_with_members", AsyncMock(return_value={"group:q"}))
+    monkeypatch.setattr(
+        sharing, "groups_with_members", AsyncMock(return_value={"group:q", "group:r"})
+    )
+    monkeypatch.setattr(aliases, "verified_owner", AsyncMock(return_value="bob"))
     monkeypatch.setattr(
         "server.core.grant_cache.grant_map", AsyncMock(return_value=GrantMap(ranks={}))
     )
@@ -120,31 +136,65 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return seen
 
 
-def _search(arguments: dict[str, Any]) -> dict[str, Any]:
+def _call(arguments: dict[str, Any]) -> dict[str, Any]:
     from server.transport import mcp_call
 
     params = {"name": "loom_search", "arguments": {"query": "coffee", **arguments}}
-    out = asyncio.run(mcp_call._call_tool(1, params, auth=_caller()))
-    assert out["result"]["isError"] is False, out
-    answer: dict[str, Any] = out["result"]["structuredContent"]
+    result: dict[str, Any] = asyncio.run(mcp_call._call_tool(1, params, auth=_caller()))["result"]
+    return result
+
+
+def _search(arguments: dict[str, Any]) -> dict[str, Any]:
+    result = _call(arguments)
+    assert result["isError"] is False, result
+    answer: dict[str, Any] = result["structuredContent"]
     return answer
 
 
-def test_an_unaddressed_search_under_an_audience_reads_only_what_the_audience_reads(
+def test_an_unaddressed_search_under_a_group_audience_is_served_from_a_collection_it_reads(
     reads: dict[str, Any],
 ) -> None:
-    """Fails when the fan-out MCP resolved for the caller to address the search is served
-    again once the audience is bound, so the plan and the memory leg read a namespace the
-    audience does not and no leg reports the cut."""
+    """Fails when the search stays on the caller's own namespace, which no group
+    audience reads, so the gate refuses it as a missing namespace; or when the fan-out
+    MCP resolved for the caller to address the search is served again once the audience
+    is bound, so the memory leg reads the caller's home."""
     answer = _search({"audience": "group:q"})
-    assert (reads["plan"], reads["memory"]) == ((SHARED,), (SHARED,))
-    assert reads["withheld"] == {CALLERS_ONLY}
+    assert reads["namespace"] == SHARED
+    assert (reads["plan"], reads["memory"]) == ((SHARED,), ())
+    assert reads["withheld"] == {HOME, CALLERS_ONLY}
     assert answer["audience"] == "group:q"
 
 
-def test_with_no_audience_the_search_reads_every_namespace_of_the_caller(
+def test_a_person_audience_that_reads_the_callers_home_keeps_the_search_there(
+    reads: dict[str, Any],
+) -> None:
+    _search({"audience": "user:bob"})
+    assert reads["namespace"] == HOME
+    assert (reads["plan"], reads["memory"]) == ((HOME,), (HOME,))
+    assert reads["withheld"] == {CALLERS_ONLY}
+
+
+def test_an_audience_that_reads_none_of_the_callers_namespaces_has_nothing_to_search(
+    reads: dict[str, Any],
+) -> None:
+    result = _call({"audience": "group:r"})
+    assert result["isError"] is True
+    assert result["structuredContent"]["code"] == "VALIDATION_FAILED"
+    assert "nothing to search" in result["structuredContent"]["message"]
+    assert "plan" not in reads
+
+
+def test_a_namespace_the_call_names_is_never_readdressed(reads: dict[str, Any]) -> None:
+    result = _call({"audience": "group:q", "namespace": HOME})
+    assert result["isError"] is True
+    assert result["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+    assert "plan" not in reads
+
+
+def test_with_no_audience_the_search_stays_on_the_callers_home_and_cuts_nothing(
     reads: dict[str, Any],
 ) -> None:
     _search({})
-    assert (reads["plan"], reads["memory"]) == ((SHARED, CALLERS_ONLY), (SHARED, CALLERS_ONLY))
+    assert reads["namespace"] == HOME
+    assert (reads["plan"], reads["memory"]) == ((HOME,), (HOME,))
     assert reads["withheld"] == frozenset()
