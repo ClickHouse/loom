@@ -308,7 +308,9 @@ async def test_fitting_a_long_range_measures_the_whole_reply_a_fixed_number_of_t
         result=out,
     )
     assert 0 < len(fitted.payload["content"]) < 1_000_000
-    assert len(calls) == 3 and calls[-1] <= 48_000
+    # The uncut answer, the least reply with its continuation, the cut that keeps the most
+    # beside it, whose continuation names a longer offset, and the cut short by that.
+    assert len(calls) == 4 and calls[-1] <= 48_000
 
 
 _PLAIN = ReplyShape(kind="items", paths=("rows",), narrow=("limit",))
@@ -585,12 +587,11 @@ async def test_a_fetch_cut_by_characters_continues_where_the_served_text_ends():
     assert HTTP_MEASURE.whole(fitted.payload) <= 8_000
 
 
-async def test_a_range_cut_whose_continuation_outgrows_the_placeholder_serves_no_blank_page() -> (
-    None
-):
-    """A cut of a text led by whitespace keeps it through its first non-blank character:
-    when the real continuation is longer than the skeleton's placeholder and the cut's
-    retries shrink the text past that floor, the reply is refused, never served blank."""
+async def test_a_range_cut_names_the_least_reply_with_its_own_continuation() -> None:
+    """A cut of a text led by whitespace keeps it through its first non-blank character,
+    and a refusal names the least reply that does, measured with the continuation it
+    names, here longer than the skeleton's placeholder: a retry at that budget is served,
+    and a budget below that reply is refused, never served a page of whitespace."""
     text = " " * 200 + "x" * 1_000
 
     def resume(_args: Any, _result: Any, kept: int) -> NextCall:
@@ -599,9 +600,12 @@ async def test_a_range_cut_whose_continuation_outgrows_the_placeholder_serves_no
     shape = ReplyShape(kind="ranges", paths=("content",), narrow=("limit",), resume=resume)
     with pytest.raises(ReplyBudgetTooSmallError) as refused:
         await _fit({"content": text}, 50, shape, op="context.fetch")
-    least = refused.value.extra["min_reply_chars"] - MIN_MARGIN_CHARS
+    least = refused.value.extra["min_reply_chars"]
+    served = (await _fit({"content": text}, least, shape, op="context.fetch")).payload
+    assert served["content"].strip() and text.startswith(served["content"])
+    assert HTTP_MEASURE.whole(served) <= least
     with pytest.raises(ReplyBudgetTooSmallError):
-        await _fit({"content": text}, least + 100, shape, op="context.fetch")
+        await _fit({"content": text}, least - MIN_MARGIN_CHARS - 1, shape, op="context.fetch")
 
 
 def test_a_fetch_by_pattern_skips_the_matches_served_whole():

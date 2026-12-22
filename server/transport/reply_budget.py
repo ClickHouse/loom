@@ -56,8 +56,8 @@ A cut keeps at least one item, clipped or whole, or a range's text through its f
 non-blank character: a reply that cannot is refused with `ReplyBudgetTooSmallError`, which
 names the least budget that serves one with its continuation. Fitting measures the skeleton
 once, each item once and a text by the escaped length of its slices, and measures the whole
-reply only to find it over and to confirm the result, so a large reply costs a few full
-measures.
+reply only to find it over, to confirm the result and, for a refusal, to size the least
+reply that keeps an item or a range's text, so a large reply costs a few full measures.
 """
 
 from __future__ import annotations
@@ -722,7 +722,7 @@ async def _fit_items(fit: _Fit) -> Fitted:
     base = fit.measure.whole(skeleton)
     key = fit.first_clip(flat[0]) if flat else None
     if base > fit.chars:
-        raise fit.refuse(_least_reply(fit, lists, flat, key) if flat else base)
+        raise fit.refuse(_least_kept(fit, lists, flat, key, base) if flat else base)
     # A list's paired entries ride with their items, and its derived fields with its last
     # item: the skeleton left them out.
     riding = _riding_sizes(fit, lists)
@@ -739,7 +739,10 @@ async def _fit_items(fit: _Fit) -> Fitted:
         # the least a clip, or the item, needs.
         clip = _clipped(flat[0], key, room, fit)
         if clip is None:
-            return await _lead_alone(fit, lists, flat, _least_reply(fit, lists, flat, key))
+            alone = await _lead_alone(fit, lists, flat)
+            if alone is None:
+                raise fit.refuse(_least_kept(fit, lists, flat, key, base))
+            return alone
         k = 1
     while True:
         items = [clip[0], *flat[1:]] if clip is not None else flat
@@ -760,22 +763,26 @@ async def _fit_items(fit: _Fit) -> Fitted:
         room -= size - fit.chars
         clip = _clipped(flat[0], key, room, fit) if flat else None
         if clip is None:
-            return await _lead_alone(fit, lists, flat, size)
+            alone = await _lead_alone(fit, lists, flat)
+            if alone is None:
+                raise fit.refuse(size)
+            return alone
     return Fitted(payload, [*fit.skipped, *flat[k:]], cut, _kept_counts(lists, k, fit.offset))
 
 
 async def _lead_alone(
-    fit: _Fit, lists: list[tuple[str, list[Any]]], flat: list[Any], least: int
-) -> Fitted:
+    fit: _Fit, lists: list[tuple[str, list[Any]]], flat: list[Any]
+) -> Fitted | None:
     """The page of an answer continued by offset that holds lead text but no room for its
     first item, clipped or whole: the text with every item left out, and the replay that
-    reads from the first item. Refused for `least` when the page holds no lead text, since
-    its continuation would read the same position again."""
+    reads from the first item. None, for the caller to refuse, when the page holds no lead
+    text, since its continuation would read the same position again, or the text alone
+    does not fit."""
     if fit.offset is None or fit.shape.lead_of(fit.payload) is None:
-        raise fit.refuse(least)
+        return None
     payload, cut = await _cut_items(fit, lists, flat, 0, None)
     if fit.measure.whole(payload) > fit.chars:
-        raise fit.refuse(least)
+        return None
     return Fitted(payload, [*fit.skipped, *flat], cut, _kept_counts(lists, 0, fit.offset))
 
 
@@ -887,6 +894,20 @@ def _clipped(item: Any, key: str | None, room: int, fit: _Fit) -> tuple[Any, int
     return {**item, key: item[key][:kept] + CLIP_MARKER}, kept
 
 
+def _least_kept(
+    fit: _Fit, lists: list[tuple[str, list[Any]]], flat: list[Any], key: str | None, base: int
+) -> int:
+    """The size a refusal names for a reply that keeps the first of `flat` at its least
+    (clipped in `key` to its marker, or whole): the larger of the sum the cut checks, the
+    skeleton's measure `base` plus the item's least room (`_least`) and, for an item that
+    cannot be clipped, the entries that ride with it (`_riding_sizes`), and the whole reply
+    that keeps it (`_least_reply`). Either can be the larger: the text block and the
+    escaped structured half grow by different lengths for one item, and either half can
+    lead."""
+    riding = _riding_sizes(fit, lists).get(0, 0) if key is None else 0
+    return max(base + _least(flat[0], key, fit) + riding, _least_reply(fit, lists, flat, key))
+
+
 def _least_reply(
     fit: _Fit, lists: list[tuple[str, list[Any]]], flat: list[Any], key: str | None
 ) -> int:
@@ -941,11 +962,12 @@ async def _fit_range(fit: _Fit, *, lead: bool = False) -> Fitted:
 
     # A cut that keeps no character is no answer, and its continuation would read the same
     # range again: it is refused for the least that keeps one past any leading whitespace.
-    # That reply is measured whole, so the fence a copied text gets, which a blank one does
-    # not, counts, and what is left of it once that text is taken out bounds the rest.
+    # That reply is measured whole, with the continuation it names, so the fence a copied
+    # text gets, which a blank one does not, counts, and what is left of it once that text
+    # is taken out bounds the rest.
     one = len(text) - len(text.lstrip()) + 1
     least = fit.measure.whole(
-        fit.with_cut(with_values(rest, {key: text[:one]}), cut_of(0), fit.placeholder())
+        fit.with_cut(with_values(rest, {key: text[:one]}), cut_of(one), fit.text_next(one))
     )
     base = least - fit.measure.text(text[:one])
     if least > fit.chars:

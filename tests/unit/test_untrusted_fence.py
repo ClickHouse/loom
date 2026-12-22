@@ -1255,11 +1255,18 @@ def test_a_copied_meeting_over_http_is_planned_as_http_sends_it(
     assert reply_chars(page.model_dump(mode="json")) <= budget
 
 
-def _copied_hits(monkeypatch: pytest.MonkeyPatch, content: str = "港の案内です。" * 30) -> int:
-    """`knowledge.search` answers six passages copied from outside Loom, each `content`, by
-    default text outside ASCII, which the half a client counts escapes; the handler notes
-    each hit's ref, as it does, so the hits a cut leaves out are parked in memory and the
-    cut names the page that reads them. How many hits it answers."""
+def _copied_hits(
+    monkeypatch: pytest.MonkeyPatch,
+    content: str = "港の案内です。" * 30,
+    *,
+    title: str = "港の案内",
+    coverage: dict[str, Any] | None = None,
+) -> int:
+    """`knowledge.search` answers six passages copied from outside Loom, each `content`
+    under `title`, by default text outside ASCII, which the half a client counts escapes,
+    with `coverage` when given; the handler notes each hit's ref, as it does, so the hits
+    a cut leaves out are parked in memory and the cut names the page that reads them. How
+    many hits it answers."""
     from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
     from server.memory.app import search_pages
     from server.memory.app.loom_search import parked
@@ -1280,12 +1287,14 @@ def _copied_hits(monkeypatch: pytest.MonkeyPatch, content: str = "港の案内�
             "distance": 0.2,
             "similarity": 0.8,
             "namespace": "team",
-            "title": "港の案内",
+            "title": title,
             "source_class": "imported",
         }
         for i in range(6)
     ]
-    answer = KnowledgeSearchOutput.model_validate({"results": hits, "embedding_model": "m"})
+    answer = KnowledgeSearchOutput.model_validate(
+        {"results": hits, "embedding_model": "m", "coverage": coverage}
+    )
 
     async def handled(*_args: object, **_kwargs: object) -> KnowledgeSearchOutput:
         for hit in hits:
@@ -1320,6 +1329,7 @@ def test_a_knowledge_search_reply_counts_the_half_claude_code_reads_fenced(
         mcp_tools._INSTRUCTED.clear()
     assert len(whole["structuredContent"]["results"]) == total
     assert 0 < len(read["structuredContent"]["results"]) < total
+    assert read["structuredContent"]["cut"].get("next")
     assert _sent_size(read) <= budget
 
 
@@ -1346,6 +1356,38 @@ def test_a_refused_reply_names_a_budget_claude_code_is_served_at(
     assert refused["isError"] is True and not read.get("isError")
     (hit,) = read["structuredContent"]["results"]
     assert hit["content"].startswith("<<data content ")
+    assert read["structuredContent"]["cut"].get("next")
+    assert _sent_size(read) <= least
+
+
+def test_a_refused_reply_led_by_its_coverage_names_a_budget_claude_code_is_served_at(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the coverage sentence makes the text block the longer half of the reply with no
+    hit, and a hit's title outside ASCII makes the escaped structured half the longer one
+    with it, the budget a refusal names still serves a hit: it is no less than the
+    skeleton's measure plus the hit's least."""
+    from server.transport import mcp_tools
+
+    summary = "Searched the documents of team; every source is current. " * 8
+    _copied_hits(
+        monkeypatch,
+        "harbor guide. " * 30,
+        title="港の案内" * 20,
+        coverage={"complete": True, "summary": summary},
+    )
+    call = _claude_code(monkeypatch)
+    arguments = {"query": "harbor", "namespace": "team"}
+    try:
+        refused = call("loom_knowledge_search", {**arguments, "reply_chars": 500})
+        least = refused["structuredContent"]["min_reply_chars"]
+        read = call("loom_knowledge_search", {**arguments, "reply_chars": least})
+    finally:
+        mcp_tools._INSTRUCTED.clear()
+    assert refused["isError"] is True and not read.get("isError"), read["content"][0]["text"]
+    (hit,) = read["structuredContent"]["results"]
+    assert hit["title"].startswith("<<data title ")
+    assert read["structuredContent"]["cut"].get("next")
     assert _sent_size(read) <= least
 
 
