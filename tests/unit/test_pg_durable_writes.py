@@ -22,18 +22,31 @@ A statement is read through string literals, module constants (imported ones too
 function's own assignments and loops, the attributes its class assigns, what a called
 function of `server/` returns and, for a parameter, what the callers in the same module
 pass. A new site fails until it is listed.
+
+What the census does not see, and a review of the change has to:
+
+- a statement added to a function already listed, or sent on the connection of a
+  `pg.connection()` block: an entry names a function, not its statements;
+- a part of a statement the scan cannot read beside parts it can (a name formatted in, a
+  list joined): the statement counts by the parts read;
+- a write that holds no keyword of `_WRITES` in capitals, such as an SQL function that
+  writes;
+- a helper reached otherwise than by its imported name or as an attribute of `pg`
+  (`getattr`);
+- a statement on a session that is not pooled (`pg.dedicated`, `pg.lock_session`,
+  `pg.migration_session`), which is no single-statement helper.
 """
 
 from __future__ import annotations
 
 import ast
-import functools
 import re
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import asyncpg
 import pytest
 
 from server.auth import org_connections, org_issuers, org_scim_tokens
@@ -118,6 +131,7 @@ SITES: dict[str, str] = {
         "claim: a probe's nonce, which a run that finds it left names"
     ),
     "server/code/store/index/pg_paths_jobs.py::drop_unrecorded": "queue",
+    "server/code/store/index/pg_paths_jobs.py::hand_back": "queue",
     "server/code/store/index/pg_scip_jobs.py::begin_part": "queue",
     "server/code/store/index/pg_scip_jobs.py::hand_back": "queue",
     "server/code/store/pg_coverage_watches.py::expire": "sweep",
@@ -314,6 +328,9 @@ SITES: dict[str, str] = {
     "server/knowledge/store/pg_sources.py::upsert": (
         "durable: a source's registration, when no transaction is given"
     ),
+    "server/knowledge/store/pg_suites.py::_fetch": (
+        "reads: the read each caller in its module gives it, on the caller's connection when given"
+    ),
     "server/knowledge/store/pg_threads.py::fetch_heads": (
         "reads: thread heads, on the caller's connection when given"
     ),
@@ -340,6 +357,12 @@ SITES: dict[str, str] = {
     "server/memory/store/pg_extraction_jobs.py::take_turn": "queue",
     "server/memory/store/pg_journal.py::add_partition": "partition",
     "server/memory/store/pg_journal.py::trim_redactions": "sweep",
+    "server/memory/store/pg_learnings.py::_fetch": (
+        "reads: the read each caller in its module gives it, on the caller's connection when given"
+    ),
+    "server/memory/store/pg_memory.py::_read": (
+        "reads: the read each caller in its module gives it"
+    ),
     "server/memory/store/pg_memory.py::claim_due": "queue",
     "server/memory/store/pg_memory.py::claim_outbox": "queue",
     "server/memory/store/pg_memory.py::delete_markers": "sweep",
@@ -571,12 +594,71 @@ async def test_a_setting_whose_commit_answer_was_lost_is_reported_unknown_and_is
     assert raised.value.extra["outcome_unknown"] is True
 
 
+async def test_an_issue_whose_commit_answer_was_lost_names_the_token_that_may_be_live(
+    monkeypatch: pytest.MonkeyPatch, _kept_copies: None
+) -> None:
+    stored: list[str] = []
+
+    class _Stores(LostAnswers):
+        async def execute(self, sql: str, *args: Any) -> str:
+            stored.append(args[1])
+            return await super().execute(sql, *args)
+
+    class _Fails(LostAnswers):
+        async def execute(self, sql: str, *args: Any) -> str:
+            raise _Statement
+
+    pooled(monkeypatch, _Stores())
+    with pytest.raises(pg.PostgresUnavailableError) as lost:
+        await org_scim_tokens.issue("acme")
+    assert lost.value.extra["outcome_unknown"] is True
+    assert [lost.value.extra["token_id"]] == stored and len(stored[0]) == 64
+    # A statement that failed was rolled back: no token is stored, and the error names none.
+    pooled(monkeypatch, _Fails())
+    with pytest.raises(pg.PostgresUnavailableError) as failed:
+        await org_scim_tokens.issue("acme")
+    assert failed.value.extra["outcome_unknown"] is False and "token_id" not in failed.value.extra
+
+
+@pytest.mark.parametrize(
+    ("sqlstate", "constraint", "refusal"),
+    [
+        ("23505", "org_oidc_connections_org_issuer_key", "Taken: issuer"),
+        ("23505", "org_oidc_connections_one_enabled", "Taken: enabled"),
+        ("23514", "org_oidc_connections_admin_group", "NoAdminGroup: "),
+    ],
+)
+async def test_a_connection_the_table_refuses_is_rolled_back_and_named_by_its_constraint(
+    monkeypatch: pytest.MonkeyPatch,
+    _kept_copies: None,
+    sqlstate: str,
+    constraint: str,
+    refusal: str,
+) -> None:
+    """The driver's unique and check violations, through the transaction the write opens."""
+    rolled_back: list[bool] = []
+
+    class _Refuses(LostAnswers):
+        async def fetchrow(self, sql: str, *args: Any) -> Any:
+            raise asyncpg.PostgresError.new({"C": sqlstate, "M": "refused", "n": constraint})
+
+        async def rollback(self) -> None:
+            rolled_back.append(True)
+
+    conn = _Refuses()
+    pooled(monkeypatch, conn)
+    with pytest.raises((org_connections.Taken, org_connections.NoAdminGroup)) as refused:
+        await org_connections.write("acme", "", **_NEW_CONNECTION)
+    assert f"{type(refused.value).__name__}: {refused.value}" == refusal
+    assert rolled_back == [True] and conn.landed == []
+
+
 # -- the census ----------------------------------------------------------------------------
 
 # A row lock is no write. Loom's SQL keywords are capitals.
 _LOCKS = re.compile(r"\bFOR (?:NO KEY )?(?:UPDATE|SHARE)\b")
 _WRITES = re.compile(
-    r"\b(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE)\b"
+    r"\b(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE|CREATE|ALTER|DROP)\b"
     r"|\b(?:setval|nextval|pg_notify|pg_logical_emit_message)\("
 )
 _NAMES_PG = re.compile(r"\bpg\b")
@@ -589,6 +671,15 @@ def _writes(texts: list[str]) -> bool:
 
 def _module_name(path: str) -> str:
     return path.removesuffix(".py").replace("/", ".").removesuffix(".__init__")
+
+
+def _dotted(node: ast.AST) -> str | None:
+    """`a.b.c` for a name or the attributes of one, else None."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute) and (owner := _dotted(node.value)) is not None:
+        return f"{owner}.{node.attr}"
+    return None
 
 
 class _Module:
@@ -620,6 +711,12 @@ class _Module:
     def _walk(self, node: ast.AST, fn: _Function | None, prefix: str) -> None:
         for child in ast.iter_child_nodes(node):
             self.owner[id(child)] = fn
+            if isinstance(child, ast.Import):
+                for alias in child.names:
+                    if alias.name in self.by_name:  # bound as `asname`, or named in full
+                        source = self.by_name[alias.name]
+                        self.imports[alias.asname or alias.name] = (source, None)
+                continue
             if isinstance(child, ast.ImportFrom):
                 for alias in child.names:
                     inner = f"{child.module}.{alias.name}"
@@ -791,14 +888,13 @@ class _Census:
                     if helper == "connection":
                         unread.add(module.site(node))
                     elif helper is not None:
-                        texts = (
-                            self.texts(path, node.args[0], module.owner[id(node)], set())
-                            if node.args
-                            else []
-                        )
+                        fn = module.owner[id(node)]
+                        texts = self.texts(path, node.args[0], fn, set()) if node.args else []
                         if _writes(texts):
                             out.setdefault(module.site(node), set()).add("write")
-                        elif not texts:
+                        # A statement the function is given: only this module's callers
+                        # are read.
+                        if not texts or self._given(module, node.args[0], fn):
                             unread.add(module.site(node))
                 elif id(node) not in called and self._helper(node, helpers, aliases) in SINGLE:
                     if not isinstance(node, ast.Name) or isinstance(node.ctx, ast.Load):
@@ -810,27 +906,37 @@ class _Census:
         return out
 
     @staticmethod
+    def _given(module: _Module, node: ast.AST, fn: _Function | None) -> bool:
+        """Whether the statement is a parameter of the function that binds its name."""
+        if not isinstance(node, ast.Name):
+            return False
+        while fn is not None and node.id not in module.bound[id(fn)]:
+            fn = module.owner[id(fn)]
+        if fn is None:
+            return False
+        args = fn.args
+        return node.id in {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
+
+    @staticmethod
     def _helper(node: ast.AST, helpers: dict[str, str], aliases: set[str]) -> str | None:
-        """The helper of `pg` the expression names, as `pg.<helper>` or imported by name."""
+        """The helper of `pg` the expression names: one imported by name, or `<helper>` of
+        an expression that holds `pg`, as `pg.execute` and
+        `(pg if conn is None else conn).execute` do."""
         if isinstance(node, ast.Name):
             return helpers.get(node.id)
         if (
             isinstance(node, ast.Attribute)
-            and isinstance(node.value, ast.Name)
-            and node.value.id in aliases
             and node.attr in (*SINGLE, "connection")
+            and any(_dotted(n) in aliases for n in ast.walk(node.value))
         ):
             return node.attr
         return None
 
 
-@functools.cache
-def _found() -> dict[str, set[str]]:
-    return _Census(ROOT).found()
-
-
 def test_every_single_statement_write_is_listed() -> None:
-    found = _found()
+    """The one scan of the tree in this file: the sites it finds are those listed, and none
+    listed as reads sends a statement the scan reads as a write."""
+    found = _Census(ROOT).found()
     new, gone = sorted(set(found) - set(SITES)), sorted(set(SITES) - set(found))
     assert not new, (
         f"{new} send a statement outside a transaction that writes, or that the census cannot "
@@ -838,16 +944,19 @@ def test_every_single_statement_write_is_listed() -> None:
         "pg.execute_in_transaction; list anything else in SITES with its kind."
     )
     assert not gone, f"{gone} send no such statement any more: delete their SITES entries"
+    writes = sorted(
+        site
+        for site, entry in SITES.items()
+        if entry.startswith("reads: ") and found[site] != {"unread"}
+    )
+    assert not writes, f"{writes} are listed as reads and send a statement that writes"
 
 
-def test_each_entry_says_what_it_writes_and_fits_what_the_census_read() -> None:
-    found = _found()
+def test_each_entry_says_what_it_writes() -> None:
     for site, entry in SITES.items():
         kind, _, detail = entry.partition(": ")
         assert kind in (*LOSABLE, "durable", "reads"), (site, entry)
         assert detail or kind in LOSABLE, (site, entry)
-        if kind == "reads":
-            assert found.get(site) == {"unread"}, f"{site} sends a statement that writes"
 
 
 def test_no_durable_write_joins_those_sent_alone() -> None:
@@ -870,6 +979,8 @@ def test_every_statement_helper_of_pg_is_one_the_census_knows() -> None:
 
 
 _SCANNED = """
+import server.core.pg
+import server.core.pg as store
 from server.core import pg
 from server.core.pg import fetchval
 from server.store.statements import PUT, bump
@@ -908,9 +1019,37 @@ async def given(a):
     await _run("INSERT INTO t VALUES ($1)", a)
 
 
+async def _fetch(statement, a):
+    return await pg.fetch(statement, a)
+
+
+async def gives_a_read(a):
+    return await _fetch(_READ, a)
+
+
 async def handed_on(conn, a):
     run = pg.fetch if conn is None else conn.fetch
     return await run(_READ, a)
+
+
+async def either(conn, a):
+    await (pg if conn is None else conn).execute(_DROP, a)
+
+
+async def either_reads(conn, a):
+    return await (pg if conn is None else conn).fetch(_READ, a)
+
+
+async def renamed(a):
+    await store.execute(_DROP, a)
+
+
+async def in_full(a):
+    await server.core.pg.execute(_DROP, a)
+
+
+async def table():
+    await pg.execute("CREATE TABLE IF NOT EXISTS t (a int)")
 
 
 async def unread(conn, a):
@@ -970,8 +1109,15 @@ def test_the_census_reads_a_statement_through_each_way_it_is_named(tmp_path: Pat
         "imported": {"write"},
         "local": {"write"},
         "built": {"write"},
-        "_run": {"write"},
+        # A statement the function is given is unread whatever this module's callers pass:
+        # another module's caller is not read.
+        "_run": {"write", "unread"},
+        "_fetch": {"unread"},
         "handed_on": {"unread"},
+        "either": {"write"},
+        "renamed": {"write"},
+        "in_full": {"write"},
+        "table": {"write"},
         "unread": {"unread"},
         "each": {"write"},
         "Store.notify": {"write"},

@@ -10,9 +10,10 @@ boot): the statement timeout does not cover its standby wait, which ends at the
 standbys' flush or at the client's command timeout, a cancel that leaves the commit on
 the primary alone and raises. `transaction` reports it `outcome_unknown`; a single
 statement outside one reports it as not committed, so it writes only what a failover
-may lose: a lease, a claim, a counter. A setting, a credential, a grant or a record is
-written in a `transaction`, one statement alone through `execute_in_transaction`
-(`tests/unit/test_pg_durable_writes.py` lists every single-statement write).
+may lose: a lease, a claim, a counter. A setting, a credential, a grant or a record
+belongs in a `transaction`, one statement alone through `execute_in_transaction`;
+`tests/unit/test_pg_durable_writes.py` lists every function that writes through a
+single-statement helper, those that still send such a write alone included.
 
 A failure to reach Postgres answers 503 POSTGRES_UNAVAILABLE: with the authority
 down, writes and authoritative reads fail closed, never fall back to ClickHouse.
@@ -109,7 +110,10 @@ def authority_state_present() -> bool:
 class PostgresUnavailableError(LoomServerError):
     """503 — Postgres, the memory authority, could not answer. Retry after
     `retry_after_s`. `outcome_unknown`: a commit was sent and its answer was
-    lost, so the write may have landed; retry with the same idempotency key."""
+    lost, so the write may have landed; retry with the same idempotency key.
+    `org.sso.set` and `org.issuers.set` answer it so too when the read that builds their
+    answer fails after the commit, and `org.scim.issue` adds the `token_id` of the token
+    that may be live."""
 
     code = "POSTGRES_UNAVAILABLE"
     status_code = 503

@@ -3238,24 +3238,35 @@ cursor, a sweep's deletion. A setting, a credential, a grant or a record is writ
 transaction (`pg.transaction()`, or `pg.execute_in_transaction` for one statement), whose
 lost commit answer is `outcome_unknown: true`.
 `tests/unit/test_pg_durable_writes.py` lists every function under `server/` that sends a
-writing statement alone, with what makes its write losable. It also lists the durable writes
-still sent alone, which report a lost commit answer as not committed.
+writing statement through a single-statement helper of `pg`, with what makes its write
+losable, and names what its scan does not see. It also lists the durable writes still sent
+alone, which report a lost commit answer as not committed.
 
 The settings an org's admin writes commit in a transaction: `org.sso.set`, `org.sso.delete`,
 `org.issuers.set`, `org.issuers.delete`, `org.scim.issue`, `org.scim.revoke`,
-`org.set_retention` and `org.set_model_calls`. After `outcome_unknown: true` the change may
-be in force with no audit row, since only a call that answers writes one. Read the setting
-(`org.sso.get`, `org.issuers.get`, `org.retention`, `org.model_calls`) and send the call
-again: it runs again, with the same idempotency key too, and the call that answers writes
-the audit row.
+`org.set_retention` and `org.set_model_calls`. Their lost commit answer is 503 with
+`outcome_unknown: true`: `POSTGRES_UNAVAILABLE`, or `BACKEND_UNAVAILABLE` when the bound of
+the claim `org.set_retention` and `org.set_model_calls` write under cut the commit's wait.
+`org.sso.set` and `org.issuers.set` answer the same 503 `POSTGRES_UNAVAILABLE` when the read
+that builds their answer fails after the commit. The change may then be in force with no
+audit row, since only a call that answers writes one. Read the setting (`org.sso.get`,
+`org.issuers.get`, `org.retention`, `org.model_calls`) and send the call again: it runs
+again, with the same idempotency key too, and a call that answers writes its audit row.
 
-- A set writes the same values again. A new sign-in connection whose first send landed
-  answers 409, naming the connection the org already has for that issuer.
+- `org.issuers.set`, `org.set_model_calls` and a change of a sign-in connection write the
+  same values again.
+- `org.set_retention` finds the value stored and answers the stored row without writing. A
+  lengthening whose first send landed leaves no widening record in the
+  [governance journal](governance-journal.md).
+- A new sign-in connection whose first send landed answers 409, since the org has a
+  connection for that issuer, and a 409 writes no audit row. `org.sso.get` lists the
+  connection; an `org.sso.set` naming its `connection_id` answers, and its audit row
+  records the connection as stored.
 - A delete or a revoke of what the first send removed answers `deleted: false` or
   `revoked: 0`.
 - `org.scim.issue` keeps no replay and issues another token at each call, so the first one
-  may be live though nobody was shown it: revoke every token of the org (`org.scim.revoke`
-  with no `token_id`), then issue again.
+  may be live though nobody was shown it, and no audit row names it. Its error carries that
+  token's `token_id`: revoke it with `org.scim.revoke`, then issue again.
 
 ## No impact between modes
 

@@ -76,7 +76,8 @@ async def org_of(presented: str) -> str | None:
 
 async def issue(org: str) -> tuple[str, str]:
     """A new token of `org`, stored as its id: the token, shown once, and its id. A commit
-    whose answer was lost (`outcome_unknown`) may leave a live token nobody was shown."""
+    whose answer was lost (`outcome_unknown`) may leave a live token nobody was shown: the
+    error carries its `token_id`, which revokes it."""
     from server.auth import authz
 
     token = PREFIX + secrets.token_hex(32)
@@ -86,6 +87,16 @@ async def issue(org: str) -> tuple[str, str]:
             await pg.execute_in_transaction(
                 "INSERT INTO loom.org_scim_tokens (org, token_hash) VALUES ($1, $2)", org, token_id
             )
+        except pg.PostgresUnavailableError as e:
+            if not pg.may_have_committed(e):
+                raise
+            lost = pg.PostgresUnavailableError(
+                "the commit's answer was lost: the token may be live, and org.scim.revoke "
+                "with this error's token_id revokes it",
+                outcome_unknown=True,
+            )
+            lost.extra["token_id"] = token_id
+            raise lost from e
         finally:
             _INDEX.note_change()
     return token, token_id

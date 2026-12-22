@@ -273,6 +273,27 @@ async def test_the_unique_keys_answer_409_naming_which(table: _Table) -> None:
     assert len((await org_sso.handle_get(OrgSsoGetInput(org="acme"))).connections) == 2
 
 
+@pytest.mark.parametrize(
+    "unread",
+    [
+        pg.PostgresUnavailableError("Postgres did not answer"),
+        pg.PgPoolBusyError("every pooled Postgres connection of this process is in use"),
+        BackendUnavailableError("the orgs' SCIM tokens could not be read; retry shortly"),
+    ],
+)
+async def test_a_set_whose_answer_cannot_be_read_is_reported_as_in_force(
+    table: _Table, monkeypatch: pytest.MonkeyPatch, unread: Exception
+) -> None:
+    async def no_answer(sql: str, *args: Any) -> Any:
+        raise unread
+
+    monkeypatch.setattr(pg, "fetch", no_answer)
+    with pytest.raises(pg.PostgresUnavailableError) as raised:
+        await org_sso.handle_set(_set())
+    assert raised.value.extra["outcome_unknown"] is True
+    assert [row["issuer"] for row in table.rows.values()] == [ISSUER]
+
+
 async def test_delete_removes_the_row_and_reopens_the_org(table: _Table) -> None:
     (c,) = (await org_sso.handle_set(_set())).connections
     assert await org_connections.sso_only("acme")

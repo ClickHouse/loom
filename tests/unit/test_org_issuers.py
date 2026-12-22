@@ -210,6 +210,26 @@ async def test_an_issuer_is_registered_read_changed_and_removed(table: _Table) -
     assert not again.deleted
 
 
+@pytest.mark.parametrize(
+    "unread",
+    [
+        pg.PostgresUnavailableError("Postgres did not answer"),
+        pg.PgPoolBusyError("every pooled Postgres connection of this process is in use"),
+    ],
+)
+async def test_a_set_whose_answer_cannot_be_read_is_reported_as_in_force(
+    table: _Table, monkeypatch: pytest.MonkeyPatch, unread: Exception
+) -> None:
+    async def no_answer(sql: str, *args: Any) -> Any:
+        raise unread
+
+    monkeypatch.setattr(pg, "fetch", no_answer)
+    with pytest.raises(pg.PostgresUnavailableError) as raised:
+        await handlers.handle_set(_set())
+    assert raised.value.extra["outcome_unknown"] is True
+    assert ("acme", ISSUER) in table.rows
+
+
 async def test_a_new_issuer_needs_its_jwks_url(table: _Table) -> None:
     with pytest.raises(NotFoundError, match="jwks_url is required"):
         await handlers.handle_set(OrgIssuersSetInput(org="acme", issuer=ISSUER, enabled=True))
@@ -277,11 +297,12 @@ def test_an_issuer_is_printable_ascii_that_fits_the_key(issuer: str) -> None:
 async def test_clickhouse_alone_has_no_issuer_rows_and_reads_no_store(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def no_store(*_: Any) -> Any:
+    # Raised by the call itself, which `async with pg.transaction()` never awaits.
+    def no_store(*_: Any) -> Any:
         raise AssertionError("ClickHouse alone reads no issuer row")
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    for name in ("fetch", "transaction", "execute_in_transaction"):
+    for name in ("fetch", "fetchrow", "execute", "execute_in_transaction", "transaction"):
         monkeypatch.setattr(pg, name, no_store)
     monkeypatch.setattr(settings, "jwt_end_user_issuers_json", "")
     for call in (
