@@ -1829,7 +1829,7 @@ def test_a_document_set_by_the_canary_text_holds_no_document_of_namespace_a(
 
 
 @pytest.mark.lite_differs(_ANALYST_DIFFERS)
-def test_a_document_set_holds_a_mirrored_copy_only_for_a_reader_it_admits(
+async def test_a_document_set_holds_a_mirrored_copy_only_for_a_reader_it_admits(
     control_plane_url, mint_test_token
 ) -> None:
     """Fails when a document set holds, counts or reports a mirrored copy for a caller
@@ -1839,8 +1839,8 @@ def test_a_document_set_holds_a_mirrored_copy_only_for_a_reader_it_admits(
     mirror-only member under the address readers name, on a server that requires auth."""
     org, ns = unique_org("leak-doc-set-mirror"), f"team-{uuid.uuid4().hex[:6]}"
     nonce = _canary()
-    copy = asyncio.run(
-        _two_mirrored_copies(control_plane_url, org, ns, f"{nonce} minutes of the harbour board")
+    copy = await _two_mirrored_copies(
+        control_plane_url, org, ns, f"{nonce} minutes of the harbour board"
     )
     owner = mint_test_token(
         org=org,
@@ -15920,12 +15920,12 @@ async def test_a_live_search_operation_serves_no_row_outside_its_reach(
 
     org = await _searchable(served, mint_test_token, live_targets, ["role:writer"])
     writer = _live_targets.token(mint_test_token, org, NS, "writer")
-    rows = (await _live_search(served, writer, org, NS))["live"]["rows"]
+    rows = (await _live_search(served, writer, org, NS))["live"]["op_results"]
     assert [r["id"] for r in rows] == ["1"], rows
     for role, ns in (("viewer", NS), ("writer", "other")):
         bearer = _live_targets.token(mint_test_token, org, ns, role)
         out = await _live_search(served, bearer, org, ns)
-        assert not (out.get("live") or {}).get("rows") and _live_legs(out) == {}, out
+        assert not (out.get("live") or {}).get("op_results") and _live_legs(out) == {}, out
         assert "errors.example.com" not in json.dumps(out), (role, ns)
 
 
@@ -16347,6 +16347,67 @@ def test_a_qualification_turns_access_probe_is_read_by_no_principal(
         assert inspected.status_code == 200, (principal.name, inspected.text[:300])
         contract = inspected.json()["contract"]
         assert (contract["qualification"] is not None) is admits, (principal.name, contract)
+
+
+def test_a_bot_whose_label_maps_to_a_principal_a_copys_list_does_not_name_reads_nothing_of_it(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """A registered bot reading on its own token, whose label the copy's source maps to a
+    service user the copy's list does not name: no read, listing or count of the bot
+    tells of the copy, as compared with an org whose mirror holds nothing. Mapped to the
+    person the list names, the bot finds it, so those reads ran through the mapping.
+    Fails when either differs."""
+    from tests.integration.fixtures.access import (
+        READER,
+        Principal,
+        assert_invisible,
+        leak_probe,
+    )
+
+    probe = leak_probe(control_plane_url, mint_test_token, ch_client, worker_source_org)
+    bot = Principal(f"desk{uuid.uuid4().hex[:8]}", bot=True)
+    operator = mint_test_token(
+        org="*",
+        namespaces=["*"],
+        roles=["platform_admin"],
+        subject="operator@example.com",
+        is_service_account=False,
+    )
+    made = _post(
+        control_plane_url,
+        operator,
+        "admin/bots.create",
+        {
+            "name": bot.name,
+            "org": probe.org,
+            "namespace_roles": [f"{probe.namespace}=viewer"],
+            "generate_key": True,
+            "reads_as": ["desk"],
+        },
+    )
+    assert made.status_code == 200, made.text[:300]
+    admin = mint_test_token(
+        org=probe.org,
+        namespaces=[probe.namespace],
+        roles=["admin"],
+        subject="ns-admin@example.com",
+    )
+
+    def mapped(principal: str) -> None:
+        body = {
+            "org": probe.org,
+            "namespace": probe.namespace,
+            "name": probe.source,
+            "reads_as": {"desk": [principal]},
+        }
+        r = _post(control_plane_url, admin, "knowledge.source.update", body)
+        assert r.status_code == 200 and r.json()["labels_without_bot"] == [], r.text[:300]
+
+    mapped("user:service-desk@example.com")
+    assert_invisible(probe, [bot])
+    mapped(f"user:{READER.email}")
+    found = probe.read(bot, "knowledge.search", {"query": f"{probe.word} beacon"})
+    assert found.status_code == 200 and probe.word in found.text, found.text[:300]
 
 
 async def _alias_accounts(ch: Any, org: str, emails: dict[str, str]) -> None:

@@ -3090,6 +3090,7 @@ OPS: dict[str, OpSpec] = {
         150,
         True,
         False,
+        replays=False,
     ),
     "grants.approve": OpSpec(
         "grants.approve",
@@ -8415,6 +8416,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lag_bounds": "contract",
         "terms": "contract",
         "deletion_lag_action": "contract",
+        "reads_as": "reads_as",
     },
     "knowledge.add": {
         "change_note": "",
@@ -19996,7 +19998,7 @@ class CatalogCard(TypedDict, total=False):
     engine: Required[Literal["native", "worker"]]
     authority: NotRequired[Literal["primary", "authoritative", "corroborating", "unrated"]]
     owner: Required[Literal["namespace", "person", "worker"]]
-    state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown"]]
+    state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown", "failed"]]
     description: NotRequired[Optional[str]]
     tags: NotRequired[list[str]]
     date_kind: NotRequired[str]
@@ -21435,6 +21437,7 @@ class KnowledgeGetInput(TypedDict, total=False):
     lines: NotRequired[Optional["LineRange"]]
     chars: NotRequired[Optional["CharRange"]]
     reply_unit: NotRequired[Optional[Literal["chars", "passages"]]]
+    fields: NotRequired[Optional[list[str]]]
     include_hidden: NotRequired[bool]
     include_turns: NotRequired[bool]
     turns_cursor: NotRequired[Optional[str]]
@@ -21474,6 +21477,7 @@ class KnowledgeGetBody(TypedDict, total=False):
     lines: NotRequired[Optional["LineRange"]]
     chars: NotRequired[Optional["CharRange"]]
     reply_unit: NotRequired[Optional[Literal["chars", "passages"]]]
+    fields: NotRequired[Optional[list[str]]]
     include_hidden: NotRequired[bool]
     include_turns: NotRequired[bool]
     turns_cursor: NotRequired[Optional[str]]
@@ -23885,6 +23889,9 @@ class KnowledgeSearchInput(TypedDict, total=False):
     glossary_namespaces: NotRequired[list[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
     coverage: NotRequired[Literal["summary", "full"]]
+    snippet_chars: NotRequired[Optional[int]]
+    fields: NotRequired[Optional[list[str]]]
+    format: NotRequired[Literal["objects", "table"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
     machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     include_hidden: NotRequired[bool]
@@ -23944,6 +23951,9 @@ class KnowledgeSearchBody(TypedDict, total=False):
     glossary_namespaces: NotRequired[list[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
     coverage: NotRequired[Literal["summary", "full"]]
+    snippet_chars: NotRequired[Optional[int]]
+    fields: NotRequired[Optional[list[str]]]
+    format: NotRequired[Literal["objects", "table"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
     machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     include_hidden: NotRequired[bool]
@@ -23968,6 +23978,9 @@ class KnowledgeSearchOutput(TypedDict, total=False):
     applied: NotRequired[list["Applied"]]
     dedupe_collapsed: NotRequired[dict[str, int]]
     abstain_code: NotRequired[Optional[str]]
+    columns: NotRequired[Optional[list[str]]]
+    rows: NotRequired[Optional[list[list[Any]]]]
+    constants: NotRequired[Optional[dict[str, Any]]]
 
 
 class SearchHit(TypedDict, total=False):
@@ -24003,6 +24016,7 @@ class SearchHit(TypedDict, total=False):
     span_end: NotRequired[int]
     span_similarity: NotRequired[float]
     siblings_folded: NotRequired[int]
+    snippet_truncated: NotRequired[bool]
     alternates: NotRequired[list["Alternate"]]
     agent: NotRequired[str]
     session_id: NotRequired[str]
@@ -24089,6 +24103,9 @@ class KnowledgeLiveResults(TypedDict, total=False):
     results: NotRequired[list["KnowledgeLiveHit"]]
     sources: NotRequired[list["LiveSourceOutcome"]]
     reason: NotRequired[Literal["", "not_declared", "not_served"]]
+    columns: NotRequired[Optional[list[str]]]
+    rows: NotRequired[Optional[list[list[Any]]]]
+    constants: NotRequired[Optional[dict[str, Any]]]
 
 
 class KnowledgeLiveHit(TypedDict, total=False):
@@ -24588,6 +24605,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     uri_prefix: NotRequired[str]
     mine_decisions: NotRequired[bool]
     discover_org_wide: NotRequired[bool]
+    reads_as: NotRequired[Optional[dict[str, list[str]]]]
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     author_tag_types: NotRequired[Optional[list[str]]]
@@ -24699,6 +24717,8 @@ class KnowledgeSourceSync(TypedDict, total=False):
     checks_held_total: NotRequired[int]
     held_now: NotRequired[Optional[int]]
     dependency_hold: NotRequired[Optional["DependencyHoldOut"]]
+    disabled: NotRequired[Optional["KnowledgeSourceDisabled"]]
+    probe: NotRequired[Optional["ProbeOut"]]
     failed_counts: NotRequired[Optional["FailedCountsOut"]]
     cut_reason: NotRequired[str]
     pending_extract: NotRequired[int]
@@ -24724,6 +24744,23 @@ class DependencyHoldOut(TypedDict, total=False):
     since: NotRequired[str]
     until: NotRequired[str]
     backoff_s: NotRequired[float]
+
+
+class KnowledgeSourceDisabled(TypedDict, total=False):
+    "What an upstream answered when its admin turned its API off."
+
+    reason: Required[str]
+    action: Required[str]
+    at: Required[str]
+
+
+class ProbeOut(TypedDict, total=False):
+    "A document source's last probe (`source_probe_state.ProbeRecord`)."
+
+    status: Required[Literal["ok", "failed", "timeout", "unconfigured", "skipped"]]
+    at: Required[str]
+    failures: NotRequired[int]
+    reason: NotRequired[str]
 
 
 class FailedCountsOut(TypedDict, total=False):
@@ -25037,6 +25074,9 @@ class OrgSourceRow(TypedDict, total=False):
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
     can_retry: NotRequired[bool]
     failed_counts: NotRequired[Optional["FailedCountsOut"]]
+    status: NotRequired[str]
+    disabled: NotRequired[Optional["KnowledgeSourceDisabled"]]
+    dependency_hold: NotRequired[Optional["DependencyHoldOut"]]
 
 
 class OrgLiveRow(TypedDict, total=False):
@@ -25491,6 +25531,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     secret_allow_patterns: NotRequired[Optional[list[str]]]
     exclude_authors: NotRequired[Optional[list[str]]]
     discover_org_wide: NotRequired[Optional[bool]]
+    reads_as: NotRequired[Optional[dict[str, list[str]]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -25563,6 +25604,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     secret_allow_patterns: NotRequired[Optional[list[str]]]
     exclude_authors: NotRequired[Optional[list[str]]]
     discover_org_wide: NotRequired[Optional[bool]]
+    reads_as: NotRequired[Optional[dict[str, list[str]]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -25590,6 +25632,8 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     recording_links: NotRequired[bool]
     card: NotRequired[Optional["SourceCardSummary"]]
     contract: NotRequired[Optional["ContractView"]]
+    reads_as: NotRequired[Optional[dict[str, list[str]]]]
+    labels_without_bot: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):
@@ -25697,6 +25741,7 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     done: NotRequired[bool]
     listing: NotRequired[Literal["complete", "partial"]]
     error: NotRequired[str]
+    disabled_action: NotRequired[str]
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
     absence_cut: NotRequired[bool]
     absence_checked: NotRequired[bool]
@@ -25831,6 +25876,7 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     done: NotRequired[bool]
     listing: NotRequired[Literal["complete", "partial"]]
     error: NotRequired[str]
+    disabled_action: NotRequired[str]
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
     absence_cut: NotRequired[bool]
     absence_checked: NotRequired[bool]
@@ -39791,6 +39837,9 @@ class SearchQueryInput(TypedDict, total=False):
         ]
     ]
     coverage: NotRequired[Literal["summary", "full"]]
+    snippet_chars: NotRequired[Optional[int]]
+    fields: NotRequired[Optional[list[str]]]
+    format: NotRequired[Literal["objects", "table"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
     exclude: NotRequired[list[str]]
     dedupe: NotRequired[bool]
@@ -39856,6 +39905,9 @@ class SearchQueryBody(TypedDict, total=False):
         ]
     ]
     coverage: NotRequired[Literal["summary", "full"]]
+    snippet_chars: NotRequired[Optional[int]]
+    fields: NotRequired[Optional[list[str]]]
+    format: NotRequired[Literal["objects", "table"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
     exclude: NotRequired[list[str]]
     dedupe: NotRequired[bool]
@@ -39897,7 +39949,10 @@ class LiveSearchResults(TypedDict, total=False):
 
     live: NotRequired[Literal[True]]
     results: NotRequired[list["LiveSearchHit"]]
-    rows: NotRequired[list["LiveRowHit"]]
+    op_results: NotRequired[list["LiveRowHit"]]
+    columns: NotRequired[Optional[list[str]]]
+    rows: NotRequired[Optional[list[list[Any]]]]
+    constants: NotRequired[Optional[dict[str, Any]]]
 
 
 class LiveSearchHit(TypedDict, total=False):
@@ -39936,6 +39991,9 @@ class CatalogSearchSection(TypedDict, total=False):
     error: NotRequired[str]
     skipped: NotRequired[str]
     cut_off: NotRequired[str]
+    columns: NotRequired[list[str]]
+    rows: NotRequired[list[list[Any]]]
+    constants: NotRequired[dict[str, Any]]
 
 
 class CatalogSearchHit(TypedDict, total=False):
@@ -39947,7 +40005,7 @@ class CatalogSearchHit(TypedDict, total=False):
     kind: Required[str]
     description: NotRequired[Optional[str]]
     mode: NotRequired[Optional[str]]
-    state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown"]]
+    state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown", "failed"]]
     source_uri: NotRequired[str]
     ref: NotRequired[str]
     matched_by: NotRequired[list[Literal["literal", "words", "meaning", "key", "title"]]]

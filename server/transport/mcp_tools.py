@@ -25,6 +25,7 @@ from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.read_envelope import SERVED_STATES, UNREAD_REASONS, CoverageView
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.knowledge.api.models_discussion import DiscussionHit
+from server.knowledge.api.models_docset import ReplyFormat
 from server.knowledge.app.discussion_hits import evidence_labels, low_confidence_line, said_day
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.session_refs import (
@@ -33,7 +34,9 @@ from server.knowledge.domain.session_refs import (
     reach_note,
     turn_line_from_wire,
 )
+from server.knowledge.domain.snippet import SNIPPET_MAX, SNIPPET_MIN
 from server.knowledge.domain.synced_from import HITS_HEADER, document_part, imported_line
+from server.knowledge.domain.text_owner import named_path
 from server.memory.api.models_loom_search import SearchInput, SearchOutput, SectionName
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import held_back_note
@@ -188,26 +191,6 @@ def _synthetic_tool_descriptors(
     return out
 
 
-# The loom_search fields a tier's listing leaves out, since the listing sits at its
-# ceiling; a call that sends one is still served. The coding and tasks tiers leave out
-# the section options, the live deadline and the every-tag and excluded-tag filters,
-# and the coding tier the date window too.
-_UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
-    "coding": frozenset(
-        {
-            "since",
-            "until",
-            "tags_every",
-            "exclude_tags",
-            "sections",
-            "coverage",
-            "live_deadline_ms",
-        }
-    ),
-    "tasks": frozenset({"tags_every", "exclude_tags", "sections", "coverage", "live_deadline_ms"}),
-}
-
-
 # loom_search's section options, with search.query's own values so listing and
 # validation agree.
 _SECTION_OPTIONS: dict[str, Any] = {
@@ -252,6 +235,48 @@ _LIVE_OPTIONS: dict[str, Any] = {
         "type": "integer",
         "description": "Milliseconds `live` may take; unset is the server default.",
     },
+}
+
+
+# loom_search's reply shaping. `snippet_chars` and `format` carry search.query's own
+# bounds and values so listing and validation agree; `fields` lists none of its bounds
+# (at most 64 names of 1 to 64 characters), which the server checks, to keep the listing
+# small.
+_SHAPING_OPTIONS: dict[str, Any] = {
+    "snippet_chars": {
+        "type": "integer",
+        "minimum": SNIPPET_MIN,
+        "maximum": SNIPPET_MAX,
+        "description": (
+            "Cut each document hit's text to at most this many characters around the match."
+        ),
+    },
+    "fields": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": (
+            "Only these hit fields; each hit keeps its address, namespace, ref, next and"
+            " source_class."
+        ),
+    },
+    "format": {
+        "type": "string",
+        "enum": list(get_args(ReplyFormat)),
+        "description": "table: each section's hits as columns, rows and constants.",
+    },
+}
+
+
+# The loom_search fields a tier's listing leaves out, since the listing sits at its
+# ceiling; a call that sends one is still served. The coding and tasks tiers both leave
+# out the tag, section and shaping options and the live deadline; the coding tier also
+# leaves out the date window.
+_UNLISTED_BY_BOTH_TIERS = frozenset(
+    {*_TAG_OPTIONS, *_SECTION_OPTIONS, *_SHAPING_OPTIONS, "live_deadline_ms"}
+)
+_UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
+    "coding": _UNLISTED_BY_BOTH_TIERS | {"since", "until"},
+    "tasks": _UNLISTED_BY_BOTH_TIERS,
 }
 
 
@@ -398,6 +423,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                             "or none (keys, scores). More via memory.get."
                         ),
                     },
+                    **_SHAPING_OPTIONS,
                 },
                 "required": ["query"],
             },
@@ -1148,7 +1174,8 @@ def _memory_section_lines(
     order memory.ask would read them, whole excerpts. On the deep-memory bench
     an external reader scored 83.3% over this block against 70.8% over key +
     200-char lines, level with memory.ask at a fifth of the latency. The
-    reading rule rides once, ahead of the block. Without a block (a later
+    reading rule rides once, ahead of the block, without its sentence on the data
+    markers, which the text prints on its own line (`_fence_note`). Without a block (a later
     page) the agent reads the plain hit lines, which carry the block line's
     note for a hit that names code (`code_change.hit_note`), under the block's
     sentence on what was compared. A labelled hit's line (`served_label.line_label`: out
@@ -1161,10 +1188,10 @@ def _memory_section_lines(
     `Check …` line each under its line (`check_flags.check_lines`). A hit copied from
     outside Loom has its excerpt fenced on its line (`_untrusted`), and a claim copied so
     has its body fenced on its item's line, as the block fences them
-    (`render_reader_block`).
+    (`reader_block`).
 
     The block prints the other claims of a disputed definition under its paragraph
-    (`render_reader_block`). The plain lines print them too: under the hit's line, one
+    (`reader_block`). The plain lines print them too: under the hit's line, one
     indented item per other claim, its body on one line and cut as the hit's excerpt
     is. A claim that is itself a hit of `namespace`, the one the search addressed, is
     printed once: its own line starts with the lead. A disputed definition whose
@@ -1173,33 +1200,11 @@ def _memory_section_lines(
     lists every claim when no line named it yet.
     """
     block = str(memory.get("reader_block") or "").strip()
-    out: list[str] = []
     if block:
-        instr = str(memory.get("reader_instructions") or "").strip()
-        if instr:
-            # The full rule once per session, then a pointer.
-            out.append(
-                "\nHow to read the memories below: " + instr
-                if instructions
-                else READER_RULE_POINTER
-            )
-        total = int(memory.get("candidates_total") or 0)
-        head = "\nMemory hits"
-        if memory.get("cut"):
-            head += f" ({len(mem_hits)} of {total}; memory.cut.next reads the rest)"
-        out.append(head + ":")
-        out.append(block)
-        if explain:
-            # Under explain=true the block is followed by one
-            # `why` line per hit, in block order, so the reader keeps the
-            # paragraphs it scores on and gets the ranking terms beside them.
-            whys = [(str(h.get("memory_key") or ""), why_note(h)) for h in mem_hits]
-            whys = [(k, w) for k, w in whys if w]
-            if whys:
-                out.append("Why each was served:")
-                out.extend(f"  [{k}] why: {w}" for k, w in whys)
-        return out
-    out.append("\nMemory hits:")
+        return _reader_block_lines(
+            memory, mem_hits, block, explain=explain, instructions=instructions
+        )
+    out = ["\nMemory hits:"]
     if compared := code_change.compared(h.get("code_state") or "" for h in mem_hits[:top_k]):
         out.append(compared)
     shown = mem_hits[:top_k]
@@ -1263,6 +1268,43 @@ def _memory_section_lines(
             read_named = True
         if noted and claims:
             out[-1] += DISPUTE_UNSHOWN
+    return out
+
+
+def _reader_block_lines(
+    memory: dict[str, Any],
+    mem_hits: list[dict[str, Any]],
+    block: str,
+    *,
+    explain: bool,
+    instructions: bool,
+) -> list[str]:
+    """The memory section when the search returned a reader block: the reading rule or
+    its pointer, the head (with the cut count when the search was cut), the block, and
+    under explain=true a `why` line for each hit `why_note` explains."""
+    out: list[str] = []
+    instr = str(memory.get("reader_instructions") or "").strip()
+    if instr:
+        # The full rule once per session, then a pointer. The sentence on the data
+        # markers is the text's own line (`_fence_note`), never repeated here.
+        rule = instr.replace(f" {prompt_fence.UNTRUSTED_NOTE}", "", 1)
+        out.append(
+            "\nHow to read the memories below: " + rule if instructions else READER_RULE_POINTER
+        )
+    total = int(memory.get("candidates_total") or 0)
+    head = "\nMemory hits"
+    if memory.get("cut"):
+        head += f" ({len(mem_hits)} of {total}; memory.cut.next reads the rest)"
+    out.append(head + ":")
+    out.append(block)
+    if explain:
+        # The why lines stay out of the block, so the paragraphs the reader scores on are
+        # unchanged; they follow `memory.results` order, not the block's.
+        whys = [(str(h.get("memory_key") or ""), why_note(h)) for h in mem_hits]
+        whys = [(k, w) for k, w in whys if w]
+        if whys:
+            out.append("Why each was served:")
+            out.extend(f"  [{k}] why: {w}" for k, w in whys)
     return out
 
 
@@ -1497,7 +1539,8 @@ def _knowledge_hit_lines(
     who speaks in it, when and where (`_discussion_labels`). A hit copied from outside Loom
     has its labels, title and passage fenced together after the bare address
     (`_untrusted`), since its speakers' names are its upstream's text too, and its
-    low-confidence words on their own."""
+    low-confidence words on their own. A note that names the repository path by its field
+    is followed by that field, fenced (`text_owner.named_path`)."""
     uri = h.get("source_uri") or "-"
     excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
     guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
@@ -1508,6 +1551,7 @@ def _knowledge_hit_lines(
         shown, labels = _untrusted(f"{labels.strip()} {shown}".strip()), ""
     # what changed in the code its section describes, before the guidance
     note = str(h.get("stale_note") or "")
+    note += named_path(note, str((h.get("text_owner") or {}).get("repo_path") or ""))
     lines = [f"  - [{uri}{labels}] {shown}".rstrip() + note + guidance]
     if h.get("hidden"):
         # The passage was hidden in the original (a hidden slide or sheet).
@@ -1632,7 +1676,7 @@ def _live_line(label: str, item: dict[str, Any], shown: bool) -> str:
 def _live_lines(live: dict[str, Any], top_k: int, shown: bool) -> list[str]:
     """The connected sources' hits, each under its provider, then the live sources' search
     rows, each under the operation that answered it; excerpts only when `shown`."""
-    hits, rows = live.get("results") or [], live.get("rows") or []
+    hits, rows = live.get("results") or [], live.get("op_results") or []
     if not (hits or rows):
         return []
     return [
@@ -1646,7 +1690,7 @@ def _live_without_bodies(live: dict[str, Any]) -> dict[str, Any]:
     """A copy of the structured live section with no hit's or row's excerpt: the payload
     stays as the handler built it."""
     lean = dict(live)
-    for key in ("results", "rows"):
+    for key in ("results", "op_results"):
         if key in lean:
             lean[key] = [{k: v for k, v in hit.items() if k != "content"} for hit in lean[key]]
     return lean

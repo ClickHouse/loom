@@ -90,11 +90,12 @@ def principal_of(auth: AuthInfo | None) -> str:
     delegation token reads as the subject for), its reach claim
     (the per-namespace roles, or else the namespaces) and what else in the token changes
     which rows it reads: the roles it wields, whether its principal uses it itself, the
-    person it reads mirrored documents as, an answer token's mirror admission,
-    `read_scope` and `read_user_id`. A part the token leaves unset adds nothing. It reads
-    the token, the request's host and the auth setting, with no grant and no query, so a
-    stored continuation binds who asked and the content it serves is checked against the
-    caller's grants when served. Every value is empty with no caller.
+    person it reads mirrored documents as, an answer token's mirror admission and whether
+    it reads them as its bot (`reads_as_bot`), `read_scope` and `read_user_id`. A part the
+    token leaves unset adds nothing. It reads the token, the request's host and the auth
+    setting, with no grant and no query, so a stored continuation binds who asked and the
+    content it serves is checked against the caller's grants when served. Every value is
+    empty with no caller.
 
     The org is the token's: a `*` token, which may act in more than one org, hashes alike
     in each. A store that keeps content under the digest also keys it by the org the
@@ -119,6 +120,7 @@ def principal_of(auth: AuthInfo | None) -> str:
             # an org admin reaches past its claim only on a token its principal uses itself
             principal_own=auth.principal_own,
             reader=reader_subject(auth),
+            reads_as_bot=auth.reads_as_bot,
             answer_mirrors=_answer_mirrors(auth),
             read_scope=auth.read_scope,
             read_user_id=auth.read_user_id,

@@ -22,7 +22,7 @@ LAG_BOUND_MIN_S: Final = 60  # not a setting: below a minute no clock is measure
 LAG_BOUND_MAX_S: Final = 31_536_000
 ROLLING_DAYS_MAX: Final = 3650  # not a setting: the wire's bound on a rolling window
 CACHE_TTL_MIN_S: Final = 60  # not a setting: the wire's bounds on a cache's time to live
-CACHE_TTL_MAX_S: Final = 86_400
+CACHE_TTL_MAX_S: Final = 86_400  # not a setting: the upper of those bounds, one day
 MODES_MAX: Final = 16  # not a setting: a spec declares at most 16 data sets
 # not a setting: the words one declared data set names, above the words any worker knows
 # yet, so a word a later worker declares never fails its commit

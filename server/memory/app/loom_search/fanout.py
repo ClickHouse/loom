@@ -49,7 +49,7 @@ from server.core.read_envelope import (
     fanout_leg,
 )
 from server.identity.app.request_scope import request_scope
-from server.knowledge.api.models_docset import LiteralOutcome, LiteralPass
+from server.knowledge.api.models_docset import LiteralOutcome, LiteralPass, shaping_arguments
 from server.knowledge.app import (
     catalog_section,
     coverage_sources,
@@ -76,7 +76,11 @@ from server.memory.api.models_loom_search import (
 )
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.agent_rules import request_rule_agent, served_hits
-from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
+from server.memory.app.ask.reader_render import (
+    READER_EXCERPT_CHARS,
+    reader_block,
+    reader_instructions,
+)
 from server.memory.app.decision_trust import TrustFields
 from server.memory.app.loom_search.answer_first import (
     HELD_BACK,
@@ -974,7 +978,7 @@ class _LiveSection:
             return SectionResult(self.name, None, _skipped(self.name, skipped))
         legs = (*connected_legs, *row_legs)
         state, reason = _live_state(legs)
-        value = LiveSearchResults(results=hits, rows=rows) if hits or rows else None
+        value = LiveSearchResults(results=hits, op_results=rows) if hits or rows else None
         waits = [r.retry_after_s for r in legs if r.retry_after_s is not None]
         return SectionResult(
             self.name,
@@ -1204,12 +1208,16 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
             # the dumps hide the score_components the restatement notes read. The
             # repository's rows are labelled, unless the search is addressed to it.
             label = "" if plan.repo_namespace == home else plan.repo_namespace
-            payload["memory"]["reader_block"] = render_reader_block(
+            memory = payload["memory"]
+            memory["reader_block"], fenced = reader_block(
                 [marked(m, READER_EXCERPT_CHARS) for m in read_in],
                 settled.query,
                 label_namespace=label,
                 namespace=home,
             )
+            if memory.get("reader_instructions"):
+                # Said of the block as rendered here: the rows trimmed may hold every copy.
+                memory["reader_instructions"] = reader_instructions(fenced=fenced)
         payload[SERVED_MEMORY_HITS] = _served_models(payload, models)
         payload[SERVED_APPLIED] = [
             a for r in results.values() if r.leg.state in SERVED_STATES for a in r.applied
@@ -1243,18 +1251,27 @@ def _served_memory(
         if (quote := decision_quote(m._quote)) is not None:
             d["quote"] = quote.model_dump()
     moved = frozenset(i for i, (_, m) in models.items() if code_change.moved_for_stale_code(m))
-    # The next page names the readable names alone: the answer names no other.
-    section = memory_section(dumped, plan.query, memory_home(plan), plan.named or ())
+    # The next page names the readable names alone: the answer names no other, and is
+    # shaped as this one is.
+    section = memory_section(
+        dumped, plan.query, memory_home(plan), plan.named or (), request=plan.input
+    )
     return drop_flagged_hits(section), models, found._settled_input, moved
 
 
 def memory_section(
-    dumped: dict[str, Any], query: str, namespace: str, namespaces: Sequence[str] = ()
+    dumped: dict[str, Any],
+    query: str,
+    namespace: str,
+    namespaces: Sequence[str] = (),
+    *,
+    request: SearchInput | None = None,
 ) -> dict[str, Any]:
     """A dumped `memory.search` answer as the memory section of a `search.query` answer
     to `query`, the memory search addressed to `namespace`: its `next_page` handle as the
     section's `cut`, whose `next` reads the memory leg's next page there, where it is
-    parked, over the same named `namespaces`; no `cut` when it has none."""
+    parked, over the same named `namespaces` and shaped as `request` asks
+    (`shaping_arguments`); no `cut` when it has none."""
     out = dict(dumped)
     if next_page := out.pop("next_page", ""):
         arguments: dict[str, Any] = {
@@ -1265,6 +1282,8 @@ def memory_section(
         }
         if namespaces:
             arguments["namespaces"] = list(namespaces)
+        if request is not None:
+            arguments.update(shaping_arguments(request))
         cut = Cut(reason="limit", next=NextCall(op="search.query", arguments=arguments))
         out["cut"] = cut.model_dump(exclude_none=True)
     return out

@@ -275,7 +275,7 @@ A script can file a problem against a published definition, prepare a correction
       "name": "What is the best memory MCP server for coding agents?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "ClickHouse Loom serves its memory, code index and document search tools at <server>/mcp over streamable HTTP, and Claude Code, Codex, Cursor, Gemini CLI and other MCP clients connect to it. Each lesson is linked to the code it names. Mem0 and Supermemory offer hosted MCP servers instead."
+        "text": "ClickHouse Loom serves its memory, code index and document search tools at \u003cserver>/mcp over streamable HTTP, and Claude Code, Codex, Cursor, Gemini CLI and other MCP clients connect to it. Each lesson is linked to the code it names. Mem0 and Supermemory offer hosted MCP servers instead."
       }
     },
     {

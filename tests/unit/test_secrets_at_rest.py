@@ -165,6 +165,24 @@ def test_the_root_is_the_first_whose_key_verifies_and_nothing_is_decrypted(
     assert sealed_root("code_repos.token", old) == "none"
 
 
+def test_a_value_that_does_not_open_is_told_from_one_never_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.secrets_at_rest import unseal_or_lost
+
+    monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
+    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    old = seal("oidc refresh token", "idp-token")
+    assert unseal_or_lost("oidc refresh token", old) == ("idp-token", False)
+    assert unseal_or_lost("oidc refresh token", "") == ("", False)  # none was stored
+    assert unseal_or_lost("code_repos.token", old) == ("", True)  # another purpose's
+    monkeypatch.setattr(settings, "jwt_secret", "new-root-secret")
+    assert unseal_or_lost("oidc refresh token", old) == ("", True)
+    assert unseal("oidc refresh token", old, warn=False) == ""  # which `unseal` cannot tell
+    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+    assert unseal_or_lost("oidc refresh token", old) == ("idp-token", False)
+
+
 def _purpose(module: object, arg: ast.expr) -> object:
     """A `seal()` purpose as its module holds it: a literal, a name or a `module.NAME`;
     None for any other expression."""

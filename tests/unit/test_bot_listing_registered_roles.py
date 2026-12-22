@@ -50,6 +50,7 @@ LISTED = {
     "flags",
     "label",
     "redirect_uris",
+    "reads_as",
     "updated_by",
     "quota",
 }

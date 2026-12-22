@@ -55,10 +55,17 @@ the call's write deadline, since each branch records its own removal under the s
 locks once those checks pass; a ClickHouse `memory.demote` of a key with no live shared
 row and a ClickHouse blacklist sweep that matched nothing. A connected account's stop
 records once the stop is allowed, before its fence moves and before its row and its
-sources stop. A removal whose read runs inside its own write records even when it finds
-nothing: a working-memory block delete and a blacklist sweep's Postgres pages. An allowed
-`knowledge.bulk_delete` records every source it names, found or not. Replaying such a
-record removes nothing.
+sources stop. A directory's delete of an owner records the removal of the owner's source
+worker accounts, enrollment challenges, reader links and worker source rows
+(`source_worker.owner_delete`) once the owner is found revoked, before a worker is asked
+to delete a token and before a row goes: the record is filed on the org and names the
+owner and the revocation's cutoff, which are what the deletes take. `loom reconcile`
+records it again for each owner whose rows it deletes after a Postgres restore, since the
+outbox was restored with those rows. A removal whose read runs inside its own write
+records even when it finds nothing: a working-memory block delete, a blacklist sweep's
+Postgres pages and the delete of a revoked owner's source worker rows, which records for
+an owner that holds none. An allowed `knowledge.bulk_delete` records every source it
+names, found or not. Replaying such a record removes nothing.
 
 The identity columns of a record name the scope the removal was asked for. A
 `memory.clear` stores `*` on each open axis, in its body and its identity columns alike:
@@ -139,7 +146,13 @@ has an entry in `governance_journal.REMOVAL_PATHS`:
 A replace or housekeeping path runs inside `not_journalled(path)`, around its delete calls
 or the worker pass that makes them, and an erasure saga's steps run inside
 `journalled_by("erasure.request")`, as do the runners and the index rebuild that finish an
-erasure's documents once their legal hold is released (`hold_waits.run_released`). `tests/unit/test_governance_removal_paths.py` finds
+erasure's documents once their legal hold is released (`hold_waits.run_released`). The
+check a `memory.delete_version` owes after its tombstone runs inside
+`journalled_by("memory.delete_version")` when a retry or the `delete_version_check` worker
+runs it, outside the delete's own removal: the tombstone it writes again, the copy it
+writes back above the tombstone, what it retires and its done row are then quorum writes
+on the path of the record the delete's first call wrote.
+`tests/unit/test_governance_removal_paths.py` finds
 each function that deletes from a content table: through its own statements, the string
 constants it names (its module's or imported ones, f-strings and tuples of table names
 included), or a delete helper it calls with the table, as `redaction.delete_by_key`
@@ -159,12 +172,40 @@ content table. The whole-only deletes of a document purge (`document_purge._whol
 are held to `knowledge.document_purge`'s tables by the strict-guard cases in
 `tests/unit/test_document_purge_store.py`, and `tests/unit/test_document_purge_coverage.py`
 fails for a content table of the purge's own list, `document_purge.PURGED_TABLES`, that the
-path's tables leave out.
+path's tables leave out. A delete function two paths reach has one
+`DELETE_SITES` entry: the deletes of originals that the `document_blob_gc` sweep shares
+with the purge (`blobs.delete`, `pg_blobs.delete`, `pg_blobs.delete_uploads`) are mapped to
+the purge's path and held to `knowledge.blob_gc`'s tables by the strict-guard cases in
+`tests/unit/test_document_blob_gc.py`. The tombstone purge of the `knowledge_retired_purge`
+pass (`document_purge.purge_page`, whose table is a loop variable), the turn-map delete
+the pass shares with a move's take-back (`discussion_turns.delete_revisions`, mapped to
+`knowledge.reingest`) and the postings delete it reaches through
+`chunk_terms.delete_versions` (`chunk_terms.delete_version_ids`, mapped to
+`knowledge.chunk_terms`, the path of the postings pass that calls it directly) are held to
+`knowledge.retired_purge`'s tables by the strict-guard cases in
+`tests/unit/test_retired_purge.py`. An erasure step function that a worker pass
+calls outside a saga, which the scan maps to `erasure.request`, is held to its pass's path
+the same way: a vector index build's partition drop (`steps_index_vectors._drop_partitions`)
+and its sweep's delete of a build row with no method row
+(`steps_ledgers.delete_index_build_row`) to `vector_index.build` in
+`tests/unit/test_vector_index_worker.py`, and the postings
+pass's delete after a reset (`steps_memory.delete_namespace_chunk_terms`) to
+`knowledge.chunk_terms` in `tests/unit/test_chunk_terms_worker.py`. The account delete that
+an owner's deletion shares with a namespace erasure and an org's deletion
+(`pg_mcp_worker_enrollment.delete_accounts`, mapped to `erasure.request`) is held to
+`source_worker.owner_delete`'s tables by the strict-guard cases in
+`tests/unit/test_connected_account_contracts.py`.
 
 The graph deletes of a decision purge (`decision_purge.delete_graph`, whose table arrives
 in the caller's pair) are held to `decision.purge`'s tables by
 `tests/unit/test_decision_purge_coverage.py` and the strict-guard case in
-`tests/unit/test_decision_purge.py`.
+`tests/unit/test_decision_purge.py`. The decision cascade's tombstone of a head retires
+what the row derived inside `decision.cascade`: a writer can store a procedure under a
+mined decision's key, since `memory.set` keeps the key's memory id and takes the caller's
+type and the cascade reads heads by identity, and such a head's run ledger goes with it
+(`lifecycle.delete_procedure_runs_by_key`, mapped to `memory.delete`), held to
+`decision.cascade`'s table by the strict-guard case in
+`tests/unit/test_decision_cascade_legs.py`.
 
 ## Governance field changes
 
@@ -275,8 +316,12 @@ ClickHouse write site that runs outside `governed_write`
 The two scopes are kept apart. A governance table is covered inside `governed_write` of
 that table, inside `ungoverned`, and inside a removal path that names it
 (`PathRule.governance`: an erasure, an org deletion and the erasure fence, whose writes
-reach governance rows under their own record). A path over every content
-table covers removals from the erasure census's tables and no governance write.
+reach governance rows under their own record). A removal that deletes rows of one
+governance table names it among its tables and records before the delete: the erasure of
+a stopped connected account's owner (`connected_account.remove`) and the delete of a
+revoked owner's source worker rows (`source_worker.owner_delete`) each delete
+`loom.knowledge_sources` rows under their own record. A path over every content table
+covers removals from the erasure census's tables and no governance write.
 
 `ungoverned(reason)` writes governance rows with no record when the write changes no value:
 a one-time step that copies rows between stores, a mirror of a Postgres head, a recorded
@@ -293,6 +338,13 @@ conflict, a blacklist sweep, a decision's cascade), and its row does not say whi
 guard leaves memory version rows out. Memory deletes and redactions record through
 `removal()` on their paths (`memory.delete`, `memory.redact` and the others in
 `REMOVAL_PATHS`).
+
+On Postgres the guard is shown the statements of pooled connections, and reads a removal
+from a `DELETE FROM` or a `TRUNCATE` among them. It does not observe a statement on a
+dedicated connection (`pg.dedicated`), such as a take-back's delete of a head and its
+delivery (`pg_documents.drop_version`), nor a `DROP TABLE`, such as the journal's partition
+drop (`pg_journal.drop_past`): a path's tables name what those delete, and no count checks
+it.
 
 The guard counts a tombstone row only on a table whose stamp only deletes write. The
 other content tables that stamp `tombstoned_at`, `deleted` or `is_deleted` (the code index

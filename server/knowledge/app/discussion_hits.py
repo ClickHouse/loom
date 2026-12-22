@@ -277,22 +277,26 @@ async def links_allowed(org: str, pairs: Iterable[tuple[str, str]]) -> frozenset
 
 
 def _search_span(h: _SearchHit, *, narrow: bool) -> CitedSpan:
-    """A search hit's chunk, placed by the chunk's recorded start; a narrowed hit's
-    sentence window too, with `narrow`. Its ranges are served in the hit's content."""
+    """A search hit's text, placed by the chunk's recorded start: the part of the chunk a
+    snippet serves (`hit_evidence.place_snippets`), else the whole chunk; a narrowed
+    hit's sentence window within it too, with `narrow`. Its ranges are served in that
+    text."""
     namespace, uri = hit_documents.stored_at(h)
     start = h._char_start
+    lo, hi = h._snippet or (0, len(h.content))
     narrowed = None
-    if narrow and start >= 0 and h.span_end > h.span_start:
-        narrowed = (start + h.span_start, start + h.span_end)
+    if narrow and start >= 0:
+        a, b = max(lo, h.span_start), min(hi, h.span_end)
+        narrowed = (start + a, start + b) if a < b else None
     return CitedSpan(
         namespace=namespace,
         source_uri=uri,
         revision=h.revision,
-        doc_start=start,
-        doc_end=start + len(h.content) if start >= 0 else -1,
+        doc_start=start + lo if start >= 0 else -1,
+        doc_end=start + hi if start >= 0 else -1,
         narrow=narrowed,
-        base=max(0, start),
-        limit=len(h.content),
+        base=max(0, start) + lo,
+        limit=hi - lo,
         kind=h._discussion_kind,
         title=h.title,
         source_link=h.source_link,
