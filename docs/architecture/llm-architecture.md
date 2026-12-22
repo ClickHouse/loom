@@ -68,12 +68,13 @@ Selection follows this order:
 **Missing key.** A provider that needs a key (`openai`, `gemini`) and has none, saved in
 Settings → Models & keys or in the environment, raises `EmbedderKeyMissing`, answered as
 `PROVIDER_REFUSED`; an OpenAI model behind a keyless inference gateway needs none. Nothing
-else is built in its place, and a knowledge ingest job or document sync that meets it waits
-as through an embedder outage (`failure_dependency`), charging no item. `boot.require_embedder` runs right after the saved
-configuration loads, in the server's lifespan and in the workers child, so such a process
-refuses to start and names the missing key; it refuses a `local` model without `fastembed`
-the same way (`local_embedder_extra_missing` in `/v1/health` and `loom doctor`). Where it
-applied a saved configuration, with an LLM in it or without one
+else is built in its place, and a knowledge ingest job or document sync that meets it
+waits as through an embedder outage (`failure_dependency`), charging no item, where
+`loom knowledge sync` refuses before its pass. `boot.require_embedder` runs right after
+the saved configuration loads, in the server's lifespan and in the workers child, so such
+a process refuses to start and names the missing key; it refuses a `local` model without
+`fastembed` the same way (`local_embedder_extra_missing` in `/v1/health` and
+`loom doctor`). Where it applied a saved configuration, with an LLM in it or without one
 (`settings.dashboard_embedding()`), the refusal, an embedding call's `EmbedderKeyMissing`
 (in a server and in an embedding command such as `loom reembed`), `/v1/health` and the
 `session_search` line of `ops.health` name that configuration with the cause and fix

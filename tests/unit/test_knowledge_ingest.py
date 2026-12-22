@@ -2706,16 +2706,11 @@ def _gzipped(response: Any) -> Any:
 
 
 def _fault(name: str, w: World, monkeypatch: pytest.MonkeyPatch, settings_override: Any) -> None:
-    import httpx
-
     from server.core.errors import EmbedTimeoutError, ProviderUnavailableError
     from server.core.object_store import ObjectStoreError
     from server.embedding.embedder import EmbedderExtraMissing, EmbedderKeyMissing
     from server.knowledge.app import extractors
     from server.knowledge.store import blobs
-
-    def unreachable(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("unreachable", request=request)
 
     async def bucket_fails(*a: Any, **k: Any) -> bytes:
         raise ObjectStoreError("get failed: ServiceUnavailable", operation="read")
@@ -2724,7 +2719,8 @@ def _fault(name: str, w: World, monkeypatch: pytest.MonkeyPatch, settings_overri
         raise ObjectStoreError("put failed: ServiceUnavailable", operation="put")
 
     if name == "extractor down":
-        monkeypatch.setattr(extractors, "transport", httpx.MockTransport(unreachable))
+        # No connection, so no call's body went out: a hold refunds its attempt.
+        monkeypatch.setattr(extractors, "transport", _unreachable_transport())
     elif name == "extractor past the timeout":
         settings_override(document_extractor_timeout_s=0.2)
         _extract_answers(monkeypatch, lambda r: _answer(200, r.content), slow_s=1.0)
@@ -2771,10 +2767,9 @@ def _fault(name: str, w: World, monkeypatch: pytest.MonkeyPatch, settings_overri
         def builds_none() -> Any:
             raise refusal
 
-        # This process builds no embedder: the job's embed and the dependency check's
-        # probe both meet the refusal.
+        # This process builds no embedder: the job's build of it and the dependency
+        # check's both meet the refusal, before anything is embedded.
         monkeypatch.setattr("server.embedding.get_embedder", builds_none)
-        w.fail_embed = refusal
     elif name == "embedder defect":
         w.fail_embed = ValueError("the provider answered 3 vectors for 4 inputs")
     else:
@@ -2823,11 +2818,16 @@ def test_a_fault_on_the_next_revision_fails_typed_and_the_earlier_one_keeps_serv
     settings_override(knowledge_ingest_max_attempts=1)
     _fault(fault, world, monkeypatch, settings_override)
     job_id = _ingest(world, _upload(world, SQL + b"SELECT 2;\n"))
+    queued = world.job(job_id)
+    assert queued is not None
+    attempts = queued["attempts"]
     state = "pending" if code == "dependency_hold" else "failed"
     assert _run(world, job_id) == state
     job = world.job(job_id)
     assert job is not None and (job["state"], job["error_code"]) == (state, code)
     assert job["error_message"], "a failed job says why"
+    if code == "dependency_hold":
+        assert job["attempts"] == attempts, "a hold refunds the attempt"
     # Revision 1 is the live row, and only its chunks are served.
     assert world.documents == [first]
     live = [

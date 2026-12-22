@@ -314,7 +314,10 @@ hold, and no item is charged for it. An embedder probe refused for one org (its 
 calls switched off or held, its key refused) is that org's state, not an outage: the item
 is charged as before and nothing is held. An extractor service that refuses the server's
 credential answered too: that is the deployment's configuration, charged to the item as a
-format no extractor takes is.
+format no extractor takes is. An embedder this process cannot build, without its key or the
+local embedder's package (`EmbedderKeyMissing`, `EmbedderExtraMissing`), is the exception:
+every item would fail on it, so it holds as an outage does, and the items embed once the
+key is set.
 
 - **The hold.** It lasts 30 seconds, doubles each time the dependency is found down after
   the last hold ended, and stops at 5 minutes; a failure confirmed while a hold runs

@@ -94,6 +94,10 @@ def test_every_named_dependency_is_one_of_the_four() -> None:
         (errors.OverloadedError("the pool is full"), "store"),
         # A refused key or an unknown model: a configuration, no outage to wait out.
         (errors.ProviderRefusedError("refused", provider="p", model="m"), None),
+        # This process's embedder lacks its key or package: every item would fail on it,
+        # so the pass holds as through an outage rather than give each item up.
+        (embedder.EmbedderKeyMissing("m", "openai", "no key"), "embedder"),
+        (embedder.EmbedderExtraMissing("local", "no fastembed"), "embedder"),
         (errors.OverloadedError("claimed", reason="source_busy"), None),
         (_vendor.VendorError("bad gateway", status=502), "upstream"),
         (_vendor.Unreachable("no answer"), "upstream"),

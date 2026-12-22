@@ -356,17 +356,18 @@ def test_an_embedding_command_without_the_embedders_key_prints_one_line_and_exit
 
 
 def _stub_loom_reembed(monkeypatch: pytest.MonkeyPatch, load: Callable[[], None]) -> None:
-    """Let the real `loom reembed`, from `server.cli.app.main` (past the entry point's
-    `.env` load), reach its embedder with ClickHouse and the admission check stubbed, so
-    no store and no network are reached. `load` stands for the saved model
-    configuration's load; a row read fails the test, as none is read without an
-    embedder."""
+    """Let the real `loom reembed` and `loom knowledge sync`, from `server.cli.app.main`
+    (past the entry point's `.env` load), reach their embedder with ClickHouse and the
+    admission check stubbed, so no store and no network are reached. `load` stands for
+    the saved model configuration's load; a row read or a sync pass fails the test, as
+    neither runs without an embedder."""
     from collections.abc import AsyncIterator
     from contextlib import asynccontextmanager
 
     from server.cli import _ch
     from server.embedding import embedder
     from server.insights.app import provider_command
+    from server.knowledge.app import source_sync
     from server.memory.app import reembed
 
     @asynccontextmanager
@@ -380,12 +381,16 @@ def _stub_loom_reembed(monkeypatch: pytest.MonkeyPatch, load: Callable[[], None]
     async def read(*_: object, **__: object) -> int:
         raise AssertionError("no row is read without an embedder")
 
+    async def sync(*_: object, **__: object) -> object:
+        raise AssertionError("no source is synced without an embedder")
+
     monkeypatch.setattr("server.core.ch.get_client", lambda: object())
     monkeypatch.setattr(_ch, "connect_verified", nothing)
     monkeypatch.setattr(_ch, "check_acceptance", nothing)
     monkeypatch.setattr(_ch, "disconnect", nothing)
     monkeypatch.setattr(provider_command, "model_command", loaded)
     monkeypatch.setattr(reembed, "reembed_all", read)
+    monkeypatch.setattr(source_sync, "run_sync", sync)
     monkeypatch.setattr(settings, "embedding_provider", "")
     monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
     monkeypatch.setattr(embedder.gateway, "keyless", lambda: False)
@@ -410,6 +415,28 @@ def test_loom_reembed_without_the_embedders_key_prints_one_line_and_exits_2(
         "✗ LOOM_EMBEDDING_MODEL=text-embedding-3-large needs OPENAI_API_KEY, which is not set."
     )
     assert "target embedder" not in captured.out
+
+
+def test_loom_knowledge_sync_without_the_embedders_key_prints_one_line_and_exits_2(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A sync pass catches each write's failure and holds on an embedder without its key
+    as on one that does not answer: the command refuses before the pass, with the
+    refusal and exit 2, where it would print an embedder hold and exit 1. Fails with the
+    check in `_cmd_sync` removed."""
+    from server.cli import app as cli_app
+
+    _stub_loom_reembed(monkeypatch, lambda: None)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    argv = ["knowledge", "sync", "--org", "acme", "--namespace", "repo"]
+    assert cli_app.main(argv) == 2
+    captured = capsys.readouterr()
+    (line,) = captured.err.strip().splitlines()
+    assert line.startswith(
+        "✗ LOOM_EMBEDDING_MODEL=text-embedding-3-large needs OPENAI_API_KEY, which is not set."
+    )
+    assert captured.out == ""
 
 
 @pytest.mark.parametrize("llm", [True, False], ids=["with-llm", "embedding-only"])
