@@ -250,26 +250,29 @@ async def world(ch_client: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
 
 async def _build(store: Any, cfg: Any, sha: str) -> None:
-    """A full build of one commit, as `loom code backfill` leaves it."""
+    """A full build of one commit, as `loom code backfill` leaves it, under the claim it holds:
+    an operator entry with no rows of its own writes into its repository's store."""
     from server.code.app.index import gitrepo
+    from server.code.app.index.grants import branch_claim
     from server.code.app.index.ingest import ingest_file
     from server.embedding.embedder import get_embedder
 
     embedder = get_embedder()
-    for edges_only in (False, True):
-        for path in sorted(await gitrepo.ls_tree(cfg.git_dir, sha, cfg.path_prefixes)):
-            await ingest_file(
-                store,
-                cfg.org,
-                cfg.namespace,
-                path=path,
-                source=await gitrepo.show_file(cfg.git_dir, sha, path),
-                commit_sha=sha,
-                embedding_model=embedder.model_name,
-                embedder=embedder,
-                edges_only=edges_only,
-            )
-    await store.set_state(cfg.org, cfg.namespace, "git_head", sha)
+    async with branch_claim(cfg.org, cfg.namespace):
+        for edges_only in (False, True):
+            for path in sorted(await gitrepo.ls_tree(cfg.git_dir, sha, cfg.path_prefixes)):
+                await ingest_file(
+                    store,
+                    cfg.org,
+                    cfg.namespace,
+                    path=path,
+                    source=await gitrepo.show_file(cfg.git_dir, sha, path),
+                    commit_sha=sha,
+                    embedding_model=embedder.model_name,
+                    embedder=embedder,
+                    edges_only=edges_only,
+                )
+        await store.set_state(cfg.org, cfg.namespace, "git_head", sha)
 
 
 async def _apply_once(_seconds: float) -> None:
