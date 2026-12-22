@@ -453,6 +453,12 @@ operation.
 - `knowledge.source.inspect` ([reference](../reference/operations/knowledge.md#knowledgesourceinspect)):
   in the dashboard, a source's row opens its details, and **Edit assignment** reads an
   assigned source; `loom call knowledge.source.inspect`; over MCP through `loom_op`.
+- A Slack source's channels as `knowledge.source.list`, `inspect` and `update` show them to
+  each caller ([channels per viewer](#channels-per-viewer)): in the dashboard, a source's
+  details → Coverage, each channel with the copies its viewer may read and its access
+  list's state in words; `loom knowledge source inspect`, whose channel rows end with the
+  count and the listing state; over MCP through `loom_op`, which answers what the op
+  answers the same caller over HTTP.
 - `knowledge.source.remove` ([reference](../reference/operations/knowledge.md#knowledgesourceremove)):
   in the dashboard, a source's Retire… with **Remove its documents for good**;
   `loom knowledge source remove --delete-documents --reason privacy`;
@@ -2525,11 +2531,12 @@ A namespace indexes at most 2,000 lines: every card's own line first, then the l
 the cards' items and operations, one line of each card in turn, so past the bound each
 card loses its last ones. An item of a mirrored source has no line, since its name comes
 from the mirror, nor has a channel of a Slack source that reads private channels, which
-`knowledge.source.list` and `.inspect` show to the namespace's admins alone; no search
-finds one by name, and the source's card lists the items its reader is shown. A line
-holds no count, so a sync leaves it as it is. A live source and each of its approved
-operations have a line too ([find an operation](live-queries.md#find-an-operation)), once
-every replica runs the release that adds them.
+`knowledge.source.list` and `.inspect` show only to the callers who may see it
+([channels per viewer](#channels-per-viewer)); no search finds one by name, and the
+source's card lists the items its reader is shown. A line holds no count, so a sync
+leaves it as it is. A live source and each of its approved operations have a line too
+([find an operation](live-queries.md#find-an-operation)), once every replica runs the
+release that adds them.
 
 - A card is a hit when the question names it exactly or when its line's cosine
   similarity to the question reaches `mcp_loom_search_catalog_min_similarity` (0.30 by
@@ -2986,6 +2993,11 @@ refusal a collection that does not exist gives, and a refused `add` answers no r
 `loom knowledge source list` and `loom knowledge source add --dry-run` print the answer
 whole, and `loom knowledge source inspect --namespace <ns> --name <source>` reads one
 source.
+
+The same rule decides what an entry names of a Slack source's channels, which tell of
+the copies as the copies themselves do: a channel only some readers may read shows only
+to them, by name alone to an admin it does not admit, and to nobody else
+([channels per viewer](#channels-per-viewer)).
 
 ### Org-wide and link-shared copies in search
 
@@ -4416,6 +4428,30 @@ after the other, so a deployment past about 5 sources per token, or 80 in all, f
 behind ([sizing](../guides/slack-channels.md#sizing)). Documents are written as the sync
 worker (`user_id` `-`), so erasing one user's data does not reach them; speaker erasure
 does.
+
+#### Channels per viewer
+
+`knowledge.source.list`, `knowledge.source.inspect` and the channels an update answers
+show each channel of a source that reads private channels to each caller as the copies
+allow ([a private container in listings](../architecture/document-sources.md#a-private-container-in-listings)):
+
+| Caller                                      | What it is shown of a channel                                                                                                              |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| A member one of the channel's copies admits | The channel and its item in full, with `documents`, the copies that admit it                                                               |
+| A namespace admin no copy admits            | Its `id`, `name`, `status`, `follow`, `pending_since`, `confirmed_at` and `listing_state`, and the item's type and id; `documents` is null |
+| A platform admin                            | Everything, with every copy counted                                                                                                        |
+| Anyone else                                 | Nothing: neither the channel nor its id                                                                                                    |
+
+A source with member access (`members`) shows each channel this way; one whose copies
+every reader of the namespace reads (`namespace`) shows each reader its channels with
+their counts, but a channel waiting for its notice, which only an admin sees, by name.
+A channel with no copy yet admits no member. `listing_state` says whether a member-access
+source's access lists are current: `fresh`, `stale` (past
+`knowledge_source_acl_stale_seconds`, so the copies admit nobody until the next listing)
+or `unknown`. The counts are the catalogue's, as its last refresh counted them; a count
+that cannot be read admits nobody. The follow item's patterns and the follow block's
+channel names go to the admins alone. A public source shows every channel to every
+reader, with `documents` counted over every copy.
 
 ### Syncing a project's documents
 

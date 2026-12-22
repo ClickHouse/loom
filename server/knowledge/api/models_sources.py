@@ -666,6 +666,15 @@ class KnowledgeSourceChannel(BaseModel):
     followed_since: str = ""
     pending_since: str = ""
     confirmed_at: str = ""
+    # The channel's copies the caller may read, as the catalogue last counted them: every
+    # copy for a platform admin. Null when they were not counted, in a probe's answer, and
+    # for a namespace admin a private channel's copies do not admit, who is shown its id,
+    # name, status, follow state, waiting age, confirmation and listing state alone.
+    documents: int | None = None
+    # On a source of private channels kept for their members: whether its access lists are
+    # current (fresh), past their bound so the copies admit nobody (stale), or not read
+    # (unknown); '' for any other source.
+    listing_state: str = ""
 
 
 _PARTICIPANTS = Literal["", "available", "unavailable"]

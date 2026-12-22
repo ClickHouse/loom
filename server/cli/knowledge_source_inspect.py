@@ -75,6 +75,8 @@ INSPECT_SECTIONS = (
             "oldest_seen",
             "beyond_api_window",
             "follow",
+            "documents",
+            "listing_state",
         ),
     ),
     ("resources", "worker", ()),

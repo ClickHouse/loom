@@ -769,14 +769,24 @@ def test_a_slack_source_prints_its_channels_and_its_window(
             read_from=read_from,
             read_floor="2016-12-15",
         ),
+        # A channel of a source of private channels: its copies the caller may read and
+        # its access list's state close the row.
+        KnowledgeSourceChannel(
+            id="G0123ABCF",
+            name="roadmap-private",
+            read_from=read_from,
+            documents=12,
+            listing_state="fresh",
+        ),
     ]
     entry = _plain(kind="slack", channels=channels, backfill_days=3650, read_floor_days=3650)
     lines = _shown(monkeypatch, capsys, entry)
     assert "backfill_days: 3650" in lines and "read_floor_days: 3650" in lines
-    at = lines.index("channels: 2")
-    assert lines[at + 1 : at + 3] == [
+    at = lines.index("channels: 3")
+    assert lines[at + 1 : at + 4] == [
         f"  C0123ABCD\tdesign\tok\t{read_from}\t2016-12-15\t2025-12-13\t25",
         f"  C0123ABCE\t\tchannel_private\t{read_from}\t2016-12-15",
+        f"  G0123ABCF\troadmap-private\tok\t{read_from}\t\t\t\t\t12\tfresh",
     ]
     assert not any(line.startswith("channels:") for line in _shown(monkeypatch, capsys, _plain()))
 

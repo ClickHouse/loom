@@ -319,6 +319,18 @@ async def _read_stats(
     return _StatsRead(out, held.cut, as_aware_utc(newest) if newest is not None else None)
 
 
+async def counted_rows(
+    org: str, namespace: str, source_ids: Sequence[str]
+) -> dict[str, list[ShownStat]]:
+    """{source id: its count rows} of each of `source_ids` whose copies in `namespace`
+    were counted and read whole (`_read_stats`): a source with no count generation that
+    stands, or one a STATS_READ_MAX cut reached, is left out, never a partial figure."""
+    if not source_ids:
+        return {}
+    read = await _read_stats(org, namespace, source_ids, ("count",), None)
+    return {sid: s.counts for sid, s in read.stats.items() if s.counted}
+
+
 @dataclass(frozen=True, slots=True)
 class _Mirrored:
     """A namespace's mirrored sources as the reader may see them: their rows by source

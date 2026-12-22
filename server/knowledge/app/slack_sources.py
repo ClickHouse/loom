@@ -39,10 +39,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from server.auth.context import current_auth
 from server.auth.directory import ClassificationUnavailable
 from server.clients import slack
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
+from server.core.diagnostics import private_work
 from server.core.errors import (
     BackendUnavailableError,
     BadConfigError,
@@ -53,6 +55,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.listed_names import quoted_name
+from server.core.request_work import mark_mirrored
 from server.core.ttl_cache import TtlCache
 from server.identity.app import namespace_classification, registration
 from server.knowledge.api.models_sources import (
@@ -65,8 +68,10 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import (
     mirrors,
+    source_access,
     source_controls,
     source_gates,
+    source_items_view,
     source_notices,
     source_probes,
 )
@@ -141,11 +146,10 @@ _STATUS_WORDS = {
     "channel_not_found": "deleted in Slack",
 }
 _NAMED = 10  # not a setting: channels one message names
-# The follow fields a followed channel's answer shows.
-_FOLLOW_FIELDS = ("follow", "followed_since", "pending_since", "confirmed_at")
-# The fields of a private source's channel a namespace admin who is not a platform admin
-# is shown: enough to confirm a waiting channel, and no reading position.
-_NAME_ONLY_FIELDS = ("id", "name", "status", "follow", "pending_since", "confirmed_at")
+# The follow fields of a channel the follow item did not find: none shows.
+_NOT_FOLLOWED: dict[str, str] = dict.fromkeys(
+    ("follow", "followed_since", "pending_since", "confirmed_at"), ""
+)
 CONFIRM_ALONE = "confirm_channels goes alone: send the other changes in their own call"
 NOTICE_CHANGED = "the source's notice changed; post the new notice, then confirm"
 # The sources whose lost config was logged by this process, by source id: once each.
@@ -745,6 +749,7 @@ def _channel(
     floor = slack_domain.channel_floor(read_from, backfill_days, cutoff) if read_from else None
     seen = slack_domain.parse_ts(entry["oldest_seen"]) if current else None
     beyond = entry["beyond_api_window"] if current else ""
+    shown = entry if followed else _NOT_FOLLOWED
     return KnowledgeSourceChannel(
         id=cid,
         name=entry["name"],
@@ -753,7 +758,10 @@ def _channel(
         read_floor=floor.isoformat() if floor is not None else "",
         oldest_seen=slack_domain.utc_day(seen).isoformat() if seen is not None else "",
         beyond_api_window=int(beyond) if beyond.isdecimal() else 0,
-        **{k: entry[k] if followed else "" for k in _FOLLOW_FIELDS},
+        follow=shown["follow"],
+        followed_since=shown["followed_since"],
+        pending_since=shown["pending_since"],
+        confirmed_at=shown["confirmed_at"],
     )
 
 
@@ -796,14 +804,15 @@ async def listed(
     state: dict[str, str] | None,
     titles: dict[str, str | None],
     view: GovernanceView | None,
+    seen: source_items_view.Seen,
     *,
     whole: bool = False,
 ) -> dict[str, Any]:
     """`items`, `channels`, `backfill_days`, `read_floor_days`, `notice` and `follow` of a
-    slack source as list and inspect answer them to a caller shown its details, its items
-    and channels as far as its viewer is shown them (`_channel_view`); {} for another
-    kind. `titles` keeps the namespace titles one answer read, so a page reads each once;
-    `view` is the source's governance as the answer read it (its retention and
+    slack source as list and inspect answer them to a caller shown its details, its items,
+    channels and follow block as far as `seen` shows them (`source_items_view`); {} for
+    another kind. `titles` keeps the namespace titles one answer read, so a page reads
+    each once; `view` is the source's governance as the answer read it (its retention and
     reaction): the notice is '' without it or when its controls did not decode, and the
     read floor is the window alone. `whole` (inspect): `channels` holds every followed
     channel and `follow` names the ones past the follow limit; else (list, whose page
@@ -811,7 +820,8 @@ async def listed(
     if src.kind != "slack":
         return {}
     if domain.slack_mirrored(src):
-        state = await state_of(src)
+        with private_work():
+            state = await state_of(src)
     detail = domain.json_object((state or {}).get("detail", ""))
     backfill = config_of(src, detail)["backfill_days"]
     if src.namespace not in titles:
@@ -845,60 +855,32 @@ async def listed(
         notice=notice,
         every_follow=whole,
     )
-    seen = await _channel_view(src)
+    shown = seen.view(src, channels)
     return {
-        "items": _shown_items(src.items, seen),
-        "channels": _shown(channels, seen),
+        "items": source_items_view.apply_items(src.items, shown),
+        "channels": source_items_view.apply_channels(channels, shown),
         "backfill_days": backfill,
         "read_floor_days": slack_domain.read_floor_days(backfill, retention),
         "notice": notice,
-        "follow": follow_answer(
-            src, detail, notice=notice, skipped_names=whole, names=seen != "none"
-        ),
+        "follow": follow_answer(src, detail, notice=notice, skipped_names=whole, names=shown.names),
     }
 
 
-async def _channel_view(src: KnowledgeSource) -> source_controls.PrivateView:
-    """How much of `src`'s channels the caller is shown: `full` for a public source, else
-    `source_controls.private_view` (a namespace admin's `names` are enough to confirm a
-    waiting channel)."""
-    if not domain.private_slack(src):
-        return "full"
-    return await source_controls.private_view(src)
-
-
-def _shown(
-    channels: list[KnowledgeSourceChannel], view: source_controls.PrivateView
-) -> list[KnowledgeSourceChannel]:
-    """The channel entries a caller with `view` (`_channel_view`) is shown: every one in
-    full, each one's `_NAME_ONLY_FIELDS`, or none."""
-    if view == "full":
-        return channels
-    if view == "none":
-        return []
-    return [
-        KnowledgeSourceChannel(**{k: getattr(c, k) for k in _NAME_ONLY_FIELDS}) for c in channels
-    ]
-
-
-def _shown_items(
-    items: list[dict[str, Any]], view: source_controls.PrivateView
-) -> list[dict[str, Any]]:
-    """A slack source's items as a caller with `view` (`_channel_view`) is shown them:
-    every one in full; each channel item by its id alone, with no reading position, and
-    the follow item, whose patterns the follow block shows an admin; or none."""
-    if view == "full":
-        return items
-    if view == "none":
-        return []
-    return [{"type": "channel", "id": i["id"]} if i.get("type") == "channel" else i for i in items]
-
-
-async def shown_channels(
+async def _update_answered(
     src: KnowledgeSource, channels: list[KnowledgeSourceChannel]
 ) -> list[KnowledgeSourceChannel]:
-    """The channel entries the caller is shown of `src` (`_channel_view`)."""
-    return _shown(channels, await _channel_view(src))
+    """`src`'s channels as an update answers them to the admin who sent it, who sees them
+    as list and inspect show them to an admin (`source_items_view`): as one where an
+    admin may read a listing at all (`source_access.admin_reads_listing`), on a request
+    that can be marked."""
+
+    async def admin(s: KnowledgeSource) -> bool:
+        return source_access.admin_reads_listing(current_auth(), s) and mark_mirrored()
+
+    seen = await source_items_view.read(
+        src.org, src.namespace, [src], admin=admin, op="knowledge.source.update"
+    )
+    return source_items_view.apply_channels(channels, seen.view(src, channels))
 
 
 def follow_answer(
@@ -1416,7 +1398,7 @@ async def _confirm(
         repo=fresh.repo,
         **source_ops.options_shown(fresh),
         confirmed=ids,
-        channels=await shown_channels(
+        channels=await _update_answered(
             fresh,
             channels_answer(
                 fresh, detail, backfill_days=backfill, retention_days=retention, notice=notice
@@ -1544,7 +1526,7 @@ async def update(
         probe=change.probe,
         repo=updated.repo,
         **source_ops.options_shown(updated),
-        channels=await shown_channels(
+        channels=await _update_answered(
             updated,
             channels_answer(
                 updated, detail, backfill_days=backfill, retention_days=retention, notice=notice
@@ -1587,7 +1569,6 @@ __all__ = [
     "require_private_allowed",
     "require_private_unchanged",
     "require_rule_scopes",
-    "shown_channels",
     "stamp",
     "state_of",
     "update",

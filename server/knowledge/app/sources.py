@@ -1527,20 +1527,14 @@ async def _require_rate_owner(src: KnowledgeSource) -> None:
         raise accounts.unavailable()
 
 
-def _permission_evidence(plan: source_access.ReadPlan, src: KnowledgeSource) -> str:
-    """A source's listing state, from the plan the request prepared: `unknown` when the
-    plan was not read, failed or bound no mirror; `fresh` when it holds a current listing
-    for the source; else `stale`, one code for any cause, since a plan that dropped the
-    source admits nobody to its copies."""
-    if not plan.marked or plan.unread or plan.failed:
-        return "unknown"
-    return "fresh" if plan.serves(src.namespace, src.source_id) else "stale"
-
-
 async def handle_knowledge_source_list(
     input: KnowledgeSourceListInput,
 ) -> KnowledgeSourceListOutput:
-    from server.knowledge.app import slack_sources, tracker_sources  # they import this module
+    from server.knowledge.app import (  # they import this module
+        slack_sources,
+        source_items_view,
+        tracker_sources,
+    )
 
     ch.set_query_tag("knowledge.source.list")
     found = await store.list_sources(input.org, input.namespace)
@@ -1566,6 +1560,15 @@ async def handle_knowledge_source_list(
         admin=lambda: viewer.admin(found[0]),
         op="knowledge.source.list",
     )
+    # What the caller is shown of the chat sources' channels: one mirror plan and one
+    # count read for the page.
+    seen = await source_items_view.read(
+        input.org,
+        input.namespace,
+        found,
+        admin=lambda s: _admin_reads(s, viewer),
+        op="knowledge.source.list",
+    )
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
     shown_details: list[bool] = []  # per source, whether the caller is shown its details
     for s in found:
@@ -1579,7 +1582,7 @@ async def handle_knowledge_source_list(
         excluded = _exclusions(s, lists.get(s.name))
         # A slack or tracker source answers the items its viewer is shown.
         shown = (
-            await slack_sources.listed(s, states.get(s.name), titles, views.get(s.name))
+            await slack_sources.listed(s, states.get(s.name), titles, views.get(s.name), seen)
             | await tracker_sources.listed(s, states.get(s.name))
             if details
             else {}
@@ -1815,7 +1818,11 @@ async def document_addresses_in(
 async def handle_knowledge_source_inspect(
     input: KnowledgeSourceInspectInput,
 ) -> KnowledgeSourceInspectOutput:
-    from server.knowledge.app import slack_sources, tracker_sources  # they import this module
+    from server.knowledge.app import (  # they import this module
+        slack_sources,
+        source_items_view,
+        tracker_sources,
+    )
 
     plan = await source_access.prepare(input.org, [input.namespace])
     with private_work() if plan.marked else contextlib.nullcontext():
@@ -1837,10 +1844,18 @@ async def handle_knowledge_source_inspect(
         excluded = _exclusions(src, lists.get(src.name))
         read = details or domain.is_worker_source(src)  # whether `states` was read above
         views = await _governance(src.org, src.namespace, [src], states if read else None)
+        seen = await source_items_view.read(
+            src.org,
+            src.namespace,
+            [src] if details else [],
+            admin=lambda s: _admin_reads(s, viewer),
+            plan=plan,
+            op="knowledge.source.inspect",
+        )
         # A slack or tracker source answers the items its viewer is shown.
         shown = (
             await slack_sources.listed(
-                src, states.get(src.name), {}, views.get(src.name), whole=True
+                src, states.get(src.name), {}, views.get(src.name), seen, whole=True
             )
             | await tracker_sources.listed(src, states.get(src.name))
             if details
@@ -1938,7 +1953,7 @@ async def handle_knowledge_source_inspect(
                 source_publication.retain(title.proof)
             if src.credential_mode == "connected" and owned:
                 # After the titles: a plan that failed while they were read is not `fresh`.
-                output.permission_evidence = _permission_evidence(plan, src)
+                output.permission_evidence = source_access.listing_state(plan, src)
         elif domain.served(src):
             docs = await store.source_documents(src.org, src.namespace, domain.source_tag(src.name))
             held = await legal_holds.fill_sources(src.org, src.namespace, [output])
@@ -1969,7 +1984,7 @@ async def handle_knowledge_source_inspect(
         ):
             # A source no person owns: its state says whether the collection's copies are
             # current, which its administrators read. After the titles, as an owner's.
-            output.permission_evidence = _permission_evidence(plan, src)
+            output.permission_evidence = source_access.listing_state(plan, src)
         await _fill_decisions(src, output)
         await _fill_retirements(src, output, viewer)
         await _fill_rate(src, output, viewer, detail, details=details)

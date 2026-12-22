@@ -11940,6 +11940,8 @@ export interface KnowledgeSourceChannel {
   followed_since?: string;
   pending_since?: string;
   confirmed_at?: string;
+  documents?: number | null;
+  listing_state?: string;
 }
 
 export interface KnowledgeSourceRepository {

@@ -64880,6 +64880,10 @@ pub struct KnowledgeSourceChannel {
     pub pending_since: String,
     #[serde(default = "default_knowledge_source_channel_confirmed_at")]
     pub confirmed_at: String,
+    #[serde(default = "default_knowledge_source_channel_documents")]
+    pub documents: Option<Integer>,
+    #[serde(default = "default_knowledge_source_channel_listing_state")]
+    pub listing_state: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150105,6 +150109,12 @@ fn default_knowledge_source_channel_pending_since() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_channel_confirmed_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_channel_documents() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_channel_listing_state() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_probe_channels() -> Vec<KnowledgeSourceChannel> {

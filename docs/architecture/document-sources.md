@@ -2318,6 +2318,41 @@ mirrors exist makes the mirror legs answer nothing and stops the sync apart from
 cleanup of a stopped source. Auth turned off once mirrors exist does the same, and the
 gate still refuses every mirror name; the cleanup only deletes.
 
+### A private container in listings
+
+A chat source's channel is a container: its id and its name tell of it as its copies do.
+`knowledge.source.list`, `inspect` and the channels an `update` answers judge each channel
+by `catalog_card.visible_item`, the catalogue's rule, through `source_items_view`:
+
+| Viewer                                                    | What it sees of a private channel                                                                                                                                            |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A reader one of the channel's copies' access lists admits | The channel and its item in full, with `documents` counted over the copies that admit it                                                                                     |
+| A namespace admin the lists do not admit                  | Its id, name, status, follow state, waiting age (`pending_since`), confirmation and listing state, and the item's type and id; no count, reading position or oldest day seen |
+| A platform admin                                          | Everything, with every copy counted                                                                                                                                          |
+| Anyone else                                               | Nothing: neither the channel nor its id, in `channels` or in `items`                                                                                                         |
+
+Every channel of a mirrored source (`access: "members"`) is private, and so is a channel
+that a source of private channels read by the whole namespace (`access: "namespace"`)
+waits to read until its members are told; every other channel shows to every reader of
+the namespace, counted over every copy (`catalog_card.private_item`, which the
+catalogue's item rows take too). A private channel with no copies yet admits no member,
+so only the two kinds of administrator see it. The administrator's fields are an
+allow-list (`listing_visibility.NAME_ONLY_FIELDS`): a field added to a channel's entry
+later reaches that administrator only once the list names it. The follow item, and the
+follow block's patterns and channel names, of a source of private channels go to the two
+kinds of administrator alone; a member of one of its channels gets the counts.
+
+The counts are the catalogue's count rows: a namespace-wide source's from the namespace,
+a mirrored source's from its mirror, read once per answer after the request's mirror plan
+is prepared, which marks the request, only for a platform admin or a source the plan
+binds, in the private scope, each access list judged by `ReadPlan.admits`. A listing past
+`knowledge_source_acl_stale_seconds` binds no source, so its copies admit nobody and the
+channel's `listing_state` reads `stale`. A count that cannot be read admits nobody and
+counts nothing (`container_counts_unread`). With sign-in off no caller is such an
+administrator and no list admits anyone, so every private channel is hidden. An agent
+that calls these ops through `loom_op` gets the answer the same caller gets over HTTP:
+the handlers apply the view, and the transport adds and removes nothing.
+
 ### The mirror
 
 A mirrored document is not stored in the source's namespace but in that namespace's
@@ -3946,11 +3981,12 @@ namespace only on a person's statement that its readers are the channels' audien
   followed channel stops after `ABSENT_LIMIT` syncs, its copies retired and read again
   if the app rejoins. Removing a deleted channel from the source retires its copies. A
   private-channel add refuses such a channel as `not_in_channel`.
-- **Who sees a private source's channels.** `knowledge.source.list` and `inspect` give a
-  platform admin each channel and item in full, a namespace admin each channel's
-  name-only fields (`slack_sources.shown_channels`) without a document count, and each
-  channel item's id with the follow item, and anyone else neither, with the follow
-  item's counts but no pattern and no skipped or overlapping channel's name.
+- **Who sees a private source's channels.** `knowledge.source.list`, `inspect` and the
+  channels an `update` answers show each channel per viewer
+  ([A private container in listings](#a-private-container-in-listings)): a member its
+  channels counted over the copies that admit it, a platform admin every channel, a
+  namespace admin the others by name and state alone, and anyone else nothing, with the
+  follow item's counts but no pattern and no skipped or overlapping channel's name.
 - **The switch and the restriction.** With `knowledge_slack_private_channels_enabled`
   off, or once the source's namespace is no longer restricted (or its classification
   cannot be read), neither a pass nor a requested turn runs a private source

@@ -4,6 +4,7 @@ import {
   channelLabel,
   channelName,
   channelStatusWords,
+  containerStateWords,
   linkCounts,
   okChannelNames,
   slackChannelsOf,
@@ -32,6 +33,11 @@ export function keptBeyondLine(n: number): string {
   return `${fmtInt(n)} ${n === 1 ? "copy" : "copies"} kept that Slack no longer returns`;
 }
 
+/** The copies of a channel the reader may read. */
+export function copiesLine(n: number): string {
+  return `${fmtInt(n)} ${n === 1 ? "copy" : "copies"} in Loom`;
+}
+
 /** The controls of a Slack source's channel list, which the dialog holds. */
 export interface ChannelControls {
   /** The channel whose removal is in flight; every other button waits for it. */
@@ -45,8 +51,9 @@ export interface ChannelControls {
 }
 
 /** A slack source's channels, each with when reading started, the day it reads back to,
- *  the oldest day Slack returned, the copies kept that Slack no longer returns and what its
- *  status means, then how far Loom follows Slack's deletions and edits, and the notice with
+ *  the oldest day Slack returned, the copies kept that Slack no longer returns, the copies
+ *  the reader may read, its access list's state in words and what its status means, then
+ *  how far Loom follows Slack's deletions and edits, and the notice with
  *  the channels it reads, followed ones included. The place's administrator reads a
  *  stopped channel again, and removes a deleted one from the source. */
 function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDetail; controls: ChannelControls }) {
@@ -71,6 +78,10 @@ function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDet
                 {c.oldest_seen && <div className="text-xs text-text-muted">Oldest seen {utcDay(c.oldest_seen)}</div>}
                 {!!c.beyond_api_window && (
                   <div className="text-xs text-text-muted">{keptBeyondLine(c.beyond_api_window)}</div>
+                )}
+                {c.documents != null && <div className="text-xs text-text-muted">{copiesLine(c.documents)}</div>}
+                {c.listing_state && (
+                  <div className="text-xs text-text-muted">{containerStateWords(c.listing_state)}</div>
                 )}
                 {words && <div className="text-xs text-text-muted break-words">{words}</div>}
               </div>

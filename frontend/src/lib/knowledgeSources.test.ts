@@ -12,6 +12,8 @@ import {
   burstMax,
   CAPABILITY_ROWS,
   capabilityWord,
+  CONTAINER_STATE_WORDS,
+  containerStateWords,
   copiesWords,
   copiesWithheld,
   outsideBound,
@@ -2196,5 +2198,18 @@ describe("the largest burst a declared rate takes", () => {
     expect(burstMax([2, 0.5])).toBe(50);
     // 100 * 0.29 is 28.999999999999996 in floating point; the server reads 29 too.
     expect(burstMax([0.29])).toBe(29);
+  });
+});
+
+describe("a private channel's listing state", () => {
+  it("has words for every code the server answers", () => {
+    for (const code of ["fresh", "stale", "unknown"]) {
+      expect(CONTAINER_STATE_WORDS[code]).toBeTruthy();
+      expect(containerStateWords(code)).toBe(CONTAINER_STATE_WORDS[code]);
+    }
+  });
+
+  it("shows a code this build does not know as it is", () => {
+    expect(containerStateWords("withheld")).toBe("withheld");
   });
 });

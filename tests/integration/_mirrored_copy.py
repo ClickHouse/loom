@@ -122,13 +122,14 @@ async def install(
     source_class: str = "",
     kind: str = "gdrive",
     item: dict[str, Any] | None = None,
+    kind_options: dict[str, Any] | None = None,
     public_uri: str = "",
 ) -> MirroredCopy:
-    """Register the source `name` of `kind`, with its one `item`, and its mirror and write
-    the copy at `public_uri` under `access`, embedded as `embed`, or as its own text, with
-    `tags` beside its `source-id:` tag, as `actor` (the sync worker's own copy, which a
-    removal of the source reaches, needs its) with `metadata` and `source_class` (the
-    sync's copy says where it came from with both)."""
+    """Register the source `name` of `kind`, with its one `item` and `kind_options`, and
+    its mirror and write the copy at `public_uri` under `access`, embedded as `embed`, or
+    as its own text, with `tags` beside its `source-id:` tag, as `actor` (the sync
+    worker's own copy, which a removal of the source reaches, needs its) with `metadata`
+    and `source_class` (the sync's copy says where it came from with both)."""
     from server.core.naming import new_mirror_name
     from server.knowledge.domain.access_list import to_json
     from server.knowledge.domain.sources import KnowledgeSource
@@ -147,6 +148,7 @@ async def install(
             source_id=copy.source,
             created_at=now,
             items=[item or {"type": "file", "id": "synthetic-file"}],
+            kind_options=kind_options or {},
             access="mirrored",
             active=True,
         )
