@@ -81,7 +81,8 @@ end of this section are the exceptions. The plugin sends:
   characters once read (its user info is not counted) names no repository, and neither
   does one with no repository identity by that rule (a path on the machine, or an `@`, a
   `?` or a `#`, written or percent-encoded, or a `\` in a part of its reduction to host
-  and path): no part of such a
+  and path), or one whose text before its host holds a `/` or a square bracket, written
+  or percent-encoded: no part of such a
   remote is sent, stored or shown, and
   the checkout carries no `repo:` tag. At most
   eight repositories of a checkout go to `code.repos`: `origin`, `upstream` and the
@@ -1386,7 +1387,9 @@ repository identity by that rule, a path on the machine (`/srv/git/acme/api.git`
 `@`, a `?` or a `#`, written or percent-encoded, or a `\` in a part of its reduction to
 host and path (`https://host/owner/name@v2`, `https://host/owner/name.git?ref=main`,
 `host/owner/name%40v2`), names
-no repository: the rows of its checkout carry no `repo:` tag, its requests carry
+no repository, and neither does a remote whose text before its host holds a `/` or a
+square bracket, written or percent-encoded (`ssh://ci%2Fteam@git.example/acme/api.git`,
+`[2001:db8::1]@git.example:acme/api.git`): the rows of its checkout carry no `repo:` tag, its requests carry
 no `X-Loom-Repo`, its run begins with an empty `repo` and states its intent with none, and
 neither that remote nor a configured repository
 (`code_repo`) with no identity is asked about in the code index. Nor is a configured
@@ -2010,7 +2013,15 @@ index, so the switches act as follows:
     candidate for the lookup; the user info of a URL under `http://` or `https://`,
     written in lower case, is cut first, so a bracket there changes nothing. A remote
     with a square bracket, in its user info too, and a character that renders as
-    nothing is no candidate either. `/clickhouse-loom:loom-status` shows the host it
+    nothing is no candidate either. Nor is a remote whose text before its host holds a
+    `/` or a square bracket, written or percent-encoded (the user info of a URL whose
+    scheme is not `http` or `https`, or the text up to the last `@` before the first
+    `/` of a remote with no scheme), so a host with a login inside its brackets
+    (`[git@git.example]:acme/api.git`) is not read. git reads a remote as written, so a
+    remote is no candidate either when it holds a character that renders as nothing or
+    white space at an end, when it starts with no scheme and holds a `://`, or when it
+    has no scheme and no brackets and a `:` stands before the last `@` of the text
+    before its first `/`. `/clickhouse-loom:loom-status` shows the host it
     read.
   - **Loom matched another repository's index to the checkout:** the prompt is not sent
     to it. That covers the `upstream` remote's index or another remote's, the index of

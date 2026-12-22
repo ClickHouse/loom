@@ -39,10 +39,14 @@ SCHEME = re.compile(HELPER_PREFIX + r"[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 # The user info of the authority that follows: all of it up to its last `@`.
 USER = re.compile(r"[^/?#]*@")
 # A host and a `:` followed by anything but a port (a run of digits, an empty one too,
-# that ends the authority): the `:` stands inside a user info that holds a raw `/`, `?`
-# or `#`, which ends at the next `@`. A `[` that opens the authority starts a host in
+# after a `+` or a `-` or after none, that ends the authority): the `:` stands inside a
+# user info that holds a raw `/`, `?` or `#`, which ends at the next `@`. git takes a
+# sign before the digits of a port. A `[` that opens the authority starts a host in
 # brackets, read whole with the `:` it holds; anywhere else it is a character of the run.
-NO_PORT = re.compile(r"(?:\[[^\]/?#@]*\]|(?!\[)[^/?#@:]*):(?![0-9]*(?:[/?#]|$))[^@]*@")
+NO_PORT = re.compile(r"(?:\[[^\]/?#@]*\]|(?!\[)[^/?#@:]*):(?![+-]?[0-9]*(?:[/?#]|$))[^@]*@")
+# What git reads the host of a remote by: a `/` ends it and square brackets hold it.
+# git percent-decodes a URL once first, so each is matched written or percent-encoded.
+HOST_MARK = re.compile(r"[/\[\]]|%(?:2[fF]|5[bBdD])")
 # A host in brackets, after what a login that holds an `@` leaves before it: read whole,
 # with the `:` it holds.
 BRACKETED = re.compile(r"(?:[^@/:\[]*@)*\[[^\]/?#@]*\]")
@@ -116,8 +120,9 @@ def without_user_info(reference: str) -> str:
     followed by anything but a port, it takes the text through the next `@` (a user info
     that holds a raw `/`, `?` or `#`); and it repeats until nothing more is cut. Such a
     user info is kept where it reads as a host and a path: with no `:` before the `/`,
-    `?` or `#`, with digits alone or nothing between the `:` and it, or opening with a
-    `[` that does not close right before the `:`. A value is read as a URL only when it
+    `?` or `#`, with digits alone, after a `+` or a `-` too, or nothing between the `:`
+    and it, or opening with a `[` that does not close right before the `:`. A value is
+    read as a URL only when it
     starts with its scheme (after any remote-helper prefix); any other text, a
     `user:password@host/owner/name` without a scheme included, is kept as written.
     Nothing else of the value changes, and the value is read in one pass. The server
@@ -135,30 +140,64 @@ def without_user_info(reference: str) -> str:
     scheme = SCHEME.match(value)
     if scheme is None:
         return value
+    return value[: scheme.end()] + value[_user_info_end(value, scheme) :]
+
+
+def _user_info_end(value: str, scheme: re.Match[str]) -> int:
+    """Where the user info of the URL `value` ends, as `without_user_info` cuts it: the
+    end of `scheme` for a URL that holds none."""
     at = scheme.end()
     # Each cut starts where the last one ended: the value is never rebuilt.
     while cut := USER.match(value, at) or NO_PORT.match(value, at):
         at = cut.end()
-    return value[: scheme.end()] + value[at:]
+    return at
+
+
+def host_in_login(remote: str) -> bool:
+    """Whether the text before the host of the git remote `remote` holds a `/` or a
+    square bracket, written or percent-encoded (`HOST_MARK`). That text is the user info
+    `without_user_info` cuts from a URL whose scheme, after its remote-helper prefixes,
+    is not `http` or `https` in any letter case; and, in a value with no scheme, the
+    text up to the last `@` that stands before its first `/`, after its remote-helper
+    prefixes. The server holds the same rule (`host_in_login` in
+    server/code/domain/index/remote.py)."""
+    value = _invisible.strip(remote or "").strip()
+    scheme = SCHEME.match(value)
+    if scheme is None:
+        login = HELPERS.sub("", value, count=1).partition("/")[0].rpartition("@")[0]
+        return HOST_MARK.search(login) is not None
+    if scheme.group()[:-3].rpartition("::")[2].lower() in {"http", "https"}:
+        return False
+    return HOST_MARK.search(value, scheme.end(), _user_info_end(value, scheme)) is not None
+
+
+def checkout_reference(remote: str) -> str:
+    """The remote of a checkout as a repository reference: '' for one `host_in_login`
+    holds for, which names no repository where a command reads it as the remote of a
+    checkout, else as `without_user_info` reads it."""
+    return "" if host_in_login(remote) else without_user_info(remote)
 
 
 def origin_repo(cwd: str | None = None) -> str:
-    """The URL of the checkout's `origin` remote as `without_user_info` reads it; ''
-    outside a checkout or without that remote. A command sends and prints what
-    `repo_sent` gives for it, or the host and path or the `owner_name` a lookup asks
-    by."""
-    return without_user_info(git(["config", "--get", "remote.origin.url"], cwd) or "")
+    """The URL of the checkout's `origin` remote as `checkout_reference` reads it; ''
+    outside a checkout, without that remote, or for an origin whose text before its host
+    holds a `/` or a square bracket, written or percent-encoded, which names no
+    repository. A command sends and prints what `repo_sent` gives for it, or the host
+    and path or the `owner_name` a lookup asks by."""
+    return checkout_reference(git(["config", "--get", "remote.origin.url"], cwd) or "")
 
 
 def push_remote(root: str, branch: str) -> str:
     """The remote `branch` is pushed to, as `canonical_remote` gives its push URL: the one
     git resolves for a push (`branch.<name>.pushRemote`, `remote.pushDefault`, then the
     `branch.<name>.remote` that `git push -u` sets), a remote's name or a URL; '' when git
-    names none, or that remote names no repository."""
+    names none, or that remote names no repository: one with no repository identity, or
+    one whose text before its host holds a `/` or a square bracket
+    (`checkout_reference`)."""
     name = git(["for-each-ref", "--format=%(push:remotename)", f"refs/heads/{branch}"], root)
     url = git(["remote", "get-url", "--push", "--", name], root) if name else None
     # A name no remote holds is a URL, as `gh pr checkout` sets for a fork's PR
-    return canonical_remote(url or name or "")
+    return canonical_remote(checkout_reference(url or name or ""))
 
 
 def trunk_ref(root: str | None = None) -> str:

@@ -217,6 +217,9 @@ KEYS: dict[str, tuple[str, str]] = {
     "https://:8443/git.example:acme/api/team": ("api/team", NO_IDENTITY),
     # The first part holds a `:` before text in brackets it does not start with.
     "https://:acme:[team]/api/team": ("api/team", NO_IDENTITY),
+    # A port with a sign ends no user info: the `@` after it stays in its part.
+    "ssh://git.example:+2222/acme@v1.made-up/acme/api.git": ("acme/api", NO_IDENTITY),
+    "ssh://git.example:-0/acme@v1.made-up/acme/api.git": ("acme/api", NO_IDENTITY),
 }
 SWEPT = list(dict.fromkeys([*SHARED, *KEYS]))
 _PATHS = [value for value, (_, why) in KEYS.items() if why == PATH]

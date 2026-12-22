@@ -25,10 +25,11 @@ _SCHEME = re.compile(_HELPER_PREFIX + r"[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 # The user info of the authority that follows: all of it up to its last `@`.
 _USER = re.compile(r"[^/?#]*@")
 # A host and a `:` followed by anything but a port (a run of digits, an empty one too,
-# that ends the authority): the `:` stands inside a user info that holds a raw `/`, `?`
-# or `#`, which ends at the next `@`. A `[` that opens the authority starts a host in
+# after a `+` or a `-` or after none, that ends the authority): the `:` stands inside a
+# user info that holds a raw `/`, `?` or `#`, which ends at the next `@`. git takes a
+# sign before the digits of a port. A `[` that opens the authority starts a host in
 # brackets, read whole with the `:` it holds; anywhere else it is a character of the run.
-_NO_PORT = re.compile(r"(?:\[[^\]/?#@]*\]|(?!\[)[^/?#@:]*):(?![0-9]*(?:[/?#]|$))[^@]*@")
+_NO_PORT = re.compile(r"(?:\[[^\]/?#@]*\]|(?!\[)[^/?#@:]*):(?![+-]?[0-9]*(?:[/?#]|$))[^@]*@")
 # Above every field's own bound (the largest is 512), which is checked first; only a
 # field that declares no bound meets this one. The rule never reads megabytes.
 # not a setting: the wire bound of a repository reference
@@ -376,8 +377,9 @@ def without_user_info(remote: str) -> str:
     and a `:` followed by anything but a port, it takes the text through the next `@`
     (a user info that holds a raw `/`, `?` or `#`); and it repeats until nothing more is
     cut. Such a user info is kept where it reads as a host and a path: with no `:`
-    before the `/`, `?` or `#`, with digits alone or nothing between the `:` and it, or
-    opening with a `[` that does not close right before the `:`. A value is read as a
+    before the `/`, `?` or `#`, with digits alone, after a `+` or a `-` too, or nothing
+    between the `:` and it, or opening with a `[` that does not close right before the
+    `:`. A value is read as a
     URL only when it starts with its scheme (after any remote-helper prefix); any other
     text, a `user:password@host/owner/name` without a scheme included, is kept as
     written. Nothing else of the value changes: the scheme as typed, a host in brackets,
@@ -389,16 +391,54 @@ def without_user_info(remote: str) -> str:
     scheme = _SCHEME.match(value)
     if scheme is None:
         return value
+    return value[: scheme.end()] + value[_user_info_end(value, scheme) :]
+
+
+def _user_info_end(value: str, scheme: re.Match[str]) -> int:
+    """Where the user info of the URL `value` ends, as `without_user_info` cuts it: the
+    end of `scheme` for a URL that holds none."""
     at = scheme.end()
     # Each cut starts where the last one ended: the value is never rebuilt.
     while cut := _USER.match(value, at) or _NO_PORT.match(value, at):
         at = cut.end()
-    return value[: scheme.end()] + value[at:]
+    return at
 
 
 # The prefixes `_SCHEME` skips, alone: the pattern matches at the start of every value,
 # the empty text where the value starts with none.
 _HELPERS = re.compile(_HELPER_PREFIX, re.IGNORECASE)
+# What git reads the host of a remote by: a `/` ends it and square brackets hold it.
+# git percent-decodes a URL once first, so each is matched written or percent-encoded.
+_HOST_MARK = re.compile(r"[/\[\]]|%(?:2[fF]|5[bBdD])")
+
+
+def host_in_login(remote: str) -> bool:
+    """Whether the text before the host of the git remote `remote` holds a `/` or a
+    square bracket, written or percent-encoded (`_HOST_MARK`). That text is the user
+    info `without_user_info` cuts from a URL whose scheme, after its remote-helper
+    prefixes, is not `http` or `https` in any letter case; and, in a value with no
+    scheme, the text up to the last `@` that stands before its first `/`, after its
+    remote-helper prefixes. The Python SDK (`host_in_login` in loom/_checkout.py) and
+    the coding-agent plugins (`hostInLogin` in lib/code-shunt.mjs) hold the same rule,
+    and tests/fixtures/repo_reference_rows.json holds the three to one section of
+    remotes."""
+    value = strip_invisible(remote or "").strip()
+    scheme = _SCHEME.match(value)
+    if scheme is None:
+        login = _HELPERS.sub("", value, count=1).partition("/")[0].rpartition("@")[0]
+        return _HOST_MARK.search(login) is not None
+    if scheme.group()[:-3].rpartition("::")[2].lower() in {"http", "https"}:
+        return False
+    return _HOST_MARK.search(value, scheme.end(), _user_info_end(value, scheme)) is not None
+
+
+def checkout_reference(remote: str) -> str:
+    """The remote of a checkout as a repository reference: '' for one `host_in_login`
+    holds for, which names no repository where a client reads it as the remote of a
+    checkout, else as `without_user_info` reads it."""
+    return "" if host_in_login(remote) else without_user_info(remote)
+
+
 # A `:` and an `@` after it with no `/`, `\` or `:` between them: `user:password@`.
 # `login@host:path` has its `:` after its `@`. The `:` in the class ends a search at the
 # next `:`, so the value is searched in one pass.
