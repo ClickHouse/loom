@@ -13407,7 +13407,7 @@ in ClickHouse as before.
      `tests/unit/test_sdk_assistant_client.py` check that an answer from an older server
      reads as empty and null, and the mixed-version gate does not check this rule.
 
-608. **Rolling Drive sources** (`328_gdrive_rolling_gate.sql`, no statement;
+610. **Rolling Drive sources** (`328_gdrive_rolling_gate.sql`, no statement;
      `sources.GDRIVE_ROLLING_MIGRATION`). N keeps every Drive source's copies under a
      rolling window ([rolling sources](source-governance.md#rolling-sources)). From N's
      deploy, with no gate, N mines no Drive source (`sources.mines`),

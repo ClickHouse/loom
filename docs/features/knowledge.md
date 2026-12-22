@@ -3454,7 +3454,7 @@ no `kind_options`. From the command line it is
 (days)** and **Re-derive copies within the window** for a shared Drive source, and a
 source's details show the window and the re-derived count. During a rolling upgrade a
 call that sends either option answers 503 `OVERLOADED` until every Loom process runs
-the build that keeps the window, and the clock starts then (rule 608). How the clock
+the build that keeps the window, and the clock starts then (rule 610). How the clock
 works: [rolling sources](../architecture/source-governance.md#rolling-sources).
 
 ### Source failures and the worker's health
