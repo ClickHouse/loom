@@ -54,6 +54,11 @@ Then it writes from each build and reads from the other, and checks:
   `rollout_incomplete` and a 30-second retry, and N-1 answers it as 404; once N-1 has
   stopped, N answers the empty dry run 422 `MODE_REQUIRED` with a positive `max_bytes`
   and `max_parts` (beside an N-1 with the table, at once);
+- while N-1 serves without the recording scope's marker migration, N answers a
+  `knowledge.source.add` of a recording source that reads people (`config.scope:
+  "users"`) with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1
+  has stopped, N takes the add past the gate to its probe, which refuses the placeholder
+  credential with a 422 `CREDENTIAL_REFUSED` (skipped where N-1 carries the migration);
 - while N-1 serves, N refuses `outbound_hosts_mode=enforce` with a 409
   `fleet_not_ready` and stores nothing, so `ops.capabilities` still answers `egress: off`
   (skipped where N-1 carries the egress gate migration);
@@ -771,6 +776,7 @@ class Scenario:
         self.capture_offer_across()
         self.schema_checks_wait_for_the_fleet()
         self.archive_import_waits_for_the_fleet()
+        self.recording_scope_waits_for_the_fleet()
         self.egress_enforce_waits_for_the_fleet()
         self.egress_implicit_off_waits_for_the_fleet()
         self.document_bound_waits_for_the_fleet()
@@ -1693,6 +1699,55 @@ class Scenario:
                 limits(),
                 "N answers an empty archive import dry run 422 MODE_REQUIRED with its limits "
                 "once N-1 has stopped",
+            )
+        finally:
+            base.start()
+
+    def recording_scope_waits_for_the_fleet(self) -> None:
+        """N stores no recording source that reads people while a replica of a base build
+        without the scope's marker migration serves: that build reads such a source as an
+        id list that names no meeting. N refuses the add 503 `OVERLOADED`
+        `rollout_incomplete` with a 30-second retry. The add states that the notice was
+        given and sends a placeholder credential, so the fleet gate is the one refusal
+        before the probe, and once the base build stops, the probe refuses the credential
+        422 `CREDENTIAL_REFUSED` before it asks any meeting store. Nothing is stored either
+        way. A base build that carries the migration is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_recording_scope_gate.sql")):
+            print("  skip  a recording source by scope: N-1 reads one")
+            return
+        op = "knowledge.source.add"
+        config = {
+            "provider": "zoom",
+            "scope": "users",
+            "users": ["ada@example.com"],
+            "participants_notified": True,
+        }
+        add = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "name": "gate-calls",
+            "kind": "recording",
+            "config": config,
+            "credential": "{}",
+        }
+        status, detail = self.answer("N", op, add)
+        refused = (status, detail.get("code"), detail.get("retry_after_s"), detail.get("reason"))
+        self.check(
+            refused == (503, "OVERLOADED", 30, "rollout_incomplete"),
+            f"N refuses a recording source by scope while N-1 serves {refused}",
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            while self.answer("N", op, add)[0] == 503 and time.monotonic() < deadline:
+                time.sleep(2)
+            status, detail = self.answer("N", op, add)
+            self.check(
+                (status, detail.get("code")) == (422, "CREDENTIAL_REFUSED"),
+                "N takes a recording source by scope to its probe once N-1 has stopped "
+                f"({status} {detail.get('code')})",
             )
         finally:
             base.start()

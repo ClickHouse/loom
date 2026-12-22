@@ -157,7 +157,7 @@ async def _add(
         namespace=input.namespace,
         items=items,
         include=source_ops._answered_include(source),
-        config=domain.id_list_config(source) or {},
+        config=domain.answered_config(source),
         probe=KnowledgeSourceProbe(checked=probe.checked, sampled=probe.sampled),
         dry_run=input.dry_run,
         access_rule=source_ops._access_rule(source, items_shown=True),
@@ -258,7 +258,7 @@ async def update(
                 name=source.name,
                 items=source.items,
                 include=source_ops._answered_include(source),
-                config=domain.id_list_config(source) or {},
+                config=domain.answered_config(source),
             )
         change = source_ops._updated(source, plan.added, plan.removed, plan.include)
         async with accounts.publication_guard(source):
@@ -277,7 +277,7 @@ async def update(
             name=source.name,
             items=change.source.items,
             include=source_ops._answered_include(change.source),
-            config=domain.id_list_config(change.source) or {},
+            config=domain.answered_config(change.source),
             added=change.added,
             removed=change.removed,
             probe=KnowledgeSourceProbe(checked=plan.probe.checked, sampled=plan.probe.sampled),

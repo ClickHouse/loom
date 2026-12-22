@@ -983,6 +983,75 @@ describe("an answer's steps", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  /** One answer whose last event lists `listed`, its "What it read" disclosure opened. */
+  async function finished(listed: object[]) {
+    const s = sse();
+    answers.push(() => s);
+    const view = render(<AssistantChat namespace="team" blocked={null} />);
+    await ask("How many incidents mention out of memory?");
+    await act(async () => {
+      s.text("Four.");
+      s.raw(
+        `data: ${JSON.stringify({ object: "loom.citations", id: "msg-1", choices: [], citations: [], support: "none", steps: listed })}\n\n`,
+      );
+      s.done();
+    });
+    await waitFor(() => expect(useChat.getState().answering).toBe(false));
+    await userEvent.click(screen.getByRole("button", { name: /^What it read/ }));
+    return view;
+  }
+  const twoSets = [
+    '-- doc_set oom: {"contains":"out of memory"}',
+    '-- doc_set slow: {"query":"slow"}',
+    "SELECT (SELECT count() FROM docs_oom), (SELECT count() FROM docs_slow)",
+  ].join("\n");
+  const counting = (statement: unknown) =>
+    step("insights.query", "Running a SQL query", { origin: "model_tool", phase: "counting", statement });
+
+  it("shows a SQL query's statement under its label, one comment line per set, and a search's none", async () => {
+    const { container } = await finished([step("knowledge.search", "Searching Wiki"), counting(twoSets)]);
+    const list = screen.getByTestId("assistant-steps");
+    const [searched, ran] = within(list).getAllByRole("listitem");
+    expect(within(searched).queryByTestId("assistant-step-statement")).toBeNull();
+    const code = within(ran).getByTestId("assistant-step-statement");
+    expect(code.textContent).toBe(twoSets);
+    expect((code.textContent ?? "").split("\n").filter((line) => line.startsWith("-- doc_set "))).toHaveLength(2);
+    // The view shows what ran and runs nothing: no control of its own but the copy.
+    expect(
+      within(ran)
+        .getAllByRole("button")
+        .map((b) => b.getAttribute("aria-label")),
+    ).toEqual(["Copy statement of step 2"]);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("keeps a long statement in a box that scrolls, takes focus and copies it whole", async () => {
+    const long = `SELECT count() FROM docs_a WHERE title != '${"x".repeat(20_000 - 50)}'`;
+    const { container } = await finished([counting(long), counting(twoSets)]);
+    const [first, second] = screen.getAllByTestId("assistant-step-statement-region");
+    expect(first).toHaveClass("max-h-80", "overflow-auto");
+    expect(first).toHaveAttribute("tabIndex", "0");
+    expect(first).toHaveAccessibleName("Statement of step 1");
+    expect(second).toHaveAccessibleName("Statement of step 2");
+    const copy = screen.getByRole("button", { name: "Copy statement of step 1" });
+    // The button is outside the box, so it is reached without scrolling it.
+    expect(first.contains(copy)).toBe(false);
+    const user = userEvent.setup();
+    await user.click(copy);
+    expect(await navigator.clipboard.readText()).toBe(long);
+    // Tab moves from the copy button into the box it copies.
+    copy.focus();
+    await user.tab();
+    expect(first).toHaveFocus();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("shows no statement a server sends as anything but text", async () => {
+    await finished([counting(7)]);
+    expect(within(screen.getByTestId("assistant-steps")).getByText("Running a SQL query")).toBeInTheDocument();
+    expect(screen.queryByTestId("assistant-step-statement")).toBeNull();
+  });
+
   it("shows no step from a server whose steps carry no label", async () => {
     const s = sse();
     answers.push(() => s);

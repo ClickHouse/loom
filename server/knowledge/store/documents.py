@@ -1663,7 +1663,9 @@ async def list_deleted(
                toString(blob_content_type) AS blob_content_type, original_filename,
                source_link, JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,
                JSONExtractString(metadata, 'source_item_type') AS source_item_type,
-               JSONExtractString(metadata, 'ingested_format') AS ingested_format
+               JSONExtractString(metadata, 'ingested_format') AS ingested_format,
+               JSONExtractString(metadata, 'source_kind') AS source_kind,
+               JSONExtractString(metadata, 'source_created_at') AS source_created_at
         FROM loom.documents FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND superseded_at IS NOT NULL AND superseded_at >= {{window_start:DateTime}}

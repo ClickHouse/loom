@@ -114,6 +114,20 @@ describe("an answer's steps", () => {
     });
   });
 
+  it("reads a SQL query's statement, and drops one that is not text", () => {
+    const query = { op: "insights.query", ok: true, origin: "model_tool", duration_ms: 9, phase: "counting" };
+    const statement = "-- doc_set a: {}\nSELECT count() FROM docs_a";
+    const read = stepsOf({
+      steps: [
+        { ...query, label: "Running a SQL query", statement },
+        { ...query, label: "Running a SQL query", statement: { sql: "SELECT 1" } },
+        { ...query, label: "Running a SQL query", statement: "" },
+      ],
+    }).steps;
+    expect(read.map((s) => s.statement)).toEqual([statement, undefined, undefined]);
+    expect(read.slice(1).every((s) => !("statement" in s))).toBe(true);
+  });
+
   it("says the latest label as the working line, and lists the reads without the server's own steps", () => {
     const { steps } = stepsOf({ steps: wire });
     expect(latestStep(turn(steps))).toBe("Writing the answer");

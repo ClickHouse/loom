@@ -1053,6 +1053,28 @@ describe("CheckSourceDialog", () => {
     await waitFor(() => expect(checkKnowledgeSource).toHaveBeenCalledTimes(2));
   });
 
+  // Fails when a source read by scope reads as if one person's newest month were all it
+  // reads, or loses the people it reads.
+  it("words a recording source read by scope as the people it reads, then one person's month", async () => {
+    vi.mocked(checkKnowledgeSource).mockResolvedValue({
+      name: "team-calls",
+      reachable: true,
+      documents: 4,
+      more: false,
+      sample: ["Weekly sync", "Planning"],
+      users: 3,
+      summary: "",
+      checked_at: "2026-11-01T00:00:00Z",
+    });
+    render(<CheckSourceDialog open onOpenChange={() => {}} {...NS} name="team-calls" />);
+    expect(await screen.findByText("Reachable: it reads the meetings of 3 people.")).toBeInTheDocument();
+    expect(screen.getByText("In the newest month of the first of them: 4 documents.")).toBeInTheDocument();
+    const sample = screen.getByRole("list", { name: "Sample documents" });
+    expect(sample).toHaveTextContent("Weekly sync");
+    expect(sample).toHaveTextContent("Planning");
+    expect(screen.queryByText(/it lists 4 documents/)).toBeNull();
+  });
+
   it("says why an unreachable source failed", async () => {
     vi.mocked(checkKnowledgeSource).mockResolvedValue({
       name: "design-docs",

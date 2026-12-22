@@ -262,6 +262,10 @@ class BotInput(_Input):
     grants_only_max_role: Literal["viewer", "writer"] = "viewer"
     # strict: acting for a person reads only what that person may read, within its roles.
     acting_for: Literal["attribution", "strict"] = "attribution"
+    # `consented`: it may ask people for consent to read as them (server/auth/consent.py).
+    delegation: Literal["", "consented"] = ""
+    # Where a person who answers its consent link is sent back; https, matched exactly.
+    redirect_uris: list[str] = Field([], max_length=oauth.MAX_REDIRECT_URIS)
     replace: bool = False
     # Over a saved bot (replace, or a disabled one of the name): drop the flags and
     # attributes it carries that this body leaves out, which a save over it otherwise
@@ -293,7 +297,14 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     A replace is the one way to change a bot's flags: it ends the bot's earlier tokens,
     and one that leaves out a flag or attribute the bot carries answers 422 naming each
     unless it sends `clear_flags`. The answer carries the bot's `flags` and their
-    wording (`label`), as `bots.list` shows them."""
+    wording (`label`), as `bots.list` shows them.
+
+    `delegation: consented` with `redirect_uris` registers a bot that asks people for
+    consent to read as them; it needs a key, and a platform-admin or grants-only bot
+    answers 422. A save answers 422 while people's consents to the bot are not ended in
+    an org it changes: the org of a delegating bot it moves, creates again after a
+    disable or saves without delegation, and the org it turns delegation on in. A
+    disable there revokes them."""
     set_query_tag("admin.bots_create")  # this route is not under the transports
     await admit_org(info, input.org, "register a bot in")
     if input.platform_admin:
@@ -323,6 +334,8 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
             grants_only=input.grants_only,
             grants_only_max_role=input.grants_only_max_role,
             acting_for=input.acting_for,
+            delegation=input.delegation,
+            redirect_uris=input.redirect_uris,
         )
     except ValueError as e:
         raise _invalid(e) from None
@@ -417,7 +430,8 @@ class NameInput(_Input):
 
 @router.post("/v1/admin/bots.disable")
 async def bots_disable(input: NameInput, info: Admin) -> dict[str, Any]:
-    """Disable a bot: its proofs are refused and the tokens it holds revoked.
+    """Disable a bot: its proofs are refused, and the tokens it holds and every consent
+    people gave it in its org revoked, whether or not it delegates now.
 
     `disabled` is false for a name no bot holds, and for a bot of an org that refuses
     the subject the token acts for, which is left as it is."""

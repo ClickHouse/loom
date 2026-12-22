@@ -628,6 +628,53 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
     )
 
 
+def sign_artifact(
+    claims: Mapping[str, Any], *, audience: str, ttl_s: int, issued_at: int | None = None
+) -> str:
+    """`claims` signed with the keyring's signing key for `audience`, living `ttl_s`
+    seconds from `issued_at` (default now): a link or a code the server hands out and reads
+    back, never a bearer. `audience` is never `jwt_audience`, so `verify_token` refuses it."""
+    from server.auth import keyring
+
+    if audience == settings.jwt_audience:
+        raise ValueError("an artifact's audience is never the bearer tokens' own")
+    now = int(time.time()) if issued_at is None else issued_at
+    payload = {**claims, "iss": settings.jwt_issuer, "aud": audience, "iat": now}
+    payload["exp"] = now + ttl_s
+    key = keyring.signing_key()
+    return jwt.encode(payload, key.secret, algorithm=key.algorithm, headers={"kid": key.kid})
+
+
+def open_artifact(token: str, *, audience: str) -> dict[str, Any]:
+    """The claims of an artifact `sign_artifact` signed for `audience`. TokenError for one
+    that is malformed, signed by no key of this deployment, for another audience or by
+    another issuer, and with reason `expired` past its `exp`; KeyringUnavailable while the
+    keyring cannot tell a retired key."""
+    from server.auth import keyring
+
+    if not keyring.loaded() or keyring.stale():
+        raise KeyringUnavailable("the signing keyring is not read; retry shortly")
+    try:
+        header = jwt.get_unverified_header(token)
+    except jwt.PyJWTError as e:
+        raise TokenError(f"invalid header: {e}") from e
+    algorithm, kid = header.get("alg"), header.get("kid", keyring.ROOT_KID)
+    if algorithm not in keyring.ALGORITHMS or not isinstance(kid, str):
+        raise TokenError(f"alg {algorithm!r} is not one of {keyring.ALGORITHMS}")
+    keys = keyring.verification_keys(kid, algorithm)
+    if not keys:
+        raise TokenError(f"kid {kid!r} has no {algorithm} key")
+    try:
+        decoded, _ = _decode(token, keys, algorithm, audience=audience)
+    except jwt.ExpiredSignatureError as e:
+        raise TokenError(f"expired: {e}", reason="expired") from e
+    except jwt.PyJWTError as e:
+        raise TokenError(f"invalid: {e}") from e
+    if decoded.get("iss") != settings.jwt_issuer or not isinstance(decoded.get("exp"), int):
+        raise TokenError("not signed by this deployment")
+    return decoded
+
+
 class EndUserKeysUnavailable(AuthUnavailable):
     """An end-user issuer's JWKS could not be fetched in this process (`issuer_keys`)."""
 

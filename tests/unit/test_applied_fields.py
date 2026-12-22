@@ -167,3 +167,10 @@ def test_a_slack_source_s_attestation_and_window_are_checked() -> None:
     )
     for op in ("knowledge.source.add", "knowledge.source.update"):
         assert SDK_APPLIED_FIELDS[op] == table.APPLIED_FIELDS[op]
+
+
+def test_a_recording_source_s_new_config_is_checked() -> None:
+    """An older server stores a source update without `config`: the people it reads would
+    stay as they were while the caller reads the change as applied."""
+    assert "config" in table.APPLIED_FIELDS["knowledge.source.update"]
+    assert "config" in SDK_APPLIED_FIELDS["knowledge.source.update"]
