@@ -78,9 +78,9 @@ const HOST_ALIASES = {
 const BRACKET = /[[\]]|%5[bd]/i;
 // A character `readReference` removes from a value.
 const REMOVED = new RegExp(`[${INVISIBLE_CLASS}]`, "u");
-// A URL git hands to its HTTP transport, which takes the host after the user
-// info, whatever brackets the user info holds. git takes the scheme in lower
-// case only.
+// A URL under `http://` or `https://` in lower case, the form git hands to its
+// HTTP transport: that transport takes the host after the user info, whatever
+// brackets the user info holds. A scheme in another case is tested as written.
 const HTTP = /^https?:\/\//;
 // The brackets of the host in a value `readReference` read: after the scheme
 // of a URL, whose user info the reader has cut, and any remote-helper prefixes

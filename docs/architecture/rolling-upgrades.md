@@ -13567,7 +13567,8 @@ in ClickHouse as before.
      value first, a remote that holds one anywhere else, written or
      percent-encoded, in a URL and in `login@host:path`, and an SSH URL whose login
      holds a percent-encoded `/` or `:`. N-1 takes such a remote where its host is a
-     name. N reads a row N-1 stored with such a remote by the same key and id, adds
+     name and its parser refuses it for nothing else. N reads a row N-1 stored with
+     such a remote by the same key and id, adds
      no branch from it (`REMOTE_REFUSED`), and builds no URL of the Forgejo API and
      no pull request or issue link of a Forgejo entry for it; both builds hand git
      the remote as stored.

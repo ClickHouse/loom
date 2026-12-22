@@ -77,8 +77,9 @@ _HOST_IN_BRACKETS = re.compile(r"\[[^\[\]]*\](?::[0-9]*)?")
 
 class AmbiguousHost(ValueError):
     """`parse_remote`'s refusal of a remote whose scheme and host it takes, for brackets
-    the URL split takes that hold no IPv6 address or for what its login or its path
-    holds: git may read another host or port from it than the one read here. It carries
+    the URL split takes that hold no IPv6 address or have text beside them, or for what
+    its login or its path holds: git may read another host or port from it than the one
+    read here. It carries
     the provider and the host read here, which an operator's entry with such a remote
     keeps (`RepoConfig.provider`, `forge_host`), so the entry is not read by its name."""
 

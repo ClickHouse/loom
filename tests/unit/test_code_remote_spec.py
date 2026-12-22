@@ -310,6 +310,7 @@ def test_the_refusal_that_carries_the_host_stands_where_the_remote_is_otherwise_
         "/acme/./api",
         "",
         "/acme/api?x=1",
+        "/acme/[team]/../api.git",
     ]
     remotes = ["".join(parts) for parts in itertools.product(schemes, logins, hosts, ports, paths)]
     remotes += [
@@ -363,6 +364,8 @@ def test_the_refusal_that_carries_the_host_stands_where_the_remote_is_otherwise_
         ("acme/api", "http://[v1.made-up]/acme/api.git", "github"),
         # Brackets around a plain name: the URL split refuses them itself.
         ("acme/api", "https://[made-up]/acme/api.git", "github"),
+        # A bracket written in the login before a host name: the split refuses it too.
+        ("acme/api", "ssh://ci[bot]@gitlab.com/acme/api.git", "github"),
         ("acme/api", "git@[2001:db8::1]:acme/api.git", "github"),
         ("acme/api", "git.example:acme/api.git", "github"),
         ("acme/api", "git@git_example:acme/api.git", "github"),

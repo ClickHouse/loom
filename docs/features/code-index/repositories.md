@@ -161,12 +161,12 @@ Rules:
   is read as a remote is: `acme/widgets` and `acme.team/api` are GitHub names and
   answer `github`, an HTTPS or SSH remote answers the provider of its host, and a
   `repo` that reading refuses answers `git`. An operator's entry whose HTTPS or SSH
-  remote is refused only for a square bracket in its path, for a square bracket or a
-  percent-encoded `/` or `:` in the login of an SSH URL, or for brackets that hold
-  `v`, hex digits, a `.` and more text answers the provider of the host that remote
-  names, `git` for a host other than GitHub, GitLab and Bitbucket, and its `repo` is
-  not read for it. An entry whose remote is refused for anything else, brackets
-  around a host name among them, is read by its `repo`.
+  remote the parser refuses after it read the host, as for a square bracket in its
+  path, for a percent-encoded square bracket, `/` or `:` in the login of an SSH URL,
+  or for brackets that hold `v`, hex digits, a `.` and more text, answers the provider
+  of that host, `git` for a host other than GitHub, GitLab and Bitbucket, and its
+  `repo` is not read for it. An entry whose remote is refused before its host is read,
+  as for brackets around a host name, is read by its `repo`.
 - A branch's row copies the entry's remote, so an entry takes a branch only over a
   remote the registry holds: a path on the server, a `file:///<path>` URL, or a remote
   that `code.repo.add` takes and that holds no credential. Over any other the call

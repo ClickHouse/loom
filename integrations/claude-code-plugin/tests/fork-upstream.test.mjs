@@ -819,8 +819,8 @@ test("a remote with a square bracket outside the brackets of its host names no h
     // user info behind a remote-helper prefix, which names another transport.
     "https://ci[bot]:made-up@git.example/acme/[api].git",
     "x-proto::https://ci[bot]@git.example/acme/api.git",
-    // In the user info of a URL whose scheme is in upper case, which git hands
-    // to no HTTP transport.
+    // In the user info of a URL whose scheme is in upper case: the exception
+    // for the HTTP transport is for a scheme in lower case.
     "HTTPS://ci[bot]@git.example/acme/api.git",
     // Beside the host.
     "https://git.example[2001:db8::1]/acme/api.git",
