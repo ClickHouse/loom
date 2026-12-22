@@ -1228,10 +1228,13 @@ def unread_remote_refusal(job: Mapping[str, object]) -> str:
     """Why a git job's remote is not one a job is started for, '' when it is, and for a
     job that names none. `job` is `run_job`'s options, or `gitrepo.remote_access` alone
     for a caller that asks before it writes anything about the job. A network remote is
-    one `parse_remote` takes, the rule `code.repo.add` asks of the remote it stores, or
-    an `https://` URL that rule refuses for its user info alone
+    one `parse_remote` takes, the rule `code.repo.add` asks of a network remote it
+    stores, or an `https://` URL that rule refuses for its user info alone
     (`_refused_for_user_info_alone`): the host and the port a job is checked by are read
-    from a remote that rule takes. A fixed sentence that holds no part of the remote."""
+    from a remote that rule takes. A job that reads a path on this host names no network
+    remote (`gitrepo.remote_access` sorts the two by `gitrepo.is_local_remote`) and is
+    not asked: `local_paths.path_entry_skip` and the mount decide an entry added by
+    path. A fixed sentence that holds no part of the remote."""
     named: str = getattr(job.get("network_git"), "remote", "")
     if not named:
         return ""

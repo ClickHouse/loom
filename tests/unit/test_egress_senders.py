@@ -294,11 +294,12 @@ async def test_a_plain_git_job_to_an_unlisted_remote_is_refused_before_it_starts
 
 
 # Network remotes `code.repo.add` does not take. One has a port written with a digit
-# outside ASCII. The last fourteen hold user info: two `https://` URLs the parser also
-# refuses for a query or for their path, nine whose user info holds, written or
-# percent-encoded, a character no job starts for (a `/`, an `@`, a second `@`, a space,
-# a `?`, a `#`, a square bracket, a backslash, a control character), two whose scheme
-# is written in upper case or stands after white space, and an SSH URL with a password.
+# outside ASCII, and two read as the name of an entry added by path. The last fifteen
+# hold user info: three `https://` URLs the parser also refuses, for a query, for their
+# path or for such a name, nine whose user info holds, written or percent-encoded, a
+# character no job starts for (a `/`, an `@`, a second `@`, a space, a `?`, a `#`, a
+# square bracket, a backslash, a control character), two whose scheme is written in
+# upper case or stands after white space, and an SSH URL with a password.
 NOT_TAKEN = [
     "ssh://v1.made-up%2Fteam@git.example/acme/api.git",
     "ssh://[git.example]@v1.made-up:2222/acme/api.git",
@@ -308,8 +309,11 @@ NOT_TAKEN = [
     "git+ssh://git@git.example/acme/api.git",
     "git.example:acme/api.git",
     "https://git.example:\u00b2/acme/api.git",
+    "https://local/0123456789/api.git",
+    "git@local:0123456789/api.git",
     "https://ci@git.example/acme/api.git?ref=main",
     "https://ci@git.example/acme/[team]/api.git",
+    "https://ci@local/0123456789/api.git",
     "https://ci%2Fteam@git.example/acme/api.git",
     "https://ci%40v1.made-up@git.example/acme/api.git",
     "https://ci@v1.made-up@git.example/acme/api.git",
@@ -640,6 +644,97 @@ async def test_the_clone_step_of_a_pass_writes_no_part_of_a_remote_no_job_starts
     for part in ("git.example", "made-up", "acme", "ssh://"):
         assert part not in caplog.text
     assert spawned == [] and os.listdir(tmp_path) == []
+
+
+def _path_under_a_listed_directory(tmp_path: Any) -> tuple[Any, str]:
+    """(a directory to list, a directory under it), both made, the first with its links
+    resolved as the load of LOOM_CODE_LOCAL_ROOTS resolves them."""
+    import os
+    from pathlib import Path
+
+    listed = Path(os.path.realpath(tmp_path)) / "srv"
+    path = listed / "git" / "api"
+    path.mkdir(parents=True)
+    return listed, str(path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "sandboxed"),
+    [("registry", True), ("registry", False), ("config", False)],
+    ids=["added by path, in the sandbox", "added by path, no sandbox", "an operator's"],
+)
+async def test_the_clone_step_of_a_pass_asks_the_check_of_no_path_on_the_server(
+    source: str,
+    sandboxed: bool,
+    spawned: list[list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    """Fails when the clone step of a pass asks the check of a job's remote about an
+    entry over a path on the server, or looks at the disk for what a job mounts on the
+    event loop: a path names no network remote, and the clone finds its mount off the
+    loop when it builds the job. Fails too when the job of such an entry is refused or
+    given the network where it starts (an entry added by path in the sandbox under a
+    listed directory, an operator's entry), or when a host without the sandbox starts a
+    job for an entry added by path or answers another reason than that entry's own."""
+    import threading
+    from pathlib import Path
+
+    from server.code.app.index import bootstrap, gitrepo, sandbox
+    from server.code.domain.index.remote import path_repo_name
+    from tests.unit.code_fixtures import repo_config
+
+    class _State:
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            return ""
+
+        async def set_state(
+            self, org: str, ns: str, key: str, value: str, detail: str = ""
+        ) -> None:
+            return None
+
+    on_loop, looked, asked, handed = threading.current_thread(), [], [], []
+    access, check = gitrepo.remote_access, sandbox.unread_remote_refusal
+
+    def _access(remote: str, *args: Any, **kwargs: Any) -> Any:
+        looked.append(threading.current_thread() is on_loop)
+        return access(remote, *args, **kwargs)
+
+    def _check(job: Any) -> str:
+        asked.append(job)
+        return check(job)
+
+    async def _sandboxed(argv: list[str], **_job: Any) -> Any:
+        handed.append(argv)
+        return sandbox.JobResult(0, b"", b"")
+
+    listed, path = _path_under_a_listed_directory(tmp_path)
+    monkeypatch.setattr(gitrepo, "remote_access", _access)
+    monkeypatch.setattr(sandbox, "unread_remote_refusal", _check)
+    monkeypatch.setattr(sandbox, "run_sandboxed", _sandboxed)
+    monkeypatch.setattr(sandbox, "_available", sandboxed)
+    monkeypatch.setattr(settings, "code_git_fetch_ledger_merges", False)
+    monkeypatch.setattr(settings, "code_local_roots", str(listed) if sandboxed else "")
+    cfg = repo_config(
+        org="org-a",
+        namespace="code-api",
+        repo=path_repo_name(path),
+        git_dir=str(tmp_path / "clone.git"),
+        git_remote=path,
+        source=source,
+    )
+    assert gitrepo.is_path_entry(cfg) == (source == "registry")
+    reason = await bootstrap.staged_clone(cfg, _State())
+    started = [argv[-2] for argv in (*spawned, *handed)]
+    assert looked == [False]
+    if source == "registry" and not sandboxed:
+        assert reason == gitrepo.PATH_NOT_MOUNTED and asked == [] and started == []
+        return
+    assert reason == "" and started == [path]
+    (job,) = asked
+    assert job["readonly"] == [listed if sandboxed else Path(path)]
+    assert "network" not in job and "network_git" not in job
 
 
 @pytest.mark.asyncio

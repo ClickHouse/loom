@@ -405,16 +405,17 @@ _USER_INFO_FORMS = [
 ]
 
 
-async def _asked_of_the_proxy(remote: str, tmp_path: Path) -> set[str]:
+async def _asked_of_the_proxy(remote: str, tmp_path: Path, ssh: str = "false") -> set[str]:
     """The first line of each request `git ls-remote <remote>` sends a proxy the test
-    starts. git reads no configuration but the proxy and is handed no ssh command."""
+    starts. git reads no configuration but the proxy, and what it would start as ssh is
+    the command `ssh`, which connects to nothing."""
     env = {
         "PATH": os.environ.get("PATH", ""),
         "HOME": str(tmp_path),
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_SYSTEM": os.devnull,
         "GIT_TERMINAL_PROMPT": "0",
-        "GIT_SSH_COMMAND": "false",
+        "GIT_SSH_COMMAND": ssh,
     }
     async with _Proxy() as proxy:
         argv = ["git", "-c", f"http.proxy={proxy.url}", "ls-remote", "--", remote]
@@ -457,3 +458,37 @@ async def test_git_reads_no_https_url_from_a_scheme_in_upper_case_or_after_white
     stops no clone or fetch that would connect."""
     assert _refusal(remote) == UNREAD_REMOTE_REFUSAL
     assert await _asked_of_the_proxy(remote, tmp_path) == set()
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "{root}/srv/git/api.git",
+        "srv/git/api.git",
+        "git.example/acme/api.git",
+        "srv/git.example:acme/api.git",
+        "file://{root}/srv/git/api.git",
+        "file://git.example/srv/git/api.git",
+    ],
+    ids=["absolute", "relative", "host-like", "a colon after a slash", "file", "file, a host"],
+)
+async def test_a_job_of_a_remote_sorted_as_a_path_asks_for_no_host(
+    written: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a stored remote that `gitrepo.is_local_remote` sorts as a path on the
+    server gives its job the network or is asked the check of a network remote, or when
+    git, handed that remote as a job names it, asks the proxy for a host or starts ssh:
+    a remote is either a path, which a job mounts and reads with no network, or a
+    network remote, which the check decides. The stand-in for ssh writes a file and
+    connects to nothing; git starts it for an `ssh://` remote."""
+    monkeypatch.chdir(tmp_path)
+    remote = gitrepo.job_remote(written.format(root=tmp_path))
+    assert gitrepo.is_local_remote(remote) and remote.startswith(("/", "file://"))
+    assert set(gitrepo.remote_access(remote)) == {"readonly"} and _refusal(remote) == ""
+    started = tmp_path / "ssh-started"
+    stand_in = f"touch {started} #"
+    assert await _asked_of_the_proxy(remote, tmp_path, ssh=stand_in) == set()
+    assert not started.exists()
+    taken = "ssh://git@git.example:2222/acme/api.git"
+    assert await _asked_of_the_proxy(taken, tmp_path, ssh=stand_in) == set()
+    assert started.exists()
