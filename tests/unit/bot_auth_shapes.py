@@ -35,9 +35,9 @@ def auth_shapes(bot: str) -> dict[str, AuthInfo]:
     }
 
 
-def person() -> AuthInfo:
+def person(subject: str = "u1@example.com", **fields: str) -> AuthInfo:
     """A person's own token: no bot is behind it."""
-    return _token("u1@example.com", service_account=False)
+    return _token(subject, service_account=False, **fields)
 
 
 def service_token(subject: str, **fields: str) -> AuthInfo:

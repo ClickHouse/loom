@@ -42,7 +42,7 @@ from server.memory.domain.read_receipts import (
 from server.memory.store import read_receipts as store
 from server.settings import settings
 from tests.unit._search_plan import SEARCHED
-from tests.unit.bot_auth_shapes import service_token
+from tests.unit.bot_auth_shapes import person, service_token
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.clock_fake import ManualClock, idle_time
 
@@ -241,9 +241,9 @@ def test_a_row_carries_its_items_source_leg_and_digest_and_the_readers_person() 
     reader = store.Reader(
         org="o",
         operation="knowledge.search",
-        bot="sa:helper",
+        bot="helper",
         person="unmapped:U0ACME42",
-        audience=("user:ana@acme.com",),
+        audience=("user:ana",),
     )
     item = Item(
         DOCUMENT,
@@ -259,9 +259,9 @@ def test_a_row_carries_its_items_source_leg_and_digest_and_the_readers_person() 
     )
     [row] = store.build_rows(reader, [(item, Noted(2))])
     assert {c: row[c] for c in ("bot", "person", "audience")} == {
-        "bot": "sa:helper",
+        "bot": "helper",
         "person": "unmapped:U0ACME42",
-        "audience": ["user:ana@acme.com"],
+        "audience": ["user:ana"],
     }
     assert [row[c] for c in ("source_id", "leg", "credential_mode", "op_digest")] == [
         "src-1",
@@ -505,7 +505,7 @@ def test_the_reader_comes_from_the_request(
     from server.identity.domain.read_scope import ReadFilters
     from server.observability import genai, run_context
 
-    token = service_token("Alice@Example.com", token_id="tok-1")
+    token = person("Alice@Example.com", token_id="tok-1")
     monkeypatch.setattr(auth_context, "current_auth", lambda: token)
     own = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     monkeypatch.setattr(scope_mod, "request_scope", lambda: own)
@@ -521,7 +521,7 @@ def test_the_reader_comes_from_the_request(
 
     asyncio.run(_go())
     [[row]] = written
-    reader = ("operation", "request_id", "run_id", "actor", "token_id", "agent")
+    reader = ("operation", "request_id", "run_id", "actor", "token_id", "agent", "person")
     assert [row[c] for c in reader] == [
         "memory.get",
         "req-1",
@@ -529,6 +529,7 @@ def test_the_reader_comes_from_the_request(
         "Alice@Example.com",
         "tok-1",
         "codex",
+        "Alice@Example.com",
     ]
     assert (row["org"], row["user_id"], row["session_id"]) == ("o", "u1", "s9")
 
@@ -2882,12 +2883,13 @@ def test_the_match_and_the_receipt_name_one_subject(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(store, "request_items", request_items)
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
-    token = service_token("Alice@Example.com", token_id="tok-1")
+    token = person("Alice@Example.com", token_id="tok-1")
     monkeypatch.setattr(auth_context, "current_auth", lambda: token)
     items = [(MEMORY, "k"), (DOCUMENT, "doc://a")]
     assert asyncio.run(rr.recorded("o", "n", "req-1", items)) == {(MEMORY, "k")}
     assert asked == [("o", "n", "req-1", "Alice@Example.com", items)]
-    assert rr.receipt_reader(SimpleNamespace(org="o")).actor == "Alice@Example.com"
+    reader = rr.receipt_reader(SimpleNamespace(org="o"))
+    assert (reader.actor, reader.person) == ("Alice@Example.com", "Alice@Example.com")
     # No token (authentication off) is the empty subject on both sides.
     monkeypatch.setattr(auth_context, "current_auth", lambda: None)
     asyncio.run(rr.recorded("o", "n", "req-1", items))
@@ -3248,11 +3250,11 @@ def test_a_receipt_names_the_audience_the_answer_was_addressed_to() -> None:
         with reach.bound(bound) if bound is not None else contextlib.nullcontext():
             return rr.receipt_reader(SimpleNamespace(org="o")).audience
 
-    person = reach.Audience("user", name="ana", sent="user:ana@example.com")
+    ana = reach.Audience("user", name="ana", sent="user:ana@example.com")
     for named, recorded in [
         (reach.parse_audience("Group:Support"), ("group:support",)),
         (reach.parse_audience("everyone"), ("everyone",)),
-        (person, ("user:ana",)),
+        (ana, ("user:ana",)),
         (reach.SELF, ()),
     ]:
         assert audience_of(reach.Reach(org="o", audience=named)) == recorded
