@@ -100,7 +100,7 @@ from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.list_order import Position
 from server.knowledge.domain.mark_notes import ServedReplacer
 from server.knowledge.domain.sources import json_object
-from server.knowledge.domain.text_owner import text_owner
+from server.knowledge.domain.text_owner import as_noted, text_owner
 from server.knowledge.store import document_parses
 from server.memory.app.read_receipts import note_document
 from server.memory.domain import prompt_fence
@@ -1396,7 +1396,8 @@ def _living(
     verdict = document_rules.reader_verdict(reader, rules, actor=document_rules.review_actor())
     mode = mark_notes.write_mode(owner, verdict)
     output.text_owner = owner
-    output.write_note = mark_notes.get_line(owner, mode, revision=row.revision)
+    noted = as_noted(owner, row.source_class)  # the notes name a copied path by its field
+    output.write_note = mark_notes.get_line(noted, mode, revision=row.revision)
     if page is None:
         return
     key = (row.namespace, row.source_uri)
@@ -1408,7 +1409,7 @@ def _living(
     )
     lines = marks_read.section_lines(row.content, index, hidden=output._hidden_cuts)
     output.stale_sections = marks_read.mark_outs(
-        doc, owner=owner, mode=mode, draft_clears=lambda m: m.mark_id in cleared, lines=lines
+        doc, owner=noted, mode=mode, draft_clears=lambda m: m.mark_id in cleared, lines=lines
     )
     if page.rests_on is not None and index is not None:  # read from a record of this text
         decided = next((r.mark for r in raw if r.mark.cause == "decision" and r.mark.open), None)

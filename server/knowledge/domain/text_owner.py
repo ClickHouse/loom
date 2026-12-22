@@ -8,12 +8,13 @@ a mirrored document, read it from here. Pure: no I/O.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel
 
 from server.code.domain.index.repo_documents import repo_document_of
 from server.core.content_tag import CONTENT
+from server.core.ifc import UNTRUSTED_CLASSES
 from server.knowledge.domain.code_doc_meta import redraft_command
 from server.knowledge.domain.mcp_identity import resource_address
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
@@ -45,11 +46,24 @@ class TextOwner(BaseModel):
 
 
 LOOM_OWNER = TextOwner(kind="loom")
+# How a note on a document copied from outside Loom names the file a repository owns its
+# text in: by the field that holds the path, which a reply fences
+# (`prompt_fence.UNTRUSTED_TEXT_FIELDS`), never by the path itself.
+FIELD_NAMED_PATH: Final = "the file `text_owner.repo_path` names"
 
 
 def _text(metadata: Mapping[str, Any], key: str) -> str:
     value = metadata.get(key)
     return value if isinstance(value, str) else ""
+
+
+def as_noted(owner: TextOwner, source_class: str) -> TextOwner:
+    """`owner` as a note on its document words it: for a document copied from outside Loom
+    (`UNTRUSTED_CLASSES`) whose text a repository owns, its path is `FIELD_NAMED_PATH`, so
+    the note repeats no text the document's upstream chose. The answer serves `owner`."""
+    if owner.kind != "repository" or source_class not in UNTRUSTED_CLASSES:
+        return owner
+    return owner.model_copy(update={"repo_path": FIELD_NAMED_PATH})
 
 
 def owned_outside_loom(source_uri: str, tags: Sequence[str], actor: str) -> bool:

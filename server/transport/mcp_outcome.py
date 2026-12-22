@@ -175,7 +175,7 @@ class _SentText:
         fenced: bool = False,
     ) -> None:
         self._render, self._payload, self._text, self._lead = render, payload, text, lead
-        self._fenced = fenced
+        self.fenced = fenced
 
     def text_of(self, payload: Any) -> str:
         if payload is not self._payload:
@@ -188,7 +188,7 @@ class _SentText:
         `lean_results.fence_structured` sends it when `fenced`: a fence lengthens each
         string it wraps, by as much under any nonce."""
         structured = payload
-        if self._fenced:
+        if self.fenced:
             structured, _ = prompt_fence.fence_untrusted(payload, prompt_fence.new_nonce())
         return max(self._lead + len(self.text_of(payload)), reply_chars(structured))
 
@@ -247,7 +247,7 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
         structured,
         input_obj=call.input_obj,
         auth=call.auth,
-        measure=Measure(whole=sent.measure, ascii=True, fenced=call.fenced_structured),
+        measure=Measure(whole=sent.measure, ascii=True, fenced=sent.fenced),
         render=lambda next_call: render_next(next_call, call.listing()),
     )
     structured, text = fitted.payload, sent.text_of(fitted.payload)
@@ -428,7 +428,7 @@ async def _success_response(
         lean_dict,
         input_obj=input_obj,
         auth=auth,
-        measure=Measure(whole=sent.measure, ascii=True, fenced=call.fenced_structured),
+        measure=Measure(whole=sent.measure, ascii=True, fenced=sent.fenced),
         render=lambda next_call: render_next(next_call, call.listing()),
     )
     lean_dict = fitted.payload

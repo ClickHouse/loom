@@ -72,21 +72,14 @@ def reader_instructions(*, fenced: bool = False) -> str:
     )
 
 
-def render_reader_block(
-    hits: list[Any], question: str = "", *, label_namespace: str = "", namespace: str = ""
-) -> str:
-    """The reader block of `hits` (`reader_block`)."""
-    return reader_block(hits, question, label_namespace=label_namespace, namespace=namespace)[0]
-
-
 def reader_block(
     hits: list[Any], question: str = "", *, label_namespace: str = "", namespace: str = ""
 ) -> tuple[str, bool]:
     """The reader block of `hits`, and whether it fences any text. One paragraph per hit,
     `[date] [memory_key] (type) excerpt`, in the order `memory.ask` would read them for
-    this question (chronological for
-    temporal questions, rank order otherwise). A hit with use guidance names its next
-    step after its key (`[use: <step>]`): the excerpt follows the type and the code note,
+    this question (chronological for temporal questions, rank order otherwise). A hit
+    with use guidance names its next step after its key (`[use: <step>]`): the excerpt
+    follows the type and the code note,
     and nothing but a restatement note follows the excerpt on its line, so a row served
     short ends with its cut mark (`cut_mark.marked`). A meeting decision's words no person
     checked follow on lines indented under it, one `Check …` line each

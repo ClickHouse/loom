@@ -37,7 +37,7 @@ from server.knowledge.domain.mark_notes import (
     WriteMode,
 )
 from server.knowledge.domain.sources import json_object
-from server.knowledge.domain.text_owner import LOOM_OWNER, TextOwner, text_owner
+from server.knowledge.domain.text_owner import LOOM_OWNER, TextOwner, as_noted, text_owner
 from server.knowledge.store.documents import PageDocument
 from server.memory.api.models_crud import CodeLink
 from server.memory.domain import code_change
@@ -264,7 +264,8 @@ def apply(
         view = _view(hit, row, doc)
         replacer = doc.replaced_by if doc is not None and row is not None else None
         mode = mark_notes.write_mode(owner, judged.get(key, "publish"))
-        _set_fields(hit, view, owner, mode, replacer)
+        # The note names a copied path by its field, which the reply fences.
+        _set_fields(hit, view, as_noted(owner, hit.source_class), mode, replacer)
         lowering = next((m for m in view.marks if m.demotes), None)
         hit._lowered_by = lowering.section_key if lowering is not None else None
         hit.use_guidance = document_guidance(

@@ -1160,10 +1160,10 @@ def _memory_section_lines(
     `Check …` line each under its line (`check_flags.check_lines`). A hit copied from
     outside Loom has its excerpt fenced on its line (`_untrusted`), and a claim copied so
     has its body fenced on its item's line, as the block fences them
-    (`render_reader_block`).
+    (`reader_block`).
 
     The block prints the other claims of a disputed definition under its paragraph
-    (`render_reader_block`). The plain lines print them too: under the hit's line, one
+    (`reader_block`). The plain lines print them too: under the hit's line, one
     indented item per other claim, its body on one line and cut as the hit's excerpt
     is. A claim that is itself a hit of `namespace`, the one the search addressed, is
     printed once: its own line starts with the lead. A disputed definition whose

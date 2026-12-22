@@ -132,6 +132,11 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "speaker",
     "speakers",
 )
+# The fields of `UNTRUSTED_TEXT_FIELDS` whose mappings' keys their writer chose too, so
+# the keys are fenced as well: a document's metadata (any key on a pushed row) and
+# frontmatter properties, and a memory's value. Not a locator's keys (`line_start`,
+# `authors`), which Loom names.
+UNTRUSTED_KEYED_FIELDS: Final = frozenset({"metadata", "properties", "value"})
 # The fields fenced only on a record held under one key: the display name and email of a
 # meeting's or chat's participant, which its upstream or the uploader sets, an email being
 # any text up to 320 characters. Not every `name`: a source's, a coverage note's or a code
@@ -205,16 +210,25 @@ def _fence(value: Any, nonce: str, untrusted: bool, under: str) -> tuple[Any, in
 def _fenced_text(value: Any, label: str, nonce: str) -> tuple[Any, int]:
     """An untrusted item's text field: a string that is not blank fenced under `label`, the
     field's name (`fence_data`); each string of a list or mapping under the field the same
-    way, so the field keeps its shape; and how many strings were fenced. Any other value
-    is kept."""
+    way, so the field keeps its shape, and under a field of `UNTRUSTED_KEYED_FIELDS` each
+    key of a mapping too; and how many strings were fenced. Any other value is kept. Two
+    keys that read the same once their links are text keep the later value."""
     if isinstance(value, str):
         if not value.strip():
             return value, 0
         return fence_data(label, value, nonce), 1
     if isinstance(value, Mapping):
-        fenced = {k: _fenced_text(v, label, nonce) for k, v in value.items()}
-        count = sum(n for _, n in fenced.values())
-        return ({k: v for k, (v, _) in fenced.items()} if count else value), count
+        keyed = label in UNTRUSTED_KEYED_FIELDS
+        out: dict[Any, Any] = {}
+        count = 0
+        for key, item in value.items():
+            new_key, n_key = (
+                _fenced_text(key, label, nonce) if keyed and isinstance(key, str) else (key, 0)
+            )
+            new, n = _fenced_text(item, label, nonce)
+            out[new_key] = new
+            count += n_key + n
+        return (out if count else value), count
     if isinstance(value, list | tuple):
         parts = [_fenced_text(v, label, nonce) for v in value]
         count = sum(n for _, n in parts)
