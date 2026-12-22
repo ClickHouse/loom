@@ -521,14 +521,42 @@ async def _answer[T](call: Coroutine[Any, Any, T], within_s: float = 5.0) -> T:
     return task.result()
 
 
+@pytest.mark.asyncio
+async def test_an_answer_gives_up_on_a_call_left_waiting_and_passes_on_a_calls_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`_answer` under a held loop clock: a call that never ends fails by the wall clock
+    and is cancelled, and a call's own error is the caller's."""
+    _clock_held(monkeypatch)
+    cancelled: list[bool] = []
+
+    async def never() -> None:
+        try:
+            await asyncio.get_running_loop().create_future()
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    async def refused() -> None:
+        raise local_rerank.Busy("an alias")
+
+    with pytest.raises(TimeoutError):
+        await _answer(never(), within_s=0.05)
+    await asyncio.sleep(0)  # the cancellation reaches the call in the loop's next step
+    assert cancelled == [True]
+    with pytest.raises(local_rerank.Busy):
+        await _answer(refused())
+
+
 def _clock_held(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     """The loop's clock and the inference's (`_clock`) on one manual clock, which only the
     case moves: a head is fitted to the whole of the time the case states (`_Turns.fits`),
     whatever the machine takes between the call and the fit, and the inference runs all of
-    that head (`score`). No loop timer fires while the clock stays, so a sleep, a `wait_for`
-    or a slot wait's slice does not end under it, and no test has a timeout of its own: a
-    call that could be left waiting is bounded on the wall clock (`_answer`, `_until`)."""
-    clock = ManualClock(t=0.0)
+    that head (`score`). It starts at 1000 s, where a loop time and a duration differ. No
+    loop timer fires while the clock stays, so a sleep, a `wait_for` or a slot wait's slice
+    does not end under it, and no test has a timeout of its own: a call that could be left
+    waiting is bounded on the wall clock (`_answer`, `_until`)."""
+    clock = ManualClock(t=1000.0)
     monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
     monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
     return clock
@@ -1054,7 +1082,8 @@ async def test_a_short_inferences_rate_leaves_a_long_waiter_the_time_to_run(
     waiter = asyncio.create_task(reranker.scores("q", long, org="o", **_within(30)))
     await _until(lambda: turns.seat is not None)
     stub_model.hold.set()
-    assert await waiter == [float(i) for i in range(30)]
+    await _until(waiter.done)
+    assert waiter.result() == [float(i) for i in range(30)]
     with pytest.raises(RuntimeError, match="onnx failed"):
         await holder
     assert len(stub_model.calls) == 3
@@ -1131,7 +1160,8 @@ async def _held_with_seat(
     reranker: local_rerank.LocalReranker, holder: str, seated: str
 ) -> tuple[asyncio.Task[list[float]], asyncio.Task[list[float]]]:
     """An inference of org `holder` held on the stub's gate, and a search of org `seated`
-    waiting for the slot. Slices last 30 s (`_RECHECK_S`), so none ends during a test."""
+    waiting for the slot. The caller makes slices last 30 s (`_RECHECK_S`) or holds the
+    loop's clock, so none ends during a test."""
     turns = local_rerank._turns()
     held = asyncio.create_task(reranker.scores("q", ["h 1"], org=holder, **_within(30)))
     await _until(lambda: len(_StubCrossEncoder.calls) == 1)
@@ -1297,7 +1327,6 @@ async def test_a_search_that_could_not_run_after_the_running_inference_takes_no_
     and runs. The loop's clock is held, so the three count from one time."""
     await _loaded()
     _clock_held(monkeypatch)
-    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
     alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
     reranker = local_rerank.reranker(alias)
     turns = local_rerank._turns()
@@ -1319,7 +1348,8 @@ async def test_a_search_that_could_not_run_after_the_running_inference_takes_no_
     finally:
         stub_model.hold.set()
     assert await held == [float(i) for i in range(6)]
-    assert await waiting == [1.0]
+    await _until(waiting.done)
+    assert waiting.result() == [1.0]
 
 
 @pytest.mark.asyncio
@@ -1333,7 +1363,6 @@ async def test_a_search_of_the_holders_org_that_could_not_run_after_the_running_
     the 8 s counted from now. The loop's clock is held, so the two count from one time."""
     await _loaded()
     _clock_held(monkeypatch)
-    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
     alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
     reranker = local_rerank.reranker(alias)
     turns = local_rerank._turns()
@@ -2352,7 +2381,8 @@ async def test_a_search_query_sections_head_is_fitted_to_the_reranks_deadline_no
     degradations.begin()
     plan: Any = SimpleNamespace(sections=frozenset({"memory"}))
     # the section's deadline counts on the held clock too, so it stays 2 s away
-    deadline: Any = SimpleNamespace(left=lambda: 2.0 - clock.monotonic())
+    ends = clock.monotonic() + 2.0
+    deadline: Any = SimpleNamespace(left=lambda: ends - clock.monotonic())
     results = await sections.run_sections(plan, deadline)
     assert handed == [texts[:4]]
     assert [c.content_excerpt for c in results[0].value][:4] == ["d 4", "c 3", "b 2", "a 1"]
@@ -2867,7 +2897,8 @@ async def test_the_running_inference_should_end_after_its_head_not_after_every_p
     finally:
         stub_model.hold.set()
     assert await held == [1.0, 2.0]
-    assert await waiting == [1.0]
+    await _until(waiting.done)
+    assert waiting.result() == [1.0]
 
 
 @pytest.mark.asyncio
@@ -3641,16 +3672,15 @@ async def test_a_code_search_fan_out_member_takes_no_seat_for_an_inference_its_f
 ) -> None:
     """A fan-out member with time to wait is judged by when its own inference would end,
     against the fan-out's deadline, which does not move: org b's inference should end in
-    2 s and b's waiter is seated; org a's member, two pairs that take 4 s with 30 s to its
+    2 s and b's waiter is seated; org a's member, two pairs of 2 s each with 30 s to its
     rerank deadline, runs under a 2.8 s fan-out. Its wait would end 2.3 s away, after b's
-    inference, but its own inference would end at 6 s. It keeps its order as busy at once
-    and answers, and b's waiter keeps the seat. The loop's clock is held, so b's inference
-    and the fan-out count from one time."""
+    inference, but its first pair alone would end 4 s away. It keeps its order as busy at
+    once and answers, and b's waiter keeps the seat. The loop's clock is held, so b's
+    inference and the fan-out count from one time."""
     from server.code.app import search_fanout
 
     await _loaded()
     _clock_held(monkeypatch)
-    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
     reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
     turns = local_rerank._turns()
     pair = len("q") + len("x 1") + local_rerank.PAIR_CHARS
@@ -3674,7 +3704,9 @@ async def test_a_code_search_fan_out_member_takes_no_seat_for_an_inference_its_f
         assert seat is not None and seat.org == "b" and not waiting.done()
     finally:
         stub_model.hold.set()
-    assert await held == [1.0] and await waiting == [1.0]
+    assert await held == [1.0]
+    await _until(waiting.done)
+    assert waiting.result() == [1.0]
 
 
 @pytest.mark.asyncio
@@ -3690,7 +3722,6 @@ async def test_a_search_takes_no_seat_for_an_inference_its_fixed_cut_would_cut(
     count from one time."""
     await _loaded()
     _clock_held(monkeypatch)
-    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
     alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
     reranker = local_rerank.reranker(alias)
     turns = local_rerank._turns()
@@ -3706,7 +3737,9 @@ async def test_a_search_takes_no_seat_for_an_inference_its_fixed_cut_would_cut(
         assert turns.seat is seat and seat is not None and not seat.displaced
     finally:
         stub_model.hold.set()
-    assert await held == [1.0] and await waiting == [1.0]
+    assert await held == [1.0]
+    await _until(waiting.done)
+    assert waiting.result() == [1.0]
 
 
 @pytest.mark.asyncio
