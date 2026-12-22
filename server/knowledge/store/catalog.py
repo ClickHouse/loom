@@ -1402,8 +1402,8 @@ async def search_index(
     least `floor` to `query_vector`; with `sources`, only the lines of those source ids.
     Each with `similarity` (0 for a line of another model or width), `lexical` (how many
     of `terms` it holds) and `exact`. FINAL and `NOT removed` together, so a tombstone
-    hides its card. The floor is applied by an outer query to the inner one's columns, so
-    no WHERE reads a SELECT alias beside it."""
+    hides its card. The floor and the exact test filter in an outer query: a WHERE beside
+    the SELECT that defines `similarity` would read the alias."""
     dim = len(query_vector)
     return await (ch or _default_client()).query_all(
         f"SELECT {_CANDIDATE}, similarity, lexical, exact FROM (SELECT {_CANDIDATE},"
@@ -1412,8 +1412,8 @@ async def search_index(
         f" AS similarity, {_LEXICAL} AS lexical, {_EXACT} AS exact"
         f" FROM {TABLE_INDEX} FINAL"
         " WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND NOT removed"
-        f"{_SOURCES if sources is not None else ''})"
-        " WHERE exact OR similarity >= {floor:Float64}"
+        f"{_SOURCES if sources is not None else ''}"
+        ") WHERE exact OR similarity >= {floor:Float64}"
         " ORDER BY exact DESC, similarity DESC, lexical DESC, namespace, card_type, card_key"
         " LIMIT {cap:UInt32}",
         params={
