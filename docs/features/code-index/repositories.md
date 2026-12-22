@@ -136,10 +136,12 @@ Rules:
   with `REPO_EXISTS`; join an index instead. A branch of an operator-configured entry
   with no first index yet is refused with `REPO_NOT_INDEXED` until `loom code backfill`
   has run for it.
-- A branch added from a self-service entry takes what that entry's registry row holds
-  when the branch is added, read at that moment: its remote, access rule, path rules and
-  access token. A server whose copy of the registry is older decides none of them. A
-  branch of an operator-configured entry takes the configured token. When neither
+- A branch takes what its entry holds when the branch is added, read at that moment: a
+  server whose copy of the registry is older decides none of it. A branch added from a
+  self-service entry takes that entry's registry row: its remote, classification, whether
+  it is open to join, path rules and access token. A branch of an operator-configured
+  entry takes the entry's configuration, token included, under the classification and
+  join rule a maintainer has set for it with `code.repo.set_access`. When neither
   `LOOM_JWT_SECRET` nor `LOOM_JWT_SECRET_PREVIOUS` opens the stored token,
   `code.repo.add_branch` answers `CREDENTIAL_REFUSED` before it asks the remote: the
   branch would be registered without a token. Ask the operator to set

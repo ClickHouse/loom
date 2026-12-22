@@ -1343,19 +1343,19 @@ def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
     }
 
 
-async def _branch_source(input: CodeRepoAddBranchInput) -> tuple[Any, str, str | None]:
-    """The entry a branch is added from, the stem the branch inherits from it and the token
-    it takes (`reg.branch_base`: a registry entry as its row reads now, not as this
-    process's snapshot holds it), once the entry can be added from at all: a repository
-    index, one this deployment fetches, every build taking the branch claim when a stem is
-    inherited, a sandbox, and the platform admin a git proxy identity asks for."""
+async def _branch_source(input: CodeRepoAddBranchInput) -> tuple[Any, str]:
+    """The entry a branch is added from (`reg.branch_base`: as its row reads now, not as
+    this process's snapshot holds it), with the stem the branch inherits from it, once the
+    entry can be added from at all: a repository index whose stored token opens, one this
+    deployment fetches, every build taking the branch claim when a stem is inherited, a
+    sandbox, and the platform admin a git proxy identity asks for."""
     from server.code.domain.index.repos import repo_for_namespace
 
     await reg.refresh_db_repos(force=True)
     listed: Any = repo_for_namespace(input.org, input.namespace)
     if listed is None:
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
-    src, token = await reg.branch_base(listed)
+    src = await reg.branch_base(listed)
     # Before the sandbox is asked for: with it or without, no branch of this entry is
     # fetched here.
     if code_repos.externally_indexed(src):
@@ -1372,7 +1372,7 @@ async def _branch_source(input: CodeRepoAddBranchInput) -> tuple[Any, str, str |
         src.git_proxy_identity,
         f"{input.namespace} carries a git proxy identity: a platform admin adds its branches",
     )
-    return src, stem, token
+    return src, stem
 
 
 @pg_registry.landing()
@@ -1383,7 +1383,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     _require_same_org(input.org)
     from server.code.store.index import CodeRepo
 
-    src, stem, token = await _branch_source(input)
+    src, stem = await _branch_source(input)
     _require_reachable(remote := src.git_remote or reg.remote_for(src.repo))
     branch = input.branch.strip()
     if not reg.valid_branch(branch):
@@ -1395,17 +1395,6 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             f"{input.namespace} has no first index yet; add its branches after "
             "`loom code backfill`",
             code="REPO_NOT_INDEXED",
-        )
-    if token is None:
-        raise ValidationError(
-            f"the access token stored for {quoted_name(input.namespace)} opens with neither "
-            "this deployment's root secret nor its previous one, so its branch would be "
-            "registered without one; ask the operator to set LOOM_JWT_SECRET_PREVIOUS to the "
-            "secret that sealed it and run `loom secrets reseal`, or add the branch with "
-            "code.repo.add, giving the token and this entry's classification and "
-            "join_policy, which that operation does not inherit (for a closed entry: "
-            "approval, then code.repo.set_access)",
-            code="CREDENTIAL_REFUSED",
         )
     from server.auth.directory import ClassificationUnavailable
     from server.core.ch import get_client
@@ -1444,7 +1433,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         head = await reg.remote_has_branch(
             src.repo,
             branch,
-            token,
+            src.github_token,
             git_remote=src.git_remote,
             proxy_identity=src.git_proxy_identity,
         )
@@ -1461,7 +1450,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         branch=branch,
         classification="restricted" if restricted else src.classification,
         join_policy=join_policy,
-        github_token=token,
+        github_token=src.github_token,
         **inherited_rules(src),
         remote_head=head,
         git_proxy_identity=src.git_proxy_identity,
