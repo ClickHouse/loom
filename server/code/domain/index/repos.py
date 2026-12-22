@@ -534,7 +534,7 @@ class EntryIndex:
     branches: Mapping[tuple[str, str], tuple[RepoConfig, ...]]
     # Why a branch takes no trunk's readers although its repository has trunk entries:
     # `several_trunks` (`_repository_trunk` found more than one, so it has none) or
-    # `newer_trunk` (`_registered_before`).
+    # `newer_trunk` (`registered_before`).
     kept_own: Mapping[tuple[str, str], Blocked]
 
 
@@ -546,10 +546,10 @@ def entry_index() -> EntryIndex:
     """The `EntryIndex` of `config_entries()`, with the same limits. It is built again
     only when what the entries derive from changes: the registry snapshot, which a read
     replaces and never changes, or the operator's configuration, compared by its JSON and
-    its scalar entry with no parse and no I/O. A lookup is then that comparison and a
-    dictionary read. The check that skips an entry whose clone another entry holds stats
-    the clone directories (`_clone_taken`): a directory made since is seen at the next
-    build."""
+    its scalar entry. A lookup builds that scalar entry from the settings again, with no
+    I/O, then compares and reads a dictionary; it parses no JSON and stats no clone
+    directory. The check that skips an entry whose clone another entry holds stats the
+    clone directories (`_clone_taken`): a directory made since is seen at the next build."""
     global _index
     operator = (settings.code_repos_json, _scalar_repo(settings))
     registry = _registry_snapshot()
@@ -579,7 +579,7 @@ def _indexed(entries: Sequence[RepoConfig]) -> EntryIndex:
         for c in members:
             key = (c.org, c.namespace)
             of = None if trunk is None or is_trunk(c) else trunk
-            if of is not None and _registered_before(c, of):
+            if of is not None and registered_before(c, of):
                 kept_own[key] = "newer_trunk"
                 of = None
             elif several and not is_trunk(c):
@@ -618,7 +618,7 @@ def _first_registered(entries: list[RepoConfig]) -> list[RepoConfig]:
     return [c for c in entries if c.created_at == first]
 
 
-def _registered_before(branch: RepoConfig, trunk: RepoConfig) -> bool:
+def registered_before(branch: RepoConfig, trunk: RepoConfig) -> bool:
     """Whether `branch` was registered before its registry trunk, whose readers it then
     never takes: its value was set while the repository had no trunk, or another one, so
     a writer who adds a trunk later reads none of its branches. An operator's trunk counts
@@ -1113,18 +1113,17 @@ def is_trunk(cfg: RepoConfig) -> bool:
     return cfg.trunk or cfg.git_branch in TRUNK_BRANCHES
 
 
-def _first_trunk(entries: Iterable[RepoConfig]) -> RepoConfig | None:
-    """The trunk among `entries`, the first by namespace of two."""
-    return min((c for c in entries if is_trunk(c)), key=lambda c: c.namespace, default=None)
-
-
 def trunk_entry(cfg: RepoConfig, entries: Iterable[RepoConfig]) -> RepoConfig | None:
     """The trunk entry (`is_trunk`) on `cfg`'s mirror (same org, same bare clone), for a
     release-branch entry; None when `cfg` is itself a trunk or no trunk of its repository
     is configured. Two trunks on one mirror: the first by namespace."""
     if is_trunk(cfg):
         return None
-    return _first_trunk(c for c in entries if c.org == cfg.org and c.git_dir == cfg.git_dir)
+    return min(
+        (c for c in entries if c.org == cfg.org and c.git_dir == cfg.git_dir and is_trunk(c)),
+        key=lambda c: c.namespace,
+        default=None,
+    )
 
 
 def _trunk_rank(branch: str) -> tuple[int, Any]:
@@ -1148,21 +1147,15 @@ def repo_members(
     Repositories page's branch order: the trunk first, then the release branches newest
     first, then the rest by name. The first is the repository's trunk, whose namespace
     holds its documents, so every branch reads the same docs under the repository's own
-    access rules: the trunk whose readers its branches take (`_repository_trunk`) where
-    one is chosen, which a `main` a writer adds later never displaces. An entry that
-    fetches the repository from another remote (a fork) is one of them. `entries` is one
-    snapshot to read, default the configured entries."""
-    members = [
-        c
-        for c in (configured_repos() if entries is None else entries)
-        if c.org == org and c.repo == repo
-    ]
-    trunk, _ = _repository_trunk(members)
-    return sorted(members, key=lambda c: (c is not trunk, _member_rank(c)))
-
-
-def _member_rank(cfg: RepoConfig) -> tuple[tuple[int, Any], str]:
-    """`repo_members`' order: `_trunk_rank`, where an entry marked `trunk` ranks as
-    `master` does, then the namespace. The page, which reads no mark, lists a marked entry
-    where its branch name puts it."""
-    return ((0, ()) if is_trunk(cfg) else _trunk_rank(str(cfg.git_branch or "")), cfg.namespace)
+    access rules. An entry that fetches the repository from another remote (a fork) is
+    one of them. `entries` is one snapshot to read, default the configured entries. The
+    trunk whose readers its branches take is chosen by who configured it instead
+    (`entry_index`), and may be another entry."""
+    return sorted(
+        (
+            c
+            for c in (configured_repos() if entries is None else entries)
+            if c.org == org and c.repo == repo
+        ),
+        key=lambda c: (_trunk_rank(str(c.git_branch or "")), c.namespace),
+    )

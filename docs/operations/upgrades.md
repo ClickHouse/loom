@@ -587,8 +587,11 @@ whose join rule is stricter than its trunk's, true for the rest.
 No process applies inheritance until every live process runs migration 324
 (`machines.fleet_at`): during the rollout a branch reads as before, and `code.repos` shows
 `inheritance: from_upgrade` for each branch that will take its trunk's readers once the
-rollout completes. Review that list before the last old replica stops. For a branch that
-must keep its own readers:
+rollout completes. The refresher decides at most 32 branches a pass, so before the last
+old replica stops, wait until `code.repos` lists no branch with
+`inheritance_blocked_by: undecided`: a branch still undecided then takes its trunk's
+readers as soon as it is decided, without being listed `from_upgrade` first. Then review
+the `from_upgrade` list. For a branch that must keep its own readers:
 
 - added from the Repositories page, give it a join rule stricter than its trunk's, or
   another classification, with `code.repo.set_access`; it keeps its index and lists
@@ -605,13 +608,6 @@ A value other than true or false for either key skips the entry, logged and coun
 `loom.code.repos_config_errors`. A rollback to a build without migration 324 stops
 inheritance at each process's next registry read; the column and the decided values stay
 for the next upgrade.
-
-The trunk whose readers the branches take also holds the repository's documents and pull
-request decision switches. For a repository with an operator entry on `master` or `main`
-and an entry added from the page on the other, that is the operator's entry from this
-release, where an older release took the first by namespace. If the page entry held them,
-its documents are retired: set the documents option and the switches on the operator's
-entry again.
 
 ## Tracker bindings per org
 

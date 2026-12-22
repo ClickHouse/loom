@@ -1461,14 +1461,19 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
 
 
 def _branch_inheritance(src: code_repos.RepoConfig, asked: bool) -> int:
-    """The stored value of a branch added from `src`: as asked, except that true on a
-    repository with no trunk yet is undecided, which the refresher decides by the rule
-    against the trunk added later, not by a value set before that trunk existed. A branch
-    classified otherwise than its trunk, or under a stricter join rule, keeps its own
-    readers whatever it says (`inheritance.inherits`)."""
+    """The stored value of a branch added from `src`: as asked, except that true is
+    undecided where the repository has no trunk yet, or `src` was registered before its
+    trunk and so takes none of its readers (`newer_trunk`). The refresher then decides the
+    branch by the rule against the trunk (no on a restricted repository), so a copy of a
+    branch the trunk's readers never read opens to them only where that rule does. A
+    branch classified otherwise than its trunk, or under a stricter join rule, keeps its
+    own readers whatever it says (`inheritance.inherits`)."""
     if not asked:
         return inheritance.NO
-    if code_repos.repository_trunk(src, code_repos.configured_repos()) is None:
+    trunk = code_repos.repository_trunk(src, code_repos.configured_repos())
+    if trunk is None or (
+        trunk.namespace != src.namespace and code_repos.registered_before(src, trunk)
+    ):
         return inheritance.UNDECIDED
     return inheritance.YES
 

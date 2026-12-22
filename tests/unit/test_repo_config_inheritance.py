@@ -277,37 +277,11 @@ def test_a_repository_with_several_candidate_trunks_has_none(
     assert repos.repository_trunk(release, [*candidates, release]) is None
 
 
-@pytest.mark.parametrize(
-    ("entries", "first"),
-    [
-        # Marked, beside a `master` whose namespace comes first.
-        ([_operator("code-a", "master"), _operator("code-z", "develop", trunk=True)], "code-z"),
-        # The operator's `master`, beside a `main` added from the page that comes first.
-        ([_operator("zz-api", "master"), _page("code-api", "main")], "zz-api"),
-        # The first trunk added from the page, beside a later one that comes first.
-        (
-            [_page("code-b", "master"), _page("code-a", "main", created_at=_later(1))],
-            "code-b",
-        ),
-    ],
-    ids=["marked", "operator", "registered-first"],
-)
-def test_the_trunk_whose_readers_its_branches_take_holds_the_documents(
-    entries: list[repos.RepoConfig], first: str
-) -> None:
-    """`repo_members` lists the repository's trunk first, so the documents namespace and
-    `code.repos`' `primary_namespace` are the trunk the branches take their readers from."""
-    release = _page("code-r-release-1", "release-1", created_at=_later(2))
-    members = repos.repo_members(ORG, "acme/api", [*entries, release])
-    assert members[0].namespace == first
-    assert members[-1] is release
-
-
 def test_the_index_is_built_once_per_registry_snapshot_and_configuration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A lookup reads no configuration and stats no clone directory: the entries are
-    derived again only when a registry read replaced the snapshot or the operator's
+    """A lookup parses no configuration JSON and stats no clone directory: the entries
+    are derived again only when a registry read replaced the snapshot or the operator's
     configuration changed."""
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
     derived: list[int] = []

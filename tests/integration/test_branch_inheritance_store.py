@@ -60,6 +60,14 @@ async def _decide(repo: Any, org: str, ns: str, value: int) -> bool:
         return bool(await repo.decide_inheritance(row, value))
 
 
+async def _stored(repo: Any, org: str, ns: str) -> dict[str, Any]:
+    from server.core.ch import sequential_reads
+
+    with sequential_reads():
+        row: dict[str, Any] = await repo.code_repo_row(org, ns)
+    return row
+
+
 async def test_an_undecided_row_is_decided_once(world: Any) -> None:
     from server.code.domain import inheritance
 
@@ -67,7 +75,16 @@ async def test_an_undecided_row_is_decided_once(world: Any) -> None:
     ns = f"code-inherit-{tag}"
     await _add(org, ns)
     assert (await _read(repo, org, ns)).inherits_trunk_access is None
+    before = await _stored(repo, org, ns)
     assert await _decide(repo, org, ns, inheritance.YES)
+    after = await _stored(repo, org, ns)
+    # Every other column is kept: `created_at` orders the branch against a trunk added
+    # from the page, so a decision that reset it would cut the branch off that trunk.
+    rewritten = {"inherits_trunk_access", "version", "updated_at"}
+    assert {k: v for k, v in after.items() if k not in rewritten} == {
+        k: v for k, v in before.items() if k not in rewritten
+    }
+    assert after["inherits_trunk_access"] == inheritance.YES
     assert (await _read(repo, org, ns)).inherits_trunk_access is True
     # A second decision finds no undecided row and writes nothing.
     assert not await _decide(repo, org, ns, inheritance.NO)

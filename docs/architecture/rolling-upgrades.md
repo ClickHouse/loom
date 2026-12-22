@@ -14074,11 +14074,10 @@ in ClickHouse as before.
      update of named columns), so a value N stored survives them; a branch N-1 adds reads
      2, and N decides it. Under the Postgres authority only the head is read for the
      column: an N-1 mirror sender delivers a row without it, so the ClickHouse mirror holds
-     2 for that row until its next delivery. N lists a repository's trunk first among its
-     entries (`repo_members`), where N-1 lists the first by namespace of its entries on
-     `master` and `main`: for a repository with an operator entry and a page entry on
-     those branches whose page entry's namespace comes first, N retires the documents the
-     page entry holds and N-1 writes them again until it stops. A rollback to N-1 turns
+     2 for that row until its next delivery. A pass of the decider writes at most 32
+     decisions, so a branch can still be undecided once the fleet runs N; it takes its
+     trunk's readers when N decides it 1, and the upgrade steps wait for `code.repos` to
+     list none `undecided` before the last N-1 process stops. A rollback to N-1 turns
      inheritance off at each N process's next registry read, which is narrower, and the
      stored values apply again at the next upgrade ([branch inheritance](branch-inheritance.md)).
      `tests/unit/test_inheritance_decide.py`, `tests/unit/test_branch_inheritance_directory.py`

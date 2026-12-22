@@ -73,8 +73,6 @@ def test_a_restricted_namespace_is_never_suggested_to_an_outsider(
             classification="standard",
             repo="ClickHouse/ClickHouse",
             git_branch="master",
-            trunk=False,
-            source="config",
         ),
         SimpleNamespace(
             org="clickhouse",
@@ -82,8 +80,6 @@ def test_a_restricted_namespace_is_never_suggested_to_an_outsider(
             classification="restricted",
             repo="ClickHouse/secret",
             git_branch="main",
-            trunk=False,
-            source="config",
         ),
     ]
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: repos)
@@ -309,8 +305,6 @@ def _index(namespace: str, classification: str = "standard") -> SimpleNamespace:
         classification=classification,
         repo="acme/app",
         git_branch=namespace.rsplit("-", 1)[-1],
-        trunk=False,
-        source="config",
     )
 
 

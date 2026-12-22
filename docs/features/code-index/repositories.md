@@ -952,11 +952,13 @@ and survives restarts. `code.refresh` (writer) and the admin ops always need a g
 
 ### Branches take their trunk's readers
 
-A branch is read by whoever reads its repository's trunk: an operator entry with
-`"trunk": true`, else the entry on `master` or `main`, where an operator's entry wins over
-one added from the page, and of those added from the page the first wins. A repository
-with two entries marked `trunk`, or two operator entries on `master` and `main`, has no
-trunk, and `code.repos` lists its branches with `inheritance_blocked_by: several_trunks`.
+A branch is read by whoever reads its repository's trunk. A repository with operator
+entries takes its trunk only from them: the entry with `"trunk": true`, else the operator's
+entry on `master` or `main`; with neither, it has no trunk, whatever was added from the
+page. A repository added from the page takes its entry on `master` or `main` registered
+first. A repository with two entries marked `trunk`, two operator entries on `master` and
+`main`, or two page entries on those branches registered in the same second has no trunk,
+and `code.repos` lists its branches with `inheritance_blocked_by: several_trunks`.
 A branch added before a trunk added from the page takes none of that trunk's readers
 (`newer_trunk`). A grant on the trunk, a token claim that names it, a join, an
 org-readable entry and a delegated read within its ceiling all read the branch too, with
@@ -967,7 +969,8 @@ there.
 
 - `code.repo.add_branch` takes `inherits_trunk_access`, true by default. Send false to
   keep the new branch's readers its own from creation. On a repository with no trunk yet,
-  true leaves the branch undecided until a trunk is added.
+  and from a branch added before its trunk, true leaves the branch undecided, and the
+  same rule as for a branch registered before the upgrade decides it.
 - An operator entry takes `"inherits_trunk_access": true` or `false`. An entry that
   leaves it out takes its trunk's readers unless it is restricted or its join rule is
   stricter.

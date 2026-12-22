@@ -262,11 +262,12 @@ class CodeRepoSummary(ProjectedRow):
     inheritance: Literal["", "inherits", "from_upgrade", "off"] = ""
     # Why a branch with `inheritance` `off` keeps its own readers: `field` (its value is
     # false: set so, or, for a restricted operator entry that sets none, the rule's),
-    # `undecided` (decided at the next registry refresh), `classification` (classified
-    # otherwise than its trunk), `join_policy` (a stricter join rule than its trunk's),
-    # `unknown` (a classification or join rule could not be read), `several_trunks` (more
-    # than one entry could be the repository's trunk, so it has none), `newer_trunk` (the
-    # trunk was added from the page after this branch, so it never takes its readers).
+    # `undecided` (waits for the code-repos refresher to decide it), `classification`
+    # (classified otherwise than its trunk), `join_policy` (a stricter join rule than its
+    # trunk's), `unknown` (a classification or join rule could not be read),
+    # `several_trunks` (more than one entry could be the repository's trunk, so it has
+    # none), `newer_trunk` (the trunk was added from the page after this branch, so it
+    # never takes its readers).
     inheritance_blocked_by: Literal[
         "",
         "field",
@@ -467,8 +468,9 @@ class CodeRepoAddBranchInput(BaseModel):
     branch: str
     # Whether the new branch takes its trunk's readers (it must also be classified as the
     # trunk is, with a join rule no stricter); false closes the new branch to the trunk's
-    # readers from creation. True on a repository with no trunk yet stores the branch
-    # undecided, decided by the rule once a trunk is added.
+    # readers from creation. True stores the branch undecided, decided by the rule against
+    # the trunk, on a repository with no trunk yet and from a branch registered before its
+    # trunk (`newer_trunk`), whose readers that branch never takes.
     inherits_trunk_access: bool = True
 
 

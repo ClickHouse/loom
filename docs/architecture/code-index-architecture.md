@@ -151,11 +151,10 @@ what a block held once it has ended. A lookup outside a block derives them each 
 The entries of one org whose `repo` spells the same repository, whatever remote each
 fetches it from, are the repository's members, and `repo_members(org, repo)` in
 `code/domain/index/repos.py` is the one place that lists them. They come in the
-Repositories page's branch order: the trunk whose readers the branches take first
-([branch inheritance](branch-inheritance.md#the-trunk)), else `master` or `main`, then
-release branches newest first, then the rest by name. The first is the repository's trunk,
-and its namespace is the repository's documents namespace, so every branch reads one set
-of documents under the repository's own access rules.
+Repositories page's branch order: `master` or `main` first, then release branches newest
+first, then the rest by name. The first is the repository's trunk, and its namespace is
+the repository's documents namespace, so every branch reads one set of documents under
+the repository's own access rules.
 
 A request names a branch as `<repository or namespace>@<branch>` in `namespace`
 (`namespace_resolve.resolve_branch`, run by the HTTP and MCP admission sequences alike).
