@@ -13,7 +13,6 @@ that cannot be told holds no namespace (docs/features/credentials.md).
 from __future__ import annotations
 
 import base64
-import binascii
 import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
@@ -21,6 +20,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal
 
+from server.core.admission import parse_json
 from server.core.datetimes import as_aware_utc
 from server.core.sealed_columns import CredentialKind, OwnerScope, SealedColumn
 from server.core.secrets_at_rest import sealed_at
@@ -244,11 +244,21 @@ def encode_cursor(c: Cursor) -> str:
     return base64.urlsafe_b64encode(body.encode("utf-8")).decode("ascii").rstrip("=")
 
 
-def decode_cursor(text: str) -> Cursor:
-    """The cursor `encode_cursor` wrote; ValueError for any other text."""
+def cursor_json(text: str) -> bytes:
+    """The JSON a cursor's base64 holds, for its parsed size to be reserved before
+    `decode_cursor` parses it; ValueError for text that is not base64."""
     try:
-        raw = json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)))
-    except (binascii.Error, ValueError, UnicodeDecodeError) as e:
+        return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    except ValueError as e:  # binascii.Error, or a character past ASCII
+        raise ValueError("not a cursor") from e
+
+
+def decode_cursor(body: bytes) -> Cursor:
+    """The cursor `encode_cursor` wrote, from the JSON `cursor_json` read; ValueError for
+    any other, JSON nested too deeply to parse included."""
+    try:
+        raw = parse_json(body)
+    except ValueError as e:  # not JSON, not UTF-8, or nested too deeply
         raise ValueError("not a cursor") from e
     if not isinstance(raw, dict):
         raise ValueError("not a cursor")

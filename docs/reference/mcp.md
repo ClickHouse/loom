@@ -562,15 +562,15 @@ summary beside the lean result. `Operation.mcp_tool` names it, so no second
 [unified search](../features/unified-search.md#searchquery-over-http-and-the-sdks).
 
 `loom_search` passes a document search its query, `top_k`, `tags`, `tags_every`,
-`exclude_tags`, `namespace_scope`, `include_turns`, `since` and `until`
+`exclude_tags`, `namespace_scope`, `include_turns`, `since`, `until`, `uri_prefix`,
+`formats` and `block_types`
 ([a date window](../features/unified-search.md#a-date-window),
 [tag filters](../features/unified-search.md#tag-filters)). No listing names
-`namespace_scope` or `include_turns`, a toolset with a `coding` part and no `context`
-part does not list `since` and `until`, and one with a `coding` or `tasks` part does not
-list `tags_every` and `exclude_tags`; a call that sends any of them is served. Passages filtered by a
-document's folder, format or block type come from `knowledge.search`, called by name
-through `loom_op` on a curated listing; a listing without `tags_every` sends documents
-carrying every one of several tags there too.
+`namespace_scope`, `include_turns`, `uri_prefix`, `formats` or `block_types`, a toolset
+with a `coding` part and no `context` part does not list `since` and `until`, and one
+with a `coding` or `tasks` part does not list `tags_every` and `exclude_tags`; a call
+that sends any of them is served. `knowledge.search`, called by name through `loom_op`
+on a curated listing, takes the same document filters.
 
 `live_deadline_ms` gives `live` its time
 ([live connected sources](../features/unified-search.md#live-connected-sources)). A toolset

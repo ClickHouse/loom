@@ -14672,6 +14672,22 @@ in ClickHouse as before.
      leaves nothing behind. `tests/unit/test_mcp_context_toolset.py` checks N's side;
      the mixed-version gate does not check this rule.
 
+652. **A document read from its source now** (no migration; wire change). N's
+     `knowledge.get` takes `fresh`, and each document it serves then answers `fresh` or
+     `fresh_unavailable` beside its stored copy. N-1 serves the copy alone and names
+     `fresh` in `ignored_args`, and the Python and TypeScript SDKs raise their
+     not-applied error on such an answer (`fresh` is in `APPLIED_FIELDS`), as
+     `loom docs cat --fresh` does. The `cut.next` of a read of several documents carries
+     `fresh` for the deferred ones, so a continuation an N-1 replica answers serves them
+     without it and names it the same way; a page's `cut.next` carries no `fresh`, as
+     only the first page reads the source. Nothing is stored: a source read writes the
+     broker's `live.leg` audit row, which N-1 already reads, and no new row shape.
+     `knowledge_fetch_fresh_max_items` starts at 10 and bounds only N's calls.
+     `tests/unit/test_knowledge_get_fresh.py` checks N's side, and the mixed-version
+     gate checks that this build answers `no_binding` for a document an agent added and
+     that a base build names the field, over HTTP and the MCP fetch tool
+     (`fetch_fresh_across`).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -14707,6 +14723,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the order named, and a base build without `items` refuses it with 422 because it
   needs `source_uri` (`fetch_items_across`, rule 650; a base build with `items` answers
   as this build does);
+- this build answers a `knowledge.get` with `fresh` of a document an agent added with
+  its text and `fresh_unavailable: no_binding`, over HTTP and the MCP fetch tool, and a
+  base build without `fresh` serves the text and names the field in `ignored_args` on
+  both (`fetch_fresh_across`, rule 652);
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is not
   live are stored by neither on a build that knows `expected_revision`, which answers
   `conflict`; a base build that does not names the field in `ignored_args` on the upsert
