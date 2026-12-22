@@ -376,8 +376,9 @@ role); anyone else reads `null`. The Python SDK's `knowledge.get(include_turns=T
 A read serves each participant once (`document_reads._fit_page`). Its first page, a call
 with no `turns_cursor` and no `reply_offset` past 0, serves them from the first. Past the
 reply budget a page holds as many as fit beside a page of text
-(`fetch_page.PAGE_MIN_CHARS`), and its `cut.next` names how many the pages so far served
-in `reply_participant_offset` beside the `reply_offset` its text reads on from. That
+(`fetch_page.PAGE_MIN_CHARS`), or alone when `fields` leave `content` out, and its
+`cut.next` names how many the pages so far served in `reply_participant_offset` beside the
+`reply_offset` its text reads on from. That
 offset is past 0 unless the span asked for is empty: an empty text, `chars` whose `end` is
 its `start` or whose `start` is at or past the text's end, or `lines` past the last line.
 The participant offset alone then marks the page as one that continues the read
@@ -387,9 +388,9 @@ participants as fit with no room kept for text, and each page after it reads on 
 span's end with the next of them. One whose `fields` leave `discussion` out serves none,
 and its pages are planned as a document's. Every later page, and every page of turns read
 by `turns_cursor`, serves none, and each page counts them in `participant_count`. A budget
-with no room for the longest participant left beside a page of text is refused with the
-least budget that has room for both, so a walk at a budget that served a page is not
-refused for a participant later.
+with no room for the longest participant left beside a page of text, or alone when
+`fields` leave `content` out, is refused with the least budget that has room for it, so a
+walk at a budget that served a page is not refused for a participant later.
 
 ## Hits
 

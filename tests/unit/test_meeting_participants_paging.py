@@ -162,10 +162,13 @@ def test_a_read_of_an_empty_span_continues_by_its_participant_offset(
     assert [s["complete"] for s in sent] == [False] * (len(sent) - 1) + [text == ""]
 
 
-def _admin_read(monkeypatch: pytest.MonkeyPatch, text: str, count: int) -> list[Participant]:
+def _admin_read(
+    monkeypatch: pytest.MonkeyPatch, text: str, count: int, *, topic: str = "Standup"
+) -> list[Participant]:
     """`knowledge.get` of `_MEETING` reads a transcript copied from outside Loom whose turn
-    map holds `count` participants with emails, for a caller with the admin role on its
-    namespace, its marks, drafts and rules read as none. The participants."""
+    map holds `count` participants with emails and `topic`, the document's title too, for a
+    caller with the admin role on its namespace, its marks, drafts and rules read as none.
+    The participants."""
     people = [
         Participant(
             name=f"Participant {n}", email=f"participant.{n}@north-gate.example.com", store_id=""
@@ -179,7 +182,7 @@ def _admin_read(monkeypatch: pytest.MonkeyPatch, text: str, count: int) -> list[
         time_precision="turn",
         recording_start=None,
         recording_link="",
-        topic="Standup",
+        topic=topic,
         participants=tuple(people),
         turns=(),
         low_confidence=(),
@@ -191,7 +194,7 @@ def _admin_read(monkeypatch: pytest.MonkeyPatch, text: str, count: int) -> list[
         source_uri=_MEETING,
         doc_id="22222222-2222-4222-8222-222222222222",
         content=text,
-        title="Standup",
+        title=topic,
         metadata='{"ingested_format": "transcript"}',
         version=1,
         revision=1,
@@ -220,6 +223,38 @@ def test_an_admin_s_read_of_the_most_participants_with_their_emails_is_walked_to
     assert people == [{"name": p.name, "email": p.email} for p in held]
     assert _served(pages)[1] == text
     assert sum(bool(_served([page])[0]) for page in pages) > 2
+
+
+def test_an_admin_s_read_of_the_discussion_alone_is_measured_no_shorter_than_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`fields: ["discussion"]` over MCP of a meeting with no topic or title, for an admin:
+    no field of a page's skeleton is fenced, but each page sends fenced participants and so
+    the line that says what the fences mean. Each page's measure, the skeleton's
+    (`_without_text`) and that of the participants it holds (`_participant_chars`), is
+    never below what the page sends, and the walk serves each participant with its email
+    once. Measured without that line, the first page's measure was below what it sent."""
+    held = _admin_read(monkeypatch, "", MAX_PARTICIPANTS, topic="")
+    skeletons: list[int] = []
+    costs: list[list[int]] = []
+    without, participant_chars = document_reads._without_text, document_reads._participant_chars
+
+    def measured_skeleton(*args: Any, **kwargs: Any) -> int:
+        skeletons.append(without(*args, **kwargs))
+        return skeletons[-1]
+
+    def measured_people(*args: Any, **kwargs: Any) -> list[int]:
+        costs.append(participant_chars(*args, **kwargs))
+        return costs[-1]
+
+    monkeypatch.setattr(document_reads, "_without_text", measured_skeleton)
+    monkeypatch.setattr(document_reads, "_participant_chars", measured_people)
+    pages = _walk(_claude_code(monkeypatch), {**_ASKED, "fields": ["discussion"]})
+    assert len(pages) > 2 and len(skeletons) == len(costs) == len(pages)
+    for page, skeleton, cost in zip(pages, skeletons, costs, strict=True):
+        kept = len(page["structuredContent"]["discussion"]["participants"])
+        assert skeleton + sum(cost[:kept]) >= _sent_size(page)
+    assert _served(pages)[0] == [{"name": p.name, "email": p.email} for p in held]
 
 
 def test_an_admin_s_read_over_http_with_no_budget_serves_the_meeting_whole(
@@ -407,8 +442,9 @@ def _long_named(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
 
 def test_a_page_that_sends_no_text_keeps_no_room_for_it(monkeypatch: pytest.MonkeyPatch) -> None:
     """A page whose `fields` leave `content` out fills the room the rest of the reply leaves
-    with participants and covers the rest of the span; a page that sends its text keeps a
-    page of it (`PAGE_MIN_CHARS`) out of that room."""
+    with participants, 8 of 10 at 100 characters each in 850, and covers the rest of the
+    span; a page that sends its text keeps a page of it (`PAGE_MIN_CHARS`) out of that
+    room, so it holds 5. Served whole, the first page held all 10."""
     people = [DiscussionParticipant(name=name) for name in _names(10)]
     output = KnowledgeGetOutput(
         found=True,
@@ -419,7 +455,7 @@ def test_a_page_that_sends_no_text_keeps_no_room_for_it(monkeypatch: pytest.Monk
     )
     monkeypatch.setattr(document_reads, "_without_text", lambda *_a, **_k: 1_000)
     monkeypatch.setattr(document_reads, "_participant_chars", lambda _o, sent, **_k: [100] * 10)
-    budget = ReplyBudget(1_000 + PAGE_MARGIN_CHARS + 1_000, "call")  # room for all ten
+    budget = ReplyBudget(1_000 + PAGE_MARGIN_CHARS + 850, "call")  # room for eight
     asked = KnowledgeGetInput.model_validate({"org": "acme", **_ASKED})
     text = _meeting_text(100)
     req = fetch_page.PageRequest(0, len(text))
@@ -429,9 +465,9 @@ def test_a_page_that_sends_no_text_keeps_no_room_for_it(monkeypatch: pytest.Monk
         page, kept = document_reads._planned(text, req, budget, output, asked, people)
         return page.end, kept
 
-    assert planned(frozenset({"discussion"})) == (len(text), 10)
+    assert planned(frozenset({"discussion"})) == (len(text), 8)
     end, kept = planned(None)
-    assert end < len(text) and kept == (1_000 - PAGE_MIN_CHARS) // 100
+    assert end < len(text) and kept == (850 - PAGE_MIN_CHARS) // 100 == 5
 
 
 def test_a_budget_short_of_the_longest_participant_left_names_one_a_walk_ends_at(

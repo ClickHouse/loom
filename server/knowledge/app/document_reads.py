@@ -1645,9 +1645,9 @@ def _fit_page(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
     (`_page_participants`), as many as fit beside a page of text. With no budget the page
     is the rest of the span and holds every participant left; with `fields` that leave
     `content` out it is the rest of the span too, and holds the participants left that
-    fit. An answer with no text is left as it is. Raises
-    `ReplyBudgetTooSmallError` when the budget leaves no room for the text, or for the
-    longest participant left beside it."""
+    fit. An answer with no text is left as it is. Raises `ReplyBudgetTooSmallError` when
+    the budget leaves no room for the text, or for the longest participant left beside
+    it."""
     served = output._served
     if served is None:
         return
@@ -1721,15 +1721,15 @@ def _planned(
 ) -> tuple[fetch_page.Page, int]:
     """The page of `req` in `text` that `budget` leaves room for once every other field of
     `output` is measured, and how many of `people`, the participants the page may serve,
-    it holds: as many as fit beside a page of text (`fetch_page.PAGE_MIN_CHARS`), so a page
-    that reads on starts past the first page's text, as a continuation does, unless the
-    span is empty, where its participant offset tells it from a first page
-    (`read_envelope.continues`). With no budget, the rest of the span and every one of
-    them. With none of the text sent (`fields` without `content`), the rest of the span
-    and as many as fit with no text set aside: each page after it reads on from the
+    it holds: as many as fit beside a page of text (`fetch_page.PAGE_MIN_CHARS`), or alone
+    when `fields` leave `content` out, so a page that reads on starts past the first
+    page's text, as a continuation does, unless the span is empty, where its participant
+    offset tells it from a first page (`read_envelope.continues`). With no budget, the
+    rest of the span and every one of them. With none of the text sent, the rest of the
+    span and as many as fit with no text set aside: each page after it reads on from the
     span's end, so it holds no text and the next of them. A budget with no room for the
-    longest participant left beside that text is refused, so a walk at a budget that
-    served a page is not refused for a participant later. The refusal names the least
+    longest participant left beside that text, or alone, is refused, so a walk at a
+    budget that served a page is not refused for a participant later. The refusal names the least
     budget with room for both and, as a refusal of a page of text alone does, a page of
     text more (`_page_refused`), which covers the call's own `reply_chars` a retry adds to
     the page's `cut.next`."""
@@ -1738,7 +1738,7 @@ def _planned(
         return fetch_page.plan_page(text, req, None), len(people)
     assert budget.bound_by is not None  # a budget that holds chars names what set it
     fenced = budget.fences_copied_text
-    without = _without_text(output, input, req, fenced=fenced)
+    without = _without_text(output, input, req, people, fenced=fenced)
     room = budget.chars - without - fetch_page.PAGE_MARGIN_CHARS
     text_min = fetch_page.PAGE_MIN_CHARS if texted else 0  # what the page's text keeps
     kept = 0
@@ -1829,6 +1829,7 @@ def _without_text(
     output: KnowledgeGetOutput,
     input: KnowledgeGetInput,
     req: fetch_page.PageRequest,
+    people: Sequence[DiscussionParticipant],
     *,
     fenced: bool,
 ) -> int:
@@ -1838,7 +1839,8 @@ def _without_text(
     the transport sends it `fenced` (`ReplyBudget.fences_copied_text`, MCP), a document
     copied from outside Loom is measured as the reply fences it
     (`prompt_fence.fence_untrusted`): its fields fenced, the fence its text sits in, and
-    the line before the text block that says what the markers mean."""
+    the line before the text block that says what the markers mean, which a page sends
+    when it fences any field, one of `people`, the participants it may send, included."""
     total = output.body_total or 0
     lines = max(output.line_count or 0, 1)
     served = output._served
@@ -1875,8 +1877,14 @@ def _without_text(
     sent, note = skeleton.model_dump(mode="json"), 0
     if fenced:
         nonce = prompt_fence.new_nonce()  # a fence is as long under any nonce
-        sent, count = prompt_fence.fence_untrusted(sent, nonce)
-        note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0
+        sent, fences = prompt_fence.fence_untrusted(sent, nonce)
+        if not fences and found is not None and people:
+            # The skeleton holds no participant, and the page fences the ones it sends.
+            one = skeleton.model_copy(
+                update={"discussion": found.model_copy(update={"participants": [people[0]]})}
+            )
+            fences = prompt_fence.fence_untrusted(one.model_dump(mode="json"), nonce)[1]
+        note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if fences else 0
     # A reply that sends no `content` sends no stand-in to take back.
     stand_in = len(_TEXT_STAND_IN) if _sends(output, "content") else 0
     return units.reply_chars(sent) - stand_in + note
