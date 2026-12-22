@@ -35,7 +35,8 @@ from server.code.app.index.ingest_headers import forget_header
 from server.code.app.index.ingest_parse import (
     _facets_ride_symbols,
     _statement_records_on,
-    parse_for_ingest,
+    parse_timed_out,
+    parse_with_outcome,
 )
 from server.code.app.index.ingest_reconcile import (
     _maybe_write_call_guards,
@@ -163,11 +164,11 @@ async def ingest_file(
     callee_stoplist: frozenset[str] = frozenset(),
     stages: frozenset[str] | None = None,
     live_content_hash: str = "",
-    parsed: tuple[ParsedFile | None, str] | None = None,
+    parsed: tuple[ParsedFile | None, str, bool] | None = None,
 ) -> FileIngestStats:
     """Ingest one file at one commit: chunks (+embeddings), treesitter symbols,
     name-resolved edges; tombstone rows that disappeared. `parsed` is the `(ParsedFile,
-    error)` a round's `parse_for_round` already produced for this source, so a batched
+    error, ran)` a round's `parse_for_round` already produced for this source, so a batched
     file is parsed once.
 
     `stages` is a heal's scope: the stages whose extractor stamp moved since the
@@ -193,7 +194,8 @@ async def ingest_file(
     only the name table it resolves against, so chunks, symbols and the file row are
     left alone (no reads, no embedding, no description) and just edges + declined sites
     are re-derived and key-diffed. A file whose parse degrades in this mode writes
-    nothing: a parser fault must not retire edges the last full ingest derived."""
+    nothing: a parser fault must not retire edges the last full ingest derived. It is
+    `skipped` unless its parse timed out or could not run, which a later parse may change."""
     stats = FileIngestStats(path=path, edges_only=edges_only)
     rules = denylist if denylist is not None else default_denylist()
     refused, declared_only = await _refused(
@@ -210,15 +212,15 @@ async def ingest_file(
     if refused:
         return stats
 
-    pf, stats.error = (
-        parsed if parsed is not None else await asyncio.to_thread(parse_for_ingest, path, source)
+    pf, stats.error, ran = (
+        parsed if parsed is not None else await asyncio.to_thread(parse_with_outcome, path, source)
     )
     if pf is None:
         stats.skipped = True
         return stats
     if edges_only:
         if stats.error:
-            stats.skipped = True
+            stats.skipped = ran and not parse_timed_out(stats.error)
             return stats
         await _reconcile_edges_and_misses(repo, org, ns, pf, path, commit_sha, stats)
         return stats

@@ -18,6 +18,7 @@ import pytest
 
 from server.code.app.index import bootstrap as bs
 from server.code.app.index import edge_pass
+from server.code.domain.extract.bounded_parse import LockGaveUp, ParseTimeout
 from server.core.ch import sequential_reads_active
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
@@ -479,6 +480,56 @@ def test_a_parse_the_edge_pass_declines_is_neither_tried_again_nor_reported(
     progress = asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40))
     assert sorted(tried) == ["a.cpp", "b.cpp"]
     assert progress.get("edge_errors", 0) == 0
+    assert progress["stage"] == "ready"
+
+
+def _parse_fails(monkeypatch: pytest.MonkeyPatch, error: BaseException) -> None:
+    """Every parse `ingest_file` makes raises `error`."""
+    from server.code.app.index import ingest_parse
+
+    def parse(path: str, source: bytes) -> Any:
+        raise error
+
+    monkeypatch.setattr(ingest_parse, "_parser_for", lambda path, lang: parse)
+
+
+def _not_ran(e: BaseException) -> BaseException:
+    e.ran = False  # type: ignore[attr-defined]
+    return e
+
+
+_PARSES_THAT_MAY_PASS = [
+    pytest.param(lambda: ParseTimeout("parse ran past 1 CPU seconds"), id="timeout"),
+    pytest.param(lambda: LockGaveUp("the wait for the lock ran out"), id="lock"),
+    pytest.param(lambda: _not_ran(RuntimeError("the parse process failed")), id="not-ran"),
+]
+
+
+@pytest.mark.parametrize("error", _PARSES_THAT_MAY_PASS)
+def test_an_edge_pass_parse_that_timed_out_or_did_not_run_is_tried_again_then_reported(
+    monkeypatch: pytest.MonkeyPatch, error: Any
+) -> None:
+    """The index phase parsed the file; a later parse may pass where the edge pass's
+    did not, so the file is retried and counted rather than kept with its old edges."""
+    from server.code.app.index import ingest as ing
+
+    real = ing.ingest_file
+    _wire(monkeypatch, ["a.cpp", "b.cpp"], _Real())
+    _parse_fails(monkeypatch, error())
+    tried: list[str] = []
+
+    async def ingest_file(repo: Any, o: str, n: str, *, path: str, **kw: Any) -> Any:
+        tried.append(path)
+        if path == "a.cpp" and kw.get("edges_only"):
+            return await real(repo, o, n, path=path, **kw)
+        return SimpleNamespace(error="", skipped=False)
+
+    monkeypatch.setattr(ing, "ingest_file", ingest_file)
+    repo = _Repo()
+    repo.state[bs.CURSOR_KEY] = "2"
+    progress = asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40))
+    assert sorted(tried) == ["a.cpp", "a.cpp", "b.cpp"]
+    assert progress["edge_errors"] == 1
     assert progress["stage"] == "ready"
 
 

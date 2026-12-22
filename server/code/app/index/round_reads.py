@@ -405,7 +405,7 @@ class RoundReads:
             return
         contract_paths = [
             p
-            for p, (pf, _) in self.parsed.items()
+            for p, (pf, *_) in self.parsed.items()
             if pf is not None and is_contract_path(p, pf.lang)
         ]
         if contract_paths:

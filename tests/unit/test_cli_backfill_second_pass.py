@@ -14,6 +14,7 @@ import pytest
 
 from server.cli import code_backfill
 from server.cli.code_backfill import edge_pass_owed
+from server.code.domain.extract.bounded_parse import LockGaveUp, ParseTimeout
 from server.code.store.index.repair_evidence import RetiredRow, capture_written_rows
 from tests.unit.code_fixtures import free_leases, repo_config
 
@@ -146,6 +147,51 @@ async def test_a_parse_the_edges_only_ingest_declined_is_not_an_error(
     await run.edge_one(argparse.Namespace(parsed={}), "a.py", b"x = (")
     assert (run.edges["errors"], run.edges["files"], run.edges["edges"]) == (0, 1, 0)
     assert code_backfill.backfill_index_exit_code(1, run.edges["errors"]) == 0
+
+
+def _not_ran(e: BaseException) -> BaseException:
+    e.ran = False  # type: ignore[attr-defined]
+    return e
+
+
+@pytest.mark.parametrize(
+    ("error", "errors"),
+    [
+        pytest.param(lambda: ParseTimeout("parse ran past 1 CPU seconds"), 1, id="timeout"),
+        pytest.param(lambda: LockGaveUp("the wait for the lock ran out"), 1, id="lock"),
+        pytest.param(lambda: _not_ran(RuntimeError("the parse process failed")), 1, id="not-ran"),
+        pytest.param(lambda: ValueError("grammar failed"), 0, id="ran"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_edges_only_parse_that_timed_out_or_did_not_run_is_an_error(
+    monkeypatch: pytest.MonkeyPatch, error: Any, errors: int
+) -> None:
+    """A parse that timed out or could not run may pass on a later run: the file counts
+    as an error, so the run's exit code says its edges were not resolved. One that ran
+    and failed fails the same way again, and is skipped."""
+    from server.code.app.index import ingest_parse
+
+    def parse(path: str, source: bytes) -> Any:
+        raise error()
+
+    monkeypatch.setattr(ingest_parse, "_parser_for", lambda path, lang: parse)
+    repo = _Store()
+    run = code_backfill._Run(
+        repo,
+        repo_config(),
+        argparse.Namespace(paths_file=""),
+        "o",
+        "n",
+        "f" * 40,
+        "model",
+        None,
+        None,
+        asyncio.Semaphore(1),
+    )
+    await run.edge_one(argparse.Namespace(parsed={}), "a.py", b"x = 1\n")
+    assert (run.edges["errors"], run.edges["files"]) == (errors, 1 - errors)
+    assert code_backfill.backfill_index_exit_code(1, run.edges["errors"]) == errors
 
 
 @pytest.mark.parametrize("held", ["", "model calls are held"])
