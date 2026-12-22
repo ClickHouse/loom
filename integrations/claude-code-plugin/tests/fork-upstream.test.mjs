@@ -965,8 +965,8 @@ test("a remote git reads otherwise than the lookup would names no host and is no
     assert.equal(remoteAt(url), "", JSON.stringify(url));
     assert.deepEqual(await lookup(url), [[], 0, false], JSON.stringify(url));
   }
-  // A login with no `:`, a login with a `:` before a host in brackets and a
-  // port with no sign are read.
+  // A login with no `:`, a login with a `:` before a host in brackets, a port
+  // with no sign and a URL with no login are read.
   for (const [url, at] of [
     ["ci.bot@git.example:acme/api.git", "git.example/acme/api"],
     ["ci:made-up@[2001:db8::1]:acme/api.git", "[2001:db8::1]/acme/api"],

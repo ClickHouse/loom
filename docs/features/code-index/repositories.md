@@ -1354,8 +1354,7 @@ either case), names no repository: git reads the host of a remote by those chara
 That text is, in a URL whose scheme is not `http` or `https`, the user info cut from it
 and the login the reduction drops after it: a run with no `/` up to an `@`, then, after
 any `/` that follows, the text up to the last `@` before the next `/`. In a remote with
-no scheme, or with a scheme name that starts with a digit or a `+`, it is the text up to
-the last `@` that stands before its first `/`
+no scheme it is the text up to the last `@` that stands before its first `/`
 (`ssh://ci%2Fteam@git.example/acme/api.git`, `[2001:db8::1]@git.example:acme/api.git`).
 In such a checkout, pass `--repo`, or write the remote without that text. A
 remote-helper prefix (`<helper>::`) is no part of the reduction, so
