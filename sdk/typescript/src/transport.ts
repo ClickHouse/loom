@@ -131,9 +131,11 @@ export interface TransportOptions {
   onBehalfOf?: string;
   /**
    * Who will read every answer (`group:<id>`, `everyone`, `public` or `user:<person>`), sent as
-   * `X-Loom-Audience` with every request: a content read serves only what both the caller and the
-   * audience may read and echoes it, which the not-applied check requires; any other call ignores
-   * it. `LoomClient` and `Agent` default it to `LOOM_AUDIENCE`; blank sends none.
+   * `X-Loom-Audience` with every op call and the assistant's chat: a content read serves only what
+   * both the caller and the audience may read and echoes it, which the not-applied check requires;
+   * any other op ignores it. The routes `get` and `postBytes` reach answer no content and refuse the
+   * header, so they are sent none. `LoomClient` and `Agent` default it to `LOOM_AUDIENCE`; blank
+   * sends none.
    */
   audience?: string;
   /**
@@ -669,6 +671,8 @@ export class Transport {
     // Bytes go as they are; any other body is the op's JSON.
     const raw = body instanceof Uint8Array;
     if (raw) headers["Content-Type"] = "application/octet-stream";
+    // A route outside the op registry (`get`, `postBytes`) answers no content and refuses it.
+    if (isGet || raw) delete headers[AUDIENCE_HEADER];
     const payload = isGet ? undefined : raw ? body : JSON.stringify(this.withConsumer(body));
     const url = `${this.baseUrl}/v1/${op}${query ? `?${query}` : ""}`;
     const policy = resolveRetryPolicy(this.retry, opts.retry, `call ${op}`);

@@ -221,6 +221,14 @@ describe("an answer audience", () => {
     expect(await client(N, audience).c.callRaw("search.query", body)).toEqual(N);
   });
 
+  it("is sent to no route outside the op registry, which answers no content", async () => {
+    vi.stubEnv("LOOM_AUDIENCE", "");
+    const { c, sent } = client({ rows: [] }, "group:g");
+    await c.transport.get("me/service_accounts");
+    await c.transport.postBytes("knowledge.upload", { namespace: "docs" }, new Uint8Array([1]));
+    expect(sent).toEqual([undefined, undefined]);
+  });
+
   it("defaults to LOOM_AUDIENCE, which the option overrides", async () => {
     vi.stubEnv("LOOM_AUDIENCE", "everyone");
     const env = client({ ...N, audience: "everyone" });

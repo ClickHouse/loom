@@ -547,8 +547,9 @@ the `X-Loom-Run-Id` header and is refused with a `/path`. `--show-request-id` pr
 `request-id: <id>` on standard error after the answer.
 
 `--audience AUDIENCE` names who will read the answer (`group:<id>`, `everyone`, `public`
-or a person) and sends it as the `X-Loom-Audience` header; without it the command sends
-`LOOM_AUDIENCE` when set. A content read then serves only what both the caller and the
+or a person) and sends it as the `X-Loom-Audience` header to an op or to
+`GET /v1/knowledge.download`, the routes that keep an answer to it; without it the command
+sends `LOOM_AUDIENCE` when set. A content read then serves only what both the caller and the
 audience may read, and an answer that does not echo the audience was served for the
 caller alone: the command prints `loom call: not applied by this server: audience; try
 again after the upgrade` and exits 1

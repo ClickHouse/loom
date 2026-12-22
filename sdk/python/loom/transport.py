@@ -45,7 +45,12 @@ import httpx
 
 from loom._address import not_sendable, path_shown, sendable, server_shown
 from loom._logging import is_header_name, logger, redact_headers, redact_secret
-from loom._not_applied import AUDIENCE_HEADER, check_applied, check_download_audience
+from loom._not_applied import (
+    AUDIENCE_HEADER,
+    DOWNLOAD_ROUTE,
+    check_applied,
+    check_download_audience,
+)
 from loom._protected_stream import protect_event_stream
 from loom._version import __version__
 from loom.credentials import (
@@ -640,9 +645,11 @@ class Transport:
     promise; a capsule without the option sends no declaration.
 
     `audience` names who will read every answer (`group:<id>`, `everyone`, `public` or
-    `user:<person>`), sent as `X-Loom-Audience` with every request: a content read serves
-    only what both the caller and the audience may read and echoes it, which the
-    not-applied check requires, and any other call ignores it. '' sends none.
+    `user:<person>`), sent as `X-Loom-Audience` with every op call, the download and the
+    assistant's chat: a content read serves only what both the caller and the audience may
+    read and echoes it, which the not-applied check requires, and any other op ignores it.
+    The other routes outside the op registry answer no content and refuse the header, so
+    `request` sends it to none of them. '' sends none.
     """
 
     # Cap a single pre-flight sleep so a long Reset can't stall a caller forever.
@@ -724,7 +731,8 @@ class Transport:
             # carry the declaration.
             defaults[SESSION_PROTECTION_HEADER] = "v1"
         if self.audience:
-            # A client default too: a download takes the audience as an operation does.
+            # A client default too, so op calls, the download and the assistant's chat
+            # carry it; `request` takes it off every other route.
             defaults[AUDIENCE_HEADER] = self.audience
         self._client = httpx.AsyncClient(
             base_url=self._base_url,
@@ -947,7 +955,8 @@ class Transport:
         is not followed, and `NotAppliedError` for a download sent with an audience
         whose answer does not echo it (`check_download_audience`); returns the response
         for the caller to read. `path` is a path on this server: the credential goes
-        nowhere else."""
+        nowhere else. The audience goes to the download alone: every other such route
+        answers no content and refuses it."""
         require_automatic_allowed(self.session_protection)
         roots = response_roots(self.session_protection)
         automatic = automatic_roots(self.session_protection)
@@ -956,13 +965,17 @@ class Transport:
         headers = {**self._ident_headers, "X-Request-Id": request_id}
         if content is not None:
             headers["Content-Type"] = "application/octet-stream"
+        no_audience = path.partition("?")[0] != DOWNLOAD_ROUTE
         waited_s = 0.0
         while True:
+            request = self._client.build_request(
+                method, path, json=json, params=params, content=content, headers=headers
+            )
+            if no_audience:
+                request.headers.pop(AUDIENCE_HEADER, None)
             try:
                 with automatic_for(automatic), observation_scope(roots):
-                    resp = await self._client.request(
-                        method, path, json=json, params=params, content=content, headers=headers
-                    )
+                    resp = await self._client.send(request)
             except httpx.RequestError as e:
                 raise unreachable_error(self.base_url, e, request_id=request_id) from e
             if not _is_error(resp.status_code):

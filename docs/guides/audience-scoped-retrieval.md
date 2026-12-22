@@ -167,20 +167,22 @@ answer.
 ## Clients that carry the audience
 
 The Python and TypeScript SDKs and the CLI send the audience as the `X-Loom-Audience`
-header on every request and check the echo for you: a content answer that names
+header on every op call and check the echo for you: a content answer that names
 `audience` in `ignored_args`, or that does not echo it, raises `NotAppliedError`
 (`loom call` exits 1), so an answer served for the person alone never reads as one kept
 to the audience. The Ruby, Rust and Go SDKs take no audience option: they check the echo
 the same way for an `audience` field the call sends. A download echoes the audience in
 its `X-Loom-Audience` response header, and the Python SDK and `loom call` check that
-header the same way. An op that answers no content ignores the header.
+header the same way. An op that answers no content ignores the header, and the routes
+outside the op endpoint that answer no content (accounts, admin routes, health, uploads)
+refuse it, so the clients send it to none of them.
 
 | Client         | Names the audience                                                                    |
 | -------------- | ------------------------------------------------------------------------------------- |
 | Python SDK     | `Agent(..., audience="group:support")`, else `LOOM_AUDIENCE`                          |
 | TypeScript SDK | `new LoomClient({ audience: "group:support" })`, else `LOOM_AUDIENCE`                 |
 | CLI            | `loom call` and `loom docs` with `--audience group:support`, else `LOOM_AUDIENCE`     |
-| MCP            | The `audience` argument of a content tool; MCP reads no header                        |
+| MCP            | The `audience` argument of a content tool; MCP refuses the header                     |
 | Raw HTTP       | The `X-Loom-Audience` header, or the op's `audience` field, and the echo checked here |
 
 The listed MCP tool schemas leave `audience` out, so a model does not choose one; the
