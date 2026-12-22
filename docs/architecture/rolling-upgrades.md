@@ -13108,7 +13108,8 @@ in ClickHouse as before.
      N copies the narrowing flags into the bot's tokens as the `bot_flags` claim, only
      when one is set, so an unflagged bot's token is the same on both builds and either
      serves the other's. N serves a grants-only token (`grants_only`) by refusing its
-     content reads as missing namespaces and every other call, and refuses a token with
+     content reads as missing namespaces and every other call, the person erasure's
+     preview and export among them, 403 `grants_only`, and refuses a token with
      any other flag, or one it cannot read, with 503 `AUTH_UNAVAILABLE`
      (`reason: bot_flags_pending`, `Retry-After: 30`) before any read;
      `ops.capabilities.bot_flags` and `/v1/whoami` answer `pending`. N-1 ignores the

@@ -203,12 +203,12 @@ the audience, and reads
 
 A bot whose every answer reaches other people is registered with `require_audience`
 (`loom bot create --require-audience`). Its every call that answers content and names no
-audience is refused 400 `audience_required` before anything is read, a write such as
-`memory.set` included, since its answer carries excerpts of related memories. The watch
-stream, which takes no audience, refuses its token 403 `audience_unsupported`. The
-assistant cannot keep its answer to one yet: `assistant.ask` answers 400
-`audience_required` without an audience and 403 `assistant_audience_unsupported` with
-one, and the chat route answers the 403.
+audience, a write such as `memory.set` included since its answer carries excerpts of
+related memories, is refused 400 `audience_required` before anything is read, unless it
+is grants-only too, which is refused as grants-only first. The watch stream, which takes
+no audience, refuses its token 403 `audience_unsupported`. The assistant cannot keep its
+answer to one yet: `assistant.ask` answers 400 `audience_required` without an audience
+and 403 `assistant_audience_unsupported` with one, and the chat route answers the 403.
 MCP's startup instructions, `loom` prompt, primer resource and `loom_activate` serve the
 bot without its profile. `bots.create` sets the flag once every replica refuses such
 calls; until then it answers 422 naming the migration it waits for.
