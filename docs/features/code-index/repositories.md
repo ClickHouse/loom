@@ -358,15 +358,17 @@ The answer names each branch's namespace. Branches it could not add come back in
 - `scip_extra_producers` and `scip_ts_projects` name further compiler tiers and the
   TypeScript projects of a tree whose root is not one.
 - `org_readable` lets every member of the org read the index; a restricted index is
-  never org-readable. `git_dir` and `scip_checkout_dir` name the mirror and the
-  compiler-tier checkout, absolute and inside the repositories root, in place of the
-  derived ones. A platform admin alone may name any of the three, whatever
+  never org-readable, and an entry written restricted (a taken-back name included) stores
+  it off. A platform admin alone may name it, whatever
   `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` says.
+
+`git_dir` and `scip_checkout_dir` stay fields of `LOOM_CODE_REPOS_JSON` alone: an entry
+added here uses the mirror and checkout directories derived from its org, repository and
+namespace.
 
 `embed_exclude` is a field of the add as well. A branch added with `code.repo.add_branch`
 takes the index's `forge`, `depends_on` and tier fields unless the call names them; it
-takes no `org_readable`, `git_dir` or `scip_checkout_dir` from the index. The other
-branches chosen in one `code.repo.add` share its `git_dir` and name no checkout.
+takes no `org_readable` from the index.
 
 ### Changing a repository's settings
 
@@ -383,8 +385,7 @@ The call takes the entry's account claim, waiting as the other registry writers 
 reads the row under it and writes only that row: if another change still holds the entry
 when the wait ends, it answers busy and nothing changes. The answer lists the fields written and when each applies.
 
-An update does not change the remote, the branch, `git_dir`, `scip_checkout_dir`, the
-paths and excludes, `embed_exclude`, the contrib and ignore-file rules or the embedding
+An update does not change the remote, the branch, the paths and excludes, `embed_exclude`, the contrib and ignore-file rules or the embedding
 model: naming one is refused (`REMOVE_AND_ADD`); remove the repository and add it again.
 An operator's entry is refused (`REPO_FROM_CONFIG`): it changes in the configuration.
 

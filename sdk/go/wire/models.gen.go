@@ -3555,8 +3555,6 @@ type CodeRepoAddBranchInput struct {
 	ScipExtraProducers  Optional[[]string] `json:"scip_extra_producers,omitempty"`
 	ScipTsProjects      Optional[[]string] `json:"scip_ts_projects,omitempty"`
 	OrgReadable         *bool              `json:"org_readable,omitempty"`
-	GitDir              *string            `json:"git_dir,omitempty"`
-	ScipCheckoutDir     *string            `json:"scip_checkout_dir,omitempty"`
 }
 
 // CodeRepoAddBranchOutput is the response from code.repo.add_branch.
@@ -3585,8 +3583,6 @@ type CodeRepoAddInput struct {
 	ScipExtraProducers  *[]string        `json:"scip_extra_producers,omitempty"`
 	ScipTsProjects      *[]string        `json:"scip_ts_projects,omitempty"`
 	OrgReadable         *bool            `json:"org_readable,omitempty"`
-	GitDir              *string          `json:"git_dir,omitempty"`
-	ScipCheckoutDir     *string          `json:"scip_checkout_dir,omitempty"`
 	Branches            *[]string        `json:"branches,omitempty"`
 	Indexer             *string          `json:"indexer,omitempty"`
 	IndexNamespace      *string          `json:"index_namespace,omitempty"`
@@ -4004,8 +4000,6 @@ type CodeRepoUpdateInput struct {
 	ScipTsProjects      Optional[[]string] `json:"scip_ts_projects,omitempty"`
 	Repo                Optional[string]   `json:"repo,omitempty"`
 	Branch              Optional[string]   `json:"branch,omitempty"`
-	GitDir              Optional[string]   `json:"git_dir,omitempty"`
-	ScipCheckoutDir     Optional[string]   `json:"scip_checkout_dir,omitempty"`
 	PathPrefixes        Optional[[]string] `json:"path_prefixes,omitempty"`
 	Exclude             Optional[[]string] `json:"exclude,omitempty"`
 	ExcludeGenerated    Optional[bool]     `json:"exclude_generated,omitempty"`

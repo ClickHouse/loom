@@ -14672,19 +14672,15 @@ in ClickHouse as before.
      leaves nothing behind. `tests/unit/test_mcp_context_toolset.py` checks N's side;
      the mixed-version gate does not check this rule.
 
-652. **Per-repository settings on the registry row** (`344_code_repo_reach_and_paths.sql`
-     for ClickHouse, `149_code_repo_reach_and_paths.sql` for the Postgres head; the op
-     `code.repo.update`). Three columns of `loom.code_repos`, `org_readable`, `git_dir` and
-     `scip_checkout_dir`, are additive: N-1 reads the table by column name, ignores them and
-     copies a row whole, so it keeps what N wrote. N-1 reads an entry as not org-readable
-     (narrower, never wider) and derives both directories. **Named break:** an entry with a
-     `git_dir` or `scip_checkout_dir` of its own is unknown to N-1's mirror sweep, which
-     removes the directory under the repositories root that no derived name gives; N clones
-     it again. Name a directory only once every process runs N. The new parameters of
-     `code.repo.add` and `code.repo.add_branch` are named in N-1's `ignored_args`, and N-1
-     has no `code.repo.update`: an SDK of N calling it on N-1 gets an unknown operation. A
-     rollback keeps the columns and the values. The mixed-version gate does not check this
-     rule.
+652. **Per-repository settings on the registry row** (`344_code_repo_org_readable.sql`
+     for ClickHouse, `149_code_repo_org_readable.sql` for the Postgres head; the op
+     `code.repo.update`). The column `org_readable` of `loom.code_repos` is additive: N-1
+     reads the table by column name, ignores it and copies a row whole, so it keeps what N
+     wrote, and reads every entry as not org-readable (narrower, never wider). The new
+     parameters of `code.repo.add` and `code.repo.add_branch` are named in N-1's
+     `ignored_args`, and N-1 has no `code.repo.update`: an SDK of N calling it on N-1 gets an
+     unknown operation. A rollback keeps the column and its values. The mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

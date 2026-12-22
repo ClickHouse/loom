@@ -12708,8 +12708,6 @@ class CodeRepoAddInput(TypedDict, total=False):
     scip_extra_producers: NotRequired[list[Literal["go", "typescript", "clang", "python", "jvm"]]]
     scip_ts_projects: NotRequired[list[str]]
     org_readable: NotRequired[bool]
-    git_dir: NotRequired[str]
-    scip_checkout_dir: NotRequired[str]
     branches: NotRequired[list[str]]
     indexer: NotRequired[Literal["local", "external"]]
     index_namespace: NotRequired[str]
@@ -12739,8 +12737,6 @@ class CodeRepoAddBody(TypedDict, total=False):
     scip_extra_producers: NotRequired[list[Literal["go", "typescript", "clang", "python", "jvm"]]]
     scip_ts_projects: NotRequired[list[str]]
     org_readable: NotRequired[bool]
-    git_dir: NotRequired[str]
-    scip_checkout_dir: NotRequired[str]
     branches: NotRequired[list[str]]
     indexer: NotRequired[Literal["local", "external"]]
     index_namespace: NotRequired[str]
@@ -12776,8 +12772,6 @@ class CodeRepoAddBranchInput(TypedDict, total=False):
     ]
     scip_ts_projects: NotRequired[Optional[list[str]]]
     org_readable: NotRequired[bool]
-    git_dir: NotRequired[str]
-    scip_checkout_dir: NotRequired[str]
 
 
 class CodeRepoAddBranchBody(TypedDict, total=False):
@@ -12794,8 +12788,6 @@ class CodeRepoAddBranchBody(TypedDict, total=False):
     ]
     scip_ts_projects: NotRequired[Optional[list[str]]]
     org_readable: NotRequired[bool]
-    git_dir: NotRequired[str]
-    scip_checkout_dir: NotRequired[str]
 
 
 class CodeRepoRemoteBranchesInput(TypedDict, total=False):
@@ -13150,8 +13142,6 @@ class CodeRepoUpdateInput(TypedDict, total=False):
     scip_ts_projects: NotRequired[Optional[list[str]]]
     repo: NotRequired[Optional[str]]
     branch: NotRequired[Optional[str]]
-    git_dir: NotRequired[Optional[str]]
-    scip_checkout_dir: NotRequired[Optional[str]]
     path_prefixes: NotRequired[Optional[list[str]]]
     exclude: NotRequired[Optional[list[str]]]
     exclude_generated: NotRequired[Optional[bool]]
@@ -13177,8 +13167,6 @@ class CodeRepoUpdateBody(TypedDict, total=False):
     scip_ts_projects: NotRequired[Optional[list[str]]]
     repo: NotRequired[Optional[str]]
     branch: NotRequired[Optional[str]]
-    git_dir: NotRequired[Optional[str]]
-    scip_checkout_dir: NotRequired[Optional[str]]
     path_prefixes: NotRequired[Optional[list[str]]]
     exclude: NotRequired[Optional[list[str]]]
     exclude_generated: NotRequired[Optional[bool]]

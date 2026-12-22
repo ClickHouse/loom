@@ -26520,18 +26520,6 @@ pub struct CodeRepoAddInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
-    pub git_dir: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
-    pub scip_checkout_dir: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
     pub branches: Option<Vec<String>>,
     #[serde(
         default,
@@ -26570,8 +26558,6 @@ impl CodeRepoAddInput {
             scip_extra_producers: None,
             scip_ts_projects: None,
             org_readable: None,
-            git_dir: None,
-            scip_checkout_dir: None,
             branches: None,
             indexer: None,
             index_namespace: None,
@@ -26677,14 +26663,6 @@ impl CodeRepoAddInput {
         self.org_readable = Some(org_readable);
         self
     }
-    pub fn git_dir(mut self, git_dir: impl Into<String>) -> Self {
-        self.git_dir = Some(git_dir.into());
-        self
-    }
-    pub fn scip_checkout_dir(mut self, scip_checkout_dir: impl Into<String>) -> Self {
-        self.scip_checkout_dir = Some(scip_checkout_dir.into());
-        self
-    }
     pub fn branches(mut self, branches: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.branches = Some(branches.into_iter().map(Into::into).collect());
         self
@@ -26784,18 +26762,6 @@ pub struct CodeRepoAddBranchInput {
         deserialize_with = "present_value"
     )]
     pub org_readable: Option<bool>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
-    pub git_dir: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
-    pub scip_checkout_dir: Option<String>,
 }
 impl CodeRepoAddBranchInput {
     pub fn new(branch: impl Into<String>) -> Self {
@@ -26809,8 +26775,6 @@ impl CodeRepoAddBranchInput {
             scip_extra_producers: None,
             scip_ts_projects: None,
             org_readable: None,
-            git_dir: None,
-            scip_checkout_dir: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -26865,14 +26829,6 @@ impl CodeRepoAddBranchInput {
     }
     pub fn org_readable(mut self, org_readable: bool) -> Self {
         self.org_readable = Some(org_readable);
-        self
-    }
-    pub fn git_dir(mut self, git_dir: impl Into<String>) -> Self {
-        self.git_dir = Some(git_dir.into());
-        self
-    }
-    pub fn scip_checkout_dir(mut self, scip_checkout_dir: impl Into<String>) -> Self {
-        self.scip_checkout_dir = Some(scip_checkout_dir.into());
         self
     }
     pub async fn send(
@@ -28102,18 +28058,6 @@ pub struct CodeRepoUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
-    pub git_dir: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
-    pub scip_checkout_dir: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
     pub path_prefixes: Option<Option<Vec<String>>>,
     #[serde(
         default,
@@ -28171,8 +28115,6 @@ impl CodeRepoUpdateInput {
             scip_ts_projects: None,
             repo: None,
             branch: None,
-            git_dir: None,
-            scip_checkout_dir: None,
             path_prefixes: None,
             exclude: None,
             exclude_generated: None,
@@ -28266,22 +28208,6 @@ impl CodeRepoUpdateInput {
     }
     pub fn branch_null(mut self) -> Self {
         self.branch = Some(None);
-        self
-    }
-    pub fn git_dir(mut self, git_dir: impl Into<String>) -> Self {
-        self.git_dir = Some(Some(git_dir.into()));
-        self
-    }
-    pub fn git_dir_null(mut self) -> Self {
-        self.git_dir = Some(None);
-        self
-    }
-    pub fn scip_checkout_dir(mut self, scip_checkout_dir: impl Into<String>) -> Self {
-        self.scip_checkout_dir = Some(Some(scip_checkout_dir.into()));
-        self
-    }
-    pub fn scip_checkout_dir_null(mut self) -> Self {
-        self.scip_checkout_dir = Some(None);
         self
     }
     pub fn path_prefixes(

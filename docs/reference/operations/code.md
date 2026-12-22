@@ -1840,8 +1840,6 @@ Add a repository's branch as a new read-only index.
 | `scip_extra_producers` | `list[Literal['go', 'typescript', 'clang', 'python', 'jvm']]` | *(computed)* | Further compiler tiers over the same tree, beside `scip_producer`. |
 | `scip_ts_projects` | `list[str]` | *(computed)* | The TypeScript projects (directories) when the tree's root is not one. |
 | `org_readable` | `bool` | `False` | Every member of the org reads the index, as `org_readable` does for an operator's entry; never a restricted one's. |
-| `git_dir` | `str` | `''` | The directory of the entry's bare mirror and of its compiler-tier checkout, absolute, in place of the ones derived from the org, repository and namespace; a branch registered beside it names its own. |
-| `scip_checkout_dir` | `str` | `''` |  |
 | `branches` | `list[str]` | *(computed)* | More branches chosen at add time, each its own index sharing the mirror and inheriting rule, token, git proxy identity, paths and indexing fields; per-branch refusals come back in `skipped`, never undoing the ones registered. |
 | `indexer` | `Literal['local', 'external']` | `'local'` | Who builds the index: `local` (this deployment clones and indexes the repository) or `external` (another Loom instance indexes it and ships the index here with code.paths_ingest). |
 | `index_namespace` | `str` | `''` | With `indexer: external`, the namespace of the indexer's own entry, which a shipment must match; blank gives the namespace a local add would get. |
@@ -1878,9 +1876,7 @@ Index another branch of a repository the caller maintains.
 | `depends_on` | `list[str] \| None` | `None` |  |
 | `scip_extra_producers` | `list[Literal['go', 'typescript', 'clang', 'python', 'jvm']] \| None` | `None` |  |
 | `scip_ts_projects` | `list[str] \| None` | `None` |  |
-| `org_readable` | `bool` | `False` | A branch is org-readable only when told so here, never one of a restricted index; the two directories are the branch's own. |
-| `git_dir` | `str` | `''` |  |
-| `scip_checkout_dir` | `str` | `''` |  |
+| `org_readable` | `bool` | `False` | A branch is org-readable only when told so here, never one of a restricted index. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2133,8 +2129,6 @@ Change what a repository added from the page (a registry entry) says about itsel
 | `scip_ts_projects` | `list[str] \| None` | `None` |  |
 | `repo` | `str \| None` | `None` | Refused with REMOVE_AND_ADD when named: each decides what is indexed. |
 | `branch` | `str \| None` | `None` |  |
-| `git_dir` | `str \| None` | `None` |  |
-| `scip_checkout_dir` | `str \| None` | `None` |  |
 | `path_prefixes` | `list[str] \| None` | `None` |  |
 | `exclude` | `list[str] \| None` | `None` |  |
 | `exclude_generated` | `bool \| None` | `None` |  |

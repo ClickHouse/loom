@@ -2933,8 +2933,6 @@ export interface CodeRepoAddInput {
   scip_extra_producers?: Array<"go" | "typescript" | "clang" | "python" | "jvm">;
   scip_ts_projects?: string[];
   org_readable?: boolean;
-  git_dir?: string;
-  scip_checkout_dir?: string;
   branches?: string[];
   indexer?: "local" | "external";
   index_namespace?: string;
@@ -2966,8 +2964,6 @@ export interface CodeRepoAddBranchInput {
   scip_extra_producers?: Array<"go" | "typescript" | "clang" | "python" | "jvm"> | null;
   scip_ts_projects?: string[] | null;
   org_readable?: boolean;
-  git_dir?: string;
-  scip_checkout_dir?: string;
 }
 
 export interface CodeRepoRemoteBranchesInput {
@@ -3236,8 +3232,6 @@ export interface CodeRepoUpdateInput {
   scip_ts_projects?: string[] | null;
   repo?: string | null;
   branch?: string | null;
-  git_dir?: string | null;
-  scip_checkout_dir?: string | null;
   path_prefixes?: string[] | null;
   exclude?: string[] | null;
   exclude_generated?: boolean | null;

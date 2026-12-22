@@ -576,6 +576,10 @@
               "body",
               "options"
             ],
+            "repo_update": [
+              "body",
+              "options"
+            ],
             "repos": [
               "body",
               "options"
