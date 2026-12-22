@@ -564,7 +564,7 @@ The questions people keep asking in a namespace that nothing answers.
 
 ## `knowledge.get`
 
-Fetch a single document by source_uri, or a `catalog://` catalogue card.
+Fetch a single document by source_uri, or a `catalog://` catalogue card, or several by `items`.
 
 `POST /v1/knowledge.get` · MCP `loom_fetch` · role `viewer` · read · stable
 
@@ -576,14 +576,16 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card.
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `source_uri` | `str` | required | The document to fetch; `catalog://<namespace>/<card>` reads a source's catalogue card as Markdown, and `catalog://<namespace>/<type>/<card>` a provider's, such as `registration/<live source>`. |
+| `source_uri` | `str` | `''` | The document to fetch; `catalog://<namespace>/<card>` reads a source's catalogue card as Markdown, and `catalog://<namespace>/<type>/<card>` a provider's, such as `registration/<live source>`. |
+| `items` | `list[FetchItem] \| None` | `None` | Several documents in one call, answered in `items` in this order, each read as current and whole or by its own `lines` or `chars`, at most `knowledge_fetch_max_items` (reason `limit_exceeded`). |
 | `include_superseded` | `bool` | `False` | Also return a soft-deleted or superseded version; False returns only the live one. |
 | `known_as_of` | `datetime \| None` | `None` | Record time: the document as it was recorded at that instant, with a `history_coverage` block; a document changed since answers its passages of then. |
 | `revision` | `int \| None` | `None` | The document at this published revision (1, 2, ...), by the passages of the newest ingestion that records it, with a `history_coverage` block. |
 | `lines` | `LineRange \| None` | `None` | Only these lines of the text (from 1), split at each line feed. |
 | `chars` | `CharRange \| None` | `None` | Only these characters of the text (from 0, `end` exclusive), as `body_total` counts them. |
 | `reply_unit` | `Literal['chars', 'passages'] \| None` | `None` | Sent by the `cut.next` of a read at a past time, never set by a caller: what its `reply_offset` counts, characters of the span the read asks for (`chars`) or passages of an earlier ingestion (`passages`); a read of now counts characters. |
-| `fields` | `list[str] \| None` | `None` | Only these answer fields, by name, beside `found`, `source_uri`, `namespace`, `source_class`, what says which answer it is (`replaced_by`, `your_draft`, `draft`, and at another time `as_recorded`, `since`, `history_coverage`) and what says… |
+| `fields` | `list[str] \| None` | `None` | Only these answer fields (of each item, with `items`), by name, beside `found`, `source_uri`, `namespace`, `source_class`, `deferred`, what says which answer it is (`replaced_by`, `your_draft`, `draft`, and at another time `as_recorded`… |
+| `fresh` | `bool` | `False` | Also read each document served from its source now, answered in `fresh` or `fresh_unavailable` and never stored; false serves the stored copy alone. |
 | `include_hidden` | `bool` | `False` | Hidden text Also return the passages the original hid, each listed in hidden_passages. |
 | `include_turns` | `bool` | `False` | Also return every turn of a meeting or chat document, 200 a page, in `discussion.turns`, each with its char range in the whole document's text; false returns the discussion fields without turns. |
 | `turns_cursor` | `str \| None` | `None` | The `discussion.next_turns_cursor` of the page before, to read the next 200 turns; needs include_turns. |
@@ -600,6 +602,8 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card.
 | `range` | `TextRange \| None` | The span `content` holds in that text; its lines are null when it holds no character. |
 | `complete` | `bool \| None` | True when the pages of this read, this one included, cover the whole text of one version: the span starts at 0, this page ends at `body_total`, and every page read the same version. |
 | `evidence` | `Literal['complete', 'partial'] \| None` | `complete` when `complete` is true, else `partial`. |
+| `fresh` | `Fresh \| None` | With `fresh`: what the copy's source holds now, never stored, and never its text: a document's text is served only as its write's screen stored it. |
+| `fresh_unavailable` | `Literal['no_binding', 'rate_limited', 'deadline', 'unavailable', 'not_permitted', 'excluded'] \| None` | With `fresh`: why the source was not read, the copy being served as stored. |
 | `found` | `bool` | False when no document matched; every other field except `source_uri`, `replaced_by` and the drafts (`your_draft`, `draft`, `drafts`: a new document held as a draft has them) is then None (and, on a read with `known_as_of` or `revision`… |
 | `source_uri` | `str` | The document's identifier (the input `source_uri` when not found). |
 | `title` | `str \| None` | Document title. |
@@ -660,6 +664,7 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card.
 | `set_changed` | `bool \| None` | True when the text a continuation read is not the text its first page read (the document changed): the pages do not join, and `complete` is false. |
 | `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only Whether a legal hold preserves the document: it can't be deleted or moved. |
 | `hold_ids` | `list[str] \| None` | The holds that preserve it ("H-7"), lowest first. |
+| `items` | `list[FetchItemOut] \| None` | With `items`: each document in the order the call named it, its `namespace` the one it was read in; the answer then holds `found` (true when any item was found), `source_uri` '', `truncated` and `cut` alone. |
 
 ## `knowledge.grep`
 

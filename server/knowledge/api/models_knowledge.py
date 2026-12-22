@@ -142,14 +142,14 @@ from server.knowledge.domain.write_outcome import (
 )
 from server.live.domain.model import LegResult
 from server.memory.api.models_crud import CodeLink
-from server.memory.domain.read_receipts import ReceiptedDocument
+from server.memory.domain.read_receipts import Item, ReceiptedDocument
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project
 from server.operations.reply_shape import ReplyChars, ReplyResume
-from server.settings.catalog import DERIVED_FROM_CEILING, REPLACES_CEILING
+from server.settings.catalog import DERIVED_FROM_CEILING, FETCH_ITEMS_CEILING, REPLACES_CEILING
 
 # ============================================================
 # Models
@@ -1294,8 +1294,24 @@ class CharRange(ClosedModel):
     end: int | None = Field(default=None, ge=0)
 
 
+# Closed: an unknown key is refused by name, so a misspelt `chars` never reads the whole text.
+class FetchItem(ClosedModel):
+    """One document of a `knowledge.get` that reads several."""
+
+    # The document to fetch.
+    source_uri: str = Field(min_length=1)
+    # The namespace it is read in; unset reads the call's `namespace`. A namespace you
+    # cannot read answers as a missing document.
+    namespace: str | None = Field(default=None, min_length=1)
+    # Only these lines of its text, as the call's `lines` reads them.
+    lines: LineRange | None = None
+    # Only these characters of its text, as the call's `chars` reads them; not with `lines`.
+    chars: CharRange | None = None
+
+
 class KnowledgeGetInput(ReplyResume, PerItemInput):
-    """Fetch a single document by source_uri, or a `catalog://` catalogue card.
+    """Fetch a single document by source_uri, or a `catalog://` catalogue card, or several
+    by `items`.
 
     Returns the latest non-superseded version by default; set
     `include_superseded=True` to read an old (soft-deleted) row.
@@ -1305,8 +1321,17 @@ class KnowledgeGetInput(ReplyResume, PerItemInput):
     namespace: str
     # The document to fetch; `catalog://<namespace>/<card>` reads a source's catalogue
     # card as Markdown, and `catalog://<namespace>/<type>/<card>` a provider's, such as
-    # `registration/<live source>`.
-    source_uri: str
+    # `registration/<live source>`. Leave it unset with `items`: a call names one of the
+    # two (reason `source_uri_required`).
+    source_uri: str = ""
+    # Several documents in one call, answered in `items` in this order, each read as
+    # current and whole or by its own `lines` or `chars`, at most
+    # `knowledge_fetch_max_items` (reason `limit_exceeded`). Not with `source_uri` or
+    # another field of a single document's read (reason `items_with_source_uri`). Past
+    # the reply budget the rest answer `deferred: true`, and `cut.next` reads them.
+    items: list[FetchItem] | None = Field(
+        default=None, min_length=1, max_length=FETCH_ITEMS_CEILING
+    )
     # Also return a soft-deleted or superseded version; False returns only the live one.
     include_superseded: bool = False
     # Record time: the document as it was recorded at that instant, with a
@@ -1337,13 +1362,17 @@ class KnowledgeGetInput(ReplyResume, PerItemInput):
     reply_unit: Literal["chars", "passages"] | None = Field(
         default=None, json_schema_extra=MCP_HIDDEN
     )
-    # Only these answer fields, by name, beside `found`, `source_uri`, `namespace`,
-    # `source_class`, what says which answer it is (`replaced_by`, `your_draft`, `draft`,
-    # and at another time `as_recorded`, `since`, `history_coverage`) and what says which
-    # span the answer holds and how it continues (`range`, `complete`, `evidence`,
-    # `body_total`, `truncated`, `cut`, `set_changed`); an unknown name is refused (reason
-    # `unknown_field`). Unset = every field.
+    # Only these answer fields (of each item, with `items`), by name, beside `found`,
+    # `source_uri`, `namespace`, `source_class`, `deferred`, what says which answer it is
+    # (`replaced_by`, `your_draft`, `draft`, and at another time `as_recorded`, `since`,
+    # `history_coverage`) and what says which span the answer holds and how it continues
+    # (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`,
+    # and with `fresh` `fresh` and `fresh_unavailable`); an unknown name is refused
+    # (reason `unknown_field`). Unset = every field.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
+    # Also read each document served from its source now, answered in `fresh` or
+    # `fresh_unavailable` and never stored; false serves the stored copy alone.
+    fresh: bool = False
     # Hidden text
     # Also return the passages the original hid, each listed in hidden_passages. A
     # person's token over HTTP only; refused to agents and over MCP.
@@ -1630,7 +1659,10 @@ class KnowledgeSynthesizeOutput(BaseModel):
     hidden_omitted: int = 0
 
 
-class KnowledgeGetOutput(FetchEvidence):
+class DocumentAnswer(FetchEvidence):
+    """One document as `knowledge.get` answers it: the answer of a read of one, and each
+    item of a read of several."""
+
     @model_serializer(mode="wrap")
     def _omit_past_time(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # The fields of a read at a past time ride only on an answer to a request that
@@ -1643,8 +1675,14 @@ class KnowledgeGetOutput(FetchEvidence):
             data.pop("bidi_controls", None)
         if not self.machine_omitted:
             data.pop("machine_omitted", None)
-        # The hold fields ride only on an answer to a namespace admin.
-        return project(omit_none(data, ("on_hold", "hold_ids")), self._projection)
+        # The hold fields ride only on an answer to a namespace admin, and the fresh ones
+        # only on an answer to a request that sent `fresh`.
+        omitted = omit_none(data, ("on_hold", "hold_ids", "fresh", "fresh_unavailable"))
+        return self._shaped(project(omitted, self._projection))
+
+    def _shaped(self, data: dict[str, Any]) -> dict[str, Any]:
+        """`data` as this kind of answer serves it."""
+        return data
 
     # False when no document matched; every other field except `source_uri`,
     # `replaced_by` and the drafts (`your_draft`, `draft`, `drafts`: a new document held
@@ -1827,9 +1865,15 @@ class KnowledgeGetOutput(FetchEvidence):
     # The text the read serves from and the passages of it the original hid, which a page
     # is cut from; not served.
     _served: Served | None = PrivateAttr(default=None)
+    # What the page planner held for the answer beside its page's text, its margin
+    # included; None when no page was cut to a reply budget. Not served.
+    _beside_page: int | None = PrivateAttr(default=None)
     # A source's copy the read served, as its read receipt names it (in its mirror); None
     # for a namespace's own document. Not served.
     _source_copy: ReceiptedDocument | None = PrivateAttr(default=None)
+    # The catalogue card the read served, as its read receipt names it; None for a
+    # document. Not served.
+    _card: Item | None = PrivateAttr(default=None)
     # The fields `fields` asked for and those every answer keeps (`read_projection`); None
     # serves every field. Not served.
     _projection: frozenset[str] | None = PrivateAttr(default=None)
@@ -1839,6 +1883,39 @@ class KnowledgeGetOutput(FetchEvidence):
     on_hold: bool | None = None
     # The holds that preserve it ("H-7"), lowest first.
     hold_ids: list[str] | None = None
+
+
+# What a deferred item of a read of several documents serves: its address alone.
+_DEFERRED_ITEM_FIELDS = frozenset({"found", "source_uri", "namespace", "deferred"})
+# What the answer of a read of several documents serves beside its items.
+_ITEMS_ANSWER_FIELDS = frozenset({"found", "source_uri", "items", "truncated", "cut"})
+
+
+class FetchItemOut(DocumentAnswer):
+    """One document of a read of several (`items`), at the place the call named it."""
+
+    # False when no document matched or you cannot read its namespace, alike; null when
+    # it was deferred. Wider than a read of one document's, which is never null.
+    found: bool | None = None  # type: ignore[assignment]
+    # True when the item was not read, past the reply budget: the answer's `cut.next`
+    # reads it.
+    deferred: bool = False
+
+    def _shaped(self, data: dict[str, Any]) -> dict[str, Any]:
+        return project(data, _DEFERRED_ITEM_FIELDS) if self.deferred else data
+
+
+class KnowledgeGetOutput(DocumentAnswer):
+    # With `items`: each document in the order the call named it, its `namespace` the one
+    # it was read in; the answer then holds `found` (true when any item was found),
+    # `source_uri` '', `truncated` and `cut` alone. Absent on a read of one document.
+    items: list[FetchItemOut] | None = None
+
+    def _shaped(self, data: dict[str, Any]) -> dict[str, Any]:
+        if self.items is None:
+            data.pop("items", None)
+            return data
+        return project(data, _ITEMS_ANSWER_FIELDS)
 
 
 class KnowledgeListInput(ReplyChars, PerItemInput):

@@ -233,7 +233,7 @@ the operations reference.
 | `knowledge.bulk_add`             | writer | Store up to 500 documents in one call, each as `add` does; with `replace`, each replaces its document.                                                                                                                                                                                              |
 | `knowledge.upsert`               | writer | Add or replace the document at a `source_uri`; earlier chunks are superseded.                                                                                                                                                                                                                       |
 | `knowledge.search`               | viewer | Hybrid passage search (vector, BM25 and exact keys fused).                                                                                                                                                                                                                                          |
-| `knowledge.get`                  | viewer | One document's full text and metadata by `source_uri`, or [a range of its lines or characters](#reading-ranges-and-pages).                                                                                                                                                                          |
+| `knowledge.get`                  | viewer | One document's full text and metadata by `source_uri`, or [a range of its lines or characters](#reading-ranges-and-pages); with `items`, [several documents in one call](#several-documents-in-one-call), at most `knowledge_fetch_max_items`.                                                      |
 | `knowledge.list`                 | viewer | Documents of one or more namespaces in pages, by write time or by date, filterable by tag, date and URI prefix, or [a folder](#listing-a-folder).                                                                                                                                                   |
 | `knowledge.grep`                 | viewer | Every line of the namespaces' documents that holds a literal string or matches an RE2 regex, in path and line order ([below](#grepping-lines)).                                                                                                                                                     |
 | `knowledge.outline`              | viewer | A document's table of contents, and optionally one section's assembled text.                                                                                                                                                                                                                        |
@@ -2277,9 +2277,9 @@ it to choose where to search.
   and named nowhere, as one that does not exist. `sources` and `kinds` keep only the
   sources named. `fields` fills only the optional parts it lists (`items`, `mode`,
   `capabilities`, `clocks`, `data_sets`, `contract`, `card_lint`, `probe`, `rate`,
-  `cost_30d`, and parts later releases fill), and a part left out is not read. With no
-  `fields` a card fills every part but `contract`, which repeats its mode, words and data
-  sets.
+  `cost_30d`, `mode_advice`, and parts later releases fill), and a part left out is not
+  read. With no `fields` a card fills every part but `contract`, which repeats its mode,
+  words and data sets.
   `include_items: false` lists no items.
   `lint` adds the stored card's findings for a namespace admin; from anyone else it is
   named in `ignored_args`.
@@ -2305,6 +2305,18 @@ it to choose where to search.
   whose budget store or ledger did not answer; the answer's `degraded` list then names
   `rate_unread` or `cost_unread`. A word's `reason`, why it is unproven, is shown to a
   namespace admin and is `''` for any other reader.
+- `mode_advice` holds the moves of a data set's mode that its reads, live legs and spend
+  over a window advise, computed once a day
+  ([mode advice](../architecture/source-contract.md#mode-advice)), with `computed_at` the
+  time those figures were read: each move's
+  `data_set`, its rung now (`current`), the rung advised (`to`) and its `reasons` as
+  codes. A namespace admin applies a move with `knowledge.source.update`, sending `to`
+  unchanged as the data set's `modes` value, or, on a rolling Drive source, which refuses
+  `modes`, sending `to.days` as `kind_options.rolling_days`
+  ([the admin's choice](../architecture/source-contract.md#the-admins-choice)). Either
+  call clears the move, and nothing moves a mode on its own. Only a namespace or platform
+  admin reads a move's figures (`signals`, which include spend), and `applicable` is true
+  for a caller who may set the mode. It is null when no move applies now.
 - An item answers its key, name, follow state, confirmation, listing state, description
   and tags, its copies' count and date range, and `content_state` (`behind` past the
   content bound). A chat channel's `tags` end with the `channel:<name>` facet its copies
@@ -5683,7 +5695,9 @@ Search finds a passage; three other reads cover the rest of the work with a long
   [review](./memory/history-and-provenance.md#stewardship) of the document, and compare
   it with no other hash. It is null on a row stored without one. With `lines` or
   `chars` it returns only that span of the text, and past a reply budget it serves the
-  text a page at a time ([ranges and pages](#reading-ranges-and-pages)). For an extracted
+  text a page at a time ([ranges and pages](#reading-ranges-and-pages)). With `fresh` it
+  also reads the document from its source now
+  ([fresh reads](#reading-a-document-from-its-source-now)). For an extracted
   file, `extraction` says how much of its text was extracted; `coverage` holds the same
   report and is deprecated, since a later contract makes it the shared coverage block. It
   also answers where the text is changed
@@ -6090,6 +6104,140 @@ reply_chars=20000)` yields every page, following each `cut.next`. Each raises
 continuation, as a server a release behind answers
 ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
+### Several documents in one call
+
+`knowledge.get` with `items` reads several documents in one call, each named by its
+`source_uri` and, when it lies in another namespace than the call's, its `namespace`. An
+item may take its own `lines` or `chars`; every item reads the document as it is now,
+with the call's `include_hidden`, `include_superseded` and `fields`. The answer's `items`
+hold one answer per document in the order named, each with the fields a read of one
+document answers, the `namespace` it was read in and `deferred: false`; beside them the
+answer holds `found` (true when any item was found), `source_uri: ""`, `truncated` and
+`cut`.
+
+```bash
+loom call knowledge.get 'items:=[{"source_uri": "docs/runbook.md"}, {"source_uri": "faq.md", "namespace": "support", "lines": {"start": 1, "end": 40}}]'
+loom docs cat docs/runbook.md knowledge:support/faq.md
+```
+
+- **Each item is authorized alone.** An item in a namespace you cannot read, a mirror's
+  namespace among them, answers `found: false` exactly as an address that holds no
+  document does, and is not read: the answer never tells the two apart. Each other
+  namespace you read leaves what a call that names it leaves, before any item is read:
+  one `namespace.restricted_access` audit row when it is
+  [restricted](../architecture/security.md#restricted-namespaces), and the judgement of
+  its [history policies](tasks-and-decisions.md#history-policies), where a rule that
+  denies `knowledge.get` refuses the whole call with 403 `POLICY_FORBIDDEN`.
+- **A count bound.** A call names at most `knowledge_fetch_max_items` documents (20 by
+  default, 1 to 200), a [live setting](../reference/configuration.md) changed with
+  `loom settings set knowledge_fetch_max_items 50`. More is refused with 422
+  `reason: "limit_exceeded"`, naming `field: "items"`, the setting, its `limit` and what
+  was `sent`.
+- **Past the reply budget.** Under a reply budget the documents are served in order while
+  they fit; the rest answer `deferred: true` with their address alone (`found: null`),
+  and the answer's `cut.next` is the call that reads them, with `cut.remaining` counting
+  them. The first document is served whole or, when its text is longer than the budget,
+  a page of it, whose own `cut.next` reads on as for a read of one document. A budget too
+  small for the first document, or a page of it, beside the rest is refused with
+  `reason: "reply_budget_too_small"`, naming the least budget that serves it and offering
+  to narrow by `items` (fewer, or each with its own range) or `fields`. Over MCP a
+  document copied from outside Loom is measured as MCP sends it, its text fenced, so
+  fewer such documents fit a budget than over HTTP.
+- **Refused together.** `items` with `source_uri`, `lines`, `chars`, `known_as_of`,
+  `revision`, `include_turns`, `turns_cursor`, `draft`, `draft_id`, `reply_offset`,
+  `reply_set` or `reply_unit` answers 422 `reason: "items_with_source_uri"`, its
+  `fields` naming the ones sent; a call with neither `source_uri` nor `items` answers
+  `reason: "source_uri_required"`. An item's range, and `include_superseded` or
+  `include_hidden` beside an item that addresses a [catalogue card](#catalogue-hits) the
+  reader is shown, are refused as a read of one document refuses them, before any read.
+- **Read receipts** name the documents an answer served, never a deferred one.
+
+`loom docs cat` with several addresses reads them in one call and prints each document
+under a `==> <address> <==` line; `--json` prints one array of the documents' answers. It
+reads every document to its end, following `cut.next` while documents are deferred, then
+each page of a document served a page at a time. A document that was not found is named
+on standard error, with `--json` too. One whose pages read two versions of its text or
+whose text was cut with no `cut.next` is printed as read and named with where it stopped,
+and one left deferred with no `cut.next` is named as stopped where its range starts. Any
+of them makes `cat` exit 2, as with one address; it exits 1 when no document holds a line
+in the range. The addresses are read in one org, so a file of a checkout whose repository
+is in another org than the other addresses is refused. The Python client's
+`knowledge.get_many(items)` reads the same way and returns one answer whose items each
+hold a whole document, or the whole range asked, with the notes (`degraded`,
+`ignored_args`) of every answer it read; an item left deferred with no `cut.next` stays
+`deferred: true`, and the answer then says `truncated: true`. `get` keeps reading one. A
+server a release behind refuses `items` with a 422, as it needs `source_uri` ([rolling
+upgrades](../architecture/rolling-upgrades.md)).
+
+### Reading a document from its source now
+
+`knowledge.get` with `fresh: true` serves the stored copy and also reads the document from
+the source that synced it, now, through the source's own credential, as a
+[fresh read](../architecture/live-broker.md#fresh-reads) does. Each document served
+answers one of two fields beside its copy:
+
+- **`fresh`**: what the source holds now. `read_at` is when it was read, `changed` says
+  whether the document differs from the copy, `state` is `present`, `gone` (deleted or
+  archived upstream), `moved` (out of the source's scope) or `no_access` (the source's
+  credential can no longer open it), with the source's `revision`, `source_modified_at`,
+  `status`, `title` and `permalink`. It holds no text: a document's text is served only
+  as the [secret screen](#secret-screening) of its write stored it, and the sync a
+  changed document asks for stores its new text that way. A copy written without a
+  revision is compared with its source by the hash of the source's text, which is never
+  served. The title is masked as a write masks a title, the link is served only when a
+  stored link would be, and the whole field takes at most 1,024 characters of the reply:
+  past that, the link, then the revision and the status, are left out while the rest
+  does not fit without the title, and the title is cut to the room left.
+- **`fresh_unavailable`**: why the source was not read, the copy being served as stored:
+  `no_binding` for a document no source sync wrote (an upload, an agent's write, a
+  catalogue card) or one whose source has no reader for it, `rate_limited` when the
+  source's budget or the upstream held the call, `deadline`, `unavailable`,
+  `not_permitted` (another person's connected source) or `excluded` (an exclusion rule of
+  the source removes the copy).
+
+```bash
+loom call knowledge.get --namespace team-docs source_uri=https://docs.example.com/d/plan \
+  fresh:=true
+loom docs cat https://docs.example.com/d/plan --fresh
+```
+
+- **Authorized first.** A document is read from its source only once the copy is
+  authorized: a read of a namespace you cannot read is refused as it is without `fresh`,
+  and an item there, or a mirrored copy its access list keeps from you, answers
+  `found: false` as a missing address does, with no read of its source and no `live.leg`
+  row.
+  A mirrored copy whose upstream permissions no longer admit you answers `found: false`
+  too, exactly as an address that holds no document, with no read receipt. A copy any
+  reader of the namespace reads, whose source's own credential lost access, is served
+  with `fresh.state: "no_access"`.
+- **Never stored.** Nothing the source returns is written: not the copy, not a cache, not
+  the request ledger, which counts each outcome alone (`out_fresh`). A document found
+  changed, gone or moved asks its source's sync to run. Each source read leaves one
+  `live.leg` row in the audit log naming the source, its credential mode and, outside
+  private work, the document's address
+  ([live broker](../architecture/live-broker.md#spans-and-audit-rows)); a document with
+  no binding leaves none.
+- **Once a document.** Under a reply budget, the first page answers `fresh`; its
+  `cut.next` reads the rest of the stored copy without reading the source again.
+- **A count bound.** A call reads at most `knowledge_fetch_fresh_max_items` documents from
+  their sources (10 by default, 1 to 50), a [live setting](../reference/configuration.md).
+  More, counting a read of one document as one and a read of several by its `items`, is
+  refused with 422 `reason: "limit_exceeded"`, naming `field: "fresh"`, the setting, its
+  `limit` and what was `sent`. `fresh` with `known_as_of` or `revision` is refused with
+  `PAST_TIME_UNSUPPORTED`.
+- **With `items`**, only the documents the answer serves are read from their sources,
+  all at once; a deferred one is read by the answer's `cut.next`, which carries `fresh`.
+  Each served document holds 1,024 characters of the reply budget for its fresh answer.
+- **Bounded in time.** Each source read stops at `knowledge_live_search_timeout_s`, or
+  sooner when the op's latency budget for a read with `fresh` runs out, and then answers
+  `fresh_unavailable: "deadline"`.
+
+The Python client's `knowledge.get`, `knowledge.get_many` and `knowledge.get_pages` send
+it with `fresh=True`, and `loom docs cat --fresh` prints, after the text, one line per
+document on standard error: `<address>: fresh: read <time>, changed`. A server a release behind serves the copy
+alone and names `fresh` in `ignored_args`, which the clients raise as not applied
+([rolling upgrades](../architecture/rolling-upgrades.md)).
+
 ### Grepping lines
 
 `knowledge.grep` answers every line of the namespace's documents that holds `pattern`, as
@@ -6173,6 +6321,8 @@ loom docs search 'token validation' --folder docs/ --top-k 5
   and 2 when the search could not run.
 - `loom docs cat <address>` prints a document as stored; `--lines A:B` (or `A:` to the
   end, or `A` alone) prints a range, and `-n` prints each line as `path:line:text`.
+  [Several addresses](#several-documents-in-one-call) are read in one call, each under a
+  `==> <address> <==` line, and `cat` exits 2 when one of them was not found, as for one.
 - `loom docs grep <pattern> [<prefix> ...]` prints each matching line as
   `path:line:text`, `-E` reads the pattern as RE2, `-i` ignores case, and `-C N` prints
   context lines as `path-line-text` with `--` between groups that do not touch. It

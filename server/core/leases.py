@@ -1573,9 +1573,12 @@ async def _claim_block(
     """The block one claim covers, for one lease or several taken for it: it ends
     `_WORK_SHARE` of the TTL after the earliest winning attempt was sent (with
     `settle_writes`, early enough that every insert ends before the TTL), each statement
-    within `_STATEMENT_SHARE`; ClaimExpired past that, LeaseUnavailable when a send is
-    unanswered at the end, whose keys are then left to expire. Releases every lease, to
-    its end even when cancelled."""
+    within `_STATEMENT_SHARE`; ClaimExpired past that, `outcome_unknown` when the cut
+    came at a write that may be in force: one whose cancel carries the mark of
+    `pg.mark_commit_in_flight`, or with `settle_writes` a send the server has not
+    answered; LeaseUnavailable, `outcome_unknown` too, when a send is unanswered at the
+    end. A claim with a send unanswered leaves its keys to expire, and its refusal's
+    retry hint is the TTL. Releases every lease, to its end even when cancelled."""
     from server.core import rmt_carry
     from server.core.ch import statement_timeout
 
@@ -1597,10 +1600,25 @@ async def _claim_block(
                     with rmt_carry.claim_writes(end) as pending:
                         yield
                     if pending:
-                        raise LeaseUnavailable("claim has unanswered writes", operation=name)
+                        raise LeaseUnavailable(
+                            "a write under this claim was sent and not answered, and may be "
+                            "in force; read what it wrote before sending the call again",
+                            operation=name,
+                            outcome_unknown=True,
+                            retry_after_s=math.ceil(ttl_s),
+                        )
                 else:
                     yield
     except TimeoutError as e:
+        if pg.timeout_cut_a_commit(e) or pending:
+            raise ClaimExpired(
+                "the work under this claim was cut off at a write that may be in force; "
+                "read what it wrote before sending the call again",
+                operation=name,
+                outcome_unknown=True,
+                # An unanswered send keeps the claim's keys until they expire.
+                retry_after_s=math.ceil(ttl_s) if pending else 1,
+            ) from e
         raise ClaimExpired(
             f"the work under claim {name} did not finish in time", operation=name
         ) from e
