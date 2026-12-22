@@ -32,7 +32,7 @@ from server.memory.app import for_file
 from server.memory.app import update as mu
 from server.memory.app import verify as mv
 from server.memory.app import write as mw
-from server.memory.app.ask.reader_render import render_reader_block
+from server.memory.app.ask.reader_render import reader_block
 from server.memory.app.ask.rendering import _memory_line
 from server.memory.app.ask.result import cited_rows, due_keys
 from server.memory.app.bulk_rows import _BulkWriteState, _full_version_row
@@ -745,7 +745,7 @@ def test_the_worklist_lists_due_rows_under_their_own_kind() -> None:
 
 def test_the_line_of_a_due_row_says_so_on_every_text_surface() -> None:
     due, fresh = _hit(recheck_due=True), _hit(memory_key="vendor/support_hours")
-    block = render_reader_block([due, fresh])
+    block = reader_block([due, fresh])[0]
     assert "[vendor/rate_limit]" in block and block.count(recheck.RECHECK_NOTE) == 1
     lines = _memory_section_lines({}, [due.model_dump(), fresh.model_dump()], top_k=5)
     marked = [line for line in lines if recheck.RECHECK_NOTE in line]
@@ -760,7 +760,7 @@ def test_an_upstream_label_is_the_line_s_one_parenthetical() -> None:
     flag = UpstreamFlag(key="vendor/plan", change="revised", changed_at=_NOW)
     code = {"code_state": "changed", "code_changed_since": "c0ffee" * 6}
     hit = _hit(recheck_due=True, upstream_changed=True, upstream_change=flag, **code)
-    block = render_reader_block([hit])
+    block = reader_block([hit])[0]
     assert "(upstream changed: vendor/plan revised" in block
     note = code_change.hit_note(hit)
     assert note and note not in block and recheck.RECHECK_NOTE not in block

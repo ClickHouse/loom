@@ -995,7 +995,9 @@ async def _tools_descriptor(
                 f"{'idempotent' if op.idempotent else 'state-transition'}, "
                 f"min role {op.required_role.name})"
             )
-        input_schema = _base_input_schema(op, context=context)
+        input_schema = _without_coding_recheck(
+            op.name, toolset, _base_input_schema(op, context=context)
+        )
         if custom:
             # The curated text is the guidance; the model docstring beside it
             # is developer prose.
@@ -1017,7 +1019,6 @@ async def _tools_descriptor(
             # descriptions say to pass them: a compact profile keeps one sentence of each
             # and drops the tool description's ARGS line.
             input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
-        input_schema = _without_coding_recheck(op.name, toolset, input_schema)
         if compact_shapes(profile) and op.name in _REPO_GROUP_TOOLS:
             input_schema = _without(input_schema, {"repo_group"})
         if compact_shapes(profile) and toolset == "coding" and op.name == "code.grep":
