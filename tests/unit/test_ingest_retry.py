@@ -172,9 +172,10 @@ def test_a_job_a_later_write_that_kept_its_documents_text_overtook_runs_again(
     ends: str,
     revisions: list[int],
 ) -> None:
-    """A write that keeps the document's text (a metadata edit, a reindex, a save of the
-    same text) stores its row with the `ingested_at` of that text, so the retry is not
-    refused: an unguarded job stores its file, a guarded one fails on the revision."""
+    """A write that keeps the document's text and takes a revision (a reindex, `loom
+    rechunk`, a save of the same text) stores its row with the `ingested_at` of that
+    text, so the retry is not refused: an unguarded job stores its file, a guarded one
+    fails on the revision."""
     assert _run(world, _ingest(world, _upload(world))) == "ready"
     world.documents[-1]["ingested_at"] = _now() - timedelta(minutes=10)
     job_id = _failed(world, monkeypatch, **guard)
