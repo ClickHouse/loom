@@ -13683,10 +13683,11 @@ in ClickHouse as before.
      it groups the branches of one repository, so a replica agrees with itself. One
      key is compared with a text another process wrote: the shape `code.paths_status`
      answers, and `code.paths_ingest` holds a header to (`shape.repo`), is the key of
-     the build that serves the call. So for an operator's `external` entry whose
-     remote names its host in brackets, a header built to the other build's key is
-     refused (422 `INDEXER_MISMATCH`) until the indexer instance and every replica
-     run N. A staged batch keeps the header it was started with, and the
+     the build that serves the call. So for an `external` entry whose remote names
+     its host in brackets, an operator's or one a replica of N added with
+     `code.repo.add`, a header built to the other build's key is refused (422
+     `INDEXER_MISMATCH`) until the indexer instance and every replica run N. A
+     staged batch keeps the header it was started with, and the
      `code_paths_apply` worker holds that header to the key of its own build at each
      pass: a batch staged to the other build's key fails at its apply. One no worker
      had begun writes nothing; one a worker of the build it was staged to had begun
@@ -13698,7 +13699,8 @@ in ClickHouse as before.
      hold one kind of such entry: a branch `code.repo.add_branch` added from an operator's
      entry whose remote is such a URL. Each host of N clones the mirror of such an
      entry again under N's name, and its sweep then removes the directory under
-     N-1's name; a row N stored is cloned by each build under its own name. The rule
+     N-1's name; a row N stored for a repository it clones is cloned by each build
+     under its own name. The rule
      "A registry entry's mirror and checkout are named for its org" says what
      follows from two names for one mirror, and holds for these entries: the room
      for a second copy until the sweep, the answer of a history read while the clone
@@ -13767,8 +13769,11 @@ in ClickHouse as before.
      bracket and a character that renders as nothing is no candidate either. The
      reduction that gives a capture its `repo:<id>` is unchanged, and reads such a
      remote by the text after its last `@`. No fleet gate. After a rollback N-1 reads
-     the rows N stored as above and registers no further repository on such a host.
+     the rows N stored as above, registers no further repository it clones on such a
+     host, and stores a further entry another Loom instance indexes without the
+     brackets.
      `tests/unit/test_code_remote_spec.py`, `tests/unit/test_code_repo_self_service.py`,
+     `tests/unit/test_code_repo_add_external.py`,
      `tests/unit/test_code_repo_remote_branches.py` and
      `tests/unit/test_code_path_snapshot.py` check N's side, and
      `integrations/claude-code-plugin/tests/fork-upstream.test.mjs` the plugins; the

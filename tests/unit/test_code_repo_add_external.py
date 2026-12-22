@@ -116,8 +116,8 @@ async def test_an_external_add_keeps_the_brackets_of_a_host_written_in_brackets(
 ) -> None:
     """Fails when an external add, which reads no remote, stores a URL on an IPv6 address
     without the brackets of its host: the stored remote would parse as no remote, and the
-    row would be keyed by its name and not by the key the indexer's entry of the same URL
-    has, so no shipment would fit it."""
+    row would be keyed by its name and not by the key this build derives for the indexer's
+    entry of the same URL, so no shipment built to that key would fit it."""
     url = "https://[2001:db8::1]:8443/acme/api.git"
     await admin.handle_code_repo_add(_external(repo=url, index_namespace="api-main"))
     (row,) = _registered(receiving)
