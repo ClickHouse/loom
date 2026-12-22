@@ -1769,6 +1769,12 @@ export function MemoryInspector({
     // the click.
     const held = edited.current;
     if (!held) return;
+    // The drawer shows another row of the key than the editor opened on: what the click
+    // reads of the row (its kept tags, whether it holds an object) is not the edited row's.
+    if (detail.memory_id !== held.id || !sameWriter(detail, held.writer)) {
+      toast(CHANGED_SINCE, "info");
+      return;
+    }
     const from = held.sha;
     const decides = !!detail.kept_tags?.length && !keepUndecided;
     // Over a stored object, text that is no JSON is refused: saved as it is, it would
@@ -1806,9 +1812,9 @@ export function MemoryInspector({
         // save, and the write holds the row to that text: a delete after the read refuses it.
         const now = (await keptRecheck(detail, { held, session })).row;
         const r = await setMemory(rowIdentity(identity, held.writer), memoryKey, nextValue, {
-          memoryType: detail.memory_type || "semantic",
+          memoryType: now.memory_type || "semantic",
           tags: savedTags(now, decides),
-          charLimit: detail.char_limit ?? undefined,
+          charLimit: now.char_limit ?? undefined,
           ifMatchSha256: now.content_sha256 || undefined,
         });
         if (r.content_sha256)

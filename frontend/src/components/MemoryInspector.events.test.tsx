@@ -1243,6 +1243,50 @@ describe("MemoryInspector recheck due", () => {
       expect(screen.getByLabelText("Memory value")).toHaveValue("PR #4127 merged; the release is unblocked");
     });
 
+  it("refuses a save while the drawer shows another writer's row, though the edited row reads as it was", async () => {
+    const shown: MemoryDetail = { ...DUE, verification: "none", verified_by: "", verified_at: null, tags: ["release"] };
+    await openDrawer(shown);
+    const row = serve(shown);
+    await userEvent.click(within(due()).getByRole("button", { name: "Edit" }));
+    const box = screen.getByLabelText("Memory value");
+    await userEvent.clear(box);
+    await userEvent.type(box, "PR #4127 merged; the release is unblocked");
+    const attest = row.holdVerify();
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await userEvent.click(
+      within(await screen.findByRole("menu", { name: "More actions" })).getByRole("menuitem", { name: "Verify" }),
+    );
+    await waitFor(() => expect(api.verifyMemory).toHaveBeenCalledTimes(1));
+    attest();
+    row.change({ memory_id: "m-2", agent: "codex", memory_type: "preference", tags: ["ops"] });
+    await waitFor(() => expect(screen.getByText("ops")).toBeVisible());
+    // The edited row is written again with its own text: the key's newest row is it again.
+    row.change({ memory_id: "m-1", agent: "claude-code", memory_type: "semantic", tags: ["release"] });
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "This memory changed since it was opened. Check the current content, then try again.",
+        "info",
+      ),
+    );
+    expect(api.setMemory).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Memory value")).toHaveValue("PR #4127 merged; the release is unblocked");
+  });
+
+  it("saves the type and size bound of the row its read finds, not the ones shown", async () => {
+    const plain: MemoryDetail = { ...MARKED, events: [], tags: ["release"], char_limit: 500 };
+    await openDrawer(plain);
+    const row = serve(plain);
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const box = screen.getByLabelText("Memory value");
+    await userEvent.clear(box);
+    await userEvent.type(box, "PR #4127 merged; the release is unblocked");
+    row.change({ memory_type: "preference", char_limit: 900 });
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.setMemory).mock.calls[0][3]).toMatchObject({ memoryType: "preference", charLimit: 900 });
+  });
+
   it("refuses a save whose read answers after the memory was deleted", async () => {
     const plain: MemoryDetail = { ...MARKED, events: [], tags: ["release"] };
     await openDrawer(plain);

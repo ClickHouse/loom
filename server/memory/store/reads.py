@@ -801,6 +801,11 @@ _RECHECK_HEAD_COLUMNS = (
 )
 
 
+# The heads `key_recheck_heads` reads at most: a passage is due when one of them is, so
+# a key held by more writers than this is read in part.
+RECHECK_HEADS_READ = 64
+
+
 async def key_recheck_heads(
     org: str,
     namespace: str,
@@ -811,19 +816,28 @@ async def key_recheck_heads(
     user_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """The live head of each of `memory_keys` under every identity of the namespace that
-    `scope` may read, of `agent` and `user_id` where given: its key and the columns its
-    recheck state is read from. What a passage of a key's memory.set chunks, which every
-    writer of the key shares, is due by. Under Postgres, the authority's heads."""
+    `scope` may read, of `agent` and `user_id` where given, at most `RECHECK_HEADS_READ`,
+    those with a recheck time first: its key and the columns its recheck state is read
+    from. What a passage of a key's memory.set chunks, which every writer of the key
+    shares, is due by. Under Postgres, the authority's heads."""
     if not memory_keys:
         return []
     if pg.enabled():
-        heads = await pg_memory.live_key_heads(org, namespace, memory_keys, scope=scope)
-        return [
-            {c: h.get(c) for c in _RECHECK_HEAD_COLUMNS}
-            for h in heads
-            if agent in (None, h.get("agent")) and user_id in (None, h.get("user_id"))
-        ]
-    params: dict[str, Any] = {"org": org, "ns": namespace, "keys": sorted(set(memory_keys))}
+        return await pg_memory.key_recheck_heads(
+            org,
+            namespace,
+            memory_keys,
+            scope=scope,
+            agent=agent,
+            user_id=user_id,
+            limit=RECHECK_HEADS_READ,
+        )
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "keys": sorted(set(memory_keys)),
+        "lim": RECHECK_HEADS_READ,
+    }
     writer = ""
     if agent is not None:
         params["agent"] = agent
@@ -838,6 +852,8 @@ async def key_recheck_heads(
         PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
              AND memory_key IN {{keys:Array(String)}}{writer}
         WHERE tombstoned_at IS NULL{scope_and(scope, params)}
+        ORDER BY recheck_at IS NULL, recheck_at
+        LIMIT {{lim:UInt32}}
         {_SEQUENTIAL if read_your_writes_enabled() else ""}
         """,
         params=params,

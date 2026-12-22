@@ -495,6 +495,41 @@ async def test_a_postgres_head_serves_its_recheck_time_to_the_guidance_as_a_time
     assert recheck_due(guidance) and guidance.next_step == "recheck_source"
 
 
+@pytest.mark.asyncio
+async def test_a_postgres_passage_read_takes_the_fields_of_the_heads_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under Postgres the heads a passage is marked by come from the authority, bounded and
+    without their rows, their times decoded as the guidance reads them."""
+    from server.core import pg
+    from server.identity.domain.read_scope import ReadFilters
+    from server.memory.store import reads
+
+    sent: list[Any] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return [
+            {
+                "memory_key": "incident",
+                "recheck_at": "2026-09-11T12:00:00",
+                "status": "active",
+                "redacted_at": None,
+                "expires_at": None,
+                "valid_to": None,
+            }
+        ]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    scope = ReadFilters(scope="own_user", user_id="u", session_id=None)
+    (head,) = await reads.key_recheck_heads("o", "ns", ["incident"], scope=scope, agent="a")
+    assert head["recheck_at"] == _NOW and recheck.read_fields(head, _NOW)["recheck_due"]
+    ((sql, args),) = sent
+    assert "c.row" not in sql and "row," not in sql and "LIMIT" in sql
+    assert args == ("o", "ns", ["incident"], "a", "u", reads.RECHECK_HEADS_READ)
+
+
 def test_the_rust_fixture_holds_the_guidance_a_due_hit_is_served_with() -> None:
     """`sdk/rust/tests/fixtures/due_search_hit.json` is the hit the Rust SDK's compatibility
     test parses with its closed enums: a due row's guidance as the server serializes it."""
