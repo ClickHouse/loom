@@ -13654,7 +13654,7 @@ in ClickHouse as before.
      `tests/unit/test_rolling_sweep.py` checks the gate; the mixed-version gate does not
      check this rule.
 
-615. **A person's consent to a bot reading as them** (`333_delegation_consents.sql`;
+617. **A person's consent to a bot reading as them** (`333_delegation_consents.sql`;
      `consent.DELEGATION_CONSENTS_MIGRATION`): the migration adds
      `loom.delegation_consents`, which no earlier build reads or writes. N answers
      `delegation.consent_link` and `delegation.grant` with 503 `OVERLOADED`
