@@ -26,7 +26,7 @@ from server.identity.domain.read_scope import (
     scope_and,
     scope_where,
 )
-from server.memory.domain import fact_scope, memory_stage, record_kinds
+from server.memory.domain import fact_scope, memory_stage, recheck, record_kinds
 from server.memory.domain.capture_review import SIBLING_SUFFIX
 from server.memory.domain.delete_marks import DELETE_VERSION_TRACE, TRACE_BODY_SQL
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
@@ -801,8 +801,8 @@ _RECHECK_HEAD_COLUMNS = (
 )
 
 
-# The heads of one key `key_recheck_heads` reads at most, those with a recheck time
-# first, the earliest first: a passage is due when one of them is.
+# The heads of one key `key_recheck_heads` reads at most, current ones with a recheck time
+# first, then the others with one, the earliest first: a passage is due when one of them is.
 # not a setting: it bounds an advisory read, and a key held by more writers with a time
 # than this is read in part whatever the number
 RECHECK_HEADS_LIMIT = 64
@@ -819,9 +819,10 @@ async def key_recheck_heads(
 ) -> list[dict[str, Any]]:
     """The live head of each of `memory_keys` under every identity of the namespace that
     `scope` may read, of `agent` and `user_id` where given, at most `RECHECK_HEADS_LIMIT`
-    of each key, those with a recheck time first: its key and the columns its recheck
-    state is read from. What a passage of a key's memory.set chunks, which every writer of the key
-    shares, is due by. Under Postgres, the authority's heads."""
+    of each key, current ones with a recheck time first (a head past its expiry or
+    `valid_to` is never due, so it never crowds out one that is): its key and the columns
+    its recheck state is read from. What a passage of a key's memory.set chunks, which
+    every writer of the key shares, is due by. Under Postgres, the authority's heads."""
     if not memory_keys:
         return []
     if pg.enabled():
@@ -854,7 +855,8 @@ async def key_recheck_heads(
         PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
              AND memory_key IN {{keys:Array(String)}}{writer}
         WHERE tombstoned_at IS NULL{scope_and(scope, params)}
-        ORDER BY memory_key, recheck_at IS NULL, recheck_at
+        ORDER BY memory_key, NOT ({recheck.CURRENT_SQL} AND recheck_at IS NOT NULL),
+                 recheck_at IS NULL, recheck_at
         LIMIT {{lim:UInt32}} BY memory_key
         {_SEQUENTIAL if read_your_writes_enabled() else ""}
         """,

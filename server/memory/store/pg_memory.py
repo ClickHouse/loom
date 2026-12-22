@@ -3043,6 +3043,12 @@ async def _read(sql: str, *args: Any, durable: bool) -> list[Any]:
 
 # A head past its `expires_at`; false for one with none.
 _EXPIRED = "coalesce((row->>'expires_at')::timestamp <= (now() AT TIME ZONE 'UTC'), false)"
+# A head `recheck.current` serves as current, as `recheck.CURRENT_SQL` reads it in ClickHouse.
+_RECHECK_CURRENT = (
+    f"coalesce(row->>'status', 'active') IN ({', '.join(map(repr, SERVED_STATUSES))})"
+    f" AND row->>'redacted_at' IS NULL AND NOT {_EXPIRED}"
+    " AND NOT coalesce((row->>'valid_to')::timestamp <= (now() AT TIME ZONE 'UTC'), false)"
+)
 
 
 def _live_sql(include_tombstoned: bool, include_expired: bool) -> str:
@@ -4650,8 +4656,8 @@ async def key_recheck_heads(
 ) -> list[dict[str, Any]]:
     """`reads.key_recheck_heads` from the authority: of the live heads of `keys` in
     `namespace` that `scope` may read, of `agent` and `user_id` where given, at most
-    `limit` of each key, each one's key and the fields its recheck state is read from,
-    without its row."""
+    `limit` of each key, current ones with a recheck time first, each one's key and the
+    fields its recheck state is read from, without its row."""
     wanted = sorted({k for k in keys if not pg.unstorable(k)})
     if not wanted or pg.unstorable((org, namespace)):
         return []  # no head holds what Postgres cannot store
@@ -4671,7 +4677,8 @@ async def key_recheck_heads(
         " coalesce(row->>'status', 'active') AS status, row->>'redacted_at' AS redacted_at,"
         " row->>'expires_at' AS expires_at, row->>'valid_to' AS valid_to,"
         " row_number() OVER (PARTITION BY memory_key"
-        " ORDER BY row->>'recheck_at' IS NULL, row->>'recheck_at') AS n"
+        f" ORDER BY NOT ({_RECHECK_CURRENT} AND row->>'recheck_at' IS NOT NULL),"
+        " row->>'recheck_at' IS NULL, row->>'recheck_at') AS n"
         " FROM loom.memory_current WHERE org = $1 AND namespace = $2"
         " AND memory_key = ANY($3::text[]) AND row->>'tombstoned_at' IS NULL"
         f"{where}) AS h WHERE n <= ${len(args)} ORDER BY memory_key, n",

@@ -384,3 +384,36 @@ async def test_a_memory_set_passage_reads_the_live_heads_of_its_key(
         assert own["recheck_at"] is not None and own["status"] == "active"
         await ns.call("memory.delete", memory_key=key)
         assert await key_recheck_heads(ORG, ns.ns, [key], scope=WHOLE_NAMESPACE, agent="w") == []
+
+
+@pytest.mark.asyncio
+async def test_lapsed_heads_with_earlier_times_leave_the_due_head_in_the_read(
+    ns: _Ns, control_plane_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A key held by more writers past their `valid_to` than the read keeps of it, each with
+    an earlier recheck time, is still due by its one current head."""
+    from server.core.datetimes import naive_utc_now
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.domain import recheck
+    from server.memory.store import reads
+    from tests.integration._consolidation import process_stores
+
+    key = "incident/lapsed"
+    for writer in ("x", "y"):
+        await ns.call(
+            "memory.set",
+            memory_key=key,
+            value="The incident bridge is open.",
+            agent=writer,
+            recheck_at=_at(days=-2),
+            valid_to=_at(days=-1),
+        )
+    await ns.call(
+        "memory.set", memory_key=key, value="The incident bridge is open.", recheck_at=_at(hours=-1)
+    )
+    monkeypatch.setattr(reads, "RECHECK_HEADS_LIMIT", 2)
+
+    async with process_stores(control_plane_url):
+        heads = await reads.key_recheck_heads(ORG, ns.ns, [key], scope=WHOLE_NAMESPACE)
+    assert len(heads) == 2
+    assert recheck.read_fields(heads[0], naive_utc_now())["recheck_due"] is True

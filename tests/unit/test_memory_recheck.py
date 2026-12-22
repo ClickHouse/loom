@@ -534,8 +534,8 @@ async def test_a_postgres_passage_read_takes_the_fields_of_the_heads_alone(
 async def test_a_passage_read_bounds_each_key_on_clickhouse(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The bound is per key, those with a recheck time first: a window of many passages
-    cuts no key's heads for another key's."""
+    """The bound is per key, current heads with a recheck time first: a window of many
+    passages cuts no key's heads for another key's."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import reads
 
@@ -550,7 +550,10 @@ async def test_a_passage_read_bounds_each_key_on_clickhouse(
     monkeypatch.setattr(reads, "_default_client", lambda: _Client())
     await reads.key_recheck_heads("o", "ns", ["b", "a"], scope=WHOLE_NAMESPACE)
     ((sql, params),) = sent
-    assert "ORDER BY memory_key, recheck_at IS NULL, recheck_at" in sql
+    current = f"NOT ({recheck.CURRENT_SQL} AND recheck_at IS NOT NULL)"
+    assert f"ORDER BY memory_key, {current}, recheck_at IS NULL, recheck_at" in " ".join(
+        sql.split()
+    )
     assert "LIMIT {lim:UInt32} BY memory_key" in sql
     assert params["keys"] == ["a", "b"] and params["lim"] == reads.RECHECK_HEADS_LIMIT
 
