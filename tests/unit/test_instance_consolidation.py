@@ -2830,7 +2830,6 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
         count=lambda d, what, n=1: counted.append(what),
     )
     await imp._documents(run)
-    # a document from a build before writer kinds carries none
     assert landed == [("notes", ""), ("notes", "agent")]
     assert counted == ["documents", "documents_present", "documents_present", "documents"]
 
