@@ -169,6 +169,7 @@ class RecordingCH:
         settings: dict[str, Any] | None = None,
         external_data: ExternalData | None = None,
         form_params: bool = False,
+        dedup: bool = True,
         **_: Any,
     ) -> None:
         self.calls.append(

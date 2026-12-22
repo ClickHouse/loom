@@ -454,8 +454,9 @@ def test_loom_search_output_schema_declares_all_returned_sections() -> None:
     sections = {"memory", "knowledge", "profile", "conversations"}
     # Strict clients must also accept the optional connected-source section, `applied`,
     # sent only when a request option was served other than as asked, `abstain_code`,
-    # sent only when a page is no longer served, and `set_changed`, sent only on a later
-    # page of a search ordered by date.
+    # sent only when a page is no longer served, `set_changed`, sent only on a later
+    # page of a search ordered by date, the `catalog` section of catalogue card hits, and
+    # `namespaces_unread_count`, sent only when the request names namespaces.
     assert set(schema["properties"]) == sections | {
         "live",
         "tracker",
@@ -463,10 +464,14 @@ def test_loom_search_output_schema_declares_all_returned_sections() -> None:
         "applied",
         "abstain_code",
         "set_changed",
+        "catalog",
+        "namespaces_unread_count",
     }
     assert "applied" not in schema.get("required", [])
     assert "abstain_code" not in schema.get("required", [])
     assert "set_changed" not in schema.get("required", [])
+    assert "catalog" not in schema.get("required", [])
+    assert "namespaces_unread_count" not in schema.get("required", [])
     assert schema["properties"]["live"]["type"] == "object"
     assert "live" not in schema.get("required", [])
     # Every answer of this build carries its coverage, but a strict client must still

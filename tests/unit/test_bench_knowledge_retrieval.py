@@ -421,9 +421,14 @@ def test_a_search_query_arm_sets_only_the_knobs_that_op_takes() -> None:
         "literal": "off",
         "min_similarity": 0,
     }
-    for field in ("search_mode", "rerank", "sections"):
-        with pytest.raises(SystemExit, match="not a ranking knob an arm may set on search"):
-            parse_params([f"{field}=x"], "search.query")
+    # `search.query` takes the knowledge options of `knowledge.search`, so an arm may set
+    # them on either op; a field that ranks nothing is refused.
+    assert parse_params(["search_mode=lexical", "rerank=none"], "search.query") == {
+        "search_mode": "lexical",
+        "rerank": "none",
+    }
+    with pytest.raises(SystemExit, match="not a ranking knob an arm may set on search"):
+        parse_params(["sections=x"], "search.query")
     with pytest.raises(SystemExit, match="the harness fixes"):
         parse_params(["top_k=3"], "search.query")
     with pytest.raises(SystemExit, match="not a ranking knob an arm may set on knowledge"):

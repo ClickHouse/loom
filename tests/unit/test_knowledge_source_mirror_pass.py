@@ -39,11 +39,12 @@ def test_the_mirrored_sources_run_first_under_their_own_document_bound(
 ) -> None:
     monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 3)
     monkeypatch.setattr(settings, "knowledge_source_mirror_documents_per_pass", 1)
-    world.files = _files(3, permissions=READERS)
+    world.files = _files(4, permissions=READERS)
     result = _pass(world, _source(name="notes"), _mirrored())
     homes = [written.namespace for written, _ in world.upserts]
-    # The mirror's one document first, then every namespace document: the mirror's size
-    # takes nothing from the namespace sources' bound.
+    # The mirror's one document first, then the three the namespace sources' bound allows:
+    # the mirror's size takes nothing from that bound, which leaves the fourth file and
+    # cuts the pass.
     assert homes == [MIRROR, *[_source().namespace] * 3]
     assert result.sources == 2 and result.cut
 
