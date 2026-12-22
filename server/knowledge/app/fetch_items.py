@@ -4,11 +4,15 @@ is, in the order the call named them, and fitted together to the reply budget.
 Each item's namespace is authorized alone (`authorize_items`): the transport checked the
 call's `namespace` only. An item in a namespace the caller cannot read is answered as a
 missing document is, before any read of it, so neither its row nor the document that
-replaces it is looked up. Under a reply budget the items are served in order while they
-fit beside what the rest take as deferred items; the first is always served, a page of
-it when it is long (its own `cut.next` reads on), and the rest answer `deferred: true`,
-read by the answer's `cut.next`. The handler of one read is passed in (`read_one`), so
-this module imports nothing of it."""
+replaces it is looked up. Each other namespace the caller reads leaves what a call that
+names it leaves, before any item is read: the audit row of a restricted one, and the
+judgement of its history rules, whose denial refuses the call. Under a reply budget the
+items are served in order while they fit beside what the rest take as deferred items;
+the first is always served, a page of it when it is long (its own `cut.next` reads on),
+and the rest answer `deferred: true`, read by the answer's `cut.next`. A deferred item
+read in a batch keeps nothing of its read: its publication proofs are dropped with it.
+The handler of one read is passed in (`read_one`), so this module imports nothing of
+it."""
 
 from __future__ import annotations
 
@@ -16,11 +20,13 @@ import asyncio
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from typing import Any, Final
 
-from server.auth import authz
 from server.code.domain import units
+from server.core import request_tail
 from server.core.background import bounded_gather
 from server.core.errors import ReplyBudgetTooSmallError
 from server.core.read_envelope import Cut, NextCall, ReplyBudget, budget_share, current_budget
+from server.identity.app import policy_gate
+from server.identity.app.restricted_access import reads_named_namespace
 from server.knowledge.api.models_knowledge import (
     DocumentAnswer,
     FetchItem,
@@ -30,8 +36,8 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
 from server.observability.budget_shape import note_budget_shape
-from server.operations.base import Role
 
+OP: Final = "knowledge.get"
 # not a setting: the reads, or namespace checks, one call runs side by side; the
 # ClickHouse pool bounds the total
 _ITEM_READS_AT_ONCE: Final = 8
@@ -52,7 +58,7 @@ def item_input(input: KnowledgeGetInput, item: FetchItem) -> KnowledgeGetInput:
         update={
             "items": None,
             "source_uri": item.source_uri,
-            "namespace": item.namespace or input.namespace,
+            "namespace": _namespace(input, item),
             "lines": item.lines,
             "chars": item.chars,
         }
@@ -60,12 +66,20 @@ def item_input(input: KnowledgeGetInput, item: FetchItem) -> KnowledgeGetInput:
 
 
 async def authorize_items(org: str, namespaces: Iterable[str]) -> dict[str, bool]:
-    """Whether the caller reads each of `namespaces`, each checked alone as an id-addressed
-    read is (`authz.row_in_scope`): a mirror's name, one past its bound and one whose check
-    could not be verified answer False, the last marking the request unverified."""
+    """Whether the caller reads each of `namespaces`, each checked alone as a namespace a
+    reference names is (`restricted_access.reads_named_namespace`): a mirror's name, one
+    past its bound and one whose check could not be verified answer False, the last
+    marking the request unverified, and a restricted one that passes leaves its audit row.
+    Then the history rules of each that passes judge the call, one after the other
+    (`policy_gate.gate_namespace`): an enforcing denial raises `PolicyForbiddenError`,
+    refusing the call as it refuses a call that names that namespace."""
     names = sorted(set(namespaces))
-    checks = (authz.row_in_scope(org, namespace, Role.VIEWER) for namespace in names)
-    return dict(zip(names, await bounded_gather(_ITEM_READS_AT_ONCE, checks), strict=True))
+    checks = (reads_named_namespace(org, name, op=OP, transport="op") for name in names)
+    readable = dict(zip(names, await bounded_gather(_ITEM_READS_AT_ONCE, checks), strict=True))
+    for name in names:
+        if readable[name]:
+            await policy_gate.gate_namespace(OP, org, name)
+    return readable
 
 
 async def handle_items(
@@ -83,11 +97,15 @@ async def handle_items(
         input.org, {_namespace(input, item) for item in items} - {input.namespace}
     )
 
-    async def one(item: FetchItem) -> FetchItemOut:
-        namespace = _namespace(input, item)
-        if namespace != input.namespace and not readable[namespace]:
-            return missing(item.source_uri, namespace, keep)
-        return as_item(await read_one(item_input(input, item)), namespace)
+    async def one(item: FetchItem) -> tuple[FetchItemOut, Callable[[], None]]:
+        """The item's answer, and what keeps the publication proofs its read retained,
+        called once the item is served."""
+        with request_tail.publication_group() as publication:
+            namespace = _namespace(input, item)
+            if namespace != input.namespace and not readable[namespace]:
+                return _missing(item.source_uri, namespace, keep), publication.commit
+            answer = await read_one(item_input(input, item))
+            return _as_item(answer, namespace), publication.commit
 
     budget = current_budget()
     held, room = 0, None
@@ -101,23 +119,25 @@ async def handle_items(
     with budget_share(room):
         for start in range(0, len(items), _ITEM_READS_AT_ONCE):
             chunk = items[start : start + _ITEM_READS_AT_ONCE]
-            for answer in await asyncio.gather(*map(one, chunk), return_exceptions=True):
-                if isinstance(answer, ReplyBudgetTooSmallError) and served:
+            for read in await asyncio.gather(*map(one, chunk), return_exceptions=True):
+                if isinstance(read, ReplyBudgetTooSmallError) and served:
                     break  # a later item no page of which fits waits for its own call
-                if isinstance(answer, BaseException):
-                    raise _widened(answer, held, budget)
+                if isinstance(read, BaseException):
+                    raise _widened(read, held, budget)
+                answer, keep_proofs = read
                 if room is not None:  # measured under a budget alone
                     size = units.reply_chars(answer.model_dump(mode="json"))
                     if served and used + size > room:
                         break
                     used += size
+                keep_proofs()
                 served.append(answer)
             if len(served) < start + len(chunk):
                 break  # an item did not fit: it and the rest are deferred
     return _answer(input, served, items[len(served) :], budget)
 
 
-def missing(source_uri: str, namespace: str, keep: frozenset[str] | None) -> FetchItemOut:
+def _missing(source_uri: str, namespace: str, keep: frozenset[str] | None) -> FetchItemOut:
     """The item of an address that holds no document the caller may read: a missing one
     and one in a namespace the caller cannot read answer alike."""
     out = FetchItemOut(found=False, source_uri=source_uri, namespace=namespace)
@@ -125,7 +145,7 @@ def missing(source_uri: str, namespace: str, keep: frozenset[str] | None) -> Fet
     return out
 
 
-def as_item(answer: KnowledgeGetOutput, namespace: str) -> FetchItemOut:
+def _as_item(answer: KnowledgeGetOutput, namespace: str) -> FetchItemOut:
     """`answer`, a read of one document, as an item read in `namespace`, with what it keeps
     unserved: its projection and what its read receipt names."""
     values = {name: getattr(answer, name) for name in DocumentAnswer.model_fields}

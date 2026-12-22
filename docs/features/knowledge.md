@@ -6107,7 +6107,12 @@ loom docs cat docs/runbook.md knowledge:support/faq.md
 
 - **Each item is authorized alone.** An item in a namespace you cannot read, a mirror's
   namespace among them, answers `found: false` exactly as an address that holds no
-  document does, and is not read: the answer never tells the two apart.
+  document does, and is not read: the answer never tells the two apart. Each other
+  namespace you read leaves what a call that names it leaves, before any item is read:
+  one `namespace.restricted_access` audit row when it is
+  [restricted](../architecture/security.md#restricted-namespaces), and the judgement of
+  its [history policies](tasks-and-decisions.md#history-policies), where a rule that
+  denies `knowledge.get` refuses the whole call with 403 `POLICY_FORBIDDEN`.
 - **A count bound.** A call names at most `knowledge_fetch_max_items` documents (20 by
   default, 1 to 200), a [live setting](../reference/configuration.md) changed with
   `loom settings set knowledge_fetch_max_items 50`. More is refused with 422
@@ -6132,15 +6137,16 @@ loom docs cat docs/runbook.md knowledge:support/faq.md
 `loom docs cat` with several addresses reads them in one call and prints each document
 under a `==> <address> <==` line; `--json` prints one array of the documents' answers.
 It reads every document to its end, following `cut.next` while documents are deferred,
-then each page of a document served a page at a time, and exits 1 when a document was
-not found. A document whose pages read two versions of its text, or whose text was cut
-with no `cut.next`, is printed as read and named with where it stopped, and `cat` then
-exits 2. The addresses are read in one org, so a file of a checkout whose repository is
-in another org than the other addresses is refused. The Python client's
-`knowledge.get_many(items)` reads the same way and returns one answer whose items each
-hold a whole document, or the whole range asked, with the notes (`degraded`,
-`ignored_args`) of every answer it read; `get` keeps reading one. A server a release behind refuses `items` with a 422, as it needs
-`source_uri` ([rolling upgrades](../architecture/rolling-upgrades.md)).
+then each page of a document served a page at a time. A document that was not found,
+and one whose pages read two versions of its text or whose text was cut with no
+`cut.next`, which is printed as read and named with where it stopped, makes `cat` exit
+2, as with one address; it exits 1 when no document holds a line in the range. The
+addresses are read in one org, so a file of a checkout whose repository is in another
+org than the other addresses is refused. The Python client's `knowledge.get_many(items)`
+reads the same way and returns one answer whose items each hold a whole document, or
+the whole range asked, with the notes (`degraded`, `ignored_args`) of every answer it
+read; `get` keeps reading one. A server a release behind refuses `items` with a 422, as
+it needs `source_uri` ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 ### Grepping lines
 
@@ -6226,7 +6232,7 @@ loom docs search 'token validation' --folder docs/ --top-k 5
 - `loom docs cat <address>` prints a document as stored; `--lines A:B` (or `A:` to the
   end, or `A` alone) prints a range, and `-n` prints each line as `path:line:text`.
   [Several addresses](#several-documents-in-one-call) are read in one call, each under a
-  `==> <address> <==` line, and exit 1 when one of them was not found.
+  `==> <address> <==` line, and `cat` exits 2 when one of them was not found, as for one.
 - `loom docs grep <pattern> [<prefix> ...]` prints each matching line as
   `path:line:text`, `-E` reads the pattern as RE2, `-i` ignores case, and `-C N` prints
   context lines as `path-line-text` with `--` between groups that do not touch. It

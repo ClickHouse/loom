@@ -1029,14 +1029,26 @@ def test_cat_of_several_addresses_prints_each_under_its_header(
     assert lines == [{"start": 4, "end": cli_docs_files.CAT_LAST_LINE}] * 2
 
 
-def test_cat_of_several_with_one_missing_names_it_and_exits_1(
+def test_cat_of_several_with_one_missing_names_it_and_exits_2(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """As `cat` of the missing address alone exits."""
     wired(ScriptedServer(knowledge_get=[_several(_item("a.md", "one"), _item("gone.md", None))]))
     assert _docs(capsys, "cat", "a.md", "gone.md") == (
-        1,
+        2,
         "==> a.md <==\none\n",
         "loom docs cat: gone.md: no such document\n",
+    )
+
+
+def test_cat_of_several_with_no_text_in_the_range_exits_1(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired(ScriptedServer(knowledge_get=[_several(_item("a.md", ""), _item("b.md", ""))]))
+    assert _docs(capsys, "cat", "a.md", "b.md", "--lines", "90:99") == (
+        1,
+        "==> a.md <==\n\n==> b.md <==\n",
+        "",
     )
 
 

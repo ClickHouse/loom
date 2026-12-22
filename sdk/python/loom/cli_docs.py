@@ -789,7 +789,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
             # in the code plane's org. A document target may name its own namespace: the
             # token's default is asked only when it names none (`resolve_document`).
             code = args.action == "from-code"
-            later = not args.namespace and bool(_document_target(args))
+            later = not args.namespace and _names_document(args)
             async with docs_session(
                 args, base_url, defaults_namespace=not (code or later), plane=code
             ) as agent:
@@ -804,14 +804,9 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     return asyncio.run(go())
 
 
-def _document_target(args: argparse.Namespace) -> str:
-    """The document the action names (`cat`'s address, a target, `--uri`), '' for none."""
-    return str(
-        getattr(args, "address", None)
-        or getattr(args, "target", None)
-        or getattr(args, "uri", None)
-        or ""
-    )
+def _names_document(args: argparse.Namespace) -> bool:
+    """Whether the action names a document: `cat`'s addresses, a target or `--uri`."""
+    return any(getattr(args, name, None) for name in ("address", "target", "uri"))
 
 
 @contextlib.asynccontextmanager

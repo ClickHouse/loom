@@ -1,13 +1,16 @@
 """knowledge.get of several documents (`items`): each answered in the order named with the
 namespace it was read in; an item the caller cannot read answers byte for byte as a
-missing one, with no read of it; the count bound is a live setting its refusal names;
-items past the reply budget are deferred and read by the answer's one `cut.next`; the
-fields of a read of one document are refused beside `items`; `fields` projects each item;
-and the receipts name only the items the answer served."""
+missing one, with no read of it; each other namespace the caller reads leaves its audit
+row and is judged by its history rules before any read; the count bound is a live setting
+its refusal names; items past the reply budget are deferred and read by the answer's one
+`cut.next`, and a deferred item keeps no publication proof of its read; the fields of a
+read of one document are refused beside `items`; `fields` projects each item; and the
+receipts name only the items the answer served."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from collections import Counter
 from collections.abc import Iterator
@@ -20,17 +23,29 @@ import pytest
 from pydantic import ValidationError as PydanticValidationError
 
 from server.auth import authz
+from server.auth.context import set_current_auth
 from server.auth.fail_closed import answered_unverified
+from server.auth.jwt import AuthInfo
 from server.code.domain import units
-from server.core import request_work
+from server.core import instances, request_tail, request_work
+from server.core.diagnostics import private_work
 from server.core.errors import LimitExceededError, ReplyBudgetTooSmallError, ValidationError
 from server.core.read_envelope import ReplyBudget, bind_budget
+from server.identity.app import history_policy, namespace_classification, policy_gate
+from server.identity.store import policy as policy_repo
 from server.knowledge.api.models_knowledge import (
     FetchItemOut,
     KnowledgeGetInput,
     KnowledgeGetOutput,
 )
-from server.knowledge.app import document_reads, fetch_items, links_read, source_access
+from server.knowledge.app import (
+    document_reads,
+    fetch_items,
+    links_read,
+    source_access,
+    source_publication,
+)
+from server.knowledge.app.read_receipts import receipted_knowledge_get
 from server.knowledge.store import documents
 from server.memory.app import read_receipts as rr
 from server.memory.domain.read_receipts import (
@@ -40,9 +55,11 @@ from server.memory.domain.read_receipts import (
     Item,
     ReceiptedDocument,
 )
-from server.observability import event_args
+from server.observability import audit, event_args
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
+from server.operations.base import Role
 from server.operations.read_projection import FETCH_ALWAYS
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import Settings, settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 
@@ -190,6 +207,132 @@ async def test_an_unverifiable_item_check_fails_closed(world: dict[str, Any]) ->
     assert marked and (OTHER, "docs/2.md") not in world["reads"]
 
 
+# A `forbid` rule on `knowledge.get` whose leaf always holds (a count is never below zero).
+_DENY_EVERY_GET = {
+    "policy_id": "no-reads-here",
+    "effect": "forbid",
+    "actions": ["knowledge.get"],
+    "condition": json.dumps(
+        {
+            "op": "count_within",
+            "within": "1h",
+            "operation": ["memory.set"],
+            "cmp": "gte",
+            "value": 0,
+        }
+    ),
+    "description": "",
+    "enabled": True,
+    "mode": "inherit",
+}
+
+
+@pytest.fixture
+def enforced(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, list[Any]]]:
+    """The deployment enforces, OTHER holds `_DENY_EVERY_GET` and no other namespace holds
+    a rule: `read` lists each (org, namespace) whose rules were read, `decisions` each
+    decision row written."""
+    state: dict[str, list[Any]] = {"read": [], "decisions": []}
+
+    async def list_rules(org: str, namespace: str, **_: Any) -> list[dict[str, Any]]:
+        state["read"].append((org, namespace))
+        return [_DENY_EVERY_GET] if namespace == OTHER else []
+
+    async def insert_decision(row: dict[str, Any], **_: Any) -> None:
+        state["decisions"].append(row)
+
+    class _Trace:
+        async def query_all(self, _sql: str, _params: Any = None) -> list[dict[str, int]]:
+            return [{"protected_history": 0, "n": 0}]
+
+    async def flushed() -> None:
+        return None
+
+    monkeypatch.setattr(settings, "policy_mode", "enforce")
+    monkeypatch.setattr(policy_repo, "list_rules", list_rules)
+    monkeypatch.setattr(policy_repo, "insert_decision", insert_decision)
+    monkeypatch.setattr("server.core.ch.get_client", _Trace)
+    monkeypatch.setattr(
+        "server.observability.events.get_emitter", lambda: SimpleNamespace(flush_now=flushed)
+    )
+    history_policy.invalidate()
+    yield state
+    history_policy.invalidate()
+
+
+async def test_an_item_namespace_s_rules_refuse_the_call_before_any_read(
+    world: dict[str, Any], enforced: dict[str, list[Any]]
+) -> None:
+    """A rule of a namespace an item is read in judges the call as it judges a call that
+    names that namespace: its denial refuses the whole call, before any item is read, and
+    its decision row is filed there under the call's labels. The call's own namespace,
+    which the transport's gate asked, is not asked again, and the rules of a namespace
+    the caller cannot read are never read."""
+    world["denied"].add("vault")
+    labels = {"agent": "bot", "user_id": "u1", "session_id": "-"}
+    with request_work.bind(request_work.begin()):
+        op = OPERATIONS_BY_NAME["knowledge.get"]
+        policy_gate.keep_call(op, labels, {}, request_id="r", asked=(ORG, NS))
+        with pytest.raises(policy_gate.PolicyForbiddenError) as raised:
+            await _get(_items("docs/1.md", ("vault", "docs/2.md"), (OTHER, "docs/3.md")))
+        await policy_gate.drain()
+    assert raised.value.status_code == 403
+    assert enforced["read"] == [(ORG, OTHER)] and not world["reads"]
+    [row] = enforced["decisions"]
+    assert (row["namespace"], row["agent"], row["user_id"], row["enforced"]) == (
+        OTHER,
+        "bot",
+        "u1",
+        True,
+    )
+
+
+async def test_an_item_namespace_is_judged_only_for_a_kept_call(
+    world: dict[str, Any], enforced: dict[str, list[Any]]
+) -> None:
+    """With no call the transport's gate kept (a handler another op runs) no rule is read,
+    as for a row's namespace."""
+    out = await _get(_items("docs/1.md", (OTHER, "docs/3.md")))
+    assert [item.found for item in out.items or []] == [True, True]
+    assert enforced["read"] == []
+
+
+async def test_an_item_in_a_restricted_namespace_leaves_one_audit_row(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One `namespace.restricted_access` row for a restricted namespace items are read in,
+    however many it holds, as a call that names it leaves. None here for the call's own
+    namespace, whose row the transport's gate writes, nor for one the caller cannot
+    read."""
+    rows: list[tuple[str, str, str, str]] = []
+
+    async def emit(event_type: str, *, namespace: str, subject: dict[str, Any], **_: Any) -> str:
+        rows.append((event_type, namespace, subject["op"], subject["transport"]))
+        return ""
+
+    async def row_reach(org: str, namespace: str, role: Any = Role.VIEWER) -> bool:
+        return namespace != "vault"
+
+    monkeypatch.setattr(audit, "emit", emit)
+    monkeypatch.setattr(namespace_classification, "is_restricted_cached", lambda _o, _n: True)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    viewer = AuthInfo(
+        subject="ana",
+        org=ORG,
+        namespaces=(NS, OTHER),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+    )
+    set_current_auth(viewer)
+    # The scope the transport's gate admitted the call in, and wrote the row of.
+    request_work.begin().admitted = (ORG, NS)
+    out = await _get(
+        _items("docs/1.md", (OTHER, "docs/2.md"), (OTHER, "docs/3.md"), ("vault", "docs/4.md"))
+    )
+    assert [item.found for item in out.items or []] == [True, True, True, False]
+    assert rows == [("namespace.restricted_access", OTHER, "knowledge.get", "op")]
+
+
 async def test_twenty_one_items_name_the_setting(world: dict[str, Any]) -> None:
     asked = _items(*(f"docs/{n}.md" for n in range(21)))
     with pytest.raises(LimitExceededError) as raised:
@@ -326,6 +469,42 @@ async def test_a_budget_that_serves_no_page_names_the_least_with_the_items(
     assert (out.items or [])[0].content and units.reply_chars(out.model_dump(mode="json")) <= least
 
 
+@dataclasses.dataclass(eq=False)
+class _Proof:
+    """The publication proof of a mirrored copy's read, as the read retains it."""
+
+    uri: str
+    mirrored: bool = True
+
+    async def check(self) -> None:
+        return None
+
+    def fresh(self) -> bool:
+        return True
+
+
+async def test_a_deferred_item_keeps_no_publication_proof_of_its_read() -> None:
+    """The items of a batch are read side by side, each retaining its copy's proof; the
+    request keeps the proofs of the items it serves alone, so the check before the reply
+    is sent reads again no copy the reply does not carry."""
+
+    async def read_one(one: KnowledgeGetInput) -> KnowledgeGetOutput:
+        source_publication.retain(_Proof(one.source_uri))
+        return KnowledgeGetOutput(found=True, source_uri=one.source_uri, content="x" * 2_500)
+
+    names = [f"docs/{n}.md" for n in range(6)]
+    tail = request_tail._Tail()
+    token = request_tail._tail.set(tail)
+    try:
+        with bind_budget(ReplyBudget(BUDGET, "call")):
+            out = await fetch_items.handle_items(_items(*names), read_one, None)
+    finally:
+        request_tail._tail.reset(token)
+    served = [item.source_uri for item in out.items or [] if not item.deferred]
+    assert 0 < len(served) < len(names)
+    assert sorted(p.owner.uri for p in tail.publications.values()) == served
+
+
 @pytest.mark.parametrize(
     "field",
     [
@@ -400,6 +579,11 @@ async def test_fields_project_every_item_and_keep_the_address(world: dict[str, A
         assert {"found", "deferred", "source_uri", "namespace", "title"} <= set(item)
         assert set(item) <= FETCH_ALWAYS | {"title"}
     assert [item["title"] for item in out["items"]] == ["docs/1.md", None]
+    # A field every item keeps may be named too, on a call of several or of one.
+    kept = _dumped(await _get(_items("docs/1.md", fields=["deferred"])))
+    assert set(kept["items"][0]) <= FETCH_ALWAYS and kept["items"][0]["deferred"] is False
+    one = KnowledgeGetInput(org=ORG, namespace=NS, source_uri="docs/1.md", fields=["deferred"])
+    assert set(_dumped(await _get(one))) <= FETCH_ALWAYS
     world["reads"].clear()
     with pytest.raises(ValidationError) as raised:
         await _get(_items("docs/1.md", fields=["titel"]))
@@ -445,6 +629,60 @@ async def test_a_deferred_item_read_and_noted_gets_no_receipt(
     assert len(served) < len(names) and len(noted) == len(names)
     items = rr.knowledge_get_items(_items(*names), out) or []
     assert [item.key for item in items] == served
+
+
+@pytest.fixture
+def queued(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Receipts on and every live replica able to erase them: the rows each receipted
+    answer queues, in either store."""
+    rows: list[dict[str, Any]] = []
+    for batch in (rr.RECEIPTS, rr.PRIVATE):
+        monkeypatch.setattr(batch, "enqueue", rows.extend)
+    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": rr.MIGRATION_V2}])
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    return rows
+
+
+async def test_the_queued_receipts_hold_the_served_items_alone(
+    queued: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The receipted op under a reply budget holds its receipts until the fitted reply is
+    known, then queues one for each item served: the namespace's own document, the copy
+    where its mirror stores it and the card; none for a missing item, nor for one the
+    batch read and noted but deferred."""
+    stored, card, deferred = "drive:plan#s", f"catalog://{NS}/ledger", "docs/long.md"
+
+    async def read_one(one: KnowledgeGetInput) -> KnowledgeGetOutput:
+        if one.source_uri == "docs/404.md":
+            return KnowledgeGetOutput(found=False, source_uri=one.source_uri)
+        out = KnowledgeGetOutput(found=True, source_uri=one.source_uri, revision=3)
+        if one.source_uri == "drive:plan":
+            with private_work():
+                rr.note_document(MIRROR, stored, revision=4)
+            out._source_copy = ReceiptedDocument(MIRROR, stored, 4, "s")
+        elif one.source_uri == card:
+            rr.note_card(one.namespace, "source", "ledger")
+            out._card = rr.card_item(one.namespace, "source", "ledger")
+        else:
+            rr.note_document(one.namespace, one.source_uri, revision=3)
+            out.content = "x" * (BUDGET if one.source_uri == deferred else 10)
+        return out
+
+    # The read of one document, which the read of several calls for each item.
+    monkeypatch.setattr(document_reads, "handle_knowledge_get", read_one)
+    asked = _items("docs/1.md", "drive:plan", card, "docs/404.md", deferred, reply_chars=BUDGET)
+    with bind_budget(ReplyBudget(BUDGET, "call")), rr.deferring():
+        out = await receipted_knowledge_get(asked)
+        assert queued == []  # held until the reply is fitted
+        rr.flush_deferred(_dumped(out))
+    assert [item.deferred for item in out.items or []] == [False, False, False, False, True]
+    assert sorted((row["kind"], row["namespace"], row["item_key"]) for row in queued) == sorted(
+        [
+            (DOCUMENT, NS, "docs/1.md"),
+            (SOURCE_COPY, MIRROR, stored),
+            (CATALOG_CARD, NS, "source:ledger"),
+        ]
+    )
 
 
 def test_the_ledger_counts_the_items_and_the_deferred() -> None:

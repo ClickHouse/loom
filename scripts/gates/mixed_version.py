@@ -3780,8 +3780,8 @@ class Scenario:
             return
         body = {**scope, "items": [{"source_uri": uri} for uri in texts]}
         for label in self.builds:
-            status, _ = self.answer(label, "knowledge.get", body)
             if label == "N-1" and not base_knows:
+                status, _ = self.answer(label, "knowledge.get", body)
                 self.check(status == 422, f"N-1 refuses knowledge.get with items alone ({status})")
                 continue
             try:

@@ -51,8 +51,8 @@ from server.knowledge.api.models_anchors import DraftOut, MarkOut
 from server.knowledge.api.models_discussion import DiscussionDocument
 from server.knowledge.api.models_knowledge import (
     GET_NARROW,
-    DocumentAnswer,
     DocumentPassage,
+    FetchItemOut,
     HiddenPassageOut,
     KnowledgeGetInput,
     KnowledgeGetOutput,
@@ -1075,8 +1075,10 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     from server.knowledge.app import catalog_fetch, source_access
 
     _check_items(input)
-    # Before any read: an unknown field name is refused alike for every address.
-    keep = _resolve_projection(DocumentAnswer, input.fields, always=FETCH_ALWAYS)
+    # Before any read: an unknown field name is refused alike for every address. The names
+    # are an item's, a read of one document's and `deferred`, which every item keeps: a
+    # call of several reads each item as a call of one with the same `fields`.
+    keep = _resolve_projection(FetchItemOut, input.fields, always=FETCH_ALWAYS)
     if input.items is not None:
         if input.include_hidden:  # before any item is read
             document_rules.require_person("include_hidden")
