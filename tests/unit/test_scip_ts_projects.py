@@ -4820,6 +4820,54 @@ def test_a_hash_import_counts_for_the_root_config_with_no_member_list(
     assert out.returncode == 0, out.stderr
 
 
+_ARBITRARY = {"allowArbitraryExtensions": True}
+
+
+@pytest.mark.parametrize(
+    ("field", "target", "declaration", "options"),
+    [
+        ("imports", "./src/index.css", "src/index.d.css.ts", _ARBITRARY),
+        ("imports", "./src/index.css", "src/index.d.css.ts", {}),
+        ("imports", "./src/data.json", "src/data.d.json.ts", _ARBITRARY),
+        (
+            "imports",
+            "./src/index.css",
+            "src/index.d.css.native.ts",
+            {**_ARBITRARY, "moduleSuffixes": [".native", ""]},
+        ),
+        ("exports", "./src/index.module.css", "src/index.module.d.css.ts", _ARBITRARY),
+    ],
+    ids=["css", "css-not-allowed", "json", "css-native-suffix", "own-name-export"],
+)
+def test_a_target_of_another_extension_resolves_to_its_declaration_of_that_extension(
+    tmp_path: Path, field: str, target: str, declaration: str, options: dict[str, Any]
+) -> None:
+    """`lib`, the NodeNext project the pass names, maps `#feature`, or its own export
+    `./feature`, to a `.css` or `.json` target and then `./src/fallback.js`, and its
+    `src/use.ts` imports it. The compiler strips an extension neither TypeScript's nor
+    JavaScript's from a target and tries `<name>.d<extension>.ts`, each module suffix
+    before its last `.ts`, before the next target (tsc 5.9.3 `--traceResolution`), so adding
+    `src/index.d.css.ts` moves the import off `src/fallback.ts`. It does so whether
+    `allowArbitraryExtensions` is set or not: without it the compiler resolves the import
+    to the file all the same and reports TS6263. `has-config` counts the window."""
+    entry = {"#feature": [target, "./src/fallback.js"]}
+    if field == "exports":
+        entry = {"./feature": entry["#feature"]}
+    _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib", field: entry}))
+    nodenext = {"module": "NodeNext", "moduleResolution": "NodeNext", **options}
+    config = {"compilerOptions": nodenext, "include": ["src"]}
+    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/lib/src/fallback.ts", "export const f = 1;\n")
+    spec = "#feature" if field == "imports" else "@x/lib/feature"
+    _write(tmp_path, "packages/lib/src/use.ts", f'import {{ f }} from "{spec}";\nexport {{ f }};\n')
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, f"packages/lib/{declaration}", "export declare const f: 2;\n")
+    _commit(tmp_path, "declared")
+    added = f"packages/lib/{declaration}"
+    out = _run("has-config", tmp_path, added, "--base", base, "packages/lib")
+    assert out.returncode == 0, out.stderr
+
+
 @pytest.mark.parametrize("hoisted", [False, True], ids=["unlinked", "hoisted-link"])
 def test_a_package_linked_back_to_itself_imports_its_own_name_by_every_entry(
     tmp_path: Path, hoisted: bool

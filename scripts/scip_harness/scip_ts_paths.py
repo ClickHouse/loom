@@ -356,8 +356,12 @@ def resolution_candidates(
     and its `types`, `typings`, `module` and `main`, and the `index` an import of none
     takes, each where `typesVersions` sends it too, the forms it can be emitted from
     (`_source_for`) with each extension the compiler tries, declarations among them, and
-    an `index` below each form. Also the directory a pattern target's entries lie in: the
-    first of those forms that is a directory of the checkout or of another tree of it
+    an `index` below each form; for a target of an extension neither TypeScript's nor
+    JavaScript's, `.css` or `.json`, the declaration the compiler tries for it,
+    `src/index.d.css.ts` for `src/index.css`, whether `allowArbitraryExtensions` is set or
+    not, as without it the compiler resolves the import to that file all the same and
+    reports it. Also the directory a pattern target's entries lie in: the first of those
+    forms that is a directory of the checkout or of another tree of it
     (`base`, such as a window's base), as the rewrite expands the pattern there
     (`_expand_pattern`), and the compiler can take any entry below it. A subpath import of
     a package with no `exports` names no entry. Where `keys` is given, only the entries of
@@ -393,6 +397,10 @@ def resolution_candidates(
             roots += [pkg_dir / held[0]] if held else []
             continue
         files.append(pkg_dir / rel)
+        if stem == rel and (dot := rel.rfind(".")) > rel.rfind("/"):
+            # an extension `_MODULE_EXT` leaves, `.css` or `.json`: the compiler tries the
+            # declaration `src/index.d.css.ts` for `src/index.css`
+            files.append(pkg_dir / f"{rel[:dot]}.d{rel[dot:]}.ts")
         for form in forms:
             files += [pkg_dir / f"{form}{ext}" for ext in RESOLVED_EXTS]
             files += [pkg_dir / form / f"index{ext}" for ext in RESOLVED_EXTS]
