@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth.jwt import AuthInfo
 from server.core import background, instances, request_work
 from server.core.diagnostics import private_work
 from server.core.read_envelope import ReplyBudget, bind_budget
@@ -40,6 +41,7 @@ from server.memory.domain.read_receipts import (
     revision_of,
 )
 from server.memory.store import read_receipts as store
+from server.operations.base import Role
 from server.settings import settings
 from tests.unit._search_plan import SEARCHED
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -387,6 +389,18 @@ def test_the_insert_is_a_background_async_insert(
 _INPUT = SimpleNamespace(org="o", namespace="n", agent="codex")
 
 
+def service_token(subject: str, token_id: str) -> AuthInfo:
+    """A service account's token, which reads for no person."""
+    return AuthInfo(
+        subject=subject,
+        org="o",
+        namespaces=("n",),
+        roles=(Role.VIEWER,),
+        is_service_account=True,
+        token_id=token_id,
+    )
+
+
 @pytest.fixture
 def written(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any]]]]:
     """Receipts on and every live replica able to erase them: the rows of each insert."""
@@ -504,7 +518,7 @@ def test_the_reader_comes_from_the_request(
     from server.identity.domain.read_scope import ReadFilters
     from server.observability import genai, run_context
 
-    token = SimpleNamespace(subject="Alice@Example.com", token_id="tok-1")
+    token = service_token("Alice@Example.com", "tok-1")
     monkeypatch.setattr(auth_context, "current_auth", lambda: token)
     own = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     monkeypatch.setattr(scope_mod, "request_scope", lambda: own)
@@ -765,7 +779,7 @@ def test_a_read_that_names_no_user_is_not_filed_under_the_tokens_subject(
     from server.auth import context as auth_context
     from server.observability import genai
 
-    token = SimpleNamespace(subject="svc-reader", token_id="tok-1")
+    token = service_token("svc-reader", "tok-1")
     monkeypatch.setattr(auth_context, "current_auth", lambda: token)
     traced = {"agent": "planner", "user_id": "svc-reader"}
     monkeypatch.setattr(genai, "admitted_identity", lambda: traced)
@@ -785,7 +799,7 @@ def _scope_raises(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
     def refused() -> Any:
         raise error
 
-    token = SimpleNamespace(subject="support-bot", token_id="tok-7")
+    token = service_token("support-bot", "tok-7")
     monkeypatch.setattr(auth_context, "current_auth", lambda: token)
     monkeypatch.setattr(scope_mod, "request_scope", refused)
     traced = {"agent": "planner", "user_id": "u-17", "session_id": "s-4"}
@@ -2881,16 +2895,16 @@ def test_the_match_and_the_receipt_name_one_subject(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(store, "request_items", request_items)
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
-    token = SimpleNamespace(subject="Alice@Example.com", token_id="tok-1")
+    token = service_token("Alice@Example.com", "tok-1")
     monkeypatch.setattr(auth_context, "current_auth", lambda: token)
     items = [(MEMORY, "k"), (DOCUMENT, "doc://a")]
     assert asyncio.run(rr.recorded("o", "n", "req-1", items)) == {(MEMORY, "k")}
     assert asked == [("o", "n", "req-1", "Alice@Example.com", items)]
-    assert rr._request_reader(SimpleNamespace(org="o")).actor == "Alice@Example.com"
+    assert rr.receipt_reader(SimpleNamespace(org="o")).actor == "Alice@Example.com"
     # No token (authentication off) is the empty subject on both sides.
     monkeypatch.setattr(auth_context, "current_auth", lambda: None)
     asyncio.run(rr.recorded("o", "n", "req-1", items))
-    assert asked[1][3] == "" == rr._request_reader(SimpleNamespace(org="o")).actor
+    assert asked[1][3] == "" == rr.receipt_reader(SimpleNamespace(org="o")).actor
     assert asyncio.run(rr.recorded("o", "n", "req-1", [])) == set()
     monkeypatch.setattr(settings, "read_receipts_enabled", False)
     assert asyncio.run(rr.recorded("o", "n", "req-1", items)) == set()
@@ -3236,29 +3250,26 @@ def test_the_card_reads_count_only_the_callers_receipts_of_the_window() -> None:
     assert found == {("n", "source:chat"): 2, ("n", "source:mail"): 1}
 
 
-def test_a_receipt_names_the_bot_and_the_audience_of_the_request() -> None:
-    """From the request's bound reach: the bot that read as or for a person and the
-    audience its answer was served for, a person by login handle as the ledger records it,
-    never the spelling the answer echoes. A bot reading for itself names no bot; a caller
-    reading for itself, and a read outside a bound request, name no audience."""
+def test_a_receipt_names_the_audience_the_answer_was_addressed_to() -> None:
+    """From the request's bound reach: a group or `everyone` as named, never its members,
+    and a person by login handle as the ledger records it, never the spelling the answer
+    echoes. A caller reading for itself, and a read outside a bound request, name no
+    audience."""
     from server.auth import reach
 
-    def reader_of(bound: reach.Reach | None) -> tuple[str, tuple[str, ...]]:
+    def audience_of(bound: reach.Reach | None) -> tuple[str, ...]:
         with reach.bound(bound) if bound is not None else contextlib.nullcontext():
-            got = rr._request_reader(SimpleNamespace(org="o"))
-        return got.bot, got.audience
+            return rr.receipt_reader(SimpleNamespace(org="o")).audience
 
-    group = reach.parse_audience("Group:Support")
     person = reach.Audience("user", name="ana", sent="user:ana@example.com")
-    delegated = reach.Reach(org="o", mode="delegated", bot="helper", audience=group)
-    assert reader_of(delegated) == ("helper", ("group:support",))
-    assert reader_of(reach.Reach(org="o", bot="helper", audience=group)) == (
-        "",
-        ("group:support",),
-    )
-    assert reader_of(reach.Reach(org="o", audience=person)) == ("", ("user:ana",))
-    assert reader_of(reach.Reach(org="o", bot="helper")) == ("", ())
-    assert reader_of(None) == ("", ())
+    for named, recorded in [
+        (reach.parse_audience("Group:Support"), ("group:support",)),
+        (reach.parse_audience("everyone"), ("everyone",)),
+        (person, ("user:ana",)),
+        (reach.SELF, ()),
+    ]:
+        assert audience_of(reach.Reach(org="o", audience=named)) == recorded
+    assert audience_of(None) == ()
 
 
 @pytest.mark.usefixtures("chat_card")

@@ -209,10 +209,11 @@ def header_names_audience(headers: Mapping[str, str]) -> bool:
     return bool((headers.get(AUDIENCE_HEADER) or "").strip())
 
 
-def _person(auth: AuthInfo) -> str:
+def person_of(auth: AuthInfo) -> str:
     """The person the request reads as or for: the subject of a person's own token, of a
     delegation's, or the one a trusted bot acts for, whose token, a service account's or
-    not, is the bot's own; '' for a service account or a grant principal."""
+    not, is the bot's own; '' for a service account or a grant principal. A read receipt
+    names the same person where no reach is bound."""
     if auth.subject.startswith((SERVICE_ACCOUNT, *PRINCIPAL_PREFIXES)):
         return ""
     return auth.subject if auth.impersonated_by or not auth.is_service_account else ""
@@ -235,7 +236,7 @@ def for_token(auth: AuthInfo | None, org: str) -> Reach:
         org=org,
         mode=mode,
         bot=bot_of(auth),
-        person=_person(auth),
+        person=person_of(auth),
         delegation_id=auth.delegation_id,
         reader=reader_subject(auth),
     )
@@ -521,6 +522,7 @@ __all__ = [
     "note_unlisted",
     "note_withheld",
     "parse_audience",
+    "person_of",
     "resolve",
     "sent_argument",
     "state",

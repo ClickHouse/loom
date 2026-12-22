@@ -394,24 +394,24 @@ those filters. Neither table carries a projection: their erasure deletes are lig
 which a projection would refuse. Parts written before the indexes existed are not
 indexed; they are read whole until retention drops them.
 
-| Column                              | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ts`                                | When the receipt was built, to the second.                                                                                                                                                                                                                                                                                                                                                                                |
-| `org`, `namespace`                  | The namespace that holds the item.                                                                                                                                                                                                                                                                                                                                                                                        |
-| `kind`, `item_key`                  | `memory` and the memory key, `document` and the source URI, `skill` and the skill's name, `code_catch_up` and a catch-up scope ([catch-up cursors](#catch-up-cursors)), or a list entry, a source's copy, a catalogue card (`<card type>:<card name>`) or a live leg or hit ([kinds](#kinds)).                                                                                                                            |
-| `version`                           | Memory: the version of the stored row the read held. Document: its revision, `revision` in `loom.documents`, not that table's `version`. Skill: the revision served. Catch-up: the position. List entry: the revision or version listed. Source's copy: its revision. A catalogue card or a live leg or hit: 0. 0: not recorded.                                                                                          |
-| `content_sha256`                    | Memory: the stored content hash. Skill: the content hash of the revision's files. Empty: not recorded.                                                                                                                                                                                                                                                                                                                    |
-| `doc_version`, `chunk_idx`          | Document: the version of the stored document the read held, which its chunks carry as `doc_version` in `loom.chunks` (0: not recorded), and the chunk; `-1` is the whole.                                                                                                                                                                                                                                                 |
-| `operation`, `request_id`, `run_id` | The op the caller invoked, its request, and the run the request is filed under (`-`: none).                                                                                                                                                                                                                                                                                                                               |
-| `actor`, `token_id`                 | The token's subject and id.                                                                                                                                                                                                                                                                                                                                                                                               |
-| `agent`, `user_id`, `session_id`    | The identity the read ran as: the input's, else the token's read scope, else the request's.                                                                                                                                                                                                                                                                                                                               |
-| `as_of_ns`                          | The record time the read answered for, in epoch nanoseconds, when the request carried a time field (`known_as_of`, `as_of`, `version` or `revision`). 0: a read of the current state.                                                                                                                                                                                                                                     |
-| `consumer`                          | The client the request named ([the consumer](#the-consumer)). Empty: it named none.                                                                                                                                                                                                                                                                                                                                       |
-| `receipt_id`                        | The row's id: a random UUID, or for a row an older build wrote, a hash of its identity columns, which reads the same each time.                                                                                                                                                                                                                                                                                           |
-| `bot`, `person`, `audience`         | The bot that read as or for a person, by the name its quota and the ledger give it (`helper` for `sa:helper`; empty for its own read, which `actor` names), the person it was made for (written only for [an unmapped person](#an-unmapped-person), `unmapped:<id>`), and the audience its answer was served for ([reading for an audience](sharing.md#reading-for-an-audience)); erasure matches all three. Empty: none. |
-| `source_id`, `leg`                  | The source an item came from (a source's copy, a live leg's registration; empty for a namespace's own item), and where it was read: `indexed` (Loom's stored copy) or `live` (the source itself, at read time; a cached or shared answer can be up to the leg's serve bound old: [live legs](#live-legs)).                                                                                                                |
-| `credential_mode`, `op_digest`      | For a live leg or hit: the credential the leg used, and a digest of its operation and parameters, which keeps apart two calls of one operation by one request. Empty: an indexed read.                                                                                                                                                                                                                                    |
-| `rows`, `bytes`                     | What a live leg returned (on its `live_op` row). 0: any other row.                                                                                                                                                                                                                                                                                                                                                        |
+| Column                              | Meaning                                                                                                                                                                                                                                                                                                                          |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ts`                                | When the receipt was built, to the second.                                                                                                                                                                                                                                                                                       |
+| `org`, `namespace`                  | The namespace that holds the item.                                                                                                                                                                                                                                                                                               |
+| `kind`, `item_key`                  | `memory` and the memory key, `document` and the source URI, `skill` and the skill's name, `code_catch_up` and a catch-up scope ([catch-up cursors](#catch-up-cursors)), or a list entry, a source's copy, a catalogue card (`<card type>:<card name>`) or a live leg or hit ([kinds](#kinds)).                                   |
+| `version`                           | Memory: the version of the stored row the read held. Document: its revision, `revision` in `loom.documents`, not that table's `version`. Skill: the revision served. Catch-up: the position. List entry: the revision or version listed. Source's copy: its revision. A catalogue card or a live leg or hit: 0. 0: not recorded. |
+| `content_sha256`                    | Memory: the stored content hash. Skill: the content hash of the revision's files. Empty: not recorded.                                                                                                                                                                                                                           |
+| `doc_version`, `chunk_idx`          | Document: the version of the stored document the read held, which its chunks carry as `doc_version` in `loom.chunks` (0: not recorded), and the chunk; `-1` is the whole.                                                                                                                                                        |
+| `operation`, `request_id`, `run_id` | The op the caller invoked, its request, and the run the request is filed under (`-`: none).                                                                                                                                                                                                                                      |
+| `actor`, `token_id`                 | The token's subject and id.                                                                                                                                                                                                                                                                                                      |
+| `agent`, `user_id`, `session_id`    | The identity the read ran as: the input's, else the token's read scope, else the request's.                                                                                                                                                                                                                                      |
+| `as_of_ns`                          | The record time the read answered for, in epoch nanoseconds, when the request carried a time field (`known_as_of`, `as_of`, `version` or `revision`). 0: a read of the current state.                                                                                                                                            |
+| `consumer`                          | The client the request named ([the consumer](#the-consumer)). Empty: it named none.                                                                                                                                                                                                                                              |
+| `receipt_id`                        | The row's id: a random UUID, or for a row an older build wrote, a hash of its identity columns, which reads the same each time.                                                                                                                                                                                                  |
+| `bot`, `person`, `audience`         | The bot behind the read, the person it was made for, and the one principal its answer was addressed to ([who read and for whom](#who-read-and-for-whom)); erasure matches `person` and each `user:` entry of `audience`. Empty: none.                                                                                            |
+| `source_id`, `leg`                  | The source an item came from (a source's copy, a live leg's registration; empty for a namespace's own item), and where it was read: `indexed` (Loom's stored copy) or `live` (the source itself, at read time; a cached or shared answer can be up to the leg's serve bound old: [live legs](#live-legs)).                       |
+| `credential_mode`, `op_digest`      | For a live leg or hit: the credential the leg used, and a digest of its operation and parameters, which keeps apart two calls of one operation by one request. Empty: an indexed read.                                                                                                                                           |
+| `rows`, `bytes`                     | What a live leg returned (on its `live_op` row). 0: any other row.                                                                                                                                                                                                                                                               |
 
 The reader comes from the request: `actor` and `token_id` from the token, `agent` as the
 served-reads log names it (`reader` in `server/memory/app/served_reads.py`). A read that
@@ -449,6 +449,38 @@ names the token's subject itself as the user, through one of the seven ops, is f
 under `-` too: the transport traces an unnamed user as the subject, and the two are one
 string when the receipt is built. To find one person's reads, match `user_id`, `actor`,
 `person` and the person's `user:` entry in `audience`.
+
+### Who read and for whom
+
+`actor` is the token's subject: the person a trusted caller acts for once
+`X-Loom-On-Behalf-Of` applies. `bot`, `person` and `audience` add to it, and replace
+nothing:
+
+| Read                                                              | `actor`           | `bot`                                             | `person`        |
+| ----------------------------------------------------------------- | ----------------- | ------------------------------------------------- | --------------- |
+| A person's own token                                              | the person        | empty                                             | the person      |
+| A bot's own token, `sa:<bot>` or `sa:<bot>:<agent>`               | the token subject | `<bot>`                                           | empty           |
+| A bot reading under a person's delegation                         | the person        | `<bot>`, from the token's `act`                   | the person      |
+| A trusted caller acting for a person                              | the person        | `<bot>` when the caller is `sa:<bot>`, else empty | the person      |
+| A trusted caller naming [an unmapped person](#an-unmapped-person) | the caller        | `<bot>` when the caller is `sa:<bot>`, else empty | `unmapped:<id>` |
+
+- **`bot`** is the bot `bot_of` in `server/auth/agents.py` names, the one the request's
+  ledger row records in its `bot` column and the bot's own quota counts.
+- **`person`** is the person the request's reach reads as or for (`Reach.person` in
+  `server/auth/reach.py`), unless the caller named an unmapped person. A service account
+  reading as itself names none, and neither does an end user's `user:<id>` token, whose
+  reads `user_id` names. A read for a person audience names the person read as by login
+  handle, the spelling the two are compared in; any other read names them as the token
+  spells them. A read that binds no reach names the same person, read from the token.
+- **`audience`** holds the one principal the answer was addressed to
+  (`Audience.wire`): `user:<handle>`, `group:<id>`, `everyone` or `public`, as the
+  request named it. A group is never expanded into its members. It is empty when the
+  caller read for itself. The ledger row records the same audience once
+  `ops.capabilities.audience` reads `enforced`
+  ([reading for an audience](sharing.md#reading-for-an-audience)).
+- An item read from Loom's copy has `leg` `indexed` and no `credential_mode`: it is read
+  under the reader's grants and uses no upstream credential. A live leg's rows name its
+  source, `live` and the credential the leg used ([live legs](#live-legs)).
 
 ### An unmapped person
 
@@ -1709,15 +1741,14 @@ transcript names, stored as hashes. Its `speaker.receipts` step, before
 is no Loom user id, as the person read for or in the audience, and name no Loom user id
 in any role (`SPEAKER_RECEIPT_SQL` in `server/erasure/store/predicates.py`). A receipt
 names the person read for in `person`, in `user_id` (the end user the read ran as, as
-the call's ledger row names them), or in `actor` when a trusted caller acted for them:
-such a call's receipt names the person only as its subject. The step scrubs
-the matching op ledger rows of both streams as a user erasure scrubs them, with the
-person's spend rollup rows. A ledger row names the person read for in `user_id` (the end
-user a call named, or the unmapped person), in `subject` (the person a trusted caller
-acted for, on the request's row and on a row deferred from it such as a consistency
-verdict, which records no `impersonated_by`) or in `audience` (`SPEAKER_EVENT_SQL`); the
-scrub rewrites each of those columns that names the person and leaves the trusted
-caller's and a bot's:
+the call's ledger row names them), or in `actor`, the subject of a call a trusted
+caller made acting for them. The step scrubs the matching op ledger rows of both streams
+as a user erasure scrubs them, with the person's spend rollup rows. A ledger row names
+the person read for in `user_id` (the end user a call named, or the unmapped person), in
+`subject` (the person a trusted caller acted for, on the request's row and on a row
+deferred from it such as a consistency verdict, which records no `impersonated_by`) or in
+`audience` (`SPEAKER_EVENT_SQL`); the scrub rewrites each of those columns that names the
+person and leaves the trusted caller's and a bot's:
 
 - **Where.** The scope's namespaces and every mirror they have had, a deleted one
   included: a private receipt of a mirrored item is filed under the mirror's name.
