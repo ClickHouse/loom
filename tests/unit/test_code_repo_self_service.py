@@ -4031,13 +4031,13 @@ async def test_the_one_user_adds_a_branch_of_an_entry_added_by_path(
 
     started, listed, added, release = await _added_by_path(plane, monkeypatch, tmp_path)
     opened: list[str] = []
-    openers = secrets_at_rest._openers
+    opener = secrets_at_rest._opener
 
-    def _opened(purpose: str) -> Any:
+    def _opened(purpose: str, secrets: Any) -> Any:
         opened.append(purpose)
-        return openers(purpose)
+        return opener(purpose, secrets)
 
-    monkeypatch.setattr(secrets_at_rest, "_openers", _opened)
+    monkeypatch.setattr(secrets_at_rest, "_opener", _opened)
     with single_user.from_peer():
         out = await admin.handle_code_repo_add_branch(
             CodeRepoAddBranchInput(org=ORG, namespace=added.namespace, branch="release/1.2")
