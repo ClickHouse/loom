@@ -34,6 +34,7 @@ from server.knowledge.domain.session_refs import (
     turn_line_from_wire,
 )
 from server.knowledge.domain.synced_from import HITS_HEADER, document_part, imported_line
+from server.knowledge.domain.text_owner import FIELD_NAMED_PATH
 from server.memory.api.models_loom_search import SearchInput, SearchOutput, SectionName
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import held_back_note
@@ -1178,7 +1179,7 @@ def _memory_section_lines(
         if instr:
             # The full rule once per session, then a pointer. The sentence on the data
             # markers is the text's own line (`_fence_note`), never repeated here.
-            rule = instr.removesuffix(prompt_fence.UNTRUSTED_NOTE).rstrip()
+            rule = instr.replace(f" {prompt_fence.UNTRUSTED_NOTE}", "", 1)
             out.append(
                 "\nHow to read the memories below: " + rule if instructions else READER_RULE_POINTER
             )
@@ -1498,7 +1499,8 @@ def _knowledge_hit_lines(
     who speaks in it, when and where (`_discussion_labels`). A hit copied from outside Loom
     has its labels, title and passage fenced together after the bare address
     (`_untrusted`), since its speakers' names are its upstream's text too, and its
-    low-confidence words on their own."""
+    low-confidence words on their own. A note that names the repository path by its field
+    is followed by that field, fenced (`_named_path`)."""
     uri = h.get("source_uri") or "-"
     excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
     guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
@@ -1508,7 +1510,7 @@ def _knowledge_hit_lines(
     if copied:
         shown, labels = _untrusted(f"{labels.strip()} {shown}".strip()), ""
     # what changed in the code its section describes, before the guidance
-    note = str(h.get("stale_note") or "")
+    note = str(h.get("stale_note") or "") + _named_path(h)
     lines = [f"  - [{uri}{labels}] {shown}".rstrip() + note + guidance]
     if h.get("hidden"):
         # The passage was hidden in the original (a hidden slide or sheet).
@@ -1522,13 +1524,23 @@ def _knowledge_hit_lines(
     return lines
 
 
-def _untrusted(text: str) -> str:
-    """`text` of an item copied from outside Loom or read live, fenced as data on its one
-    line with its links written as text, under a nonce drawn for it that no text can know;
-    '' as it is."""
+def _untrusted(text: str, label: str = "content") -> str:
+    """`text` of an item copied from outside Loom or read live, fenced as data under
+    `label` on its one line with its links written as text, under a nonce drawn for it that
+    no text can know; '' as it is."""
     if not text:
         return text
-    return prompt_fence.fence_data("content", text, prompt_fence.new_nonce()).replace("\n", " ")
+    return prompt_fence.fence_data(label, text, prompt_fence.new_nonce()).replace("\n", " ")
+
+
+def _named_path(h: dict[str, Any]) -> str:
+    """The `text_owner.repo_path` a copied repository hit's note names the file by
+    (`text_owner.FIELD_NAMED_PATH`), fenced, for the text, which prints no `text_owner`;
+    '' when the note names no field."""
+    path = str((h.get("text_owner") or {}).get("repo_path") or "")
+    if not path or FIELD_NAMED_PATH not in str(h.get("stale_note") or ""):
+        return ""
+    return f" (text_owner.repo_path: {_untrusted(path, 'repo_path')})"
 
 
 def _copied(hit: dict[str, Any]) -> bool:

@@ -1632,7 +1632,8 @@ def _planned(
     if budget.chars is None:
         return fetch_page.plan_page(text, req, None)
     assert budget.bound_by is not None  # a budget that holds chars names what set it
-    room = budget.chars - _without_text(output, input, req) - fetch_page.PAGE_MARGIN_CHARS
+    without = _without_text(output, input, req, fenced=budget.fenced)
+    room = budget.chars - without - fetch_page.PAGE_MARGIN_CHARS
     try:
         return fetch_page.plan_page(text, req, room)
     except fetch_page.PageTooSmall:
@@ -1678,14 +1679,18 @@ _TEXT_STAND_IN = "x"
 
 
 def _without_text(
-    output: KnowledgeGetOutput, input: KnowledgeGetInput, req: fetch_page.PageRequest
+    output: KnowledgeGetOutput,
+    input: KnowledgeGetInput,
+    req: fetch_page.PageRequest,
+    *,
+    fenced: bool,
 ) -> int:
     """What the answer takes without its text, as `units.reply_chars` measures a reply:
     with every passage of the span at its offset in the text, and the longest `range`,
-    count of controls and `cut` the read can name. A document copied from outside Loom is
-    measured as the MCP reply fences it (`prompt_fence.fence_untrusted`): its fields
-    fenced, the fence its text sits in, and the line before the text block that says what
-    the markers mean."""
+    count of controls and `cut` the read can name. When the transport sends it `fenced`
+    (`ReplyBudget.fenced`, MCP), a document copied from outside Loom is measured as the
+    reply fences it (`prompt_fence.fence_untrusted`): its fields fenced, the fence its text
+    sits in, and the line before the text block that says what the markers mean."""
     total = output.body_total or 0
     lines = max(output.line_count or 0, 1)
     served = output._served
@@ -1709,10 +1714,12 @@ def _without_text(
             ),
         }
     )
-    nonce = prompt_fence.new_nonce()  # a fence is as long under any nonce
-    fenced, count = prompt_fence.fence_untrusted(skeleton.model_dump(mode="json"), nonce)
-    note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0
-    return units.reply_chars(fenced) - len(_TEXT_STAND_IN) + note
+    sent, note = skeleton.model_dump(mode="json"), 0
+    if fenced:
+        nonce = prompt_fence.new_nonce()  # a fence is as long under any nonce
+        sent, count = prompt_fence.fence_untrusted(sent, nonce)
+        note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0
+    return units.reply_chars(sent) - len(_TEXT_STAND_IN) + note
 
 
 def _next_call(input: KnowledgeGetInput, offset: int, digest: str) -> NextCall:

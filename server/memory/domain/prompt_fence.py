@@ -162,7 +162,7 @@ def fence_data(label: str, text: str, nonce: str) -> str:
     return fence_block("data", label, link_text(text), nonce)
 
 
-def fence_untrusted(value: Any, nonce: str, *, untrusted: bool = False) -> tuple[Any, int]:
+def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
     """`value` with the text fields (`UNTRUSTED_TEXT_FIELDS`, and on a record under a key
     of `UNTRUSTED_FIELDS_UNDER` its fields there) of every untrusted mapping, at any
     depth, fenced (`_fenced_text`); and how many strings were fenced. A mapping is
@@ -171,7 +171,7 @@ def fence_untrusted(value: Any, nonce: str, *, untrusted: bool = False) -> tuple
     cannot tell it from an import; or when it names no class inside an untrusted one (a
     chat document's `discussion`). Pure: a part that fences nothing is the same object,
     and only the containers above a fenced field are copied."""
-    return _fence(value, nonce, untrusted, "")
+    return _fence(value, nonce, False, "")
 
 
 def _fence(value: Any, nonce: str, untrusted: bool, under: str) -> tuple[Any, int]:

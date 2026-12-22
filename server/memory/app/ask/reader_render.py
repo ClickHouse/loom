@@ -58,17 +58,18 @@ READER_ABSTAIN_TEXT = "Not enough information in memory to answer."
 
 
 def reader_instructions(*, fenced: bool = False) -> str:
-    """The synthesizer's system prompt plus the abstention rule an external
-    reader needs because it sits after no retrieval gate; for a block that fences text
-    (`fenced`, `reader_block`), then the sentence that says what its data markers mean
-    (`prompt_fence.UNTRUSTED_NOTE`)."""
+    """The synthesizer's system prompt, for a block that fences text (`fenced`,
+    `reader_block`) the sentence that says what its data markers mean
+    (`prompt_fence.UNTRUSTED_NOTE`), then the abstention rule an external reader needs
+    because it sits after no retrieval gate. The rule comes last, so nothing follows the
+    words it says to reply exactly."""
     from server.memory.app.ask.prompts import _SYNTH_SYSTEM
 
     note = f" {prompt_fence.UNTRUSTED_NOTE}" if fenced else ""
     return (
-        f"{_SYNTH_SYSTEM} If none of the memories supports an answer to the question, "
+        f"{_SYNTH_SYSTEM}{note} If none of the memories supports an answer to the question, "
         f"or the question presumes something the memories contradict or never state, "
-        f"reply exactly: {READER_ABSTAIN_TEXT}{note}"
+        f"reply exactly: {READER_ABSTAIN_TEXT}"
     )
 
 
@@ -79,15 +80,14 @@ def reader_block(
     `[date] [memory_key] (type) excerpt`, in the order `memory.ask` would read them for
     this question (chronological for temporal questions, rank order otherwise). A hit
     with use guidance names its next step after its key (`[use: <step>]`): the excerpt
-    follows the type and the code note,
-    and nothing but a restatement note follows the excerpt on its line, so a row served
-    short ends with its cut mark (`cut_mark.marked`). A meeting decision's words no person
-    checked follow on lines indented under it, one `Check …` line each
-    (`check_flags.check_lines`). A hit from `label_namespace`
-    names it beside its type: `(decision, code-acme)`. A hit that names code says
-    before its excerpt which state its code is in, the commit its link was anchored
-    at and the day it was written, and one whose code is now at another name or path
-    says where (`code_change.hit_note`). A labelled hit (`served_label.line_label`: out of
+    follows the type and the code note, and nothing but a restatement note follows the
+    excerpt on its line, so a row served short ends with its cut mark (`cut_mark.marked`).
+    A meeting decision's words no person checked follow on lines indented under it, one
+    `Check …` line each (`check_flags.check_lines`). A hit from `label_namespace` names it
+    beside its type: `(decision, code-acme)`. A hit that names code says before its
+    excerpt which state its code is in, the commit its link was anchored at and the day it
+    was written, and one whose code is now at another name or path says where
+    (`code_change.hit_note`). A labelled hit (`served_label.line_label`: out of
     date, contradicted, refuted, set aside, upstream changed, undecided or scoped) carries
     its label before its served text (`served_label.text`), and no `[use: …]`: a step
     beside the label would be a second instruction on one line. An out-of-date or

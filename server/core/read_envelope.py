@@ -884,6 +884,11 @@ class ReplyBudget:
     bound_by: BoundBy | None = None
     # The call's `reply_chars` when a lower bound won; the reply names the clamp.
     clamped_from: int | None = None
+    # Whether the transport sends the text of an item copied from outside Loom fenced,
+    # with the line that says what the markers mean: MCP, whose text block fences it for
+    # every client (`prompt_fence.fence_untrusted`). A handler that fits its own answer
+    # measures it fenced only then; over HTTP the answer is sent as it is.
+    fenced: bool = False
 
     @property
     def cut_reason(self) -> CutReason:
