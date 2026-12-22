@@ -4476,7 +4476,7 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   stopped; a full sync lists every id and retires what is gone. During a rolling upgrade,
   an `add` or `update` with team or workspace items answers 503 `OVERLOADED`
   (`reason: "rollout_incomplete"`) until every process runs the build that reads them
-  ([rolling upgrades](../architecture/rolling-upgrades.md), rule 622).
+  ([rolling upgrades](../architecture/rolling-upgrades.md), rule 659).
 
 The design is in [tracker teams and
 workspaces](../architecture/document-sources.md#tracker-teams-and-workspaces).

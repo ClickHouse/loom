@@ -6051,7 +6051,7 @@ def test_a_turn_that_raises_still_purges_and_records_its_own_error(
     async def _holds_fail(*_: Any) -> None:
         raise ValueError("holds")
 
-    monkeypatch.setattr(source_sync, "_turn_holds", _holds_fail)
+    monkeypatch.setattr(source_sync, "turn_holds", _holds_fail)
     r.at(52)  # derived again at day 26: due again
     asyncio.run(source_sync.run_sync(full=True))
     assert r.revisions == {DOC1: 3} and len(r.purges) == 1

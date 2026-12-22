@@ -1,4 +1,5 @@
 import { useRef, type ReactNode } from "react";
+import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Link } from "@clickhouse/click-ui/Link";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";

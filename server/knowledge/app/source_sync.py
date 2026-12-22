@@ -2189,7 +2189,7 @@ async def purge_replaced(src: KnowledgeSource, turn: TurnResult) -> None:
     ready = [u for u, (revision, _) in queue.items() if revision != _HEAD_UNREAD]
     if not ready:
         return
-    held = await _turn_holds(src, turn)
+    held = await turn_holds(src, turn)
     if held is None:
         return
     for uri in [u for u in ready if held.covers(src.name, u)]:

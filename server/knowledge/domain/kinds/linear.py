@@ -537,8 +537,9 @@ SPEC = KindSpec(
     kind_tag_prefixes=(TEAM_TAG, PROJECT_TAG, STATE_TAG, LABEL_TAG, PRIORITY_TAG),
     document_id=document_id,
     synced_at=synced_at,
-    # A project item's documents name their authors by display name alone; a team or
-    # workspace source's issues key theirs (`kinds.authors_unkeyed`).
+    # A project item's documents name their authors by display name alone, and a team or
+    # workspace source's issues key theirs `uid:linear:<id>`, a key the person preview does
+    # not match yet.
     authors_unkeyed=True,
 )
 

@@ -34,7 +34,7 @@ from server.knowledge.domain.kinds.base import (
     Support,
     answer_attested,
 )
-from server.knowledge.domain.sources import KnowledgeSource, data_sets, is_worker_source
+from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
 
 AUTHOR_TAG_PREFIX = "author:"
 AUTHOR_TAG_MAX_CHARS = 128  # not a setting: wire contract, an author tag's length
@@ -149,14 +149,6 @@ def author_types(src: KnowledgeSource) -> frozenset[str]:
     return frozenset(t for t in found.document_item_types if author_tags_on(src, t))
 
 
-def authors_unkeyed(src: KnowledgeSource) -> bool:
-    """Whether a person preview answers `src` as `no_author_ids`: its kind names authors by
-    an account its turn maps do not key, and the source reads more than a tracker's
-    issues, whose authors its team and workspace items key by user id."""
-    found = SPECS.get(src.kind)
-    return found is not None and found.authors_unkeyed and data_sets(src) != ("issues",)
-
-
 def author_tags(author: str, *, on: bool) -> tuple[str, ...]:
     """The author tag of a document by `author`: `author:<name>`, cut to
     `AUTHOR_TAG_MAX_CHARS`, when `on` and the author is known; else none."""
@@ -224,7 +216,6 @@ __all__ = [
     "author_tags",
     "author_tags_on",
     "author_types",
-    "authors_unkeyed",
     "created_date_kinds",
     "entry_options",
     "option",
