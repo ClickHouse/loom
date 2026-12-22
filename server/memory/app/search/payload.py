@@ -12,6 +12,7 @@ from typing import Any
 
 from server.core import pg
 from server.core.ch import get_client
+from server.core.escaped_text import escaped_len
 from server.core.naming import SENTINEL
 from server.core.read_envelope import current_budget
 from server.identity.app.request_scope import request_scope
@@ -552,23 +553,40 @@ async def _copy_reads_high(h: Any, text: str) -> bool:
 REPLY_REST_CHARS = 8_000
 
 
-def _largest_budget() -> int:
-    """The largest body budget a larger-budget call can be served: `SEARCH_BODY_BUDGET_MAX`,
-    or, where lower, what the request's reply budget leaves past `REPLY_REST_CHARS`, in
-    tokens (chars / 4, as a body is costed), since a body the reply cannot hold is cut
-    again by the transport. An estimate: the rest of the reply is not measured, and where
-    it takes more the transport still cuts the body."""
+def _larger_reach(bodied: _Bodied, budget: int) -> set[int]:
+    """The id() of each row the fill places at the largest body budget a larger-budget call
+    can be served, or none where that is not above `budget`. With no reply budget it is
+    `SEARCH_BODY_BUDGET_MAX`. Under one it is, where lower, what the reply budget leaves
+    past `REPLY_REST_CHARS`, in tokens, and each body is costed as MCP measures it, its JSON
+    with non-ASCII text escaped (`units.reply_chars`; HTTP's measure is never longer), / 4,
+    since a body the reply cannot hold is cut again by the transport. An estimate: the rest
+    of the reply is not measured, and where it takes more the transport still cuts the
+    body."""
     chars = current_budget().chars
     if chars is None:
-        return SEARCH_BODY_BUDGET_MAX
-    return min(SEARCH_BODY_BUDGET_MAX, max(chars - REPLY_REST_CHARS, 0) // 4)
+        return _fills(bodied, SEARCH_BODY_BUDGET_MAX) if SEARCH_BODY_BUDGET_MAX > budget else set()
+    largest = min(SEARCH_BODY_BUDGET_MAX, max(chars - REPLY_REST_CHARS, 0) // 4)
+    if largest <= budget:
+        return set()
+    # The escaped cost, quotes included, is never below the body's own, so a body whose own
+    # cost passes `largest` cannot be placed and is not measured.
+    measured: _Bodied = [
+        (h, text, cost if text is None or cost > largest else _escaped_cost(text, cost), read)
+        for h, text, cost, read in bodied
+    ]
+    return _fills(measured, largest)
+
+
+def _escaped_cost(text: str, cost: int) -> int:
+    """`text`'s JSON, non-ASCII escaped and quoted, in tokens, at least its own `cost`."""
+    return max(cost, (escaped_len(text) + 2) // 4)
 
 
 async def _spend_bodies(bodied: _Bodied, budget: int, input: Any) -> tuple[int, int, int]:
     """Serve each body `_fills` places at `budget`, and mark each row it cuts and each row
     no read returned whose clip is as long as the write-time clip. A row cut here names
     the memory.get that reads it, and a shared row cut here names the input's
-    `_larger_budget_next` when the same fill at `_largest_budget`, above `budget`, serves
+    `_larger_budget_next` when the same fill at the largest budget (`_larger_reach`) serves
     it whole: places it, and its copy does not read as high. Its `next` is "" otherwise.
     Returns (returned, elided, tokens)."""
     returned = elided = tokens = 0
@@ -604,8 +622,7 @@ async def _spend_bodies(bodied: _Bodied, budget: int, input: Any) -> tuple[int, 
         else:
             h.next = _get_call(h, input)
     if pending:
-        largest = _largest_budget()
-        reach = _fills(bodied, largest) if largest > budget else set()
+        reach = _larger_reach(bodied, budget)
         call = getattr(input, "_larger_budget_next", LARGER_BUDGET_NEXT)
         for h, text in pending:
             whole = id(h) in reach and not await _copy_reads_high(h, text)

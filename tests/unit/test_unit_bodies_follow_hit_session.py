@@ -493,6 +493,29 @@ async def test_a_larger_budget_is_named_only_where_the_reply_holds_the_body(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("chars", "named"), [(None, True), (48_000, False)])
+async def test_a_larger_budget_under_a_reply_budget_costs_the_body_as_the_reply_writes_it(
+    monkeypatch, chars, named
+):
+    # A copy of 10,000 non-ASCII characters costs 2,500 tokens as the body budget counts
+    # it, which a 48,000-character reply's 10,000 tokens past the rest of it would hold.
+    # The reply writes each character as a 6-character escape, 15,000 tokens, so under a
+    # reply budget the copy names no larger budget and is scanned for none.
+    from server.core.read_envelope import NO_BUDGET, ReplyBudget, bind_budget
+    from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
+
+    scanned = _scanned_copies(monkeypatch, {"wide": json.dumps("界" * 10_000)})
+    queried = _input(body_budget_tokens=200, _larger_budget_next=SEARCH_QUERY_LARGER_BUDGET_NEXT)
+    (hit,) = _shared_hits("wide")
+    with bind_budget(NO_BUDGET if chars is None else ReplyBudget(chars=chars, bound_by="call")):
+        counts = await _expand_unit_bodies([hit], queried)
+    assert (hit.content_excerpt, hit.body_truncated) == (CLIP, True)
+    assert hit.next == (SEARCH_QUERY_LARGER_BUDGET_NEXT if named else "")
+    assert scanned == ([10_000] if named else [])
+    assert counts == (0, 1, 0)
+
+
+@pytest.mark.asyncio
 async def test_a_reply_below_the_body_budget_names_no_larger_budget(monkeypatch):
     # A reply with 2,000 tokens of room past the rest of it, under a 4,000-token body
     # budget: the 3,000-token copy first in order takes the budget, and the 1,500-token

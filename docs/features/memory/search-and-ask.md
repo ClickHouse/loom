@@ -455,7 +455,8 @@ from the tags the search legs already read with each hit:
   value already. Over the budget, a shared row's `next` is the same search with a larger
   `body_budget_tokens`, `memory.search` or `search.query`, when that search at the largest
   budget serves it whole: 32,000 tokens, or, where that is lower, the reply budget past
-  8,000 characters kept for the rest of the reply, in tokens (its characters / 4), since a
+  8,000 characters kept for the rest of the reply, in tokens (its characters / 4), each body
+  then costed as the reply writes it, its JSON with non-ASCII characters escaped, since a
   body the reply cannot hold is cut again by the transport. The bound is an estimate: a
   reply whose other content takes more than that still has the body cut.
   `memory.ask` returns its search's hits in `results` with that `next`; there the

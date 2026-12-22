@@ -341,9 +341,9 @@ is the `memory.get` that reads that row, naming its namespace, key and agent, an
 not `-` ([kinds](./memory/search-and-ask.md#kinds)). A shared row, a governed definition included, that the body
 budget left out names `search.query with the same arguments and a larger body_budget_tokens` when that search at the
 largest budget serves it whole: 32,000 tokens, or, where that is lower, the reply budget past 8,000 characters kept for
-the rest of the reply, in tokens (its characters / 4). The bound is an estimate: a reply whose other content takes more
-than that still has the body cut by the transport. Any other shared row served short has no `next` and ends with
-`[cut here]` alone.
+the rest of the reply, in tokens (its characters / 4), each body then costed as the reply writes it, its JSON with
+non-ASCII characters escaped. The bound is an estimate: a reply whose other content takes more than that still has the
+body cut by the transport. Any other shared row served short has no `next` and ends with `[cut here]` alone.
 
 A definition whose name another live definition of the namespace holds with different text
 ([using retrieved guidance](./memory/history-and-provenance.md#using-retrieved-guidance)) is followed by the other
