@@ -780,6 +780,7 @@ does.
 | `rewrite`            | hidden | Also rank by a model's hypothetical answer, where the deployment allows it.                       |
 | `search_mode`        | hidden | The knowledge leg's mode: `hybrid`, `semantic` or `lexical`.                                      |
 | `lexical_weight`     | hidden | The lexical leg's weight in hybrid fusion.                                                        |
+| `rerank`             | hidden | The knowledge section's reranker; `none` turns it off for this call.                              |
 | `narrow_spans`       | hidden | Each knowledge hit's two-sentence window nearest the query.                                       |
 | `collapse_sections`  | hidden | One knowledge hit per document section.                                                           |
 | `session_ids`        | hidden | Only documents written in these sessions.                                                         |
@@ -787,29 +788,33 @@ does.
 | `formats`            | hidden | Only documents in these formats.                                                                  |
 | `block_types`        | hidden | Only document passages of these block types.                                                      |
 | `brute_force`        | hidden | Rank documents by brute force where an index is on.                                               |
+| `include_per_item`   | hidden | Per-item content: `false` serves none, `own` the rows you wrote, `true` all your access admits.   |
 
 #### `loom_fetch` on `context`
 
-| Option               | Listed | Does                                                                          |
-| -------------------- | ------ | ----------------------------------------------------------------------------- |
-| `source_uri`         | yes    | The document's address.                                                       |
-| `namespace`          | yes    | The namespace that holds it.                                                  |
-| `items`              | yes    | Several documents in one call.                                                |
-| `chars`              | yes    | A span of the text in characters.                                             |
-| `lines`              | yes    | A range of the text's lines.                                                  |
-| `revision`           | yes    | The document at this published revision.                                      |
-| `fields`             | yes    | Only these answer fields.                                                     |
-| `reply_chars`        | hidden | At most this many characters in the reply.                                    |
-| `reply_offset`       | hidden | Sent only by a `cut.next`.                                                    |
-| `reply_item_offset`  | hidden | Sent only by a `cut.next`.                                                    |
-| `reply_set`          | hidden | Sent only by a `cut.next`.                                                    |
-| `include_superseded` | hidden | Also a soft-deleted or superseded version.                                    |
-| `known_as_of`        | hidden | The document as recorded at this ISO time.                                    |
-| `include_hidden`     | hidden | The passages the original hid: a person's option over HTTP, refused over MCP. |
-| `include_turns`      | hidden | Every turn of a meeting or chat document, a page at a time.                   |
-| `turns_cursor`       | hidden | The cursor of the page of turns before.                                       |
-| `draft`              | hidden | `mine` also serves your open draft.                                           |
-| `draft_id`           | hidden | Read this draft of the document.                                              |
+| Option               | Listed | Does                                                                                            |
+| -------------------- | ------ | ----------------------------------------------------------------------------------------------- |
+| `source_uri`         | yes    | The document's address.                                                                         |
+| `namespace`          | yes    | The namespace that holds it.                                                                    |
+| `items`              | yes    | Several documents in one call.                                                                  |
+| `chars`              | yes    | A span of the text in characters.                                                               |
+| `lines`              | yes    | A range of the text's lines.                                                                    |
+| `revision`           | yes    | The document at this published revision.                                                        |
+| `fields`             | yes    | Only these answer fields.                                                                       |
+| `reply_chars`        | hidden | At most this many characters in the reply.                                                      |
+| `reply_offset`       | hidden | Sent only by a `cut.next`.                                                                      |
+| `reply_item_offset`  | hidden | Sent only by a `cut.next`.                                                                      |
+| `reply_set`          | hidden | Sent only by a `cut.next`.                                                                      |
+| `reply_unit`         | hidden | Sent only by a `cut.next`.                                                                      |
+| `include_superseded` | hidden | Also a soft-deleted or superseded version.                                                      |
+| `known_as_of`        | hidden | The document as recorded at this ISO time.                                                      |
+| `include_hidden`     | hidden | The passages the original hid: a person's option over HTTP, refused over MCP.                   |
+| `include_turns`      | hidden | Every turn of a meeting or chat document, a page at a time.                                     |
+| `turns_cursor`       | hidden | The cursor of the page of turns before.                                                         |
+| `machine_authored`   | hidden | `exclude` leaves out what bots or agents wrote; `demote` and `include` serve it.                |
+| `draft`              | hidden | `mine` also serves your open draft.                                                             |
+| `draft_id`           | hidden | Read this draft of the document.                                                                |
+| `include_per_item`   | hidden | Per-item content: `false` serves none, `own` the rows you wrote, `true` all your access admits. |
 
 ### Tool-schema footprint
 
@@ -855,11 +860,15 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 | `readonly`, `standard`                         |    47 |  53,172 |  53.2 | 13,293 |
 | `assistant`, `standard`                        |    35 |  53,385 |  53.4 | 13,346 |
 | `all`, `standard`                              |    80 | 113,757 | 113.8 | 28,439 |
+| `context`, `standard`                          |     3 |   8,783 |   8.8 |  2,195 |
+| `core+context`, `standard`                     |    10 |  25,138 |  25.1 |  6,284 |
+| `coding+context`, `standard`                   |    25 |  47,029 |  47.0 | 11,757 |
 
 `compact` and `full` keep a roster's tools and change the schemas. On the toolsets
 without a `compact` row, `compact` is `atomic` 17,423 bytes, `tasks` 14,165,
-`tracker` 13,866, `readonly` 40,736, `assistant` 42,306 and `all` 83,746. `full` on
-`all` is 459,588 bytes (114,897 tokens).
+`tracker` 13,866, `readonly` 40,736, `assistant` 42,306, `all` 83,746, `context` 6,934,
+`core+context` 16,776 and `coding+context` 35,202. `full` on `all` is 459,588 bytes
+(114,897 tokens).
 
 What selects the array:
 
@@ -878,8 +887,9 @@ What selects the array:
 - `LOOM_MCP_CODE_TOOLS=true` adds `loom_code_search`, `loom_code_ask`,
   `loom_code_symbol`, `loom_code_callers`, `loom_code_grep`, `loom_code_enclosing`,
   `loom_code_outline` and `loom_code_context_pack` to `core`. `all` becomes 98 tools,
-  138,107 bytes, 34,526 tokens, and `readonly` 64 tools, 75,957 bytes, 18,989 tokens.
-  `coding` and `tracker` already list their code tools.
+  138,107 bytes, 34,526 tokens, `readonly` 64 tools, 75,957 bytes, 18,989 tokens, and
+  `core+context` 18 tools, 39,003 bytes, 9,750 tokens. `coding` and `tracker` already
+  list their code tools, and `context` alone lists none.
 - `LOOM_MCP_CODE_UPLOAD_TOOLS=true` adds `loom_code_scip_ingest` and
   `loom_code_scip_status` to `all` when code tools are listed (100 tools, 139,142
   bytes, 34,785 tokens). No curated roster lists them.

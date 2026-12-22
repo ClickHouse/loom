@@ -14660,7 +14660,7 @@ in ClickHouse as before.
      checks N's side, and the mixed-version gate checks that this build serves two items
      and the base build refuses them (`fetch_items_across`).
 
-604. **The `context` toolset** (no migration; no stored shape). `?toolset=context`, and
+651. **The `context` toolset** (no migration; no stored shape). `?toolset=context`, and
      `core+context` and `coding+context`, are toolsets N knows and N-1 does not. N-1
      answers such a request as any unknown toolset, with the deployment's default
      listing, so a client on `?toolset=context` that N-1 serves lists write tools, its

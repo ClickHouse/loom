@@ -97,6 +97,7 @@ CONTEXT_HIDDEN: Mapping[str, frozenset[str]] = {
             "rewrite",
             "search_mode",
             "lexical_weight",
+            "rerank",
             "narrow_spans",
             "collapse_sections",
             "session_ids",
@@ -104,6 +105,7 @@ CONTEXT_HIDDEN: Mapping[str, frozenset[str]] = {
             "formats",
             "block_types",
             "brute_force",
+            "include_per_item",
         }
     ),
     "loom_fetch": frozenset(
@@ -112,13 +114,16 @@ CONTEXT_HIDDEN: Mapping[str, frozenset[str]] = {
             "reply_offset",
             "reply_item_offset",
             "reply_set",
+            "reply_unit",
             "include_superseded",
             "known_as_of",
             "include_hidden",
             "include_turns",
             "turns_cursor",
+            "machine_authored",
             "draft",
             "draft_id",
+            "include_per_item",
         }
     ),
 }
