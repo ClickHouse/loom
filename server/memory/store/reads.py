@@ -60,7 +60,6 @@ from server.memory.store.sql import (
     _IDENTITY_KEY_TUPLE,
     _MEMORY_FINAL_PROJECTION,
     _SEQUENTIAL,
-    NEWEST_LABEL,
     PINNED_KEYS_CAP,
     SERVED_VALUE,
     _is_full_row,
@@ -254,7 +253,7 @@ _STATUSES_SQL = f"""
                argMax(superseded_by, version) AS superseded_by,
                -- argMax skips NULLs: take it over the flag, or a restored row reads deleted.
                argMax(tombstoned_at IS NOT NULL, version) AS deleted,
-               {NEWEST_LABEL}
+               {label_scope.NEWEST_LABEL}
         FROM loom.memory
         PREWHERE org = {{org:String}} AND /*names*/
         WHERE memory_id IN {{ids:Array(UUID)}}/*scope*/
@@ -306,7 +305,7 @@ _LIVE_VERSIONS_SQL = f"""
                max(version) AS newest,
                argMax(tombstoned_at IS NOT NULL, version) AS deleted,
                argMax(sensitivity = 'high' AND ifNull(expires_at <= now(), 0), version) AS lapsed,
-               {NEWEST_LABEL}
+               {label_scope.NEWEST_LABEL}
         FROM loom.memory
         PREWHERE org = {{org:String}} AND /*names*/
         WHERE memory_id IN {{ids:Array(UUID)}}/*scope*/
@@ -424,7 +423,7 @@ _LIVE_HEADS_SQL = f"""
                argMax(tuple(tombstoned_at), version).1 AS deleted_at,
                toString(argMax(status, version)) AS head_status,
                argMax(redacted_at IS NOT NULL, version) AS redacted,
-               {NEWEST_LABEL}
+               {label_scope.NEWEST_LABEL}
         FROM loom.memory
         WHERE org = {{org:String}}
           AND (namespace, agent, user_id, session_id, memory_key) IN (

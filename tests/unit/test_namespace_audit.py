@@ -147,8 +147,12 @@ async def test_empty_namespace_lists_every_check_as_info_and_is_healthy(
     assert all(f.count == 0 and f.share == 0.0 and f.samples == [] for f in out.findings)
     assert out.skipped == []
     assert out.window_seconds == 7 * 86400 and out.summary.get_search_ratio == 0.0
-    # every read is scoped to the namespace and binds the caller's values, never interpolates them
-    assert all("{org:String}" in s and "{ns:String}" in s for s in ch.sqls)
+    # every read is scoped to the namespace (a read of the memory tables by the request's
+    # label condition) and binds the caller's values, never interpolates them
+    assert all(
+        "{org:String}" in s and ("{ns:String}" in s or "(namespace = {ls_t0:String})" in s)
+        for s in ch.sqls
+    )
     assert all(p["org"] == "o" and p["ns"] == "ns" for p in ch.params)
     # the audit's own reads bind its parameters; the scan ceiling's count is the store's
     own = [p for sql, p in zip(ch.sqls, ch.params, strict=True) if M_SCAN not in sql]

@@ -24,6 +24,7 @@ import json
 import time
 from typing import Any
 
+from server.core import label_scope
 from server.core.ch import caller_shaped, get_client, sequential_reads
 from server.core.past_time import (
     KIND_LEVELS,
@@ -139,7 +140,8 @@ async def query_at(input: MemoryRecordQueryInput, instants: Instants) -> MemoryR
     ledger that fails fails the request: there is no partial answer."""
     started_s = int(time.time())
     org, namespace, schema = input.org, input.namespace, input.schema_name
-    sql, params = _build_record_query_at(input, instants.record_ns, instants.world)
+    label = await label_scope.scope(org, [namespace])
+    sql, params = _build_record_query_at(input, instants.record_ns, instants.world, label)
     # the caller's filters shape the statement: the caller-shaped ceilings apply
     with sequential_reads(), caller_shaped():
         rows = await get_client().query_all(sql, params=params)

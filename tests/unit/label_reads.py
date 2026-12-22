@@ -5,7 +5,7 @@ A function reads a table when one of its strings names it after `FROM` or `JOIN`
 (`loom.documents`), through a constant assigned the name (`TABLE = "loom.documents"`, this
 module's or one it imports), or through a module-level string it uses that does. A
 function is guarded when it calls a `label_scope` condition (`where`, `where_pg`,
-`namespaces_sql`, `pg_namespaces`, `key_sql`, `admits`, `scope`), asks for a labelled
+`terms`, `namespaces_sql`, `pg_namespaces`, `key_sql`, `admits`, `scope`), asks for a labelled
 org scope (`resolve_org_scope` or `every_namespace_scope` with `labelled=True`), calls a
 guarded function that reads no labelled table itself (a condition builder, in its module
 or imported), or is nested in a guarded function.
@@ -31,7 +31,7 @@ _FIELD = re.compile(r"\{(\w+)\}")
 # A namespace term of the read's own, beside the helper's condition.
 OWN_TERM = re.compile(r"\bnamespace\s*(?:=|IN)\s*\{", re.IGNORECASE)
 _CONDITIONS = frozenset(
-    {"where", "where_pg", "namespaces_sql", "pg_namespaces", "key_sql", "admits", "scope"}
+    {"where", "where_pg", "terms", "namespaces_sql", "pg_namespaces", "key_sql", "admits", "scope"}
 )
 _ORG_SCOPES = frozenset({"resolve_org_scope", "every_namespace_scope"})
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef)

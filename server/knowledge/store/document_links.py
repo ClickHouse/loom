@@ -13,7 +13,7 @@ from collections.abc import Callable, Collection, Sequence
 from datetime import datetime
 from typing import Any, TypedDict, cast
 
-from server.core import ch_params, ch_writes
+from server.core import ch_params, ch_writes, label_scope
 from server.core.datetimes import naive_utc_now_ms
 from server.core.key_range import after_key_params, after_key_sql, key_range_where
 from server.core.repo_base import _CHClient, _default_client
@@ -566,23 +566,26 @@ async def gone_sources(
         if after
         else ""
     )
+    params: dict[str, Any] = {
+        "org": org,
+        "uri": source_uri,
+        "limit": int(limit),
+        **after_key_params(after or ()),
+    }
+    # The documents under the request's label scope; the edges, which hold no label
+    # column, by the namespace's names alone.
+    names, keyed = await label_scope.terms(params, org=org, targets=[namespace])
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT source_uri, edge_id, state FROM {TABLE} FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND kind = 'derived_from'
+        WHERE org = {{org:String}} AND {keyed} AND kind = 'derived_from'
           AND (state IN ('deleted', 'gone') OR target_key = 0) AND tombstoned_at IS NULL
           AND source_uri IN (SELECT source_uri FROM loom.documents FINAL
-                             WHERE org = {{org:String}} AND namespace = {{ns:String}}{one}
+                             WHERE org = {{org:String}} AND {names}{one}
                                AND superseded_at IS NULL){one}{since}
         ORDER BY source_uri, toString(edge_id)
         LIMIT {{limit:UInt32}}
         """,
-        {
-            "org": org,
-            "ns": namespace,
-            "uri": source_uri,
-            "limit": int(limit),
-            **after_key_params(after or ()),
-        },
+        params,
     )
     return [(str(r["source_uri"]), str(r["edge_id"]), str(r["state"])) for r in rows]

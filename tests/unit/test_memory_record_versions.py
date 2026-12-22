@@ -69,7 +69,7 @@ class _MergingCH:
             r
             for r in rows
             if r["org"] == p["org"]
-            and r["namespace"] == p["ns"]
+            and r["namespace"] == p["ls_t0"]
             and r["record_id"] in p["ids"]
             and r["tombstoned_at"] is None
         ]

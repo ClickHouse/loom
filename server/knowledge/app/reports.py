@@ -819,7 +819,7 @@ async def report_for_reader(org: str, namespace: str, report_id: str) -> ReportR
         if not await record_writes.maintainer(org, namespace):
             raise
         person = None
-    row = await reports_store.latest(org, namespace, report_id)
+    row = await report_refs.served_report(org, namespace, report_id)
     if row is None:
         return None
     mine = person is not None and _is_reporter(row, person)

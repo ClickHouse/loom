@@ -13,9 +13,9 @@ statement binds is cut to what one form field carries (`server.core.ch_params`).
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, TypedDict
+from typing import Any, NamedTuple, TypedDict
 
-from server.core import ch_params
+from server.core import ch_params, label_scope
 from server.core.repo_base import _default_client
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.near_duplicates import VectorPage
@@ -23,19 +23,41 @@ from server.knowledge.domain.near_duplicates import VectorPage
 # not a setting: the documents one count reads; past it a report is partial
 COUNTS_MAX = 200_000
 
-_SCOPE = (
-    "org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String}"
-    f" AND {live_chunk_sql(namespace='ns', model='model')} AND hidden = 0"
-)
-# A document a person or an agent kept out of the content checks, by its own switch or by
-# `loom-check: false` frontmatter.
-_CHECKED_OUT = """
+
+class _Label(NamedTuple):
+    """The chunks a statement compares, under the request's label scope of the namespace
+    (`scope`: chunks are append-only, so the condition applies to each row), and the
+    namespace's names alone (`keyed`), for the reads beside them."""
+
+    scope: str
+    keyed: str
+
+
+async def _label(org: str, namespace: str, params: dict[str, Any]) -> _Label:
+    """The terms of a statement over the namespace's live chunks under the model; `ns`
+    names the namespace for `live_chunk_sql`'s read of the retired ingestions."""
+    label = await label_scope.scope(org, [namespace])
+    params |= {"org": org, "ns": namespace}
+    scope = (
+        f"org = {{org:String}} AND {label_scope.namespaces_sql(label, params)}"
+        " AND embedding_model = {model:String}"
+        f" AND {live_chunk_sql(namespace='ns', model='model')} AND hidden = 0"
+    )
+    return _Label(scope, label_scope.key_sql(label, params))
+
+
+def _checked_out(keyed: str) -> str:
+    """A document a person or an agent kept out of the content checks, by its own switch
+    or by `loom-check: false` frontmatter, of the namespace `keyed` names."""
+    return f"""
     SELECT source_uri FROM loom.documents FINAL
-    WHERE org = {org:String} AND namespace = {ns:String} AND check_off = 1
+    WHERE org = {{org:String}} AND {keyed} AND check_off = 1
     UNION ALL
     SELECT source_uri FROM loom.document_parses FINAL
-    WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+    WHERE org = {{org:String}} AND {keyed} AND tombstoned_at IS NULL
       AND fm_check = 0"""
+
+
 _SECTION_IDX = "toUInt32(JSONExtractUInt(chunk_metadata, 'section_idx'))"
 _PATH_RAW = "JSONExtractRaw(chunk_metadata, 'section_path')"
 _START = "JSONExtractUInt(chunk_metadata, 'char_start')"
@@ -58,19 +80,21 @@ async def section_counts(
     """Each live document of the namespace with chunks embedded by `model`, in source_uri
     order, at most COUNTS_MAX, documents kept out of the content checks left out. Reads
     no text and no vector."""
+    params: dict[str, Any] = {"model": model, "n": COUNTS_MAX}
+    label = await _label(org, namespace, params)
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT source_uri, max(doc_version) AS newest_version,
                uniqExact({_SECTION_IDX}, {_PATH_RAW}) AS sections,
                max(chunk_idx) + 1 AS idx_end, max(embedding_dim) AS dim
         FROM loom.chunks
-        WHERE {_SCOPE} AND embedding_dim > 0
-          AND source_uri NOT IN ({_CHECKED_OUT})
+        WHERE {label.scope} AND embedding_dim > 0
+          AND source_uri NOT IN ({_checked_out(label.keyed)})
         GROUP BY source_uri
         ORDER BY source_uri
         LIMIT {{n:UInt32}}
         """,
-        {"org": org, "ns": namespace, "model": model, "n": COUNTS_MAX},
+        params,
     )
     return [
         SectionCount(
@@ -112,6 +136,8 @@ async def section_spans(
     a hidden passage between two chunks not at all. Reads no vector; one statement for the
     versions one parameter carries."""
     client = ch or _default_client()
+    label_params: dict[str, Any] = {}
+    label = await _label(org, namespace, label_params)
     rows: list[dict[str, Any]] = []
     for part in ch_params.chunks([(u, int(v)) for u, v in versions]):
         if len(rows) >= limit:
@@ -122,7 +148,7 @@ async def section_spans(
                    min({_START}) AS char_start,
                    intervalLengthSum({_START}, {_START} + lengthUTF8(content)) AS chars
             FROM loom.chunks
-            WHERE {_SCOPE} AND embedding_dim > 0
+            WHERE {label.scope} AND embedding_dim > 0
               AND source_uri >= {{first:String}} AND source_uri <= {{last:String}}
               AND (source_uri, doc_version) IN {{versions:Array(Tuple(String, UInt64))}}
             GROUP BY source_uri, section_idx, path_raw
@@ -131,8 +157,7 @@ async def section_spans(
             LIMIT {{n:UInt32}}
             """,
             {
-                "org": org,
-                "ns": namespace,
+                **label_params,
                 "model": model,
                 "first": part[0][0],
                 "last": part[-1][0],
@@ -167,6 +192,18 @@ async def section_vectors_page(
     chunk_idx) order. BFloat16 is the column's type: a cast to Float32 would double the
     bytes and take most of the statement's time."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "model": model,
+        "uris": list(page.uris),
+        "first": page.uris[0],
+        "last": page.uris[-1],
+        "versions": list(zip(page.uris, page.versions, strict=True)),
+        "from_idx": page.from_idx,
+        "to_idx": page.to_idx,
+        "dim": int(dim),
+        "n": int(page.rows),
+    }
+    label = await _label(org, namespace, params)
     return bytes(
         await ch.raw_bytes(
             f"""
@@ -174,7 +211,7 @@ async def section_vectors_page(
                    {_SECTION_IDX} AS section_idx,
                    CAST(embedding AS Array(BFloat16)) AS v
             FROM loom.chunks
-            WHERE {_SCOPE}
+            WHERE {label.scope}
               AND source_uri >= {{first:String}} AND source_uri <= {{last:String}}
               AND (source_uri, doc_version) IN {{versions:Array(Tuple(String, UInt64))}}
               AND chunk_idx >= {{from_idx:UInt32}} AND chunk_idx < {{to_idx:UInt32}}
@@ -183,19 +220,7 @@ async def section_vectors_page(
             LIMIT {{n:UInt32}}
             FORMAT RowBinary
             """,
-            {
-                "org": org,
-                "ns": namespace,
-                "model": model,
-                "uris": list(page.uris),
-                "first": page.uris[0],
-                "last": page.uris[-1],
-                "versions": list(zip(page.uris, page.versions, strict=True)),
-                "from_idx": page.from_idx,
-                "to_idx": page.to_idx,
-                "dim": int(dim),
-                "n": int(page.rows),
-            },
+            params,
         )
     )
 
@@ -216,6 +241,8 @@ async def section_vectors(
     as Array(Float32) of `dim`, in ordinal order. A section with no live chunk has no row.
     One statement for the sections one parameter carries."""
     ch = ch or _default_client()
+    label_params: dict[str, Any] = {}
+    label = await _label(org, namespace, label_params)
     out: list[bytes] = []
     offset = 0
     for part in ch_params.chunks_multi(
@@ -239,7 +266,7 @@ async def section_vectors(
                            JSONExtractUInt(chunk_metadata, 'section_idx') AS section_idx,
                            {_PATH_RAW} AS path_raw, CAST(embedding AS Array(Float32)) AS v
                     FROM loom.chunks
-                    WHERE {_SCOPE}
+                    WHERE {label.scope}
                       AND embedding_dim = {{dim:UInt16}} AND length(embedding) = {{dim:UInt16}}
                       AND source_uri IN {{uris:Array(String)}}
                       AND (source_uri, doc_version) IN {{versions:Array(Tuple(String, UInt64))}}
@@ -252,8 +279,7 @@ async def section_vectors(
                 FORMAT RowBinary
                 """,
                 {
-                    "org": org,
-                    "ns": namespace,
+                    **label_params,
                     "model": model,
                     "dim": int(dim),
                     "uris": uris,
@@ -270,15 +296,18 @@ async def section_vectors(
 
 async def other_model_documents(org: str, namespace: str, *, model: str, ch: Any = None) -> int:
     """How many of the namespace's documents have live chunks under another model, hidden
-    passages' chunks left out as the comparison leaves them."""
+    passages' chunks left out as the comparison leaves them, and so are the chunks the
+    request's label scope leaves out."""
+    params: dict[str, Any] = {"org": org, "ns": namespace, "model": model}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     row = await (ch or _default_client()).query_one(
         f"""
         SELECT uniqExact(source_uri) AS documents FROM loom.chunks
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND {names}
           AND embedding_model != {{model:String}} AND {live_chunk_sql(namespace="ns")}
           AND hidden = 0
         LIMIT 1
         """,
-        {"org": org, "ns": namespace, "model": model},
+        params,
     )
     return int(row["documents"]) if row else 0

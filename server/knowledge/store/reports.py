@@ -2,7 +2,11 @@
 
 A ReplacingMergeTree(version) sorted by (org, namespace, report_id): submit writes
 version 1 and each change the next version of the whole row, so a read takes the latest
-with FINAL. Every read filters on the (org, namespace) prefix.
+with FINAL. Every read filters on the (org, namespace) prefix. A read that serves reports
+takes its namespace condition from the request's label scope (`label_scope.where`, after
+FINAL); `latest` and the removal-request finishers read every report, as the writes
+that share them must, and a read that serves the one report `latest` answers applies
+`admits` to it (`report_refs.served_report`).
 
 Under the Postgres authority a report is a Postgres head (`pg_reports`): each read here
 answers from there, with the same arguments and rows, and no build writes this table. The
@@ -16,7 +20,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
-from server.core import mode_steps, pg
+from server.core import label_scope, mode_steps, pg
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.reports import (
     COLUMNS,
@@ -88,17 +92,18 @@ async def latest_in(
 async def latest_many(
     org: str, namespace: str, report_ids: list[str], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The latest versions of the given reports that exist, read with sequential
-    consistency."""
+    """The latest versions of the given reports that exist and that the request's label
+    scope admits, read with sequential consistency."""
     if pg.enabled():
         return await pg_reports.latest_many(org, namespace, report_ids)
     if not report_ids:
         return []
+    params: dict[str, Any] = {"org": org, "ids": report_ids}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     rows = await (ch or _default_client()).query_all(
-        f"SELECT {_SELECT} FROM {TABLE} FINAL"
-        " WHERE org = {org:String} AND namespace = {ns:String}"
+        f"SELECT {_SELECT} FROM {TABLE} FINAL WHERE org = {{org:String}} AND {names}"
         " AND report_id IN {ids:Array(String)}" + _SEQUENTIAL,
-        params={"org": org, "ns": namespace, "ids": report_ids},
+        params=params,
     )
     return [dict(r) for r in rows]
 
@@ -106,25 +111,27 @@ async def latest_many(
 async def reporters(
     org: str, pairs: list[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str], str]:
-    """The reporter of each `(namespace, report_id)` pair that exists, read with
-    sequential consistency: one statement for a record that names reports of several
-    namespaces."""
+    """The reporter of each `(namespace, report_id)` pair that exists and that the
+    request's label scope admits, read with sequential consistency: one statement for a
+    record that names reports of several namespaces."""
     if pg.enabled():
         return await pg_reports.reporters(org, pairs)
     if not pairs:
         return {}
+    params: dict[str, Any] = {"org": org, "pairs": pairs}
+    names = await label_scope.where(params, org=org, targets={ns for ns, _ in pairs})
     rows = await (ch or _default_client()).query_all(
         f"SELECT namespace, report_id, reporter FROM {TABLE} FINAL"
-        " WHERE org = {org:String}"
+        f" WHERE org = {{org:String}} AND {names}"
         " AND (namespace, report_id) IN {pairs:Array(Tuple(String, String))}" + _SEQUENTIAL,
-        params={"org": org, "pairs": pairs},
+        params=params,
     )
     return {(str(r["namespace"]), str(r["report_id"])): str(r["reporter"]) for r in rows}
 
 
 def _filters(
     org: str,
-    namespace: str,
+    names: str,
     *,
     states: list[str],
     kinds: list[str],
@@ -139,9 +146,10 @@ def _filters(
     fold, so the two never match different reports. An empty filter matches every
     report; `reporter` and `assignee` compare exactly; `target_version` None is no
     filter and 0 is revision 0. With `copies`, a document report matches only when its
-    copy is one of them."""
-    where = ["org = {org:String}", "namespace = {ns:String}"]
-    params: dict[str, Any] = {"org": org, "ns": namespace}
+    copy is one of them. `names` is the namespace's label condition, bound in the params
+    the caller passes on."""
+    where = ["org = {org:String}", names]
+    params: dict[str, Any] = {"org": org}
     if states:
         where.append("state IN {states:Array(String)}")
         params["states"] = states
@@ -205,9 +213,11 @@ async def list_reports(
             copies=copies,
             oldest_first=oldest_first,
         )
+    label: dict[str, Any] = {}
+    names = await label_scope.where(label, org=org, targets=[namespace])
     where, params = _filters(
         org,
-        namespace,
+        names,
         states=states,
         kinds=kinds,
         target_kind=target_kind,
@@ -221,7 +231,7 @@ async def list_reports(
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_LIST_SELECT} FROM {TABLE} FINAL WHERE {' AND '.join(where)}"
         f" ORDER BY {order} LIMIT {{limit:UInt32}}" + _SEQUENTIAL,
-        params={**params, "limit": limit},
+        params={**params, **label, "limit": limit},
     )
     return ReportPage([dict(r) for r in rows])
 
@@ -265,9 +275,11 @@ async def fold_by_target(
             target_version=target_version,
             copies=copies,
         )
+    label: dict[str, Any] = {}
+    names = await label_scope.where(label, org=org, targets=[namespace])
     where, params = _filters(
         org,
-        namespace,
+        names,
         states=states,
         kinds=kinds,
         target_kind=target_kind,
@@ -294,7 +306,7 @@ async def fold_by_target(
         " ORDER BY last_reported_at DESC, target_kind, target_key, target_copy,"
         " target_version, at_agent, at_user, at_session"
         " LIMIT {n:UInt32}" + _SEQUENTIAL,
-        params={**params, "n": int(limit)},
+        params={**params, **label, "n": int(limit)},
     )
     return ReportPage([dict(r) for r in rows])
 
@@ -316,20 +328,20 @@ async def item_report_refs(
         return await pg_reports.item_report_refs(
             org, namespace, target_kind, target_key, limit=limit
         )
+    params: dict[str, Any] = {
+        "org": org,
+        "tk": target_kind,
+        "tkey": target_key,
+        "limit": int(limit),
+    }
+    names = await label_scope.where(params, org=org, targets=[namespace])
     rows = await (ch or _default_client()).query_all(
         "SELECT report_id, state, target_version, target_sha256, resolution_revision,"
-        f" created_at FROM {TABLE} FINAL"
-        " WHERE org = {org:String} AND namespace = {ns:String}"
+        f" created_at FROM {TABLE} FINAL WHERE org = {{org:String}} AND {names}"
         " AND target_kind = {tk:String} AND target_key = {tkey:String} AND target_copy = ''"
         " ORDER BY created_at DESC, report_id"
         " LIMIT {limit:UInt32}" + _SEQUENTIAL,
-        params={
-            "org": org,
-            "ns": namespace,
-            "tk": target_kind,
-            "tkey": target_key,
-            "limit": int(limit),
-        },
+        params=params,
     )
     return [dict(r) for r in rows]
 
@@ -342,11 +354,12 @@ async def copies_at(
     the list keeps only these copies, so a copy this read missed drops its reports."""
     if pg.enabled():
         return await pg_reports.copies_at(org, namespace, target_key)
+    params: dict[str, Any] = {"org": org, "tkey": target_key}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     rows = await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT target_copy FROM {TABLE} FINAL"
-        " WHERE org = {org:String} AND namespace = {ns:String}"
+        f"SELECT DISTINCT target_copy FROM {TABLE} FINAL WHERE org = {{org:String}} AND {names}"
         " AND target_kind = 'document' AND target_key = {tkey:String}" + _SEQUENTIAL,
-        params={"org": org, "ns": namespace, "tkey": target_key},
+        params=params,
     )
     return [str(r["target_copy"]) for r in rows]
 
@@ -358,16 +371,17 @@ async def open_counts(org: str, namespace: str, *, ch: _CHClient | None = None) 
     raises. Read with sequential consistency."""
     if pg.enabled():
         return await pg_reports.open_counts(org, namespace)
+    params: dict[str, Any] = {"org": org, "states": list(OPEN_STATES)}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     (row,) = await (ch or _default_client()).query_all(
         "SELECT countIf(kind = 'missing') AS missing,"
         " countIf(kind = 'incorrect') AS incorrect,"
         " countIf(kind = 'outdated') AS outdated,"
         " countIf(kind = 'remove') AS remove,"
         " minOrNull(created_at) AS oldest_at"
-        f" FROM {TABLE} FINAL"
-        " WHERE org = {org:String} AND namespace = {ns:String}"
+        f" FROM {TABLE} FINAL WHERE org = {{org:String}} AND {names}"
         " AND state IN {states:Array(String)}" + _SEQUENTIAL,
-        params={"org": org, "ns": namespace, "states": list(OPEN_STATES)},
+        params=params,
     )
     return dict(row)
 
@@ -383,15 +397,17 @@ async def open_missing(
     name the same reports. Read with sequential consistency."""
     if pg.enabled():
         return await pg_reports.open_missing(org, namespace, day, limit)
+    params: dict[str, Any] = {"org": org, "day": day, "n": int(limit)}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     rows = await (ch or _default_client()).query_all(
         "SELECT report_id, problem, created_at FROM ("
         f"SELECT report_id, problem, created_at FROM {TABLE} FINAL"
-        " WHERE org = {org:String} AND namespace = {ns:String}"
+        f" WHERE org = {{org:String}} AND {names}"
         " AND kind = 'missing' AND target_kind = '' AND state IN ('open', 'taken')"
         " ORDER BY sipHash64(report_id, {day:Date}), report_id"
         " LIMIT {n:UInt32}"
         ") ORDER BY created_at, report_id" + _SEQUENTIAL,
-        params={"org": org, "ns": namespace, "day": day, "n": int(limit)},
+        params=params,
     )
     return [dict(r) for r in rows]
 
@@ -409,6 +425,8 @@ async def open_on_targets(
     reports (`pg_reports.open_on_targets`)."""
     if pg.enabled():
         return await pg_reports.open_on_targets(org, namespace, limit)
+    params: dict[str, Any] = {"org": org, "states": list(OPEN_STATES), "n": int(limit)}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     # No alias is a column of the table: a same-name alias shadows the column in every
     # clause, the GROUP BY included.
     rows = await (ch or _default_client()).query_all(
@@ -420,15 +438,14 @@ async def open_on_targets(
         " if(target_kind = 'memory', session_id, '') AS at_session,"
         " count() AS reports,"
         " argMax(report_id, (created_at, report_id)) AS newest"
-        f" FROM {TABLE} FINAL"
-        " WHERE org = {org:String} AND namespace = {ns:String}"
+        f" FROM {TABLE} FINAL WHERE org = {{org:String}} AND {names}"
         " AND state IN {states:Array(String)}"
         " AND kind IN ('incorrect', 'outdated') AND target_kind != ''"
         " GROUP BY target_kind, target_key, target_copy, at_agent, at_user, at_session"
         " ORDER BY reports DESC, target_kind, mirrored, shown_key,"
         " at_agent, at_user, at_session, newest"
         " LIMIT {n:UInt32}" + _SEQUENTIAL,
-        params={"org": org, "ns": namespace, "states": list(OPEN_STATES), "n": int(limit)},
+        params=params,
     )
     return ReportPage([dict(r) for r in rows])
 
@@ -456,20 +473,19 @@ async def open_on_memory_claims(
         return []
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "claims": claims,
         "closed": sorted(FINAL_STATES),
         "each": int(per_claim),
         "total": int(per_claim) * len(claims),
     }
+    names = await label_scope.where(params, org=org, targets=[namespace])
     mine = ""
     if reporter is not None:
         mine = " AND reporter = {reporter:String}"
         params["reporter"] = reporter
     rows = await (ch or _default_client()).query_all(
         "SELECT report_id, kind, state, target_key, target_sha256, reporter, updated_at"
-        f" FROM {TABLE} FINAL"
-        " WHERE org = {org:String} AND namespace = {ns:String} AND target_kind = 'memory'"
+        f" FROM {TABLE} FINAL WHERE org = {{org:String}} AND {names} AND target_kind = 'memory'"
         " AND agent = '-' AND user_id = '-' AND session_id = '-'"
         " AND (target_key, target_sha256) IN {claims:Array(Tuple(String, String))}"
         " AND state NOT IN {closed:Array(String)}"

@@ -70,8 +70,14 @@ def fill_ratio(value_length: int, char_limit: int) -> float:
 
 def _scope_where(alias: str = "") -> str:
     p = f"{alias}." if alias else ""
+    return _identity_where(f"{p}namespace = {{ns:String}}", alias)
+
+
+def _identity_where(names: str, alias: str = "") -> str:
+    """The block identity's predicates, `names` the namespace's."""
+    p = f"{alias}." if alias else ""
     return (
-        f"{p}org = {{org:String}} AND {p}namespace = {{ns:String}} "
+        f"{p}org = {{org:String}} AND {names} "
         f"AND {p}agent = {{agent:String}} AND {p}user_id = {{uid:String}} "
         f"AND {p}session_id = {{sid:String}} AND {p}run_id = {{run:String}}"
     )
@@ -139,7 +145,11 @@ async def handle_working_memory_get(
     if not _in_read_scope(input):
         return WorkingMemoryGetOutput(found=False, block_key=input.block_key)
     row = _live(await _top_row(input))
-    if row is None:
+    # A block the request's label scope leaves out reads as missing.
+    if row is None or not label_scope.admits(
+        {**row, "namespace": input.namespace},
+        await label_scope.scope(input.org, [input.namespace]),
+    ):
         return WorkingMemoryGetOutput(found=False, block_key=input.block_key)
     content = str(row.get("content") or "")
     char_limit = int(row.get("char_limit") or DEFAULT_CHAR_LIMIT)
@@ -363,13 +373,16 @@ async def handle_working_memory_delete(
 
 
 async def _render_rows(input: WorkingMemoryRenderInput) -> list[dict[str, Any]]:
-    """The identity's live blocks in `block_key` order, only `block_keys` when given."""
+    """The identity's live blocks in `block_key` order, only `block_keys` when given, those
+    the request's label scope admits (after FINAL, so a block's newest version decides)."""
     if pg.enabled():
         return await pg_working_memory.blocks(
             _row_identity(input), input.block_keys, int(input.limit)
         )
-    where = [_scope_where(), "tombstoned_at IS NULL"]
     params = _params(input)
+    del params["ns"]
+    names = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    where = [_identity_where(names), "tombstoned_at IS NULL"]
     if input.block_keys:
         where.append("block_key IN {keys:Array(String)}")
         params["keys"] = list(input.block_keys)

@@ -37,6 +37,7 @@ import re
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from typing import Any
 
+from server.core import label_scope
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds
 from server.identity.api.models_namespace_catalog import (
@@ -118,7 +119,6 @@ _LEDGER_SETS = (
 _NOT_STRUCTURED = "memory_type NOT IN {structured:Array(String)}"
 
 _SCOPE = "org = {org:String} AND namespace = {ns:String}"
-_LIVE = f"FROM loom.memory FINAL WHERE {_SCOPE} AND tombstoned_at IS NULL"
 _SEARCHABLE = "memory_type NOT IN {ns_types:Array(String)}"
 _LEDGER_ALL = (
     f"FROM {MASKED_EVENTS} WHERE {_SCOPE} AND ts >= now() - INTERVAL {{win:UInt32}} SECOND"
@@ -143,8 +143,6 @@ _REPORT_OPS = (
     "'namespace.tune', 'memory.inspect', 'knowledge.inspect', 'mentor.brief', "
     "'namespace.worklist', 'namespace.findings_history')"
 )
-# The live keys of a type that is structured by design: read back whole by key on purpose.
-_TYPED_KEYS = f"SELECT memory_key {_LIVE} AND memory_type IN {{structured:Array(String)}}"
 _HOT_KEYS = (
     f"SELECT {_READ_KEY} AS read_key, count() AS reads {_LEDGER} "
     f"AND operation IN {_LEDGER_GETS} "
@@ -591,6 +589,11 @@ class _Audit:
             "holds": list(EMBED_HOLDS),
             "state_changes": list(state_change_ops()),
         }
+        # The memory tables' namespace condition, live rows and live vector rows, set by
+        # `load_scope`.
+        self.scope = ""
+        self.live = ""
+        self.vectors = ""
         self.summary = NamespaceAuditSummary()
         self.searchable_rows = 0
         self.episodic_rows = 0
@@ -600,6 +603,23 @@ class _Audit:
         self.rules = RuleLog()
         # Set by `telemetry_unavailable`: the window's writes left no ledger row.
         self.telemetry_gap = False
+
+    async def load_scope(self) -> None:
+        """The memory tables' namespace condition, from the request's label scope: a row
+        it leaves out is neither counted nor sampled. The call ledger keeps the plain
+        namespace filter."""
+        names = await label_scope.where(self.params, org=self.inp.org, targets=[self.inp.namespace])
+        self.scope = f"org = {{org:String}} AND {names}"
+        self.live = f"FROM loom.memory FINAL WHERE {self.scope} AND tombstoned_at IS NULL"
+        self.vectors = (
+            f"FROM loom.memory_embeddings FINAL WHERE {self.scope} AND tombstoned_at IS NULL"
+        )
+
+    @property
+    def typed_keys(self) -> str:
+        """The live keys of a type that is structured by design: read back whole by key on
+        purpose."""
+        return f"SELECT memory_key {self.live} AND memory_type IN {{structured:Array(String)}}"
 
     def codes(self) -> tuple[str, ...]:
         """The checks a full report runs: the scan-ceiling check only while the report's
@@ -689,7 +709,7 @@ class _Audit:
                            AND created_at < now() - INTERVAL {{lag:UInt32}} SECOND
                            AND cross_promoted_from_namespace = '')
                        AS written_in_window
-            {_LIVE}
+            {self.live}
             """
         )
         self.summary.written_in_window = int(r.get("written_in_window") or 0)
@@ -703,8 +723,7 @@ class _Audit:
             f"""
             SELECT sum(length(content_excerpt)) AS excerpt_bytes,
                    countIf({_UNEMBEDDED_ROW}) AS unembedded_rows
-            FROM loom.memory_embeddings FINAL
-            WHERE {_SCOPE} AND tombstoned_at IS NULL
+            {self.vectors}
             """
         )
         self.summary.excerpt_bytes = int(r.get("excerpt_bytes") or 0)
@@ -720,7 +739,7 @@ class _Audit:
                                 OR operation IN {{state_changes:Array(String)}})) AS ledger_calls,
                    countIf({_GET} AND {_AGENT_CALL}) AS gets,
                    countIf({_GET} AND {_AGENT_CALL}
-                           AND {_READ_KEY} IN ({_TYPED_KEYS})) AS typed_gets,
+                           AND {_READ_KEY} IN ({self.typed_keys})) AS typed_gets,
                    countIf(operation IN {_LEDGER_SEARCHES} AND {_AGENT_CALL}) AS searches,
                    -- a write from the dashboard is a person using the namespace
                    countIf(operation IN {_LEDGER_SETS}) AS sets,
@@ -794,13 +813,12 @@ class _Audit:
             FROM (SELECT a.memory_key AS memory_key, toString(a.memory_id) AS memory_id,
                          dateDiff('second', a.updated_at, now()) AS age_seconds
                   FROM (SELECT agent, user_id, session_id, memory_key, memory_id, updated_at
-                        {_LIVE} AND {_SEARCHABLE} AND sensitivity != 'high'
+                        {self.live} AND {_SEARCHABLE} AND sensitivity != 'high'
                           AND value_len > 0) AS a
                   -- reached: a vector, or an error of its own the worker gave up on (a held,
                   -- unbilled or still-retrying model call is the deployment's, and waiting)
                   LEFT ANTI JOIN (SELECT agent, user_id, session_id, memory_key
-                                  FROM loom.memory_embeddings FINAL
-                                  WHERE {_SCOPE} AND tombstoned_at IS NULL
+                                  {self.vectors}
                                     AND (embedding_dim > 0 OR ({_GIVEN_UP}))
                                  ) AS b
                     ON a.agent = b.agent AND a.user_id = b.user_id
@@ -832,7 +850,7 @@ class _Audit:
             FROM (SELECT {_READ_KEY} AS read_key, count() AS reads,
                          sum(count()) OVER () AS window_gets
                   {_LEDGER} AND {_GET}
-                    AND {_READ_KEY} NOT IN ({_TYPED_KEYS})
+                    AND {_READ_KEY} NOT IN ({self.typed_keys})
                   GROUP BY read_key)
             WHERE {_HOT_KEY}
             ORDER BY reads DESC, memory_key LIMIT {{lim_past:UInt32}}
@@ -870,7 +888,7 @@ class _Audit:
             return
         rows = await self.rows(
             "SELECT memory_key, toString(memory_id) AS memory_id, "
-            f"substring(value, 1, {{index_clip:UInt32}}) AS value {_LIVE}"
+            f"substring(value, 1, {{index_clip:UInt32}}) AS value {self.live}"
         )
         samples = index_rows(rows)
         share = _share(len(samples), live)
@@ -899,7 +917,7 @@ class _Audit:
             f"""
             SELECT count() OVER () AS total, sum(length(value)) OVER () AS total_bytes,
                    memory_key, toString(memory_id) AS memory_id, length(value) AS value_chars
-            {_LIVE} AND {predicate}
+            {self.live} AND {predicate}
             ORDER BY value_chars DESC, memory_key
             LIMIT {{lim:UInt32}}
             """
@@ -963,8 +981,7 @@ class _Audit:
             f"""
             SELECT count() OVER () AS total, memory_key, agent, user_id, session_id,
                    substring(splitByChar(':', embed_last_error)[1], 1, 80) AS error_class
-            FROM loom.memory_embeddings FINAL
-            WHERE {_SCOPE} AND tombstoned_at IS NULL AND {_UNEMBEDDED_ROW}
+            {self.vectors} AND {_UNEMBEDDED_ROW}
             ORDER BY memory_key
             LIMIT {{lim:UInt32}}
             """
@@ -999,7 +1016,7 @@ class _Audit:
                    m.memory_key AS memory_key, m.memory_id AS memory_id,
                    length(m.value) AS value_chars, {reads} AS reads
             FROM (SELECT memory_key, toString(memory_id) AS memory_id, value, memory_type
-                  {_LIVE}) AS m
+                  {self.live}) AS m
             {hot_join}
             WHERE {read_arm}
                OR hasAny(splitByChar('/', lower(m.memory_key)), {{coord_segs:Array(String)}})
@@ -1040,7 +1057,7 @@ class _Audit:
                                -- a delete, and a set after one, are the writer's
                                OR isNull(tombstoned_at)
                                    != lagInFrame(isNull(tombstoned_at)) OVER w AS rewrote
-                        FROM loom.memory_versions FINAL WHERE {_SCOPE}
+                        FROM loom.memory_versions FINAL WHERE {self.scope}
                         -- the table's whole sort key, so the window reads in its order
                         WINDOW w AS (PARTITION BY org, namespace, agent, user_id, session_id,
                                                   memory_key
@@ -1145,7 +1162,10 @@ async def run_checks(
     """Fill `audit` with the summary steps then the named checks, each one guarded. Summary
     first: the checks' populations come from it. Checks run sequentially on the per-call
     client, like namespace.validate. The full op runs `_Audit.codes`; the health summary
-    runs the four cheap, decisive ones over the two summary reads they need."""
+    runs the four cheap, decisive ones over the two summary reads they need. The label
+    scope loads first and unguarded: a report that cannot know what the caller may read
+    fails."""
+    await audit.load_scope()
     for name in summary_steps:
         await audit.guarded(name, getattr(audit, name))
     for code in codes:

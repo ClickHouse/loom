@@ -37,7 +37,6 @@ from server.memory.domain.webhook_events import memory_change
 from server.memory.store import pg_conflict_allowlist, pg_memory
 from server.memory.store.lifecycle import superseded_behind
 from server.memory.store.rows import CAPTURE_ORIGIN_SQL, version_over
-from server.memory.store.sql import NEWEST_LABEL
 
 if TYPE_CHECKING:
     from server.memory.store.rows import MemoryRow
@@ -145,7 +144,7 @@ async def ids_in_scope(
     params: dict[str, Any] = {"org": org, "ids": sorted(set(memory_ids))}
     label = await label_scope.scope(org, [namespace])
     sql = f"""
-        SELECT toString(memory_id) AS mid, {NEWEST_LABEL}
+        SELECT toString(memory_id) AS mid, {label_scope.NEWEST_LABEL}
         FROM loom.memory
         PREWHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
         WHERE memory_id IN {{ids:Array(UUID)}}{scope_and(scope, params)}

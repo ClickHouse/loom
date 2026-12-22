@@ -93,9 +93,9 @@ def test_each_run_gets_its_decisions_newest_first(
     # of the namespace.
     (fields,) = ch.statements(FIELD_ROWS)
     assert fields.params["rids"] == ["r1", "r2", "r3"]
-    assert (fields.params["org"], fields.params["ns"], fields.params["schema"]) == (
+    assert (fields.params["org"], fields.params["lk_n"], fields.params["schema"]) == (
         "o",
-        "n",
+        ["n"],
         "decision",
     )
     (states,) = ch.statements(STATES)
