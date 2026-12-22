@@ -173,7 +173,15 @@ _HIT = [{"source_uri": "beir:d1"}]
     [
         ({}, {"results": _HIT}, "lexical leg never fired"),  # hybrid, lexical leg silent
         ({"search_mode": "semantic", "rerank": "builtin:openai"}, {"results": _HIT}, "did not run"),
-        ({"search_mode": "semantic"}, {"results": _HIT, "reranked_by": "x"}, "names none"),
+        (
+            {"search_mode": "semantic"},
+            {
+                "results": _HIT,
+                "reranked_by": "x",
+                "coverage": {"legs": [{"leg": "knowledge", "rerank": {"endpoint": "x"}}]},
+            },
+            "names none",
+        ),
     ],
     ids=["lexical-never-fired", "no-answer-reranked", "baseline-reranked"],
 )

@@ -551,12 +551,12 @@ you name, search it once per arm and pass, and compare the reports:
 
 An arm on `knowledge.search` that leaves `rerank` out sends `rerank: "none"`, whatever the
 deployment default, and an arm whose answers contradict what it sent fails: a reranked
-answer under `none`, a named reranker that reordered no answer, or an answer that ran
-under another reranker, or none (the knowledge leg's `rerank` in `coverage`), ends the
-run, as does an answer that names a field the arm sent in `ignored_args`, or in `applied`
-as served otherwise (such as `rewrite` on a deployment that turned the leg off). A
-reranked search calls the server's `llm_model` once. The named namespace is kept: the
-ingest prints the `loom namespaces-gc` command that erases it.
+answer under `none`, a named reranker applied to no answer, or an answer that ran under
+another reranker or under none (the knowledge leg's `rerank` in `coverage`) ends the run,
+as does an answer that names a field the arm sent in `ignored_args`, or in `applied` as
+served otherwise (such as `rewrite` on a deployment that turned the leg off). A search
+reranked with `builtin:openai` calls the server's `llm_model` once. The named namespace is
+kept: the ingest prints the `loom namespaces-gc` command that erases it.
 
 `--compare` reads reports and asks no server. The first report is the baseline and each
 other one a pass of the treatment. It prints every report's metrics, overall and by query
@@ -575,8 +575,8 @@ between the two runs under equal `params` (`--arm-setting search_fusion_weights`
 setting arm needs each run to record the setting's value in force (`--setting`, with an
 admin token), and the gate refuses two runs that record one value or none, so a change
 that never reached the server cannot pass. Start each run once
-`runtime_overrides_refresh_seconds` has passed since `loom settings set`: until then a
-replica that has not read the change serves the previous value. A run of the default
+`LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` has passed since `loom settings set`: until then
+a replica that has not read the change serves the previous value. A run of the default
 reranker fails on such an answer; a run of any other setting cannot tell. The gate also
 refuses, before it asks for a missing record, a setting arm it knows the two runs cannot
 measure:
@@ -633,14 +633,14 @@ An arm that leaves `rerank` out reranks the section as the deployment does by de
 report counts the reranked answers in `reranked` and records the reranker in force
 (`knowledge_search_rerank_default`) in `settings`, an admin read as with `--setting`, so
 the gate refuses a pair whose reranker changed between the arms. The run fails when the
-answers disagree with that record: a reranker set that reordered no answer, because the
-server refused the name or a read that may call no model skipped it; none set though an
-answer was reranked; or an answer that ran under another reranker, or none, as one from a
-replica that has not yet read a change of the setting does. An arm that names a reranker,
-or `none`, fails the run when the answers say otherwise, as on `knowledge.search`. A
-reranker pair on `search.query` names `rerank` in both arms (`--param rerank=none` on the
-baseline, or the reranker in force): a baseline that leaves `rerank` out runs at the
-deployment default, which may be the treatment's reranker.
+answers disagree with that record: a reranker set that was applied to no answer, because
+the server refused the name or a read that may call no model consults no default; none set
+though an answer was reranked; or an answer that ran under another reranker or under none,
+as one from a replica that has not yet read a change of the setting does. An arm that
+names a reranker, or `none`, fails the run when the answers say otherwise, as on
+`knowledge.search`. A reranker pair on `search.query` names `rerank` in both arms
+(`--param rerank=none` on the baseline, or the reranker in force): a baseline that leaves
+`rerank` out runs at the deployment default, which may be the treatment's reranker.
 
 On either op the report counts in `literal_ran` the queries whose literal passes ran
 (the knowledge leg's `literal` in `coverage` reads `first` or `none`), and a query whose
@@ -734,7 +734,7 @@ are `today` on the baseline, then one arm per `--sizes` value (256, 320, 400 and
 by default) on the candidate with the class's setting at that size. For code, tables, chat
 and transcript the cjk setting takes the same size: the server windows CJK text of those
 classes at the smaller of the two windows, the class's own on a tie. A setting is in force
-once the candidate reports it and one `runtime_overrides_refresh_seconds` more has passed,
+once the candidate reports it and one `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` more has passed,
 by when every process has re-read it. Each arm ingests the class's documents into a fresh
 namespace, searches each query with `knowledge.search` (hybrid, `rerank: "none"`), asks
 `loom_search` the same queries over MCP under a token whose home is the namespace, and

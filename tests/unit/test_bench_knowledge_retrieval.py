@@ -372,6 +372,7 @@ def _under(reranker: str, state: str = "applied") -> tuple[dict, dict]:
             r"^answers ran under \['builtin:openai'\], though the arm names 'none'$",
         ),
         ("builtin:openai", {"": 1}, 0, "names 'builtin:openai': it did not run$"),
+        ("builtin:openai", {"builtin:openai": 2}, 0, "names 'builtin:openai': it did not run$"),
         ("builtin:openai", {"builtin:openai": 2}, 1, None),
         (
             "builtin:openai",
@@ -391,6 +392,7 @@ def _under(reranker: str, state: str = "applied") -> tuple[dict, dict]:
         "baseline-reranked",
         "baseline-under-a-skipped-reranker",
         "rerank-never-ran",
+        "rerank-skipped-on-every-answer",
         "rerank-ran-once-skipped-once",
         "another-ran",
         "one-under-none",
@@ -399,10 +401,10 @@ def _under(reranker: str, state: str = "applied") -> tuple[dict, dict]:
 def test_an_arm_whose_reranker_did_not_run_as_it_says_fails(
     rerank: str, in_force: dict[str, int], reranked: int, why: str | None
 ) -> None:
-    """Fails when an arm passes though no answer was reranked under a named reranker, one
-    was under `none`, or an answer ran under another reranker, or none, than the one it
-    names; or when a reranker that reordered one answer and was skipped on another fails
-    it."""
+    """Fails when an arm passes though a named reranker was applied to no answer, not in
+    force or skipped on every one, one was applied under `none`, or an answer ran under
+    another reranker than the one it names or under none; or when a reranker applied to
+    one answer and skipped on another fails it."""
     from bench.knowledge_retrieval import check_reranked
 
     if why:
@@ -423,7 +425,8 @@ def test_an_arm_that_leaves_rerank_out_pins_none() -> None:
     )
     assert sent[0]["rerank"] == "none" and report["params"] == {"rerank": "none"}
     # a deployment default that reranks anyway fails the baseline
-    answer = {"results": [hit], "reranked_by": "builtin:openai"}
+    section, coverage = _under("builtin:openai")
+    answer = {"results": [hit], **section, "coverage": coverage}
     with pytest.raises(SystemExit, match="names none"):
         search(lambda path, body: answer, "o", "n", queries, {})
 
@@ -495,7 +498,8 @@ def test_a_search_query_arm_scores_the_knowledge_section_it_asks_for_alone() -> 
         {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
     ]
     hit = {"source_uri": "a.md", "content": "y", "similarity": 0.5, "lexical_score": 1.0}
-    answer = {"knowledge": {"results": [hit], "reranked_by": "builtin:openai"}, "memory": {}}
+    section, coverage = _under("builtin:openai")
+    answer = {"knowledge": {"results": [hit], **section}, "coverage": coverage, "memory": {}}
     sent: list[tuple[str, dict]] = []
     report = search(
         lambda path, body: sent.append((path, body)) or answer,
@@ -584,7 +588,7 @@ def test_a_search_query_arm_that_names_a_reranker_is_held_to_it(
         "unset",
         "set-none",
         "padded-none",
-        "default-skipped",
+        "default-not-in-force",
         "unset-reranked",
         "padded-none-reranked",
         "another-ran",
@@ -707,7 +711,8 @@ def test_a_knowledge_search_arm_is_held_to_the_rerank_it_sent_whatever_the_defau
         {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
     ]
     hit = {"source_uri": "a.md", "content": "y", "similarity": 0.5, "lexical_score": 1.0}
-    answer = {"results": [hit], "reranked_by": reranked_by}
+    section, coverage = _under(reranked_by)
+    answer = {"results": [hit], **section, "coverage": coverage}
 
     def run() -> dict:
         return search(

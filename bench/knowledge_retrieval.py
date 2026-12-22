@@ -411,13 +411,13 @@ def check_reranked(
     rerank: str, in_force: Counter[str], reranked: int, named_by: str = "the arm"
 ) -> None:
     """Fail an arm whose reranker did not run as `named_by` names it, given the answers
-    under each reranker in force (`in_force`, "" for none) and the answers one reordered
-    (`reranked`): `none` with a reranked answer; a named reranker that reordered no
-    answer, such as `builtin:openai` on a read that may call no model, or a recorded
-    default the server refused; an answer under another reranker or none, such as one
-    from a replica that has not yet read a change of the default. A reranker that keeps
-    the fused order, or was skipped, reorders nothing, so a rerank arm needs one reranked
-    answer, not every one."""
+    under each reranker in force (`in_force`, "" for none) and the answers a reranker was
+    applied to (`reranked`): `none` with a reranked answer; a named reranker applied to no
+    answer, such as one not in force (`builtin:openai` on a read that may call no model, a
+    recorded default the server refused) or one skipped on every query; an answer under
+    another reranker or under none, such as one from a replica that has not yet read a
+    change of the default. A reranker skipped on a query (too few hits, a timeout) names
+    none, so a rerank arm needs one reranked answer, not every one."""
     if rerank == "none" and reranked:
         raise SystemExit(f"{reranked} answers name a reranker, though {named_by} names none")
     if rerank != "none" and not reranked:
@@ -454,8 +454,8 @@ def sent_params(op: Op, params: dict) -> dict:
 
 
 class Hits(NamedTuple):
-    """One search's hits, best first, the reranker in force ("" when none), whether it
-    ordered them and whether its literal passes ran."""
+    """One search's hits, best first, the reranker in force ("" when none), whether it was
+    applied to them and whether its literal passes ran."""
 
     hits: list[dict]
     reranker: str
@@ -469,8 +469,8 @@ def search_hits(post: SyncPost, op: Op, body: dict[str, Any]) -> Hits:
     alone. The passes ran when the knowledge leg of the answer's coverage reads `literal`
     `first` or `none`; none run under `literal: "off"` or for a query that names no
     identifier. The reranker in force is the endpoint of that leg's `rerank`, which the
-    leg carries whether the reranker reordered the head or was skipped, and leaves out
-    when none was in force. An answer that ignored an argument or served one it was sent otherwise
+    leg carries whether the reranker was applied or skipped, and leaves out when none was
+    in force. An answer that ignored an argument or served one it was sent otherwise
     (`applied`, such as `rewrite` on a deployment that turned it off), a section that
     failed, was cut off or was skipped, and literal passes that failed (`dropped`) fail the
     run: the arm did not run as sent."""
@@ -515,7 +515,7 @@ def search(
     lexical_fired = 0  # queries with a hit the lexical leg scored
     literal_ran = 0  # queries whose literal passes ran
     in_force: Counter[str] = Counter()  # answers by the reranker in force, "" for none
-    reranked = 0  # answers a reranker reordered
+    reranked = 0  # answers a reranker was applied to
     sent = sent_params(op, params)
     no_hits = {"answerable": 0, "unanswerable": 0}
     for q in queries:
