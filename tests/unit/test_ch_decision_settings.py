@@ -838,6 +838,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "live operation row": lambda c: live_specs.op_row(
         "acme", "team", "events", _SPEC, "errors", ch=c
     ),  # type: ignore[arg-type]
+    # The pending spec a namespace admin reviews before approving it.
+    "live spec keyed rows": lambda c: live_specs.keyed_rows(
+        "acme",
+        [("team", "events", _SPEC)],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # Which stored pages of a cut live result a caller is served, and whether the org may
     # store another.
     "live handle pages": lambda c: live_handles.pages("acme", _HANDLE, "p" * 64, 0, 1000, ch=c),  # type: ignore[arg-type]

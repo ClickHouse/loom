@@ -16,6 +16,7 @@ import {
   type KnowledgeSource,
   type KnowledgeSourceList,
 } from "../lib/knowledgeSources";
+import { EMPTY as LIVE_EMPTY } from "../lib/liveSources";
 import { arriveAt } from "../lib/place";
 import { useStore } from "../lib/state";
 import { MAIN, openRailItem } from "../layout/Sidebar";
@@ -62,6 +63,11 @@ const holds = vi.hoisted(() => ({
 vi.mock("../api/legalHolds", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/legalHolds")>()),
   ...holds,
+}));
+// The Live tab lists no live source.
+vi.mock("../api/live", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/live")>()),
+  listLiveSources: vi.fn(async () => ({ sources: [] })),
 }));
 // No repository is offered to describe unless a case lists one.
 const repos = vi.hoisted(() => ({ sharedCodeRepos: vi.fn(async (): Promise<CodeRepoSummary[]> => []) }));
@@ -1638,6 +1644,24 @@ describe("SourcesList", () => {
           expect.anything(),
         ),
       );
+      panel.remove();
+    });
+
+    // Fails when the panel opened on another tab pays for the probe, whose entry only its
+    // Sources tab shows, or when that tab never asks once it is shown.
+    it("the panel opened on its Live tab asks for no worker account until Sources shows", async () => {
+      sources.listKnowledgeSources.mockResolvedValue(LISTED);
+      sources.listWorkerAccounts.mockResolvedValue({ status: "ok", profiles: [] });
+      history.replaceState(null, "", "/documents?namespace=docs&sources=open&sources_tab=live");
+      const panel = section();
+      expect(await within(panel).findByText(LIVE_EMPTY)).toBeInTheDocument();
+      await act(async () => {
+        await sources.listKnowledgeSources.mock.results[0]?.value;
+      });
+      expect(sources.listWorkerAccounts).not.toHaveBeenCalled();
+      await userEvent.click(within(panel).getByRole("tab", { name: "Sources" }));
+      expect(await within(panel).findByRole("button", { name: "Worker accounts" })).toBeInTheDocument();
+      expect(sources.listWorkerAccounts).toHaveBeenCalledTimes(1);
       panel.remove();
     });
 

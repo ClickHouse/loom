@@ -568,7 +568,7 @@
           },
           "live": {
             "type": "boolean",
-            "description": "Search the asker's connected sources without storing results."
+            "description": "Search connected and namespace live sources; nothing kept."
           },
           "reviewed_only": {
             "type": "boolean",

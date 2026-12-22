@@ -122,6 +122,58 @@ are due), which the next pass takes first.
 Choose golden parameters that answer well inside 60 seconds. Turning
 `live_registration_check_enabled` off stops the probes with the checks.
 
+## Search operations
+
+A live source's `search` operations also answer `search.query` (`loom_search`) with
+`live: true`. Each live source of the namespaces the search reads joins it as one leg,
+with one of its search operations: the one whose id the query names, else the one whose
+title, description and tags share the most words with the query, else the first by id.
+One operation per live source keeps one `live:<live source>` leg per source in
+`coverage`, listed after the connected sources' legs. An operation joins a search when
+the search's words alone can call it:
+
+- it answers the columns `id`, `title` and `url`, and may answer `content`;
+- it takes the words as a `string` parameter named `query`, whose `max_length` and
+  `pattern`, when set, the words must pass;
+- every other parameter is optional and not part of a time range;
+- its audience admits the caller.
+
+A live source in a namespace the caller does not read, or with no such operation, has no
+leg, and a search under `sources` or `kinds` runs no search operation. The legs run at
+once through the [live broker](../architecture/live-broker.md), the best ranked first, at
+most `knowledge_live_search_max_sources` of them, counted apart from the connected sources'
+legs; the others are not run and read `skipped: source_limit`. One window, the search's
+`live_deadline_ms` or `knowledge_live_search_timeout_s`, covers reading the live sources
+and running their legs. When a source answers a search's words with an error code, such as
+for a needle or a pattern its statement cannot take, the error is that search's own and
+never opens the source's breaker. The rows come back in the `live` section's `rows`, at
+most `top_k` and `knowledge_live_search_max_hits` across the live sources, a budget apart
+from the connected sources' hits, each source reading at most its share:
+
+```json
+{
+  "op": "analytics/events/search_events",
+  "namespace": "analytics",
+  "source": "events",
+  "id": "4211",
+  "title": "Gateway timeout on checkout",
+  "url": "https://errors.example.com/4211",
+  "content": "upstream timed out after 30 s",
+  "live": true,
+  "source_class": "external"
+}
+```
+
+`content` is the row's `content` column cut to 200 characters; under `bodies: "none"` the
+column is not read. A row is served only when its `url` is an `http` or `https` URL with a
+host, at most 4,096 characters and with no space or control character, and its `id` is
+not empty and at most 1,024 characters; any other row is dropped and counted in
+`coverage.withheld.unplaceable`, so no other link reaches a reader. A longer title is cut
+to 1,024 characters. The rows are upstream text: as `external` items, their title and
+content are fenced wherever a model reads them
+([provenance](./provenance.md#copied-text-reaching-a-model)), and they are returned to
+the caller and never stored; the leg's `live.leg` audit row holds counts only.
+
 ## Schema cards
 
 Each table a live source may read has a schema card: a knowledge document at

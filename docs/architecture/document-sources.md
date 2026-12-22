@@ -1628,10 +1628,12 @@ whatever their flat roles. The rows it may show are those of the caller's org-wi
 mirror. A synced page adds that scope's terms to the registry read, which keeps the org's
 active rows outside the reserved and inactive namespaces, after the last page's
 `(namespace, name)`, in that order. A live page keeps the org's leg states
-(`broker.leg_states`) whose namespace the scope admits and is active, one row per name: a
-registration removed and added again under its name has a leg state per source id, and its
-row sums their outcomes and shows the worse breaker. Both apply the scope on every page, so
-a cursor carries a position and no grant.
+(`broker.leg_states`) of the registrations that stand (`registrations.rows`), read beside
+the scope check, whose namespace the scope admits and is active. A source removed, or
+removed and added again under its name, keeps its old id's legs in the audit; its row shows
+only the standing registration's, as the namespace's `live.source.list` shows them and the
+broker keys its breaker. Both apply the scope on every page, so a cursor carries a position
+and no grant.
 
 The cursor is the last row's `(namespace, name)` under the server's MAC, bound to the op,
 the org and `rows` (`encode_bound_key`): one minted for another org or the other table
@@ -1642,8 +1644,8 @@ namespace the caller administers also shows its budget, as `knowledge.source.lis
 it to that admin: its rate (`sync_health.rate_view`, so every surface names the same pause
 instant), and a `paused` state while that pause runs, which coverage and the card do not
 read. A failed budget read answers null rates, with a `degraded` note when a row of the
-page would have shown one; a failed live read answers no live rows, with a note. A failed
-state read fails the call.
+page would have shown one; a failed read of the leg states or the registrations answers
+no live rows, with a note. A failed state read fails the call.
 
 ## Items and links
 

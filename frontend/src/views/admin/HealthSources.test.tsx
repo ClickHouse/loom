@@ -4,20 +4,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry } from "../../api";
 import {
   listKnowledgeSources,
-  listLiveSources,
   listOrgSources,
-  LIVE_SOURCES_MAX,
   syncKnowledgeSourceNow,
   type OrgLiveRow,
   type OrgSourcePage,
   type OrgSourceRow,
 } from "../../api/knowledgeSources";
+import { listLiveSources, LIVE_SOURCES_MAX, type LiveSourceRow } from "../../api/live";
 import { toast, toastError } from "../../components/Toast";
 import { ListTime } from "../../components/ui/ListTime";
 import { ApiError } from "../../lib/errors";
 import type { KnowledgeSource, KnowledgeSourceRate } from "../../lib/knowledgeSources";
 import { listTime } from "../../lib/format";
-import { LIVE_COLUMNS, outcomeWord, STATE_WORDS, SYNCED_COLUMNS } from "../../lib/sourceHealthWords";
+import { LIVE_COLUMNS, outcomeSummary, outcomeWord, STATE_WORDS, SYNCED_COLUMNS } from "../../lib/sourceHealthWords";
 import { useStore } from "../../lib/state";
 import { administered } from "./administered";
 import { HealthSources, NS_PAGE } from "./HealthSources";
@@ -26,8 +25,11 @@ vi.mock("../../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/knowledgeSources")>()),
   listOrgSources: vi.fn(),
   listKnowledgeSources: vi.fn(),
-  listLiveSources: vi.fn(),
   syncKnowledgeSourceNow: vi.fn(),
+}));
+vi.mock("../../api/live", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/live")>()),
+  listLiveSources: vi.fn(),
 }));
 vi.mock("../../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../components/Toast")>()),
@@ -142,6 +144,28 @@ function asNamespaceAdmin(namespaces: string[]) {
 }
 
 /** One `knowledge.source.list` entry, of the fields the tab reads. */
+// A namespace's live source as `live.source.list` answers it, without a namespace admin's
+// fields unless `over` sets them.
+const liveRow = (name: string, over: Partial<LiveSourceRow> = {}): LiveSourceRow => ({
+  name,
+  source_id: `src_${name}`,
+  engine: "clickhouse",
+  credential_mode: "service",
+  generation: 1,
+  check_state: "ready",
+  serving: "ready",
+  checked_at: null,
+  check_ok_at: null,
+  check_expires_at: null,
+  objects: [],
+  cluster_reads: false,
+  active_spec: "",
+  pending_spec: "",
+  operations: [],
+  ad_hoc_sql: false,
+  ...over,
+});
+
 const entry = (name: string, sync: Record<string, unknown>, rate?: KnowledgeSourceRate | null) =>
   ({
     name,
@@ -513,8 +537,9 @@ describe("HealthSources for a namespace admin", () => {
     expect(read.filter((ns) => ns === "ns-5")).toEqual(["ns-5"]);
   });
 
-  // Fails when a cell reads a field the namespace's lists do not serve, or drops one they do.
-  it("maps each entry's error, last sync and rate, and reads state, bound, breaker and outcomes as a dash", async () => {
+  // Fails when a cell reads a field the namespace's lists do not serve, or drops one they do,
+  // or when the live list asks for columns the table does not draw.
+  it("maps each entry's error, last sync, rate, breaker and outcomes, and reads what none holds as a dash", async () => {
     asNamespaceAdmin(["team-a"]);
     const last = ago(2 * 3600_000);
     vi.mocked(listKnowledgeSources).mockResolvedValue({
@@ -524,7 +549,13 @@ describe("HealthSources for a namespace admin", () => {
       ],
       enabled: true,
     });
-    vi.mocked(listLiveSources).mockResolvedValue({ sources: [{ name: "warehouse", engine: "clickhouse" }] });
+    const outcomes = { searched: 4, "unavailable:upstream_error": 3 };
+    vi.mocked(listLiveSources).mockResolvedValue({
+      sources: [
+        liveRow("warehouse"),
+        liveRow("events", { breaker: "half_open", opened_at: null, outcomes_24h: outcomes }),
+      ],
+    });
     render(<HealthSources />);
     const failing = cells(await rowOf("Synced sources", "failing"));
     expect(failing[3]).toBe("—http_403");
@@ -533,7 +564,16 @@ describe("HealthSources for a namespace admin", () => {
     expect(failing[6]).toBe("5 req/s");
     expect(cells(await rowOf("Synced sources", "unsynced")).slice(3)).toEqual(["—", "never", "—", "—"]);
     expect(cells(await rowOf("Live sources", "warehouse"))).toEqual(["team-a", "warehouse", "clickhouse", "—", "—"]);
+    expect(cells(await rowOf("Live sources", "events")).slice(3)).toEqual(["Half open", outcomeSummary(outcomes)]);
     expect(screen.queryByText(/live legs at once/)).toBeNull();
+    // The columns drawn, and no other: the list reads no operation, budget or pending spec.
+    expect(vi.mocked(listLiveSources).mock.calls[0][1]?.fields).toEqual([
+      "name",
+      "engine",
+      "breaker",
+      "opened_at",
+      "outcomes_24h",
+    ]);
   });
 
   // Fails when a namespace past the live list's page drops its other sources without a word.
@@ -541,10 +581,9 @@ describe("HealthSources for a namespace admin", () => {
     asNamespaceAdmin(["team-a", "team-b"]);
     vi.mocked(listKnowledgeSources).mockResolvedValue({ sources: [], enabled: true });
     vi.mocked(listLiveSources).mockImplementation(async (id) => ({
-      sources: Array.from({ length: id.namespace === "team-b" ? LIVE_SOURCES_MAX : 1 }, (_, i) => ({
-        name: `${id.namespace}-${i}`,
-        engine: "clickhouse",
-      })),
+      sources: Array.from({ length: id.namespace === "team-b" ? LIVE_SOURCES_MAX : 1 }, (_, i) =>
+        liveRow(`${id.namespace}-${i}`),
+      ),
     }));
     render(<HealthSources />);
     await rowOf("Live sources", "team-b-999");

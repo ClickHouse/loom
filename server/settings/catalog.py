@@ -3502,13 +3502,15 @@ class KnowledgeSettings(BaseModel):
     # asks; a larger ask is served this and named in `applied`. At most 600, the shipped
     # proxy's read timeout, which is also the wire bound of `live_deadline_ms`.
     knowledge_live_search_timeout_max_s: Annotated[float, LIVE] = Field(default=30.0, ge=1, le=600)
-    # Connected registrations one live search runs, each as its own leg in parallel; a
-    # further one reads `skipped: source_limit`. An admin limit: raise it only after every
+    # Connected registrations one live search runs, each as its own leg in parallel, and
+    # apart from them as many live sources whose search operations it runs; a further one
+    # of either reads `skipped: source_limit`. An admin limit: raise it only after every
     # replica runs a build without the old bound of 3.
     knowledge_live_search_max_sources: Annotated[int, LIVE] = Field(default=16, ge=1)
-    # Live hits across all registrations of one search, and the per-provider page bound.
-    # An admin limit: raise it only after every replica runs a build without the old bound
-    # of 10.
+    # Live hits across all connected registrations of one search, and the per-provider
+    # page bound; the rows of the live sources' search operations have a budget of their
+    # own of this size. An admin limit: raise it only after every replica runs a build
+    # without the old bound of 10.
     knowledge_live_search_max_hits: Annotated[int, LIVE] = Field(default=100, ge=1)
     # Bytes read from one live-search provider response; the document-source download
     # limit may shorten it. An admin limit: raise it only after every replica runs a build

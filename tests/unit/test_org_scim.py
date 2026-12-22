@@ -66,7 +66,7 @@ def tokens(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", table.fetch)
     monkeypatch.setattr(pg, "fetchval", table.fetchval)
-    monkeypatch.setattr(pg, "execute", table.execute)
+    monkeypatch.setattr(pg, "execute_in_transaction", table.execute)
     monkeypatch.setattr(settings, "org_host_suffix", "loom.example")
     monkeypatch.setattr(settings, "public_base_url", "https://loom.example")
     monkeypatch.setattr(settings, "cell", "")
@@ -335,11 +335,12 @@ async def test_a_store_read_of_a_subjects_revocations_takes_the_orgs_own(
 async def test_clickhouse_alone_answers_503_and_reads_no_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def no_store(*_: Any) -> Any:
+    # Raised by the call itself, which `async with pg.transaction()` never awaits.
+    def no_store(*_: Any) -> Any:
         raise AssertionError("ClickHouse alone reads no org SCIM token")
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    for name in ("fetch", "fetchval", "execute"):
+    for name in ("fetch", "fetchval", "execute", "execute_in_transaction", "transaction"):
         monkeypatch.setattr(pg, name, no_store)
     monkeypatch.setattr(settings, "org_host_suffix", "loom.example")
     with pytest.raises(OrgRegistryUnavailableError, match="LOOM_SCIM_TOKEN"):

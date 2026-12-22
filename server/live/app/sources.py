@@ -32,11 +32,12 @@ import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import asdict, replace
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, cast
 
 from server.auth import authz
 from server.auth.context import current_auth, principal_of
 from server.auth.jwt import AuthInfo
+from server.core.background import gather_or_cancel
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms, utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -47,9 +48,12 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.secrets_at_rest import resealed, seal, unseal
+from server.core.ttl_cache import TtlCache
+from server.knowledge.api.models_catalog import KnowledgeSourceRate
 from server.live.api.models_sources import (
     RESERVED_NAMES,
     LiveOperationCard,
+    LivePendingSpec,
     LiveSourceAddInput,
     LiveSourceApproveInput,
     LiveSourceCheckInput,
@@ -61,6 +65,7 @@ from server.live.api.models_sources import (
     LiveSourceRow,
     LiveSourceSetSpecInput,
     LiveSourceSetSpecOutput,
+    LiveSpecDiff,
 )
 from server.live.app import (
     broker,
@@ -84,9 +89,9 @@ from server.live.store.remote_clickhouse import CREDENTIAL_PURPOSE
 from server.live.store.specs import ActiveOp
 from server.memory.app.provenance import acting_actor, writer_actor
 from server.memory.domain.provenance import source_class_for
-from server.observability import metrics
+from server.observability import degradations, metrics
+from server.operations import read_projection
 from server.operations.base import Role
-from server.operations.read_projection import project_rows
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -860,16 +865,158 @@ async def _answer(row: SourceRow, ops: Iterable[ActiveOp] | None = None) -> Live
     return view(row, admin=True, operations=[_operation_card(ns, name, a) for a in ops])
 
 
+# The columns of a namespace admin's list row that the namespace's leg states fill.
+_LEG_FIELDS: Final = frozenset({"breaker", "opened_at", "outcomes_24h"})
+# One namespace's leg states, kept for half the dashboard's 30 s poll of the list: an open
+# breaker shows within one refresh, and open tabs share one read of a day of audit rows.
+# not a setting: tied to the dashboard's poll interval
+_LEG_STATES_TTL_S: Final = 15.0
+_LEG_STATES: TtlCache[tuple[str, str], dict[str, broker.LiveLegState]] = TtlCache(
+    _LEG_STATES_TTL_S, name="live.leg_states", maxsize=4096
+)
+
+
+async def _leg_states(org: str, ns: str) -> dict[str, broker.LiveLegState] | None:
+    """{source id: its live legs across the deployment} of one namespace; None when the
+    audit read failed, noted `leg_states_unread`, which is not kept."""
+    if (hit := _LEG_STATES.get((org, ns))) is not None:
+        return hit
+    started = time.monotonic()
+    try:
+        states = {s.source_id: s for s in await broker.leg_states(org, [ns])}
+    except Exception as e:  # noqa: BLE001 — health columns must not fail the list; they read null
+        log.info("live.source.list: leg states unread: %s", type(e).__name__)
+        degradations.partial("live.source.list", "leg_states_unread", type(e).__name__)
+        return None
+    _LEG_STATES.put((org, ns), states, started=started)
+    return states
+
+
+# What `_admin_columns` reads at once: the leg states, the rates and the pending specs.
+_AdminReads = tuple[
+    dict[str, broker.LiveLegState] | None,
+    dict[str, KnowledgeSourceRate] | None,
+    list[LivePendingSpec | None] | None,
+]
+
+
+async def _unasked() -> None:
+    """The answer of a read the caller's projection leaves out."""
+    return None
+
+
+async def _admin_columns(
+    org: str, ns: str, rows: Sequence[SourceRow], asked: AbstractSet[str]
+) -> list[dict[str, Any]]:
+    """Each row's columns a namespace admin alone is shown, from the reads the projection
+    `asked` needs, run at once: the breaker and outcomes from the namespace's leg states,
+    the rate from the budgets the rows' legs draw on (`broker.budget_prefix`) and the spec
+    waiting for approval. A read that failed leaves its columns null; a row with no leg in
+    the last day reads closed."""
+    # Imported here: the live plane loads no knowledge app module at import time.
+    from server.knowledge.app import sync_health
+
+    prefixes = (
+        {r.source_id: broker.budget_prefix(r.registration()) for r in rows}
+        if "rate" in asked
+        else {}
+    )
+    # A read that raises stops the others: none outlives the answer.
+    states, rates, pending = cast(
+        _AdminReads,
+        await gather_or_cancel(
+            _leg_states(org, ns) if asked & _LEG_FIELDS else _unasked(),
+            sync_health.rate_views_for(org, prefixes, admin=True, op="live.source.list"),
+            _pending_specs(org, rows) if "pending" in asked else _unasked(),
+        ),
+    )
+    read = states is not None
+    out = []
+    for r, p in zip(rows, pending or [None] * len(rows), strict=True):
+        s = states.get(r.source_id) if states is not None else None
+        out.append(
+            {
+                "breaker": s.breaker if s else ("closed" if read else None),
+                "opened_at": s.opened_at if s else None,
+                "outcomes_24h": dict(s.outcomes_24h) if s else ({} if read else None),
+                "org_cap": settings.live_legs_in_flight_per_org,
+                "rate": rates.get(r.source_id) if rates is not None else None,
+                "pending": p,
+            }
+        )
+    return out
+
+
+async def _pending_specs(org: str, rows: Sequence[SourceRow]) -> list[LivePendingSpec | None]:
+    """Each row's spec waiting for approval and what approving it changes (`_pending`),
+    from one read of the rows' pending and approved specs; None for a row with none. A
+    read that failed leaves every row's null, noted `pending_unread`."""
+    keys = [
+        (r.namespace, r.source_name, digest)
+        for r in rows
+        if r.pending_spec
+        for digest in (r.pending_spec, r.active_spec)
+    ]
+    if not keys:
+        return [None] * len(rows)
+    try:
+        stored = await spec_store.keyed_rows(org, keys)
+    except Exception as e:  # noqa: BLE001 — a pending spec must not fail the list; it reads null
+        log.info("live.source.list: pending specs unread: %s", type(e).__name__)
+        degradations.partial("live.source.list", "pending_unread", type(e).__name__)
+        return [None] * len(rows)
+    return [_pending(r, stored) for r in rows]
+
+
+def _pending(
+    row: SourceRow, stored: Mapping[tuple[str, str, str], Sequence[Mapping[str, Any]]]
+) -> LivePendingSpec | None:
+    """The spec `row` waits to approve, from the `stored` rows of each (namespace, name,
+    digest), with what approving it changes and its hosts the outbound allowlist does not
+    list read now; None with none, or with no whole spec stored under its digest."""
+    if not row.pending_spec:
+        return None
+    ns, name = row.namespace, row.source_name
+    new = spec_store.set_spec_of(
+        stored.get((ns, name, row.pending_spec), ()), namespace=ns, name=name
+    )
+    if new is None:
+        return None
+    # A move to another target leaves the approved spec waiting again: no change, and no
+    # time it was set, since the approval rewrote its rows.
+    moved = row.pending_spec == row.active_spec
+    active = (
+        new.spec
+        if moved
+        else spec_store.spec_of(
+            stored.get((ns, name, row.active_spec), ()), namespace=ns, name=name
+        )
+    )
+    return LivePendingSpec(
+        digest=row.pending_spec,
+        diff=LiveSpecDiff.model_validate(asdict(spec.spec_diff(active, new.spec))),
+        hosts_added=egress_hosts.pending_hosts(row),
+        set_by=new.set_by,
+        set_at=None if moved else new.set_at,
+    )
+
+
 async def handle_list(input: LiveSourceListInput) -> LiveSourceListOutput:
+    org, ns = input.org, input.namespace
+    # An unknown field is refused before any read. A projection that leaves out the
+    # operations, the breaker and outcomes, the rate or the pending spec reads none of them.
+    keep = read_projection.resolve(
+        LiveSourceRow, input.fields, always=frozenset({"name", "source_id"})
+    )
+    asked = keep if keep is not None else frozenset(LiveSourceRow.model_fields)
     # An unverifiable verdict hides what only an admin is shown, and marks the request
     # the server's.
-    admin = await authz.row_in_scope(input.org, input.namespace, Role.ADMIN)
-    found = await sources.list_namespace(input.org, input.namespace, input.limit)
+    admin = await authz.row_in_scope(org, ns, Role.ADMIN)
+    found = await sources.list_namespace(org, ns, input.limit)
     rows = [SourceRow.of({**r, "credential_enc": ""}) for r in found]
-    # A projection that leaves the operations out reads none.
     keys = [(r.namespace, r.source_name, r.active_spec) for r in rows]
-    shows_ops = not input.fields or "operations" in input.fields
-    active = await spec_store.active_operations(input.org, keys) if shows_ops else {}
+    shows_ops = "operations" in asked
+    active = await spec_store.active_operations(org, keys) if shows_ops else {}
     reach = broker.request_reach(current_auth())
     shown = [
         view(
@@ -881,14 +1028,13 @@ async def handle_list(input: LiveSourceListInput) -> LiveSourceListOutput:
         )
         for r in rows
     ]
-    return LiveSourceListOutput(
-        sources=project_rows(
-            shown,
-            LiveSourceRow,
-            input.fields,
-            always=frozenset({"name", "source_id"}),
-        )
-    )
+    if admin and rows:
+        columns = await _admin_columns(org, ns, rows, asked)
+        shown = [v.model_copy(update=c) for v, c in zip(shown, columns, strict=True)]
+    if keep is not None:
+        for v in shown:
+            v._projection = keep
+    return LiveSourceListOutput(sources=shown)
 
 
 # ---- the spec: set it for approval, approve it by digest
@@ -965,7 +1111,7 @@ def _lint_cards(parsed: Spec) -> None:
     parameter's description. A refusing finding answers 422 `description_lint` with every
     refusing finding, and nothing is stored. No link is allowed: a card names no origin a
     link could go to."""
-    # Imported here: the live plane loads no knowledge module at import time.
+    # Imported here: the live plane loads no knowledge app module at import time.
     from server.knowledge.app import catalog_admin
     from server.knowledge.domain import catalog_card as card
 

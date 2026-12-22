@@ -14223,6 +14223,37 @@ export interface LiveCheckItem {
   subject?: string;
 }
 
+export interface LivePendingSpec {
+  digest: string;
+  diff: LiveSpecDiff;
+  hosts_added?: string[];
+  set_by?: string;
+  set_at?: string | null;
+}
+
+export interface LiveSpecDiff {
+  added?: string[];
+  changed?: string[];
+  removed?: string[];
+  changes?: LiveOpChange[];
+  header?: LiveHeaderChange | null;
+}
+
+export interface LiveOpChange {
+  id: string;
+  change: "added" | "changed" | "removed";
+  fields?: string[];
+  before?: Record<string, unknown> | null;
+  after?: Record<string, unknown> | null;
+  widens_audience?: boolean;
+}
+
+export interface LiveHeaderChange {
+  fields?: string[];
+  before?: Record<string, unknown>;
+  after?: Record<string, unknown>;
+}
+
 export interface LiveSourceRow {
   name: string;
   source_id: string;
@@ -14253,6 +14284,12 @@ export interface LiveSourceRow {
   required_filters?: Record<string, string> | null;
   ad_hoc_sql_stored?: boolean | null;
   ad_hoc_sql_off?: "deployment" | "role" | null;
+  pending?: LivePendingSpec | null;
+  breaker?: "closed" | "open" | "half_open" | null;
+  opened_at?: string | null;
+  outcomes_24h?: Record<string, number> | null;
+  org_cap?: number | null;
+  rate?: KnowledgeSourceRate | null;
 }
 
 export interface LiveSourceApproveInput {
@@ -14327,21 +14364,6 @@ export interface LiveSourceSetSpecInput {
   name: string;
   /** The spec: `operations`, each with its statement or view, typed parameters, declared columns and golden parameters, and the card texts `description` and `cards`; */
   spec: Record<string, unknown>;
-}
-
-export interface LiveOpChange {
-  id: string;
-  change: "added" | "changed" | "removed";
-  fields?: string[];
-  before?: Record<string, unknown> | null;
-  after?: Record<string, unknown> | null;
-  widens_audience?: boolean;
-}
-
-export interface LiveHeaderChange {
-  fields?: string[];
-  before?: Record<string, unknown>;
-  after?: Record<string, unknown>;
 }
 
 export interface LiveSourceSetSpecOutput {
@@ -22660,6 +22682,7 @@ export interface SearchQueryInput {
 export interface LiveSearchResults {
   live?: true;
   results?: LiveSearchHit[];
+  rows?: LiveRowHit[];
 }
 
 export interface LiveSearchHit {
@@ -22667,6 +22690,18 @@ export interface LiveSearchHit {
   title: string;
   url: string;
   provider: "gdrive" | "notion" | "linear";
+  content?: string;
+  live?: true;
+  source_class?: "external";
+}
+
+export interface LiveRowHit {
+  op: string;
+  namespace: string;
+  source: string;
+  id: string;
+  title: string;
+  url: string;
   content?: string;
   live?: true;
   source_class?: "external";
