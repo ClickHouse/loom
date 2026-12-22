@@ -16,10 +16,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final, Literal
 
-# schemas/migrations/337_branch_inheritance.sql, which adds the column. Readers apply
+# schemas/migrations/338_branch_inheritance.sql, which adds the column. Readers apply
 # inheritance only once every live process runs it (`machines.fleet_at`): an older build
 # applies none, which is narrower.
-INHERITANCE_MIGRATION: Final = 337
+INHERITANCE_MIGRATION: Final = 338
 # The column's values: 0 no, 1 yes, 2 undecided (a row an older build wrote).
 NO: Final = 0
 YES: Final = 1

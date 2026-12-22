@@ -577,14 +577,14 @@ drops the audience, and the namespace then serves nothing until it is declared a
 A repository branch is read by whoever reads its trunk unless it is classified differently,
 its join rule is stricter, or its `inherits_trunk_access` is false
 ([branch inheritance](../architecture/branch-inheritance.md)). Migration
-`337_branch_inheritance.sql` adds the column, and under the Postgres memory authority
+`338_branch_inheritance.sql` adds the column, and under the Postgres memory authority
 `145_code_repos_inheritance.sql` adds it to the head, with `146_namespaces_code.sql`
 indexing the code namespaces the authorization gate's snapshot reads. Every branch
 registered before the upgrade reads as undecided, which keeps its own readers. The
 code-repos refresher then decides each one once: false for a restricted branch and for one
 whose join rule is stricter than its trunk's, true for the rest.
 
-No process applies inheritance until every live process runs migration 337
+No process applies inheritance until every live process runs migration 338
 (`machines.fleet_at`): during the rollout a branch reads as before, and `code.repos` shows
 `inheritance: from_upgrade` for each branch that will take its trunk's readers once the
 rollout completes. The refresher decides at most 32 branches a pass, so before the last
@@ -605,7 +605,7 @@ the `from_upgrade` list. For a branch that must keep its own readers:
   `master` and `main` when it has both: with two candidates it has no trunk.
 
 A value other than true or false for either key skips the entry, logged and counted in
-`loom.code.repos_config_errors`. A rollback to a build without migration 337 stops
+`loom.code.repos_config_errors`. A rollback to a build without migration 338 stops
 inheritance at each process's next registry read; the column and the decided values stay
 for the next upgrade.
 

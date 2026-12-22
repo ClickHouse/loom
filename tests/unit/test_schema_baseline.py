@@ -412,7 +412,7 @@ def test_the_journal_files() -> None:
         "335_delegation_consents.sql",
         "336_delegation_gate.sql",
         "337_sender_constrained_gate.sql",
-        "337_branch_inheritance.sql",
+        "338_branch_inheritance.sql",
     ]
 
 

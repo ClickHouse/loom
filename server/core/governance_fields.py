@@ -131,8 +131,8 @@ _SETTINGS_REDO = "/v1/admin/settings.set"
 _CONSENT_REDO = "delegation.grant"
 # schemas/migrations/335_delegation_consents.sql, which creates the consents table.
 _CONSENTS_SINCE: Final = 335
-# schemas/migrations/337_branch_inheritance.sql, which adds a branch's inheritance column.
-_INHERITANCE_SINCE: Final = 337
+# schemas/migrations/338_branch_inheritance.sql, which adds a branch's inheritance column.
+_INHERITANCE_SINCE: Final = 338
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
