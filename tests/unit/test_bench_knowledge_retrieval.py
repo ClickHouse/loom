@@ -361,7 +361,7 @@ def test_an_arm_whose_reranker_did_not_run_as_it_says_fails(rerank, reranked, fa
         check_reranked(rerank, reranked)
 
 
-def test_an_arm_naming_no_reranker_pins_none() -> None:
+def test_an_arm_that_leaves_rerank_out_pins_none() -> None:
     queries = [
         {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
     ]

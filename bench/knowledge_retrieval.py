@@ -47,12 +47,12 @@ that section's hits, as an agent gets them: under the similarity floor and with
 them. An arm that leaves `rerank` out reranks its section as the deployment does by
 default, which the report counts in `reranked` and records in `settings`
 (`knowledge_search_rerank_default`, read with an admin token as `--setting` reads); an
-arm that names one fails when it did not run as it says, as on `knowledge.search`. A
-reranker pair on this op names `rerank` in both arms, `none` or the reranker in force on
-its baseline: a baseline that leaves `rerank` out runs at the default, which may be the
-treatment's reranker. On either op, `literal_ran` counts the queries whose literal
-passes ran (the knowledge leg's `literal` in `coverage`), and a query whose passes
-failed (`dropped`) fails the run.
+arm that names a reranker, or `none`, fails when it did not run as it says, as on
+`knowledge.search`. A reranker pair on this op names `rerank` in both arms, `none` or
+the reranker in force on its baseline: a baseline that leaves `rerank` out runs at the
+default, which may be the treatment's reranker. On either op, `literal_ran` counts the
+queries whose literal passes ran (the knowledge leg's `literal` in `coverage`), and a
+query whose passes failed (`dropped`) fails the run.
 
 Reports recall@1/5/10 (a query counts when any relevant passage is in the top k,
 so a query listing two accepted passages counts either), MRR, all-gold recall@10
@@ -268,8 +268,8 @@ QUERY_FIELDS = frozenset({*(SEARCH_FIELDS & set(SearchInput.model_fields)), "min
 def parse_params(pairs: list[str], op: Op = "knowledge.search") -> dict:
     """`KEY=VALUE` pairs as search fields; a key outside the knobs `op` takes
     (SEARCH_FIELDS, or QUERY_FIELDS for `search.query`) is refused. A `rerank` is
-    stripped, as the server reads it, and refused when it is no string or that leaves
-    nothing: the server reads an empty one as its default, which an arm on
+    stripped, as the server reads it, and refused when it is no string or is empty once
+    stripped: the server reads an empty one as its default, which an arm on
     `knowledge.search` never runs with (`sent_params`), so on either op an arm names a
     reranker or `none`, or leaves `rerank` out."""
     knobs = QUERY_FIELDS if op == "search.query" else SEARCH_FIELDS
@@ -312,8 +312,7 @@ def read_settings(post: SyncPost, names: list[str]) -> dict[str, Any]:
     return out
 
 
-# The deployment's default reranker, which ranks a `search.query` arm that leaves `rerank`
-# out.
+# The default reranker, which ranks a `search.query` arm that leaves `rerank` out.
 QUERY_RERANK_SETTING = "knowledge_search_rerank_default"
 
 

@@ -285,7 +285,8 @@ def test_a_search_query_arm_scores_its_knowledge_section_at_the_op_defaults() ->
 def test_a_search_query_arm_is_held_to_its_named_reranker() -> None:
     """Fails when a `search.query` arm that names a reranker writes a report though no
     answer's knowledge section names one: the treatment did not run. An answer whose
-    section names the reranker is counted in `reranked`."""
+    section names the reranker is counted in `reranked`, and one an arm that names `none`
+    gets reranked fails it."""
     hits = [{"source_uri": "beir:d1", "lexical_score": 1.0}]
     leg = {"leg": "knowledge", "state": "searched", "literal": "none"}
     answer = {"knowledge": {"results": hits}, "coverage": {"legs": [leg]}}
@@ -295,6 +296,10 @@ def test_a_search_query_arm_is_held_to_its_named_reranker() -> None:
     answer["knowledge"]["reranked_by"] = "builtin:openai"
     report = bk.search(lambda p, b: answer, "o", "beir-x", queries, qrels, params, "search.query")
     assert report["reranked"] == 1
+    with pytest.raises(SystemExit, match="names none"):
+        bk.search(
+            lambda p, b: answer, "o", "beir-x", queries, qrels, {"rerank": "none"}, "search.query"
+        )
 
 
 def test_a_rerank_arm_is_a_search_field_the_harness_takes() -> None:
