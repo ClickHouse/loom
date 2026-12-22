@@ -2278,6 +2278,13 @@ def sources_moved_for(
     bare: set[Path] = set()
     held: dict[str, frozenset[str] | None] = {}  # what each `node_modules` lists (`_linked`)
     patched = {config_file for _config, config_file, _project in configs}
+    by_dir = {pkg[1]: pkg for pkg in packages}
+    # the packages whose files can import them by their own name or a `#` import
+    fielded = [
+        pkg
+        for pkg in packages
+        if pkg[2].get("exports") is not None or isinstance(pkg[2].get("imports"), dict)
+    ]
     # each of `configs`, and each config a reference of one reaches, which the indexer
     # builds under its own options and the rewrite patches only where it is one of them
     todo, visited = list(configs), set[Path]()
@@ -2296,20 +2303,22 @@ def sources_moved_for(
             shape_id = shapes.setdefault(shape, len(shapes))
         holder = rewrite.owner(config, seen)
         scoped = options is None or options.package_scoped
+        reached = _self_named(config, holder, fielded) if scoped else []
+        if holder in by_dir and by_dir[holder] not in reached:
+            pkg = by_dir[holder]
+            reached += [pkg] if _linked(root, config, pkg[0], holder, held) else []
+        for pkg in reached:
+            named.setdefault(pkg[1], (pkg, set()))[1].add(project)
+            named_suffixes.setdefault(pkg[1], {""}).update(own or ())
+            if own is None:
+                named_unknown.add(pkg[1])
+            if _emitted(config, pkg[1], options):
+                named_emitted.add(pkg[1])
+        # the rewrite gives a config the aliases of each package but its holder (`received`)
         for pkg in seen:
-            if pkg[1] not in real:  # a stub exports nothing
+            if pkg[1] == holder or pkg[1] not in real:  # a stub exports nothing
                 continue
-            if (scoped and _self_named(config, pkg, holder)) or (
-                pkg[1] == holder and _linked(root, config, pkg[0], pkg[1], held)
-            ):
-                named.setdefault(pkg[1], (pkg, set()))[1].add(project)
-                named_suffixes.setdefault(pkg[1], {""}).update(own or ())
-                if own is None:
-                    named_unknown.add(pkg[1])
-                if _emitted(config, pkg[1], options):
-                    named_emitted.add(pkg[1])
-            # the rewrite gives a config the aliases of each package but the one holding it
-            if pkg[1] == holder or (left and not _linked(root, config, pkg[0], pkg[1], held)):
+            if left and not _linked(root, config, pkg[0], pkg[1], held):
                 continue
             aliased[pkg[1]] = pkg
             if left:
@@ -2470,18 +2479,19 @@ def _suffixed(paths: Iterable[Path], suffixes: Iterable[str]) -> list[Path]:
     return out
 
 
-def _self_named(config: Path, package: tuple[str, Path, dict[str, Any]], own: Path | None) -> bool:
-    """Whether a file of the config in `config` can import `package` by the package's own
-    name, or by a `#` import, with no link: the compiler resolves the name of the package
-    whose `package.json` is the nearest above the importing file by its `exports`
-    (`loadModuleFromSelfNameReference`), after an alias in effect and before a link, and
-    a `#` import by its `imports`, under the resolutions that read them
-    (`InEffect.package_scoped`). So one with either that is the innermost package holding
-    the config (`own`), or lies inside the config's directory, where a file of the project
-    can be."""
-    _name, pkg_dir, data = package
-    fields = data.get("exports") is not None or isinstance(data.get("imports"), dict)
-    return fields and (pkg_dir == own or config in pkg_dir.parents)
+def _self_named(
+    config: Path, own: Path | None, packages: list[tuple[str, Path, dict[str, Any]]]
+) -> list[tuple[str, Path, dict[str, Any]]]:
+    """The packages of `packages`, each with `exports` or `imports`, a file of the config in
+    `config` can import by the package's own name, or by a `#` import, with no link: the
+    compiler resolves the name of the package whose `package.json` is the nearest above
+    the importing file by its `exports` (`loadModuleFromSelfNameReference`), after an
+    alias in effect and before a link, and a `#` import by its `imports`, under the
+    resolutions that read them (`InEffect.package_scoped`). So the innermost package
+    holding the config (`own`), and each inside the config's directory, where a file of
+    the project can be."""
+    top = f"{config}{os.sep}"
+    return [pkg for pkg in packages if pkg[1] == own or str(pkg[1]).startswith(top)]
 
 
 def _taken_through_links(
