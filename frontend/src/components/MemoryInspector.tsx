@@ -462,8 +462,9 @@ export function MemoryInspector({
   // Whether the editor is open now, for a save that answers after its render.
   const editOpen = useRef(false);
   editOpen.current = editing;
-  // The hash of the text the editor opened on, which its save holds the row to.
-  const editedSha = useRef<string | undefined>(undefined);
+  // The row the editor opened on, by id and writer, and the hash of its text: its save holds
+  // the row to them.
+  const edited = useRef<EditedRow | null>(null);
   // The text written since the editor opened, shown above it once a save was refused over it.
   const [editOver, setEditOver] = useState<{ value: unknown } | null>(null);
   // The text this drawer's last save wrote over the text it held, by hash, with the memory
@@ -1145,7 +1146,7 @@ export function MemoryInspector({
       const r = await queueWrite(() =>
         verifyMemory(rowIdentity(identity, detail), memoryKey, {
           revoke: live,
-          ifMatchSha256: detail.content_sha256,
+          ifMatchSha256: heldSha(detail),
         }),
       );
       if (!r.found) {
@@ -1222,7 +1223,7 @@ export function MemoryInspector({
       const r = await queueWrite(() =>
         verifyMemory(rowIdentity(identity, detail), memoryKey, {
           revoke: false,
-          ifMatchSha256: detail.content_sha256,
+          ifMatchSha256: heldSha(detail),
         }),
       );
       if (!r.found) {
@@ -1534,7 +1535,11 @@ export function MemoryInspector({
     if (!detail || setReason) return;
     formSession.current += 1;
     setEditFrom(null);
-    editedSha.current = detail.content_sha256;
+    edited.current = {
+      sha: detail.content_sha256,
+      id: detail.memory_id,
+      writer: { agent: detail.agent, user_id: detail.user_id, session_id: detail.session_id },
+    };
     setEditOver(null);
     setDraft(formatValue(detail.value));
     setKeepUndecided(false);
@@ -1562,12 +1567,19 @@ export function MemoryInspector({
   // that fails, finds another row of the key or other text than `d` holds refuses the change.
   // The text this drawer's own save wrote over it is not other text: the write restates the
   // row the read found. The write carries the text's hash, so text changed after that read
-  // refuses it too. A cadence always has a time. A save (`save`) holds the row to the text
-  // its editor opened on, counts the drawer's own saved text only from its own form, and
+  // refuses it too. A cadence always has a time. A save (`save`) holds the row to the row and
+  // text its editor opened on, counts the drawer's own saved text only from its own form, and
   // fails with its read. Answers the fields the write keeps, and the row and tags the read
   // found.
-  const keptRecheck = async (d: MemoryDetail, save?: { sha?: string; session: number }) => {
-    const sha = save ? save.sha : d.content_sha256;
+  // The hash a write in turn holds `d`'s row to: the text this drawer's own save wrote over
+  // the text `d` shows, once one did (`savedOver`), else that text.
+  const heldSha = (d: MemoryDetail) => {
+    const saved = savedOver.current;
+    return saved?.of === shownAs(identity, memoryKey) && saved.from === d.content_sha256 ? saved.to : d.content_sha256;
+  };
+  const keptRecheck = async (d: MemoryDetail, save?: { held: EditedRow; session: number }) => {
+    const sha = save ? save.held.sha : d.content_sha256;
+    const id = save ? save.held.id : d.memory_id;
     const now = save
       ? await readMemory().catch((e: unknown) => {
           throw new ReadFailed(e);
@@ -1580,7 +1592,12 @@ export function MemoryInspector({
       saved.from === sha &&
       saved.to === now?.content_sha256 &&
       (!save || saved.session === save.session);
-    if (!now?.found || now.memory_id !== d.memory_id || (now.content_sha256 !== sha && !own))
+    if (
+      !now?.found ||
+      now.memory_id !== id ||
+      (save && !sameWriter(now, save.held.writer)) ||
+      (now.content_sha256 !== sha && !own)
+    )
       throw new Error(CHANGED_SINCE);
     return {
       kept: {
@@ -1748,8 +1765,11 @@ export function MemoryInspector({
   const onSaveEdit = async () => {
     if (!detail || setReason) return;
     const session = formSession.current;
-    // The text the editor is held to, and whether the save decides the row, as at the click.
-    const from = editedSha.current;
+    // The row and text the editor is held to, and whether the save decides the row, as at
+    // the click.
+    const held = edited.current;
+    if (!held) return;
+    const from = held.sha;
     const decides = !!detail.kept_tags?.length && !keepUndecided;
     // Over a stored object, text that is no JSON is refused: saved as it is, it would
     // replace the object with a string.
@@ -1784,8 +1804,8 @@ export function MemoryInspector({
         // tag edit may have changed, go with the new text. A read that fails, or finds the row
         // gone, another row of the key or other text than the editor opened on, refuses the
         // save, and the write holds the row to that text: a delete after the read refuses it.
-        const now = (await keptRecheck(detail, { sha: from, session })).row;
-        const r = await setMemory(rowIdentity(identity, detail), memoryKey, nextValue, {
+        const now = (await keptRecheck(detail, { held, session })).row;
+        const r = await setMemory(rowIdentity(identity, held.writer), memoryKey, nextValue, {
           memoryType: detail.memory_type || "semantic",
           tags: savedTags(now, decides),
           charLimit: detail.char_limit ?? undefined,
@@ -1811,10 +1831,19 @@ export function MemoryInspector({
       const here = formSession.current === session && editOpen.current && showing();
       // Refused over text written since the editor opened: that text is shown above the
       // draft, and the editor is held to it, so a save once it is shown replaces it. A row
-      // that went closes the editor (`reread`).
+      // that went closes the editor (`reread`); another row of the key leaves it held to
+      // the row it opened on.
       const showOver = (row: MemoryDetail | null) => {
-        if (!row?.found || row.content_sha256 === from || formSession.current !== session || !editOpen.current) return;
-        editedSha.current = row.content_sha256;
+        if (
+          !row?.found ||
+          row.memory_id !== held.id ||
+          !sameWriter(row, held.writer) ||
+          row.content_sha256 === from ||
+          formSession.current !== session ||
+          !editOpen.current
+        )
+          return;
+        edited.current = { ...held, sha: row.content_sha256 };
         setEditOver({ value: row.value });
       };
       const hold = here ? suiteHold(e) : null;
@@ -3346,6 +3375,13 @@ export function MemoryInspector({
       </Dialog.Portal>
     </Dialog.Root>
   );
+}
+
+// The row an editor opened on: its id, writer and the hash of its text (`keptRecheck`).
+type EditedRow = { sha?: string; id?: string; writer: Pick<MemoryDetail, "agent" | "user_id" | "session_id"> };
+
+function sameWriter(row: MemoryDetail, writer: EditedRow["writer"]): boolean {
+  return row.agent === writer.agent && row.user_id === writer.user_id && row.session_id === writer.session_id;
 }
 
 function shownAs(identity: Identity, memoryKey: string): string {

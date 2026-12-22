@@ -983,6 +983,14 @@ describe("MemoryInspector recheck due", () => {
         await userEvent.click(await screen.findByRole("menuitem", { name: "1 hour" }));
       },
     ],
+    [
+      "a Verify",
+      async () => {
+        await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+        const menu = await screen.findByRole("menu", { name: "More actions" });
+        await userEvent.click(within(menu).getByRole("menuitem", { name: "Verify" }));
+      },
+    ],
   ] as const)
     it(`restates the text an edit's save wrote for ${action} made while the save is out`, async () => {
       const plain: MemoryDetail = { ...MARKED, events: [], tags: ["release"] };
@@ -998,12 +1006,39 @@ describe("MemoryInspector recheck due", () => {
       await choose();
       await new Promise((r) => setTimeout(r, 20));
       land();
-      await waitFor(() =>
-        expect(row.stored()).toMatchObject(action === "a pin" ? { pinned: true } : { expires_at: "in 3600 s" }),
-      );
+      const done = {
+        "a pin": { pinned: true },
+        "an expiry change": { expires_at: "in 3600 s" },
+        "a Verify": { verification: "human" },
+      };
+      await waitFor(() => expect(row.stored()).toMatchObject(done[action]));
       expect(row.stored()).toMatchObject({ value: "PR #4127 merged; the release is unblocked", tags: ["release"] });
       expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("changed since it was opened"), "info");
     });
+
+  it("attests the text an edit's save wrote for Still true clicked while the save is out", async () => {
+    const shown: MemoryDetail = { ...DUE, tags: ["release"] };
+    await openDrawer(shown);
+    const row = serve(shown);
+    await userEvent.click(within(due()).getByRole("button", { name: "Edit" }));
+    const box = screen.getByLabelText("Memory value");
+    await userEvent.clear(box);
+    await userEvent.type(box, "PR #4127 merged; the release is unblocked");
+    const land = row.holdWrite(); // the save
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
+    await userEvent.click(
+      within(screen.getByRole("region", { name: "Due for a recheck" })).getByRole("button", { name: "Still true" }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    land();
+    await waitFor(() => expect(api.verifyMemory).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.verifyMemory).mock.calls[0][2]).toMatchObject({ revoke: false, ifMatchSha256: "abc+" });
+    await waitFor(() =>
+      expect(row.stored()).toMatchObject({ value: "PR #4127 merged; the release is unblocked", ...CONFIRMED }),
+    );
+    expect(toastWithId).not.toHaveBeenCalled();
+  });
 
   it("reads a memory it comes back to after the tag write still out for it", async () => {
     const other: MemoryDetail = { ...DUE, memory_id: "m-2", value: "the deploy runbook lives in the wiki", tags: [] };
@@ -1159,6 +1194,54 @@ describe("MemoryInspector recheck due", () => {
       "q3",
     ]);
   });
+
+  // The wildcard drawer reads the key's newest row: a Verify's read can find another writer's.
+  for (const [found, other] of [
+    ["of another writer with the same text", { memory_id: "m-2", agent: "codex" }],
+    [
+      "of another writer with other text",
+      { memory_id: "m-2", agent: "codex", value: "the release waits on QA", content_sha256: "def" },
+    ],
+    ["of another writer under the same id", { agent: "codex" }],
+    // The row was deleted and its writer wrote the key again: a new row with the same text.
+    ["of the same writer under a new id", { memory_id: "m-2" }],
+  ] as const)
+    it(`refuses a save once a Verify's read shows another row of the key ${found}`, async () => {
+      const shown: MemoryDetail = {
+        ...DUE,
+        verification: "none",
+        verified_by: "",
+        verified_at: null,
+        tags: ["release"],
+      };
+      await openDrawer(shown);
+      const row = serve(shown);
+      await userEvent.click(within(due()).getByRole("button", { name: "Edit" }));
+      const box = screen.getByLabelText("Memory value");
+      await userEvent.clear(box);
+      await userEvent.type(box, "PR #4127 merged; the release is unblocked");
+      const attest = row.holdVerify();
+      await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+      await userEvent.click(
+        within(await screen.findByRole("menu", { name: "More actions" })).getByRole("menuitem", { name: "Verify" }),
+      );
+      await waitFor(() => expect(api.verifyMemory).toHaveBeenCalledTimes(1));
+      attest();
+      row.change({ ...other, tags: ["ops"] });
+      await waitFor(() => expect(screen.getByText("ops")).toBeVisible());
+      await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith(
+          "This memory changed since it was opened. Check the current content, then try again.",
+          "info",
+        ),
+      );
+      expect(vi.mocked(api.verifyMemory).mock.calls[0][0]).toMatchObject({ agent: "claude-code" });
+      expect(api.setMemory).not.toHaveBeenCalled();
+      // The editor stays on the row it opened on: another writer's text is not shown as this one's.
+      expect(screen.queryByText(/changed since the editor opened/)).toBeNull();
+      expect(screen.getByLabelText("Memory value")).toHaveValue("PR #4127 merged; the release is unblocked");
+    });
 
   it("refuses a save whose read answers after the memory was deleted", async () => {
     const plain: MemoryDetail = { ...MARKED, events: [], tags: ["release"] };
