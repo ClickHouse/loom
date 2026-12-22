@@ -20,7 +20,8 @@ A synced call may filter by `kinds`, which the registry read applies, and by `st
 which each row's state decides: a filtered page reads at most `SCAN_PAGES` pages of
 sources, so it may hold fewer rows than its size, or none, with `next` set. The first
 synced page also answers the totals of every page in the scope, filters aside, in one read
-beside the page's.
+beside the page's; the rows need nothing from it, so a totals read that fails reads null
+with a degraded note and fails nothing.
 
 The cursor is bound to (op, org, rows) under the server's MAC, and to the filters when one
 is set, and the scope filter runs on every page, so a cursor shows nothing the caller's
@@ -102,13 +103,10 @@ async def handle_knowledge_source_list_org(input: SourceListOrgInput) -> SourceL
     else:
         # The first page's totals are read beside it, under the same scope.
         (out, last), totals = cast(
-            tuple[_Page, store.OrgTotals],
-            await gather_or_cancel(
-                _synced_page(input, scope, after),
-                store.org_sources_totals(input.org, scope),
-            ),
+            tuple[_Page, OrgSourceTotals | None],
+            await gather_or_cancel(_synced_page(input, scope, after), _totals(input.org, scope)),
         )
-        out.totals = OrgSourceTotals(sources=totals.sources, failing=totals.failing)
+        out.totals = totals
     if last is not None:
         cursor = encode_bound_key(bound, json.dumps(list(last)))
         out.next = NextCall(
@@ -123,6 +121,17 @@ def _filters(input: SourceListOrgInput) -> tuple[str, ...]:
     if not (input.states or input.kinds):
         return ()
     return tuple(json.dumps(sorted(set(f or ()))) for f in (input.states, input.kinds))
+
+
+async def _totals(org: str, scope: context.OrgScopeFilter) -> OrgSourceTotals | None:
+    """The totals of every page in `scope`, or None noted `totals_unread`."""
+    try:
+        totals = await store.org_sources_totals(org, scope)
+    except Exception as e:  # noqa: BLE001 — the totals must not fail the page; they read null
+        log.info("%s: totals unread: %s", _OP, error_summary(e))
+        degradations.partial(_OP, "totals_unread", type(e).__name__)
+        return None
+    return OrgSourceTotals(sources=totals.sources, failing=totals.failing)
 
 
 async def _synced_page(

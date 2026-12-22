@@ -6,7 +6,7 @@ source's health)."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, get_args
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
@@ -44,7 +44,7 @@ class SourceListOrgInput(BaseModel):
     states: list[SourceState] | None = Field(
         default=None,
         min_length=1,
-        max_length=5,
+        max_length=len(get_args(SourceState)),
         description="Synced rows only: list the sources in these states. A page reads a "
         "bounded number of pages of sources, so it may hold fewer rows than page_size, or "
         "none, and still carry `next`: follow it to read on.",
@@ -163,5 +163,6 @@ class SourceListOrgOutput(Envelope):
     totals: OrgSourceTotals | None = Field(
         default=None,
         description="On the first page of synced rows (no cursor): the sources of every page "
-        "together; null on any other page.",
+        "together; null on any other page, and when they could not be read (noted "
+        "totals_unread).",
     )

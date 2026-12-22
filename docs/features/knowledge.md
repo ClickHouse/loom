@@ -3875,10 +3875,11 @@ rows (no `cursor`) also answers `totals`: `sources`, the active sources of the c
 scope, and `failing`, those of them shown to every reader of their namespace whose last turn
 failed. The totals count every page and ignore the filters, but never a namespace the
 caller's reach leaves out, so a restricted namespace enters them only with a grant on it.
-Later pages answer `totals` null. When the budgets
-cannot be read, every `rate` is null, and `degraded` names `rate_unread` when a row of the
-page would have shown one; when the live rows cannot be read, the page holds none and
-`degraded` names `live_unread`. A failed read of the sync states fails the call.
+Later pages answer `totals` null, and so does a first page whose totals cannot be read,
+with `degraded` naming `totals_unread`. When the budgets cannot be read, every `rate` is
+null, and `degraded` names `rate_unread` when a row of the page would have shown one; when
+the live rows cannot be read, the page holds none and `degraded` names `live_unread`. A
+failed read of the sync states fails the call.
 
 In the dashboard, Health → Sources (`/admin/health?tab=sources`) shows both tables, a
 page at a time, and reads the page shown again every 30 seconds. Each row shows its last

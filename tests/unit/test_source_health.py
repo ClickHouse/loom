@@ -6,9 +6,9 @@ state, budget and admin reads run at once and a read that fails the call stops t
 a budget read that fails reads null, noted when a row would have shown a rate, a live read
 that fails reads empty with a note, and a live page keeps the legs of the registrations
 that stand in the active namespaces. A state filter reads at most `SCAN_PAGES` pages of
-sources, and the first synced page's totals read the page's scope. The Postgres page and
-totals bind their key and the scope; the ClickHouse statements are pinned in
-`test_knowledge_sources_ch_path`. CH-free."""
+sources, and the first synced page's totals read the page's scope, null with a note when
+that read fails. The Postgres page and totals bind their key and the scope; the ClickHouse
+statements are pinned in `test_knowledge_sources_ch_path`. CH-free."""
 
 from __future__ import annotations
 
@@ -510,6 +510,21 @@ async def test_the_first_synced_page_answers_the_totals_of_its_scope(world: Worl
     assert world.totals == [_SCOPE, _SCOPE]
 
 
+async def test_unread_totals_read_null_with_a_note(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a failed totals read fails the first page, whose rows need nothing from it."""
+    world.sources = [_source("a", "x")]
+
+    async def fails(org: str, scope: Any) -> store.OrgTotals:
+        raise TimeoutError("totals")
+
+    monkeypatch.setattr(store, "org_sources_totals", fails)
+    out = await _list()
+    assert ([r.name for r in out.sources], out.totals) == (["x"], None)
+    assert degradations.current() == ["knowledge.source.list_org: totals_unread (TimeoutError)"]
+
+
 @pytest.mark.parametrize(
     "body",
     [
@@ -530,7 +545,7 @@ def test_filters_outside_their_bounds_are_refused(body: dict[str, Any]) -> None:
 
 
 def test_filters_inside_their_bounds_are_taken() -> None:
-    every = ["current", "behind", "not_syncing", "paused", "unknown"]
+    every = list(get_args(SourceState))
     taken = SourceListOrgInput(
         org=ORG, states=every, kinds=[f"k{i}" for i in range(15)] + ["k" * 64]
     )

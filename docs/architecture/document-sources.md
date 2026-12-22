@@ -1673,8 +1673,10 @@ and its last ok turn (a worker's source: its last verified turn), or from its
 registration, so a failing source keeps ageing against its bound; its `probe` is the
 stored record as `source_probe_state.record_of` reads it, shown only for a source shown to
 every reader of its namespace. A failed budget read answers null rates, with a `degraded`
-note when a row of the page would have shown one; a failed read of the leg states or the
-registrations answers no live rows, with a note. A failed state read fails the call.
+note when a row of the page would have shown one; a failed totals read answers null
+totals, with a note, since the rows need nothing from it; a failed read of the leg states
+or the registrations answers no live rows, with a note. A failed state read fails the
+call.
 
 `kinds` filters in the registry read, on the kind rows show (`mcp` for any worker marker).
 `states` filters after the judgement, since a state needs the row's sync state and budget:

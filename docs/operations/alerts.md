@@ -1448,10 +1448,10 @@ source worker reports for its turns
 draws outside private work only, so a connected source's draws raise nothing here.
 
 First step: as an org admin, Health → Sources with its State filter set to Paused lists the
-org's paused sources. A paused source's Rate column reads "Paused until" with the time its
-budget lets the next request out, the same time its sync status names; a throttled one
-reads how many rate limits it met in 24 hours. A namespace admin finds the same Rate
-column on the Library's Sources page. `loom knowledge source list` answers each entry's
+paused sources of the namespaces you administer. A paused source's Rate column reads
+"Paused until" with the time its budget lets the next request out, the same time its sync
+status names; a throttled one reads how many rate limits it met in 24 hours. A namespace
+admin finds the same Rate column on the Library's Sources page. `loom knowledge source list` answers each entry's
 `rate` in its JSON, and `loom knowledge source inspect` prints a `rate:` line.
 
 Across the deployment: the alert's labels name only the upstream (`kind`) and the method

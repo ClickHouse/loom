@@ -12242,7 +12242,7 @@ export interface KnowledgeSourceListOrgOutput {
   sources?: OrgSourceRow[];
   live?: OrgLiveRow[];
   next?: NextCall | null;
-  /** On the first page of synced rows (no cursor): the sources of every page together; null on any other page. */
+  /** On the first page of synced rows (no cursor): the sources of every page together; null on any other page, and when they could not be read (noted totals_unread). */
   totals?: OrgSourceTotals | null;
 }
 
