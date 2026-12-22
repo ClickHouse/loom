@@ -45,6 +45,7 @@ from server.knowledge.app.source_access import Admitted
 from server.knowledge.store import documents
 from server.live.app import fresh
 from server.memory.app import read_receipts as rr
+from server.memory.domain.prompt_fence import fence_untrusted
 from server.observability import event_args
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations.applied_fields import APPLIED_FIELDS
@@ -67,11 +68,12 @@ TAG = chr(0xE0041)  # a tag character, which the screen removes
 READ_AT = datetime(2026, 3, 1, 12, tzinfo=UTC)
 
 
-def _row(namespace: str, uri: str) -> documents.DocumentRow:
+def _row(namespace: str, uri: str, source_class: str = "") -> documents.DocumentRow:
     return documents.DocumentRow(
         org=ORG,
         namespace=namespace,
         source_uri=uri,
+        source_class=source_class,
         doc_id="22222222-2222-4222-8222-222222222222",
         content=TEXTS[uri],
         title=uri,
@@ -92,7 +94,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     `answers` sets what a source answers for an address (else changed), `verified` lists
     each address read from its source and `deadlines` when each stops, `outcomes` each
     outcome counted, `denied` the namespaces the caller cannot read, `reads` each row read
-    and `replacers` each namespace a replacer was looked up in."""
+    and `replacers` each namespace a replacer was looked up in; `source_class` the class
+    every row is stored with."""
     state: dict[str, Any] = {
         "answers": {},
         "verified": [],
@@ -103,12 +106,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
         "replacers": [],
         "plan": SimpleNamespace(marked=False),
         "copy": None,
+        "source_class": "",
     }
 
     async def get_one(org: str, namespace: str, uri: str, **_: Any) -> Any:
         state["reads"][namespace, uri] += 1
         held = namespace in (NS, OTHER) and uri in TEXTS and uri != COPY
-        return _row(namespace, uri) if held else None
+        return _row(namespace, uri, state["source_class"]) if held else None
 
     real_item_of = fresh.item_of
 
@@ -171,8 +175,12 @@ def _items(*addresses: str | tuple[str, str], **fields: Any) -> KnowledgeGetInpu
     return KnowledgeGetInput.model_validate({"org": ORG, "namespace": NS, "items": named, **fields})
 
 
-async def _get(input: KnowledgeGetInput, budget: int | None = None) -> KnowledgeGetOutput:
-    with bind_budget(ReplyBudget(budget, "call" if budget else None)):
+async def _get(
+    input: KnowledgeGetInput, budget: int | None = None, *, fenced: bool = False
+) -> KnowledgeGetOutput:
+    """`knowledge.get` under `budget`, measured as MCP fences copied text when `fenced`."""
+    reply = ReplyBudget(budget, "call" if budget else None, fences_copied_text=fenced)
+    with bind_budget(reply):
         return await document_reads.handle_knowledge_get(input)
 
 
@@ -453,6 +461,46 @@ async def test_items_whose_sources_answer_long_titles_each_fit_the_room_they_hel
     assert world["verified"] == names[: len(served)]
 
 
+async def test_copied_items_over_mcp_each_fit_the_room_they_held_with_their_fences(
+    world: dict[str, Any],
+) -> None:
+    """Fails when a copied item's fresh answer, fenced as MCP sends it, outgrows the room
+    it held, so that a served item is cut or deferred after its source was read."""
+    budget = 9_000
+    world["source_class"] = "imported"
+    names = [f"docs/{n}.md" for n in range(10)]
+    link = "https://wiki.example.com/" + "p" * 200
+    for uri in names:
+        world["answers"][uri] = _changed(title="計画の改訂" * 200, permalink=link)
+    out = await _get(_items(*names, fresh=True, reply_chars=budget), budget, fenced=True)
+    served = [item for item in out.items or [] if not item.deferred]
+    assert 1 < len(served) < len(names)
+    assert all(item.fresh is not None and not item.truncated for item in served)
+    assert world["verified"] == names[: len(served)]
+    for item in served:
+        assert item.fresh is not None
+        sent, _ = fence_untrusted(
+            {"source_class": "imported", "fresh": item.fresh.model_dump(mode="json")}, "0" * 8
+        )
+        assert units.reply_chars({"fresh": sent["fresh"]}) <= fresh_reads.FRESH_CHARS
+
+
+async def test_a_copied_document_s_fenced_fresh_answer_fills_its_room(
+    world: dict[str, Any],
+) -> None:
+    """Fails when the title of a copied document's fresh answer, fenced as MCP sends it, is
+    cut past `FRESH_CHARS` or short of the room it was given: a CJK character takes 6."""
+    world["source_class"] = "imported"
+    world["answers"][LONG] = _changed(title="計画の改訂" * 200)
+    out = await _get(_one(LONG, fresh=True, reply_chars=50_000), 50_000, fenced=True)
+    assert out.fresh is not None and out.fresh.title
+    sent, _ = fence_untrusted(
+        {"source_class": "imported", "fresh": out.fresh.model_dump(mode="json")}, "0" * 8
+    )
+    taken = units.reply_chars({"fresh": sent["fresh"]})
+    assert fresh_reads.FRESH_CHARS - 6 < taken <= fresh_reads.FRESH_CHARS
+
+
 @pytest.mark.parametrize("budget", [None, 50_000])
 async def test_the_source_reads_of_several_documents_start_at_once(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, budget: int | None
@@ -570,4 +618,4 @@ def test_the_ledger_counts_each_outcome() -> None:
     )
     assert one["out_fresh"] == "rate_limited=1"
     assert "out_fresh" not in event_args.project_result({"found": True}, op_name="knowledge.get")
-    assert event_args.project_args({"fresh": True})["fresh"] == "true"
+    assert event_args.project_args({"fresh": True}, KnowledgeGetInput)["fresh"] == "true"

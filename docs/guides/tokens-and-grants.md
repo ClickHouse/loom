@@ -182,17 +182,17 @@ have separate access rules.
 
 ### Signing keys
 
-`LOOM_JWT_SECRET` is the root secret. It signs and verifies as kid `default` (HS256) and
-seals every stored credential and every other signing key ([Security](../architecture/security.md)).
+`LOOM_JWT_SECRET` is the root secret. It signs and verifies as kid `default` (HS256);
+the sealing root, `LOOM_SEALING_SECRET`, seals every stored credential and every other
+signing key ([Security](../architecture/security.md#the-sealing-root)).
 The other keys live in `loom.signing_keys`, added by `loom signing-key rotate`
 ([rotate](#revoke-and-rotate)). Every process re-reads them every
 `LOOM_JWT_KEYRING_REFRESH_SECONDS` and records that interval in `loom.keyring_readers`;
-the newest active key signs. A PEM `LOOM_JWT_SECRET` seals, and signs RS256 as kid
-`default`.
+the newest active key signs. A PEM `LOOM_JWT_SECRET` signs RS256 as kid `default`.
 
 | Setting                            | Meaning                                                                                                                             |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_JWT_SECRET`                  | The root secret: kid `default`, and the key that seals stored credentials and keyring keys.                                         |
+| `LOOM_JWT_SECRET`                  | The root secret: kid `default`. It seals no stored credential.                                                                      |
 | `LOOM_JWT_KEYRING_REFRESH_SECONDS` | Seconds between re-reads of `loom.signing_keys` (default 30, at least 1). `rotate` waits out twice the slowest process's.           |
 | `LOOM_JWT_PUBLIC_KEYS_JSON`        | `{kid: PEM public key}` of a gateway whose RS256 tokens this deployment accepts; a token without a `kid` is looked up as `default`. |
 | `LOOM_JWT_TRUSTED_ISSUERS`         | Extra accepted `iss` values, for a gateway minting Loom-shaped tokens.                                                              |
@@ -549,8 +549,8 @@ and a delegated token reads a collection only when its claim lists it. _Only wha
 choose_ lists three groups: **Namespaces**, **Collections** and **Repositories
 (read-only)**. A collection is offered by its title and the collections it sits in
 (`Documents › Papers`, its `col-…` name in its tooltip), and only where the person holds a
-grant on it directly, the grant the mint accepts; one read through a parent, a group or
-everyone is not offered. **Saves memories to** never lists a collection.
+grant on it directly; one read through a parent, a group or everyone is not offered.
+**Saves memories to** never lists a collection.
 
 Blank names become `token-<day>-<hex>`. Every token the person made is listed with what it
 reads and, when it records one, where it saves, and revoking it there ends it in every
@@ -575,10 +575,13 @@ what was asked for, cut to what the caller's token allows and to the caller's li
   `admin/token.mint` at most three `roles` entries. `loom mint-token` trims each name
   and refuses `-` with exit 2;
 - on each named namespace, at most the person's live grant; a namespace without one is
-  refused (403 naming it). A per-namespace child of a sign-in token (or of a flat
-  `loom mint-token` token) takes that grant, as the gate admits the token there on its
-  grant alone. A flat child, a child of a delegated or per-namespace token, and a child on
-  a restricted namespace also stay inside the caller's token role there;
+  refused (403 naming it). On a collection that grant is the one the person reads it by:
+  their own, a group's or `everyone`'s, on the collection or on one above it, or a
+  `public` grant on the collection itself at `viewer`. A per-namespace child of a sign-in
+  token (or of a flat `loom mint-token` token) takes that grant, as the gate admits the
+  token there on its grant alone. A flat child, a child of a delegated or per-namespace
+  token, and a child on a restricted namespace also stay inside the caller's token role
+  there;
 - `*` only from a sign-in token or a delegated `*` token, and it means "wherever the person
   holds a grant", at the caller's token role; from a narrower token it becomes that token's
   own namespace list, at the lowest role the narrower token holds on it (a role per
@@ -1084,7 +1087,8 @@ namespace, so the bot reads only what that person may read, within its own roles
 revoked grant ends it at the next grant read. The one exception is a code repository open
 to the whole org: inside the bot's roles, its read needs no grant, as for anyone in the
 org. A namespace outside either answers as one that does not exist, with no hint about
-joining it, and mirrored sources read as for no one. `/v1/whoami` with the header reports
+joining it, and mirrored sources read as for no one. `/v1/whoami` with the header, or
+`loom whoami --on-behalf-of <subject>` with the bot's token, reports `act` (the bot),
 `acting_for_mode` (`attribution` or `strict`) and `ceiling`, the roles that bound every
 call. A strict bot must also be listed in `LOOM_TRUSTED_CALLERS` to act for anyone;
 `loom bot create` warns when it is not.

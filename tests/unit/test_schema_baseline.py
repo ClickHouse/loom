@@ -421,6 +421,10 @@ def test_the_journal_files() -> None:
         "342_ingestion_failure_class_route_format.sql",
         "343_upstream_disabled_gate.sql",
         "344_audit_keys.sql",
+        "345_github_source_gate.sql",
+        "346_linear_issues_gate.sql",
+        "347_audience_gate.sql",
+        "348_linear_app_credential_gate.sql",
         "345_audit_chain_receipts.sql",
     ]
 

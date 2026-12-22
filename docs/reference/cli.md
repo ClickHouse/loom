@@ -192,20 +192,27 @@ Commands fall into three kinds:
     `~/.loom/token`: the server package's order, with the bot where an agent there takes
     no saved token. `loom login` reads no stored session, so its `--server` defaults to
     `LOOM_BASE_URL`, then `http://localhost:7777`. `loom logout` acts on the stored
-    session, and `loom whoami` asks with the credential `loom call` would send, at its
-    server. Refused, or answered that the server verifies no one with it (exit 1), it
-    names the `loom login` to run for a session; a key or bot is to be replaced or unset,
-    the named file replaced, deleted or unset, and `~/.loom/config.json` or
-    `~/.loom/token` replaced, deleted or outranked by a `loom login`. A call that sent no
-    token and is refused for it names, in place of the server's line, `LOOM_API_KEY`, the
-    `loom login` to run and `~/.loom/token`, or the file `LOOM_API_KEY_FILE` names. That
-    file is read as the server package reads it: the path as written and the whole file. While the default profile holds a session
-    for another server, it names no `loom login` of that profile, which would end the
+    session, and `loom whoami` asks `/v1/whoami` with the credential `loom call` would
+    send, at its server, sends `--on-behalf-of` and `--audience` as the
+    `X-Loom-On-Behalf-Of` and `X-Loom-Audience` headers, and prints the server's answer
+    as it is, after the credential and the server it asked, so its `act`,
+    `acting_for_mode` and `audience` are the endpoint's own. Refused, or answered that
+    the server verifies no one with it (exit 1), it names the `loom login` to run for a
+    session; a key or bot is to be replaced or unset, the named file replaced, deleted or
+    unset, and `~/.loom/config.json` or `~/.loom/token` replaced, deleted or outranked by
+    a `loom login`. A refusal of `--on-behalf-of` or `--audience` names no credential: a
+    value no header can carry is refused before anything is sent (exit 2), and the
+    server's refusal of either header, such as a subject no trusted caller may act for,
+    prints as that error (exit 1). A call that sent no token and is refused for it names, in place
+    of the server's line, `LOOM_API_KEY`, the `loom login` to run and `~/.loom/token`, or
+    the file `LOOM_API_KEY_FILE` names. That file is read as the server package reads it:
+    the path as written and the whole file. While the default profile holds a session for
+    another server, it names no `loom login` of that profile, which would end the
     session: it names the `loom whoami --profile` that asks it and the `loom login` that
     signs in beside it under another profile, and no other of these commands names a
     `loom login` of that profile either. `loom login` refuses that profile's placeholder
-    `<name>`. `loom logout` and `loom whoami` take `--profile` alone;
-    `loom instructions sync` and `loom git-hook` work on local files and take neither.
+    `<name>`. `loom logout` takes `--profile` alone; `loom instructions sync` and
+    `loom git-hook` work on local files and take neither.
   - `loom token create|list|revoke` makes, lists and revokes your own tokens for CI and
     agents, and `loom call` reaches any operation or route with the session
     ([Calling an operation](#calling-an-operation)).
@@ -648,7 +655,7 @@ python scripts/codegen/docs_reference.py
 | `loom compliance verify-chain` | Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or… | `--from`, `--to`, `--all`, `--json` |
 | `loom login` | Sign in to a Loom server on any browser with a one-time code. | `--profile`, `--server`, `--no-browser`, `--org`, `--wait` |
 | `loom logout` | End the stored session on the server and forget it here. | `--profile` |
-| `loom whoami` | Show who the server verifies you as, with the credential a call sends. | `--profile` |
+| `loom whoami` | Show who the server verifies you as, with the credential a call sends. | `--profile`, `--server`, `--on-behalf-of`, `--audience` |
 | `loom call` | Call any operation or API route with the stored session (`loom call --help`). | `--profile`, `--server`, `<target>`, `<fields>`, `--data`, `--org`, `--namespace`, `--method`, `--run-id`, `--show-request-id`, `--list` |
 | `loom token` | Make, list and revoke your own tokens for CI and agents (`loom token --help`). |  |
 | `loom token create` | a token that reads everything you belong to, or only the namespaces named | `--profile`, `--server`, `--name`, `--namespace-role`, `--namespace`, `--saves-to`, `--ttl-days` |
@@ -939,9 +946,9 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge source list` | List the namespace's sources, items and sync state. | `--namespace`, `--org`, `--server`, `--token`, `--profile` |
 | `loom knowledge source inspect` | Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions and, to an admin of… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
 | `loom knowledge source check` | Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written but the release of a source whose upstream API was turned off… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
-| `loom knowledge source add` | Register a source from links or items (a recording source: meeting ids with --meeting-id, or a --config file that names people to read), probed with the credential before anything is stored; a source… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--kind`, `--link`, `--item`, `--item-json`, `--include`, `--meeting-id`, `--config`, `--recording-links`, `--no-recording-links`, `--credential-file`, `--retention-days`, `--retention-scope`, `--rule-json`, `--follow-store`, `--dry-run`, `--no-mining`, `--backfill-days`, `--members-notified`, `--participants-notified`, `--private-channels`, `--audience-attested`, `--kind-option`, `--declared-rps`, `--burst`, `--class-rps` |
-| `loom knowledge source update` | Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--link`, `--item`, `--item-json`, `--include`, `--remove-link`, `--remove-item`, `--remove-item-json`, `--read-again`, `--backfill-days`, `--confirm-channel`, `--notice-sha256`, `--config`, `--mining`, `--no-mining`, `--pause`, `--resume`, `--members-notified`, `--participants-notified`, `--description`, `--tag`, `--add-tag`, `--remove-tag`, `--clear-tags`, `--item-description`, `--item-tag`, `--authority`, `--example-json`, `--clear-examples`, `--archived-on`, `--preferred`, `--kind-option`, `--rolling-days`, `--declared-rps`, `--burst`, `--class-rps`, `--no-rate-budget` |
-| `loom knowledge source rotate` | Replace a source's credential, probed before it is stored; a probe that fails stores nothing (knowledge.source.rotate). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--credential-file` |
+| `loom knowledge source add` | Register a source from links or items (a recording source: meeting ids with --meeting-id, or a --config file that names people to read), probed with the credential before anything is stored; a source… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--kind`, `--link`, `--item`, `--item-json`, `--include`, `--meeting-id`, `--config`, `--recording-links`, `--no-recording-links`, `--credential-file`, `--app-key-file`, `--app-id`, `--installation-id`, `--retention-days`, `--retention-scope`, `--rule-json`, `--follow-store`, `--dry-run`, `--no-mining`, `--backfill-days`, `--members-notified`, `--participants-notified`, `--private-repositories-attested`, `--private-channels`, `--audience-attested`, `--kind-option`, `--declared-rps`, `--burst`, `--class-rps` |
+| `loom knowledge source update` | Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--link`, `--item`, `--item-json`, `--include`, `--remove-link`, `--remove-item`, `--remove-item-json`, `--read-again`, `--backfill-days`, `--confirm-channel`, `--notice-sha256`, `--config`, `--mining`, `--no-mining`, `--pause`, `--resume`, `--members-notified`, `--participants-notified`, `--private-repositories-attested`, `--description`, `--tag`, `--add-tag`, `--remove-tag`, `--clear-tags`, `--item-description`, `--item-tag`, `--authority`, `--example-json`, `--clear-examples`, `--archived-on`, `--preferred`, `--kind-option`, `--rolling-days`, `--declared-rps`, `--burst`, `--class-rps`, `--no-rate-budget` |
+| `loom knowledge source rotate` | Replace a source's credential, probed before it is stored; a probe that fails stores nothing (knowledge.source.rotate). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--credential-file`, `--app-key-file`, `--app-id`, `--installation-id` |
 | `loom knowledge source sync-now` | Record a request to sync a source and print when its sync pass starts; nothing is fetched on the request (knowledge.source.sync_now). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--full`, `--accept-absent` |
 | `loom knowledge source assign` | Assign a source to a worker subject, or change that assignment; who reads the copies is set by --access (knowledge.source.worker_assign, experimental). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--worker-subject`, `--reader`, `--ref`, `--generation`, `--profile-digest`, `--selection`, `--item`, `--changed-since`, `--max-documents`, `--paused`, `--access`, `--permission-lag-bound-s`, `--preview-sha256`, `--dry-run` |
 | `loom knowledge source remove` | Retire a source: its row goes inactive and its credential is cleared. | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--confirm`, `--delete-documents`, `--reason`, `--requester` |
@@ -995,7 +1002,7 @@ python scripts/codegen/docs_reference.py
 | `loom settings reset` | Remove the override: back to the env or the default. | `<name>`, `--expect` |
 | `loom settings history` | Recorded changes, newest first: who, the value before and after. | `<name>`, `--limit`, `--json` |
 | `loom secrets` | Credentials, signing keys and the audit key stored sealed in the deployment's stores. |  |
-| `loom secrets reseal` | Seal again under the current seal root (the sealing root once one is configured, else LOOM_JWT_SECRET) what another root opens. | `--to-sealing-root`, `--dry-run`, `--check`, `--check-open` |
+| `loom secrets reseal` | Seal again under the sealing root what LOOM_SEALING_SECRET_PREVIOUS opens. | `--to-sealing-root`, `--dry-run`, `--check`, `--check-open` |
 | `loom secrets rotate` | Make a new audit key. | `--audit-key` |
 | `loom signing-key` | The token signing keys beside LOOM_JWT_SECRET, kept in ClickHouse (in Postgres under the Postgres authority). |  |
 | `loom signing-key rotate` | Add a key; it signs once every process has loaded it. | `--algorithm`, `--activate-in` |

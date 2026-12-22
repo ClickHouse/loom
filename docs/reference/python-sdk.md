@@ -55,7 +55,11 @@ no `profile`. A credential the server refuses, or answers that it verifies no on
 names the `loom login` to run. A refused key or bot
 says to replace or unset it, since a call sends it before any sign-in; a refused
 `~/.loom/token` says to replace or delete it, or names the `loom login` that a call
-then sends instead. While the default profile holds a session for another server, no
+then sends instead. Its keyword-only `on_behalf_of=` and `audience=` go as
+`X-Loom-On-Behalf-Of` and `X-Loom-Audience`, as a call sends them: a value no header can
+carry raises the transport's `input` error before anything is sent, and the server's
+refusal of either header raises its typed error (`AuthInsufficient`, `ValidationError`),
+not `AuthInvalid`. While the default profile holds a session for another server, no
 message of the SDK or of its `loom` commands names a `loom login` of that profile, which
 would end the session: it names the `loom whoami --profile` that asks that session and
 the `loom login` that signs in beside it under another profile. `loom.login()` refuses
@@ -379,7 +383,7 @@ print(OPS["memory.search"].idempotent, OPS["memory.search"].role)
 
 ### The assistant
 
-`agent.assistant.stream(question, history=..., namespace=..., answer_chars=..., turn_key=..., request_id=..., on_behalf_of=..., extra_headers=..., progress=...)`
+`agent.assistant.stream(question, history=..., namespace=..., answer_chars=..., turn_key=..., history_budget_chars=..., request_id=..., on_behalf_of=..., extra_headers=..., progress=...)`
 asks the
 Loom assistant through `POST /v1/assistant/chat/completions` as the Agent's token, about
 the Agent's namespace unless `namespace` names another. It yields an `AssistantText` for
@@ -405,8 +409,15 @@ when no search reported one ([what an answer searched](../architecture/assistant
 `cost_status`, `duration_ms`, `queue_ms`, `usage` (an `AssistantUsage`), `steps`,
 `tool_calls`, `run_id`, `model`, `request_id`, `outcome` and `turn_key_checked`
 ([how an answer ran](../architecture/assistant.md#how-an-answer-ran); None from an older
-server). `answer_chars` asks for about that many characters, a hint the model is told,
-sent in the body's `loom` object; `ignored_args` names the options the server did not
+server), and `history_used`, what the server did with `history` to fit its budget: an
+`AssistantHistoryUsed` with `read`, `left_out` and `cut`, counted over the messages
+that hold text ([caller history](../architecture/assistant.md#caller-history); None from an older
+server). Each `history` item is a mapping with `role` and `content`, and may carry a
+display `name` (at most 64 characters) and a `speaker` (`asker`, `person`, `bot` or
+`assistant`), labels the model reads as data, never identity. The server fits `history`
+into a budget counted in UTF-8 bytes; `history_budget_chars` lowers it, in bytes.
+`answer_chars` asks for about that many characters, a hint the model is told; both are
+sent in the body's `loom` object, and `ignored_args` names the options the server did not
 read. `turn_key` names the question (1 to 128 letters, digits, `.`, `_`, `:` or `-`): a
 repeat with the same key while that answer runs, or after it completed, raises
 `AnswerAlreadyStarted` with `.reason` (`running` or `completed`) and the first answer's
@@ -830,16 +841,20 @@ whose body has neither, or one the SDK raised itself:
   header of `extra_headers=`, of `headers=` or of a `before_post` hook whose name the
   HTTP library keeps for itself, in any letter case: `Connection`, `Content-Length`,
   `Expect`, `Host`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Transfer-Encoding` or
-  `Upgrade`. The refusal is a `LoomError`, not retryable, whose `.category` is `input`:
-  that is the field to read, and its `.code` is the base class's. It names the argument
-  to fix, or the `before_post` hook, and holds no header name a caller wrote and no
-  header value. A name or a value given as `bytes` is read by the same rule. The
-  `thread_id` of `conversations.create` and the `msg_id` of `conversations.append` are
-  any text UTF-8 can encode and are sent in the body as given. The id is also the call's
-  idempotency key when a header can carry it; any other id is sent under the key
-  `sha256-` followed by the hex SHA-256 of its UTF-8 bytes, so a repeat of the call
-  sends the same key. An id that is not `str`, or that UTF-8 cannot encode (a lone
-  surrogate), is refused the same way, naming `thread_id` or `msg_id`;
+  `Upgrade`. So is a header of a stream's `headers=` named `Authorization`, in any letter
+  case, since the transport sends the credential, and one named like a header the
+  transport sets (`User-Agent`, `X-Loom-SDK`, `X-Loom-Runtime`, `Accept`, `X-Request-Id`,
+  the client's defaults and `X-Loom-Session-Protection`), in any letter case, is left out,
+  so none replaces or doubles one. The refusal is a `LoomError`, not retryable, whose
+  `.category` is `input`: that is the field to read, and its `.code` is the base class's.
+  It names the argument to fix, or the `before_post` hook, and holds no header name a
+  caller wrote and no header value. A name or a value given as `bytes` is read by the same
+  rule. The `thread_id` of `conversations.create` and the `msg_id` of
+  `conversations.append` are any text UTF-8 can encode and are sent in the body as given.
+  The id is also the call's idempotency key when a header can carry it; any other id is
+  sent under the key `sha256-` followed by the hex SHA-256 of its UTF-8 bytes, so a repeat
+  of the call sends the same key. An id that is not `str`, or that UTF-8 cannot encode (a
+  lone surrogate), is refused the same way, naming `thread_id` or `msg_id`;
 - an error raised before sending is `dependency` and retryable when a service the SDK
   needed first was down (an identity provider, a secret store; a sign-in answered 429 is
   `capacity`), `auth` when the caller is not signed in, else `input`;

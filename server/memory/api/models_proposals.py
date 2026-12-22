@@ -28,6 +28,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.provenance import SourceState
@@ -35,7 +36,7 @@ from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
 
 
-class MemoryProposalsInput(ReplyResume, PerItemInput):
+class MemoryProposalsInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # Narrow the listing: a key prefix (`lesson_`), any-match tags.
@@ -300,7 +301,7 @@ class MemoryProposal(BaseModel):
     label: str = ""
 
 
-class MemoryProposalsOutput(BaseModel):
+class MemoryProposalsOutput(AudienceEcho):
     # The proposals in scope, in the asked `order` (newest first by default), with graded
     # counts and `ready`.
     proposals: list[MemoryProposal] = Field(default_factory=list)

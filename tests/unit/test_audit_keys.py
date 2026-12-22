@@ -19,7 +19,7 @@ import pytest
 from server.core import audit_keys, secrets_at_rest
 from server.core.audit_keys import AuditKeyGone, AuditKeyUnavailable
 from server.settings import settings
-from tests.unit._audit_key_table import REFRESH_S, SEALING, SIGNING, Table, audit_key_table
+from tests.unit._audit_key_table import REFRESH_S, SEALING, SEALING_FIRST, Table, audit_key_table
 from tests.unit.schema_ddl import column_names
 
 
@@ -112,11 +112,11 @@ def test_signing_fails_closed(table: Table, monkeypatch: pytest.MonkeyPatch) -> 
     _run(audit_keys.ensure())
     assert _run(audit_keys.ready()) is True
     # The root it was sealed under is gone from this process.
-    monkeypatch.setattr(settings, "jwt_secret", "x" * 40)
+    monkeypatch.setattr(settings, "sealing_secret", "x" * 40)
     with pytest.raises(AuditKeyUnavailable):
         _run(audit_keys.sign_note("text\n"))
     assert _run(audit_keys.ready()) is False
-    monkeypatch.setattr(settings, "jwt_secret", SIGNING)
+    monkeypatch.setattr(settings, "sealing_secret", SEALING_FIRST)
     table.fail = True
     with pytest.raises(AuditKeyUnavailable):
         _run(audit_keys.sign_note("text\n"))
@@ -175,9 +175,10 @@ def test_a_reseal_and_a_root_replacement_keep_the_key_signing(
 ) -> None:
     kid = _run(audit_keys.ensure())
     sealed = table.newest()[0]["sealed_private"]
-    assert secrets_at_rest.sealed_root("audit_key", sealed) == "jwt"
+    assert secrets_at_rest.sealed_root("audit_key", sealed) == "sealing"
     monkeypatch.setattr(settings, "sealing_secret", SEALING)
-    secrets_at_rest.set_seal_target(True)
+    monkeypatch.setattr(settings, "sealing_secret_previous", SEALING_FIRST)
+    assert secrets_at_rest.sealed_root("audit_key", sealed) == "sealing_previous"
     assert _run(audit_keys.reseal(dry_run=True, ch=table)) == (1, [])
     assert table.newest()[0]["sealed_private"] == sealed
     assert _run(audit_keys.reseal(dry_run=False, ch=table)) == (1, [])
@@ -206,7 +207,7 @@ def test_a_reseal_moves_a_retired_key_still_in_its_grace(
     _run(audit_keys.rotate())
     table.ahead = timedelta(seconds=2 * REFRESH_S + 1)
     monkeypatch.setattr(settings, "sealing_secret", SEALING)
-    secrets_at_rest.set_seal_target(True)
+    monkeypatch.setattr(settings, "sealing_secret_previous", SEALING_FIRST)
     assert _run(audit_keys.reseal(dry_run=False, ch=table)) == (2, [])
     roots = {secrets_at_rest.sealed_root("audit_key", r["sealed_private"]) for r in table.newest()}
     assert roots == {"sealing"}
@@ -231,7 +232,7 @@ def test_only_a_reseal_that_writes_takes_the_lease_and_it_reads_the_keys_again_u
 
     monkeypatch.setattr(audit_keys, "_held", after_another_reseal)
     monkeypatch.setattr(settings, "sealing_secret", SEALING)
-    secrets_at_rest.set_seal_target(True)
+    monkeypatch.setattr(settings, "sealing_secret_previous", SEALING_FIRST)
     assert _run(audit_keys.reseal(dry_run=True, ch=table)) == (1, [])
     assert taken == []
     assert _run(audit_keys.reseal(dry_run=False, ch=table)) == (0, [])

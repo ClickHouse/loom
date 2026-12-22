@@ -10,7 +10,8 @@ force keyset-paged on its key, and each org's live consents through the consent 
 count reads no value and writes no row.
 
 Each pass first keeps the deployment's audit key (`server.core.audit_keys.ensure`): it
-makes the first key, and blanks the private part of a retired key past its grace.
+makes the first key, and blanks the private part of a retired key past its grace. With no
+sealing root configured nothing is stored, not even the audit key, and the pass skips it.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from server.auth import consent
-from server.core import audit_keys
+from server.core import audit_keys, secrets_at_rest
 from server.core.datetimes import utc_now
 from server.identity.domain.credentials import age_days, age_start, overdue
 from server.identity.store import credentials as store
@@ -44,10 +45,11 @@ class PassResult:
 
 async def run_pass() -> PassResult:
     with record_pass(WORKER):
-        try:
-            await audit_keys.ensure()
-        except Exception as e:  # noqa: BLE001 — the count runs whether or not the key was kept
-            log.warning("credential_upkeep: audit key not kept: %s", type(e).__name__)
+        if secrets_at_rest.configured():
+            try:
+                await audit_keys.ensure()
+            except Exception as e:  # noqa: BLE001 — the count runs whether or not the key was kept
+                log.warning("credential_upkeep: audit key not kept: %s", type(e).__name__)
         max_age = int(settings.credential_max_age_days)
         now = utc_now()
         counts: Counter[str] = Counter(

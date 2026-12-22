@@ -322,7 +322,11 @@ async def test_a_platform_admin_sees_a_bot_keys_every_role(world: dict[str, Any]
 
 @pytest.mark.parametrize(
     ("opens", "state", "root"),
-    [("none", "unavailable", None), ("none", "ready", "none"), ("jwt", "unavailable", "jwt")],
+    [
+        ("none", "unavailable", None),
+        ("none", "ready", "none"),
+        ("sealing_previous", "unavailable", "sealing_previous"),
+    ],
 )
 async def test_a_value_no_held_root_opens_while_the_key_manager_is_down_has_no_root(
     world: dict[str, Any],
@@ -336,7 +340,7 @@ async def test_a_value_no_held_root_opens_while_the_key_manager_is_down_has_no_r
     ask an admin to enter it again during an outage."""
     _as(world, "platform")
     monkeypatch.setattr(handler, "sealed_root", lambda purpose, enc, keys=None: opens)
-    monkeypatch.setattr(handler, "sealing_state", lambda: (state, False))
+    monkeypatch.setattr(handler, "sealing_state", lambda: state)
     out = await _list()
     sealed = [
         c for c in out.credentials if c.kind in ("source", "tracker_source") and c.held_by == "loom"

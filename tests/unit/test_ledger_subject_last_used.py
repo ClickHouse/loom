@@ -16,8 +16,10 @@ from types import SimpleNamespace
 import pytest
 
 import server.auth.context as auth_ctx
+from server.auth import reach
 from server.observability import events as ev
 from server.observability import ledger
+from tests.unit.bot_auth_shapes import service_token
 from tests.unit.schema_ddl import ddl
 
 
@@ -56,22 +58,27 @@ def test_the_ledger_row_carries_the_subject() -> None:
 def test_the_emitter_stamps_the_verified_subject(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: list[ev.AgentEvent] = []
     monkeypatch.setattr(ledger, "get_emitter", lambda: SimpleNamespace(emit=captured.append))
-    monkeypatch.setattr(
-        auth_ctx,
-        "current_auth",
-        lambda: SimpleNamespace(subject="sa:cursor-1f2e", impersonated_by=""),
-    )
-    ledger.emit_agent_event(
-        op_name="memory.search",
-        identity={"org": "o", "namespace": "n", "agent": "a", "user_id": "u", "session_id": "-"},
-        request_id="r1",
-        latency_ms=3,
-        success=True,
-        error_code="",
-        raw_args={"org": "o", "namespace": "n"},
-    )
+    token = service_token("sa:cursor-1f2e")
+    monkeypatch.setattr(auth_ctx, "current_auth", lambda: token)
+    # The request's reach, bound as a transport binds it, names the bot behind the call.
+    with reach.bound(reach.for_token(token, "o")):
+        ledger.emit_agent_event(
+            op_name="memory.search",
+            identity={
+                "org": "o",
+                "namespace": "n",
+                "agent": "a",
+                "user_id": "u",
+                "session_id": "-",
+            },
+            request_id="r1",
+            latency_ms=3,
+            success=True,
+            error_code="",
+            raw_args={"org": "o", "namespace": "n"},
+        )
     (event,) = captured
-    assert event.subject == "sa:cursor-1f2e" and event.user_id == "u"
+    assert (event.subject, event.bot, event.user_id) == ("sa:cursor-1f2e", "cursor-1f2e", "u")
     # an explicit subject wins; outside a request the column is ''
     captured.clear()
     ledger.emit_agent_event(

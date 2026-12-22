@@ -113,7 +113,12 @@ describe("stored conversations", () => {
   });
 
   it("reads a turn's stored scope back as an answer's, and drops one that is no record", () => {
-    const scope = { searched: ["Wiki", 3], coverage: [{ leg: "knowledge", state: "skipped" }, { leg: 1 }] };
+    const scope = {
+      searched: ["Wiki", 3],
+      coverage: [{ leg: "knowledge", state: "skipped" }, { leg: 1 }],
+      wrappedUp: true,
+      notChecked: [{ op: "memory.search", label: "Searching memories" }, { op: "x" }],
+    };
     saveConversation(
       conv("c1", [{ ...turn(0), scope } as unknown as Turn, { ...turn(1), scope: "x" } as unknown as Turn]),
     );
@@ -121,6 +126,8 @@ describe("stored conversations", () => {
     expect(back?.turns[0].scope).toEqual({
       searched: ["Wiki"],
       coverage: [{ leg: "knowledge", state: "skipped", reason: "" }],
+      wrappedUp: true,
+      notChecked: [{ op: "memory.search", label: "Searching memories" }],
     });
     expect(back?.turns[1]).not.toHaveProperty("scope");
   });

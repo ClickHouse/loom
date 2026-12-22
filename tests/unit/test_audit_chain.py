@@ -19,14 +19,14 @@ from typing import Any
 
 import pytest
 
-from server.core import audit_keys, secrets_at_rest
+from server.core import audit_keys
 from server.insights.app import audit_chain as chain_app
 from server.insights.domain import audit_chain as chain
 from server.insights.domain import audit_checkpoints as svc
 from server.settings import settings
 from tests.fixtures import signed_note
 from tests.unit import clickhouse_local
-from tests.unit._audit_key_table import REFRESH_S, SEALING, Table, audit_key_table
+from tests.unit._audit_key_table import REFRESH_S, SEALING, SEALING_FIRST, Table, audit_key_table
 from tests.unit.schema_ddl import column_names, columns
 
 H = 3600
@@ -526,10 +526,10 @@ def test_notes_verify_after_a_reseal_restore_and_a_rotation(
     before and after both, still checks under the key history."""
     first = _fresh(audit_keys.ensure())
     a = _fresh(chain_app.sign(_cp(T0), 1))
-    # the key resealed under a sealing root, and the signing root replaced, as a restore
-    # onto a deployment with new roots leaves it
+    # the key resealed under a new sealing root with the old one kept as previous, and the
+    # signing root replaced, as a restore onto a deployment with new roots leaves it
     monkeypatch.setattr(settings, "sealing_secret", SEALING)
-    secrets_at_rest.set_seal_target(True)
+    monkeypatch.setattr(settings, "sealing_secret_previous", SEALING_FIRST)
     assert _fresh(audit_keys.reseal(dry_run=False, ch=table)) == (1, [])
     monkeypatch.setattr(settings, "jwt_secret", "x" * 40)
     b = _fresh(chain_app.sign(_cp(T0 + timedelta(hours=1), prev=a.checkpoint_hash), 2))

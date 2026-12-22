@@ -115,20 +115,22 @@ async def test_a_copied_key_signs_and_clickhouse_keeps_none(admin: Any, ch: Any)
     assert not audit_keys.verify_note(note.replace("checkpoint 1", "checkpoint 2"), vkeys)
 
 
-async def test_a_reseal_moves_the_key_to_the_sealing_root_and_it_still_signs(
+async def test_a_reseal_moves_the_key_to_the_new_sealing_root_and_it_still_signs(
     admin: Any, ch: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, _ = ch
     kid = await _copied(ch)
     old_note = await audit_keys.sign_note(BODY)
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
     monkeypatch.setattr(settings, "sealing_secret", secrets.token_hex(32))
-    secrets_at_rest.set_seal_target(True)
     counts, lost = await secrets_cli.reseal_postgres(dry_run=False)
     assert counts["loom.audit_keys.sealed_private"] == 1
     assert "loom.audit_keys.sealed_private" not in lost
     sealed = (await _private(admin))[kid]
     assert secrets_at_rest.sealed_root("audit_key", sealed) == "sealing"
-    # The signing root replaced with no previous: the key opens under the sealing root.
+    # The previous root dropped and the signing root replaced: the key opens under the
+    # sealing root alone.
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     monkeypatch.setattr(settings, "jwt_secret", secrets.token_urlsafe(48))
     audit_keys._reset_for_tests()
     vkeys = [vkey for _, vkey in await audit_keys.public_keys()]

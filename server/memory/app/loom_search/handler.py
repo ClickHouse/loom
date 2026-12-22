@@ -7,6 +7,7 @@ from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Any
 
+from server.auth import reach
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
 from server.core.past_time import merged_coverage
@@ -110,6 +111,9 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         if version == parked.PAGE_VERSION_RECENT:
             page = await parked.search_query_recent_page(input, found)
             return page if page is not None else _page_expired(input)
+        if found[2].get("op"):
+            # Another op's cut parked it: its hits are that op's items, which only it serves.
+            return _page_expired(input)
         # The pages above run on their first call's stored arguments, which a setting
         # lowered since must not refuse; a memory page searches with this call's own.
         check_search_limits(
@@ -126,11 +130,12 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         live_legs = payload.pop(SERVED_LIVE_LEGS, ())
         pasts = payload.pop(SERVED_PAST, [])
         empty = not any(leg.hits for leg in cov.legs)
+        narrowed = reach.narrowed()
         if plan.instants is not None:
             past = merged_coverage(plan.instants, pasts, namespace=plan.namespace)
-            coverage = _at_a_time(cov, past, empty=empty, view=plan.view)
+            coverage = _at_a_time(cov, past, empty=empty, view=plan.view, narrowed=narrowed)
         else:
-            coverage = finish_coverage(cov, empty=empty, view=plan.view)
+            coverage = finish_coverage(cov, empty=empty, view=plan.view, narrowed=narrowed)
         if plan.named == ():
             # A named set the caller reads none of: nothing it asked for was searched.
             coverage = coverage.model_copy(update={"complete": False})
@@ -153,11 +158,15 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         return out
 
 
-def _at_a_time(cov: Coverage, past: Coverage, *, empty: bool, view: CoverageView) -> Coverage:
+def _at_a_time(
+    cov: Coverage, past: Coverage, *, empty: bool, view: CoverageView, narrowed: bool = False
+) -> Coverage:
     """The coverage of an answer at another time: its legs' block, finished as today's
     is, with the past-time fields of `past`, the merged block of its sections that read
     then; complete when both are, and `past`'s sentence first."""
-    legs = finish_coverage(cov, empty=empty, view=view, past_complete=past.complete)
+    legs = finish_coverage(
+        cov, empty=empty, view=view, past_complete=past.complete, narrowed=narrowed
+    )
     return legs.model_copy(
         update={
             "clock": past.clock,

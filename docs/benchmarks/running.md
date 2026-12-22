@@ -107,6 +107,7 @@ export LOOM_CLICKHOUSE_IMAGE=clickhouse/clickhouse-server@sha256:7175c09031a599d
 bash dev/ci_start_clickhouse.sh
 export LOOM_CH_HOST=127.0.0.1 LOOM_CH_PORT=18123 LOOM_CH_USER=loom LOOM_CH_PASSWORD=loomdev
 export LOOM_AUTH_REQUIRED=true LOOM_JWT_SECRET="$(openssl rand -hex 32)"
+export LOOM_SEALING_SECRET="$(openssl rand -hex 32)"
 export LOOM_EMBEDDING_MODEL=local:bge-small LOOM_EMBEDDING_DIM=384 LOOM_LLM_PROVIDER=fake
 export LOOM_LOCAL_EMBEDDING_MODEL_DIR="$PWD/.venv/models" LOOM_BACKGROUND_WORKERS=off
 export LOOM_INSTANCE_LABEL=iso:glossary LOOM_BUILD_COMMIT="$(git rev-parse HEAD)"

@@ -117,6 +117,15 @@ const USER = /[^/?#]*@/y;
 // the authority starts a host in brackets, read whole with the `:` it holds;
 // anywhere else it is a character of the run.
 const NO_PORT = /(?:\[[^\]/?#@]*\]|(?!\[)[^/?#@:]*):(?![0-9]*(?:[/?#]|$))[^@]*@/y;
+// What git reads the host of a remote by: a `/` ends it and square brackets
+// hold it. git percent-decodes a URL once first, so each is matched written
+// or percent-encoded.
+const HOST_MARK = /[/[\]]|%(?:2[fF]|5[bBdD])/;
+// The login the reduction drops from a URL after the user info the reader
+// cuts (`identityParts`), in two groups, each the empty text where the URL
+// holds none: a run with no `/` up to an `@`, then, after the slashes that
+// follow, the text up to the last `@` before the next `/`.
+const DROPPED_LOGIN = /((?:[^@/]+@)?)\/*((?:[^/]*@)?)/y;
 // The server's reduction of a reference to its parts (`remote_parts` in that
 // module), pattern for pattern, so one reference names one `host/owner/name`,
 // and one id, here and on the server.
@@ -192,23 +201,68 @@ function endAt(pattern, value, at) {
  *  scheme is read as given, the login of `user@host:path` included. A value
  *  of any length is read, in one pass: a server address is read here too. */
 export function withoutUserInfo(remoteUrl) {
-  const value = withoutTrailing(
-    String(remoteUrl || "")
+  const value = stripped(remoteUrl);
+  const scheme = endAt(SCHEME, value, 0);
+  if (scheme < 0) return value;
+  return value.slice(0, scheme) + value.slice(userInfoEnd(value, scheme));
+}
+
+/** A value without the characters that render as nothing, wherever they
+ *  stand, and without the white space around it: what `withoutUserInfo`
+ *  reads before it looks for a scheme. */
+export function stripped(value) {
+  return withoutTrailing(
+    String(value || "")
       .replace(INVISIBLE, "")
       .replace(LEADING_SPACE, ""),
     A_SPACE,
   );
-  const scheme = endAt(SCHEME, value, 0);
-  if (scheme < 0) return value;
+}
+
+/** Where the user info of the URL `value` ends, as `withoutUserInfo` cuts it:
+ *  `scheme`, the end of its scheme, for a URL that holds none. */
+function userInfoEnd(value, scheme) {
   // Each cut starts where the last one ended: the value is never rebuilt.
   let at = scheme;
   for (;;) {
     let cut = endAt(USER, value, at);
     if (cut < 0) cut = endAt(NO_PORT, value, at);
-    if (cut < 0) break;
+    if (cut < 0) return at;
     at = cut;
   }
-  return value.slice(0, scheme) + value.slice(at);
+}
+
+/** Whether the text before the host of a git remote holds a `/` or a square
+ *  bracket, written or percent-encoded (`HOST_MARK`), by the server's rule
+ *  (`host_in_login` in server/code/domain/index/remote.py). In a URL whose
+ *  scheme, after its remote-helper prefixes, is not `http` or `https` in any
+ *  letter case, that text is the user info `withoutUserInfo` cuts and the
+ *  login the reduction drops after it (`DROPPED_LOGIN`); in a value with no
+ *  scheme, the text up to the last `@` that stands before its first `/`.
+ *  Such a remote names no repository where it is read as the remote of a
+ *  checkout. tests/fixtures/repo_reference_rows.json holds this rule, the
+ *  server's and the Python SDK's to one section of remotes. */
+export function hostInLogin(remoteUrl) {
+  const value = stripped(remoteUrl);
+  const scheme = endAt(SCHEME, value, 0);
+  if (scheme < 0) {
+    const slash = value.indexOf("/");
+    const head = slash < 0 ? value : value.slice(0, slash);
+    return HOST_MARK.test(head.slice(0, Math.max(0, head.lastIndexOf("@"))));
+  }
+  const name = value
+    .slice(0, scheme - 3)
+    .split("::")
+    .pop()
+    .toLowerCase();
+  if (name === "http" || name === "https") return false;
+  const end = userInfoEnd(value, scheme);
+  DROPPED_LOGIN.lastIndex = end;
+  // Every part of the pattern may be empty, so it matches at any position.
+  const [, run, last] = DROPPED_LOGIN.exec(value);
+  // Each text ends with its `@`, so joined they hold no mark that none of
+  // them holds.
+  return HOST_MARK.test(value.slice(scheme, end) + run + last);
 }
 
 // The most characters of a repository reference the server takes

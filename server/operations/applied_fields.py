@@ -19,6 +19,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every row of the namespace, unfiltered, as though
     # each were about the document; it names the fields in `ignored_args`.
     "audit.list": {"document": "", "document_day": "", "document_source": ""},
+    # A server a release behind refuses a `page` call, which names no symbol, path, issue,
+    # fix or text, as it refuses any such bisect: it runs none.
+    "code.bisect_candidates": {"page": ""},
     # A read that asked for the reading order: an older server answers the stored order,
     # and names `order` in `ignored_args`.
     "code.review_brief": {"order": ""},
@@ -49,8 +52,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # `measures` in `ignored_args`.
     "cost.summary": {"measures": ""},
     # A server a release behind searches `namespace` alone, and names `namespaces` in
-    # `ignored_args`.
-    "decision.precedents": {"namespaces": ""},
+    # `ignored_args`. For a `page` it searches again and names `page` there: the answer is
+    # the first precedents again.
+    "decision.precedents": {"namespaces": "", "page": ""},
     # A server a release behind writes the decision without its depends_on edges, and
     # supersedes none of the decisions `supersedes` names.
     "decision.record": {"depends_on": "", "supersedes": ""},
@@ -299,6 +303,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind lists every author's links, as though each were the
     # caller's own, and names `own` in `ignored_args`; one that applied it answers `own`.
     "memory.export_evidence": {"own": "own"},
+    # A server a release behind searches again for a `page` and names it in
+    # `ignored_args`: the answer is the first examples again.
+    "memory.demonstrate": {"page": ""},
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
     # A server a release behind answers every hit, whatever its date, any one of `tags`
@@ -318,6 +325,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind lists the first ops again for a continuation's `cursor`,
     # and names it in `ignored_args`.
     "ops.capabilities": {"cursor": ""},
+    # A server a release behind matches again for a `page` and names it in
+    # `ignored_args`: the answer is the first matches again.
+    "procedure.match": {"page": ""},
     # A server a release behind lists every run of the namespaces read, as though each
     # were the pull request's, and lists no presence of other namespaces' runs; it names
     # `pr_number` and `my_repos` in `ignored_args`.

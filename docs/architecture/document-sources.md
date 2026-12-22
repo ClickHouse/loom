@@ -21,7 +21,7 @@ may get is its [source contract](source-contract.md).
 | A source holds 1 to 20 folders, projects, pages or databases, and no op changes its `config`.          | A source holds up to 300 items of mixed types, given as links or ids, and `knowledge.source.update` adds and removes them ([items](#items-and-links)).                                                          |
 | One shared credential per source, typed by an admin.                                                   | A shared credential, a person's own connected account, or a delegated service account that reads many people's drives ([credentials](#credentials)).                                                            |
 | Every reader of the namespace reads every synced document.                                             | A source's `access` is `namespace` or `mirrored`; a mirrored document is shown only to a reader the store says may read it ([access](#access-follows-the-source)).                                              |
-| A `linear` source reads project documents only.                                                        | Issues and comments are a later design of their own ([issues](#project-tracker-issues)).                                                                                                                        |
+| A `linear` source reads project documents only.                                                        | A `linear` source reads its teams' issues with comments, projects, project updates and, on a restricted namespace, customer requests ([tracker teams](#tracker-teams-and-workspaces)).                          |
 | A `recording` source reads meeting-store transcripts (`meet`) or cloud-recording transcripts (`zoom`). | Meeting notes and transcripts that the meeting store saves to the shared-folder store come in through a `gdrive` source; `recording` keeps `zoom` only ([meetings](#meetings-through-the-shared-folder-store)). |
 
 ## Any namespace
@@ -1043,14 +1043,15 @@ listing that stops part-way stays owed. The source that waited longest is claime
 first. `claim` answers `retry_after_s`, between 15 seconds and the sync interval, when
 nothing is due.
 
-| How the turn ended                                                        | `status`          | `reason` | Next turn                                                                                  |
-| ------------------------------------------------------------------------- | ----------------- | -------- | ------------------------------------------------------------------------------------------ |
-| `listing: complete`, no error                                             | `ok`              |          | After the interval                                                                         |
-| `listing: partial`, no error                                              | `importing`       |          | At once                                                                                    |
-| `reconnect_required`                                                      | `needs_reconnect` |          | After the row changes or `sync_now`                                                        |
-| `tool_not_allowed`, `server_off`, `mapping_changed`                       | `blocked`         | the code | After the row changes or `sync_now`                                                        |
-| `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | `failed`          | the code | After the interval doubled per failure, six hours at most; `sync_now` does not wait for it |
-| `access_revoked`                                                          | `revoked`         |          | Only after the source is assigned again                                                    |
+| How the turn ended                                                        | `status`            | `reason` | Next turn                                                                                  |
+| ------------------------------------------------------------------------- | ------------------- | -------- | ------------------------------------------------------------------------------------------ |
+| `listing: complete`, no error                                             | `ok`                |          | After the interval                                                                         |
+| `listing: partial`, no error                                              | `importing`         |          | At once                                                                                    |
+| `reconnect_required`                                                      | `needs_reconnect`   |          | After the row changes or `sync_now`                                                        |
+| `tool_not_allowed`, `server_off`, `mapping_changed`                       | `blocked`           | the code | After the row changes or `sync_now`                                                        |
+| `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | `failed`            | the code | After the interval doubled per failure, six hours at most; `sync_now` does not wait for it |
+| `access_revoked`                                                          | `revoked`           |          | Only after the source is assigned again                                                    |
+| `upstream_disabled`                                                       | `upstream_disabled` | the code | After the row changes or `sync_now`                                                        |
 
 A status that waits for a person is pinned to the row version it was decided on, so
 assigning the source again offers it once more. The documents a turn leaves out because
@@ -1489,11 +1490,11 @@ the new value.
 
 Each pass counts three things, which name no org, namespace or source:
 
-| Count             | Sources                                                                                                |
-| ----------------- | ------------------------------------------------------------------------------------------------------ |
-| `expired_silent`  | Expired by this pass while `ok`, `importing` or `failed`: their worker stopped.                        |
-| `expired_waiting` | Expired by this pass while `needs_reconnect`, `blocked`, `revoked` or paused: a person must act.       |
-| `silent_over_day` | Silent: still inside the bound, not paused, `ok` or `importing`, and not verified for more than a day. |
+| Count             | Sources                                                                                                               |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `expired_silent`  | Expired by this pass while `ok`, `importing` or `failed`: their worker stopped.                                       |
+| `expired_waiting` | Expired by this pass while `needs_reconnect`, `blocked`, `revoked`, `upstream_disabled` or paused: a person must act. |
+| `silent_over_day` | Silent: still inside the bound, not paused, `ok` or `importing`, and not verified for more than a day.                |
 
 "Silent" has one definition, `silent` in
 `server/knowledge/domain/source_worker_schedule.py`, which the pass and the source list
@@ -1756,6 +1757,8 @@ A source's items are its things to read, of mixed types:
 | `gdrive` | `filter`           | any of `name_contains`, `kinds`, `modified_after` (a date), and optionally `in` (a folder id) | the files that match, as a query the server builds                                                                                     |
 | `notion` | `page`, `database` | `id`                                                                                          | as today's `page_ids` and `database_ids`                                                                                               |
 | `linear` | `project`          | `id` or `slug_id`                                                                             | the project's documents, as today's `project_ids`                                                                                      |
+| `linear` | `team`             | `id` or `key`, optionally `include`                                                           | the team's issues and the data sets `include` names ([tracker teams](#tracker-teams-and-workspaces))                                   |
+| `linear` | `workspace`        | optionally `include`                                                                          | every team the credential sees, as a `team` item reads one                                                                             |
 
 Every id keeps today's alphabet check, since an id goes into a store query or a request
 path. A `filter` never takes a raw query string: each field has a pattern (a name
@@ -1765,7 +1768,8 @@ caller cannot widen a listing past what the fields say. `include` stays the sour
 file-kind filter.
 
 A source holds at most 300 items (a wire contract, not a setting; a `linear` or `notion`
-source keeps its 20 until its turn bounds what it lists), and at most
+source keeps its 20 until its turn bounds what it lists, and a `linear` source holds
+at most 100 teams or the one workspace), and at most
 `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` documents (default 500,000, with no upper bound).
 The bound counts the source's stored documents plus the new ones a turn writes. A turn
 over it (a listing grown past it, an item swap whose new files are listed before the old
@@ -1794,8 +1798,8 @@ room from one count of the source's documents. An incremental turn of a folder o
 (`store.sources.revisions_at`, the addresses sent as an external table), so a file that
 moved is written at its new address as a new file, and the next full listing retires its
 old copy, fetching the file once more when the old address sorts after the new one. The
-other kinds read every copy each turn: a `linear` turn lists every document and retires
-on every complete listing, a `notion` turn reads its copies before it lists, and a
+other kinds read every copy each turn: a `linear` turn of projects lists every document
+and retires on every complete listing, a `notion` turn reads its copies before it lists, and a
 mirrored, crawled or Slack turn reads every copy's list or day. The reads and the count
 are decision statements: they decide what is absent, the room left and what is
 unchanged. Each turn's statements carry `worker.<worker>.turn st_<id>` as their
@@ -3959,9 +3963,177 @@ Rejected: reading a private channel into a namespace that is not restricted, sin
 grant of the namespace would read it; a members list kept from the last turn on a failed
 read, since a member who left would keep reading.
 
+## A GitHub source
+
+A `github` source reads the issues of the repositories it names, through one
+installation of a GitHub App that the deployment's operator creates and installs:
+
+- **The installation.** The credential is the App's id (or client id), the installation's
+  id and the App's private key, as JSON (`kinds.github.parse_credential`; no refusal
+  echoes a value). Each turn and each probe mints an installation token with no body,
+  so the token holds every permission of the installation
+  (`github_issues.installation`). An installation that holds any permission other than a
+  read is refused, naming each one, and so is one without `issues: read` and
+  `metadata: read`: a source never holds a credential that could write. A permission
+  whose name has another shape is refused whatever its level, named
+  `unrecognised_permission`, since what it grants is unknown. An add or a rotate is
+  refused `CREDENTIAL_REFUSED` with reason `permission_refused` and `permissions`, a
+  check answers `reachable: false` with the refusal as its summary, and a turn fails
+  `credential_invalid`.
+- **Items.** A `repository` item names `owner` and `name`; its `id` is the two
+  lower-cased as `<owner>/<name>`, and a sent `id` must name the same repository in any
+  case, so `--item repository:o/r` names one. Its ignore lists (`ignore_labels`,
+  `ignore_issue_authors`, `ignore_comment_authors`; at most 50 entries of at most 256
+  characters each) are stored lower-cased, since GitHub compares labels and logins
+  without case. An issue with an ignored label or author is not written, and an ignored
+  commenter's comments are left out of the issue's copy. A change of a list changes every
+  issue's revision (`kinds.github.revision`: `updated_at`, then `#` and the first 8 hex
+  of the lists' SHA-256), and the turn, which records the digest of the lists by
+  repository (`ignore_digest`), then lists that repository whole, so each issue is
+  written again. An update that changes items asks for a plain sync, not a full one: an
+  added repository is listed from its first issue, and one whose lists changed is listed
+  whole, by the turn itself. The probe checks every repository: it reads the
+  installation's list as a turn does, three pages at most, since each waits for the one
+  before at GitHub's documented rate, and one those pages name is read. The others are
+  looked up together, as one request's checks, so the probe answers within its bound
+  however many there are: one GitHub answers to the token is read, a private one as the
+  installation's, since the token reads no other. One GitHub refuses (a 404, or a 403
+  that is no rate limit) or answers moved refuses an add `SOURCE_UNREACHABLE` with
+  reason `repository_unreadable`, naming each such repository in `repositories`; a check
+  answers `reachable: false`.
+- **Documents.** Each issue, pull requests left out, is one `issue_thread` document at
+  `github://<owner>/<repo>/issues/<number>`, titled `#<number> <title>` and linked to the
+  issue's page, with its comments as turns (`kinds.issues.compose_issue`). Its
+  `source_created_at` is the issue's own `created_at` and its revision its
+  `updated_at`, to the second. Its tags are `repository:<owner>/<repo>`,
+  `state:<open|closed>` and `label:<name>` for each label, beside the managed
+  `created:` and `author:` tags; `author_tags` covers issue threads while it is unset.
+  Comments are read only for an issue whose listing counts some, newest first in pages
+  of 100, until the bodies read reach the document's byte bound or after 50 pages;
+  the ones not read are counted as cut. A page of issues or comments over the client's
+  8 MiB bound is asked again in pages of 25, then 5 (`github_issues.PAGE_SIZES`), and
+  the listing's page after it in one of 100: only a page of 5 over it fails, the
+  comments' issue given up as `too_large` and the listing's repository `no_access` with
+  reason `too_large`. An issue's revision is its
+  `updated_at`, so an edit that does not move it, as a comment's own edit may not,
+  reaches the copy at the issue's next change.
+- **People.** Each author and commenter is a participant named by login and keyed by
+  GitHub's numeric user id as `id:<n>` (`store_kind: github`; the turn map's
+  `uid:github:id:<n>` speaker key), a form no login takes, so the key never matches a
+  login of digits, which the code plane's change history keys as `github:<login>`. A bot
+  or App account is marked non-human. The person preview does not match these keys yet
+  (`KindSpec.authors_unkeyed`): it answers a `github` source `no_author_ids`, and a
+  person's login given as a name finds their issues and comments by their turns' labels
+  when it holds at least three letters, the least a name may hold
+  (`person_hash.MIN_NAME_CHARS`); a shorter login finds none. Every write goes through
+  `native_write.write_native`, which runs the speaker suppression, so a person erasure's
+  keep-out leaves the turns of a person it names out of every later write
+  ([speaker erasure](speaker-erasure.md)).
+- **The listing.** Each repository is listed by `updated_at`, oldest first, from its
+  stamp (`since`, which GitHub reads inclusively). Each later page is a new listing from
+  one second before the newest `updated_at` the page before reached, the issues it names
+  again passed over: GitHub's `Link` next URL pages by offset, and an issue changed
+  between two requests moves to the end of the order, so the link would pass over the
+  issue after the page. The link, which must stay on the API host and the listing's
+  path, is followed only when a page reached no later change than the one before it, a
+  run of changes in one second longer than a page. The turn's document bound and the
+  pass's time bound are checked before each page, so a listing of unchanged issues,
+  which fetches nothing, stops at them too. After each page whose issues were all
+  handled, the stamp moves to that page's newest `updated_at` less
+  `source_sync.STAMP_SKEW_S`, never past the listing's start less the same margin and
+  never backward, so a turn either bound cuts resumes at the last whole page. Once an
+  issue of the listing waits (its comments could not be read, its write failed), the
+  stamp stays below that issue's `updated_at` over every later page, so the next listing
+  names it again, and the listing does not count as one that reached its end. A wait or
+  a held write recorded at a change time the listing passed without naming its issue is
+  dropped: the issue was deleted, transferred or can no longer be read, or it changed
+  and is named again at its new time. So is one of an issue that is ignored now, and one
+  of a repository that is no longer an item. A turn goes through the repositories in
+  turn order, starting after the last one the turn before began (`github_next`), so a
+  repository whose listing takes several turns does not hold back the ones after it; it
+  resumes from its own stamp when the rotation reaches it again. An unchanged issue
+  costs no request beyond its page.
+- **Full listings.** A listing by `since` names only issues changed after the stamp, so
+  an issue that did not change, such as one whose write a required suite held and has
+  since passed, or one given up before a full sync request, is reached by a full listing
+  alone. After its listing of changes, a repository is listed whole when its last full
+  listing is older than `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS`, a full sync
+  was asked for after it began, its ignore lists changed, or a held issue of it was
+  released. Once due it holds `phase: list` until it reaches its end, so a listing of
+  changes that waits on an issue, or a pass that cuts it, leaves it for a later turn; it
+  keeps its own cursor (`full_since`, moved as the stamp is) and its start
+  (`full_started_at`), which is what it records once it ends, and an unchanged issue
+  still costs no fetch. A full sync asked for after that start lists the repository again
+  from its first issue, since the pages before were read before the request. Each full
+  listing that starts after one completed gives the repository's given-up issues one more
+  try (`retry_granted_for`), so a failure that passed is not left in place until the
+  issue changes. A listing from no stamp, as a repository's first, is a full one once it
+  reaches its end, from its start (`first_listing_at`), however many turns it takes; a
+  full sync asked for after that start lists the repository whole after it. A complete,
+  `ok` turn that ends a repository's full listing, once every repository has had one,
+  reads the copies' fields for the card's examples (`TurnResult.listed_whole`), as a full
+  listing of another kind does.
+- **Per-repository state.** The sync state's `github_repositories` holds, by
+  repository, its id, status (`ok`, `no_access` or `rate_limited` here), reason, the
+  end of a rate limit's pause, the start of its last listing that reached its end
+  (`listed_at`, which `synced_at` reads for each copy), its stamp, its full listing's
+  cursor, phase and start (`full_started_at`) and the start of its last one that reached
+  its end (`full_listed_at`), the digest of its ignore lists, and
+  its stored copies; keys this build does not write are kept, and so is the entry of a
+  repository that is no longer an item. List and inspect serve it as the sync block's
+  `repositories`. A turn logs one line per repository with its counts and status, never
+  a title or a body.
+- **Copies the turn keeps.** A turn retires nothing: the copies of a repository removed
+  from the items, renamed, or no longer the installation's, and of an issue deleted,
+  transferred or ignored after it was written, stay searchable to the namespace's
+  readers. Removing the source retires its copies.
+- **Access.** A turn reads the installation's list of repositories only as far as it
+  names the source's: it stops once it named each of them, or once its pages left
+  outnumber the ones it has not named, each of which costs one lookup instead. A
+  repository the list names is read. One it does not name is looked up: it is read when
+  GitHub answers it to the token, as public or, with the attestation, private. A
+  repository the turn cannot read, or whose listing fails, is `no_access` with a reason
+  (`http_<status>` for GitHub's answer, `unreachable`, `too_large`, `bad_answer` for an
+  answer that could not be read, or `private_unattested`): it keeps its stamp and
+  copies, the others are read, and the turn fails naming it
+  (`no_access: <owner>/<name>`). A later turn that reads it shows it `ok` again,
+  even while one of its issues waits.
+- **Rate limits.** Each request draws from the upstream budget by class (`rest`,
+  `graphql`, `token`) before it is sent. A 403 or 429 that GitHub marks as a rate limit
+  (no requests left, `retry-after`, or a message naming the limit, which
+  `github.rate_limit_answer` reads for the code plane's client too), or a GraphQL
+  `RATE_LIMITED` error, is observed as a 429 with `retry-after`, so the budget pauses,
+  and ends the turn `rate_limited`.
+- **Private repositories.** A private repository's audience is its collaborators, which a
+  namespace's readers are not, so it is read only on a person's statement that they are
+  its intended audience: the person-only kind option `private_repositories_attested`. An
+  add whose probe finds a private repository, or an update that adds or changes one the
+  stored attestation does not cover, without the option sent in that call, is refused
+  `BAD_CONFIG` with reason `private_not_attested`, naming each in `repositories`: an
+  attestation covers the repositories it was given for, never a later one. A dry run
+  answers each repository's `private` instead. A probe's sample is the issues among the
+  five issues and pull requests changed last of the first repository a turn would read,
+  public or covered by the attestation stored or given in the call, so neither a dry run
+  nor a check shows a title of a private repository no attestation covers. One given on
+  update covers every repository the source then holds, all of which are probed for it,
+  and that probe is the answer's; another change of the source while it runs makes the
+  update answer 503 `OVERLOADED`, to be retried, so a stored attestation never leaves out
+  a private repository the source held when it was stored. The source stores when it was
+  given, GitHub's ids of the private repositories it covered, and their SHA-256
+  (`kinds.github.attestation`, over each one's id and name); the add's or update's audit
+  row holds the same hash, and an entry answers the option as `true`. MCP refuses the
+  option and names the CLI. A turn reads a private repository only while the stored
+  attestation covers its id, so one that turned private, or was made again under its
+  name, after the attestation is `no_access` with reason `private_unattested` until a
+  person attests again.
+
+The code plane's own GitHub items (`loom.code_gh_items`) are unaffected: the two read
+the same API for different planes and share no table.
+
 ## Native kinds
 
-Each kind Loom reads itself (`gdrive`, `linear`, `notion`, `recording`, `slack`)
+Each kind Loom reads itself (`gdrive`, `github`, `linear`, `notion`, `recording`,
+`slack`)
 declares a spec, `KindSpec` in `server/knowledge/domain/kinds/`, one module per kind,
 gathered in `kinds.SPECS`. It is pure data and functions, with no I/O:
 
@@ -3970,7 +4142,7 @@ gathered in `kinds.SPECS`. It is pure data and functions, with no I/O:
 - its options (`OptionSpec`: the key, its default, its parser, whether only a person may
   send it, the migration that admits it and how an entry answers it);
 - the document item types `author_tags` covers while it is unset, which is none for
-  every kind;
+  every kind but `github`, whose issue threads it covers;
 - its terms ceiling (`source_contract.Terms`: every copy, or copies for a bounded number
   of days, which `modes.terms_ceiling` reads as a rung);
 - its capability words ([source contract](source-contract.md)), each `Y`, `P`, `N` or
@@ -3982,10 +4154,12 @@ gathered in `kinds.SPECS`. It is pure data and functions, with no I/O:
   bound; none for `recording`), and the deletion and permission bounds it declares
   (no permission bound where copies are shown to the whole namespace);
 - the typed origin locator of a document (`document_id`): `{file_id}`, `{page_id}`,
-  `{id}`, `{instance_id, meeting_id}` or `{team, channel, thread_ts | day}`;
+  `{id}`, `{instance_id, meeting_id}`, `{team, channel, thread_ts | day}` or
+  `{owner, repo, number}`;
 - when a copy was last confirmed current (`synced_at`): for `slack`, the channel's last
   recent listing for an item that listing reads again, else the channel's last finished
-  walk; for every other kind, the end of the source's last turn that completed without
+  walk; for `github`, the start of the repository's last listing that reached its end;
+  for every other kind, the end of the source's last turn that completed without
   an error (`last_complete_at` in the sync state's detail).
 
 **What a write stamps.** `source_sync.write_document` stamps `source_created_at`,
@@ -4068,6 +4242,7 @@ the built-in table `source_rules.STAGE`:
 | `gdrive`    | not taken | not taken   | write        | not taken              |
 | `notion`    | not taken | not taken   | write        | not taken              |
 | `linear`    | not taken | not taken   | write        | not taken              |
+| `github`    | not taken | not taken   | not taken    | not taken              |
 
 A rule checked at the listing keeps an item out before its fetch, as every other rule
 does. One checked at write is decided in `source_sync.write_document`, after the fetch
@@ -4120,25 +4295,142 @@ or a filter's `kinds`, `GDRIVE_FORMATS_MIGRATION`), and each sent option
 runs it ([rolling upgrades](rolling-upgrades.md), rules 518 and 526). The shared, crawl
 and connected `add` and `update` paths all ask it before they write.
 
-## Project-tracker issues
+## Tracker teams and workspaces
 
-Feeding a project tracker's issues and comments into the tracker plane is a design of
-its own, written in the pull request that builds it, after the items and access pull
-requests. That design has to answer what this page found:
+A `linear` source reads either projects' documents (its `project` items, as above) or a
+tracker's teams: `team` items, at most 100, or the one `workspace` item, which reads
+every team the credential sees. One source never holds both forms, nor a workspace
+beside teams. Team and workspace items need a shared source: a connected account reads
+projects only. The turn is `source_sync_linear_teams`.
 
-- The tracker plane reads a team's records live and copies none ([tracker
-  plane](../features/tracker/overview.md)); issues with no team database would be kept
-  by Loom, in its own tables, under the erasure census.
-- The plane's statements filter by `repos` (and, in a standard namespace, by
-  `is_private = 0`), never by org or namespace, so a Loom-kept table needs an (org,
-  tracker namespace) predicate on every read.
-- A source serves only with `github_issues`, `github_prs` and `edges` ([record
-  contract](../features/tracker/record-contract.md)); the contract's `source_id` names a
-  repository; and each tracker namespace and source belongs to one org.
-- An issue of a private team, or read through a person's connected account, is private
-  (`is_private = 1`). The contract derives an item's id from `source_id`, which changes
-  when an issue moves to another team; the design changes the contract to take the
-  issue's own UUID, so a moved issue keeps its item.
+- **Items.** A `team` item names the team's `id`, or its `key` (`ENG`), which the add
+  or update resolves to the one team the credential sees under it, refusing
+  `SOURCE_UNREACHABLE` for none. Each item's `include` names its data sets: `issues`,
+  `projects`, `project_updates`, `documents` and `customer_requests`; without one it
+  reads every set but customer requests (`LINEAR_DEFAULT_INCLUDE`). A source's
+  data sets are its items' own, so a top-level `include` is refused `BAD_CONFIG` with
+  reason `include`, and a team sent again with other data sets replaces the held item.
+  `include` on an entry answers the union of the items' sets.
+- **Customer requests** carry what a customer asked for, so they are read only on a
+  restricted namespace: an add or update that names them elsewhere is refused
+  `BAD_CONFIG` with reason `namespace_not_restricted`, and one whose namespace
+  classification cannot be read answers 503. A turn reads the classification again
+  before it asks the tracker anything: once the namespace is no longer restricted it
+  reads no customer request and hands their copies to the privacy removal, even when
+  the tracker or the pass's bound ends the turn early, and a turn that cannot read it
+  reads none and keeps what it holds.
+- **Documents.** Each issue is one `issue_thread` document at
+  `linear://<organization>/issue/<id>`, titled `<identifier> <title>`, linked to its
+  page, with its comments as turns (`kinds.issues.compose_issue`), each author a
+  participant keyed by the tracker's user id (`uid:linear:<id>`, an integration marked
+  non-human). Its tags are `team:`, `project:`, `state:`, `label:` and `priority:`. A
+  project, a project update and a customer request are plain documents at
+  `linear://<organization>/project/<id>`, `project-update/<id>` and
+  `customer-request/<id>`; a project document lives at its own link, as a project item's
+  do. An address names the organization and the node, never the team, so an issue moved
+  between the source's teams keeps its copy. Each copy records its team (or data set) in
+  `source_container`, by which a turn counts and finds a team's copies, and an issue's
+  live comment count in `source_comment_count`; `list` and `inspect` answer the team
+  entries of the sync state, not these keys. Every write goes through
+  `native_write.write_native`, so speaker suppression and keep-out apply.
+- **Streams.** Issues are read newest change first. A team whose issues were never read
+  whole has its own stream from the start; once that stream ends with nothing waiting,
+  the team joins the source's shared stream, which reads every such team's changes since
+  the oldest stamp among them. Before its issues, a stream reads the comments changed
+  since its comment stamp, since a comment's change need not move its issue's time: each
+  page of comments has the issues it names read again by id, and an issue's revision is
+  the later of the two times. A comment or issue stream stopped by the pass's bound, a
+  rate limit or a refused credential keeps the cursor of the page it was reading, and
+  its stamp moves only once its last page was handled with nothing waiting, to the
+  newest change its first page showed, never past the read's start less
+  `source_sync.STAMP_SKEW_S`. An unchanged issue costs no request beyond its page. Each
+  other data set has a stream of its own, over the visible teams whose items name it,
+  started again from the beginning when that set of teams changes. A full turn reads
+  every copy of the source; an incremental one reads the copies of each page it reaches
+  and counts the rest by team and data set.
+- **Moves.** An issue moved out of the teams the source reads leaves their streams, so
+  before them each turn reads the moves stream: the issues changed since its stamp in
+  every other team, by id, time and team alone. The copy of one now in a private team
+  the key's account sees goes to the privacy removal within the turn; one moved into a
+  public team the source does not read is retired at the next full listing. The stream
+  shows only issues the key can open, so one moved into a team the key cannot open is
+  the next full listing's, whose lookup no longer finds it. A new moves stream starts at
+  the turn's time, and the full listing finds what moved before it.
+- **The full listing.** A full turn (`source_sync.full_due`, or a full sync request)
+  lists every id of each team read whole and of each data set the turn read, the team
+  listed longest ago first while the pass lasts. Each team or data set listed whole is
+  settled before the next is listed, and its listing time moves only then, so a listing
+  the pass cuts settles what it reached and starts the next turn at the teams it did not.
+  `source_sync.retire_absent` retires a copy only when its team's or data set's whole
+  listing lacks it and a lookup finds it gone: an issue trashed or in a public team the
+  source does not read, a project, project update, document or customer request that the
+  teams reading its data set no longer reach, or trashed; an archived item stays, marked
+  archived, and a trashed one is never written. An issue the lookup finds in a private
+  team goes to the privacy removal, not retired, and so does one the lookup does not
+  find: a tracker answers so for an issue moved into a team the key cannot open as for a
+  deleted one, which loses nothing by it, and no restorable record is left of what may
+  now be private. A data set's lookups read ids and states alone. A listed id with no
+  copy, or changed after its copy, is fetched again. A lookup by id reads its answer to
+  the last page before anything is decided from it.
+- **Private teams.** A team whose visibility is anything but public is withheld: its
+  issues are never read, and the copies it held while it was public go to the privacy
+  removal (cause `channel_change`), 500 a turn from a page of 1,000 addresses, unheld
+  ones first, a held one deferred until the release leg removes it (`tracker_release`).
+  A page whose every copy is deferred moves the next turn to the next page, and the one
+  past the last starts over at the first, so copies a hold keeps cost one page a turn. A
+  team known private stays so for its copies until none is left, though the key's
+  account loses sight of it or an admin removes its item. The turn it turns private,
+  each copy of the other data sets its item names is looked up by id within the public
+  teams that still read the set, and one none of them reaches goes to the privacy
+  removal the same way, so a project only the team reached leaves search with its
+  issues, not at the next full listing; that turn reads every copy of those data sets
+  once, and asks the tracker for their ids and states alone. Customer requests are
+  looked up only on a turn that reads them: one that cannot read the classification
+  leaves them to a later turn. A team the credential no longer lists has one of its
+  issues asked for each turn: a tracker lists only the teams whose issues the key's
+  account can open, so a team that turned private to accounts the key's is not among
+  drops out of the listing, as a deleted one does. When the key sees none of its issues
+  it is taken as private, failing closed, and its copies go to the privacy removal. One
+  whose issues the key still sees is `not_visible`: at a full listing each of its copies
+  is looked up, and one found gone is retired as above. A team or data set the source no
+  longer reads has its copies retired with a restorable removal record, a page of 1,000
+  addresses a turn, which moves on as above, unless a hold covers them.
+- **Per-team state.** The sync state's `linear_teams` holds each team's key, name,
+  status (`ok`, `archived`, `private_withheld` or `not_visible`), whether it is private,
+  its withheld issue count and its copies; `linear_streams`, `linear_sets` and
+  `linear_moves` hold the streams' stamps and cursors, and `linear_removals` the page
+  each removal reads next. `list` and `inspect` answer `teams` (at most 500, in name
+  order) and `teams_total`: a public team to every caller shown the source's items, a
+  private one in full to a platform admin, by its name and withheld count to an
+  administrator of the namespace, and to no one else, whose `items` leave out its team
+  item too. A turn logs counts only.
+- **The probe.** An add or check refuses a team the credential does not see, samples
+  one page of issues over the public teams, and answers how many private teams it
+  withholds.
+- **The credential.** A read-only API key, sent as it is, or an app's client credentials:
+  a JSON object of exactly `client_id` and `client_secret`, each 1 to 256 printable ASCII
+  characters with no space, the id with no colon (`linear.client_credentials`). For
+  those, every request the client sends for a source (its turns, probes, push setup and
+  live reads) carries `Bearer` and a token minted with the client-credentials grant and
+  the `read` scope (`linear.app_token`); a token granted anything but `read` alone is
+  refused, at every mint. The token endpoint draws nothing from the upstream budget and
+  follows no redirect. The token lives in the process's memory alone (the
+  `linear.app_tokens` cache), keyed by the org of the request's draw scope and a SHA-256
+  of the credentials, so two orgs never share one and a rotated secret mints anew. It is
+  kept until a day before it expires, or for half its life when that is under two days,
+  and for an hour when the answer states none. Concurrent first requests join one mint,
+  and a token the tracker refuses is dropped, so the next request mints again. A JSON
+  credential that is no app's is refused before any request, and the operator's feed,
+  which draws in no scope, mints nothing. The token never reaches the sync state, a log
+  record or an error text; the sealed credential is the client id and secret.
+- **Push.** The tracker's issue and comment deliveries, which a project source ignores,
+  request a sync of a source of teams.
+- **The fleet gate.** Team and workspace items, and an item with `include`, need
+  migration 346 on every live process (`LINEAR_ISSUES_MIGRATION`, [rolling
+  upgrades](rolling-upgrades.md), rule 659). An add or rotation that sends app client
+  credentials needs migration 348 (`LINEAR_APP_CREDENTIAL_MIGRATION`, rule 661), read by
+  `source_gates.credential_gate`, since `gate_of` takes no credential and an update sends
+  none.
 
 ## Surfaces
 
@@ -4455,6 +4747,10 @@ statements and census keys against these, and its tests pin each one:
   clock keeps running. The status `credential_revoked` needs no gate: an older build
   counts it as failing, shows its default badge, and counts the turn as failed rather
   than refused.
+- **A GitHub source waits for N everywhere.** `add` and `update` of a `github` source
+  answer 503 `OVERLOADED` until every live process runs `345_github_source_gate.sql`
+  (`GITHUB_SOURCE_MIGRATION`, rule 657 of [rolling upgrades](rolling-upgrades.md)): an
+  older build lists a kind it does not know and would drop its items on an update.
 - **New Drive file kinds and comments wait for N everywhere.** An `add` or `update` that
   names `sheets`, `xlsx`, `md`, `txt`, `csv` or `html`, or sends `include_comments`,
   answers 503 `OVERLOADED` until every live process runs `291_gdrive_formats_gate.sql`
@@ -4653,6 +4949,9 @@ The redirect URI to register with each store is
 - `server/knowledge/app/source_access.py`: the permission check and the mirror legs.
 - `server/knowledge/app/connection_routes.py`: the browser consent routes.
 - `server/clients/gdrive.py`, `notion.py`, `linear.py`, `recording.py`: the stores.
+- `server/clients/github_issues.py`, `server/knowledge/app/source_sync_github.py` and
+  `server/knowledge/domain/kinds/github.py`: a GitHub source's client, turn and kind.
+- `server/knowledge/app/native_write.py`: the write a native kind's document takes.
 - `server/clients/connected_oauth.py` (`OAuthClient`): fixed-provider consent, code
   exchange, refresh, account metadata and revocation requests. Calls share the caller's
   deadline, cap response bodies, refuse redirects and never retry. The caller consumes

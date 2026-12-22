@@ -179,16 +179,16 @@ record, the audit row and every later record hold hashes alone.
 
 Each namespace's `unchecked` lines name a source and a count, per reason:
 
-| Reason                      | Means                                                                                                                                                                                                       |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `no_participant_emails`     | Transcripts whose participant list holds no email: an email cannot find the person there. The hint says when the app lacks the participants scope.                                                          |
-| `no_participants_stored`    | Transcripts with no participant list at all: no map yet, none kept, or a Zoom app without the participants scope, which the hint names.                                                                     |
-| `names_only`                | Meet exports, which carry names only.                                                                                                                                                                       |
-| `slack_email_scope_missing` | Slack documents of a workspace whose token may not read emails.                                                                                                                                             |
-| `slack_unreachable`         | Slack documents of a workspace that did not answer.                                                                                                                                                         |
-| `directory_unreadable`      | A chat source whose workspace's member names could not be read (a refused or failed call, the deadline, or no workspace answered for its token), where the block matched a member id it may hold; no count. |
-| `no_author_ids`             | A source whose items name their authors by an account its maps do not key (`KindSpec.authors_unkeyed`), or a repository whose change history is read from elsewhere: no email or id finds them; no count.   |
-| `edits_unattributed`        | Documents that hold only the person's edits of passages others created: the source credits each edit to the passage's author, so the erasure leaves them.                                                   |
+| Reason                      | Means                                                                                                                                                                                                            |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no_participant_emails`     | Transcripts whose participant list holds no email: an email cannot find the person there. The hint says when the app lacks the participants scope.                                                               |
+| `no_participants_stored`    | Transcripts with no participant list at all: no map yet, none kept, or a Zoom app without the participants scope, which the hint names.                                                                          |
+| `names_only`                | Meet exports, which carry names only.                                                                                                                                                                            |
+| `slack_email_scope_missing` | Slack documents of a workspace whose token may not read emails.                                                                                                                                                  |
+| `slack_unreachable`         | Slack documents of a workspace that did not answer.                                                                                                                                                              |
+| `directory_unreadable`      | A chat source whose workspace's member names could not be read (a refused or failed call, the deadline, or no workspace answered for its token), where the block matched a member id it may hold; no count.      |
+| `no_author_ids`             | A source whose items name their authors by an account the preview does not match (`KindSpec.authors_unkeyed`), or a repository whose change history is read from elsewhere: no email or id finds them; no count. |
+| `edits_unattributed`        | Documents that hold only the person's edits of passages others created: the source credits each edit to the passage's author, so the erasure leaves them.                                                        |
 
 When nothing matched and something could not be checked (an unchecked line, a namespace
 left unsearched, or a mirror line whose count the caller may not see), `leads_with_unchecked`
@@ -639,10 +639,24 @@ the speaker request's emails, chat member ids and names alone.
   kinds whose builders set it (`Participant.upstream_id`). An entry matches the key's
   hash, and the participant's turns are removed as for an email match (basis `uid`,
   between `email` and `slack_id`). The kind is stored with the participant in
-  `loom.discussion_turns`.
+  `loom.discussion_turns`. A `github` source's issue maps set `github` with GitHub's
+  numeric user id as `id:<n>` for the issue's author and each commenter
+  (`uid:github:id:<n>`). The change history below keys the same kind by login
+  (`github:<login>`), and no login holds a `:`, so a login made of digits never matches
+  another person's numeric id. A `linear` source of teams sets `linear` with the
+  tracker's user id for an issue's author and each commenter (`uid:linear:<id>`). The
+  preview does not match these keys yet: both kinds are `authors_unkeyed`, so a `github`
+  or `linear` source is answered `no_author_ids`. The person's login given as a name
+  finds their GitHub issues and comments by their turns' labels when it holds at least
+  three letters (`person_hash.MIN_NAME_CHARS`, the least a name may hold); a shorter login
+  finds none. Every write of a `github` or `linear` document goes through
+  `native_write.write_native`, which runs the speaker suppression first, so a commenter
+  an entry matches is left out of every later write and an author it matches leaves no
+  `source_author` or `author:` tag.
 - **The content test** (`server/erasure/domain/keep_out.py`). A form is an email, a login
   and its `@` mention, a chat member id's mention, raw mention and display names, a
-  numeric account id's raw mention, or a name of up to five words; each is stored as
+  numeric account id's raw mention (an upstream id holding a `:`, as `github:id:<n>`,
+  gives none), or a name of up to five words; each is stored as
   `person_hash(org, 'form', f)` (a name as its word-run hash), never in clear. A write
   asks which entries erased the document at its address whole: a sync write
   (`write_document`) asks the suppressor its turn applies, a transcript upload and a
@@ -746,6 +760,13 @@ hold defers, or that still holds the person stays waiting. When the entry is gon
 namespace erasure removed it with the namespace's documents), the runner rewrites
 nothing and still purges the keys its rows name, which may lie in other namespaces of the
 entry's reach.
+
+The purges of the saga and of the release runner delete an original or extraction
+artifact only where no stored version of a document under an active hold names it
+([older versions and originals](legal-holds.md#older-versions-and-originals)). The
+runner's purge of a released document deletes the originals its versions name, unless
+something still needs them (a live document, an open upload or an open job) or a document
+another active hold keeps names them.
 
 A purge confirms a key only once its rows are gone, and the history and entity mutations
 it sends are not waited for, so a decision with history takes two or three purge calls:

@@ -47,8 +47,9 @@ class Identifiers:
     """A person's identifiers as stored texts write them."""
 
     emails: Sequence[str] = ()
-    # Upstream ids, each `<kind>:<id>`: a login, or a numeric id that a text writes only
-    # as an account mention.
+    # Upstream ids, each `<kind>:<id>`: a login, a numeric id that a text writes only as
+    # an account mention, or an id that holds a `:` (GitHub's `id:<n>`), which no text
+    # writes.
     upstream_ids: Sequence[str] = ()
     # A chat member id -> the display names its mentions render as.
     member_ids: Mapping[str, Sequence[str]] = field(default_factory=dict)
@@ -59,6 +60,8 @@ def _split(identifiers: Identifiers, names: Sequence[str]) -> tuple[list[str], l
     forms = [e.strip() for e in identifiers.emails]
     for uid in identifiers.upstream_ids:
         ident = uid.partition(":")[2].strip()
+        if ":" in ident:
+            continue  # no login holds a `:`, and no text names an account by such an id
         forms += [f"<@{ident}>"] if ident.isdigit() else [ident, f"@{ident}"]
     for member, display in identifiers.member_ids.items():
         forms += [f"@{d}" for d in display] + [f"@{member}", f"<@{member}>"]
@@ -77,7 +80,8 @@ def forms_of(identifiers: Identifiers, names: Sequence[str]) -> tuple[str, ...]:
     """Every form a search for the person reads, each once, emails then ids then names: an
     email or login as written; a chat member id as `@` and each display name, `@` and the
     id, and its raw mention; a numeric upstream id only as its raw mention, since the bare
-    number names no account in a text; each name given."""
+    number names no account in a text, and one whose id holds a `:` not at all; each name
+    given."""
     forms, given = _split(identifiers, names)
     return (*forms, *given)
 

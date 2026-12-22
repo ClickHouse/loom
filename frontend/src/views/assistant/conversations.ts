@@ -181,7 +181,9 @@ export function cutOffTurn(t: Turn): Turn {
 function storedScope(t: Turn): Turn {
   if (t.scope === undefined) return t;
   const { scope, ...rest } = t;
-  return isRecord(scope) ? { ...rest, scope: scopeOf(scope.searched, scope.coverage) } : rest;
+  return isRecord(scope)
+    ? { ...rest, scope: scopeOf(scope.searched, scope.coverage, scope.wrappedUp, scope.notChecked) }
+    : rest;
 }
 
 /** A stored turn with its coverage read as an answer's is: one this dashboard cannot read

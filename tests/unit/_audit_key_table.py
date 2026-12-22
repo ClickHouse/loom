@@ -17,6 +17,7 @@ from server.core import ch as ch_module
 from server.settings import settings
 
 SIGNING = "j" * 40
+SEALING_FIRST = "f" * 40
 SEALING = "s" * 40
 REFRESH_S = 30
 
@@ -69,7 +70,8 @@ class Table:
 
 def audit_key_table(monkeypatch: pytest.MonkeyPatch) -> Iterator[Table]:
     """The fake table as every process's client, an in-memory cluster lease, the signing
-    root alone, and no cached read: the body of each test module's `table` fixture."""
+    root and one sealing root, and no cached read: the body of each test module's `table`
+    fixture."""
     store = Table()
     held: set[str] = set()
 
@@ -90,8 +92,8 @@ def audit_key_table(monkeypatch: pytest.MonkeyPatch) -> Iterator[Table]:
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     monkeypatch.setattr(settings, "jwt_keyring_refresh_seconds", REFRESH_S)
     monkeypatch.setattr(settings, "jwt_secret", SIGNING)
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
-    for name in ("sealing_secret", "sealing_secret_previous", "sealing_kms_key"):
+    monkeypatch.setattr(settings, "sealing_secret", SEALING_FIRST)
+    for name in ("sealing_secret_previous", "sealing_kms_key"):
         monkeypatch.setattr(settings, name, "")
     secrets_at_rest._reset_for_tests()
     audit_keys._reset_for_tests()
