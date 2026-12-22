@@ -47,11 +47,8 @@ from server.transport.mcp_schemas import (
     listing_hash,
     set_tool_loading,
 )
-from tests.unit.loom_op_marks import (
-    assert_marked_once_outside_parentheses,
-    listed_tools,
-    marked,
-)
+from tests.unit.loom_op_marks import assert_marked_once_outside_parentheses, marked
+from tests.unit.mcp_listing import listed_tools
 
 OPS = {op.name: op for op in ALL_OPERATIONS}
 TOOL_TO_OP = {op.mcp_tool_name: op.name for op in ALL_OPERATIONS}

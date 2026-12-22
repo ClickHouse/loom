@@ -4,8 +4,9 @@ offers.
 Each example is a marker `<!-- example: tool=<tool> toolset=<toolset> [hidden=a,b] -->`
 followed by a ```json block of the call's arguments. Every argument is an option the
 tool lists on that toolset, or a hidden one the marker names, and every name in `hidden=`
-is on the tool's hidden list. A page with no marker fails, so the check cannot pass on
-nothing.
+is on the tool's hidden list. The call validates against the listed schema and against
+the op's own input model, which checks a hidden option's value too. A page with no marker
+fails, so the check cannot pass on nothing.
 """
 
 from __future__ import annotations
@@ -20,7 +21,8 @@ import pytest
 
 from server.core.paths import REPO_ROOT
 from server.transport.mcp_context import CONTEXT_HIDDEN
-from tests.unit.loom_op_marks import listed_tools
+from server.transport.mcp_op import TOOLS_BY_NAME
+from tests.unit.mcp_listing import listed_tools
 
 PAGES = (
     "docs/reference/mcp.md",
@@ -68,3 +70,7 @@ def test_each_documented_example_takes_listed_or_hidden_options(page: str) -> No
         assert unlisted <= hidden, (*where, sorted(unlisted - hidden))
         assert not hidden & set(schema["properties"]), (*where, "a listed option marked hidden")
         jsonschema.validate(arguments, schema)
+        # The listed schema has no property for a hidden option: the op's model types it.
+        TOOLS_BY_NAME[tool].input_model.model_validate(
+            {"org": "acme", "namespace": "team", **arguments}
+        )

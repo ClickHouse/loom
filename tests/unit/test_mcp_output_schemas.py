@@ -24,7 +24,7 @@ from server.memory.app.loom_search import handler as handler_mod
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport.mcp_op import LOOM_OP_TOOL_NAME
 from server.transport.mcp_schemas import structured_output_schema
-from tests.unit.loom_op_marks import listed_tools
+from tests.unit.mcp_listing import listed_tools
 from tests.unit.test_loom_search_mcp_render import _make_harness, _principal
 from tests.unit.test_mcp_search_reply_budget import _answer
 

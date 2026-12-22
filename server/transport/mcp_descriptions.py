@@ -3085,16 +3085,11 @@ def every_tag_to_document_search(text: str) -> str:
     )
 
 
-# The typed tools' texts on a listing with a `context` part, by op, in one form: WHAT,
-# WHEN, WHEN NOT, RETURNS, LIMITS, EXAMPLE. WHAT and WHEN fit in the 280 characters the
-# compact and plugin profiles keep, so the purpose and the empty-result sentence survive
-# there; `knowledge.get`'s leave room for its rule to point at a coverage summary as the
-# search's does (`EMPTY_RESULT_RULE` beside `FOUND_FALSE`, 52 more characters). The
-# search's RETURNS line carries `READ_BY_ADDRESS`, which the lean pass of a hit's `next`
-# relies on. The LIMITS line's placeholders (`{top_k_max}`, `{items_max}`) are replaced
-# with the live bounds: an agent reads the number, never a setting's name. No text
-# names a namespace, source, org, date or count of the caller's, so the listing stays
-# the same bytes for every caller.
+# The typed tools' texts on a listing with a `context` part, by op: WHAT, WHEN, WHEN NOT,
+# RETURNS, LIMITS and EXAMPLE, one line each. WHAT and WHEN fit in the 280 characters the
+# compact and plugin profiles keep, so the purpose and the empty-result rule survive
+# there. The LIMITS placeholders (`{top_k_max}`, `{items_max}`) are filled from the live
+# bounds. No text names a value of the caller's, so every caller reads the same listing.
 CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
     "search.query": (
         "WHAT: Search the team's memory, documents, past conversations, issues and source "

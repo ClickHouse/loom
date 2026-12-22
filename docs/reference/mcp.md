@@ -941,7 +941,8 @@ first 280 characters, then the empty-result sentence. It names no write op.
 `<!-- example: tool=<tool> toolset=<toolset> -->` on this page, in
 [unified search](../features/unified-search.md) and in
 [the read envelope](read-envelope.md) against the listing: each argument is a listed
-option of the tool, or a hidden one the marker names in `hidden=`.
+option of the tool, or a hidden one the marker names in `hidden=`, and the call is one
+the tool's op takes, hidden option values included.
 
 A search of the documents alone, each hit holding the exact text `ERR_QUOTA`:
 

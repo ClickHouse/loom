@@ -21,7 +21,6 @@ from typing import Any, cast
 import jsonschema
 import pytest
 
-from server.auth.context import current_auth_var
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_CONTEXT_OPS, curated_roster
@@ -39,9 +38,8 @@ from server.transport.mcp_descriptions import (
     READ_BY_ADDRESS,
 )
 from server.transport.mcp_schemas import COMPACT_DESCRIPTION_MAX_CHARS, SCHEMA_PROFILES
-from tests.unit.ch_fake import RecordingCH
-from tests.unit.loom_op_marks import listed_tools
-from tests.unit.principals import principal
+from tests.unit.mcp_listing import listed_tools
+from tests.unit.principals import acting_as, principal
 
 _LINES = ("WHAT", "WHEN", "WHEN NOT", "RETURNS", "LIMITS", "EXAMPLE")
 _TYPED = ("loom_search", "loom_fetch")
@@ -207,22 +205,13 @@ def test_link_filters_have_one_spelling(toolset: str, profile: str | None) -> No
 
 
 def test_no_description_names_a_caller_value(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Two orgs and two namespaces read one listing, which names none of them, holds no
-    date and reads no statement. The only digits outside an EXAMPLE are the LIMITS
-    numbers, which are the live bounds: with both raised, the line shows the new numbers,
-    and no text names either setting."""
-    ch = RecordingCH(strict=False).on("", []).install(monkeypatch)
-    listings: set[str] = set()
-    for org in ("acme", "globex"):
-        for namespace in ("ns-a", "ns-b"):
-            token = current_auth_var.set(principal(Role.WRITER, org=org, namespaces=(namespace,)))
-            try:
-                listings.add(json.dumps(listed_tools("context"), sort_keys=True))
-            finally:
-                current_auth_var.reset(token)
-    assert ch.calls == [] and len(listings) == 1
-    (listed,) = listings
-    assert not re.search(r"\b(acme|globex|ns-a|ns-b)\b", listed)
+    """A caller's listing names neither its org nor its namespace (every caller reads the
+    same listing: tests/unit/test_mcp_context_toolset.py), and holds no date. The only
+    digits outside an EXAMPLE are the LIMITS numbers, which are the live bounds: with
+    both raised, the line shows the new numbers, and no text names either setting."""
+    with acting_as(principal(Role.WRITER, org="acme", namespaces=("ns-a",))):
+        listed = json.dumps(listed_tools("context"))
+    assert not re.search(r"\b(acme|ns-a)\b", listed)
     defaults = {name: getattr(settings, name) for name in _BOUNDS.values()}
     for bounds in (defaults, {"search_top_k_max": 250, "knowledge_fetch_max_items": 7}):
         for name, value in bounds.items():
