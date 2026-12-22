@@ -703,3 +703,48 @@ async def test_a_reseal_keeps_a_registration_opening_once_the_previous_root_is_r
     assert unseal(PASSWORD_PURPOSE, after["password_enc"]) == body["password"]
     await probe(after)
     assert await reseal_registry(dry_run=True, ch=history_store) == (0, [])
+
+
+@pytest.mark.asyncio
+async def test_a_registration_resealed_under_the_sealing_root_outlives_a_new_signing_root(
+    history_store: Any, two_accounts: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A registration added under the signing root is moved to the sealing root by the
+    reseal once one is set and every replica opens it; with nothing left under the signing
+    root, `LOOM_JWT_SECRET` is replaced with no previous one, and the password still opens
+    and the account still connects. The scan is narrowed to this test's org."""
+    import secrets
+
+    from server.core import secrets_at_rest
+    from server.core.secrets_at_rest import sealed_root, unseal
+    from server.knowledge.api.models_query_history import QueryHistoryAddInput
+    from server.knowledge.app.query_history_sources import handle_add, probe, reseal_registry
+    from server.knowledge.store import query_history as sources
+    from server.knowledge.store.query_history_remote import PASSWORD_PURPOSE
+    from server.settings import settings
+
+    org, namespace = unique_org("query-history-sealing"), "metrics"
+    body = two_accounts.registration("sealed", two_accounts.checker, query_log=False)
+    await handle_add(QueryHistoryAddInput(org=org, namespace=namespace, **body))
+    before = await sources.find(org, namespace, "sealed")
+    assert before is not None
+    assert sealed_root(PASSWORD_PURPOSE, before["password_enc"]) == "jwt"
+    scan = sources.sealed_keys
+
+    async def own_org(*, ch: Any = None) -> list[dict[str, Any]]:
+        return [key for key in await scan(ch=ch) if key["org"] == org]
+
+    monkeypatch.setattr(sources, "sealed_keys", own_org)
+    monkeypatch.setattr(settings, "sealing_secret", secrets.token_urlsafe(48))
+    # Every replica opens the sealing root, as the reseal's fleet read finds.
+    monkeypatch.setattr(secrets_at_rest, "_seal_under_root", True)
+    assert await reseal_registry(dry_run=False, ch=history_store) == (1, [])
+    after = await sources.find(org, namespace, "sealed")
+    assert after is not None
+    assert sealed_root(PASSWORD_PURPOSE, after["password_enc"]) == "sealing"
+    # What `loom secrets reseal --check` reads of it: nothing left under another root.
+    assert await reseal_registry(dry_run=True, ch=history_store) == (0, [])
+    monkeypatch.setattr(settings, "jwt_secret", secrets.token_urlsafe(48))
+    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    assert unseal(PASSWORD_PURPOSE, after["password_enc"]) == body["password"]
+    await probe(after)

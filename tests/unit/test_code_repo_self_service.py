@@ -1047,7 +1047,7 @@ async def test_a_branch_of_an_entry_whose_stored_token_no_longer_opens_is_refuse
 
     refused = ei.value.to_detail()
     assert refused["code"] == "CREDENTIAL_REFUSED"
-    assert "ask the operator to set LOOM_JWT_SECRET_PREVIOUS" in refused["message"]
+    assert "ask the operator to set the previous root" in refused["message"]
     # The other way on names what `code.repo.add` does not inherit from the entry.
     assert "classification, join_policy and path filters" in refused["message"]
     assert "for a closed entry: approval, then code.repo.set_access" in refused["message"]
@@ -1236,6 +1236,47 @@ async def test_a_branch_of_an_operator_entry_takes_the_access_rule_its_row_holds
     assert asked == [("ClickHouse/ClickHouse", "ghp_configured")]
     assert (out.join_policy, branch["join_policy"]) == ("approval", "approval")
     assert reg.decrypt_token(branch["github_token_enc"]) == "ghp_configured"
+
+
+@pytest.mark.asyncio
+async def test_an_add_branch_while_the_token_waits_for_the_sealing_root_writes_nothing(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process that read the entry before the key manager unwrapped the sealing root holds
+    its token unopened: the branch's entry, which inherits the token, is refused (503)
+    rather than written without it."""
+    from server.core.secrets_at_rest import SealingUnavailable
+
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(
+            org=ORG, repo="acme/widgets", branch="main", join_policy="open", access_token="t"
+        )
+    )
+
+    def waits(*_: Any, **__: Any) -> str:
+        raise SealingUnavailable()
+
+    monkeypatch.setattr(reg, "unseal", waits)
+    with pytest.raises(SealingUnavailable):
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+        )
+    (entry,) = repos.registry_repos()
+    assert entry.github_token == "" and entry.github_token_unopened
+    rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
+    assert [r["git_branch"] for r in rows] == ["main"]
+    # Nor does any clone or fetch of it run without the token: the pass, the mirrors, a
+    # history read and every caller of the mirror's clone and fetch leave it until the
+    # registry is read again.
+    from server.code.app.index import bootstrap, ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult
+
+    result = CodeIngestResult()
+    assert ingest_pass._without_unsandboxed([entry], result) == []
+    assert result.note == f"code-widgets: {repos.TOKEN_UNOPENED}"
+    assert bootstrap.network_refusal(entry) == repos.TOKEN_UNOPENED
+    assert await bootstrap.clone_mirror(entry) == repos.TOKEN_UNOPENED
+    assert await bootstrap.fetch_mirror(entry) == repos.TOKEN_UNOPENED
 
 
 def _erasing(plane: Any, namespace: str) -> None:
@@ -3990,13 +4031,13 @@ async def test_the_one_user_adds_a_branch_of_an_entry_added_by_path(
 
     started, listed, added, release = await _added_by_path(plane, monkeypatch, tmp_path)
     opened: list[str] = []
-    openers = secrets_at_rest._openers
+    opener = secrets_at_rest._opener
 
-    def _opened(purpose: str) -> Any:
+    def _opened(purpose: str, secrets: Any) -> Any:
         opened.append(purpose)
-        return openers(purpose)
+        return opener(purpose, secrets)
 
-    monkeypatch.setattr(secrets_at_rest, "_openers", _opened)
+    monkeypatch.setattr(secrets_at_rest, "_opener", _opened)
     with single_user.from_peer():
         out = await admin.handle_code_repo_add_branch(
             CodeRepoAddBranchInput(org=ORG, namespace=added.namespace, branch="release/1.2")

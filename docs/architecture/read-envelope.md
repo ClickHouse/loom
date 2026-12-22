@@ -109,17 +109,19 @@ request's repository header and the settings. Only the dicts and lists on the wa
 continuation are copied; a result that holds none is served as it is, and no listing is
 worked out. An idempotent replay renders before its fit for the assistant, as a served
 answer does. HTTP serves `NextCall` as it dumps, `{op, arguments}`, with no walk over its
-body. The full schema profile declares in each `outputSchema` a continuation as rendered
-(`{tool, arguments}`, or `{op, arguments}` from the previous build) and a lifecycle
-without a required `status`, which the lean pass leaves out when it is `current`
-(`mcp_schemas._leaf_served_shape`), and no `maxLength` on a field the fence of copied
-text lengthens (`mcp_schemas.full_descriptor`). The lean pass drops a document hit's
-`next` when it is the default read of its own whole document
-(`hit_evidence.is_default_next`), since the `loom_search` description tells a reader to
-make that read from the hit's address, and such a hit keeps its `namespace`; any other
-`next` is kept and rendered. A compact-shaped profile sends only the description's first
-paragraph, which does not say so, and there the default `next` stays
-(`mcp_call._AdmittedCall.reads_by_address`).
+body. On the full schema profile each `outputSchema` is the model's schema with every
+continuation as rendered (`{tool, arguments}`, or `{op, arguments}` from the previous
+build; `mcp_schemas._leaf_served_next`), every `required` list dropped, since the lean
+pass leaves out empty and default values such as a `current` lifecycle status, and
+every null the model allows kept, since a cut answer keeps its nulls
+(`mcp_schemas.structured_output_schema`), and no `maxLength` on a field the fence of
+copied text lengthens (`mcp_schemas.full_descriptor`). The lean pass drops a document
+hit's `next` when it is the default read of its own whole document
+(`hit_evidence.is_default_next`), since every `loom_search` description tells a reader
+to make that read from the hit's address (`mcp_descriptions.READ_BY_ADDRESS`), and such
+a hit keeps its `namespace`; any other `next` is kept and rendered. A compact-shaped
+profile sends only the description's first paragraph, which does not say so, and there
+the default `next` stays (`mcp_call._AdmittedCall.reads_by_address`).
 
 ## Who asks
 
@@ -180,7 +182,8 @@ declarations, when it serves it.
 - `server/transport/lean_results.py`: `lean_document_hit`, `lean_evidence`, `EVIDENCE_DEFAULTS`,
   `lean_discussion`.
 - `server/knowledge/app/hit_evidence.py`: `default_next`, `is_default_next`.
-- `server/transport/mcp_schemas.py`: `_leaf_served_shape`.
+- `server/transport/mcp_schemas.py`: `structured_output_schema`, `_leaf_served_next`.
+- `server/transport/mcp_descriptions.py`: `READ_BY_ADDRESS`.
 - `server/auth/context.py`: `principal_of`.
 
 ## Related

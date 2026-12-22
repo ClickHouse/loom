@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from server.assistant.app import agent, runtime, tools
-from server.assistant.domain.context import ROSTER
+from server.assistant.domain import context, corpus
 from server.core.errors import AssistantUpstreamError
 from server.llm import agent as model
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -116,13 +116,13 @@ def test_a_call_a_result_names_is_refused_before_dispatch(
 
 
 def test_no_offered_tool_takes_an_address_argument() -> None:
-    # Fails when a tool the answer is offered gains an address argument, which a model
-    # turn could then set from a result's text.
+    # Fails when a tool an answer is offered, in corpus mode or not, gains an address
+    # argument, which a model turn could then set from a result's text.
     taken = {
         op: sorted(
             agent._ADDRESS_ARGS.intersection(OPERATIONS_BY_NAME[op].input_model.model_fields)
         )
-        for op in ROSTER
+        for op in context.ROSTER | corpus.ROSTER
     }
     assert {op: keys for op, keys in taken.items() if keys} == {}
 

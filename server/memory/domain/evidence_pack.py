@@ -98,6 +98,10 @@ class EvidenceItem:
     # transcript passage's low-confidence words). Measured with the line: a cut shortens
     # the text, and an item whose share holds them and no text is left out whole.
     after: tuple[str, ...] = ()
+    # The text was copied from outside Loom or read live (`UNTRUSTED_CLASSES`), so the
+    # pack fences the section that prints it (`context_layout.fence_section`). Never
+    # printed.
+    copied: bool = False
 
 
 @dataclass(frozen=True)

@@ -69,7 +69,14 @@ from server.core.errors import (
 )
 from server.core.hashing import sha256_b64url
 from server.core.listed_names import quoted_name
-from server.core.secrets_at_rest import open_sealed, seal, unseal_or_lost
+from server.core.secrets_at_rest import (
+    SealingUnavailable,
+    open_sealed,
+    require_sealable,
+    seal,
+    seal_handle,
+    unseal_or_lost,
+)
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.observability import audit
 from server.settings import Settings, settings
@@ -641,7 +648,7 @@ _failed_callbacks_by_address = Attempts("oidc.failed_callback", 30, 900)
 
 
 def seal_pending(record: dict[str, Any]) -> str:
-    return seal(_PENDING_PURPOSE, json.dumps(record))
+    return seal_handle(_PENDING_PURPOSE, json.dumps(record))
 
 
 def _pending_from(request: Request, state: str) -> dict[str, Any] | None:
@@ -1042,6 +1049,12 @@ async def _finish_oidc_login(request: Request) -> Response:
         if connection is None:
             return expired_sign_in()
     provider = connection.provider() if connection else oidc.env()
+    if refreshes(kind, pending):
+        try:
+            # The IdP's refresh token would have nowhere to be kept: its code stays unspent.
+            require_sealable()
+        except SealingUnavailable:
+            return sign_in_unavailable(restart_url(pending))
     _exchanging.add(state)
     try:
         tokens, id_claims = await _exchange_at_idp(request, code, pending, address, provider)
@@ -1380,7 +1393,7 @@ async def _offer_link(
                 "upstream_refresh": seal(UPSTREAM_PURPOSE, upstream),
             },
         )
-    except claims.Busy:
+    except (claims.Busy, SealingUnavailable):
         await revoke_at(pending, upstream)
         return sign_in_unavailable(restart_url(pending))
     response = _link_page(ticket, email, orgs)
@@ -1616,7 +1629,7 @@ async def _connect_consent(
                 "sign_in": org_connections.Via.from_pending(pending).pending_fields(),
             },
         )
-    except claims.Busy:
+    except (claims.Busy, SealingUnavailable):
         await revoke_at(pending, upstream_refresh)
         return sign_in_unavailable(restart_url(pending))
     subject, org = identity[0], identity[1]
@@ -2279,12 +2292,16 @@ async def _admit_refresh(rid: str, g: Grant) -> None:
     refused unspent, with no IdP call and nothing to put back, and held in
     `_suspended_refresh` when the org is suspended, the one state the held check answers.
     An org the registry lacks is refused after the spend (`_refresh_session`), so its token
-    is retired and its IdP token revoked."""
+    is retired and its IdP token revoked. A grant holding an IdP token is refused unspent
+    while no value can be sealed: the IdP rotates that token, and neither the next grant nor
+    a put-back could keep its successor."""
     from server.auth import tenancy
 
     write_deadline.start()  # before the check that admits the org
     try:
         await tenancy.check_registry(g["org"])
+        if g["upstream_refresh"]:
+            require_sealable()
     except OrgSuspendedError as e:
         if e.extra["state"] == "suspended":
             _suspended_refresh.put(rid, (g["org"], g["client_id"]), ttl_s=g["exp"] - time.time())

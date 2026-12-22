@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import Coroutine
 from collections.abc import Set as AbstractSet
 from dataclasses import KW_ONLY, dataclass
-from typing import Any
+from typing import Any, Final
 
 import httpx
 
@@ -26,6 +27,7 @@ from server.operations.toolsets import (
     assistant_ops,
     cap_assistant_lists,
     capped_list_properties,
+    namespace_from_connection,
 )
 from server.settings import settings
 
@@ -70,6 +72,9 @@ _PAGES = ("cursor", "reply_offset", "reply_item_offset")
 # of its cut reply repeats it: the code plane's namespace and the memory home its lessons
 # read, which the connection fills, and the token budget the host sets (`Tools.call`).
 _CODE_SET = frozenset({"namespace", "lesson_namespaces", "token_budget"})
+# The reply budget a call is sent with is the result bound less this many characters: the
+# most the MCP transport adds after fitting: ignored_args, request_id, a degraded note.
+RESULT_HEADROOM_CHARS: Final = 512
 
 
 def set_app(app: Any) -> None:
@@ -105,9 +110,9 @@ class Tools:
         # Without a ClickHouse user per statement there is no analyst user to run SQL
         # as, so the model is not handed a tool that always refuses.
         sql = settings.ch_users_per_statement()
-        self.operations = {
-            op.mcp_tool_name: op for op in assistant_ops() if sql or op.name != "insights.query"
-        }
+        ops = assistant_ops()
+        self.operations = {op.mcp_tool_name: op for op in ops if sql or op.name != "insights.query"}
+        self._tool_names = {op.name: op.mcp_tool_name for op in ops}
         self.receipts: list[Receipt] = []
         # Each completed request's signature, mapped to the signature of the search it
         # reads a page of (its own for any other request).
@@ -117,6 +122,10 @@ class Tools:
         self.pages: dict[str, str] = {}
         # The signature of each call a reply's `cut.next` named.
         self.handed: set[str] = set()
+
+    def name_of(self, op: str) -> str:
+        """The tool name an assistant op is called by, as the MCP listing names it."""
+        return self._tool_names[op]
 
     def descriptors(self, names: AbstractSet[str]) -> list[dict[str, Any]]:
         """The offered tools among `names`, in registry order, so the same names give the
@@ -137,12 +146,12 @@ class Tools:
             }
             # Present the task's useful inputs, without provider overrides, secondary
             # synthesis knobs or a shared input the MCP listing hides (`MCP_HIDDEN`), which
-            # a call may still name; an op's own row is offered whole. Validation still
-            # uses the registry model.
+            # a call may still name; an op's own row is offered whole, without the
+            # listing's mark. Validation still uses the registry model.
             schema["properties"] = capped_list_properties(
                 op.name,
                 {
-                    k: v
+                    k: {f: x for f, x in v.items() if f != "x-mcp-hidden"}
                     for k, v in schema.get("properties", {}).items()
                     if k not in hidden
                     and k in inputs
@@ -216,10 +225,9 @@ class Tools:
                 "a tool cannot change this answer's scope", reason="tool_outside_plan"
             )
         args = {k: v for k, v in raw.items() if k not in dropped}
-        # Code reads use MCP's configured plane target and existing caller grants.
-        # A memory namespace would point them at a different, empty index.
-        if code:
+        if _connection_namespace(op.name):
             args.pop("namespace", None)
+        if code:
             # Code estimates four characters per token. Leave half the result for metadata.
             args["token_budget"] = settings.assistant_max_tool_result_chars // 8
         # A list the call left out is sent as an empty one, so the receipt records it.
@@ -227,18 +235,19 @@ class Tools:
             raise AssistantUpstreamError(
                 "a tool requested an input outside its bounded schema", reason="tool_outside_plan"
             )
-        # A long answer comes back cut to the result bound, with the call that reads on.
-        # The bound replaces any `reply_chars` the call names, a `cut.next`'s included,
-        # so the model never raises it.
+        # A long answer comes back cut within the result bound, with the call that reads
+        # on. The bound replaces any `reply_chars` the call names, a `cut.next`'s
+        # included, so the model never raises it.
         args.pop("reply_chars", None)
         if op.read_only and "reply_chars" in op.input_model.model_fields:
-            args["reply_chars"] = settings.assistant_max_tool_result_chars
+            args["reply_chars"] = settings.assistant_max_tool_result_chars - RESULT_HEADROOM_CHARS
         args.update(ASSISTANT_FORCED_ARGS.get(op.name, {}))
         args.update(
             {
                 k: v
                 for k, v in (("org", self.org), ("namespace", self.namespace))
-                if k in op.input_model.model_fields and (k != "namespace" or not code)
+                if k in op.input_model.model_fields
+                and (k != "namespace" or not _connection_namespace(op.name))
             }
         )
         search, signature = self._keys(op.name, args)
@@ -249,9 +258,7 @@ class Tools:
         self.seen[signature] = search
         started = time.monotonic()
 
-        # ASGI requests bind fresh auth, work and cost context. A child task prevents
-        # their ContextVars replacing those of the answer after the request returns. The
-        # tool's cost and its waits on model providers are the answer's too.
+        # The tool's cost and its waits on model providers are the answer's too.
         async def requested() -> tuple[dict[str, Any], CostWatch, endpoint_posture.Quotes]:
             with (
                 watch_costs() as watch,
@@ -261,17 +268,7 @@ class Tools:
                 result = await self._request(name, args)
             return result, watch, quoted
 
-        task = asyncio.create_task(requested())
-        try:
-            result, watch, quoted = await task
-        finally:
-
-            async def joined() -> None:
-                if not task.done():
-                    task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-
-            await shielded.to_its_end(joined(), name="assistant.tool.close")
+        result, watch, quoted = await _isolated(requested())
         if watch.unknown:
             raise AssistantUpstreamError(
                 "an assistant tool used an unpriced model", reason="tool_failed"
@@ -292,12 +289,14 @@ class Tools:
 
     def _keys(self, op: str, args: dict[str, Any]) -> tuple[str, str]:
         """The signature of the search a call runs or continues, which an expired page
-        frees, and the call's own, which a repeat matches. A search is signed by its
-        normalized query and the filters it sets (`search_filters`), whatever its other
-        arguments, and a cursor or reply position past its first hits adds it. A page of
-        its hits runs no search and serves the one whose reply named it, whatever else the
-        call carries, so it is signed by its handle alone, under that search. Any other
-        call is signed by all its arguments."""
+        frees, and the call's own, which a repeat matches. A plane search (an op named
+        `<plane>.search`) is signed by its normalized query and the filters it sets
+        (`search_filters`), whatever its other arguments, and a cursor or reply position
+        past its first hits adds it. A page of its hits runs no search and serves the one
+        whose reply named it, whatever else the call carries, so it is signed by its handle
+        alone, under that search. Any other call is signed by all its arguments,
+        `search.query` included, whose `contains`, `order` and `sections` choose its hits as
+        its filters do."""
         if handle := page_handle(args):
             own = _signature(op, {"page": handle})
             return self.pages.get(handle, own), own
@@ -323,8 +322,38 @@ class Tools:
         if result.get("reason") == "page_expired":
             self.seen = {s: of for s, of in self.seen.items() if of != search}
 
-    async def _request(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        async with new_client(
+    async def read_op(self, op: str, body: dict[str, Any], *, max_bytes: int) -> dict[str, Any]:
+        """`op`'s answer to `body`, posted to `/v1/<op>` under the answer's token and run:
+        a read the host makes for itself, which the model is never offered and which
+        leaves no receipt. A refusal, an answer over `max_bytes` or one that is no object
+        raises."""
+
+        async def requested() -> httpx.Response:
+            async with self._client() as client:
+                return await client.post(f"/v1/{op}", json=body)
+
+        response = await _isolated(requested())
+        if response.status_code != 200:
+            raise AssistantUpstreamError("an assistant read was refused", reason="tool_failed")
+        if len(response.content) > max_bytes:
+            raise AssistantUpstreamError(
+                "an assistant read exceeded its response bound", reason="result_bound"
+            )
+        try:
+            answer = response.json()
+        except ValueError as e:
+            raise AssistantUpstreamError(
+                "an assistant read returned a malformed answer", reason="tool_failed"
+            ) from e
+        if not isinstance(answer, dict):
+            raise AssistantUpstreamError(
+                "an assistant read returned a malformed answer", reason="tool_failed"
+            )
+        return answer
+
+    def _client(self) -> httpx.AsyncClient:
+        """A client of the server's own app, under the answer's token and run."""
+        return new_client(
             transport=httpx.ASGITransport(app=_app, raise_app_exceptions=False),
             # A host the auth-off DNS-rebinding check accepts (`server.main.web_refusal`), and
             # loopback, which the egress check never refuses.
@@ -334,7 +363,10 @@ class Tools:
                 "X-Loom-Run-Id": self.run_id,
                 "Accept": "application/json, text/event-stream",
             },
-        ) as client:
+        )
+
+    async def _request(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        async with self._client() as client:
             response = await client.post(
                 "/mcp?toolset=assistant",
                 json={
@@ -374,6 +406,32 @@ class Tools:
             raise AssistantUpstreamError(
                 "an assistant tool returned a malformed result", reason="tool_failed"
             ) from e
+
+
+async def _isolated[T](request: Coroutine[Any, Any, T]) -> T:
+    """`request`'s result, awaited in a child task. An ASGI request binds fresh auth, work
+    and cost context, and the task keeps its ContextVars from replacing the answer's after
+    the request returns. However the wait ends, the task is joined, cancelled first if it
+    is still running."""
+    task = asyncio.create_task(request)
+    try:
+        return await task
+    finally:
+
+        async def joined() -> None:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+        await shielded.to_its_end(joined(), name="assistant.tool.close")
+
+
+def _connection_namespace(op: str) -> bool:
+    """Whether the connection, not the call, names `op`'s namespace. A code read reads
+    MCP's configured plane target under the caller's grants: a memory namespace would
+    point it at another, empty index. `loom_search` reads the answer token's one
+    namespace (`namespace_from_connection`)."""
+    return op.startswith("code.") or namespace_from_connection(op)
 
 
 def _signature(op: str, arguments: dict[str, Any]) -> str:

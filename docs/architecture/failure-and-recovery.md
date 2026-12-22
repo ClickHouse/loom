@@ -989,9 +989,9 @@ raise it with `retry_after`. Health checks take nothing.
   with more than about 600,000 values.
   The op transports, the assistant route, OAuth client registration and SCIM reserve it;
   the admin routes' small bodies, which FastAPI parses itself, count their wire bytes only.
-  A `credentials.list` cursor has no length bound, and its base64 holds no value the
-  body's count sees: that op reserves the JSON the cursor decodes to the same way, on top of
-  the body's reservation, before it parses it.
+  A `credentials.list` or `delegation.list` cursor has no length bound, and its base64
+  holds no value the body's count sees: each op reserves the JSON the cursor decodes to the
+  same way, on top of the body's reservation, before it parses it.
 - **Uploads have their own byte pool**, so concurrent uploads can refuse only other uploads.
   The peak factor is measured on the process's resident high-water mark against a ClickHouse
   server by `tests/integration/test_upload_peak_memory.py`, which holds chDB to the same
