@@ -312,7 +312,7 @@ def read_settings(post: SyncPost, names: list[str]) -> dict[str, Any]:
     return out
 
 
-# The default reranker, which ranks a `search.query` arm that leaves `rerank` out.
+# The default reranker, if one is set, of a `search.query` arm that leaves `rerank` out.
 QUERY_RERANK_SETTING = "knowledge_search_rerank_default"
 
 
@@ -422,8 +422,8 @@ def check_reranked(rerank: str, reranked: int) -> None:
 def sent_params(op: Op, params: dict) -> dict:
     """The knobs an arm sends through `op`: `params`, and on `knowledge.search` the
     reranker it names, `none` when it leaves `rerank` out, whatever the deployment default.
-    On `search.query` an arm that leaves `rerank` out is reranked by the deployment
-    default."""
+    On `search.query` an arm that leaves `rerank` out runs at the deployment's default
+    reranker, none unless one is set."""
     if op == "search.query":
         return dict(params)
     return {**params, "rerank": params.get("rerank", "none")}

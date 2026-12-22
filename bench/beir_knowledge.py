@@ -41,11 +41,11 @@ says (`check_reranked`).
 
 `--op search.query` scores the knowledge section of `search.query` instead, as
 `knowledge_retrieval.py --op search.query` does: under the similarity floor, with that
-op's own defaults and its knobs only. An arm that leaves `rerank` out is reranked by
-the deployment default, which the report records in `settings`; one that names a
-reranker, or `none`, fails when it did not run as it says, as on `knowledge.search`. On
-either op, `literal_ran` counts the queries whose literal passes ran, and a query whose
-passes failed fails the run.
+op's own defaults and its knobs only. An arm that leaves `rerank` out runs at the
+deployment's default reranker, none unless one is set, which the report records in
+`settings`; one that names a reranker, or `none`, fails when it did not run as it says,
+as on `knowledge.search`. On either op, `literal_ran` counts the queries whose literal
+passes ran, and a query whose passes failed fails the run.
 
 A search returns at most 100 hits, which are chunks: recall@100 is over the
 documents they hold (`depth` in the report: 100 when every passage is one chunk,
