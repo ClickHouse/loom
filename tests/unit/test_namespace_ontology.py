@@ -1495,40 +1495,20 @@ INVOICE_NOTED = "also matches: invoice (pending)\n"
 # `related_to`; removing that alias copies the seed's other relation fields, so the message
 # names the removal. Stored with `inverse` and `from_types` cleared, the seed's alias it
 # copied is its only relation field: without it `references` follows the seed, which serves
-# `related_to` again, so the message names the retire of `references` instead. `blocks`
-# with the alias `cites` as its only relation field follows a seed that has no alias once
-# it gives `cites` up, so the message names the removal.
+# `related_to` again, so the message names the retire of `references` instead.
 CITATION_PENDING: dict[str, Any] = {
     "kind": "entity_type",
     "name": "Citation",
     "aliases": ["related_to"],
     "status": "pending",
 }
-CITES_PENDING: dict[str, Any] = {**CITATION_PENDING, "aliases": ["cites"]}
-BLOCKS_ONLY_ALIAS: dict[str, Any] = {
-    "name": "blocks",
-    "inverse": "",
-    "from_types": [],
-    "to_types": [],
-    "aliases": ["cites"],
-}
-REMOVE_FROM_BLOCKS_COMMAND = (
-    "loom ontology set blocks --kind relation_verb --namespace eng --remove-alias cites"
-)
-CITES_FREED = (
-    "Not registered: Citation would serve its stored alias cites, which is already an alias "
-    "of relation blocks; remove the alias from Citation in the same write: in Structure, or "
-    "by sending `aliases: []`, or, if `loom ontology set` sent this write, by adding "
-    "`--remove-alias cites` to that command; or remove the alias from blocks: in Structure, "
-    f"or with `{REMOVE_FROM_BLOCKS_COMMAND}`."
-)
 SEED_FOLLOWED_BY_COPY: dict[str, Any] = {"name": "references", "description": "Ours."}
 SEED_ALIAS_LEFT: dict[str, Any] = {"name": "references", "inverse": "", "from_types": []}
 ACCEPT_CITATION: dict[str, Any] = {"kind": "entity_type", "name": "Citation"}
-REMOVE_FROM_REFERENCES_COMMAND = (
-    "loom ontology set references --kind relation_verb --namespace eng --remove-alias related_to"
-)
+SET_REFERENCES_COMMAND = "loom ontology set references --kind relation_verb --namespace eng"
+REMOVE_FROM_REFERENCES_COMMAND = f"{SET_REFERENCES_COMMAND} --remove-alias related_to"
 RETIRE_REFERENCES_COMMAND = "loom ontology retire references --kind relation_verb --namespace eng"
+RETIRE_REFERENCES = f"retire references: in Structure, or with `{RETIRE_REFERENCES_COMMAND}`"
 CITATION_HELD = (
     "Not registered: Citation would serve its stored alias related_to, which is already an "
     "alias of relation references; remove the alias from Citation in the same write: in "
@@ -1539,9 +1519,58 @@ CITATION_FREED = (
     f"{CITATION_HELD}remove the alias from references: in Structure, or with "
     f"`{REMOVE_FROM_REFERENCES_COMMAND}`."
 )
-CITATION_RETIRED = (
-    f"{CITATION_HELD}retire references: in Structure, or with `{RETIRE_REFERENCES_COMMAND}`."
+CITATION_RETIRED = f"{CITATION_HELD}{RETIRE_REFERENCES}."
+# A term stored pending with the alias `cites`, then a relation stored with that alias as its
+# only relation field, which follows its seed once it gives `cites` up. `blocks` then serves
+# no alias and `references` serves the seed's `related_to`, so the message names the removal
+# unless the term would serve `related_to` too, as its name or another alias, or a third
+# term holds it, which refuses the removal: then it names the retire of `references`.
+CITES_PENDING: dict[str, Any] = {**CITATION_PENDING, "aliases": ["cites"]}
+CITES_TWICE_PENDING: dict[str, Any] = {**CITATION_PENDING, "aliases": ["cites", "related_to"]}
+RELATED_TO_CITES_PENDING: dict[str, Any] = {**CITES_PENDING, "name": "RelatedTo"}
+# Registered, it accepts `RelatedTo`, the pending one or a new one.
+RELATED_TO: dict[str, Any] = {"kind": "entity_type", "name": "RelatedTo"}
+BLOCKS_ONLY_ALIAS: dict[str, Any] = {
+    "name": "blocks",
+    "inverse": "",
+    "from_types": [],
+    "to_types": [],
+    "aliases": ["cites"],
+}
+REFERENCES_ONLY_CITES: dict[str, Any] = {**SEED_ALIAS_LEFT, "aliases": ["cites"]}
+REMOVE_FROM_BLOCKS_COMMAND = (
+    "loom ontology set blocks --kind relation_verb --namespace eng --remove-alias cites"
 )
+REMOVE_CITES_FROM_REFERENCES_COMMAND = f"{SET_REFERENCES_COMMAND} --remove-alias cites"
+
+
+def _cites_held(name: str, holder: str, rest: str, fix: str) -> str:
+    """The refusal of the alias `cites`, stored by the term `name` and held by the relation
+    `holder`: the same write sending `rest`, then `fix`."""
+    return (
+        f"Not registered: {name} would serve its stored alias cites, which is already an alias "
+        f"of relation {holder}; remove the alias from {name} in the same write: in Structure, "
+        f"or by sending `aliases: {rest}`, or, if `loom ontology set` sent this write, by "
+        f"adding `--remove-alias cites` to that command; or {fix}."
+    )
+
+
+CITES_FREED = _cites_held(
+    "Citation",
+    "blocks",
+    "[]",
+    f"remove the alias from blocks: in Structure, or with `{REMOVE_FROM_BLOCKS_COMMAND}`",
+)
+REFERENCES_CITES_FREED = _cites_held(
+    "Citation",
+    "references",
+    "[]",
+    "remove the alias from references: in Structure, or with "
+    f"`{REMOVE_CITES_FROM_REFERENCES_COMMAND}`",
+)
+REFERENCES_CITES_RETIRED = _cites_held("Citation", "references", "[]", RETIRE_REFERENCES)
+CITES_TWICE_RETIRED = _cites_held("Citation", "references", '["related_to"]', RETIRE_REFERENCES)
+RELATED_TO_CITES_RETIRED = _cites_held("RelatedTo", "references", "[]", RETIRE_REFERENCES)
 
 
 # A write refused for an alias it did not send, the command that has the term holding that
@@ -1635,6 +1664,38 @@ CITATION_RETIRED = (
             CITES_FREED,
             None,
         ),
+        (
+            [CITES_PENDING, REFERENCES_ONLY_CITES],
+            ACCEPT_CITATION,
+            REMOVE_CITES_FROM_REFERENCES_COMMAND,
+            "",
+            REFERENCES_CITES_FREED,
+            None,
+        ),
+        (
+            [CITES_PENDING, REFERENCES_ONLY_CITES, RELATED_TO],
+            ACCEPT_CITATION,
+            RETIRE_REFERENCES_COMMAND,
+            "",
+            REFERENCES_CITES_RETIRED,
+            None,
+        ),
+        (
+            [CITES_TWICE_PENDING, REFERENCES_ONLY_CITES],
+            ACCEPT_CITATION,
+            REMOVE_CITES_FROM_REFERENCES_COMMAND,
+            "",
+            CITES_TWICE_RETIRED,
+            "related_to",
+        ),
+        (
+            [RELATED_TO_CITES_PENDING, REFERENCES_ONLY_CITES],
+            RELATED_TO,
+            RETIRE_REFERENCES_COMMAND,
+            "",
+            RELATED_TO_CITES_RETIRED,
+            None,
+        ),
     ],
 )
 def test_a_refusal_names_the_fix_on_another_term_only_when_it_frees_every_held_alias(
@@ -1664,6 +1725,65 @@ def test_a_refusal_names_the_fix_on_another_term_only_when_it_frees_every_held_a
     with pytest.raises(ValidationError) as refused:
         asyncio.run(_register(**write))
     assert refused.value.extra["alias"] == then
+
+
+# The refusal of a new entity type `RelatedTo`, whose name `references` holds as its alias
+# `related_to`, names the removal of that alias where `references` then copies the seed's
+# other relation fields, and its retire where the alias is its only relation field, as
+# without it `references` follows the seed, which serves `related_to` again. Run anyway, that
+# removal leaves `references` following the seed, so the refusal comes back naming it.
+RELATED_TO_NAME_HELD = (
+    "Not registered: RelatedTo is already an alias of relation references; edit references "
+    "instead, or "
+)
+RELATED_TO_NAME_FREED = (
+    f"{RELATED_TO_NAME_HELD}remove that alias from it first: in Structure, or with "
+    f"`{SET_REFERENCES_COMMAND}` (add `--remove-alias related_to` to remove it)."
+)
+RELATED_TO_NAME_RETIRED = (
+    f"{RELATED_TO_NAME_HELD}retire it first: in Structure, or with `{SET_REFERENCES_COMMAND}` "
+    f"or `{RETIRE_REFERENCES_COMMAND}`."
+)
+
+
+# `references` as stored before, the refusal, the command run, and the refusal of
+# `RelatedTo` after it, None when it registers.
+@pytest.mark.parametrize(
+    ("before", "message", "command", "then"),
+    [
+        (SEED_FOLLOWED_BY_COPY, RELATED_TO_NAME_FREED, REMOVE_FROM_REFERENCES_COMMAND, None),
+        (SEED_ALIAS_LEFT, RELATED_TO_NAME_RETIRED, RETIRE_REFERENCES_COMMAND, None),
+        (
+            SEED_ALIAS_LEFT,
+            RELATED_TO_NAME_RETIRED,
+            REMOVE_FROM_REFERENCES_COMMAND,
+            RELATED_TO_NAME_FREED,
+        ),
+    ],
+)
+def test_a_name_another_term_holds_as_an_alias_is_told_the_fix_that_frees_it(
+    table: Ontology,
+    fleet: list[int],
+    clock: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    before: dict[str, Any],
+    message: str,
+    command: str,
+    then: str | None,
+) -> None:
+    asyncio.run(_register(**before))
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(_register(**RELATED_TO))
+    assert refused.value.message == message
+    _cli_register(monkeypatch, tmp_path, capsys, command)
+    if then is None:
+        assert asyncio.run(_register(**RELATED_TO)).registered
+        return
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(_register(**RELATED_TO))
+    assert refused.value.message == then
 
 
 async def test_the_list_the_names_filter_and_a_register_read_the_same_aliases(
