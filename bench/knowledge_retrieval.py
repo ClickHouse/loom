@@ -426,7 +426,7 @@ def sent_params(op: Op, params: dict) -> dict:
     default."""
     if op == "search.query":
         return dict(params)
-    return {**params, "rerank": params.get("rerank") or "none"}
+    return {**params, "rerank": params.get("rerank", "none")}
 
 
 class Hits(NamedTuple):
