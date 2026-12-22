@@ -15241,7 +15241,7 @@ in ClickHouse as before.
      `tests/unit/test_code_git_proxy_wire.py` check N's side; the mixed-version gate
      does not check this rule.
 
-662. **Org admins list their org's bots, cut to their view** (no migration; wire change):
+668. **Org admins list their org's bots, cut to their view** (no migration; wire change):
      N serves `/v1/admin/bots.list` to org admins as well as platform admins and takes an
      optional body `{org}`; N-1 serves it to platform admins alone and reads no body. An
      org admin's listing that reaches an N-1 replica answers 403 `AUTH_INSUFFICIENT`, and
