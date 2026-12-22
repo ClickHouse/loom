@@ -15,6 +15,7 @@ from fastapi import HTTPException
 
 from server.core import label_scope, lease_writes, pg, pg_code_repos
 from server.core.errors import ValidationError
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_working_memory import (
     WorkingMemoryAppendInput,
@@ -303,6 +304,23 @@ async def test_get_and_render_read_postgres(store: Store) -> None:
     (sql,) = store.statements
     assert "ORDER BY block_key" in sql and "block_key = ANY($7::text[])" in sql
     assert store.fetched == (*IDENTITY.values(), ["notes"], 20)
+
+
+async def test_a_get_judges_the_block_by_its_label_in_the_postgres_read_alone(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pg_working_memory.get` applies `admits` and returns no label column. Fails when the
+    handler loads the scope again to test a row that no longer holds the columns."""
+    asked: list[tuple[str, tuple[str, ...] | None]] = []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        asked.append((org, targets))
+        return LabelScope(targets=targets)
+
+    await wm.handle_working_memory_set(_input(WorkingMemorySetInput, content="hello"))
+    monkeypatch.setattr(label_scope, "_loader", load)
+    got = await wm.handle_working_memory_get(_input(WorkingMemoryGetInput))
+    assert got.found and asked == [("o", ("n",))]
 
 
 async def test_a_key_postgres_cannot_store_is_never_read(store: Store) -> None:

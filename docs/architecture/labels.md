@@ -339,7 +339,11 @@ The other labelled tables follow the same placement:
   rows by the names alone. A query at a past record bound applies it to the version at
   the bound, so a hidden one is absent, and a record history to each version. About a
   world time it applies to the record that applied, once it is chosen, so a hidden record
-  hides its key instead of bringing back the record it superseded.
+  hides its key instead of bringing back the record it superseded. The decision reads
+  serve a record's writer's row beside it (`kind_records.writer_heads`) only when the
+  condition admits the row, so a record whose writer's row is hidden reads as headless,
+  as one whose row is gone. A record write reads that row whatever its label
+  (`held_writer_heads`).
 - A Postgres record head holds no label column. Its record is a typed copy of its
   writer's memory row at the key, so the head reads that serve (`pg_records.kind_heads`,
   `writer_records`, `heads_of_pairs`) leave out a head whose writer's `memory_current`
@@ -367,16 +371,23 @@ The other labelled tables follow the same placement:
   hidden block reads as missing and takes a place of the read's limit.
 - A read at a past record time, the change feed and the upstream reads judge the version
   that decides by its own label columns, so a hidden version reads as absent where it
-  decides, one withheld for its unstated start too. A hidden delete answers as the delete
-  it is, with no value: neither brings back the version before it. A read at a bound
-  reads a key's versions by the names alone, with their label columns, and judges the
-  version at the bound (`app.past_time.judge`); a holder's version at the bound is judged
-  where it is resolved, so another identity's version answers. The
-  change feed judges the two versions a change compares and counts only the versions the
-  condition admits. The upstream ladder ends a key's list above its first hidden version,
-  which then reads as cut. A statement that only names keys or versions, or reads a fact
-  of a key's whole history (its newest version, whether any version is `high`), reads the
-  names alone, and the text of a version is read again under the whole condition.
+  decides, one withheld for its unstated start too. A hidden delete below a readable head
+  answers as the delete it is, with no value: neither brings back the version before it. A
+  hidden head drops its key: the past-time reads and the history read each key's head
+  under the whole condition, so a key whose head is hidden answers as one that never
+  existed at every bound, a bound where a readable older version decides included, and the
+  history serves none of its versions. A read at a bound reads a key's versions by the
+  names alone, with their label columns, and judges the version at the bound
+  (`app.past_time.judge`); a holder's version at the bound is judged where it is resolved,
+  so another identity's version answers. The change feed judges the two versions a change
+  compares and counts only the versions the condition admits. The upstream ladder ends a
+  key's list above its first hidden version, which then reads as cut. Under the Postgres
+  authority the heads the ladder is checked against are read under the whole condition
+  (`pg_memory.head_versions_at_keys`), so a hidden head is no head there either and its
+  identity reads as cut, never as lagging. A statement that only names keys or versions,
+  or reads a fact of a key's whole history (its newest version, whether any version is
+  `high`), reads the names alone, and the text of a version is read again under the whole
+  condition.
 - A Postgres document head (`knowledge_heads`) serves text only through a keyed read that
   applies `admits` to the head it fetched (`section_slice`) or that pairs it with the
   `documents` rows the caller then filters. The head lists, revisions, hashes and serving

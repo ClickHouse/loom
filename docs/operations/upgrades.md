@@ -2560,11 +2560,11 @@ label: an older build rewrites such rows without the columns and serves the name
 `SELECT count() FROM loom.namespace_label_settings FINAL WHERE notEmpty(default_label)`
 answers 0 while no setting names one.
 While any row carries a `reach_removed` entry, do not roll back past the build whose every
-read of a labelled table (conversations, records, session briefs, skills, reports, working
-memory, past-time reads, the change feed, analytics and exports among them) takes its
-namespace condition from `label_scope`: an older build reads some of those tables with the
-plain namespace filter and serves a row whose removal lapsed to a reader who does not hold
-the removed namespace
+read that serves rows of a labelled table (conversations, records, session briefs, skills,
+reports, working memory, past-time reads, the change feed, the snapshot and evidence exports
+among them) takes its namespace condition from `label_scope`: an older build reads some of
+those tables with the plain namespace filter and serves a row whose removal lapsed to a
+reader who does not hold the removed namespace
 ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 This release writes no removal; each statement answers 0 while no row of its table carries
 one:

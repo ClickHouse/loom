@@ -3095,15 +3095,18 @@ async def head_versions_at_keys(
 ) -> list[dict[str, Any]]:
     """The identity, `memory_id` and version of every head at `memory_keys` inside
     `scope`, deleted heads included: what the history must hold for a reader of the keys'
-    versions to be caught up."""
+    versions to be caught up. A head the request's label scope leaves out
+    (`label_scope.where_pg`) is not read, as the upstream ladder lists no version of an
+    identity whose head it hides, so that identity never reads as lagging."""
     keys = sorted({k for k in memory_keys if not pg.unstorable(k)})
     if not keys or pg.unstorable(org) or pg.unstorable(namespace):
         return []
-    args: list[Any] = [org, namespace, keys]
+    args: list[Any] = [org, keys]
+    names = await label_scope.where_pg(args, org=org, targets=[namespace])
     rows = await pg.fetch(
         "SELECT agent, user_id, session_id, memory_key, memory_id::text AS memory_id, version "
-        "FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
-        f"AND memory_key = ANY($3::text[]){pg_scope_and(scope, args)}",
+        "FROM loom.memory_current WHERE org = $1 AND memory_key = ANY($2::text[]) "
+        f"AND {names}{pg_scope_and(scope, args)}",
         *args,
     )
     return [dict(r) for r in rows]

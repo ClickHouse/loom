@@ -272,7 +272,9 @@ async def pg_head_versions(
     org: str, namespace: str, keys: Sequence[str], *, scope: ReadFilters
 ) -> dict[KeyId, tuple[str, int]]:
     """Under the Postgres authority, the `(memory_id, version)` of each head at `keys`
-    inside `scope`, by identity and key; empty under ClickHouse."""
+    inside `scope` and the request's label scope, by identity and key; empty under
+    ClickHouse. A hidden head is no head, as `ladder_versions` lists no version of its
+    identity, so both authorities read that identity as cut."""
     if not pg.enabled():
         return {}
     rows = await pg_memory.head_versions_at_keys(org, namespace, keys, scope=scope)
