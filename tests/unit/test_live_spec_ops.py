@@ -30,6 +30,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.core.secrets_at_rest import seal
 from server.live.api.models_sources import (
     LiveSourceApproveInput,
     LiveSourceCheckInput,
@@ -39,7 +40,7 @@ from server.live.api.models_sources import (
 from server.live.api.ops_sources import APPROVE_INSTEAD
 from server.live.app import checklist, engines, registrations
 from server.live.app import sources as handlers
-from server.live.domain import checks, spec
+from server.live.domain import checks, hop_grant, spec
 from server.live.domain.model import Limits, SourceRow, Spec
 from server.live.store import remote_clickhouse, sources
 from server.live.store import specs as spec_store
@@ -533,6 +534,35 @@ async def test_the_golden_statements_read_no_rows_and_carry_the_item(
     assert "analytics.recent_errors(since = {since:DateTime64(3)})" in recent
     # One connection, to the pinned address, with the stored credential.
     assert [c["password"] for c in store.connects] == ["stored-secret"]
+
+
+async def test_an_obo_approval_hands_the_golden_check_no_key(
+    store: Store, ch: SpecCH, golden: Golden, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the golden check of an `obo` source is handed the key its grants are
+    signed with, which a login would send upstream as a password."""
+    seen: list[SourceRow] = []
+
+    async def check(row: SourceRow, *args: Any, **kw: Any) -> checks.CheckResult:
+        seen.append(row)
+        return await checklist.check_spec(row, *args, **kw)
+
+    monkeypatch.setitem(
+        engines.ENGINES,
+        "clickhouse",
+        replace(
+            engines.ENGINES["clickhouse"], modes=frozenset({"service", "obo"}), check_spec=check
+        ),
+    )
+    sealed = seal(sources.CREDENTIAL_PURPOSE, hop_grant.new_key()[0])
+    store.seed(check_items=_PASSED, credential_mode="obo", credential_enc=sealed)
+    await handlers.handle_set_spec(_set())
+    e = await _refusal(handlers.handle_approve(_approve()))
+    # The ClickHouse login finds no credential to send, and connects to nothing.
+    assert [row.credential_enc for row in seen] == [""]
+    assert [i["code"] for i in e.extra["checks"]] == ["login"]
+    assert store.connects == [] and golden.sent == []
+    assert store.rows[-1]["credential_enc"] == sealed
 
 
 async def test_a_column_mismatch_refuses_and_keeps_the_old_spec(

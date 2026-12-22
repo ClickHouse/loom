@@ -485,3 +485,43 @@ def test_a_shared_read_s_failure_is_retrieved_once_its_awaiter_was_cancelled(
     asyncio.run(request())
     gc.collect()
     assert reported == []
+
+
+def test_a_request_names_each_spelling_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every check of a request that asks reads one login handle per spelling; another
+    request, another org and no request read again, and a failed read raises each time
+    it is asked."""
+    asked: list[tuple[str, str]] = []
+
+    async def canonical_subject(org: str, subject: str, **kw: Any) -> str:
+        asked.append((org, subject))
+        await asyncio.sleep(0)
+        if subject == "down@example.com":
+            raise ConnectionError("directory")
+        return "alice"
+
+    monkeypatch.setattr(aliases, "canonical_subject", canonical_subject)
+    email = "alice@example.com"
+
+    async def requests() -> None:
+        with reach.bound(reach.Reach(org=ORG)):
+            both = await asyncio.gather(
+                reach.login_handle(ORG, email), reach.login_handle(ORG, email)
+            )
+            assert both == ["alice", "alice"] and await reach.login_handle(ORG, email) == "alice"
+            await reach.login_handle("other", email)
+            for _ in range(2):
+                with pytest.raises(ConnectionError):
+                    await reach.login_handle(ORG, "down@example.com")
+        with reach.bound(reach.Reach(org=ORG)):
+            await reach.login_handle(ORG, email)
+        await reach.login_handle(ORG, email)
+
+    asyncio.run(requests())
+    assert asked == [
+        (ORG, email),
+        ("other", email),
+        (ORG, "down@example.com"),
+        (ORG, email),
+        (ORG, email),
+    ]

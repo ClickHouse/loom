@@ -270,7 +270,7 @@ process.
   `memory`, `working_memory`, `knowledge`, `conversations`, `profile`,
   `context`, `facts`, `learnings`, `conflicts`, `blacklist`, `grants`,
   `erasure`, `cost`, `audit`, `namespaces`, `procedure`, `run`, `tasks`,
-  `policy`, `decision`, `calibration`, `briefs`, `code`, `tracker`, `instance`.
+  `policy`, `decision`, `calibration`, `briefs`, `code`, `tracker`, `instance`, `live`.
   Methods map to ops with Python argument names. `memory.search` and `knowledge.search`
   also accept `**extra`, so a field newer than the SDK still rides the body.
   `knowledge.search` returns the hits; `knowledge.search_page` returns a `SearchPage`
@@ -331,6 +331,27 @@ process.
   answers `fresh` (its state at its source now, never stored) or `fresh_unavailable`, and
   an answer from a server that did not apply it raises `NotAppliedError`
   ([reading a document from its source now](../features/knowledge.md#reading-a-document-from-its-source-now)).
+- **Live operations.** `agent.live.query(calls=[...])` runs the approved operations of the
+  live sources the Agent's token reads, in parallel, each call an operation's address with
+  its `params`; `handle=` with `offset=`, `limit=` or `reduce=` reads a stored result
+  instead. `format=` writes the rows of each call that sets none, and `deadline_ms=`,
+  `handle_ttl_s=`, `max_age_s=` and `reply_chars=` are sent only when given. Exactly one
+  of `calls` and `handle` is sent, else `ValueError` and nothing is sent. The request
+  carries the Agent's identity as `agent.call` sends it, so the request ledger files the
+  call under the Agent. The answer is the server's as it came: a refused call answers its `status`, `reason` and `rewrite`,
+  and the rows and receipt digest are the ones `loom_query`, `POST /v1/live.query` and
+  `loom live query` answer
+  ([live queries](../features/live-queries.md#every-surface-answers-alike)).
+
+  ```python
+  answer = await bot.live.query(
+      calls=[{"op": "team/events/count_by_service",
+              "params": {"service": "api", "since": "now-1d"}}],
+  )
+  [call] = answer["calls"]
+  print(call["status"], call.get("rows"))
+  ```
+
 - **Writing over the revision you read.** `knowledge.add`, `knowledge.upsert` and
   `knowledge.delete` take `expected_revision=`, sent only when given; a
   `knowledge.bulk_add` entry carries it as a key. A write stores only over that live

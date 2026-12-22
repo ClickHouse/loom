@@ -1452,21 +1452,28 @@ these rules, so a row or an entry an earlier build stored is not served.
 
 The bot registry is not a listing of what a namespace holds. `/v1/admin/bots.list`, for a
 token that wields `platform_admin`, shows the bots of the orgs that admit the caller, and
-`loom bot list`, for an operator on the host, the bots of every org. A listed bot is whole:
-each namespace and role it is registered with, a restricted namespace's included. Where
-`admin.users` leaves a restricted namespace's memberships out, a listed registration is
-shown whole, because a registration is the operator's configuration and not membership:
-only those two callers register one, and they replace or disable a bot from what the
-listing shows. A namespace's release removes the namespace from every bot registered on
-it, a disabled one included, and changes neither a bot's state nor the `updated_by` that
-`/v1/admin/bots.list` answers for it, which a registration, a replace or a disable sets to
-the operator who made it. A registration on a restricted
-namespace admits no bot. A bot's token names the namespace with the registered role; an
-agent's token names it with the higher of that role and the agent's own grant, which
-counts as writer at most. The gate still asks for a live direct grant on the token's own
-subject, which an admin of the namespace gives: `sa:<name>` for a bot, and
-`sa:<name>:<agent>` for an agent of a trust, which a grant on the trust's `sa:<name>` does
-not reach. The listing shows no grant and nothing the namespace holds.
+`loom bot list`, for an operator on the host, the bots of every org. These two show a
+bot's registration whole: each namespace and role it is registered with, a restricted
+namespace's included. Where `admin.users` leaves a restricted namespace's memberships
+out, the registration is shown whole because it is the operator's configuration and not
+membership: only those two callers register one, and they replace or disable a bot from
+what the listing shows. For an org admin, `/v1/admin/bots.list` lists its own org's bots
+with each role cut to the org admin's org-wide view, with no mark of what is left out, so
+its page is the page of an org in which the bot holds nothing outside that view. The
+sources that map a bot's identity labels and its use are cut to the reader's view for
+every reader, a platform admin included. The dashboard reads a bot's delegations from
+`delegation.list` (scope `org`), which cuts them the same way. A namespace's release
+removes the namespace from every bot registered on it, a disabled one included, and
+changes neither a bot's state nor the `updated_by` that `/v1/admin/bots.list` answers for
+it, which a registration, a replace or a disable sets to the operator who made it. A
+registration on a restricted namespace admits no bot. A bot's token names the namespace
+with the registered role; an agent's token names it with the higher of that role and the
+agent's own grant, which counts as writer at most. The gate still asks for a live direct
+grant on the token's own subject, which an admin of the namespace gives: `sa:<name>` for a
+bot, and `sa:<name>:<agent>` for an agent of a trust, which a grant on the trust's
+`sa:<name>` does not reach. The listing shows no grant and no content: only the names of
+the sources that map the bot's labels, and its request count and cost, both cut to the
+reader's view.
 
 A bot's row also holds its flags (`server/auth/bot_flags.py`), each "no flag" by default.
 The narrowing flags (`read_only`, `grants_only` with its `grants_only_max_role`,

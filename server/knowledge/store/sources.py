@@ -525,6 +525,39 @@ async def names_by_id(
     return [(str(r["source_id"]), str(r["namespace"]), str(r["name"])) for r in rows]
 
 
+async def reads_as_rows(
+    org: str,
+    labels: Sequence[str],
+    *,
+    hidden: Sequence[str],
+    scope: str,
+    scope_params: dict[str, Any],
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str, tuple[str, ...]]]:
+    """`(namespace, name, labels)` of the org's active sources whose `reads_as` mapping
+    names one of `labels`, by namespace and name, `limit` at most: each with the labels
+    its mapping names. No row of a namespace in `hidden`, nor of a collection `scope`
+    leaves out (`collection_clause`'s fragment and its `scope_params`; "" for every
+    collection), is read, so none decides the limit. No label reads nothing."""
+    if not labels:
+        return []
+    if pg.enabled():
+        return await pg_sources.reads_as_rows(
+            org, labels, hidden=hidden, readable=_pg_readable(scope, scope_params), limit=limit
+        )
+    not_hidden, bound = ch_params.none_of("namespace", hidden, "map_hidden")
+    keys = f"JSONExtractKeys(options_json, '{READS_AS}')"
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, name, {keys} AS labels FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND active AND NOT pending_delete "
+        f"AND hasAny({keys}, {{labels:Array(String)}}) AND {not_hidden}{scope} "
+        "ORDER BY namespace, name LIMIT {limit:UInt32}",
+        params={**scope_params, "org": org, "labels": list(labels), **bound, "limit": limit},
+    )
+    return [(str(r["namespace"]), str(r["name"]), tuple(r["labels"])) for r in rows]
+
+
 async def active_sources_in(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> list[KnowledgeSource]:
@@ -2129,13 +2162,13 @@ async def _pg_failing_sources(
 
 
 def _pg_readable(scope: str, scope_params: dict[str, Any]) -> dict[str, Any] | None:
-    """The collections a Postgres read of the served sources keeps: the Postgres statement
+    """The collections a Postgres read of the registry keeps: the Postgres statement
     spells `collection_clause`'s scope again from its two parameters, and any other scope
     refuses rather than reading past it. None for a caller that reads every one."""
     if not scope:
         return None
     if scope_params.keys() != {"col_prefix", "col_readable"}:
-        raise ValueError("a served-source read takes collection_clause's scope alone")
+        raise ValueError("a registry read takes collection_clause's scope alone")
     return scope_params
 
 

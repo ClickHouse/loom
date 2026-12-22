@@ -192,6 +192,9 @@ class SearchPlan:
     # The `knowledge.search` input the knowledge section sends at the request's record
     # time, checked before any section starts; None when it does not read then.
     knowledge_at: KnowledgeSearchInput | None = None
+    # The request's audience cut the code scope's repository namespace, which
+    # `repo_namespace` then leaves out: no leg counts its documents or decisions.
+    repo_cut: bool = False
 
     @property
     def selection(self) -> SourceSelection | None:
@@ -304,6 +307,11 @@ class SectionResult:
     # The past-time block of a section read at the request's time, which the answer's
     # coverage merges; None for a read of the present.
     past: Coverage | None = None
+    # Whether part of what the request's audience cost the section went uncounted, for a
+    # section that counted it (`withheld`): its leg reads partly searched for the audience
+    # then alone. None for a section that counted nothing, whose leg reads so whenever the
+    # request lost a namespace to its audience.
+    audience_lost: bool | None = None
 
 
 class Section(Protocol):

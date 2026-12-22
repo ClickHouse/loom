@@ -45,6 +45,7 @@ def _no_option_fields(_: str) -> Mapping[str, Any]:
 @dataclass(frozen=True, slots=True)
 class EngineAdapter:
     engine: str
+    # The credential modes it takes.
     modes: frozenset[str]
     # The add fields the engine needs, and those it refuses when sent.
     required: frozenset[str]
