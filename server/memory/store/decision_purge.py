@@ -16,10 +16,12 @@ it takes whole (no row it keeps is there). Such a key also loses every procedure
 a procedure's own delete takes its key's ledger. So the extractor's purge takes no row of
 another writer, and the derived purge none outside the rows it was given and their keys.
 `loom.memory_versions`, `entity_edge_rows` and `entity_triple_rows` carry projections, so
-they take a mutation (`ALTER TABLE ... DELETE`): sent only when the table holds a row of
-the group and has no unfinished mutation, never waited for; `residue` says when they are
-done. Every other table takes a lightweight delete waited for on every replica. Every
-read decides what goes or whether it is gone: sequential, with the condition cache off.
+they take a mutation (`ALTER TABLE ... DELETE`, `send_mutations`): sent only for what the
+table still holds of the rows and while it has no unfinished mutation, one statement a
+table for a group's rows or for a derived call's rows of every writer, never waited for;
+`residue` says when they are done. Every other table takes a lightweight delete waited
+for on every replica. Every read decides what goes or whether it is gone: sequential,
+with the condition cache off.
 """
 
 from __future__ import annotations
@@ -40,12 +42,10 @@ from server.memory.domain.lineage import CASCADE_ACTOR, EXTRACTOR_AGENT
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.set_chunk_session import set_chunk_session_id
 from server.memory.domain.vector_index import MEMORY_INDEX
-from server.memory.store.rows import IdentityKey
+from server.memory.store.rows import IdentityKey, KeyInNamespace, key_in_namespace
 
 # A writer's identity in a namespace: (agent, user_id, session_id).
 Identity = tuple[str, str, str]
-# A writer's row at a key: (agent, user_id, session_id, memory_key).
-WriterKey = tuple[str, str, str, str]
 EXTRACTOR: Final[Identity] = (EXTRACTOR_AGENT, "-", "-")
 # The promoted row at a key (`loom.shared`), whose vectors carry this identity.
 SHARED: Final[Identity] = (SHARED_AGENT, "-", "-")
@@ -61,7 +61,7 @@ def key_of(ident: IdentityKey) -> str:
     return ident[5]
 
 
-def writer_key_of(ident: IdentityKey) -> WriterKey:
+def writer_key_of(ident: IdentityKey) -> KeyInNamespace:
     """The row within its namespace: (agent, user_id, session_id, memory_key)."""
     return ident[2:]
 
@@ -133,8 +133,8 @@ DECISION_PURGE_TABLES: Final = {
     "loom.code_answers": "cached answers whose memory_keys name a purged key",
     "loom.memory_ask_precedents": "precedents citing a purged key",
     "loom.memory_versions": (
-        "ALTER TABLE ... DELETE (projection by_key); never awaited; residue-checked before"
-        " the edges"
+        "ALTER TABLE ... DELETE by identity and key (projection by_key); never awaited;"
+        " residue-checked before the edges"
     ),
     "loom.decision_proposals": "every version of the keys' proposals, by identity and key",
     "loom.decision_reviews": (
@@ -182,7 +182,7 @@ NOT_PURGED: Final = {
 # decision purge's statements bound to the row's identity, records of any schema, and the
 # tables `NOT_PURGED` leaves only because they hold no extractor decision.
 DERIVED_PURGE_TABLES: Final = {
-    **{t: why for t, why in DECISION_PURGE_TABLES.items() if t != "loom.decision_sources"},
+    **DECISION_PURGE_TABLES,
     "pg:loom.records": "the identity's record heads of the keys, any schema, under each key's lock",
     "pg:loom.jobs": (
         "a transfer payload's copy of an id, a record.publish payload's rows of the record ids"
@@ -219,6 +219,10 @@ DERIVED_PURGE_TABLES: Final = {
         " them, and every run at a key taken whole"
     ),
     "loom.learnings_queue": "the learning candidates at a key taken whole",
+    "loom.decision_sources": (
+        "a derived extractor decision's own edges, written deleted with no text and no"
+        " address once its residue check is clean (set_edge_state)"
+    ),
 }
 # Tables naming a memory by key or id that the derived purge leaves, and why, for a row of
 # any writer.
@@ -237,10 +241,6 @@ DERIVED_NOT_PURGED: Final = {
     "loom.memory_usage_events": "usage events by id, no content",
     "loom.memory_usage_totals": "usage totals by id, no content",
     "loom.memory_webhook_outbox": "delivery queue with a TTL",
-    "loom.decision_sources": (
-        "a derived extractor decision's edges quote its own document; the cascade drops them"
-        " once that document goes"
-    ),
 }
 # The tables a purge deletes from by mutation: each carries a projection.
 MUTATION_TABLES: Final = ("memory_versions", "entity_edge_rows", "entity_triple_rows")
@@ -254,6 +254,11 @@ _MINE: Final = (
     " AND session_id = {session:String}" + _KEYS
 )
 _IDS: Final = _NS + " AND memory_id IN {ids:Array(UUID)}"
+# Rows of any writers by identity and key, (agent, user_id, session_id, memory_key) each.
+_ROWS: Final = (
+    _NS + " AND (agent, user_id, session_id, memory_key)"
+    " IN {rows:Array(Tuple(String, String, String, String))}"
+)
 _SYNC: Final = " SETTINGS lightweight_deletes_sync = 2"
 # The group's records of the keys: a derived row's of any schema, the extractor's
 # decision records only.
@@ -351,11 +356,7 @@ _SUGGESTIONS_AT: Final = (
     " OR to_key IN {keys:Array(String)} OR target_key IN {keys:Array(String)})"
 )
 # The suggestions of a purged row at a key another row keeps.
-_SUGGESTIONS_OF: Final = (
-    f"SELECT DISTINCT fingerprint FROM loom.memory_suggestions WHERE {_NS}"
-    " AND (agent, user_id, session_id, memory_key)"
-    " IN {rows:Array(Tuple(String, String, String, String))}"
-)
+_SUGGESTIONS_OF: Final = f"SELECT DISTINCT fingerprint FROM loom.memory_suggestions WHERE {_ROWS}"
 _SUGGESTION_TABLES: Final = ("loom.memory_suggestions", "loom.memory_suggestion_rejections")
 # Every identity holding a row at the keys, the history included (no FINAL), so a row whose
 # head a purge deleted while its history is left is found again, and the promoted row at
@@ -392,12 +393,12 @@ def _scope(
     }
 
 
-def _all_ids(ids: Mapping[str, Collection[str]]) -> list[str]:
+def _all_ids(ids: Mapping[Any, Collection[str]]) -> list[str]:
     return sorted({str(i) for held in ids.values() for i in held})
 
 
 def _partial_keys(
-    keys: Sequence[str], identity: Identity, kept: Collection[WriterKey]
+    keys: Sequence[str], identity: Identity, kept: Collection[KeyInNamespace]
 ) -> dict[str, list[str]]:
     """The keys a statement that binds part of the group's identity takes: `user_keys`
     for one that binds its agent and user, `session_keys` for its agent and session, each
@@ -527,30 +528,83 @@ async def unfinished_mutations(
     return {str(r["table"]): int(r["n"]) for r in rows}
 
 
-_HOLDS: Final = {
-    "memory_versions": f"SELECT 1 FROM loom.memory_versions WHERE {_MINE} LIMIT 1",
-    "entity_edge_rows": f"SELECT 1 FROM loom.entity_edge_rows WHERE {_IDS} LIMIT 1",
-    "entity_triple_rows": f"SELECT 1 FROM loom.entity_triple_rows WHERE {_IDS} LIMIT 1",
+# What each entity row table still holds of the rows' ids, and which rows the history
+# still holds a version of.
+_HELD_IDS: Final = {
+    table: f"SELECT DISTINCT toString(memory_id) AS id FROM loom.{table} WHERE {_IDS}"
+    for table in MUTATION_TABLES[1:]
+}
+_HISTORY_HELD: Final = (
+    "SELECT DISTINCT agent, user_id, session_id, memory_key FROM loom.memory_versions"
+    f" WHERE {_ROWS}"
+)
+# Each mutation table's delete: the entity row tables by id, the history by identity and
+# key.
+_MUTATE: Final = {
+    "entity_edge_rows": f"ALTER TABLE loom.entity_edge_rows DELETE WHERE {_IDS}",
+    "entity_triple_rows": f"ALTER TABLE loom.entity_triple_rows DELETE WHERE {_IDS}",
+    "memory_versions": f"ALTER TABLE loom.memory_versions DELETE WHERE {_ROWS}",
 }
 
 
-async def holds_rows(
-    table: str,
+class Due(NamedTuple):
+    """What the mutations of a purge's rows take (`mutations_due`): each entity row
+    table's ids it still holds, and the rows whose history still holds a version and none
+    of whose ids an entity row table holds. Until the history's mutation finishes, it is
+    what names every id a row held."""
+
+    ids: dict[str, list[str]]
+    history: list[KeyInNamespace]
+
+
+async def mutations_due(
     org: str,
     namespace: str,
-    keys: Sequence[str],
-    ids: Mapping[str, Collection[str]],
+    rows: Mapping[KeyInNamespace, Collection[str]],
     *,
-    identity: Identity = EXTRACTOR,
     ch: _CHClient | None = None,
-) -> bool:
-    """Whether a mutation table still holds a row of the group: `memory_versions` by the
-    keys, the entity tables by every id of every key. Sequential."""
-    params = {**_scope(org, namespace, keys, identity), "ids": _all_ids(ids)}
-    if table != "memory_versions" and not params["ids"]:
-        return False
+) -> Due:
+    """What the mutations of these rows, each with every id it held, take (`Due`): one
+    sequential read a table, each list bound a slice at a time."""
+    client = ch or _default_client()
+    scope = {"org": org, "ns": namespace}
+    every = _all_ids(rows)
+    ids: dict[str, list[str]] = {}
     with sequential_reads(), decision_reads():
-        return bool(await (ch or _default_client()).query_all(_HOLDS[table], params))
+        for table, sql in _HELD_IDS.items():
+            held = await query_all_sliced(client, sql, {**scope, "ids": every}, "ids")
+            ids[table] = sorted({str(r["id"]) for r in held})
+        entity = {i for table_ids in ids.values() for i in table_ids}
+        ready = sorted(row for row, its in rows.items() if entity.isdisjoint(its))
+        history = await query_all_sliced(client, _HISTORY_HELD, {**scope, "rows": ready}, "rows")
+    return Due(ids, sorted({key_in_namespace(r) for r in history}))
+
+
+async def send_mutations(
+    org: str,
+    namespace: str,
+    rows: Mapping[KeyInNamespace, Collection[str]],
+    *,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The mutations of these rows, each with every id it held, of any writers
+    (`mutations_due`), never waited for: each only on a table running none, one statement
+    a part of its list that fits one form field. Answers the tables sent."""
+    client = ch or _default_client()
+    running = await unfinished_mutations(ch=client)
+    due = await mutations_due(org, namespace, rows, ch=client)
+    lists: list[tuple[str, str, Sequence[Any]]] = [
+        *((table, "ids", ids) for table, ids in due.ids.items()),
+        ("memory_versions", "rows", due.history),
+    ]
+    sent: list[str] = []
+    for table, name, values in lists:
+        if not values or table in running:
+            continue
+        for part in ch_params.chunks(values):
+            await client.execute(_MUTATE[table], {"org": org, "ns": namespace, name: part})
+        sent.append(table)
+    return sent
 
 
 async def delete_embeddings(
@@ -590,7 +644,7 @@ async def delete_rows(
     *,
     identity: Identity = EXTRACTOR,
     derived: bool = False,
-    kept: Collection[WriterKey] = (),
+    kept: Collection[KeyInNamespace] = (),
     ch: _CHClient | None = None,
 ) -> int:
     """The lightweight deletes before the entity mutations: records (with `derived`, of
@@ -612,30 +666,6 @@ async def delete_rows(
             continue
         await client.execute(f"DELETE FROM {table} WHERE {where}{_SYNC}", params)
         sent += 1
-    return sent
-
-
-async def delete_entity_rows(
-    org: str, namespace: str, ids: Mapping[str, Collection[str]], *, ch: _CHClient | None = None
-) -> list[str]:
-    """The mutation of each entity table holding a row of the ids and running none:
-    never waited for. Answers the tables sent."""
-    client = ch or _default_client()
-    params = {"org": org, "ns": namespace, "ids": _all_ids(ids)}
-    if not params["ids"]:
-        return []
-    running = await unfinished_mutations(tables=MUTATION_TABLES[1:], ch=client)
-    sent: list[str] = []
-    if "entity_edge_rows" not in running and await holds_rows(
-        "entity_edge_rows", org, namespace, [], ids, ch=client
-    ):
-        await client.execute(f"ALTER TABLE loom.entity_edge_rows DELETE WHERE {_IDS}", params)
-        sent.append("entity_edge_rows")
-    if "entity_triple_rows" not in running and await holds_rows(
-        "entity_triple_rows", org, namespace, [], ids, ch=client
-    ):
-        await client.execute(f"ALTER TABLE loom.entity_triple_rows DELETE WHERE {_IDS}", params)
-        sent.append("entity_triple_rows")
     return sent
 
 
@@ -710,7 +740,7 @@ async def delete_after_graph(
     ids: Mapping[str, Collection[str]],
     *,
     identity: Identity = EXTRACTOR,
-    kept: Collection[WriterKey] = (),
+    kept: Collection[KeyInNamespace] = (),
     ch: _CHClient | None = None,
 ) -> int:
     """The identity's entity vectors, the by-id refs, the cached answers and precedents
@@ -730,30 +760,13 @@ async def delete_after_graph(
     return sent
 
 
-async def delete_versions(
-    org: str,
-    namespace: str,
-    keys: Sequence[str],
-    *,
-    identity: Identity = EXTRACTOR,
-    ch: _CHClient | None = None,
-) -> None:
-    """The mutation of the keys' history, never waited for: the caller sends it once no
-    entity table holds a row of their ids, since until it finishes the history is what
-    names every id."""
-    await (ch or _default_client()).execute(
-        f"ALTER TABLE loom.memory_versions DELETE WHERE {_MINE}",
-        _scope(org, namespace, keys, identity),
-    )
-
-
 async def delete_derived(
     org: str,
     namespace: str,
     keys: Sequence[str],
     *,
     identity: Identity,
-    kept: Collection[WriterKey] = (),
+    kept: Collection[KeyInNamespace] = (),
     ch: _CHClient | None = None,
 ) -> int:
     """The tables only a derived row fills, by its identity and the keys: for the shared

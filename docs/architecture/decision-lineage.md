@@ -476,7 +476,12 @@ other privacy cause purges the extractor's decisions only.
   with more keys counts as several and the last writer taken may give only its first
   keys; the rest wait with their decisions. The suggestions and the key tables go once
   per call, before its groups, each statement binding as many keys as one form field
-  holds. The pass's stop is checked before each row leaves reads, before those
+  holds. The mutations of the rows of every writer go once per call, after its groups, so
+  however many writers derived rows from a decision, a row is confirmed at the earliest
+  on the pass after the one that deleted it, and one whose ids hold entity rows a pass
+  later, since its history waits for their mutation: the decision is purged on the pass
+  after that. A pass running another writer's mutation of a table defers it a pass more.
+  The pass's stop is checked before each row leaves reads, before those
   statements and between groups. A row whose tombstone or demote is contended waits
   quietly for the next pass, and one whose step or group fails is logged and noted
   without keeping the other rows back.
@@ -485,7 +490,7 @@ other privacy cause purges the extractor's decisions only.
   rows written since the decision's head was created are then purged with it. And an
   extractor decision found as a derived row while its own removal for a provider's terms
   is not yet marked is purged as a plain derived row, so the rows derived from it are
-  left to their writers.
+  left to their writers; its own edges are written `deleted` with it.
 - **Rolling upgrades.** The step writes no new shape, so it needs no fleet gate and runs
   from the build that ships it. A build without it purges a terms decision's own rows
   only, and nothing looks for the rows derived from a decision purged that way: the
@@ -797,9 +802,11 @@ transaction, every pair in one statement (`jobs.scrub_memories`). The keys' prop
 with the by-id references, every version.
 
 `memory_versions`, `entity_edge_rows` and `entity_triple_rows` carry projections, so their
-deletes are `ALTER TABLE ... DELETE` mutations that nothing waits for. The history names
-every id until its mutation finishes, so it is sent only once no entity table holds a row
-of the ids, and never while one of its own runs. An edge is written `deleted` only for a
+deletes are `ALTER TABLE ... DELETE` mutations that nothing waits for, sent by a group
+inside its fence after the heads (`store.send_mutations`): the entity rows by the ids a
+table still holds, the history by identity and key. The history names every id until its
+mutation finishes, so a row's is sent only once no entity table holds a row of its ids,
+and no table takes one while one of its own runs. An edge is written `deleted` only for a
 key whose rows all read clean; a key with rows left is answered unconfirmed and its caller
 calls again. The purge records no content refusal: a purged decision is not refused.
 `decision_purge.mutations_behind` tells a caller to defer while a table holds two
@@ -830,9 +837,18 @@ reaches:
   whole at either end or as the target, with that suggestion's rejections, by
   fingerprint.
 
-It writes no lineage edge, and under Postgres rewrites no key partition: the decision
-purge that follows rewrites it before any edge reads `deleted`. Its residue check alone
-confirms a row. Its reads run as the extractor's do, and so do the cascade's reads of
+Its groups send no mutation. Once they ran, the call sends the mutations of the rows they
+left in one fence over them, one statement a table for the rows of every writer (more
+only where the list outgrows one form field): a table takes no mutation while one runs, so
+a mutation each group sent would keep every later group's rows waiting a pass. Its
+residue check alone confirms a row. The only edges it writes are a derived extractor
+decision's: once its rows read clean they are written `deleted` as the decision purge
+writes a decision's, after the key partition's rewrite under Postgres, and the pages
+resting on the decision are focused. An edge rewritten since its read, or a write that
+fails, leaves them to the decision's own cascade, which deletes them once their documents
+go; the decision is gone and answered all the same. Otherwise it rewrites no key
+partition: the decision purge that follows rewrites it before any edge reads `deleted`.
+Its reads run as the extractor's do, and so do the cascade's reads of
 the edges and marks that decide which rows it is given: sequential, with the condition
 cache off.
 `DERIVED_NOT_PURGED` names the tables it leaves and why.

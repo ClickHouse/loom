@@ -599,7 +599,8 @@ until the partition is rewritten, so the saga's `content_keys.rewrite` step, aft
 that deletes keys, rewrites the org's partition with `pg_repack`
 (`server/core/key_rewrite.py`), and a decision purge call rewrites it once, after every
 group's deletes and before it writes a purged key's lineage edges `deleted`, so a rewrite
-that fails leaves the keys unconfirmed for its caller's next call. A page that deleted a key
+that fails leaves the keys unconfirmed for its caller's next call. A derived purge call
+rewrites it before it writes a derived decision's edges. A page that deleted a key
 marks the saga's ledger row in its transaction (`keys_deleted`), and a saga that deleted
 none, such as a repository's removal or a user with no Postgres row, rewrites nothing; one
 whose ledger row is missing rewrites. Every erasure or purge transaction that deletes a key,

@@ -460,7 +460,7 @@ async def purge_derived_of(
     *,
     cause: str,
     due_by: datetime,
-    purging: Collection[str] = (),
+    purging: Collection[str],
 ) -> set[str]:
     """The keys of `memory_keys` whose derived rows are all confirmed gone. A derived row
     is a row, of any identity, at the `from_key` of a counted `derived_from` edge into one

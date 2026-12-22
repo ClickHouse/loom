@@ -40,10 +40,9 @@ def test_every_table_naming_a_memory_is_purged_or_says_why_not() -> None:
 
 def test_the_derived_purge_takes_every_table_of_the_decision_purge() -> None:
     """A derived row is any writer's: what the purge takes of a decision it takes of the
-    row, and the tables left only because they hold no decision it takes too."""
-    derived = set(decision_purge.DERIVED_PURGE_TABLES)
-    assert set(decision_purge.DECISION_PURGE_TABLES) - derived == {"loom.decision_sources"}
-    assert "loom.decision_sources" in decision_purge.DERIVED_NOT_PURGED
+    row, a derived extractor decision's own edges included, and the tables left only
+    because they hold no decision it takes too."""
+    assert set(decision_purge.DECISION_PURGE_TABLES) <= set(decision_purge.DERIVED_PURGE_TABLES)
 
 
 def test_every_purged_clickhouse_table_is_inside_a_path_the_purge_holds() -> None:

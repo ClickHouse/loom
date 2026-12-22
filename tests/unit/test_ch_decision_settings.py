@@ -444,11 +444,14 @@ async def _deleted_item_retraction(client: _SettingsRecorder) -> None:
 async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     """The decision purge's reads: the rows derived from a decision a provider's terms
     purge, the suggestions it deletes, a group's reads before its deletes (a busy fence
-    stops it there), and its residue check."""
+    stops it there), what its mutations take, and its residue check."""
     c: Any = client
     await decision_purge_store.identities_at("acme", "team", ["note:a"], ch=c)
     await decision_purge_store.suggestion_prints(
         "acme", "team", ["note:a"], [("agent-x", "u1", "s1", "note:b")], ch=c
+    )
+    await decision_purge_store.mutations_due(
+        "acme", "team", {("agent-x", "u1", "s1", "note:a"): {"m1"}}, ch=c
     )
 
     @asynccontextmanager
@@ -485,7 +488,7 @@ async def _derived_purge_reads(client: _SettingsRecorder) -> None:
     )
     due = datetime(2026, 12, 2, tzinfo=UTC)
     assert await acts.purge_derived_of(
-        batch, ["decision:k"], cause="rolling_expired", due_by=due
+        batch, ["decision:k"], cause="rolling_expired", due_by=due, purging=()
     ) == {"decision:k"}
     assert await acts._terms_marked(batch, ["decision:e"]) == set()
     assert await acts._waiting_on(batch, {"decision:e"}, ["decision:k"]) == set()
