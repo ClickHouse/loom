@@ -152,7 +152,16 @@ KEPT = [
     "https:///srv/git/api.git",
 ]
 # The names a field that takes a repository reference goes by; one ending in `_repo` too.
-_NAMES = {"repo", "repos", "repo_name", "document_repo", "repository", "remote", "git_remote"}
+_NAMES = {
+    "repo",
+    "repos",
+    "code_repos",
+    "repo_name",
+    "document_repo",
+    "repository",
+    "remote",
+    "git_remote",
+}
 
 # The fields read by the rule. A new op field that takes a repository reference is
 # declared with the wire type (`RepoReference` and its spellings) and added here.
@@ -175,6 +184,7 @@ TYPED_FIELDS = {
     "KnowledgeSourceUpdateInput.repo",
     "NamespaceRegisterInput.document_repo",
     "NamespaceTryOntologyInput.repo",
+    "NamespaceTuneInput.code_repos",
     "RunActiveInput.repos",
     "RunBeginInput.repo",
     "RunIntentInput.repo",

@@ -865,7 +865,7 @@ Draft changes to a namespace's rules, categories, guide, ontology and document s
 | `draft_entity_types` | `bool` | `False` | Also draft entity types: one model call over the entities the namespace's facts are most about, for the org's admin or an admin of the namespace, under its spend cap (default false). |
 | `sources` | `list[Literal['memories', 'code']]` | *(computed)* | Where drafts come from: "memories" (the rows, the audit, the entity graph and the documents; the default) and "code" (entity types from the domain types in the namespace's indexed repositories, with code refs; no model call). |
 | `max_code_proposals` | `int` | `20` | Entity types drafted from code, 0 to 50 (default 20), highest first by max(weight * log2(2 + uses)) of their code refs: 3 for a schema type, 2 for a struct or record, 1 for a class, enum, type or interface used from 5+ places outside tests. |
-| `code_repos` | `list[str]` | *(computed)* | The repositories to draft from code, at most 8, in any form `--repo` takes; empty: the namespace's repositories. |
+| `code_repos` | `list[str]` | *(computed)* | The repositories to draft from code, at most 8, each repo:&lt;id>, owner/name, host/owner/name, a git remote URL or a code namespace; empty: the namespace's repositories. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
