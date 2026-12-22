@@ -15,8 +15,10 @@ from server.identity.api.models_findings import FindingContract, ReportCoverage
 from server.identity.domain.code_refs import REF_TEXT_MAX
 from server.identity.domain.relations import (
     ALIASES_MAX,
+    DIRECTION_CHARS,
     ENUM_VALUE_CHARS,
     ENUM_VALUES_MAX,
+    INVERSE_CHARS,
     TYPES_MAX,
 )
 from server.identity.domain.vocabulary import (
@@ -277,10 +279,10 @@ class NamespaceRegisterOntologyInput(PerItemInput):
     cardinality: _RelationCardinality = ""
     # The relation's name as read from the other end: '' for none, its own name if
     # symmetric.
-    inverse: str | None = Field(default=None, max_length=64)
+    inverse: str | None = Field(default=None, max_length=INVERSE_CHARS)
     # '' (links stored as stated) or '<from type>-><to type>'; a link stated the other
     # way round is stored this way.
-    direction: str | None = Field(default=None, max_length=150)
+    direction: str | None = Field(default=None, max_length=DIRECTION_CHARS)
     # '' lets the source's trust policy decide; `lead` keeps every link a lead; `strong`
     # makes a declared link strong without a policy entry.
     authority_class: _Authority | None = None

@@ -1251,6 +1251,27 @@ describe("TermDialog", () => {
       expect(asked().code_refs).toBeUndefined();
     });
 
+    // Fails if the line is asked of them: the wire refuses both with no reason, and the line
+    // would show that failure until the attribute has a name or the type is written out.
+    it("leaves an attribute not named yet and an endpoint type being typed out of the line", async () => {
+      vi.mocked(previewOntologyEntry).mockImplementation(async (_scope, entry) => {
+        const types = [...(entry.from_types ?? []), ...(entry.to_types ?? [])];
+        if ((entry.attributes ?? []).every((a) => a.name) && types.every((v) => v.length >= 4)) return line();
+        throw new ApiError({ status: 422, code: "VALIDATION_ERROR", message: "entry.attributes.0.name: too short" });
+      });
+      open(term("relation_verb", "owns", { ...RELATION_DEFAULTS, inverse: "owned_by", from_types: ["item"] }));
+      await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalledTimes(1), PAST_WAIT);
+      await userEvent.click(screen.getByRole("button", { name: "Add attribute" }));
+      fireEvent.change(screen.getByLabelText("From types"), { target: { value: "item, ite" } });
+      await pause(700);
+      expect(previewOntologyEntry).toHaveBeenCalledTimes(1);
+      fireEvent.change(screen.getByLabelText("Attribute 1 name"), { target: { value: "role" } });
+      await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalledTimes(2), PAST_WAIT);
+      expect(asked()).toMatchObject({ attributes: [{ name: "role", type: "keyword" }] });
+      expect(asked()).not.toHaveProperty("from_types");
+      expect(screen.queryByText(/^Couldn't render the preview/)).toBeNull();
+    });
+
     it("hides the line on a server without it, and says any other failure", async () => {
       vi.mocked(previewOntologyEntry).mockRejectedValueOnce(new ApiError({ status: 404, code: "UNKNOWN_OP" }));
       open(customer);

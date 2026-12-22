@@ -1072,11 +1072,12 @@ async def test_a_write_is_checked_with_the_aliases_the_term_serves_after_it(
         with pytest.raises(ValidationError) as refused:
             await _register(name="references", **fields)
         assert refused.value.message == (
-            "Not registered: with every relation field at its default, references would "
-            "follow the seed relation again and serve its alias related_to, which is already "
-            "the name of entity type RelatedTo; keep an alias or another relation field of "
-            "references set, or retire RelatedTo: in Structure, or with `loom ontology "
-            "retire RelatedTo --kind entity_type --namespace eng`."
+            "Not registered: references would serve the seed relation's alias related_to, "
+            "which is already the name of entity type RelatedTo, and with no other relation "
+            "field set it serves that alias even without holding it, as it then follows the "
+            "seed relation; keep another relation field or alias of references set, or retire "
+            "RelatedTo: in Structure, or with `loom ontology retire RelatedTo --kind "
+            "entity_type --namespace eng`."
         )
         assert refused.value.extra == taken
     assert (await _register(name="references", from_types=[])).registered
@@ -1114,10 +1115,15 @@ def _cli_register(
 @pytest.mark.parametrize(
     ("own_fields", "other", "fields"),
     [
-        # The term serves the seed's alias before the write: removing it from the term works.
+        # Removing the seed's alias from the term leaves its other relation fields set, and
+        # so works.
         (False, {"name": "RelatedTo"}, {"description": "Ours."}),
-        # The write makes the term follow the seed again: retiring the other term works, or
-        # removing the alias from it.
+        (False, {"name": "RelatedTo"}, {"inverse": "cited_by"}),
+        # Without the alias no relation field would be set, so the term would follow the
+        # seed and serve it again: retiring the other term works, or removing the alias
+        # from it, whether the term follows the seed or holds its own fields before.
+        (False, {"name": "RelatedTo"}, {"inverse": "", "from_types": []}),
+        (False, {"name": "RelatedTo"}, SEED_DEFAULTS),
         (True, {"name": "RelatedTo"}, SEED_DEFAULTS),
         (True, {"name": "Citation", "aliases": ["related to"]}, {"inverse": "", "from_types": []}),
     ],
