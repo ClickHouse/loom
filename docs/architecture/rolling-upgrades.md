@@ -13675,6 +13675,22 @@ in ClickHouse as before.
      duplicate check sees every completed registration.
      `tests/integration/test_code_repo_name_stem.py` covers the gate and the drain.
 
+618. **Weighted fusion, ranking preferences and the rewrite leg** (no migration; wire
+     change). N's `search.query` and `knowledge.search` take `prefer` and `rewrite`.
+     N-1 names both in `ignored_args` and ranks by plain reciprocal-rank fusion. No
+     SDK checks either: both are ranking hints, and N-1's answer is the one
+     `prefer: []` and `rewrite: "off"` give, an order that drops no hit, which N also
+     gives while `search_rewrite_enabled` is off. N's settings `search_fusion_weights`
+     and `search_fusion_rrf_k` start at the fusion N-1 runs (every leg weight 1, k 60),
+     so both builds rank a request without `prefer` and `rewrite` alike; change them
+     only once every replica runs N, since N-1 ranks with its fixed fusion whatever
+     they hold. N accepts a weight for `live`, a leg N does not fuse, so an override
+     that names it, set while a later build rolls out, holds on N's replicas too. The
+     rewrite leg's hypothetical answer lives for one request: nothing stores it. A
+     cursor's digest gains `prefer` and `rewrite` only when they are set, so a cursor
+     either build issued without them reads on the other. The mixed-version gate does
+     not check this rule.
+
 618. **A recording source read by scope** (`334_recording_scope_gate.sql`, no
      statement). N's recording config takes `scope`, `users`, `exclude_users`,
      `backfill_days` and `participants_notified`. N writes a config with any of them on

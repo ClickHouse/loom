@@ -18219,28 +18219,14 @@ class DocSetReport(TypedDict, total=False):
     from_mirrors: NotRequired[int]
     form: NotRequired[Literal["external", "parameter"]]
     truncated: NotRequired[bool]
-    cut: NotRequired[Optional["Cut"]]
+    cut: NotRequired[Optional["DocSetCut"]]
     resolve_ms: NotRequired[int]
 
 
-class Cut(TypedDict, total=False):
-    "Where a reply was cut, what it left out and the call that reads the rest."
+class DocSetCut(TypedDict, total=False):
+    "Why a document set holds fewer documents than matched; no call reads the rest."
 
-    reason: Required[
-        Literal["deadline", "cap", "limit", "hub", "nodes", "reply_budget", "transport_ceiling"]
-    ]
-    dropped: NotRequired[Optional[int]]
-    clipped: NotRequired[Optional[int]]
-    remaining: NotRequired[Optional[int]]
-    next: NotRequired[Optional["NextCall"]]
-    next_live: NotRequired[Optional["NextCall"]]
-
-
-class NextCall(TypedDict, total=False):
-    "The one call that continues or completes a read."
-
-    op: Required[str]
-    arguments: NotRequired[dict[str, Any]]
+    reason: Required[Literal["cap", "deadline"]]
 
 
 class InsightsSqlAccessInput(TypedDict, total=False):
@@ -18847,6 +18833,26 @@ class KnowledgeCatalogOutput(TypedDict, total=False):
     pushed_sets: NotRequired[list["PushedSet"]]
     summary: NotRequired[list[str]]
     next: NotRequired[Optional["NextCall"]]
+
+
+class Cut(TypedDict, total=False):
+    "Where a reply was cut, what it left out and the call that reads the rest."
+
+    reason: Required[
+        Literal["deadline", "cap", "limit", "hub", "nodes", "reply_budget", "transport_ceiling"]
+    ]
+    dropped: NotRequired[Optional[int]]
+    clipped: NotRequired[Optional[int]]
+    remaining: NotRequired[Optional[int]]
+    next: NotRequired[Optional["NextCall"]]
+    next_live: NotRequired[Optional["NextCall"]]
+
+
+class NextCall(TypedDict, total=False):
+    "The one call that continues or completes a read."
+
+    op: Required[str]
+    arguments: NotRequired[dict[str, Any]]
 
 
 class CatalogCard(TypedDict, total=False):
@@ -22581,6 +22587,8 @@ class KnowledgeSearchInput(TypedDict, total=False):
     collapse_documents: NotRequired[bool]
     dedupe: NotRequired[bool]
     exclude: NotRequired[list[str]]
+    prefer: NotRequired[list[Literal["recent", "current", "authoritative"]]]
+    rewrite: NotRequired[Literal["off", "on"]]
     uri_prefix: NotRequired[list[str]]
     session_ids: NotRequired[list[str]]
     source_classes: NotRequired[list[str]]
@@ -22638,6 +22646,8 @@ class KnowledgeSearchBody(TypedDict, total=False):
     collapse_documents: NotRequired[bool]
     dedupe: NotRequired[bool]
     exclude: NotRequired[list[str]]
+    prefer: NotRequired[list[Literal["recent", "current", "authoritative"]]]
+    rewrite: NotRequired[Literal["off", "on"]]
     uri_prefix: NotRequired[list[str]]
     session_ids: NotRequired[list[str]]
     source_classes: NotRequired[list[str]]
@@ -37935,6 +37945,8 @@ class SearchQueryInput(TypedDict, total=False):
     exclude: NotRequired[list[str]]
     dedupe: NotRequired[bool]
     collapse_documents: NotRequired[bool]
+    prefer: NotRequired[list[Literal["recent", "current", "authoritative"]]]
+    rewrite: NotRequired[Literal["off", "on"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -37987,6 +37999,8 @@ class SearchQueryBody(TypedDict, total=False):
     exclude: NotRequired[list[str]]
     dedupe: NotRequired[bool]
     collapse_documents: NotRequired[bool]
+    prefer: NotRequired[list[Literal["recent", "current", "authoritative"]]]
+    rewrite: NotRequired[Literal["off", "on"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 

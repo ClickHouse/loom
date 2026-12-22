@@ -1792,9 +1792,10 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     `anchoring.carry_code_state`, `anchoring.revive`), and `knowledge.outline` and
     `knowledge.list` read them back (`anchor_views.read`, the outline's marks,
     `document_parses.page_parses`), a list row or a get of a deleted address its
-    replacer (`links_read.replacers`), and a search folding copies the replacers among its
-    hits (`links_read.replaced_among`). Unit fakes of the document store hold none of them,
-    so writes record nothing and reads find none unless a test is marked `document_anchors`."""
+    replacer (`links_read.replacers`), and a search's head the replaces links naming
+    its documents (`links_read.replaces_naming`). Unit fakes of the document store hold
+    none of them, so writes record nothing and reads find none unless a test is marked
+    `document_anchors`."""
     if request.node.get_closest_marker("document_anchors"):
         yield
         return
@@ -1826,6 +1827,9 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _unreplaced(*_a: object, **_k: object) -> dict[tuple[str, str], object]:
         return {}
 
+    async def _unnamed(*_a: object, **_k: object) -> list[object]:
+        return []
+
     original = (
         document_effects.after_publish_many,
         anchor_views.read,
@@ -1834,7 +1838,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
         anchoring.carry_code_state,
         anchoring.revive,
         links_read.replacers,
-        links_read.replaced_among,
+        links_read.replaces_naming,
     )
     document_effects.after_publish_many = _recorded  # type: ignore[assignment]
     anchor_views.read = _none  # type: ignore[assignment]
@@ -1843,7 +1847,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     anchoring.carry_code_state = _carried  # type: ignore[assignment]
     anchoring.revive = _carried  # type: ignore[assignment]
     links_read.replacers = _unreplaced  # type: ignore[assignment]
-    links_read.replaced_among = _unreplaced  # type: ignore[assignment]
+    links_read.replaces_naming = _unnamed  # type: ignore[assignment]
     yield
     (
         document_effects.after_publish_many,
@@ -1853,7 +1857,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
         anchoring.carry_code_state,
         anchoring.revive,
         links_read.replacers,
-        links_read.replaced_among,
+        links_read.replaces_naming,
     ) = original  # type: ignore[assignment]
 
 

@@ -476,9 +476,10 @@ class _FirstPass:
             namespace=HOME,
         )
         self.output = KnowledgeSearchOutput(results=[rule], embedding_model="fake")
-        self.request = SimpleNamespace(
-            base=SimpleNamespace(input=SimpleNamespace(top_k=1)), wider=lambda k: k
-        )
+        self.request = SimpleNamespace(base=SimpleNamespace(input=SimpleNamespace(top_k=1)))
+
+    def wider(self, top_k: int) -> int:
+        return top_k
 
     async def blocked(self, step: str) -> Any:
         try:

@@ -7726,6 +7726,26 @@ pub enum KnowledgeSearchInputLiteral {
     Off,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSearchInputPreferItem {
+    #[serde(rename = "recent")]
+    Recent,
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "authoritative")]
+    Authoritative,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSearchInputRewrite {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "on")]
+    On,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSearchInputLiveSourceRef {
@@ -7962,6 +7982,18 @@ pub struct KnowledgeSearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub prefer: Option<Vec<KnowledgeSearchInputPreferItem>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub rewrite: Option<KnowledgeSearchInputRewrite>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub uri_prefix: Option<Vec<String>>,
     #[serde(
         default,
@@ -8088,6 +8120,8 @@ impl KnowledgeSearchInput {
             collapse_documents: None,
             dedupe: None,
             exclude: None,
+            prefer: None,
+            rewrite: None,
             uri_prefix: None,
             session_ids: None,
             source_classes: None,
@@ -8255,6 +8289,14 @@ impl KnowledgeSearchInput {
     }
     pub fn exclude(mut self, exclude: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.exclude = Some(exclude.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn prefer(mut self, prefer: Vec<KnowledgeSearchInputPreferItem>) -> Self {
+        self.prefer = Some(prefer);
+        self
+    }
+    pub fn rewrite(mut self, rewrite: KnowledgeSearchInputRewrite) -> Self {
+        self.rewrite = Some(rewrite);
         self
     }
     pub fn uri_prefix(mut self, uri_prefix: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -43150,6 +43192,21 @@ pub enum DocSetReportForm {
     Parameter,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DocSetCutReason {
+    #[serde(rename = "cap")]
+    Cap,
+    #[serde(rename = "deadline")]
+    Deadline,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DocSetCut {
+    pub reason: DocSetCutReason,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DocSetReport {
@@ -43163,7 +43220,7 @@ pub struct DocSetReport {
     #[serde(default = "default_doc_set_report_truncated")]
     pub truncated: bool,
     #[serde(default = "default_doc_set_report_cut")]
-    pub cut: Option<Cut>,
+    pub cut: Option<DocSetCut>,
     #[serde(default = "default_doc_set_report_resolve_ms")]
     pub resolve_ms: Integer,
 }
@@ -110265,6 +110322,26 @@ pub enum SearchInputLifecycle {
     ExcludeArchived,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SearchInputPreferItem {
+    #[serde(rename = "recent")]
+    Recent,
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "authoritative")]
+    Authoritative,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SearchInputRewrite {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "on")]
+    On,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SearchInput {
@@ -110507,6 +110584,18 @@ pub struct SearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub prefer: Option<Vec<SearchInputPreferItem>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub rewrite: Option<SearchInputRewrite>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -110554,6 +110643,8 @@ impl SearchInput {
             exclude: None,
             dedupe: None,
             collapse_documents: None,
+            prefer: None,
+            rewrite: None,
             include_per_item: None,
         }
     }
@@ -110762,6 +110853,14 @@ impl SearchInput {
     }
     pub fn collapse_documents(mut self, collapse_documents: bool) -> Self {
         self.collapse_documents = Some(collapse_documents);
+        self
+    }
+    pub fn prefer(mut self, prefer: Vec<SearchInputPreferItem>) -> Self {
+        self.prefer = Some(prefer);
+        self
+    }
+    pub fn rewrite(mut self, rewrite: SearchInputRewrite) -> Self {
+        self.rewrite = Some(rewrite);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -128618,7 +128717,7 @@ fn default_doc_set_report_form() -> DocSetReportForm {
 fn default_doc_set_report_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_doc_set_report_cut() -> Option<Cut> {
+fn default_doc_set_report_cut() -> Option<DocSetCut> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_doc_set_report_resolve_ms() -> Integer {
