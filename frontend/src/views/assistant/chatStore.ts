@@ -607,6 +607,8 @@ async function answer(
           saidDone = seen(turnId);
           if (saidDone) announceAssistant("The answer is complete.");
         },
+        // Display only: the cost and time line under the answer is not said.
+        onDone: (completion) => update(() => ({ completion })),
       },
       mine.signal,
     );

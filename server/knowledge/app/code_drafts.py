@@ -79,9 +79,10 @@ async def write_code_draft(
     expected_draft_sha256: str | None,
 ) -> CodeDraftResult:
     """Hold the text as a draft the caller requested and the code drafter wrote
-    (`drafts.CODE_DRAFT_AGENT`, class `derived`), the first version too: only a person
-    publishes it. The shared limits count it on the caller (DraftLimitError 409), and an
-    agent's write on a protected address is refused (423), as for any write."""
+    (`drafts.CODE_DRAFT_AGENT`, class `derived`, author kind `agent`), the first version
+    too: only a person publishes it. The shared limits count it on the caller
+    (DraftLimitError 409), and an agent's write on a protected address is refused (423),
+    as for any write."""
     out = await writes.handle_knowledge_upsert(
         KnowledgeUpsertInput(
             org=org,
@@ -93,6 +94,8 @@ async def write_code_draft(
             metadata=metadata,
             change_note=change_note,
             source_class="derived",
+            # A model wrote the text, whoever asked for it.
+            author_kind="agent",
             expected_draft_sha256=expected_draft_sha256,
         ),
         review_route=ROUTE,

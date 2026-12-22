@@ -199,6 +199,8 @@ FIXED_FIELDS = (
     # The run's namespace archives nothing, so `lifecycle` would change no hit; its
     # `exclude_archived` is one more filter.
     "lifecycle",
+    # The fixture's documents name no author kind, so `machine_authored` would move no hit.
+    "machine_authored",
     "order",
     "cursor",
     "include_hidden",

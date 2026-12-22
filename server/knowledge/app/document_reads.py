@@ -20,7 +20,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 from server.code.domain import units
-from server.core import invisible_chars
+from server.core import ifc, invisible_chars
 from server.core.cursors import (
     decode_bound_cursor,
     decode_cursor,
@@ -84,6 +84,7 @@ from server.knowledge.domain import (
     list_filters,
     list_order,
     mark_notes,
+    provenance,
     rolling,
     source_fields,
 )
@@ -107,6 +108,7 @@ from server.operations.read_projection import resolve as _resolve_projection
 
 if TYPE_CHECKING:
     from server.knowledge.app.copy_freshness import Withheld
+    from server.knowledge.domain.discussion import TurnMap
     from server.knowledge.store.documents import DocumentHead, DocumentListRow, DocumentRow
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
@@ -1053,6 +1055,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     _check_turns(input, past=past)
     _check_lines(input, past=past)
     _check_chars(input, past=past)
+    _check_machine(input, past=past)
     if past:  # marks describe the document now: a read of the past carries none
         return await past_time.get_past(input)
     key = (input.namespace, input.source_uri)
@@ -1081,18 +1084,20 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         if row is not None and row.superseded_at is None:
             stored = (row.namespace, row.source_uri)  # a mirrored copy's marks are its own
             here = row.namespace == input.namespace
-            page, rules, output.discussion = await asyncio.gather(
+            page, rules, (output.discussion, turn_map) = await asyncio.gather(
                 _page_marks(input.org, stored, marks_task if stored == key else None),
                 _review_rules(input.org, row.namespace, rules_task if here else None),
                 _discussion(input, row, start),
             )
+            _without_machine_text(input, output, row, turn_map)  # before the marks' lines
             _living(output, row, page, rules, reads)
         else:  # a deleted address names its replacer, as after a rename; it has no marks
             _drop(marks_task)
             _drop(rules_task)
-            replacers, output.discussion = await asyncio.gather(
+            replacers, (output.discussion, turn_map) = await asyncio.gather(
                 links_read.replacers(input.org, [key]), _discussion(input, row, start)
             )
+            _without_machine_text(input, output, row, turn_map)
             output.replaced_by = links_read.replaced_by_out(replacers.get(key))
         if not mirrored:  # a mirrored copy holds no drafts
             await _drafts(input.org, output, row, reads)
@@ -1142,6 +1147,36 @@ async def _fetched(
     return row, output, True
 
 
+def _without_machine_text(
+    input: KnowledgeGetInput,
+    output: KnowledgeGetOutput,
+    row: DocumentRow | None,
+    turn_map: TurnMap | None,
+) -> None:
+    """With `machine_authored: exclude`, leave the text bots or agents wrote out of
+    `output`'s: the turns of a meeting or chat they wrote, by its `turn_map` (read with its
+    turns, `_discussion`), a turn that states no kind taking the document's
+    (`row.author_kind`), or the whole text of a document one of them wrote that has no
+    map to cut by (another document, a map that is missing or unread); `machine_omitted`
+    counts the turns, or 1 for a whole document."""
+    served = output._served
+    if input.machine_authored != "exclude" or row is None or served is None:
+        return
+    if turn_map is not None:
+        ranges = provenance.machine_turns(turn_map, row.author_kind)
+    elif ifc.machine_authored(row.author_kind):
+        ranges = [(0, len(row.content))]
+    else:
+        return
+    if not ranges:
+        return
+    served = provenance.without_ranges(served, ranges)
+    output._served, output._hidden_cuts = served, served.cuts
+    output.content, output.body_total = served.text, len(served.text)
+    output.line_count = doc_lines.line_count(served.text)
+    output.machine_omitted = len(ranges) if turn_map is not None else 1
+
+
 async def _draft_reads(started: asyncio.Task[drafts.GetReads]) -> drafts.GetReads | None:
     """The drafts reads `started` beside the row's; None, after a degradation note, when
     they failed."""
@@ -1175,22 +1210,27 @@ async def _drafts(
 
 async def _discussion(
     input: KnowledgeGetInput, row: DocumentRow | None, start: int
-) -> DiscussionDocument | None:
+) -> tuple[DiscussionDocument | None, TurnMap | None]:
     """The meeting or chat fields of the row the read answers, its turns from `start`
-    with `include_turns`; None without a row. A failed map read fails a read that asked
-    for turns, which an answer without them would misstate; any other read answers
-    without `discussion`, and `degraded` names `discussion_unread`."""
-    if row is None:
-        return None
+    with `include_turns`, and the turn map they come from, read with its turns for
+    `machine_authored: exclude` too (`_without_machine_text` cuts by them); (None, None)
+    without a row or for a document that is no meeting or chat. A failed map read fails a
+    read that asked for turns, which an answer without them would misstate; any other
+    read answers with neither, and `degraded` names `discussion_unread`."""
+    if row is None or not discussion_hits.kind_of(row):
+        return None, None
+    with_turns = input.include_turns or input.machine_authored == "exclude"
     try:
-        return await discussion_hits.document_discussion(
-            input.org, row, include_turns=input.include_turns, start=start
+        turn_map = await discussion_hits.turn_map_of(input.org, row, with_turns=with_turns)
+        found = await discussion_hits.document_discussion(
+            input.org, row, turn_map, include_turns=input.include_turns, start=start
         )
     except Exception as e:  # a failed map read must not fail a get that asked for no turns
         if input.include_turns:
             raise
         degradations.partial("knowledge.get", "discussion_unread", error_summary(e))
-        return None
+        return None, None
+    return found, turn_map
 
 
 def _price_turn_read(input: KnowledgeGetInput, row: DocumentRow | None) -> None:
@@ -1226,6 +1266,17 @@ def _check_chars(input: KnowledgeGetInput, *, past: bool) -> None:
         raise PastTimeUnsupportedError(doc_lines.RANGE_PAST_TIME)
     if input.chars.end is not None and input.chars.end < input.chars.start:
         raise ValidationError(BAD_CHARS, reason="bad_chars")
+
+
+def _check_machine(input: KnowledgeGetInput, *, past: bool) -> None:
+    """Refuse `machine_authored: exclude` at a past time, which serves the text whole, and
+    with `include_turns`, whose turn ranges count the text the cut shortens."""
+    if input.machine_authored != "exclude":
+        return
+    if past:
+        raise PastTimeUnsupportedError(provenance.EXCLUDE_PAST_TIME)
+    if input.include_turns:
+        raise ValidationError(provenance.EXCLUDE_WITH_TURNS, reason="include_turns_with_exclude")
 
 
 def _check_turns(input: KnowledgeGetInput, *, past: bool) -> None:
@@ -1471,6 +1522,9 @@ def _get_output(
         superseded=row.superseded_at is not None,
         doc_id=row.doc_id,
         revision=row.revision,
+        source_class=row.source_class,
+        author_kind=row.author_kind,
+        evidence_class=row.evidence_class,
         format=row.format or None,
         parser=row.parser or None,
         coverage=extraction,
@@ -1632,6 +1686,8 @@ def _next_call(input: KnowledgeGetInput, offset: int, digest: str) -> NextCall:
         arguments["include_superseded"] = True
     if input.include_hidden:
         arguments["include_hidden"] = True
+    if input.machine_authored != "demote":
+        arguments["machine_authored"] = input.machine_authored
     if input.reply_chars is not None:
         arguments["reply_chars"] = input.reply_chars
     if input.chars is not None:

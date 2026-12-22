@@ -5,9 +5,12 @@ import { IconButton } from "../../components/IconButton";
 import { Alert, Chip, Unavailable } from "../../components/ui";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { fieldError } from "../../components/ui/fieldError";
+import type { Completion } from "../../api/assistantChat";
 import { chatOff, useDock } from "../../lib/assistantDock";
 import { announceAssistant } from "../../lib/assistantDockRuntime";
+import { fmtDuration } from "../../lib/duration";
 import { useStore } from "../../lib/state";
+import { usd } from "../../lib/usd";
 import { AnswerText, citationKey, citationNumbers, numberedCitations } from "./AnswerText";
 import {
   CITE_SOURCES,
@@ -37,20 +40,32 @@ const Card = lazy(() => import("./cards/Card").then((m) => ({ default: m.Card })
 const retryOffered = (t: Turn) =>
   t.state === "done" || t.state === "stopped" || ((t.state === "failed" || t.state === "refused") && !!t.retryable);
 
-/** "What it read (n)"'s list: the answer's tool calls, a disclosure under it once it ends.
- *  A call that failed or was refused is muted, not an error: the answer may still stand. */
+/** What an answer cost and how long it took: "Cost $0.0123 · Took 4s", the cost marked
+ *  "(estimated)" when part of it is, and "Cost unknown" when Loom could not price it. */
+function completionLine(c: Completion): string {
+  const cost =
+    c.costUsd === null ? "Cost unknown" : `Cost ${usd(c.costUsd)}${c.costStatus === "estimated" ? " (estimated)" : ""}`;
+  return `${cost} · Took ${fmtDuration(c.durationMs)}`;
+}
+
+/** "What it read (n)"'s list: the answer's tool calls, a disclosure under it once it ends,
+ *  opened by the answer's cost and time. A call that failed or was refused is muted, not an
+ *  error: the answer may still stand. */
 function StepsList({ turn, open, id }: { turn: Turn; open: boolean; id: string }) {
   const steps = turn.steps ?? [];
   return (
-    <ol id={id} hidden={!open} className="mt-1 space-y-0.5 text-xs" data-testid="assistant-steps">
-      {steps.map((step, i) => (
-        // A step's words repeat when the answer made one call twice: keyed by place.
-        <li key={i} className={step.ok ? "text-text" : "text-text-muted"} data-ok={step.ok ? "" : undefined}>
-          {step.text}
-        </li>
-      ))}
-      {turn.stepsCut && <li className="text-text-muted">and more</li>}
-    </ol>
+    <div id={id} hidden={!open}>
+      {turn.completion && <p className="mt-1 text-xs text-text-muted">{completionLine(turn.completion)}</p>}
+      <ol className="mt-1 space-y-0.5 text-xs" data-testid="assistant-steps">
+        {steps.map((step, i) => (
+          // A step's words repeat when the answer made one call twice: keyed by place.
+          <li key={i} className={step.ok ? "text-text" : "text-text-muted"} data-ok={step.ok ? "" : undefined}>
+            {step.text}
+          </li>
+        ))}
+        {turn.stepsCut && <li className="text-text-muted">and more</li>}
+      </ol>
+    </div>
   );
 }
 
@@ -83,7 +98,8 @@ function CopyAnswer({ text, answer }: { text: string; answer: number }) {
 }
 
 /** One finished answer's row under it: "What it read" at the start, Copy and Ask again at
- *  the end, then the steps the disclosure shows. */
+ *  the end, then the steps the disclosure shows. An answer that read nothing has its cost
+ *  and time in the row itself. */
 function AnswerActions({
   turn,
   answer,
@@ -101,7 +117,8 @@ function AnswerActions({
   const [open, setOpen] = useState(false);
   const id = useId();
   const steps = turn.state === "done" && (turn.steps?.length ?? 0) > 0;
-  if (!steps && !canCopy && !askAgain) return null;
+  const ran = turn.state === "done" && !steps ? turn.completion : undefined;
+  if (!steps && !ran && !canCopy && !askAgain) return null;
   return (
     <div className="mt-1">
       <div className="flex flex-wrap items-center gap-1">
@@ -117,6 +134,7 @@ function AnswerActions({
             {`What it read (${turn.steps?.length}${turn.stepsCut ? "+" : ""})`}
           </Button>
         )}
+        {ran && <span className="text-xs text-text-muted">{completionLine(ran)}</span>}
         <span className="ml-auto inline-flex items-center gap-1">
           {canCopy && <CopyAnswer text={turn.answer} answer={answer} />}
           {askAgain && (

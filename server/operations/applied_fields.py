@@ -160,7 +160,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # passages answers alike with or without `include_hidden`, and a document that is no
     # meeting or chat answers no turns with or without `include_turns`. A server a
     # release behind serves the whole text for `chars`, and the first page again for a
-    # continuation's `reply_offset`.
+    # continuation's `reply_offset`; one before `machine_authored` serves the text bots and
+    # agents wrote, as `include` does.
     "knowledge.get": {
         "chars": "",
         "draft": "",
@@ -168,6 +169,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_hidden": "",
         "include_turns": "",
         "lines": "",
+        "machine_authored": "",
         "reply_offset": "",
         "turns_cursor": "",
     },
@@ -213,7 +215,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # release behind answers every `page` with `page_expired`. One that does not fold
     # serves hits already seen and every passage of a document, and names `exclude` and
     # `collapse_documents`; `dedupe` is not checked, since serving the copies unfolded is
-    # the answer `dedupe: false` gives.
+    # the answer `dedupe: false` gives. One before `machine_authored` ranks the passages
+    # bots and agents wrote as `include` does.
     "knowledge.search": {
         "collapse_documents": "",
         "contains_whole": "",
@@ -224,6 +227,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_turns": "",
         "kinds": "",
         "lifecycle": "",
+        "machine_authored": "",
         "page": "",
         "reply_chars": "",
         "sources": "",
