@@ -160,11 +160,17 @@ export listed, so it is a namespace with no rows left. That is the layout `loom 
 without `--namespace` writes, and `loom lint DIR` checks each folder of it (with
 `--json`, one document keyed by namespace).
 
-Before writing, the import reads the live rows it may write (the `--agent` identity's, or
-every writer's without it) and skips every concept whose row already holds what the write
-would send: the value (`content_sha256`), type, tags, confidence, `valid_at`, `valid_to`,
-`source_trace` and `source_class` (the declared class, else `imported`), and the entities
-when the bundle carries them. A row no import wrote (its `source_trace` is not `okf:`),
+Before writing, the import reads the live rows and pending proposals it may write (the
+`--agent` identity's, or every writer's without it) and skips every concept whose row
+already holds what the write would send: the value (`content_sha256`), type, tags,
+confidence, `valid_at`, `valid_to`, `source_trace` and `source_class` (the declared class,
+else `imported`), and the entities when the bundle carries them. The
+[tags the server owns](../../concepts/memory.md#how-the-state-is-stored) are compared on
+neither side, because the target drops them from a write and keeps its own (a copy
+carries no record status or set-aside from the source), and a `procedural` concept whose
+value is not a procedure body counts as unchanged on the `semantic` row tagged
+`retyped_from:procedural` that the target stores for it. A row no import wrote (its
+`source_trace` is not `okf:`),
 such as the source row when a bundle comes back to the namespace it was exported from, is
 compared without the import's own marks: its trace, the `imported` class that trace
 implies and the `okf:` tags, and its value also counts as unchanged when the file's body
@@ -206,8 +212,14 @@ them:
   reinforces that row (counted as merged);
 - a concept whose [text was deleted at the target](#a-text-deleted-at-the-target), which
   is sent again on every run and refused;
-- a concept the target stores as a proposal, which is sent again on every run until an
-  administrator accepts it (counted as stored as a proposal).
+- a concept whose proposal an administrator rejected, which is proposed again on every
+  run (counted as stored as a proposal).
+
+A concept the target stores as a proposal is not among them. While the proposal is
+pending and holds what the write would send, each run counts the concept as unchanged,
+sends nothing and names its key again among the writes that wait for an administrator. A
+pending proposal whose concept changed in the bundle is sent, and the proposal then holds
+the new content.
 
 The last line counts the target rows written, stored as proposals, unchanged, merged and
 failed, and the concepts refused by a previous deletion. A concept the target refuses
@@ -236,7 +248,9 @@ vector and is not searchable
 
 Each bundle imported into a namespace with `--prune` needs an `--agent` of its own: prune
 deletes the rows of that agent with an `okf:` trace that the bundle lacks, written with the
-token this run sends (or without one, when it sends none). `--prune` refuses a bundle with
+token this run sends (or without one, when it sends none). A pending proposal is such a
+row: one an earlier import wrote whose key has left the bundle is withdrawn and counted
+as pruned. `--prune` refuses a bundle with
 no concepts (unless it is a namespace's folder imported through the folder that holds it)
 and one whose concept files do not hash to the root index's `loom.corpus_digest`, so a
 hand-edited bundle never drives

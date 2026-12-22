@@ -27,8 +27,8 @@ as `relates_to` frontmatter; import re-creates them with `memory.link`
 `valid_to`; `sensitivity: high` rows stay home unless `--include-high`.
 
 Import is `memory.set` per concept (under the writer each file records, or `--agent`), subject
-to conflict detection. A concept whose live row already holds everything the
-set would write is skipped, as is an edge that is already live: re-sending
+to conflict detection. A concept whose live row or pending proposal already holds
+everything the set would write is skipped, as is an edge that is already live: re-sending
 them would count as reinforcement and write version and audit rows, so a
 scheduled sync stays a no-op until the source changes. `--prune` deletes the
 rows an earlier import wrote whose key has left the bundle, and retracts the caller's own
@@ -81,7 +81,9 @@ from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
 from server.memory.domain.edge_relations import canonical_edge
 from server.memory.domain.graph_quality import canonical_entities
+from server.memory.domain.procedural_contract import retype_for
 from server.memory.domain.provenance import class_from_trace
+from server.memory.domain.record_kinds import is_reserved
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX, is_high
 from server.memory.domain.trust import actor_for
 
@@ -116,6 +118,8 @@ _LIVE_FIELDS = [
     "version",
     # a row no import wrote that changed after the export is not written over
     "updated_at",
+    # a pending proposal is named among the keys that wait for a review
+    "status",
 ]
 # What memory.list does not return, or blanks for a high row (its hash and entities are
 # served by key only); read with memory.bulk_get.
@@ -1191,10 +1195,10 @@ def _row_of(payload: dict[str, Any]) -> Row:
 async def _live_rows(
     client: _Client, org: str, args: argparse.Namespace, planned: set[Row]
 ) -> dict[Row, dict[str, Any]]:
-    """The live rows the import may write in the target namespace, by (agent, user_id,
-    session_id, memory_key): under `--agent`, that agent's; without it, every writer's.
-    A `planned` row also carries every field memory.set writes that a read returns; the
-    rest only what the listing returns, which is all prune reads."""
+    """The live rows and pending proposals the import may write in the target namespace, by
+    (agent, user_id, session_id, memory_key): under `--agent`, that agent's; without it,
+    every writer's. A `planned` row also carries every field memory.set writes that a read
+    returns; the rest only what the listing returns, which is all prune reads."""
     agent = args.agent or "*"
     user_id = (args.user_id or SENTINEL) if args.agent else "*"
     sessions = "*" if args.keep_sessions or not args.agent else (args.session_id or SENTINEL)
@@ -1216,6 +1220,8 @@ async def _live_rows(
                 # memory.set overwrites these rows too, so they count as live.
                 "include_duplicates": True,
                 "include_superseded": True,
+                # A pending proposal is the row a write of its key lands on.
+                "include_proposed": True,
                 "fields": _LIVE_FIELDS,
             },
         )
@@ -1333,11 +1339,12 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: st
         # `fields` is a 422 from a server that predates the field.
         return False
     home = _home(row)
-    tags = [t for t in payload["tags"] if not (home and t.startswith(_TRACE_PREFIX))]
-    row_tags = [t for t in row.get("tags") or [] if not (home and t.startswith(_TRACE_PREFIX))]
+    memory_type, sent = _as_stored(payload, row)
+    tags = _compared(sent, home)
+    row_tags = _compared(row.get("tags") or [], home)
     return (
         row.get("content_sha256") in {sha256_value(payload["value"]), exported_sha256} - {""}
-        and row.get("memory_type") == payload["memory_type"]
+        and row.get("memory_type") == memory_type
         and (home or row.get("source_trace") == payload["source_trace"])
         and _comparable_tags(row_tags, tags) == set(tags)
         and math.isclose(float(row.get("confidence") or 0), payload["confidence"], abs_tol=1e-6)
@@ -1363,6 +1370,23 @@ def _stored_class_matches(row: dict[str, Any], payload: dict[str, Any], *, home:
     return not expected or row.get("source_class") == expected
 
 
+def _as_stored(payload: dict[str, Any], row: dict[str, Any]) -> tuple[str, list[str]]:
+    """The type and tags `row` is compared with: the payload's, or, when the row has the
+    type memory.set stores a procedural write of this value under, that type with the tag
+    the write adds. A row of any other type compares as changed."""
+    retype = retype_for(payload["memory_type"], payload["value"])
+    if retype is None or row.get("memory_type") != retype.memory_type:
+        return payload["memory_type"], payload["tags"]
+    return retype.memory_type, [*payload["tags"], *retype.tags]
+
+
+def _compared(tags: list[str], home: bool) -> list[str]:
+    """`tags` without those the comparison leaves out on both sides: a tag the server owns
+    (a write drops the payload's and keeps the row's) and, for a row no import wrote, the
+    import's `okf:` tags."""
+    return [t for t in tags if not (is_reserved(t) or (home and t.startswith(_TRACE_PREFIX)))]
+
+
 def _comparable_tags(row_tags: list[str], payload_tags: list[str]) -> set[str]:
     """The row's tags without those memory.set added that the payload does not carry."""
     return {t for t in row_tags if t in payload_tags or not t.startswith(_SERVER_TAGS)}
@@ -1379,13 +1403,16 @@ async def _import_concepts(
     """memory.set per changed or new concept (conflict detection, blacklist and audit
     apply); `--verify` re-attests human-verified concepts as the caller. A write the
     server stored as a proposal is counted apart from the written ones and its key joins
-    `waiting`."""
+    `waiting`, as does the key of a pending proposal that already holds the concept."""
     n: Counter[str] = Counter()
     for c, payload in planned:
         bundle_actor = okf.human_verified_actor(c)
         row = live.get(_row_of(payload))
         if row is not None and _unchanged(payload, row, _exported_sha256(c)):
             n["unchanged"] += 1
+            if row.get("status") == "proposed":
+                # Not sent again, and still served to nobody until a review accepts it.
+                waiting.append(payload["memory_key"])
             # A skipped row is re-attested when no attestation binds its current content.
             unattested = row.get("verification") in ("none", "stale")
             if args.verify and bundle_actor and not args.dry_run and unattested:
@@ -1400,16 +1427,7 @@ async def _import_concepts(
             )
             continue
         if args.dry_run:
-            note = (
-                f" verify-as-caller (bundle: {bundle_actor})"
-                if bundle_actor and args.verify
-                else ""
-            )
-            cls = f" source_class={payload['source_class']}" if payload.get("source_class") else ""
-            print(
-                f"  {c.path} → {payload['memory_type']}:{payload['memory_key']} "
-                f"tags={payload['tags']}{cls}{note}"
-            )
+            print(_planned_line(c, payload, bundle_actor if args.verify else ""))
             n["written"] += 1
             continue
         try:
@@ -1453,6 +1471,17 @@ async def _import_concepts(
         if args.verify and bundle_actor:
             n[await _verify(client, org, args, payload, c)] += 1
     return n
+
+
+def _planned_line(c: okf.Concept, payload: dict[str, Any], attested_by: str) -> str:
+    """What a dry run prints for a concept it would write; `attested_by` is the bundle's
+    human actor when the run would re-attest the row as the caller."""
+    note = f" verify-as-caller (bundle: {attested_by})" if attested_by else ""
+    cls = f" source_class={payload['source_class']}" if payload.get("source_class") else ""
+    return (
+        f"  {c.path} → {payload['memory_type']}:{payload['memory_key']} "
+        f"tags={payload['tags']}{cls}{note}"
+    )
 
 
 async def _verify(
