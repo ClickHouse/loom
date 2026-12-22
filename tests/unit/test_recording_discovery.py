@@ -440,15 +440,21 @@ def test_an_incremental_listing_resumed_days_later_lists_to_the_day_it_started(
     assert {a for _, a, _, _ in store.listings()} == {(started - settle).date().isoformat()}
 
 
-def test_an_incremental_turn_reads_the_stored_copies_at_what_it_listed_once(
-    world: _World,  # noqa: F811
-    store: RecordingStore,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _new_meetings(world: _World, store: RecordingStore) -> None:  # noqa: F811
+    """A completed first full listing, then a new meeting of each user, in walk order."""
     world.sources = [_scoped()]
     asyncio.run(source_sync.run_sync())
     for n, user in enumerate(ORDER):
         store.add_meeting(user, store.meeting(f"m-new-{n}", _days_ago(0.1)))
+    store.requests.clear()
+
+
+def test_an_incremental_turn_reads_the_stored_copies_at_what_it_listed_once_a_batch(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _new_meetings(world, store)
     reads: list[Any] = []
     real = source_sync.stored_copies_with_room
 
@@ -457,8 +463,30 @@ def test_an_incremental_turn_reads_the_stored_copies_at_what_it_listed_once(
         return await real(*args, **kwargs)
 
     monkeypatch.setattr(source_sync, "stored_copies_with_room", counted)
+    monkeypatch.setattr(recording_discovery, "INCREMENTAL_BATCH", 2)
     asyncio.run(source_sync.run_sync())
-    assert len(reads) == 1 and len(reads[0]) == len(USERS)
+    assert [len(listed) for listed in reads] == [2, 1]
+    assert _written(world) == [f"m-new-{n}" for n in range(len(USERS))]
+
+
+def test_an_incremental_turn_cut_while_it_lists_writes_the_batches_listed_before(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bound falls while the second batch is listed: the first batch is written, and
+    the next turn starts after its last user, so a listing longer than a pass still moves."""
+    _new_meetings(world, store)
+    monkeypatch.setattr(recording_discovery, "INCREMENTAL_BATCH", 2)
+    uncut = source_sync.Pass.cut_by
+    _cut_after(monkeypatch, 3, store)  # the first batch, then the user of the second
+    asyncio.run(source_sync.run_sync())
+    assert _written(world) == ["m-new-0", "m-new-1"]
+    assert _cursor(world).user_key == KEYS[1]
+    monkeypatch.setattr(source_sync.Pass, "cut_by", uncut)
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert [user for user, *_ in store.listings()] == ORDER[2:]
     assert _written(world) == [f"m-new-{n}" for n in range(len(USERS))]
 
 
@@ -489,7 +517,7 @@ def test_checkpoints_are_saved_at_most_every_thirty_seconds_and_at_each_window_e
     monkeypatch.setattr(recording_discovery, "_monotonic", monotonic)
     monkeypatch.setattr(recording_discovery.source_ops, "save_sync_detail", save)
     asyncio.run(source_sync.run_sync())
-    assert 2 <= len(saves) <= 130 // 30 + 1
+    assert len(saves) == 5
     assert not any("@" in json.dumps(s) for s in saves)
 
 

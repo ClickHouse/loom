@@ -44,6 +44,9 @@ MAX_WINDOW_PAGES = 34  # not a setting: about 10,000 meetings of one user in one
 PAGE_RESTARTS = 3  # not a setting: expired-token restarts of one window in one turn
 # The most listing a crash repeats; it bounds the state rows a turn inserts.
 CHECKPOINT_EVERY_S = 30.0  # not a setting: a bound on one turn's writes
+# The users an incremental listing lists before it reads their stored copies and writes
+# their meetings: a pass bound reached while it lists costs at most one batch's listing.
+INCREMENTAL_BATCH = 50  # not a setting: sized to the store's listing pace, on every deployment
 # The marker migration whose build first reads a recording source by scope: every key
 # below is accepted only once every live process runs it (`machines.fleet_at`), since an
 # older build would read such a source as an id list.
@@ -59,6 +62,9 @@ GATES: Mapping[str, int] = {
 }
 # The config keys this build reads.
 KEYS = frozenset({"provider", "ids", *GATES})
+# The config keys that name people: an audit row keeps each as a count and a digest, and
+# list and inspect answer them only to an administrator of the source's namespace.
+PEOPLE_KEYS = frozenset({"users", "exclude_users"})
 # A meeting id per provider, as an `ids` scope names one.
 ID_RE: Mapping[str, re.Pattern[str]] = {"zoom": re.compile(r"[0-9]{9,12}")}
 MAX_IDS = 20  # not a setting: the add op's wire contract (1 to 20 ids)
@@ -164,6 +170,8 @@ def parse(config: Mapping[str, Any]) -> tuple[RecordingScope, bool]:
     if scope == "ids" and "exclude_users" in config:
         raise BadConfigError("config.exclude_users: only a users scope takes it")
     exclude = frozenset(_people(excluded, "config.exclude_users", MAX_EXCLUDED, least=0))
+    if users and exclude.issuperset(users):
+        raise BadConfigError("config.exclude_users: it leaves out every user in config.users")
     days = config.get("backfill_days", DEFAULT_BACKFILL_DAYS)
     if scope == "ids" and "backfill_days" in config:
         raise BadConfigError("config.backfill_days: an ids scope lists its last 30 days")
@@ -351,12 +359,9 @@ def window_shown(raw: object) -> dict[str, str]:
     if cursor.phase == "full" and cursor.listed_to is None:
         phase = "backfill"
     if cursor.phase == "incremental":
-        end = (
-            cursor.started_at
-            if cursor.listed_to is None
-            else max(cursor.listed_to, cursor.started_at)
-        )
-        return {"window_phase": phase, "window_end": end.astimezone(UTC).date().isoformat()}
+        # An incremental listing ends on the day it started (`incremental_window`).
+        end = cursor.started_at.astimezone(UTC).date()
+        return {"window_phase": phase, "window_end": end.isoformat()}
     newest = cursor.started_at.astimezone(UTC).date()
     end_day = newest - timedelta(days=cursor.window * WINDOW_DAYS)
     return {"window_phase": phase, "window_end": end_day.isoformat()}
@@ -366,7 +371,7 @@ def audit_config(config: Mapping[str, Any]) -> dict[str, Any]:
     """`config` as an audit row keeps it: `users` and `exclude_users` as their count and a
     digest of the sorted list, so no person's id or email enters the row."""
     out = dict(config)
-    for key in ("users", "exclude_users"):
+    for key in PEOPLE_KEYS:
         if isinstance(people := config.get(key), list):
             joined = "\n".join(sorted(str(p) for p in people))
             out[key] = {"count": len(people), "sha256": hashlib.sha256(joined.encode()).hexdigest()}
@@ -378,10 +383,15 @@ def config_sha256(rs: RecordingScope) -> str:
     return hashlib.sha256(json.dumps(stored(rs), sort_keys=True).encode()).hexdigest()
 
 
+def people(n: int) -> str:
+    """`n` people, as a sentence counts them."""
+    return "1 person" if n == 1 else f"{n} people"
+
+
 def notice_text(rs: RecordingScope, *, namespace_title: str) -> str:
     """The notice the people whose meetings a source reads are given before it reads them,
-    built from fixed clauses: it names no person."""
-    who = f"the {len(rs.users)} people this source names"
+    built from fixed clauses: it names no person, and counts only the people it reads."""
+    who = f"the {people(sum(u not in rs.exclude_users for u in rs.users))} this source names"
     return " ".join(
         (
             f"Meetings recorded or transcribed in the meeting store by {who} are copied into "
@@ -399,6 +409,7 @@ __all__ = [
     "DEFAULT_BACKFILL_DAYS",
     "GATES",
     "ID_RE",
+    "INCREMENTAL_BATCH",
     "KEYS",
     "LISTING_PAGE",
     "MAX_BACKFILL_DAYS",
@@ -407,6 +418,7 @@ __all__ = [
     "MAX_USERS",
     "MAX_WINDOW_PAGES",
     "PAGE_RESTARTS",
+    "PEOPLE_KEYS",
     "RECORDING_SCOPE_MIGRATION",
     "SCOPES",
     "SETTLE_S",
@@ -423,6 +435,7 @@ __all__ = [
     "is_id_list",
     "notice_text",
     "parse",
+    "people",
     "plan_windows",
     "settled",
     "stored",

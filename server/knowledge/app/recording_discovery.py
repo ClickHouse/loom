@@ -8,10 +8,11 @@ written, so a page token the store refuses (`PageTokenExpired`) walks the window
 its first page and never writes a meeting twice; after PAGE_RESTARTS restarts the turn ends
 `page_token_expired`. Once the walk completes, each incremental listing reads from SETTLE_S
 before the start of the last complete one to the day it starts, however many turns it
-takes; it lists every user before it writes, so it reads the stored copies at what it
-listed once. A full listing starts again when one is asked for after the last full walk
-began, or is due a full interval after it ended, when the source was paused past a window,
-and when its config changed.
+takes; it lists INCREMENTAL_BATCH users before it writes them, so it reads the stored
+copies at what it listed once a batch, and a pass bound reached while it lists costs at
+most one batch's listing. A full listing starts again when one is asked for after the last
+full walk began, or is due a full interval after it ended, when the source was paused past
+a window, and when its config changed.
 
 The position is the last user whose window was listed to its end with every meeting
 written (`WindowCursor`, a user named by `user_key`). It moves in memory at each user, is
@@ -32,8 +33,10 @@ import bisect
 import functools
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime
+from itertools import batched
 from typing import Any
 
 from server.clients import recording, upstream_draw
@@ -42,10 +45,16 @@ from server.core.datetimes import parse_iso_aware
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app import sync_health
-from server.knowledge.app.source_sync_recording import fetch_and_write, listing_item, listing_meta
+from server.knowledge.app.source_sync_recording import (
+    ZoomDiscussionSource,
+    fetch_and_write,
+    listing_item,
+    listing_meta,
+)
 from server.knowledge.domain import recording_scope
 from server.knowledge.domain.recording_scope import (
     CHECKPOINT_EVERY_S,
+    INCREMENTAL_BATCH,
     MAX_WINDOW_PAGES,
     PAGE_RESTARTS,
     RecordingScope,
@@ -240,10 +249,10 @@ async def turn(
     run: sync.Pass,
     rs: RecordingScope,
     result: sync.TurnResult,
-    source: Any,
+    source: ZoomDiscussionSource,
 ) -> None:
     """Walk the scope's users from the stored position, writing each listed meeting not
-    stored yet through `source` (a `ZoomDiscussionSource` on an open session)."""
+    stored yet through `source`, on an open session."""
     with query_tag(DISCOVERY_TAG):
         await _turn(src, detail, run, rs, result, source)
 
@@ -254,18 +263,19 @@ async def _turn(
     run: sync.Pass,
     rs: RecordingScope,
     result: sync.TurnResult,
-    source: Any,
+    source: ZoomDiscussionSource,
 ) -> None:
     walk = _Walk(src, rs, detail, result, _now(), source.session.token)
     sync.start_waits(result, detail)
     stored = await sync.stored_copies_with_room(src, result) if walk.full else {}
+    # A full listing writes each user's window once it is listed, against the copies it
+    # read at its start. An incremental one, a few days long, lists a batch of users first,
+    # then reads the copies at the addresses listed, once a batch.
+    size = 1 if walk.full else INCREMENTAL_BATCH
     saved = _monotonic()
     for w in range(walk.cursor.window, len(walk.windows)):
         users = walk.order[bisect.bisect_right(walk.keys, walk.cursor.user_key) :]
-        # A full listing writes each user's window once it is listed, against the copies
-        # it read at its start. An incremental one, a few days long, lists every user
-        # first, then reads the copies at the addresses listed, once.
-        for batch in [[one] for one in users] if walk.full else [users]:
+        for batch in batched(users, size):
             listed = await _list(src, walk, run, batch, w)
             if not walk.full and (uris := [f["uri"] for _, fs in listed for f in fs]):
                 stored = await sync.stored_copies_with_room(src, result, listed=uris)
@@ -285,7 +295,7 @@ async def _turn(
 
 
 async def _list(
-    src: KnowledgeSource, walk: _Walk, run: sync.Pass, batch: list[tuple[str, str]], w: int
+    src: KnowledgeSource, walk: _Walk, run: sync.Pass, batch: Sequence[tuple[str, str]], w: int
 ) -> list[_Listed]:
     """Each user of `batch` with their meetings in window `w`, in order, up to the user
     whose listing ended the turn (its failure recorded) or the pass bound."""
@@ -306,7 +316,7 @@ async def _write(
     src: KnowledgeSource,
     walk: _Walk,
     run: sync.Pass,
-    source: Any,
+    source: ZoomDiscussionSource,
     entries: list[dict[str, Any]],
     stored: dict[str, dict[str, str]],
 ) -> bool:

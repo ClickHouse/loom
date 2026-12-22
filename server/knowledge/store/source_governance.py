@@ -63,10 +63,11 @@ def _time_sql(key: str) -> str:
 if not all(re.fullmatch(r"[a-z_]+", k) for k in CREATED_DATE_KINDS):
     raise ValueError("a source kind is lower-case letters and underscores")
 _CREATED_KINDS = ", ".join(f"'{k}'" for k in sorted(CREATED_DATE_KINDS))
+# A copy of such a kind is dated by its creation, and every other copy, or one whose
+# creation time does not parse, by its last change.
 ITEM_TIME_SQL = (
-    f"if(JSONExtractString(metadata, 'source_kind') IN ({_CREATED_KINDS}) "
-    f"AND {_time_sql('source_created_at')} IS NOT NULL, {_time_sql('source_created_at')}, "
-    f"{_time_sql('source_modified_at')})"
+    f"coalesce(if(JSONExtractString(metadata, 'source_kind') IN ({_CREATED_KINDS}), "
+    f"{_time_sql('source_created_at')}, NULL), {_time_sql('source_modified_at')})"
 )
 ITEM_TYPE_SQL = (
     "multiIf(JSONExtractString(metadata, 'source_item_type') IN "

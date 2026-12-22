@@ -1184,6 +1184,21 @@ async def _owner_shown(src: KnowledgeSource, details: bool, viewer: _WorkerViewe
     return src.owner_subject if await _admin_reads(src, viewer) else ""
 
 
+async def _config_shown(
+    src: KnowledgeSource, details: bool, viewer: _WorkerViewer
+) -> dict[str, Any]:
+    """`config` as list and inspect answer it: to a caller shown the source's details. Every
+    reader of a namespace is shown a shared source's details, so the people a recording
+    source reads or leaves out go only to an administrator of its namespace."""
+    if not details:
+        return {}
+    config = domain.answered_config(src)
+    named = recording_scope.PEOPLE_KEYS & config.keys()
+    if named and not await viewer.admin(src):
+        return {k: v for k, v in config.items() if k not in named}
+    return config
+
+
 def _rate_shown(src: KnowledgeSource, details: bool) -> bool:
     """Whether a namespace administrator may be shown `src`'s upstream budget (`rate`) and
     declared rate (`rate_budget`). A connected source's budget is its account
@@ -1273,7 +1288,7 @@ async def handle_knowledge_source_list(
                 paused=registration.paused or bool(assignment and assignment.paused),
                 **(assigned or {"items": items}),
                 include=_answered_include(s) if details else [],
-                config=domain.answered_config(s) if details else {},
+                config=await _config_shown(s, details, viewer),
                 created_by=s.created_by if details else "",
                 created_at=_iso(s.created_at),
                 sync=_shown_sync(
@@ -1521,7 +1536,7 @@ async def handle_knowledge_source_inspect(
             paused=registration.paused or bool(assignment and assignment.paused),
             **(assigned or {"items": items}),
             include=_answered_include(src) if details else [],
-            config=domain.answered_config(src) if details else {},
+            config=await _config_shown(src, details, viewer),
             created_by=src.created_by if details else "",
             created_at=_iso(src.created_at),
             sync=_shown_sync(
@@ -2433,8 +2448,8 @@ async def _check(
         summary = check_summary(found)
     elif found.users is not None:
         summary = (
-            f"reads the meetings of {found.users} people; {found.documents}{plus} documents "
-            "in the newest month of the first of them"
+            f"reads the meetings of {recording_scope.people(found.users)}; {found.documents}{plus} "
+            "documents in the newest month of the first of them"
         )
     else:
         summary = f"{found.documents}{plus} documents listed"
@@ -2600,7 +2615,7 @@ async def _update(
         from server.knowledge.app import slack_sources
 
         return await slack_sources.update(src, input)
-    config = await _config_change(src, input) if input.config is not None else None
+    config = await _config_change(src, input.config) if input.config is not None else None
     sent = sent_options(input.kind_options)
     options = kinds.parse_kind_options(src.kind, sent, prior=src.kind_options)
     if sent:
@@ -2661,26 +2676,23 @@ class _ConfigChange(NamedTuple):
     notice: str  # '' unless the change widens the scope
 
 
-async def _config_change(
-    src: KnowledgeSource, input: KnowledgeSourceUpdateInput
-) -> _ConfigChange | None:
-    """A recording source's replacement config, parsed as add parses one; None when it
-    stores what the source holds. Before anything is stored it waits for the fleet,
-    needs the notice when it reads more people or days than the source does, and is
-    probed with the source's credential."""
-    assert input.config is not None
-    config = domain.parse_config(src.kind, input.config)
+async def _config_change(src: KnowledgeSource, sent: dict[str, Any]) -> _ConfigChange | None:
+    """A recording source's replacement config `sent` (an update's `config`), parsed as add
+    parses one; None when it stores what the source holds. Before anything is stored it
+    waits for the fleet, needs the notice when it reads more people or days than the
+    source does, and is probed with the source's credential."""
+    config = domain.parse_config(src.kind, sent)
     if config == src.config:
         return None
-    after, notified = recording_scope.parse(input.config)
+    after, notified = recording_scope.parse(sent)
     await source_gates.require_fleet(source_gates.gate_of(src.kind, [], {}, config))
     notice = ""
     if after.scope != "ids" and recording_scope.widens(
         recording_scope.stored_or_none(src.config), after
     ):
-        notice = await _recording_notice(input.org, input.namespace, after, notified, dry_run=False)
+        notice = await _recording_notice(src.org, src.namespace, after, notified, dry_run=False)
     # Probed as sent, as an add's is.
-    probe, _ = await _probe_items(src.kind, [], input.config, _stored_credential(src))
+    probe, _ = await _probe_items(src.kind, [], sent, _stored_credential(src))
     return _ConfigChange(config, probe, notice)
 
 

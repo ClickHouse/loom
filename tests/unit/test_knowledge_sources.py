@@ -5090,3 +5090,31 @@ def test_a_check_answers_a_user_the_store_does_not_know_and_raises_any_other_ref
     refusal["raised"] = BadConfigError("config.provider: one of zoom")
     with pytest.raises(BadConfigError, match="config.provider"):
         asyncio.run(app.handle_knowledge_source_check(check))
+
+
+def test_only_a_namespace_administrator_is_shown_the_people_a_source_reads(
+    fake: _Store, scoped: dict[str, Any], no_grant_reads: None
+) -> None:
+    """Every reader of a namespace is shown a shared source's details; the people its
+    config reads and leaves out go only to an administrator of the namespace."""
+    from tests.unit.principals import acting_as
+
+    config = BY_SCOPE | {"exclude_users": ["linus@example.com"]}
+    asyncio.run(
+        app.handle_knowledge_source_add(_add_calls(config | {"participants_notified": True}))
+    )
+
+    async def answers() -> list[dict[str, Any]]:
+        listed = await app.handle_knowledge_source_list(
+            KnowledgeSourceListInput(org=ORG, namespace=NS)
+        )
+        seen = await app.handle_knowledge_source_inspect(
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="calls")
+        )
+        return [listed.sources[0].config, seen.config]
+
+    with acting_as(_auth(Role.VIEWER)):
+        shown = asyncio.run(answers())
+    assert shown == [{"provider": "zoom", "scope": "users", "backfill_days": 90}] * 2
+    with acting_as(_auth(Role.ADMIN)):
+        assert asyncio.run(answers()) == [config] * 2

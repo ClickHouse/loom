@@ -59,6 +59,10 @@ def _scope(**config: Any) -> rs.RecordingScope:
             {"provider": "zoom", "scope": "users", "users": ["ada@example.com", "a b@x"]},
             "config.users[1]: not a",
         ),
+        (
+            {"provider": "zoom", "scope": "users", "users": USERS, "exclude_users": USERS},
+            "config.exclude_users: it leaves out every user in config.users",
+        ),
         ({"provider": "zoom", "scope": "users", "users": []}, "a list of 1 to 500"),
         (
             {"provider": "zoom", "scope": "users", "users": [f"u{n}" for n in range(501)]},
@@ -201,7 +205,7 @@ def test_a_reader_sees_the_phase_and_the_window_end() -> None:
     full = rs.WindowCursor("full", started, 0, "", started - timedelta(days=1)).encoded()
     assert rs.window_shown(full)["window_phase"] == "full"
     incremental = rs.WindowCursor(
-        "incremental", started, 0, "", started + timedelta(hours=2)
+        "incremental", started, 0, "", started - timedelta(days=1)
     ).encoded()
     assert rs.window_shown(incremental) == {
         "window_phase": "incremental",
@@ -242,6 +246,9 @@ def test_the_audit_and_the_notice_name_no_person() -> None:
     notice = rs.notice_text(_scope(backfill_days=90), namespace_title="Engineering")
     assert '"Engineering"' in notice and "last 90 days" in notice and "2 people" in notice
     assert "ada" not in notice and "grace" not in notice
+    # It counts the people read: an excluded user is not one of them.
+    notice = rs.notice_text(_scope(exclude_users=["u-grace"]), namespace_title="Engineering")
+    assert "by the 1 person this source names" in notice
 
 
 def test_the_config_digest_follows_the_kept_config_alone() -> None:

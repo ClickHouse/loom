@@ -3779,11 +3779,14 @@ people, not of named meetings. Every recording option goes in `config`, none in
 ```
 
 - `users`: up to 500 store user ids or emails. `exclude_users`: up to 500 left out of the
-  walk, each matching a user named the same way. `backfill_days`: how many days back the
-  source reads, 1 to 3,650, default 30. The stored config lists the people sorted and
-  each once, so the same people sent in another order change nothing. An `ids` scope
-  (the default, `{"provider": "zoom", "ids": [...]}`) reads its last 30 days and takes
-  none of these keys.
+  walk, each matching a user named the same way, and never every user `users` names.
+  `backfill_days`: how many days back the source reads, 1 to 3,650, default 30. The
+  stored config lists the people sorted and each once, so the same people sent in another
+  order change nothing. An `ids` scope (the default, `{"provider": "zoom", "ids": [...]}`)
+  reads its last 30 days and takes none of these keys.
+- **Who sees the people.** `knowledge.source.list` and `inspect` answer `users` and
+  `exclude_users` only to an administrator of the namespace; every other reader gets the
+  rest of the config, and the number of people read as `users_total` in the sync block.
 - **The notice.** Such a source copies the meetings of the people it names, so an add,
   and an update that reads more people, takes an exclusion back or reads more days,
   needs `participants_notified: true`, a person's statement that those people were told.
@@ -3797,18 +3800,19 @@ people, not of named meetings. Every recording option goes in `config`, none in
 - `knowledge.source.update` replaces the stored config with `config`, probed first; a
   changed config lists every window again at the next sync.
 
-The source lists in windows of at most 30 days, newest first: each window for every
-person before the next older one, so the newest meetings of everyone come first. It
-records where it is after each person's window, at most every 30 seconds and at each
-window's end, and the next turn goes on from there after a rate limit or a pass that ran
-out of time. Once the first full listing is done, each listing reaches from two days
-before the start of the last one that finished to the day it starts. A full listing walks
-every window again once `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` has passed since
-the last one ended, however many turns that one took. A person the store answers as
-unknown is counted in `users_not_found`; their stored copies stay, and they are asked about
-again at the next full listing. A page token the store answers as expired starts that
-person's window again, up to three times, after which the turn ends `page_token_expired`.
-Every recording source on the same store account and app shares one
+The source lists in windows of at most 30 days, newest first: each window for every person
+before the next older one, so the newest meetings of everyone come first. It records where
+it is after each person's window, at most every 30 seconds and at each window's end, and
+the next turn goes on from there after a rate limit or a pass that ran out of time. Once
+the first full listing is done, each listing reaches from two days before the start of the
+last one that finished to the day it starts, and lists 50 people before it writes their
+meetings, so a pass that runs out of time keeps what the batches before it wrote. A full
+listing walks every window again once `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS`
+has passed since the last one ended, however many turns that one took. A person the store
+answers as unknown is counted in `users_not_found`; their stored copies stay, and they are
+asked about again at the next full listing. A page token the store answers as expired
+starts that person's window again, up to three times, after which the turn ends
+`page_token_expired`. Every recording source on the same store account and app shares one
 [upstream budget](../architecture/upstream-budgets.md).
 
 `knowledge.source.list` and `inspect` answer the progress in the sync block:
