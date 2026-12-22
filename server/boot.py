@@ -2162,7 +2162,7 @@ async def require_embedder_before_enrolling(ch: Any) -> None:
     authority, as `require_storage_authority` does. Neither writes. Why it runs before
     enrolling: docs/architecture/llm-architecture.md#selection."""
     from server.core import pg, pg_profile
-    from server.core.ch_errors import error_line
+    from server.core.error_summary import error_summary
     from server.insights.app.provider_runtime import committed_setup
     from server.insights.domain.provider_setup import committed_configuration
 
@@ -2181,7 +2181,8 @@ async def require_embedder_before_enrolling(ch: Any) -> None:
         logging.getLogger(__name__).warning(
             "embedder check before enrolling: saved configurations unread (%s); "
             "the check after enrolling decides",
-            error_line(e),
+            # Its type and code alone: a malformed DSN's error can quote its password.
+            error_summary(e),
         )
         return
     active = committed_configuration(rows)
