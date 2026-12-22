@@ -26,6 +26,7 @@ import pytest
 from server.code.app import paths_ingest
 from server.code.app.index import bootstrap, erasing, repo_registry
 from server.code.app.index import paths_apply as apply
+from server.code.app.index.pass_stream import ABANDONED_KEY
 from server.code.domain.extract.extractor_stamp import (
     LANGUAGE_FAMILIES,
     STAGES,
@@ -37,7 +38,6 @@ from server.code.domain.extract.lang_reference import (
     UNEMBEDDED_BY_DESIGN,
     UNEMBEDDED_EMBED_EXCLUDE,
 )
-from server.code.app.index.pass_stream import ABANDONED_KEY
 from server.code.domain.index import path_snapshot as fmt
 from server.code.domain.index import repos, tier_health
 from server.code.domain.index import state as index_state
