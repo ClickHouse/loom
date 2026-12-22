@@ -18,8 +18,8 @@ import pytest
 from server.cli import absorb_objects, instance_absorb, move_ch
 from server.cli import consolidate_ch as cc
 from server.cli import consolidate_pg as cp
-from server.cli.secrets import SEALED
 from server.core import absorbs_here
+from server.core.sealed_columns import STORED
 from server.identity.store.deployment_moves import MOVE_COLUMNS
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, migration_client
 
@@ -77,12 +77,12 @@ def test_the_tables_left_behind_and_named_exist() -> None:
 def test_every_sealed_org_table_is_sealed_again_or_left_behind() -> None:
     org = set(_org_tables())
     sealed = cc.sealed_columns()
-    for table, column, path, purpose, _ in SEALED:
-        name = table.removeprefix("loom.")
+    for c in STORED:
+        name = c.table.removeprefix("loom.")
         if name not in org or name in cc.NOT_CARRIED:
             continue
-        assert sealed[name].columns.get(column) == purpose, (name, column)
-        assert not path
+        assert sealed[name].columns.get(c.column) == c.purpose, (name, c.column)
+        assert not c.path
     assert ("knowledge_sources", "approval_enc") in cc.CLEARED
 
 

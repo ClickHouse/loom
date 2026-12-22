@@ -14,8 +14,8 @@ import pytest
 from server.cli import absorb_objects, instance_absorb, move_ch, move_pg
 from server.cli import consolidate_ch as cc
 from server.cli import consolidate_pg as cp
-from server.cli.secrets import PG_SEALED, SEALED
 from server.code.domain.index import paths_jobs, scip_jobs
+from server.core.sealed_columns import STORED, STORED_PG
 from server.erasure.store import org_scope
 from server.identity.domain import transfer_jobs
 from tests.unit._pg_tables import migrated_sql
@@ -152,13 +152,12 @@ def test_every_sealed_carried_column_is_sealed_again() -> None:
     """The Postgres registry's sealed columns, and those of the ClickHouse registry's tables
     the Postgres authority holds in Postgres, each a column of its carried table there."""
     sealed = cp.sealed_columns()
-    in_pg = {t.removeprefix("loom.") for t, *_ in PG_SEALED}
-    in_ch = {t.removeprefix("loom.") for t, _c, path, *_ in SEALED if not path}
+    in_pg = {c.table.removeprefix("loom.") for c in STORED_PG}
+    in_ch = {c.table.removeprefix("loom.") for c in STORED if not c.path}
     assert set(sealed) == (in_pg | in_ch) & cp.CARRIED
     # A value sealed at a JSON path inside a column is not sealed again: no carried table
     # holds one, or the copy would land it sealed under the source's root.
-    at_path = {t for t, _k, _c, path, *_ in PG_SEALED if path}
-    at_path |= {t for t, _c, path, *_ in SEALED if path}
+    at_path = {c.table for c in (*STORED_PG, *STORED) if c.path}
     assert not {t.removeprefix("loom.") for t in at_path} & cp.CARRIED
     assert set(sealed) == {
         "org_oidc_connections",

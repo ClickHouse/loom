@@ -37,6 +37,7 @@ serves is in the [MCP reference](./mcp.md#toolsets).
 578 operations, 459 of them experimental.
 580 operations, 461 of them experimental.
 581 operations, 462 of them experimental.
+582 operations, 463 of them experimental.
 
 | Group | Stable | Experimental |
 | --- | --- | --- |
@@ -54,6 +55,7 @@ serves is in the [MCP reference](./mcp.md#toolsets).
 | `context` | 1 | [`context.fetch`](operations/context.md#contextfetch), [`context.offload`](operations/context.md#contextoffload) |
 | `conversation` | 2 | [`conversation.compact`](operations/conversation.md#conversationcompact), [`conversation.create`](operations/conversation.md#conversationcreate), [`conversation.delete`](operations/conversation.md#conversationdelete), [`conversation.get`](operations/conversation.md#conversationget), [`conversation.import`](operations/conversation.md#conversationimport), [`conversation.list`](operations/conversation.md#conversationlist), [`conversation.list_saved_messages`](operations/conversation.md#conversationlist_saved_messages), [`conversation.save_message`](operations/conversation.md#conversationsave_message), [`conversation.saved_status`](operations/conversation.md#conversationsaved_status), [`conversation.search`](operations/conversation.md#conversationsearch), [`conversation.search_saved_messages`](operations/conversation.md#conversationsearch_saved_messages), [`conversation.set_logging`](operations/conversation.md#conversationset_logging), [`conversation.undo_import`](operations/conversation.md#conversationundo_import), [`conversation.unsave_message`](operations/conversation.md#conversationunsave_message), [`conversation.update`](operations/conversation.md#conversationupdate) |
 | `cost` | 3 | [`cost.record_turns`](operations/cost.md#costrecord_turns) |
+| `credentials` | 0 | [`credentials.list`](operations/credentials.md#credentialslist) |
 | `curator` | 0 | [`curator.opinions_request`](operations/curator.md#curatoropinions_request), [`curator.status`](operations/curator.md#curatorstatus) |
 | `decision` | 0 | [`decision.outcome`](operations/decision.md#decisionoutcome), [`decision.pr_block`](operations/decision.md#decisionpr_block), [`decision.precedents`](operations/decision.md#decisionprecedents), [`decision.record`](operations/decision.md#decisionrecord), [`decision.review`](operations/decision.md#decisionreview), [`decision.review_queue`](operations/decision.md#decisionreview_queue) |
 | `delegation` | 0 | [`delegation.admin_consent.list`](operations/delegation.md#delegationadmin_consentlist), [`delegation.admin_consent.revoke`](operations/delegation.md#delegationadmin_consentrevoke), [`delegation.admin_consent.set`](operations/delegation.md#delegationadmin_consentset), [`delegation.consent_link`](operations/delegation.md#delegationconsent_link), [`delegation.grant`](operations/delegation.md#delegationgrant), [`delegation.list`](operations/delegation.md#delegationlist), [`delegation.revoke`](operations/delegation.md#delegationrevoke) |

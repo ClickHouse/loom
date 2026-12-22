@@ -276,20 +276,16 @@ async def _hold_bot_saves(conn: Any, orgs: list[str]) -> None:
 
 def sealed_columns() -> dict[str, dict[str, str]]:
     """Carried table -> {sealed column: purpose}: the Postgres columns `loom secrets reseal`
-    seals again (PG_SEALED), and those of the tables the ClickHouse registry lists that the
+    seals again (STORED_PG), and those of the tables the ClickHouse registry lists that the
     Postgres authority holds in Postgres (the repository registry, the document-source
     registry and its push setup), whose columns there keep their names."""
-    from server.cli.secrets import PG_SEALED, SEALED
+    from server.core.sealed_columns import STORED, STORED_PG
 
     out: dict[str, dict[str, str]] = {}
-    for qualified, _keys, column, path, purpose, _filter in PG_SEALED:
-        name = qualified.removeprefix("loom.")
-        if name in CARRIED and not path:
-            out.setdefault(name, {})[column] = purpose
-    for qualified, column, path, purpose, _filter in SEALED:
-        name = qualified.removeprefix("loom.")
-        if name in CARRIED and not path:
-            out.setdefault(name, {})[column] = purpose
+    for c in (*STORED_PG, *STORED):
+        name = c.table.removeprefix("loom.")
+        if name in CARRIED and not c.path:
+            out.setdefault(name, {})[c.column] = c.purpose
     return out
 
 

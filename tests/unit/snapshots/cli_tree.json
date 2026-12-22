@@ -63209,6 +63209,7 @@
             "from_postgres",
             "orgs",
             "source_secret_file",
+            "source_sealing_secret_file",
             "live",
             "abandon",
             "dry_run",
@@ -63299,7 +63300,22 @@
            "nargs": null,
            "type": "pathlib:Path",
            "required": false,
-           "help": "A file holding the source's root secret (its LOOM_JWT_SECRET): the credentials it sealed are sealed again here; without it they stay behind",
+           "help": "A file holding the source's root secret (its LOOM_JWT_SECRET): the credentials it sealed under it are sealed again here; without the source's roots they stay behind",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--source-sealing-secret-file"
+           ],
+           "dest": "source_sealing_secret_file",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": false,
+           "help": "A file holding the source's sealing root (its LOOM_SEALING_SECRET, or the root its key manager unwraps), when it has one: the credentials it sealed under it are sealed again here too",
            "metavar": null
           },
           {

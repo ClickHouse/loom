@@ -165,7 +165,9 @@ in ClickHouse as before.
    rows): N reads the old and the new format, and only N+1 writes the new one. Exception:
    a cursor for a request N-1 answers for `namespace` alone (a `knowledge.list` naming
    `namespaces`) is new in N, and each build refuses the one the other wrote (rule 12); so
-   is the folder cursor of a `knowledge.list` with `delimiter`, a list N-1 answers by time.
+   is the folder cursor of a `knowledge.list` with `delimiter`, a list N-1 answers by time,
+   and the cursor of a `knowledge.source.list_org` page that sends `states` or `kinds`,
+   which N binds to the filters and N-1 refuses, since it binds without them (rule 12).
    The `code_ingest` resume cursor names each cut as `org/namespace` in N; the other
    build finds no entry of that name and serves its entries in configured order for
    that pass. The `knowledge_source_retire` resume cursor carries the copy age scan's
@@ -191,6 +193,8 @@ in ClickHouse as before.
    stage key until it completes. N-1 on the same stamp continues and completes it, and a
    symbol walk that N-1 completes has no edge walk; on another stamp N-1 restarts the heal
    from the recorded keys, as it does mid-walk.
+   A worker state key of an org whose name holds `/` or `%` is new in N, which writes it
+   at once and takes none of N-1's keys as that org's: rule 655 states what restarts.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.
@@ -381,6 +385,12 @@ in ClickHouse as before.
     and an answer without `doc_sets` raises `NotAppliedError` in the SDKs. An N replica
     whose probe has not yet found the form a set takes answers a call with `doc_sets`
     `OVERLOADED` with a retry. A set lives for its one statement, so nothing is stored.
+    `knowledge.source.list_org`'s `states` and `kinds` do not hold on an N-1 replica, which
+    answers the sources of every state and kind, with an unfiltered `next`, and names both
+    in `ignored_args`: `APPLIED_FIELDS` names them, so the SDKs raise `NotAppliedError`,
+    and Health → Sources says the server does not filter by state yet. N-1 refuses the
+    cursor of a filtered page N wrote, so a client paging a filtered list across replicas
+    starts again; N reads N-1's, which binds no filter. Nothing is stored.
     The Python, TypeScript, Ruby, Rust and Go SDKs check every 2xx answer against the
     fields `server/operations/applied_fields.py` names for the op: a field the request
     sent that the answer names in `ignored_args`, or answers without its proof field,
@@ -6664,8 +6674,10 @@ in ClickHouse as before.
      `queue_carried:memory_extraction_queue`, which copies the deferred extraction requests
      (rule 402), `table_copied:signing_keys`, which copies every signing key, retirement and
      the root's record into Postgres and deletes the copied rows from ClickHouse,
-     `heads_copied:working_memory`, which copies the live working-memory blocks and keeps
-     the ClickHouse table (rule 410), `queue_carried:code_scip_batches`, which carries the
+     `table_copied:audit_keys`, which copies every audit key into Postgres and deletes the
+     copied rows from ClickHouse (rule 653), `heads_copied:working_memory`, which copies
+     the live working-memory blocks and keeps the ClickHouse table (rule 410),
+     `queue_carried:code_scip_batches`, which carries the
      compiler-tier batches still to apply (rule 408), `table_copied:service_accounts` and
      `table_copied:machine_identities`, which copy every service-account token and bot into
      Postgres, revoked and disabled ones too, `table_copied:namespace_invites`, which copies
@@ -13444,8 +13456,9 @@ in ClickHouse as before.
      cause `rolling_expired`. Each is safe beside N-1: N-1 mines a Drive source N stopped
      mining, which N's next turn does not undo, and N-1 ignores the two metadata keys.
      What moves the clock or deletes waits for `machines.fleet_at` on the migration,
-     read once a sync pass: a source's `rolling_since`, the re-derivation of due copies
-     and the purge of the versions below them. Until then
+     which a sync turn reads through the process's cache (`fleet_at_cached`, 30
+     seconds): a source's `rolling_since`, the re-derivation of due copies and the purge
+     of the versions below them. Until then
      `kind_options.rolling_days` and `rolling_rederive` answer 503 `OVERLOADED`
      (`reason: "rollout_incomplete"`) and write nothing. No build writes the cause
      before the same gate, so every live process reads it once one does. The purge
@@ -13660,8 +13673,10 @@ in ClickHouse as before.
      ([rolling sources](source-governance.md#rolling-sources)): a copy, a retired copy
      or a version below a newer head not derived again by its expire age, privacy-removed
      with cause `rolling_expired`, and, once a window, the stamp of that cause on the
-     extractor's edges citing the source. The leg, the stamp and a strict turn's skip of
-     a removed revision wait for `machines.fleet_at` on migration 328, read once a pass:
+     extractor's edges citing the source. The leg and the stamp wait for
+     `machines.fleet_at` on migration 328, read once a governance pass, and a strict
+     turn's skip of a removed revision for the same answer, which a sync turn reads
+     through the process's cache (`fleet_at_cached`, 30 seconds), as rule 610 says:
      from then every live process is N or later and types the cause and the stamp,
      which `set_edge_state` writes as the decision cascade's own phase 1 does, with no
      new column or state value. The leg's sync-state keys are read only by it, and the
@@ -14566,21 +14581,401 @@ in ClickHouse as before.
      `tests/unit/test_live_cards_probe.py` the card; the mixed-version gate does not
      check this rule.
 
-648. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
+648. **Sync turns on every workers pod** (no migration, no stored form; a setting
+     renamed). Under the Postgres authority N runs `knowledge_source_sync` on every
+     workers pod, up to `knowledge_source_sync_concurrency` turns at once on each, while
+     an N-1 leader runs its own pass. Every turn of either build takes its source's turn
+     lease (`turn_lease_name`) without waiting and skips a source another process holds,
+     so the fleet never runs two turns of one source at once. An N pod also leaves a
+     source whose last turn, by the `last_synced_at` both builds write, ended within half
+     the sync interval, unless a sync was asked for, that turn ended `dependency_hold`,
+     or it was an N prompt turn, which writes `prompt_synced_at` equal to
+     `last_synced_at`. N-1 neither writes nor reads that key: its prompt turns count as
+     recent turns during the rollout, and its pass turn after an N prompt turn writes a
+     newer `last_synced_at`, which counts as recent. Under ClickHouse-only N runs the
+     sync on the leader alone, as N-1 does. The retirements of removed sources and the
+     mirrored sources run only in the process that holds a fresh deployment lease (or
+     where the sync is not sharded), so N pods that do not lead run neither beside an N-1
+     leader. N reads `knowledge_source_sync_documents_per_turn` and N-1
+     `knowledge_source_sync_documents_per_pass`, each its own name alone, and each logs
+     the other as unknown, so a deployment that changed the bound sets both names until
+     every replica runs N. N adds `changes_from`, `first_full_at` and `prompt_synced_at`
+     to a source's sync state, times N-1 keeps as they are and does not read. No gate
+     holds the rollout. `tests/unit/test_knowledge_source_sync_order.py` checks that a
+     turn takes `turn_lease_name` without waiting.
+     `tests/integration/test_source_sync_pods.py` runs each pass in a process of its own
+     against Postgres: two workers pods turn every source once, eight turns at once
+     between them, and a leader-mode pass beside a pod never turns a source while the pod
+     does. The mixed-version gate does not check this rule.
+
+649. **`code.repo.add` takes a path under a listed directory from the one user of a
+     single-user server** (no migration, no stored form, no wire field): N reads
+     `LOOM_CODE_LOCAL_ROOTS`, empty by default, and while it lists a directory
+     `code.repo.add` and `code.repo.remote_branches` take a path on the server from
+     the one user of a single-user server that only this machine reaches
+     ([which paths](../features/code-index/repositories.md#a-checkout-on-a-single-user-server)).
+     The add writes a `loom.code_repos` row whose `repo` is `local/<10 hex>/<name>`
+     and whose `git_remote` is the path as written, which N admits only where no part
+     of it below the listed directory is a link. N-1 does not read the setting and
+     answers `BAD_REPO` for a path from every caller, so while both serve, the answer
+     depends on the replica that serves the call. The row is one N-1 reads as a
+     registry entry with a local remote (rule 584): a process of N-1 clones and
+     fetches it with the path itself mounted and not the listed directory, on a host
+     without the sandbox as a plain process unless `LOOM_CODE_SANDBOX_REQUIRED` is
+     set, and goes on reading it after sign-in is turned on, the server is opened to
+     another machine or the directory is taken off the list, where every process of N
+     stops (`local_paths.path_entry_skip`). N-1 also writes the path, and git's words
+     for a failed clone or fetch, where N writes the entry's name and git's exit
+     code: the `repo_remote` state, the detail of the `cloning` stage and the `fetch`
+     tier's health record. So list a directory only once every process that reads the
+     registry runs N, a `loom code` command included, and before a rollback below N
+     remove the entries added by path (`code.repo.remove`), then unset the setting. N
+     keeps the name form for entries added by path. N asks that rule of a registry
+     entry with a local remote only where its `repo` has that form, which no row N-1
+     wrote has unless an operator entry is named so and a branch was added to it
+     (rule 584): N reads such a branch only where the rule holds, and adds no branch
+     to an operator entry over a path that is named so (`REMOTE_REFUSED`, with the
+     advice to rename it), which N-1 does. N refuses, in `code.repo.add`,
+     `code.repo.remote_branches` and the check `code.repo.add_branch` makes of an
+     operator entry's remote, a network remote that reads as such a name
+     (`https://local/<10 hex>/<name>`, `git@local:<10 hex>/<name>`), which N-1 takes;
+     a row N-1 wrote for one is fetched by N from its stored remote, as N-1 fetches
+     it, and N adds no branch to it. With a directory listed that a repository job
+     mounts, a job of N that reads the local remote of any entry under it mounts the
+     listed directory and not the path, so an operator entry whose remote is a link
+     under a listed directory to a repository outside it is read by N-1 and not by N.
+     Under a listed directory no job mounts (the server's home or a directory above
+     it, a system path, one inside Loom's data, one that is not there, one the server
+     cannot resolve or look at, one under which a place a job hides is a link or
+     passes through one), in a place a job hides under the listed directory it mounts
+     (the directory's `var`, the `var` of the server's working directory or install
+     root, Loom's mirrors and checkouts) and with none listed N mounts what N-1
+     mounts, the path itself, for an operator entry, and N does not read an entry
+     added by path: a job of N for such an entry does not start where it would mount
+     the path itself. N sets `GIT_NO_LAZY_FETCH=1` on every read of a local remote,
+     an operator entry's included, and N-1 does not. No fleet gate: a path is
+     admitted only on a server one machine reaches.
+     `tests/unit/test_code_local_paths.py`,
+     `tests/unit/test_code_repo_self_service.py`,
+     `tests/unit/test_code_remote_spec.py` and `tests/unit/test_repo_job_sandbox.py`
+     check N's side, and `tests/unit/test_repo_job_sandbox_hostile.py` the reads
+     inside the sandbox; the mixed-version gate does not check this rule.
+
+650. **Several documents in one `knowledge.get`** (no migration; wire change). N's
+     `knowledge.get` takes `items`, the documents to read in one call, and no longer
+     needs `source_uri` when `items` is sent. N-1 needs `source_uri`, so it refuses a
+     call with `items` alone with 422 `VALIDATION_FAILED`, never a partial answer; a
+     caller that meets the refusal reads each document with its own call. Nothing is
+     stored: N reads each item as a read of one document does, and the read receipts it
+     writes are those N-1 writes for the same documents. `knowledge_fetch_max_items`
+     starts at 20 and bounds only N's calls. `tests/unit/test_knowledge_get_items.py`
+     checks N's side, and the mixed-version gate checks that this build serves two items
+     and the base build refuses them (`fetch_items_across`).
+
+651. **The `context` toolset** (no migration; no stored shape). `?toolset=context`, and
+     `core+context` and `coding+context`, are toolsets N knows and N-1 does not. N-1
+     answers such a request as any unknown toolset, with the deployment's default
+     listing, so a client on `?toolset=context` that N-1 serves lists write tools, its
+     `loom_op` routes writes and a tool called by name is served by the token's role. N
+     refuses all three on `context`. The read-only routing holds once every replica runs
+     N: an operator who relies on it finishes the upgrade before handing out `context`
+     connections. A `LOOM_MCP_TOOLSET=context` default is set after the upgrade too,
+     since N-1 reads it as unknown and lists `core`. Nothing is written, so a rollback
+     leaves nothing behind. `tests/unit/test_mcp_context_toolset.py` checks N's side;
+     the mixed-version gate does not check this rule.
+
+652. **A document read from its source now** (no migration; wire change). N's
+     `knowledge.get` takes `fresh`, and each document it serves then answers `fresh` or
+     `fresh_unavailable` beside its stored copy. N-1 serves the copy alone and names
+     `fresh` in `ignored_args`, and the Python and TypeScript SDKs raise their
+     not-applied error on such an answer (`fresh` is in `APPLIED_FIELDS`), as
+     `loom docs cat --fresh` does. The `cut.next` of a read of several documents carries
+     `fresh` for the deferred ones, so a continuation an N-1 replica answers serves them
+     without it and names it the same way; a page's `cut.next` carries no `fresh`, as
+     only the first page reads the source. Nothing is stored: a source read writes the
+     broker's `live.leg` audit row, which N-1 already reads, and no new row shape.
+     `knowledge_fetch_fresh_max_items` starts at 10 and bounds only N's calls.
+     `tests/unit/test_knowledge_get_fresh.py` checks N's side, and the mixed-version
+     gate checks that this build answers `no_binding` for a document an agent added and
+     that a base build names the field, over HTTP and the MCP fetch tool
+     (`fetch_fresh_across`).
+
+653. **Stored values sealed under the sealing root** (`344_audit_keys.sql`, a new table):
+     N opens a stored credential, signing key or audit key under `LOOM_SEALING_SECRET`
+     (or the root the key manager unwraps from `LOOM_SEALING_KMS_KEY`),
+     `LOOM_SEALING_SECRET_PREVIOUS`, `LOOM_JWT_SECRET` and `LOOM_JWT_SECRET_PREVIOUS`, and
+     seals a new value under the sealing root only once a root is configured and every
+     live process runs migration 344. Until then, and whenever its fleet read fails, N
+     seals under `LOOM_JWT_SECRET`, which N-1 opens, so N-1 never meets a value it cannot
+     open while it serves. A root reaches every replica first as
+     `LOOM_SEALING_SECRET_PREVIOUS`, which opens and never seals
+     ([security](security.md#secrets)). N makes the deployment's audit key in
+     `loom.audit_keys`, which N-1 neither reads nor erases; under the Postgres authority
+     the table is Postgres's from the start, and the boot's copy step
+     (`table_copied:audit_keys`) carries a ClickHouse-only deployment's rows across. A
+     rollback to N-1 first moves every value back under `LOOM_JWT_SECRET` on N's build
+     ([upgrades](../operations/upgrades.md)). The release after N opens and seals stored
+     values under the sealing roots alone (rule 658). The mixed-version gate does not
+     check this rule.
+
+654. **The assistant searches a namespace with documents through `loom_search`** (no
+     migration; no stored shape). N's `?toolset=assistant` listing carries
+     `loom_search`; N-1 refuses it there as `UNKNOWN_OP`, so an external chat client
+     that N-1 serves gets a tool error on that call and keeps the plane searches. The
+     built-in assistant calls the tools and reads the catalogue of the replica that
+     runs the answer, in process, so one answer's plan, tools and citation check are
+     one build's. Nothing is written: the catalogue read is per answer and kept in no
+     table, so a rollback leaves nothing behind. `tests/unit/test_assistant_corpus.py`
+     and `tests/unit/test_mcp_assistant_toolset.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+655. **A worker state key names one scope** (no migration; `server/core/state_keys.py`).
+     A worker keeps cursors as rows of `loom.code_index_state` under keys that join a
+     prefix, an org and a namespace with `/`: the code-link worker's `seq/` and
+     `rescan/`, the follow engine's `recheck/`, `unparsed/`, `unparsed_after/` and `seen/`
+     under each subject's namespace, and the document anchors' `retry/` and `gate/`. N-1
+     writes both names as they are and splits a key it reads at its first `/`, so
+     (`a/b`, `c`) and (`a`, `b/c`) have one key. N writes the org with `%` as `%25` and
+     `/` as `%2F`, then the namespace as it is, and splits a key the same way. An org
+     whose name holds neither character has, for every namespace, the key N-1 writes:
+     both builds share each such cursor and each read by prefix, and nothing restarts.
+     Only an org whose name holds `/` or `%` has keys in N that N-1 does not write. N
+     takes none of N-1's keys as that org's and writes its own at once, an exception to
+     rule 4. A key of N-1 whose first part holds no `%` is to N what it is to N-1:
+     `seq/a/b/c`, N-1's key of (`a/b`, `c`), is the key of (`a`, `b/c`), and where a
+     deployment holds both scopes, N reads on from it for (`a`, `b/c`) alone. A key
+     whose first part holds a `%` that starts neither `%25` nor `%2F`, as `seq/50%/n`,
+     names no scope to N (`state_keys.scope_of`) and is not read. One whose first part
+     holds `%` and is what N writes for another org's name is that org's key to N (the
+     collision below). With N alone, the code-link worker reads such an org's
+     namespaces from seq 0, which links their revisions again, or rescans a namespace
+     whose first unread revision is older than the queue keeps a write or whose cursor
+     passes a journal floor above zero, and until its cursor passes a memory that
+     holds no link, `namespace.validate` lists the memory as waiting for the link pass
+     (`code_unlinked`); a recheck N-1 left cut and a catch-up start again; and a held
+     gate counts its wait from N's first pass. N runs no `rescan/` entry N-1 left for
+     such an org as that org's: a row of the entry's range that the read from seq 0
+     does not reach is linked at the memory's next revision or the namespace's next
+     rescan. The paths N-1 left on an `unparsed/` cursor and the documents on a
+     `retry/` cursor are not retried: their links and anchors are rechecked once a
+     later commit changes their file. Until then an anchor of such a document keeps
+     the state of its checked commit, and N's guidance reads a covered link on such a
+     path as current once its checked commit is in the checked head's history: the
+     `unparsed/` cursor is what holds a parked path's links back
+     (`code_link_reads._guidance_coverage`), and N's does not hold the path. While
+     both builds serve, each keeps its own cursors of such an org in the families read
+     by name, a pass may recheck what the other build's pass rechecked, and each
+     build's guidance holds back the paths its own passes parked. A build clears a
+     `gate/` cursor in its own pass alone, so one it left held keeps its time while the
+     other build's passes run. When its own run again, the first that finds the gate
+     held counts the wait from that time: where the wait has run out by that count, it
+     advances forced, before the fetch's documents are written.
+     The code-link worker reads `seq/` and `rescan/` by prefix, and its pass deletes a
+     key whose first part names no live org: a deleted org's, which no other step
+     removes. Either build's pass so deletes `seq/a/b/c` where `a` is no live org, and
+     N's deletes a key that names no scope where its first part is no live org's name
+     and leaves it where it is one. N's keys of an org whose name holds `/` or `%`, as
+     `seq/a%2Fb/c` and `rescan/a%2Fb/`, are to N-1 the keys of an org that is not live,
+     and each N-1 pass deletes them. N then reads the org's namespaces from seq 0
+     again, a redo, and the rescan a deleted entry stood for is lost, as is that of an
+     entry N-1 left. `namespace.validate` answers from the cursor of the build that
+     serves the call: on N, a memory of such an org that holds no link reads as
+     waiting for the link pass until N's cursor passes it again.
+     One collision stays: an org whose name, up to its first `/`, holds `%` and is what
+     N writes for another org's name, as `a%2Fb` and `a%2Fb/c` are for `a/b`. N-1's
+     keys of it are keys N writes for the other org, and N reads them as the other
+     org's: `seq/a%2Fb/c/d` as the key of (`a/b`, `c/d`). Where the other org is not
+     live, N's code-link pass deletes N-1's `seq/` and `rescan/` keys of the first as
+     a deleted org's: N-1 reads its namespaces from seq 0 at its next pass, and the
+     rescan a deleted entry stood for is lost, as above. Where a deployment holds
+     both orgs and a scope of each under one key (a namespace or a repository of one
+     name in `a%2Fb` and in `a/b`), N-1's cursor of the first is N's cursor of the
+     second: both builds write one row while both serve, and N resumes the second
+     from the position N-1 left for the first. Such a pass rechecks or rescans, except
+     where the row stands for work its reader still owes, which then waits for a
+     rescan or the file's next change: a `seq/` cursor at or below the reader's
+     generation stands for revisions the reader had not read; a `rescan/` entry one
+     org's pass reads on or ends leaves the other org's range unread; a `recheck/`
+     cursor cut at a commit the reader's mirror holds stands for paths not rechecked;
+     a `gate/` cursor counts the reader's wait from when the other repository's gate
+     was first held; and a retry that rewrites an `unparsed/` or `retry/` row keeps
+     its own repository's paths and documents alone, so the other's are not retried,
+     while a link of the reader on a path the row holds reads as not current in its
+     guidance.
+     Rolled back, N-1 reads its own keys of such an org again and may recheck what N
+     did since. It counts the wait of a gate it had left held from that time, as
+     above, and does not retry the paths and documents N parked until their file
+     changes. N's keys of the org stay unread, and N-1's code-link pass deletes those
+     under `seq/` and `rescan/`.
+     For an org whose name holds neither character, an erasure of either build
+     sends the same reads of these keys and reaches the keys the builds share. Its
+     writes are the same too, except for a focus item of another org, which N
+     leaves (below). For an org whose name holds `/` or `%`, N's erasure reads the
+     `seen/`, `retry/` and `rescan/` keys under both spellings of the name, the one
+     N writes and the name as it is, each read sent once for each spelling, so it
+     reaches the keys either build wrote. The memory links' step rewrites a `seen/`
+     cursor or a `rescan/` entry it read only when the link or the memory it names
+     is of the erased org, and deletes the older versions of every key it read. An
+     entry it rewrites reads as one not started: under a key that names another
+     scope to N, as N-1's `rescan/a%2Fb/n` of the org `a%2Fb`, N rescans that scope
+     from its start where its org is live. A namespace erasure deletes N's `seq/`
+     and `rescan/` keys of the namespace, and N-1's where that key names no scope
+     to N, as `seq/50%/n`. Such a key can be another scope's to N-1: `seq/50%/x/n`,
+     which the erasure of (`50%/x`, `n`) deletes, is also N-1's key of (`50%`,
+     `x/n`). While N-1 serves, its pass then reads that namespace from seq 0, and
+     the rescan a deleted entry stood for is lost, as after N-1's own erasure of
+     (`50%/x`, `n`). Where N-1's key names a scope to N, as `seq/a/b/n` and
+     `seq/a%2Fb/n` do, it stays: deleting it would restart that scope's cursor or
+     lose the rescan it is owed. A `seq/` cursor names no memory, and a `rescan/`
+     entry that names an erased one is rewritten as above.
+     Both spellings also reach keys of another org. The name of `a/b` as it is
+     reaches the keys of `a` whose namespace starts with `b/`, in both builds.
+     Between the orgs of the collision above, each spelling reaches the keys one
+     build wrote for the other org: the name of `a%2Fb` as it is reaches N's keys
+     of `a/b`, and the name of `a/b` as N writes it reaches N-1's keys of `a%2Fb`.
+     The memory links' step leaves such a cursor or entry, by the org of the link or
+     the memory it holds. A document anchors' cursor holds namespaces and addresses
+     and no org, so that step scrubs it as the erased org's, which it can be: a
+     document of the other org in a namespace named as an erased one, or with an
+     erased document's namespace and address, leaves the other org's `retry/` cursor
+     and is not retried, and a `seen/` cursor that stopped at one resumes a few rows
+     before it.
+     A focus item's key (`focus/{org}/{kind}/{id}`) is the one N-1 writes, and each
+     build serves the other's items. N's erasure takes the items of the erased org
+     alone. N-1's reads every key under `focus/{org}/`, so one in `a` also deletes
+     an item of `a/b` whose namespace is named as an erased one, and takes a
+     document with an erased document's namespace and address from one that lists
+     it.
+     An erasure N-1 runs, while both builds serve or after a rollback, reads the
+     keys N-1 writes and reaches no key N wrote for an org whose name holds `/` or
+     `%`. A key it does not reach keeps what it holds: a link's key with its
+     memory id or a document's address under `seen/`, documents' addresses under
+     `retry/`, a memory's identity under `rescan/`. N-1's code-link pass deletes
+     N's `rescan/` entries with its `seq/` keys, every version. A pass of N that
+     rewrites or clears a `seen/` or `retry/` key writes a new version of its row
+     and deletes none, so the older versions keep what they hold until a merge,
+     and after a rollback nothing rewrites the key. `loom erasure-re-verify`
+     counts no row of these keys, so it runs no step for them. A caller's erasure
+     runs on the build that serves the call, and nothing records which one: once N
+     serves alone, file again each erasure of such an org that was requested while
+     both builds served or after a rollback. A namespace erasure then rewrites
+     every cursor and entry whose current version names the namespace, and a user
+     erasure every memory links' `seen/` cursor of the org and each `rescan/`
+     entry that names the user. It deletes the older versions of each memory
+     links' key it reads and of each document anchors' cursor it rewrites: an
+     older version of a document anchors' `seen/` or `retry/` cursor whose current
+     version names no erased document, or is cleared, stays until a merge. A user
+     erasure's document anchors' step finds the user's documents through the
+     user's rows, which the first run deleted, so the second rewrites no cursor
+     for them: their addresses stay on N's `seen/` and `retry/` cursors until a
+     pass rewrites the cursor and a merge drops its older versions.
+     N-1's keys of such an org stay. No pass of N reads, clears or deletes the
+     `seen/`, `retry/`, `unparsed/`, `recheck/` and `gate/` rows N-1 wrote for it,
+     and a link's key with its memory id, or a document's address, stays on one
+     until an erasure names it. N's erasure therefore reads under the name as it is, with its reach
+     into another org's `seen/` and `retry/` cursors, in every later build too: a
+     build can drop that read once one removes N-1's rows of such orgs, and none
+     does.
+     `tests/unit/test_state_keys.py`,
+     `tests/unit/test_memory_code_link_cursors_pg.py`,
+     `tests/unit/test_anchor_follow_subject.py`, `tests/unit/test_anchor_subject.py`,
+     `tests/unit/test_anchor_pass.py`, `tests/unit/test_anchor_reconcile.py`,
+     `tests/unit/test_anchor_check.py`, `tests/unit/test_erasure_code_link_cursors.py`
+     and `tests/unit/test_steps_living_documents.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+656. **Continuations of reads that may ask a model** (no migration; wire change;
+     `search_pages.store_page` and the `code.search` pool rows). N names a `cut.next` on
+     a reply-budget cut of `code.search`, `code.bisect_candidates`,
+     `decision.precedents`, `memory.demonstrate` and `procedure.match`, which N-1 cuts
+     with none. A `code.search` cut names the call with the `cursor` of the pool
+     position after the results it kept, in the cursor and pool-row forms N-1 reads, so
+     either build serves that page from the pool; a cut of an answer whose pool held no
+     more than its page stores the pool then, in the same form. N leaves the answer's
+     own `next_cursor` and `has_more` out of a reply whose cut names a `next`; N-1 keeps
+     them. `decision.precedents`, `memory.demonstrate` and `procedure.match` take
+     `page`: a cut parks the hits of the items it left out as a version 2 page, the form
+     N-1's `memory.search` reads, with an `op` key, which N's `memory.search` and
+     `search.query` answer as expired and N-1's serve as one of their own pages, under
+     their page checks. N-1 names `page` in `ignored_args` and searches again, answering
+     the first items again; the SDKs raise `NotAppliedError`. A `code.bisect_candidates`
+     cut parks the candidates it left out as a version 3 list with `code` refs. N-1
+     names that op's `page` in `ignored_args` and refuses the call, which names no
+     symbol, path, issue, fix or text, with 422 `VALIDATION_FAILED`, running no scan;
+     its searches answer the handle as expired, as they answer a list of another op.
+     Nothing stored needs undoing: the pages and the pool rows expire with their TTLs.
+     `tests/unit/test_code_search_cursor.py`, `tests/unit/test_memory_op_pages.py` and
+     `tests/unit/test_bisect_pages.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+657. **A GitHub source** (`345_github_source_gate.sql`, no statement;
+     `GITHUB_SOURCE_MIGRATION`). N-1 knows no `github` kind, no `repository` item and no
+     `private_repositories_attested` option. N adds or updates a `github` source only once
+     `machines.fleet_at` says every live process runs the gate migration (503
+     `OVERLOADED`, `retry_after_s` 30 until then; a dry run stores nothing and is
+     answered), so no N-1 process is live when the first `github` row exists, and N-1
+     never reads the sync state's `github_repositories` and `github_next` keys; its
+     `_write_state` keeps keys it does not know. Rolled back to N-1 with `github` rows
+     stored: N-1's sync runs its shared-folder turn on the row, which refuses the App
+     credential as no service account key (`credential_invalid`) before any request,
+     writing and retiring nothing; its lists show the source. The write-path changes
+     need no gate: `kind_tags` on `source_sync.write_document` and
+     `discussion_writes.write_item` adds tags only for a `github` write. The turn maps of
+     its documents carry `store_kind: github`, which N-1 reads but does not key by
+     (`discussion.UID_KINDS`); no person preview matches those keys yet, so either build
+     finds a GitHub commenter by the login given as a name. The answer fields
+     `repositories` (on the probe, on check and in the sync block) are additive; an older
+     dashboard ignores them. `tests/unit/test_knowledge_source_github.py` checks the
+     gate; the mixed-version gate does not check this rule.
+
+658. **Stored values open only under the sealing root** (no migration): N opens a stored
+     credential, signing key or audit key under `LOOM_SEALING_SECRET` (or the root the key
+     manager unwraps from `LOOM_SEALING_KMS_KEY`) and `LOOM_SEALING_SECRET_PREVIOUS` alone,
+     and seals under the sealing root alone. N and N-1 both seal and open the handles a
+     caller holds (cookies, cursors) under `LOOM_JWT_SECRET` alone. N ignores
+     `LOOM_JWT_SECRET_PREVIOUS`, and a server with auth on and no sealing root fails
+     readiness. N-1 is the release of rule 653, which opens every root N seals under and,
+     with the root set fleet-wide, seals under it too, so a mixed fleet reads every value
+     either build writes but one: an N-1 replica whose fleet read fails or finds no live
+     replica seals under `LOOM_JWT_SECRET` until its next refresh
+     (`LOOM_JWT_KEYRING_REFRESH_SECONDS`), and N opens no value it saves meanwhile. The
+     upgrade steps run `loom secrets reseal --check-open` on N after the roll, which names
+     each such value. Each is entered again, but for a session's refresh grant under the
+     Postgres authority, whose next refresh issues no new grant, so the session signs in
+     again. N-1 may still hold values under `LOOM_JWT_SECRET` that N does not open, so
+     the upgrade is refused until
+     `loom secrets reseal --check-open` exits 0 against N-1's stores: the installer runs
+     N-1's before it changes a file, the chart runs N's in a `pre-upgrade` Job ahead of
+     every other hook Job, which Argo CD skips. N's check reads N-1's schema: it skips an
+     entry whose table or column N-1 lacks, registers no participant and opens no saved
+     model configuration, and exits 2, never 1, when it could not run, which the Job
+     reports apart from a value that does not open. Under the Postgres authority the check
+     reads the sessions' refresh grants too, so the upgrade waits while one N-1 sealed
+     under `LOOM_JWT_SECRET` is live (30 days at most). A rollback to N-1 needs no step.
+     `tests/unit/test_secrets_at_rest.py` checks that a
+     value under the signing root opens under no root; `tests/unit/test_secrets_reseal.py`
+     the checks' exits and the values and grants they name;
+     `scripts/gates/helm_sealing.py` and `tests/unit/test_install_script.py` the refusals.
+     The mixed-version gate's run against the published N-1 gives both builds one sealing
+     root: a value each build seals opens on the other (`sealed_values_across`), and N-1
+     serves `insights.query` only once it opens the analyst secrets N sealed
+     (`Scenario.analysis_across`).
+
+659. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
      the columns `source` and `sealed` on `loom.instance_transfers`, migration
-     `344_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
-     Postgres migration `149_absorb_copies.sql`; the transfer kind `absorb`; the op
+     `346_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
+     Postgres migration `150_absorb_copies.sql`; the transfer kind `absorb`; the op
      `deployment.status`): N-1 neither reads nor writes the three tables, and its ledger
      rows name their columns, so the two new columns take their empty defaults. N-1's
      `instance.transfer.get` and `instance.transfer.list` validate a row's kind against a
      `Literal` without `absorb` and would answer 500 on one (rule 3). So while any live
-     replica, in every deployment sharing the database, has a schema version below 344, or
+     replica, in every deployment sharing the database, has a schema version below 346, or
      no heartbeat has been read, `instance.absorb` answers 503 (`absorb_ready`), and no
      absorb row exists while N-1 serves. N-1 answers `deployment.status` as an op it does
      not serve. `loom deployment move` and `loom instance absorb` are N's commands: each
      refuses stores whose migration ledgers differ from its own, a move copies with the
      source stopped, and an absorb runs its last pass so. `loom instance absorb`'s last
-     pass refuses while a replica runs below 344 or no heartbeat is read, and is run again
+     pass refuses while a replica runs below 346 or no heartbeat is read, and is run again
      after the rollout: it lands the orgs' bots with their flags (rule 598), which a build
      before them leaves out of a bot's tokens. A `--live` pass runs while N-1 serves, and
      N-1's `org.create`, sign-up and import worker do not read an absorb's claim of the
@@ -17778,6 +18173,14 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - this build answers `search.query` with a `catalog` section and a base build without
   the section answers it without one, and each answers the `catalog://` address of a
   card the namespace does not hold as `found: false` (`catalog_section_across`, rule 612);
+- this build answers a `knowledge.get` whose `items` name two documents with both, in
+  the order named, and a base build without `items` refuses it with 422 because it
+  needs `source_uri` (`fetch_items_across`, rule 650; a base build with `items` answers
+  as this build does);
+- this build answers a `knowledge.get` with `fresh` of a document an agent added with
+  its text and `fresh_unavailable: no_binding`, over HTTP and the MCP fetch tool, and a
+  base build without `fresh` serves the text and names the field in `ignored_args` on
+  both (`fetch_fresh_across`, rule 652);
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is not
   live are stored by neither on a build that knows `expected_revision`, which answers
   `conflict`; a base build that does not names the field in `ignored_args` on the upsert
@@ -17913,6 +18316,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a consent the person revokes through this build stops a base build taking a token
   whose parents name it within the `effective_within_s` the revoke answers
   (`consent_revoke_across`, rule 633);
+- a stored value each build seals opens on the other, both holding the servers' sealing
+  root; this build seals under it while the base build serves, and a process of this
+  build holding it as `LOOM_SEALING_SECRET_PREVIOUS` alone opens a value sealed under it.
+  Each is a process of its build with its server's environment that refreshes the
+  sealing root as that build's servers do, the base build reading from ClickHouse whether
+  the fleet seals under it (`sealed_values_across`, rule 658);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

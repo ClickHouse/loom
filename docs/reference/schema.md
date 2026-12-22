@@ -162,6 +162,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 299 tables, 8 views and 29 materialized views in the `loom` and `loom_telemetry` databases; a `loom_telemetry` object keeps its database prefix.
 300 tables, 8 views and 29 materialized views in the `loom` and `loom_telemetry` databases; a `loom_telemetry` object keeps its database prefix.
 301 tables, 8 views and 29 materialized views in the `loom` and `loom_telemetry` databases; a `loom_telemetry` object keeps its database prefix.
+302 tables, 8 views and 29 materialized views in the `loom` and `loom_telemetry` databases; a `loom_telemetry` object keeps its database prefix.
 
 #### Tables
 
@@ -181,6 +182,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `analysis_secrets` | `ReplacingMergeTree(version)` | `id` |  |  |  |
 | `assistant_service` | `ReplacingMergeTree(version)` | `id` |  |  |  |
 | `audit_checkpoints` | `MergeTree` | `window_start` |  |  |  |
+| `audit_keys` | `ReplacingMergeTree(version)` | `kid` |  |  |  |
 | `audit_log` | `MergeTree` | `(org, namespace, event_type, ts)` | `toYYYYMM(ts)` |  | 1 skip index (bloom_filter) |
 | `audit_removal_markers` | `MergeTree` | `(stream, reason, record_ts, record_hash)` | `toYYYYMM(record_ts)` | `drop_after WHERE (reason IN ('erased', 'revoked')) AND (drop_after > toDateTime(0))` |  |
 | `auth_attempts` | `MergeTree` | `(kind, key_sha256, at)` |  | `toDateTime(at) + toIntervalDay(1)` |  |

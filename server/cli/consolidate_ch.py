@@ -111,15 +111,15 @@ class Sealed:
 
 
 def sealed_columns() -> dict[str, Sealed]:
-    """Each table's sealed columns (`server/cli/secrets.py` SEALED), but a value at a JSON
-    path inside a column, which only the deployment's provider configuration holds: a
+    """Each table's sealed columns (`server.core.sealed_columns.STORED`), but a value at a
+    JSON path inside a column, which only the deployment's provider configuration holds: a
     caller keeps the org tables it copies."""
-    from server.cli.secrets import SEALED
+    from server.core.sealed_columns import STORED
 
     out: dict[str, Sealed] = {}
-    for table, column, path, purpose, _filter in SEALED:
-        if not path:
-            out.setdefault(table.removeprefix("loom."), Sealed({})).columns[column] = purpose
+    for c in STORED:
+        if not c.path:
+            out.setdefault(c.table.removeprefix("loom."), Sealed({})).columns[c.column] = c.purpose
     return out
 
 
