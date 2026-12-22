@@ -95,6 +95,15 @@ class AssistantSettings(BaseModel):
     # USD reservation ceiling per answer. Unknown usage retains the reserved cost
     # as an estimate; real unpriced models are refused before a send. Zero refuses calls.
     assistant_answer_ceiling_usd: float = Field(default=0.10, ge=0, le=10)
+    # Mark the answer loop's stable prompt prefix cacheable on the anthropic and bedrock routes;
+    # false sends no marker, and no answer waits on another.
+    assistant_prompt_cache: Annotated[bool, LIVE] = True
+    # How long the provider keeps a marked prefix: `5m` (its default, sent as no ttl) or `1h`;
+    # a model that refused the ttl is sent none.
+    assistant_prompt_cache_ttl: Annotated[Literal["1h", "5m"], LIVE] = "5m"
+    # Seconds an answer's first model call waits, at most, for the answer writing the same
+    # prompt prefix to the provider's cache to begin its response; 0 sends at once.
+    assistant_prompt_cache_wait_s: Annotated[float, LIVE] = Field(default=10.0, ge=0, le=60)
     # The online answer judge's input token budget, which its fingerprint names
     # (`answer_judge.fingerprint_in_force`).
     answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(
@@ -3626,6 +3635,9 @@ class KnowledgeSettings(BaseModel):
     # Seconds after which a source's next pass lists every file, not only those
     # changed since the last one: what finds a file trashed or moved out of a folder.
     knowledge_source_sync_full_interval_seconds: Annotated[int, LIVE] = Field(default=86400, ge=900)
+    # Hours before a rolling Drive source's window ends that a copy is derived again; at
+    # least 25, before its expire age (docs/architecture/source-governance.md#rolling-sources).
+    knowledge_source_rolling_margin_hours: Annotated[int, LIVE] = Field(default=48, ge=25, le=168)
     # Bytes of one file a sync downloads or exports; a larger file is not ingested.
     knowledge_source_sync_max_file_bytes: Annotated[int, LIVE] = Field(
         default=64 * 1024 * 1024, ge=1024 * 1024

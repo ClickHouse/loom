@@ -4,13 +4,14 @@ synthesized result."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable, Coroutine
 from dataclasses import replace
 from functools import partial
 from typing import Any
 
 from server.core.background import create_deferred_task
-from server.knowledge.app.hit_documents import stored_at
+from server.knowledge.app.hit_documents import any_rolling, stored_at
 from server.knowledge.app.source_corpus import LostCorpus
 from server.llm import endpoint_posture
 from server.memory.app.ask.abstain import _early_answer
@@ -74,6 +75,8 @@ from server.memory.domain.ask_definitions import holds_definitions_of_one_name
 from server.memory.domain.request_repo import without_request_repo
 from server.memory.domain.search_types import governed_after_computed
 from server.observability import degradations
+
+logger = logging.getLogger(__name__)
 
 
 def _world_knowledge_allowed(world_knowledge: str | None, settings: Any) -> bool:
@@ -332,10 +335,24 @@ async def _generate_answer(
     precedent_shape: str,
 ) -> MemoryAskResult:
     reader = replace(reader, knowledge_block=block.text)
-    if checked is not None:
-        client = CheckedAskLLM(client, checked) if client is not None else None
-        llm = CheckedAskLLM(llm, checked) if llm is not None else None
-        llm_cheap = CheckedAskLLM(llm_cheap, checked) if llm_cheap is not None else None
+    # A passage that may be a rolling source's copy: no text derived from it is kept past
+    # the request, so the answer stores no precedent and its calls skip the response cache.
+    try:
+        rolling = bool(block.passages) and await any_rolling(
+            str(run.search_input.org), block.passages
+        )
+    except Exception as e:  # noqa: BLE001 — an unread passage counts as rolling; the answer goes on
+        logger.warning("ask: rolling marks unread: %s", type(e).__name__)
+        rolling = True
+    if rolling:
+        precedent_key = ""
+    if checked is not None or rolling:
+        knowledge = checked if checked is not None else AskKnowledge()
+
+        def wrap(c: Any) -> Any:
+            return CheckedAskLLM(c, knowledge, rolling=rolling) if c is not None else None
+
+        client, llm, llm_cheap = wrap(client), wrap(llm), wrap(llm_cheap)
     ans = _AskAnswer(tier=tier, reason=reason, client=client)
     # Each call below hands its model the window and the block, and a deep pass the ranked
     # pool past the window too: it is judged by where every row and passage was read, a

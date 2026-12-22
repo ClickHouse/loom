@@ -43,7 +43,10 @@ the upstream, within QUALIFY_BUDGET_S. Each call a live check makes of the reade
 step of the turn's share. What ends the turn at a step (an upstream rate limit, a stop,
 a lost claim) ends it once the report is made, and no live check after it calls the
 upstream. The turn's last commit carries the report as `qualification`. A harness that
-fails costs the turn nothing: the report says so.
+fails costs the turn nothing: the report says so. When a mirrored source's `qualify`
+names a `canary` and the report passes `document_permissions`, the turn puts that access
+probe before the listing, keeps its id out of the absence check, and its last commit says
+whether the put was stored (`canary_put`); the server reads it and retires it.
 
 Every last commit to a server that lists `contract_declared` carries the contract the
 bound spec declares (`conformance.contract`) as `contract`, so a commit an older server
@@ -87,6 +90,7 @@ from .sync_types import (
     ReaderError,
     ReportsOptions,
     SourceReader,
+    SyncAccess,
     SyncDocument,
 )
 
@@ -120,6 +124,8 @@ CONTRACT_V2 = "contract_v2"
 PUT_DATES = "put_dates"
 # The word that says the server stores the contract a last commit declares.
 CONTRACT_DECLARED = "contract_declared"
+# The access probe's three fields, as `qualify.canary` names them.
+_CANARY_FIELDS = ("document_id", "member", "group")
 
 _COUNTS = (
     "listed",
@@ -145,6 +151,9 @@ _COUNTS = (
 _PUT_COUNTED = frozenset({"unchanged", "too_large", "over_cap", "over_budget", "access_missing"})
 # What a put answers when the source holds the document at its revision afterwards.
 _PUT_HELD = frozenset({"stored", "unchanged"})
+# What a put of the access probe answers when a later turn may store it: the namespace's
+# model budget, or the cap a server of the release before counts the probe toward.
+_PROBE_PUT_AGAIN = frozenset({"over_budget", "over_cap"})
 # A reader's codes that concern one document: it is counted and the turn goes on.
 _ONE_DOCUMENT = frozenset({"protocol", "too_large", "denied", "profile_refused"})
 # The codes a commit's `error` may name.
@@ -346,6 +355,31 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+def _canary(source: Mapping[str, Any]) -> dict[str, str] | None:
+    """The access probe a claimed source's `qualify` names; None for none and for one
+    that is not three non-empty texts."""
+    qualify = source.get("qualify")
+    canary = qualify.get("canary") if isinstance(qualify, dict) else None
+    if not isinstance(canary, dict):
+        return None
+    fields = {key: canary.get(key) for key in _CANARY_FIELDS}
+    if not all(isinstance(value, str) and value for value in fields.values()):
+        return None
+    return {key: str(value) for key, value in fields.items()}
+
+
+def _proves_permissions(report: Mapping[str, Any]) -> bool:
+    """Whether a report the harness made passes `document_permissions`, which only the
+    server's read of the access probe confirms."""
+    results = report.get("results")
+    return isinstance(results, list) and any(
+        isinstance(r, dict)
+        and r.get("word") == "document_permissions"
+        and r.get("outcome") == "proven"
+        for r in results
+    )
+
+
 def _epoch(text: str) -> float | None:
     """`text`, an ISO 8601 time with an offset, in seconds since the epoch; None for
     any other text."""
@@ -523,6 +557,10 @@ class _Turn:
         self._declares = CONTRACT_DECLARED in features
         self._contract: dict[str, Any] | None = None
         self._mirrored = _read(source, "access", str) == "mirrored"
+        # The access probe the turn's qualification names, put only where the server
+        # reads copies by their lists, and whether the put was stored.
+        self._canary = _canary(source) if self._qualify and self._mirrored and self._lists else None
+        self._canary_put = False
         # A mirrored copy's list is read again once it is older than half the bound the
         # server trusts it for; an older server names no bound.
         bound = source.get("permission_lag_bound_s")
@@ -612,8 +650,8 @@ class _Turn:
         QUALIFY_BUDGET_S, for the turn's last commit to carry the report; a spec that
         claims no word gets none. A harness that cannot run fails every claimed word
         `harness_error`. What ended the turn at a live check's step, an upstream rate
-        limit included, is raised once the report is made, and ends the turn as at any
-        step."""
+        limit included, is raised once the report is made, in place of any failure of
+        the access probe's put but a lost claim, and ends the turn as at any step."""
         live = _Live(self._step)
         subject = None
         try:
@@ -630,8 +668,55 @@ class _Turn:
                 return
             result = harness.failed(subject, "harness_error", stage="live", now=_utc_now)
         self._qualification = result.wire()
+        if self._canary is not None and _proves_permissions(self._qualification):
+            if not isinstance(live.ended, ClaimLost):  # no last commit follows a lost claim
+                try:
+                    await self._put_canary(self._canary)
+                except LoomError as e:
+                    # What ended the turn at a live check still ends it, for the last
+                    # commit to report an upstream rate limit, unless no commit follows.
+                    if live.ended is None or isinstance(e, ClaimLost):
+                        raise
         if live.ended is not None:
             raise live.ended
+
+    async def _put_canary(self, canary: Mapping[str, str]) -> None:
+        """Put the access probe `canary`, a document whose list names its member and
+        its group alone, for the server to read once the turn's last commit lands. A
+        refusal of this one put is logged and the last commit says it was not stored;
+        what ends a turn at any put ends it here, and the last commit then carries no
+        report, so the next turn qualifies again rather than fail the word on a put
+        that may pass when asked again. So do `over_budget`, the model gateway's refusal
+        to embed it, and `over_cap`, which only a server of the release before answers
+        for the probe, counting it toward the source's room."""
+        document = SyncDocument(
+            id=canary["document_id"],
+            title="Loom access probe",
+            text=f"Loom access probe {canary['document_id']}",
+            link="",
+            revision="1",
+            modified_at="",
+            access=SyncAccess(
+                emails=(canary["member"],),
+                groups=(canary["group"],),
+                checked_at=_utc_now().isoformat(),
+            ),
+        )
+        arguments = {**self._scope(), **upload(document, with_access=True, with_dates=False)}
+        try:
+            answer = await self._exchange(self._loom.put, arguments)
+        except LoomError as e:
+            if e.code not in _ONE_PUT and e.code != _PUT_TOO_LARGE:
+                self._qualification = None
+                raise
+            log.warning("source access probe not stored: source=%r code=%s", self.source, e.code)
+            return
+        status = answer.get("status")
+        self._canary_put = status == "stored"
+        if not self._canary_put:
+            log.warning("source access probe not stored: source=%r status=%s", self.source, status)
+        if status in _PROBE_PUT_AGAIN:
+            self._qualification = None
 
     def _scope(self) -> dict[str, Any]:
         binding = self._binding
@@ -734,6 +819,8 @@ class _Turn:
             arguments["absence_checked"] = True
         if done and self._qualification is not None:
             arguments["qualification"] = self._qualification
+        if done and self._canary is not None:
+            arguments["canary_put"] = self._canary_put
         if done and self._contract is not None:
             arguments["contract"] = self._contract
         if self._fields_digest is not None:
@@ -894,8 +981,12 @@ class _Turn:
                 copies = await self._stored()
                 # An excluded document was dropped from the listing, so the listing is
                 # no evidence about it.
+                # Nor is the access probe, which the server retires itself.
+                probe = self._canary["document_id"] if self._canary is not None else None
                 unnamed = {
-                    held for held in copies if held not in seen and held not in self._excluded
+                    held
+                    for held in copies
+                    if held not in seen and held not in self._excluded and held != probe
                 }
                 await self._locate(unnamed)
                 if unnamed and self._now() >= self._deadline:

@@ -18,7 +18,8 @@ import {
   type StoredIndex,
 } from "../../lib/assistantStorage";
 import { readIndex } from "./storedIndex";
-import type { Citation, Step, Support } from "../../api/assistantChat";
+import { scopeOf, type AnswerScope, type Citation, type Step, type Support } from "../../api/assistantChat";
+import { isRecord } from "../../lib/guards";
 import type { AskContext } from "./pageContext";
 import { storedCard, type TurnCard } from "./cards/types";
 
@@ -44,6 +45,8 @@ export interface Turn {
   support?: Support;
   /** Op and setting names the answer wrote that the server neither serves nor documents. */
   unknownNames?: string[];
+  /** What the answer's searches covered; absent until the answer ends. */
+  scope?: AnswerScope;
   /** What the answer read: the latest list while it streams, then the server's once it ends;
    *  absent from a server that sends none. */
   steps?: Step[];
@@ -158,6 +161,13 @@ export function cutOffTurn(t: Turn): Turn {
   return textDone ? { ...cut, state: "done", checkLost: true } : { ...cut, state: "stopped" };
 }
 
+/** A stored turn with its scope read as an answer's is: one that is no record is dropped. */
+function storedScope(t: Turn): Turn {
+  if (t.scope === undefined) return t;
+  const { scope, ...rest } = t;
+  return isRecord(scope) ? { ...rest, scope: scopeOf(scope.searched, scope.coverage) } : rest;
+}
+
 /** The stored conversation `id`, when it is `owner`'s. */
 export function readConversation(
   id: string,
@@ -176,7 +186,8 @@ export function readConversation(
         .map((t) =>
           t.state === "answering" && (answering === "stopped" || Date.now() - t.at > ANSWER_MAX_MS) ? cutOffTurn(t) : t,
         )
-        .filter((t) => answering !== "omit" || t.state !== "answering"),
+        .filter((t) => answering !== "omit" || t.state !== "answering")
+        .map(storedScope),
     };
   } catch {
     return null;

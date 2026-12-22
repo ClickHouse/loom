@@ -549,7 +549,7 @@ describe("AssistantChat", () => {
     expect(useStore.getState().inspectedMemoryKey).toBe("billing/invoices");
     // Read whichever writer filed it, not as the dashboard's own agent.
     expect(useStore.getState().inspectedAgent).toBe("*");
-    await userEvent.setup().click(within(sources).getByRole("button", { name: "spec.pdf § Billing" }));
+    await userEvent.setup().click(within(sources).getByRole("link", { name: "spec.pdf § Billing" }));
     expect(useStore.getState().pendingDocSourceUri).toBe("spec.pdf");
   });
 
@@ -727,6 +727,37 @@ describe("AssistantChat", () => {
       // The label is said with the end of the answer.
       expect(screen.getByRole("status")).toHaveTextContent(`The answer is complete. ${label}.`);
     }
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("lists what an abstention searched and each leg it did not, and keeps them with the conversation", async () => {
+    const s = sse();
+    answers.push(() => s);
+    const { container } = render(<AssistantChat namespace="team" blocked={null} />);
+    await ask("Who approved the refund?");
+    const legs = [
+      { leg: "memory", state: "searched" },
+      { leg: "conversations", state: "cut_off", reason: "deadline" },
+    ];
+    await act(async () => {
+      s.text("I could not find who approved it.");
+      s.raw(
+        `data: ${JSON.stringify({ object: "loom.citations", id: "msg-1", choices: [], citations: [], support: "none", searched: ["Wiki"], coverage: { complete: false, legs, summary: "" } })}\n\n`,
+      );
+      s.done();
+    });
+    const block = await screen.findByTestId("assistant-abstention");
+    expect([...block.children].map((p) => p.textContent)).toEqual([
+      "Searched: Wiki",
+      "Not searched: conversations (cut off: ran out of time)",
+    ]);
+    expect(useChat.getState().turns.at(-1)?.scope).toEqual({
+      searched: ["Wiki"],
+      coverage: [
+        { leg: "memory", state: "searched", reason: "" },
+        { leg: "conversations", state: "cut_off", reason: "deadline" },
+      ],
+    });
     expect(await axeViolations(container)).toEqual([]);
   });
 

@@ -133,6 +133,7 @@ from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Any, TypeGuard
 from uuid import UUID
 
+from server.auth import machines
 from server.auth.directory import ClassificationUnavailable
 from server.clients import gdrive, upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
@@ -140,7 +141,8 @@ from server.code.app.index import repo_registry
 from server.code.app.index.pass_budget import PassBudget, rotate_to
 from server.code.domain.index.repos import require_registry_read
 from server.core import leases, org_quota, org_registry, source_context, upstream_budget
-from server.core.ch import query_tag, sequential_reads
+from server.core.ch import get_client, query_tag, sequential_reads
+from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.errors import (
     ChecksRequiredError,
     HoldsUnreadableError,
@@ -151,6 +153,7 @@ from server.core.errors import (
 )
 from server.core.hashing import sha256_text
 from server.core.pg_lease import PublicationPending
+from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.identity.app import namespace_classification
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
 from server.knowledge.app import (
@@ -159,6 +162,7 @@ from server.knowledge.app import (
     catalog_tags,
     discussion_writes,
     document_removals,
+    document_state,
     extractors,
     item_links_write,
     legal_holds,
@@ -182,6 +186,7 @@ from server.knowledge.domain import (
     convert,
     hidden_text,
     kinds,
+    rolling,
     slack_follow,
     source_fields,
     transcripts,
@@ -210,6 +215,7 @@ from server.knowledge.domain.sources import (
     CUT_READER_BOUND,
     CUT_TIME,
     GDRIVE_MIME_TYPES,
+    GDRIVE_ROLLING_MIGRATION,
     SYNC_WORKER_ACTOR,
     TURN_LEASE_TTL_S,
     KnowledgeSource,
@@ -233,13 +239,13 @@ from server.knowledge.domain.sources import (
     source_tag,
     turn_lease_name,
 )
-from server.knowledge.store import documents
+from server.knowledge.store import document_purge, documents
 from server.knowledge.store import source_requests as request_markers
 from server.knowledge.store import sources as store
 from server.knowledge.store.document_removals import WHERE_MAX
 from server.llm import customer
 from server.memory.domain.provenance import pipeline_actor
-from server.observability import audit, cost_accumulator
+from server.observability import audit, cost_accumulator, metrics
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.holds import Held, hold_seconds
@@ -501,6 +507,12 @@ class TurnResult:
     # The unchanged copies whose links are behind their text: derived again from the
     # stored text once the listing ends (`item_links_write.catch_up`), with no fetch.
     links_behind: list[str] = field(default_factory=list)
+    # A rolling source's clock, once every replica keeps the window (`rolling_turn`);
+    # None for any other source. The addresses the turn wrote, whose older versions
+    # `purge_replaced` purges, and the copies it derived again before their window ended.
+    rolling: rolling.Clock | None = None
+    rolling_written: list[str] = field(default_factory=list)
+    rederived: int = 0
 
     def fail(self, status: str, error: str) -> None:
         """The turn ends `status` with `error`, as a pair: the first plain failure
@@ -633,6 +645,10 @@ class Pass:
     # deadline or for a failed connection: no later turn of the pass sends them one, so a
     # worker that hangs costs the pass one deadline and not one a source.
     unwatched: set[UUID] = field(default_factory=set)
+    # Whether every live replica keeps a rolling source's window
+    # (`GDRIVE_ROLLING_MIGRATION`), read once a pass by the first rolling turn; None
+    # before.
+    rolling_at: bool | None = None
 
     def cut_by(self) -> str:
         """Which of the pass's bounds is reached: the document bound before the time
@@ -1491,12 +1507,24 @@ def full_listing_due(state: Mapping[str, str]) -> bool:
 
 async def _turn(src: KnowledgeSource, state: dict[str, str], run: Pass) -> TurnResult:
     """List, fetch, convert and write one source's changed files; retire those a
-    complete full listing no longer has."""
+    complete full listing no longer has. A rolling source's turn also derives again the
+    copies due before their window ends (`rolling_turn`), those an incremental listing
+    left out among them (`rederive_unlisted`), and purges the versions below each address
+    it wrote (`purging`)."""
     detail = json_object(state.get("detail", ""))
-    stamp = state.get("state_value", "")
     turn = TurnResult()
     turn.full = full_listing_due(state)
     start_waits(turn, detail)
+    await rolling_turn(src, detail, run, turn)
+    async with purging(src, turn):
+        await _folder_turn(src, detail, state.get("state_value", ""), run, turn)
+    return turn
+
+
+async def _folder_turn(
+    src: KnowledgeSource, detail: dict[str, Any], stamp: str, run: Pass, turn: TurnResult
+) -> None:
+    """`_turn`'s listing, writes and retirements."""
     # Files whose stored copy the picture check flags but whose conversion changes
     # nothing (a definition in a code sample): file id -> the revision checked.
     checked = detail.get(_PICTURES_CHECKED)
@@ -1506,7 +1534,7 @@ async def _turn(src: KnowledgeSource, state: dict[str, str], run: Pass) -> TurnR
         src, turn, run, modified_after="" if turn.full else stamp, check_items=turn.full
     )
     if opened is None:
-        return turn
+        return
     token, listing, files = opened
     # Only a whole listing of items the account still sees, every folder walked,
     # says what is absent; past a cut walk only the store's word on a file retires it.
@@ -1528,13 +1556,24 @@ async def _turn(src: KnowledgeSource, state: dict[str, str], run: Pass) -> TurnR
     # Only a full listing lists an unchanged file, so only it asks for the pictures. An
     # incremental one reads the copies at the listed addresses alone: a file that moved
     # is written at its new one as a new file, and the next full listing retires the old.
-    listed_uris = None if turn.full else [source_uri_of(f) for f in files]
+    # A rolling source's incremental turn reads every copy when it looks for the due
+    # ones it did not list (`sweep_rolling`).
+    sweep = sweep_rolling(turn, detail)
+    listed_uris = None if turn.full or sweep else [source_uri_of(f) for f in files]
     stored = await stored_copies_with_room(src, turn, pictures=turn.full, listed=listed_uris)
+    stopped = False
     for f in files:
         if not await sync_file(
             src, token, f, source_uri_of(f), stored.get(str(f["id"])), run, turn
         ):
+            stopped = True
             break
+    if sweep and not stopped:
+        await rederive_unlisted(src, token, stored, listed_at_revision, listing, run, turn)
+    elif turn.rolling is not None and trusted and turn.complete and not stopped:
+        # A whole full listing, every folder walked, reached every due copy: the next
+        # sweep counts from it.
+        turn.kind_state[rolling.SWEPT_KEY] = turn.rolling.now.isoformat()
     if turn.full and turn.complete:
         # A file listed without an address it can be stored at counts as absent, so
         # its document is kept only if the lookup finds the file still there.
@@ -1542,7 +1581,241 @@ async def _turn(src: KnowledgeSource, state: dict[str, str], run: Pass) -> TurnR
         listed = {k: v for k, v in addresses.items() if v.startswith("https://")}
         gone = functools.partial(file_gone, token, listing=listing, turn=turn)
         await retire_absent(src, listed, gone, run, turn)
-    return turn
+
+
+ROLLING_LOOKUPS_PER_TURN = 200  # not a setting: file reads one turn spends on unlisted due copies
+ROLLING_PURGE_PER_TURN = 200  # not a setting: addresses whose replaced versions one turn purges
+# A queued address whose head was not read, or is not yet published to ClickHouse: the
+# next turn reads it again.
+_HEAD_UNREAD = 0
+
+
+async def rolling_turn(
+    src: KnowledgeSource, detail: Mapping[str, Any], run: Pass, turn: TurnResult
+) -> None:
+    """The turn's clock (`turn.rolling`) and its sync-state keys for a rolling source
+    (`rolling.rolling_of`), with the stored purge queue, once every live replica keeps
+    the window (`GDRIVE_ROLLING_MIGRATION`, read once a pass; an unread fleet starts
+    nothing); `rolling.cleared` for a source that is no longer rolling."""
+    window = rolling.rolling_of(src)
+    if window is None:
+        if detail.get(rolling.SINCE_KEY):
+            turn.kind_state.update(rolling.cleared())
+        return
+    if run.rolling_at is None:
+        run.rolling_at = await machines.fleet_at(get_client(), GDRIVE_ROLLING_MIGRATION)
+    if not run.rolling_at:
+        return
+    turn.rolling, keys = rolling.clock(
+        detail,
+        window,
+        margin_h=int(settings.knowledge_source_rolling_margin_hours),
+        now=utc_now(),
+    )
+    turn.kind_state.update(keys)
+    turn.kind_state[rolling.QUEUE_KEY] = _rolling_queue(detail.get(rolling.QUEUE_KEY))
+
+
+def _rolling_queue(stored: Any) -> dict[str, list[Any]]:
+    """A stored purge queue's well-formed entries: [revision, queued_at]."""
+    raw = stored if isinstance(stored, dict) else {}
+    return {
+        uri: [entry[0], entry[1]]
+        for uri, entry in raw.items()
+        if isinstance(entry, list)
+        and len(entry) == 2
+        and type(entry[0]) is int
+        and parse_iso_aware(entry[1]) is not None
+    }
+
+
+def rederive_due(
+    turn: TurnResult, prior: Mapping[str, str] | None, uri: str, revision: str
+) -> bool:
+    """Whether the stored copy `prior` of an item listed at `uri` and `revision` is fetched
+    and derived again although unchanged: its source is rolling and derives again, and
+    the copy is due (`Clock.due`)."""
+    clock = turn.rolling
+    return bool(
+        clock is not None
+        and clock.rolling.rederive
+        and prior is not None
+        and prior["source_revision"] == revision
+        and prior["source_uri"] == uri
+        and clock.due(parse_iso_aware(prior.get("derived_at")), uri) != "keep"
+    )
+
+
+def sweep_rolling(turn: TurnResult, detail: Mapping[str, Any]) -> bool:
+    """Whether an incremental turn of a rolling source that derives again reads every copy
+    for the due ones its listing leaves out (`rederive_unlisted`): when the last such
+    read that went through is `Clock.sweep_every` old."""
+    clock = turn.rolling
+    if turn.full or clock is None or not clock.rolling.rederive:
+        return False
+    return clock.sweep_due(parse_iso_aware(detail.get(rolling.SWEPT_KEY)))
+
+
+async def rederive_unlisted(
+    src: KnowledgeSource,
+    token: Credential,
+    stored: Mapping[str, Mapping[str, str]],
+    listed: Mapping[str, str],
+    listing: gdrive_items.Listing,
+    run: Pass,
+    turn: TurnResult,
+) -> None:
+    """The due copies an incremental listing left out (`listed`, by file id), earliest due
+    first, `ROLLING_LOOKUPS_PER_TURN` at most: each file read on its own (`look_up`) and
+    handled by `sync_file`. A file given up on at its stored revision takes no lookup,
+    since `sync_file` would not fetch it. A file that is gone, trashed or reached by none
+    of the source's items is not derived again, and is counted: the next full listing
+    retires its copy. A failed lookup leaves the file to the next sweep. The sweep is
+    recorded (`rolling.SWEPT_KEY`) once every due copy it took was looked up: a rate
+    limit, a refused credential, the pass bound or a write that stops the turn leave it
+    unrecorded, so the next turn sweeps again."""
+    clock = turn.rolling
+    if clock is None:
+        return
+    due: list[tuple[datetime, str]] = []
+    for file_id, d in stored.items():
+        if file_id in listed or _given_up(turn, file_id, d["source_revision"]):
+            continue
+        derived_at, uri = parse_iso_aware(d.get("derived_at")), d["source_uri"]
+        if clock.due(derived_at, uri) != "keep":
+            due.append((clock.due_at(derived_at, uri), file_id))
+    due.sort()
+    gone = 0
+    try:
+        for _, file_id in due[:ROLLING_LOOKUPS_PER_TURN]:
+            if bound := run.cut_by():
+                turn.mark(TurnMark.PASS_BOUND, bound=bound)
+                return
+            found = await look_up(_due_file, token, file_id, listing, turn)
+            if found is None:
+                return
+            if found is Lookup.GONE:
+                gone += 1
+                continue
+            if found is Lookup.FAILED:
+                continue
+            uri = source_uri_of(found)
+            if not await sync_file(src, token, found, uri, dict(stored[file_id]), run, turn):
+                return
+        turn.kind_state[rolling.SWEPT_KEY] = clock.now.isoformat()
+    finally:
+        metrics.record_rolling(gone=gone)
+
+
+async def _due_file(token: Credential, file_id: str) -> dict[str, Any]:
+    """An unlisted due copy's file, as `rederive_unlisted` looks it up: the listing's
+    fields, and what says whether one of the source's items still reaches it
+    (`Listing.reaches`)."""
+    return await gdrive.file_meta(token, file_id, fields=f"{gdrive.LISTED},parents,driveId")
+
+
+@contextlib.asynccontextmanager
+async def purging(src: KnowledgeSource, turn: TurnResult) -> AsyncIterator[None]:
+    """Around a turn's writes: `purge_replaced` once they end or raise. A purge that fails
+    after a raise is logged, so the turn's own error is the one it records. A cancelled
+    turn (the pass's deadline, a shutdown) purges nothing: the stored queue waits for the
+    next turn, and an address the turn wrote is purged when it is next written."""
+    try:
+        yield
+    except Exception:
+        try:
+            await purge_replaced(src, turn)
+        except Exception as e:  # noqa: BLE001 — the turn's own error must stay the one it records
+            log.warning(
+                "source %s: replaced versions not purged: %s", src.source_id, type(e).__name__
+            )
+        raise
+    await purge_replaced(src, turn)
+
+
+async def purge_replaced(src: KnowledgeSource, turn: TurnResult) -> None:
+    """For a rolling turn, the versions below each head it wrote, purged with their vectors
+    in the same turn (the vector index's purge window closes within `PURGE_DUE_BY`), so
+    no copy derived earlier outlives the window, and none still served is purged. The
+    heads go to the purge queue (`rolling.QUEUE_KEY`, `_queue_heads`), which keeps what a
+    head not yet published, a cut or a failure the turn records left for the next turn;
+    a turn that raises records none of its state, so an address it wrote and did not
+    purge waits for its next write. A held address leaves the queue, since a hold keeps
+    it, and holds that cannot be read purge nothing. The oldest `ROLLING_PURGE_PER_TURN`
+    are purged a turn."""
+    clock = turn.rolling
+    if clock is None:
+        return
+    metrics.record_rolling(rederived=turn.rederived)
+    queue: dict[str, list[Any]] = turn.kind_state.setdefault(rolling.QUEUE_KEY, {})
+    namespace, tag = home(src)
+    await _queue_heads(src, namespace, tag, queue, turn.rolling_written)
+    ready = [u for u, (revision, _) in queue.items() if revision != _HEAD_UNREAD]
+    if not ready:
+        return
+    held = await _turn_holds(src, turn)
+    if held is None:
+        return
+    for uri in [u for u in ready if held.covers(src.name, u)]:
+        del queue[uri]  # a hold wins: the address keeps its older versions
+    part = sorted((u for u in ready if u in queue), key=lambda u: str(queue[u][1]))[
+        :ROLLING_PURGE_PER_TURN
+    ]
+    if not part:
+        return
+    try:
+        res = await document_purge.purge_documents(
+            src.org,
+            namespace,
+            part,
+            below_revision={u: int(queue[u][0]) for u in part},
+            vectors="window",
+            due_by=utc_now() + PURGE_DUE_BY,
+        )
+    except Exception as e:  # noqa: BLE001 — a failed purge must not lose the turn's state; the queue stays
+        log.warning("source %s: replaced versions not purged: %s", src.source_id, type(e).__name__)
+        return
+    for uri in res.done:
+        queue.pop(uri, None)
+
+
+async def _queue_heads(
+    src: KnowledgeSource,
+    namespace: str,
+    tag: str,
+    queue: dict[str, list[Any]],
+    written: list[str],
+) -> None:
+    """Queue the live head of each address `written`, and of each queued one whose head
+    was not read (`_HEAD_UNREAD`), when versions below it are this source's alone: an
+    address with none, or holding text without the source's own `tag` (`home`), another
+    writer's (`store.written_by_others`), leaves the queue, since the purge takes every
+    version below the head. A head still owed to ClickHouse under the Postgres authority
+    (`documents.heads_owed_at`) stays queued unread: ClickHouse serves the version below
+    it until it is published. A failed read queues each written address to be read again
+    by the next turn."""
+    asked = [*written, *(u for u, (revision, _) in queue.items() if revision == _HEAD_UNREAD)]
+    if not asked:
+        return
+    queued_at = utc_now().replace(microsecond=0).isoformat()
+    try:
+        heads = await document_state.head_facts(src.org, namespace, asked)
+        below = {u: h.revision for u, h in heads.items() if not h.deleted and h.revision > 1}
+        # Postgres first: a head it no longer names owed is in ClickHouse by then.
+        owed = await documents.heads_owed_at(src.org, namespace, below)
+        others = await store.written_by_others(src.org, namespace, tag, below.keys() - owed)
+    except Exception as e:  # noqa: BLE001 — an unread head is read again next turn; the turn's state stays
+        log.warning("source %s: written heads unread: %s", src.source_id, type(e).__name__)
+        for uri in written:
+            queue[uri] = [_HEAD_UNREAD, queued_at]
+        return
+    for uri in asked:
+        if uri in owed:
+            queue[uri] = [_HEAD_UNREAD, queued_at]
+        elif uri in below and uri not in others:
+            queue[uri] = [below[uri], queued_at]
+        else:
+            queue.pop(uri, None)
 
 
 async def open_listing(
@@ -1975,17 +2248,28 @@ async def _held_now(
         return {uri: ()}
 
 
-async def file_gone(
-    token: Credential, file_id: str, listing: gdrive_items.Listing, turn: TurnResult
-) -> bool | None:
-    """Whether the store says the file is gone: not found, trashed, or reached by none
-    of the source's items (`Listing.reaches`; after a cut walk, only a kind `include` no
-    longer names). A lookup that fails retires nothing; a rate limit or a 401 is the
-    turn's, and None stops the retiring."""
+class Lookup(Enum):
+    """What `look_up` answers when it has no state of the source's file to give."""
+
+    GONE = "gone"  # not found, trashed, or reached by none of the source's items
+    FAILED = "failed"  # the lookup failed: nothing is decided about the file
+
+
+async def look_up(
+    read: Callable[[Credential, str], Awaitable[dict[str, Any]]],
+    token: Credential,
+    file_id: str,
+    listing: gdrive_items.Listing,
+    turn: TurnResult,
+) -> dict[str, Any] | Lookup | None:
+    """One file read on its own, out of a listing, by `read` (`gdrive.file_state`, or a
+    read of its fields and more): its state while it is still the source's, else
+    `Lookup.GONE` (`Listing.reaches`; after a cut walk, only a kind `include` no longer
+    names is gone) or `Lookup.FAILED`. A rate limit or a 401 is the turn's, and None."""
     try:
-        state = await gdrive.file_state(token, file_id)
+        state = await read(token, file_id)
     except gdrive.NotFound:
-        return True
+        return Lookup.GONE
     except gdrive.RateLimited:
         turn.fail("rate_limited", "rate_limited")
         return None
@@ -1993,13 +2277,21 @@ async def file_gone(
         if e.status == 401:
             turn.fail("credential_invalid", client_error(e))
             return None
-        return False
+        return Lookup.FAILED
     if state.get("trashed"):
-        return True
-    if listing.walk_cut:
-        # Below the cut a file may still be the source's; a kind it no longer reads is not.
-        return not listing.reads_kind(state)
-    return not listing.reaches(file_id, state)
+        return Lookup.GONE
+    # Below the cut a file may still be the source's; a kind it no longer reads is not.
+    reached = listing.reads_kind(state) if listing.walk_cut else listing.reaches(file_id, state)
+    return state if reached else Lookup.GONE
+
+
+async def file_gone(
+    token: Credential, file_id: str, listing: gdrive_items.Listing, turn: TurnResult
+) -> bool | None:
+    """Whether the store says the file is gone (`look_up`). A lookup that fails retires
+    nothing; a rate limit or a 401 is the turn's, and None stops the retiring."""
+    found = await look_up(gdrive.file_state, token, file_id, listing, turn)
+    return None if found is None else found is Lookup.GONE
 
 
 def client_error(e: BaseException) -> str:
@@ -2247,7 +2539,8 @@ async def sync_file(
     `read_access` runs at the start of the fetch and gives the permission list the
     write carries (`unread` without it). A native document whose stored text still
     holds its pictures' bytes (an earlier conversion's) is fetched and converted again
-    at its same revision when a full listing lists it."""
+    at its same revision when a full listing lists it, and a rolling source's copy that
+    is due (`rederive_due`) is fetched and derived again at its same revision."""
     revision = str(f.get("modifiedTime") or "")
     # A copy stored with its pictures' bytes, at this revision and address, is converted
     # again; a moved file takes the ordinary write-and-retire path.
@@ -2260,18 +2553,22 @@ async def sync_file(
         # Checked at this revision already: its conversion changed nothing.
         and turn.kind_state[_PICTURES_CHECKED].get(str(f["id"])) != revision
     )
-    if reconvert and _given_up(turn, f):
+    rederive = rederive_due(turn, prior, uri, revision)
+    if (reconvert or rederive) and _given_up(turn, str(f["id"]), revision):
         # Its older copy is still served: not counted unconverted; the waits say when it
         # is tried again.
         return True
-    # The stored content's hash, from the full listing's read.
-    stored_content_sha256 = prior["stored_content_sha256"] if reconvert and prior else ""
+    # The stored content's hash, from the full listing's read; a copy derived again is
+    # written whatever its text, so it is never judged unchanged.
+    stored_content_sha256 = (
+        prior["stored_content_sha256"] if reconvert and not rederive and prior else ""
+    )
     before_fetch = functools.partial(_fetchable, f, run, turn)
 
     async def fetch_and_write() -> str:
         # Read last, once the pass bound let the fetch go ahead.
         permissions = await read_access() if read_access else access_list.UNREAD
-        return await _fetch_and_write(
+        outcome = await _fetch_and_write(
             src,
             token,
             f,
@@ -2280,16 +2577,29 @@ async def sync_file(
             stored_content_sha256=stored_content_sha256,
             permissions=permissions,
         )
+        if outcome == "written" and turn.rolling is not None:
+            turn.rolling_written.append(uri)  # its older versions are purged this turn
+            if rederive:
+                turn.rederived += 1
+        return outcome
 
     return await sync_item(
-        src, f, uri, prior, run, turn, fetch_and_write, before_fetch, refetch=reconvert
+        src,
+        f,
+        uri,
+        prior,
+        run,
+        turn,
+        fetch_and_write,
+        before_fetch,
+        refetch=reconvert or rederive,
     )
 
 
-def _given_up(turn: TurnResult, f: dict[str, Any]) -> bool:
-    """Whether the file waited its passes on its listed revision and was given up on."""
-    entry = turn.waits.get(str(f["id"]))
-    return _spent(entry) and entry[0] == str(f.get("modifiedTime") or "")
+def _given_up(turn: TurnResult, file_id: str, revision: str) -> bool:
+    """Whether the file waited its passes on `revision` and was given up on."""
+    entry = turn.waits.get(file_id)
+    return _spent(entry) and entry[0] == revision
 
 
 async def _fetchable(f: dict[str, Any], run: Pass, turn: TurnResult) -> bool:
@@ -2761,14 +3071,18 @@ async def write_document(
     erasure erased whole, whose title or text writes one of the person's forms) is not
     written and its stored copy is retired, or deferred under a legal hold
     (`_retire_kept_out`; False); `suppressor` is the one the caller applied (`write_item`),
-    else the turn's. ExclusionsUnreadable as `_may_write`; RulesUnreadable when the rules
-    cannot be read; SuppressionUnreadable as `discussion_writes.turn_suppressor`."""
+    else the turn's. A rolling source's copy (`rolling.rolling_of`) is stamped
+    `source_terms: rolling` and the time it was derived (`derived_at`), and embedded with
+    no stored vector reused. ExclusionsUnreadable as `_may_write`; RulesUnreadable when
+    the rules cannot be read; SuppressionUnreadable as `discussion_writes.turn_suppressor`."""
     namespace, tag = home(src)
     if owner_only(src):
         permissions = access_list.AccessList(owner=src.owner_subject)
     tags = ["source-kind:design_doc", source_tag(src.name)]
     if not served(src):
         tags.append(tag)  # its `source-id:<id>`
+    # A rolling source's copy says so, and when it was derived: its window counts from then.
+    window = rolling.rolling_of(src)
     metadata: dict[str, Any] = {
         "source_kind": src.kind,
         "source_name": src.name,
@@ -2779,6 +3093,12 @@ async def write_document(
             str(f.get("createdTime") or ""),
             str(f.get("author") or ""),
             item_type=str(f.get("item_type") or ""),
+            terms=rolling.TERMS if window is not None else "",
+        ),
+        **(
+            {source_fields.DERIVED_AT_KEY: utc_now().replace(microsecond=0).isoformat()}
+            if window is not None
+            else {}
         ),
         **(extra_metadata or {}),
     }
@@ -2844,6 +3164,8 @@ async def write_document(
             turn_map=turn_map,
             embed_path="discussion" if turn_map is not None else "sync",
             screen_policy=screening.turn_policy(),
+            # A stored vector is a copy derived earlier: a rolling source embeds again.
+            reuse_vectors=window is None,
         )
     if (gate := source_gate.current()) is not None:
         gate.wrote(uri)
@@ -3072,6 +3394,9 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
         # turn that fails or stops short keeps the last one.
         detail["last_complete_at"] = now
     detail.update(turn.kind_state)
+    if turn.rederived:
+        prior = detail.get(rolling.REDERIVED_KEY)
+        detail[rolling.REDERIVED_KEY] = (prior if type(prior) is int else 0) + turn.rederived
     blocked = merge_blocked(detail.get("blocked"), checked=turn.block_checked, found=turn.blocked)
     if blocked:
         detail["blocked"] = blocked

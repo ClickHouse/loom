@@ -93,6 +93,7 @@ _hidden_recheck: Any = None
 _stt_jobs: Any = None
 _stt_audio_seconds: Any = None
 _document_purge: Any = None
+_rolling_documents: Any = None
 _ontology_refs_owed: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
@@ -237,6 +238,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_hidden_text_instruments(meter)
         _init_screen_instruments(meter)
         _init_document_purge_instruments(meter)
+        _init_rolling_instruments(meter)
         _init_ontology_refs_instruments(meter)
         _init_lineage_instruments(meter)
         _init_discussion_instruments(meter)
@@ -657,6 +659,18 @@ def _init_document_purge_instruments(meter: Any) -> None:
         description="Documents removed for privacy that a knowledge_document_purge pass "
         "handled, by outcome: purged (every version and copy gone), left (rows still "
         "readable, purged again at a later pass)",
+        unit="1",
+    )
+
+
+def _init_rolling_instruments(meter: Any) -> None:
+    """The instrument of the copies a rolling source's turns derive again."""
+    global _rolling_documents
+    _rolling_documents = meter.create_counter(
+        name="loom.knowledge.rolling.documents",
+        description="Copies of rolling sources a sync turn handled before their window "
+        "ended, by outcome: rederived (fetched, converted and embedded again), gone (the "
+        "file is gone, trashed or out of the source's reach, so it was not derived again)",
         unit="1",
     )
 
@@ -2387,6 +2401,18 @@ def record_document_purge(*, purged: int, left: int) -> None:
         for outcome, n in (("purged", purged), ("left", left)):
             if n:
                 _document_purge.add(n, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_rolling(*, rederived: int = 0, gone: int = 0) -> None:
+    """Count a rolling source's turn's copies by outcome: rederived or gone."""
+    if _rolling_documents is None:
+        return
+    try:
+        for outcome, n in (("rederived", rederived), ("gone", gone)):
+            if n:
+                _rolling_documents.add(n, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

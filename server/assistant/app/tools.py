@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import Set as AbstractSet
 from dataclasses import KW_ONLY, dataclass
 from typing import Any
 
@@ -101,7 +102,9 @@ class Tools:
         # search it continues: a page call carries no filters to sign that search by.
         self.pages: dict[str, str] = {}
 
-    def descriptors(self, names: set[str]) -> list[dict[str, Any]]:
+    def descriptors(self, names: AbstractSet[str]) -> list[dict[str, Any]]:
+        """The offered tools among `names`, in registry order, so the same names give the
+        same descriptors, byte for byte."""
         tools: list[dict[str, Any]] = []
         for name, op in self.operations.items():
             if op.name not in names:

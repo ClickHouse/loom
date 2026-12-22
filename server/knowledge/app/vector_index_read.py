@@ -153,10 +153,11 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient) -> Plan:
     verified = await index_state.verified_states(DOCUMENT_INDEX, q.org)
     if verified is None:
         return Plan((), dict.fromkeys(sorted(asked), vi.SKIP_UNVERIFIED))
-    # The term that leaves withheld copies out is a filter on the rows a graph returned:
-    # the namespaces it names are scanned. The leg's WHERE reads the same kept stamps.
+    # The term that leaves withheld documents out is a filter on the rows a graph
+    # returned: the namespaces it names, a withheld copy's or a native source's withheld
+    # past its deletion bound, are scanned. The leg's WHERE reads the same kept answers.
     held = await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
-    narrowed = {namespace for namespace, _source in held.pairs} | held.unread
+    narrowed = held.namespaces
     skipped: dict[str, str] = {}
     indexed: list[str] = []
     # The state read for the search says which namespaces have the method now.
