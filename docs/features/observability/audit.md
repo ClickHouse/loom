@@ -93,16 +93,19 @@ out. Grant `loom.audit_log` like the data it describes.
 The ops that change how an org's people and services sign in, and a live source's removal,
 declare an `audit_subject` that names the configuration the call changed in clear and the
 call's outcome. The outcome is a field of the op's answer under its name there, except
-`created` and `secret_changed`, which the row derives as the table says. The rows of
+`created` and `secret_changed`, which the row derives as the table says. The row of
+`org.issuers.set` holds the issuer as the call wrote it, not as the answer lists it: a
+change that lands before the answer is read is in its own row alone. The rows of
 `org.domain.verify` and `org.scim.issue` record no outcome. The person and the address of
-an alias are digests.
+an alias are digests. So is the issuer or the connection id that a delete named when the
+org had no such issuer or connection: it is text the caller typed.
 
 | Op                    | Its row names                                                                                                                                                                                                                                                                                                                                                                    |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `org.issuers.set`     | the issuer, its key URL, audiences, switch and `version` as the answer lists them, the names of the required claims the call sent (never their values) and `created`, true when that version is 1                                                                                                                                                                                |
-| `org.issuers.delete`  | the issuer the call named, whether or not the org had it, and `deleted`, false when it had none                                                                                                                                                                                                                                                                                  |
+| `org.issuers.set`     | the issuer, its key URL, audiences, switch and `version` as the call wrote them, the names of the required claims the call sent (never their values) and `created`, true when that version is 1                                                                                                                                                                                  |
+| `org.issuers.delete`  | `deleted`, false when the org had no such issuer, and the issuer the call named: in clear when the call deleted it, else as `{"sha256", "chars"}`                                                                                                                                                                                                                                |
 | `org.sso.set`         | the connection as the answer lists it (its id, issuer, client id, email domains, role, admin group, switch, version, `serving` and `not_serving_reason`), `secret_changed`, true when the call sent a client secret, and `created`, true when the call named no connection id; never the secret                                                                                  |
-| `org.sso.delete`      | the connection id the call named, `deleted`, false when the org had no such connection, and the issuer and the client id of the connection removed                                                                                                                                                                                                                               |
+| `org.sso.delete`      | `deleted`, false when the org had no such connection, the connection id the call named, in clear when the call deleted it, else as `{"sha256", "chars"}`, and the issuer and the client id of the connection removed                                                                                                                                                             |
 | `org.domain.verify`   | the domain as stored and `verified_at`, the time of the org's claim, which a repeat by the org moves: the row does not tell a first claim from a repeat                                                                                                                                                                                                                          |
 | `org.domain.remove`   | the domain as stored and `removed`, false when the org did not hold it                                                                                                                                                                                                                                                                                                           |
 | `org.scim.issue`      | the token's id, never the token                                                                                                                                                                                                                                                                                                                                                  |
@@ -119,12 +122,14 @@ same way when they hold no userinfo, query or fragment. Those parts can carry a 
 which the row leaves out and does not hash: a URL with one is stored in that three-key
 shape, its `text` the scheme, host, port and path, cut at the same bound, and its SHA-256
 and length those of the scheme, host, port and path alone, so two URLs that differ only in
-the parts left out read alike (`audit.named_url`). An entry of a connection's email domains
-that is a domain name is named as stored, the text a first sign-in's address is matched
-against: a stored `acme.example.`, which admits no address at `acme.example`, reads with
-its dot. Any other entry, such as an address typed there or text past 256 characters, is a
-digest. A list holds what the op's input admits: at most 20 audiences and 100 email
-domains. `org.domain.add` stores nothing and writes no row.
+the parts left out read alike (`audit.named_url`). Stored text that is no URL with a scheme
+and a host is `null` in the row, with no hash and no length: any part of it can be the
+credential. An entry of a connection's email domains that is a domain name is named as
+stored, the text a first sign-in's address is matched against: a stored `acme.example.`,
+which admits no address at `acme.example`, reads with its dot. Any other entry, such as an
+address typed there or text past 256 characters, is a digest. A list holds what the op's
+input admits: at most 20 audiences and 100 email domains. `org.domain.add` stores nothing
+and writes no row.
 
 The rows of the `org` and `person` ops above are filed under the org's `-` namespace.
 `audit.list` answers them to a platform admin and to an org admin of the org, on its own

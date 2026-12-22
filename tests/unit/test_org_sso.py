@@ -3,15 +3,19 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Any
 
 import asyncpg
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
-from server.auth import org_connections, org_scim_tokens
+from server.auth import org_connections, org_scim_tokens, single_user
 from server.core import pg, webhooks
 from server.core.errors import (
     BackendUnavailableError,
@@ -26,9 +30,12 @@ from server.identity.api.models_org_sso import (
     OrgSsoSetInput,
 )
 from server.identity.app import org_sso
-from server.observability import audit
+from server.observability import audit, capture_consent, consumer, instance
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from server.transport import _common as common
+from server.transport import http as http_mod
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.principals import acting_as, principal
 
 ISSUER = "https://idp.acme.example"
@@ -468,17 +475,67 @@ async def test_the_audit_row_records_the_connection_as_written_never_its_secret(
     assert subject == {**kept, "secret_changed": False, "created": False}
     assert "s3cret" not in repr(subject)
     assert "s3cret" not in repr(_set())
-    # A delete records the issuer and the client id of the connection it removed, which
-    # its answer does not hold, and a repeat that it removed none.
+    # A delete records the id, the issuer and the client id of the connection it removed,
+    # the last two of which its answer does not hold. A repeat records that it removed
+    # none, and the id it named as a digest: text that names no connection of the org.
     delete = OPERATIONS_BY_NAME["org.sso.delete"].audit_subject
     assert delete is org_sso.delete_audit_subject
     named = {"org": "acme", "connection_id": c["connection_id"]}
-    for removed in ({"issuer": ISSUER, "client_id": "c", "deleted": True}, {"deleted": False}):
+    for row in (
+        named | {"issuer": ISSUER, "client_id": "c", "deleted": True},
+        named | {"connection_id": audit.digest(c["connection_id"]), "deleted": False},
+    ):
         asked = OrgSsoDeleteInput(**named)
         answer = (await org_sso.handle_delete(asked)).model_dump(mode="json")
-        assert delete(asked, answer) == named | removed
+        assert delete(asked, answer) == row
     for name in ("org.sso.set", "org.sso.get", "org.sso.delete"):
         assert "org" in OPERATIONS_BY_NAME[name].input_model.model_fields
+
+
+async def test_a_delete_over_http_stores_the_row_of_the_connection_it_removed(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the transport builds the subject from another object than the input the
+    handler ran on: the removed connection's issuer and client id are on that input alone."""
+    (c,) = (await org_sso.handle_set(_set())).connections
+    ch = RecordingCH(strict=False).install(monkeypatch, "server.observability.audit")
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [OPERATIONS_BY_NAME["org.sso.delete"]])
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
+    # A call with no token, on a server other machines reach: the row's actor is nobody.
+    monkeypatch.setattr(single_user, "reachable_only_locally", lambda: False)
+
+    async def off(org: str, namespace: str) -> str:
+        return "off"
+
+    # The call's capture consent is another table's read, which this table does not hold.
+    monkeypatch.setattr(capture_consent, "resolve_or_off", off)
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    asked = {"org": "acme", "connection_id": c.connection_id}
+    r = TestClient(app).post("/v1/org.sso.delete", json=asked)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"deleted": True, "takes_effect_within_s": settings.org_identity_cache_s}
+    (row,) = ch.inserted("loom.audit_log")
+    # The hash covers the row's time, which no seam sets.
+    assert audit.row_matches_hash(row) and isinstance(row.pop("ts"), datetime)
+    assert len(row.pop("row_hash")) == 64
+    assert json.loads(row.pop("subject")) == asked | {
+        "deleted": True,
+        "issuer": ISSUER,
+        "client_id": "c",
+    }
+    assert row == {
+        "event_type": "org.sso.delete",
+        "org": "acme",
+        "namespace": "-",
+        "actor": common.ANONYMOUS_ACTOR,
+        "request_id": r.headers["X-Request-Id"],
+        "consumer": consumer.CLASS_ANONYMOUS,
+        "token_id": "",
+        **instance.stamps(),
+    }
 
 
 async def test_the_audit_row_names_a_domain_and_digests_any_other_entry(table: _Table) -> None:

@@ -176,15 +176,16 @@ def set_audit_subject(input: OrgSsoSetInput, output: Any) -> dict[str, Any]:
 
 
 def delete_audit_subject(input: OrgSsoDeleteInput, output: Any) -> dict[str, Any]:
-    """What org.sso.delete's audit row records: the connection id the call named, whether
-    the org had it, and the issuer and the client id of the one removed, in clear, which
-    the answer does not hold."""
-    subject = {
-        "org": input.org,
+    """What org.sso.delete's audit row records: whether the org had the connection the call
+    named, and the id, the issuer and the client id of the one removed, in clear, the last
+    two of which the answer does not hold. An id that named no connection is text the
+    caller typed (the input admits any 64 characters), which the row holds as a digest."""
+    subject = {"org": input.org, "deleted": output.get("deleted")}
+    if input._removed is None:
+        return subject | {"connection_id": audit.digest(input.connection_id)}
+    issuer, client_id = input._removed
+    return subject | {
         "connection_id": input.connection_id,
-        "deleted": output.get("deleted"),
+        "issuer": audit.named_url(issuer),
+        "client_id": audit.named(client_id),
     }
-    if input._removed is not None:
-        issuer, client_id = input._removed
-        subject |= {"issuer": audit.named_url(issuer), "client_id": audit.named(client_id)}
-    return subject

@@ -35,20 +35,21 @@ def _require_postgres() -> None:
         raise PreconditionFailedError(org_issuers.NEEDS_POSTGRES)
 
 
+def _view(i: org_issuers.OrgIssuer) -> OrgIssuer:
+    return OrgIssuer(
+        issuer=i.issuer,
+        jwks_url=i.jwks_url,
+        audiences=list(i.audiences),
+        enabled=i.enabled,
+        version=i.version,
+        required_claims=None if i.required_claims is None else dict(i.required_claims),
+    )
+
+
 async def _output(org: str) -> OrgIssuersOutput:
     return OrgIssuersOutput(
         org=org,
-        issuers=[
-            OrgIssuer(
-                issuer=i.issuer,
-                jwks_url=i.jwks_url,
-                audiences=list(i.audiences),
-                enabled=i.enabled,
-                version=i.version,
-                required_claims=None if i.required_claims is None else dict(i.required_claims),
-            )
-            for i in await org_issuers.rows(org)
-        ],
+        issuers=[_view(i) for i in await org_issuers.rows(org)],
         takes_effect_within_s=settings.org_identity_cache_s,
     )
 
@@ -74,42 +75,40 @@ async def _require_enforced() -> None:
 
 
 def set_audit_subject(input: OrgIssuersSetInput, response: Any) -> dict[str, Any]:
-    """What org.issuers.set's audit row records: the issuer as the answer lists it, so its
-    key URL, audiences and switch as stored, sent or kept, in clear (`audit.named`: they are
-    configuration, no secret), the key URL without the userinfo and the query that can hold
-    a credential (`audit.named_url`); `created`, false for a change of a stored issuer; and
-    the names of the required claims the call sent, never their values."""
-    sent = {
-        "issuer": input.issuer,
-        "jwks_url": input.jwks_url,
-        "audiences": input.audiences,
-        "enabled": input.enabled,
-    }
-    written = next(
-        (i for i in response["issuers"] if i["issuer"] == input.issuer),
-        sent,  # deleted again before the answer was read: what the call sent
-    )
-    audiences = written.get("audiences")
+    """What org.issuers.set's audit row records: the issuer as the call's own statement
+    wrote it, which `handle_set` keeps on the input; the answer is read after the commit
+    and can list a later change. So its key URL, audiences, switch and version, sent or
+    kept, in clear (`audit.named`: they are configuration, no secret), the key URL without
+    the userinfo and the query that can hold a credential (`audit.named_url`); `created`,
+    false for a change of a stored issuer; and the names of the required claims the call
+    sent, never their values. On an input no handler ran on, the issuer is a digest:
+    nothing says the org has it."""
     subject = {
         "org": input.org,
-        "issuer": audit.named(written.get("issuer")),
-        "jwks_url": audit.named_url(written.get("jwks_url")),
-        "audiences": None if audiences is None else [audit.named(a) for a in audiences],
-        "enabled": written.get("enabled"),
         "required_claims": None if input.required_claims is None else sorted(input.required_claims),
     }
-    if (version := written.get("version")) is not None:
-        subject |= {"version": version, "created": version == 1}
-    return subject
+    written = input._written
+    if written is None:
+        return subject | {"issuer": audit.digest(input.issuer)}
+    return subject | {
+        "issuer": audit.named(written.issuer),
+        "jwks_url": audit.named_url(written.jwks_url),
+        "audiences": [audit.named(a) for a in written.audiences],
+        "enabled": written.enabled,
+        "version": written.version,
+        "created": written.version == 1,
+    }
 
 
 def delete_audit_subject(input: OrgIssuersDeleteInput, response: Any) -> dict[str, Any]:
-    """What org.issuers.delete's audit row records: the issuer the call named, in clear,
-    and whether the org had it to delete."""
+    """What org.issuers.delete's audit row records: whether the org had the issuer the call
+    named, and that issuer in clear when the call deleted it (`audit.named`). An issuer the
+    org did not have is text the caller typed, which the row holds as a digest."""
+    deleted = response.get("deleted")
     return {
         "org": input.org,
-        "issuer": audit.named(input.issuer),
-        "deleted": response.get("deleted"),
+        "issuer": audit.named(input.issuer) if deleted is True else audit.digest(input.issuer),
+        "deleted": deleted,
     }
 
 
@@ -139,6 +138,7 @@ async def handle_set(input: OrgIssuersSetInput) -> OrgIssuersOutput:
         raise NotFoundError(
             f"the org has no issuer {input.issuer!r}; jwks_url is required to create one"
         )
+    input._written = _view(written)
     return await answer_after_write(_output(input.org))
 
 

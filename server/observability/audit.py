@@ -385,19 +385,24 @@ def named_url(value: Any) -> Any:
     credential, which the row leaves out and does not hash: a hash beside the rest of the
     URL confirms a guess of it. A URL with one is `{"text", "sha256", "chars"}` of its
     scheme, host, port and path alone, so two URLs that differ only in the parts left out
-    read alike. Text with no scheme and host is a digest alone. Any other value as given."""
+    read alike. Text that is no URL with a scheme and a host is None, with no hash and no
+    length: any part of it can be the credential. Any other value as given."""
     if not isinstance(value, str):
         return value
     try:
         parts = urlsplit(value)
     except ValueError:
-        return digest(value)
+        return None
     _userinfo, at, host_port = parts.netloc.rpartition("@")
     if not parts.scheme or not host_port:
-        return digest(value)
+        return None
     if not (at or parts.query or parts.fragment):
         return named(value)
-    return _kept(urlunsplit((parts.scheme, host_port, parts.path, "", "")))
+    # The scheme as the value spells it, as a URL kept whole has it: `urlsplit` lower-cases
+    # its own.
+    spelled = value.partition(":")[0]
+    scheme = spelled if spelled.lower() == parts.scheme else parts.scheme
+    return _kept(urlunsplit((scheme, host_port, parts.path, "", "")))
 
 
 def _shape(model: type[BaseModel], dumped: dict[str, Any]) -> dict[str, Any]:

@@ -1,6 +1,7 @@
 """What the audit rows of the org's identity ops and of a live source's removal record:
-the configuration the call named, in clear; the call's outcome; never a secret, and a
-person or an address only as a digest. `loom.audit_log` outlives an erasure."""
+the configuration the call changed, in clear; the call's outcome; never a secret; a person,
+an address and text a delete typed that named nothing stored, only as a digest.
+`loom.audit_log` outlives an erasure."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from server.identity.api.models_org_issuers import (
     OrgIssuer,
     OrgIssuersDeleteOutput,
     OrgIssuersOutput,
+    OrgIssuersSetInput,
 )
 from server.identity.api.models_org_scim import OrgScimIssueOutput, OrgScimRevokeOutput
 from server.identity.api.models_org_sso import (
@@ -39,6 +41,8 @@ SECRET = "s3cret-value-never-audited"
 PERSON = "robin.person"
 ADDRESS = "robin@other.example"
 VERIFIED_AT = "2030-01-02T03:04:05+00:00"
+# Text a delete's caller typed where the name of something stored goes: a pasted token.
+TYPED = f"pasted-{SECRET}"
 
 # What a row says of the call's outcome: one of these keys.
 OUTCOME = {"changed", "created", "deleted", "removed", "revoked"}
@@ -89,15 +93,23 @@ def _deleting(issuer: str, client_id: str) -> OrgSsoDeleteInput:
     return asked
 
 
-def _issuers(**written: Any) -> OrgIssuersOutput:
-    """The org's issuers as a set answers them: another one, then the one the call wrote."""
+def _issuer(**stored: Any) -> OrgIssuer:
+    """The org's issuer as a row of it reads: a create's, with `stored` over it."""
     fields = {"issuer": ISSUER, "jwks_url": JWKS, "audiences": ["api", "loom"], "enabled": True}
-    other = fields | {"issuer": f"{ISSUER}/staff", "jwks_url": f"{JWKS}?staff", "version": 7}
-    return OrgIssuersOutput(
-        org="acme",
-        issuers=[OrgIssuer(**other), OrgIssuer(**fields | written)],
-        takes_effect_within_s=30.0,
-    )
+    return OrgIssuer(**fields | {"version": 1} | stored)
+
+
+def _setting(sent: dict[str, Any], **written: Any) -> OrgIssuersSetInput:
+    """A set's input as its handler leaves it once its statement wrote the issuer."""
+    asked = OrgIssuersSetInput(**{"org": "acme", "issuer": ISSUER} | sent)
+    asked._written = _issuer(**written)
+    return asked
+
+
+def _issuers(*listed: OrgIssuer) -> OrgIssuersOutput:
+    """The org's issuers as a set answers them: another one, then those `listed`."""
+    other = _issuer(issuer=f"{ISSUER}/staff", jwks_url=f"{JWKS}?staff", version=7)
+    return OrgIssuersOutput(org="acme", issuers=[other, *listed], takes_effect_within_s=30.0)
 
 
 def _connection(**written: Any) -> OrgSsoConnection:
@@ -135,6 +147,8 @@ def _removal(**answered: Any) -> LiveSourceRemoveOutput:
 
 
 _ISSUER_ROW = {"org": "acme", "issuer": ISSUER, "jwks_url": JWKS, "audiences": ["api", "loom"]}
+# The row of a set that created the issuer.
+_CREATED_ROW = _ISSUER_ROW | {"enabled": True, "version": 1, "created": True}
 _PERSON_ROW = {"org": "acme", "person": audit.digest(PERSON), "address": audit.digest(ADDRESS)}
 _SOURCE = {"org": "acme", "namespace": "team", "name": "events"}
 # What a removal answers, and its row records: of a source it removed, and of a name no
@@ -156,32 +170,43 @@ _LISTED_ROW.append(audit.digest("d" * 300))
 CASES = [
     pytest.param(
         "org.issuers.set",
-        {
-            "org": "acme",
-            "issuer": ISSUER,
-            "jwks_url": JWKS,
-            "audiences": ["loom", "api"],
-            "required_claims": {"azp": SECRET},
-        },
-        _issuers(version=1, required_claims={"azp": SECRET}),
-        _ISSUER_ROW | {"enabled": True, "version": 1, "created": True, "required_claims": ["azp"]},
+        _setting(
+            {"jwks_url": JWKS, "audiences": ["loom", "api"], "required_claims": {"azp": SECRET}},
+            required_claims={"azp": SECRET},
+        ),
+        _issuers(_issuer(required_claims={"azp": SECRET})),
+        _CREATED_ROW | {"required_claims": ["azp"]},
         id="an issuer created",
     ),
     pytest.param(
         "org.issuers.set",
-        {"org": "acme", "issuer": ISSUER, "enabled": False},
-        _issuers(version=4, enabled=False),
+        _setting({"enabled": False}, version=4, enabled=False),
+        _issuers(_issuer(version=4, enabled=False)),
         _ISSUER_ROW | {"enabled": False, "version": 4, "created": False, "required_claims": None},
         id="an issuer changed, naming what it kept",
     ),
     pytest.param(
         "org.issuers.set",
-        {"org": "acme", "issuer": ISSUER, "jwks_url": KEYED_JWKS},
-        _issuers(version=2, jwks_url=KEYED_JWKS),
+        _setting({"jwks_url": KEYED_JWKS}, version=2, jwks_url=KEYED_JWKS),
+        _issuers(_issuer(version=2, jwks_url=KEYED_JWKS)),
         _ISSUER_ROW
         | _KEYED_ROW
         | {"enabled": True, "version": 2, "created": False, "required_claims": None},
         id="a key URL that holds a credential",
+    ),
+    pytest.param(
+        "org.issuers.set",
+        _setting({"jwks_url": JWKS}),
+        _issuers(_issuer(version=2, enabled=False)),
+        _CREATED_ROW | {"required_claims": None},
+        id="an issuer created, which the answer lists as a later set left it",
+    ),
+    pytest.param(
+        "org.issuers.set",
+        _setting({"jwks_url": JWKS}),
+        _issuers(),
+        _CREATED_ROW | {"required_claims": None},
+        id="an issuer created, and deleted before the answer was read",
     ),
     pytest.param(
         "org.issuers.delete",
@@ -192,10 +217,10 @@ CASES = [
     ),
     pytest.param(
         "org.issuers.delete",
-        {"org": "acme", "issuer": ISSUER},
+        {"org": "acme", "issuer": TYPED},
         OrgIssuersDeleteOutput(deleted=False, takes_effect_within_s=30.0),
-        {"org": "acme", "issuer": ISSUER, "deleted": False},
-        id="no issuer to delete",
+        {"org": "acme", "issuer": audit.digest(TYPED), "deleted": False},
+        id="no issuer to delete, under the text the call typed",
     ),
     pytest.param(
         "org.sso.set",
@@ -236,10 +261,10 @@ CASES = [
     ),
     pytest.param(
         "org.sso.delete",
-        {"org": "acme", "connection_id": CONNECTION},
+        {"org": "acme", "connection_id": TYPED},
         OrgSsoDeleteOutput(deleted=False, takes_effect_within_s=30.0),
-        {"org": "acme", "connection_id": CONNECTION, "deleted": False},
-        id="no connection to delete",
+        {"org": "acme", "connection_id": audit.digest(TYPED), "deleted": False},
+        id="no connection to delete, under the text the call typed",
     ),
     pytest.param(
         "org.domain.verify",
@@ -346,15 +371,10 @@ def test_no_row_holds_a_secret_a_person_or_an_address_in_clear(
     assert not [held for held in (SECRET, PERSON, ADDRESS) if held.lower() in text]
 
 
-def test_an_issuer_the_answer_does_not_list_is_named_as_sent_without_its_credential() -> None:
+def test_a_set_no_handler_ran_on_names_the_issuer_as_a_digest_and_nothing_as_written() -> None:
     sent = {"org": "acme", "issuer": ISSUER, "jwks_url": KEYED_JWKS, "audiences": ["loom"]}
-    unlisted = OrgIssuersOutput(org="acme", issuers=[], takes_effect_within_s=30.0)
-    stored = _subject("org.issuers.set", sent, unlisted)
-    assert stored == {"org": "acme", "issuer": ISSUER, "audiences": ["loom"]} | _KEYED_ROW | {
-        "enabled": None,
-        "required_claims": None,
-    }
-    assert SECRET not in json.dumps(stored)
+    stored = _subject("org.issuers.set", sent, _issuers(_issuer(jwks_url=KEYED_JWKS)))
+    assert stored == {"org": "acme", "issuer": audit.digest(ISSUER), "required_claims": None}
 
 
 def test_a_row_holds_no_token_and_no_source_credential() -> None:
@@ -374,16 +394,9 @@ def test_a_value_past_the_bound_is_its_beginning_and_the_digest_of_the_whole() -
     long_issuer = "https://tokens.acme.example/" + "a" * 900
     long_url = "https://tokens.acme.example/" + "k" * 1900
     long_audience = "audience-" + "x" * 400
-    listed = OrgIssuer(
-        issuer=long_issuer,
-        jwks_url=long_url,
-        audiences=["api", long_audience],
-        enabled=True,
-        version=1,
-    )
-    answer = OrgIssuersOutput(org="acme", issuers=[listed], takes_effect_within_s=30.0)
-    sent = {"org": "acme", "issuer": long_issuer, "jwks_url": long_url}
-    stored = _subject("org.issuers.set", sent, answer)
+    written = {"issuer": long_issuer, "jwks_url": long_url, "audiences": ["api", long_audience]}
+    asked = _setting({"issuer": long_issuer, "jwks_url": long_url}, **written)
+    stored = _subject("org.issuers.set", asked, _issuers(_issuer(**written)))
     assert stored["issuer"] == _cut(long_issuer)
     assert stored["jwks_url"] == _cut(long_url)
     assert stored["audiences"] == ["api", _cut(long_audience)]
@@ -424,6 +437,11 @@ def test_a_value_past_the_bound_is_its_beginning_and_the_digest_of_the_whole() -
             f"https://keys.acme.example.{'a' * 240}@other.example/k.json",
             "https://other.example/k.json",
         ),
+        # The scheme and the host as stored, as a URL with nothing left out keeps them.
+        (
+            f"HTTPS://reader:{SECRET}@Keys.Acme.example/jwks.json",
+            "HTTPS://Keys.Acme.example/jwks.json",
+        ),
     ],
 )
 def test_a_url_is_named_without_its_userinfo_query_and_fragment(url: str, named: str) -> None:
@@ -444,8 +462,8 @@ def test_urls_that_differ_only_in_the_parts_left_out_have_one_row() -> None:
     rows = [
         _subject(
             "org.issuers.set",
-            {"org": "acme", "issuer": ISSUER, "jwks_url": url},
-            _issuers(version=2, jwks_url=url),
+            _setting({"jwks_url": url}, version=2, jwks_url=url),
+            _issuers(_issuer(version=2, jwks_url=url)),
         )
         for url in (KEYED_JWKS, KEYED_JWKS.replace(SECRET, "another-password"))
     ]
@@ -453,13 +471,37 @@ def test_urls_that_differ_only_in_the_parts_left_out_have_one_row() -> None:
 
 
 @pytest.mark.parametrize(
-    "text", ["keys.acme.example/jwks.json", "https://", "https://[::1/k", ADDRESS]
+    "text",
+    [
+        "keys.acme.example/jwks.json",
+        "https://",
+        "https://[::1/k",
+        ADDRESS,
+        # A credential where a URL's userinfo goes, in text with no host, no scheme, and a
+        # host that cannot be read.
+        f"https://reader:{SECRET}@/jwks.json",
+        f"//reader:{SECRET}@keys.example/jwks.json",
+        f"https://reader:{SECRET}@[::1/jwks.json",
+    ],
 )
-def test_text_that_is_no_url_with_a_host_is_a_digest(text: str) -> None:
-    assert audit.named_url(text) == audit.digest(text)
+def test_text_that_is_no_url_with_a_scheme_and_a_host_leaves_no_text_hash_or_length(
+    text: str,
+) -> None:
+    # A hash or a length of the whole text would confirm a guess of a credential in it.
+    assert audit.named_url(text) is None
+    # In a row: a removed connection whose stored issuer is such text.
+    removed = OrgSsoDeleteOutput(deleted=True, takes_effect_within_s=30.0)
+    stored = _subject("org.sso.delete", _deleting(text, CLIENT), removed)
+    assert stored == {
+        "org": "acme",
+        "connection_id": CONNECTION,
+        "deleted": True,
+        "issuer": None,
+        "client_id": CLIENT,
+    }
 
 
-def test_org_domain_add_stores_nothing_and_writes_no_row() -> None:
+def test_org_domain_add_is_not_an_audited_op() -> None:
     assert not OPERATIONS_BY_NAME["org.domain.add"].audit
 
 
