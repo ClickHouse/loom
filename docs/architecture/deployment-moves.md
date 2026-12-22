@@ -320,12 +320,13 @@ instead of replacing:
   keyed under this deployment's hold key, does not meet the source's decision on it
   (released or purged), and holds it again. An entity record's match and person keys are
   hashes under the source's entity hash key, and no record holds those values in clear, so
-  the records stay behind, as an export leaves them (`consolidate_ch.NOT_CARRIED`): their
-  catalogues and identity streams send them again, keyed here, and until then the copied
-  alias rows of their addresses lead to no record. Values derived from the org's name
-  (person tags, personal collection names, suppression hashes, `audit_log.row_hash`) stay
-  valid because the org keeps its name; renaming an org on the way in would have to
-  recompute each of them, so a rename goes through `loom instance merge`.
+  the records stay behind, as an export leaves them (`consolidate_ch.NOT_CARRIED`): a
+  record comes back when its origin next writes its key here, hashed under this
+  deployment's key, and until then the copied alias rows of its address lead to no record.
+  Values derived from the org's name (person tags, personal collection names, suppression
+  hashes, `audit_log.row_hash`) stay valid because the org keeps its name; renaming an org
+  on the way in would have to recompute each of them, so a rename goes through
+  `loom instance merge`.
 - **Passes and the cutover.** Each attached partition is recorded in `move_partitions`
   under the absorb's id with the source's part set and a digest of the run's orgs. The id
   is `*` for a run that brings every org the source holds, whether it names them or not,

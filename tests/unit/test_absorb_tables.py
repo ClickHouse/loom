@@ -1308,11 +1308,15 @@ def test_an_absorb_leaves_the_entity_records_behind_as_an_export_does() -> None:
     """A record's match and person keys are hashes under the source's entity hash key, which
     no absorb carries, and no record holds the values in clear: a copied record would join
     none written here, and a person erasure here would not match its person keys. The
-    export leaves them behind for their origins to send again, and so does the absorb."""
+    export leaves them behind, and so does the absorb: a record comes back when its origin
+    writes its key here again."""
     from server.cli import instance_export
 
     assert "entity_records" in cc.NOT_CARRIED
     assert "entity_records" in {kind for kind, _, _ in instance_export._LEFT_BEHIND}
+    # Their alias rows are keyed by org and address, no deployment key, and are copied.
+    assert "address_aliases" in _org_tables()
+    assert "address_aliases" not in cc.NOT_CARRIED
 
 
 def test_the_plan_names_the_sealed_tables_the_absorb_copies(

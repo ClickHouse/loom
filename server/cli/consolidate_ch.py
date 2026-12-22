@@ -47,7 +47,7 @@ NOT_CARRIED: Mapping[str, str] = {
     # Each match and person key is a hash under the source's entity hash key, and no record
     # holds the values in clear: a copied record would join none written here, and a person
     # erasure here would not match its person keys.
-    "entity_records": "the source's entity records, which their catalogues and streams send again",
+    "entity_records": "keyed under the source's entity hash key: each comes back when rewritten",
 }
 # Keyed by name across the deployment: a source bot is copied only under a name this
 # deployment does not hold, and never one that wields platform_admin, which spans every org.
@@ -105,7 +105,9 @@ class Sealed:
 
 
 def sealed_columns() -> dict[str, Sealed]:
-    """The org tables whose rows hold sealed values (`server/cli/secrets.py` SEALED)."""
+    """The tables whose rows hold sealed values (`server/cli/secrets.py` SEALED), the
+    deployment's own key tables, which have no `org` column, included: a caller keeps the
+    tables it copies."""
     from server.cli.secrets import SEALED
 
     out: dict[str, Sealed] = {}

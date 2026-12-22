@@ -1265,7 +1265,7 @@ def _plan(
         held = ", ".join(sealed)
         say(f"  stays behind without the source's root secret: the credentials in {held}")
     say("  stays behind: tokens and sign-in sessions (people sign in again), crawl approvals,")
-    say("  caches, leases, entity records (their catalogues and streams send them again),")
+    say("  caches, leases, entity records (each comes back when its origin writes it again),")
     say("  and bots whose name another org holds here or that wield platform_admin; this")
     say("  deployment's audit verifier reports the windows the copied audit rows land in as")
     say("  late inserts")

@@ -64,6 +64,13 @@ def test_the_pages_name_the_absorb_migration() -> None:
     assert f"`{h.ABSORB_MIGRATION}_deployment_moves.sql`" in rule
     assert f"schema version below {h.ABSORB_MIGRATION}," in rule
     assert f"runs below {h.ABSORB_MIGRATION} or no heartbeat" in rule
+    # The upgrades page cites the rule by its place in the list.
+    (number,) = re.findall(r"^(\d+)\. \*\*Deployment moves and absorbs\*\*", rules, re.M)
+    upgrades = " ".join((REPO_ROOT / "docs/operations/upgrades.md").read_text().split())
+    assert (
+        f"them outright ([rolling upgrades](../architecture/rolling-upgrades.md), rule {number})."
+        in upgrades
+    )
 
 
 def test_retention_of_their_own_is_read_from_the_source_s_authority() -> None:
