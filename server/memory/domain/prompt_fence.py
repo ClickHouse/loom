@@ -137,6 +137,10 @@ UNTRUSTED_TEXT_FIELDS: Final = (
 # frontmatter properties, and a memory's value. Not a locator's keys (`line_start`,
 # `authors`), which Loom names.
 UNTRUSTED_KEYED_FIELDS: Final = frozenset({"metadata", "properties", "value"})
+# The fields of `UNTRUSTED_TEXT_FIELDS` fenced exactly as written, their links kept: a
+# repository path names the file a writer changes, and with a link written as text it
+# would name another.
+UNTRUSTED_EXACT_FIELDS: Final = frozenset({"repo_path"})
 # The fields fenced only on a record held under one key: the display name and email of a
 # meeting's or chat's participant, which its upstream or the uploader sets, an email being
 # any text up to 320 characters. Not every `name`: a source's, a coverage note's or a code
@@ -209,13 +213,16 @@ def _fence(value: Any, nonce: str, untrusted: bool, under: str) -> tuple[Any, in
 
 def _fenced_text(value: Any, label: str, nonce: str) -> tuple[Any, int]:
     """An untrusted item's text field: a string that is not blank fenced under `label`, the
-    field's name (`fence_data`); each string of a list or mapping under the field the same
-    way, so the field keeps its shape, and under a field of `UNTRUSTED_KEYED_FIELDS` each
-    key of a mapping too; and how many strings were fenced. Any other value is kept. Two
-    keys that read the same once their links are text keep the later value."""
+    field's name (`fence_data`, or as written for `UNTRUSTED_EXACT_FIELDS`); each string of
+    a list or mapping under the field the same way, so the field keeps its shape, and under
+    a field of `UNTRUSTED_KEYED_FIELDS` each key of a mapping too; and how many strings were
+    fenced. Any other value is kept. Two keys that read the same once their links are text
+    keep the later value."""
     if isinstance(value, str):
         if not value.strip():
             return value, 0
+        if label in UNTRUSTED_EXACT_FIELDS:
+            return fence_block("data", label, value, nonce), 1
         return fence_data(label, value, nonce), 1
     if isinstance(value, Mapping):
         keyed = label in UNTRUSTED_KEYED_FIELDS

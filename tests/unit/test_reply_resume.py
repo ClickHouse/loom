@@ -261,17 +261,23 @@ async def test_a_clipped_item_then_the_rest_continue_past_it():
     assert big == rows[0]["content"]
 
 
-async def test_a_clip_of_no_character_is_refused_rather_than_read_again():
+async def test_a_clip_of_no_character_is_refused_rather_than_read_again() -> None:
     """A continuation into a clipped item that served none of its text would name the
-    same position again: the reply is refused for the least budget that serves one."""
+    same position again: each budget below the least a refusal names is refused or serves
+    a character of the item, and that least serves one."""
     payload = {"rows": [{"key": "a", "content": "x" * 5_000}]}
     with pytest.raises(ReplyBudgetTooSmallError) as small:
         await _page(payload, DEFAULT_SHAPE, 10)
     least = small.value.extra["min_reply_chars"]
-    with pytest.raises(ReplyBudgetTooSmallError):
-        await _page(payload, DEFAULT_SHAPE, least - MIN_MARGIN_CHARS)
-    page = await _page(payload, DEFAULT_SHAPE, least)
-    assert page.payload["cut"]["next"]["arguments"]["reply_item_offset"] > 0
+    served = []
+    for chars in range(least - 2 * MIN_MARGIN_CHARS, least + 1):
+        try:
+            page = await _page(payload, DEFAULT_SHAPE, chars)
+        except ReplyBudgetTooSmallError:
+            continue
+        served.append(chars)
+        assert page.payload["cut"]["next"]["arguments"]["reply_item_offset"] > 0
+    assert served[0] > least - 2 * MIN_MARGIN_CHARS and served[-1] == least
 
 
 async def test_a_text_answer_pages_by_characters():

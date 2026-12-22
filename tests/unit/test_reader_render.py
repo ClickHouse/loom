@@ -214,13 +214,12 @@ def test_instructions_are_the_synthesizer_prompt_and_fields_exist() -> None:
     """The instructions are the synthesizer's prompt and end with the abstention rule, so
     nothing follows the words it says to reply exactly; a fenced block's sentence on the
     markers comes before the rule."""
-    assert reader_instructions().startswith(_SYNTH_SYSTEM)
-    assert reader_instructions().endswith(f"reply exactly: {READER_ABSTAIN_TEXT}")
+    plain = reader_instructions(fenced=False)
+    assert plain.startswith(_SYNTH_SYSTEM)
+    assert plain.endswith(f"reply exactly: {READER_ABSTAIN_TEXT}")
     fenced = reader_instructions(fenced=True)
     assert fenced.endswith(f"reply exactly: {READER_ABSTAIN_TEXT}")
-    assert (
-        fenced == f"{_SYNTH_SYSTEM} {UNTRUSTED_NOTE}{reader_instructions()[len(_SYNTH_SYSTEM) :]}"
-    )
+    assert fenced == f"{_SYNTH_SYSTEM} {UNTRUSTED_NOTE}{plain[len(_SYNTH_SYSTEM) :]}"
     assert (
         MemorySearchInput(org="o", namespace="n", agent="a", query="q", render="reader").render
         == "reader"

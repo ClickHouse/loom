@@ -585,6 +585,25 @@ async def test_a_fetch_cut_by_characters_continues_where_the_served_text_ends():
     assert HTTP_MEASURE.whole(fitted.payload) <= 8_000
 
 
+async def test_a_range_cut_whose_continuation_outgrows_the_placeholder_serves_no_blank_page() -> (
+    None
+):
+    """A cut of a text led by whitespace keeps it through its first non-blank character:
+    when the real continuation is longer than the skeleton's placeholder and the cut's
+    retries shrink the text past that floor, the reply is refused, never served blank."""
+    text = " " * 200 + "x" * 1_000
+
+    def resume(_args: Any, _result: Any, kept: int) -> NextCall:
+        return NextCall(op="context.fetch", arguments={"offset": kept, "pad": "p" * 300})
+
+    shape = ReplyShape(kind="ranges", paths=("content",), narrow=("limit",), resume=resume)
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        await _fit({"content": text}, 50, shape, op="context.fetch")
+    least = refused.value.extra["min_reply_chars"] - MIN_MARGIN_CHARS
+    with pytest.raises(ReplyBudgetTooSmallError):
+        await _fit({"content": text}, least + 100, shape, op="context.fetch")
+
+
 def test_a_fetch_by_pattern_skips_the_matches_served_whole():
     content = "\n".join([*(f"{n}: match {'m' * 40}" for n in range(1, 6)), "7- context", "9: last"])
     out = ContextFetchOutput(found=True, blob_key="b", content=content, offset=10)

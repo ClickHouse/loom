@@ -485,16 +485,16 @@ never replayed, which are cut the same way and name no `next`. An answer that ca
 own `cut` (`knowledge.catalog`) keeps its `reason`, and its `dropped` and `clipped` add the
 reply budget's.
 
-A reply that does not fit with one item kept, whole or clipped, or one character of its
-text, and a `whole` reply over its budget, is refused `422 VALIDATION_FAILED` with
-`detail.reason` `reply_budget_too_small`:
+A reply that does not fit with one item kept, whole or clipped, or its text through its
+first non-blank character, and a `whole` reply over its budget, is refused
+`422 VALIDATION_FAILED` with `detail.reason` `reply_budget_too_small`:
 
-| Field             | Meaning                                                                                                                                               |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `min_reply_chars` | The least budget that serves the reply with its `next`: a retry with it serves at least one item, whole or clipped, or one character.                 |
-| `bound_by`        | The bound that set the budget: `call`, `connection` or `transport_ceiling`.                                                                           |
-| `narrow`          | The input fields that make the reply smaller.                                                                                                         |
-| `next_step`       | What to do. Only a refusal bound by the call offers a larger `reply_chars`: a connection's value or the transport ceiling caps every call on its own. |
+| Field             | Meaning                                                                                                                                                            |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `min_reply_chars` | The least budget that serves the reply with its `next`: a retry with it serves at least one item, whole or clipped, or text through its first non-blank character. |
+| `bound_by`        | The bound that set the budget: `call`, `connection` or `transport_ceiling`.                                                                                        |
+| `narrow`          | The input fields that make the reply smaller.                                                                                                                      |
+| `next_step`       | What to do. Only a refusal bound by the call offers a larger `reply_chars`: a connection's value or the transport ceiling caps every call on its own.              |
 
 Over MCP the refusal is an `isError` result with this body in `structuredContent`. A cut
 or refused reply records no read receipt for an item it leaves out, and the ledger row of
@@ -622,14 +622,14 @@ digest of the uncut answer. The handler answers as before, and the reply is serv
 that position, under a budget or with none. These fields are not for a caller to set: MCP
 listings leave them out, and only a `next` sends them. Since a `next` repeats the call, a
 large call spends its length on every page, and a call whose arguments take more than half
-its page, with no room left beside them for one item or one character, is cut with no
-`next` rather than refused. A replay whose answer digests otherwise than the first page's
-is still served from its position, with `set_changed: true`: the answer changed between
-pages, so an item may be repeated or missed. The digest leaves out an item's age, which
-each call counts anew (`age_s` of `ops.incidents`, `age_seconds` of `session.brief_list`),
-so a page of an unchanged answer serves the age as of its own call with no `set_changed`.
-A replay is answered under the caller's own token, so a `next` another caller sends
-answers that caller's result, with `set_changed` when it differs.
+its page, with no room left beside them for one item or the text's first non-blank
+character, is cut with no `next` rather than refused. A replay whose answer digests
+otherwise than the first page's is still served from its position, with `set_changed: true`:
+the answer changed between pages, so an item may be repeated or missed. The digest leaves
+out an item's age, which each call counts anew (`age_s` of `ops.incidents`, `age_seconds` of
+`session.brief_list`), so a page of an unchanged answer serves the age as of its own call
+with no `set_changed`. A replay is answered under the caller's own token, so a `next`
+another caller sends answers that caller's result, with `set_changed` when it differs.
 
 An op's own cursor (`memory.search`'s `next_page`, another op's `next_cursor`) stays on a
 cut page and reads the page after the uncut answer: follow `cut.next` first, then the

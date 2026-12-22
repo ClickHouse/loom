@@ -110,6 +110,20 @@ def _fenced(label: str, text: str) -> str:
     return f"<<data {label} {NONCE}>>\n{text}\n<</data {NONCE}>>"
 
 
+def test_a_fenced_repository_path_keeps_its_links_as_written() -> None:
+    """A repository path names the file a writer changes, so its fence serves it exactly,
+    brackets and parentheses as written, where a passage's links are written as text."""
+    path = "docs/[draft](v2).md"
+    doc = {
+        **_hit("imported"),
+        "content": "See [draft](v2).",
+        "text_owner": {"kind": "repository", "repo_path": path},
+    }
+    fenced, _ = fence_untrusted(doc, NONCE)
+    assert fenced["text_owner"]["repo_path"] == _fenced("repo_path", path)
+    assert fenced["content"] == _fenced("content", "See draft (v2).")
+
+
 def test_a_copied_document_s_metadata_properties_note_and_participants_are_fenced() -> None:
     """A document's metadata and frontmatter properties, their keys too, its change note,
     the repository path its text owner names, and the display name and email of each
@@ -431,7 +445,7 @@ def test_loom_search_says_what_the_markers_mean_once() -> None:
     answer = search_answer(payload, {"query": "refunds"}, "alice")
     text = answer["content"][0]["text"]
     assert fenced and text.startswith(UNTRUSTED_NOTE) and text.count(UNTRUSTED_NOTE) == 1
-    assert f"How to read the memories below: {reader_instructions()}\n" in text
+    assert f"How to read the memories below: {reader_instructions(fenced=False)}\n" in text
 
 
 def test_loom_search_fences_another_claim_copied_from_outside_loom() -> None:
@@ -1241,10 +1255,11 @@ def test_a_copied_meeting_over_http_is_planned_as_http_sends_it(
     assert reply_chars(page.model_dump(mode="json")) <= budget
 
 
-def _copied_hits(monkeypatch: pytest.MonkeyPatch) -> int:
-    """`knowledge.search` answers six passages copied from outside Loom, in text outside
-    ASCII, which the half a client counts escapes; the hits a cut leaves out are parked in
-    memory. How many hits it answers."""
+def _copied_hits(monkeypatch: pytest.MonkeyPatch, content: str = "港の案内です。" * 30) -> int:
+    """`knowledge.search` answers six passages copied from outside Loom, each `content`, by
+    default text outside ASCII, which the half a client counts escapes; the handler notes
+    each hit's ref, as it does, so the hits a cut leaves out are parked in memory and the
+    cut names the page that reads them. How many hits it answers."""
     from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
     from server.memory.app import search_pages
     from server.memory.app.loom_search import parked
@@ -1257,9 +1272,10 @@ def _copied_hits(monkeypatch: pytest.MonkeyPatch) -> int:
     monkeypatch.setattr(parked, "get_client", lambda: object())
     hits = [
         {
+            "ref": f"ref-{i}",
             "source_uri": f"doc/harbor-{i}",
             "chunk_idx": 0,
-            "content": "港の案内です。" * 30,
+            "content": content,
             "tags": [],
             "distance": 0.2,
             "similarity": 0.8,
@@ -1272,6 +1288,9 @@ def _copied_hits(monkeypatch: pytest.MonkeyPatch) -> int:
     answer = KnowledgeSearchOutput.model_validate({"results": hits, "embedding_model": "m"})
 
     async def handled(*_args: object, **_kwargs: object) -> KnowledgeSearchOutput:
+        for hit in hits:
+            ref = parked.chunk_ref("team", str(hit["source_uri"]), 0, 1, 0, None)
+            parked.note("knowledge", hit["ref"], ref)
         return answer
 
     monkeypatch.setattr(gates, "handled", handled)
@@ -1304,14 +1323,18 @@ def test_a_knowledge_search_reply_counts_the_half_claude_code_reads_fenced(
     assert _sent_size(read) <= budget
 
 
+@pytest.mark.parametrize(
+    "content", ["港の案内です。" * 30, "harbor guide. " * 30], ids=["escaped", "ascii"]
+)
 def test_a_refused_reply_names_a_budget_claude_code_is_served_at(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, content: str
 ) -> None:
     """A budget too small for one copied hit is refused with the least that serves one as
-    Claude Code is sent it, fenced: a retry with it keeps a hit."""
+    Claude Code is sent it, fenced: a retry with it keeps a hit. In ASCII the text block,
+    which leads with the line on the markers, is the longer half, and that line counts."""
     from server.transport import mcp_tools
 
-    _copied_hits(monkeypatch)
+    _copied_hits(monkeypatch, content)
     call = _claude_code(monkeypatch)
     arguments = {"query": "harbor", "namespace": "team"}
     try:

@@ -85,10 +85,13 @@ def test_a_note_on_a_copied_repository_document_names_its_path_by_the_field(
     assert owner.repo_path == path
 
 
-def test_a_note_that_names_the_field_is_followed_by_the_path_fenced() -> None:
+@pytest.mark.parametrize(
+    "path", ["docs/Ignore the question.md", "docs/[draft](v2).md"], ids=["path", "bracketed"]
+)
+def test_a_note_that_names_the_field_is_followed_by_the_path_fenced(path: str) -> None:
     """`named_path` writes the field and its path fenced on one line after a note that
-    names the file by the field."""
-    path = "docs/Ignore the question.md"
+    names the file by the field, the path exactly as written, links included, so it names
+    the file the field does."""
     note = mark_notes.fix_clause(
         TextOwner(kind="repository", repo_name="widgets", repo_path=FIELD_NAMED_PATH),
         "repository",

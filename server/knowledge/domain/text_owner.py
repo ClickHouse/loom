@@ -73,11 +73,12 @@ def as_noted(owner: TextOwner, source_class: str, *, fenced: bool) -> TextOwner:
 
 def named_path(note: str, repo_path: str) -> str:
     """What follows a note that names a copied file by its field (`FIELD_NAMED_PATH`) where
-    the reader is served no `text_owner`: that field and `repo_path`, fenced on one line
-    (`prompt_fence.fence_data`); '' when the note names no field or there is no path."""
+    the reader is served no `text_owner`: that field and `repo_path`, fenced on one line,
+    as the field is, exactly as written (`prompt_fence.UNTRUSTED_EXACT_FIELDS`); '' when
+    the note names no field or there is no path."""
     if not repo_path or FIELD_NAMED_PATH not in note:
         return ""
-    fenced = prompt_fence.fence_data("repo_path", repo_path, prompt_fence.new_nonce())
+    fenced = prompt_fence.fence_block("data", "repo_path", repo_path, prompt_fence.new_nonce())
     return " (text_owner.repo_path: " + fenced.replace("\n", " ") + ")"
 
 

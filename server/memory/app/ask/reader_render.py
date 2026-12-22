@@ -57,7 +57,7 @@ def _date_of(h: Any) -> str:
 READER_ABSTAIN_TEXT = "Not enough information in memory to answer."
 
 
-def reader_instructions(*, fenced: bool = False) -> str:
+def reader_instructions(*, fenced: bool) -> str:
     """The synthesizer's system prompt, for a block that fences text (`fenced`,
     `reader_block`) the sentence that says what its data markers mean
     (`prompt_fence.UNTRUSTED_NOTE`), then the abstention rule an external reader needs
