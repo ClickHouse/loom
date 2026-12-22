@@ -187,6 +187,23 @@ def test_a_hung_key_manager_is_stopped_and_the_next_unwrap_waits_its_backoff(
     assert sealing_state() == "ready"
 
 
+@pytest.mark.parametrize("backoff", [True, False], ids=["counted", "uncounted"])
+def test_a_try_ahead_of_the_boots_leaves_the_boots_own_try_to_run(
+    monkeypatch: pytest.MonkeyPatch, backoff: bool
+) -> None:
+    """The boot's embedder check before enrolling asks the key manager first, uncounted: a
+    key manager that answers by the boot's own refresh is unwrapped there, not one backoff
+    step and one refresh interval later. A counted failure makes that refresh wait."""
+    clock = [1000.0]
+    monkeypatch.setattr(sealing, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    _key_manager(monkeypatch, "import sys; sys.exit(1)")
+    asyncio.run(sealing.unwrap_once(backoff=backoff))
+    assert sealing_state() == "unavailable"
+    _key_manager(monkeypatch, f"print({ROOT!r})")
+    asyncio.run(sealing.refresh())
+    assert sealing_state() == ("unavailable" if backoff else "ready")
+
+
 def test_a_cancelled_unwrap_stops_the_key_manager(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a shutdown, or a caller's timeout, leaves the command running with the
     wrapped root on its stdin."""

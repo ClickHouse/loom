@@ -237,7 +237,7 @@ def sealed_configuration_unread() -> str:
     sealed (`sealed_configuration_held`), as `loom doctor` words it; '' otherwise.
     `/v1/health` grades the embedder as the doctor grades that answer: a process held so
     has started, and the saved configuration may serve another embedder once it opens.
-    `ops.health`'s session line names the hold itself (`ops.SEALED_HOLD_GAP`)."""
+    `ops.health`'s session line names the hold itself (`ops.sealed_hold_gap`)."""
     return str(SealingUnavailable()) if _sealed_held else ""
 
 

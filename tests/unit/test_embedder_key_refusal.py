@@ -664,8 +664,8 @@ async def test_a_configuration_sealed_under_a_root_not_unwrapped_holds_model_wor
     unwrapped = False
     real_open = provider_runtime.open_configuration
 
-    async def unwrap_once() -> None:
-        asked.append("unwrap")
+    async def unwrap_once(*, backoff: bool = True) -> None:
+        asked.append("unwrap" if backoff else "unwrap uncounted")
 
     def open_configuration(envelope: str, **kwargs: Any) -> Any:
         asked.append("open")
@@ -677,7 +677,7 @@ async def test_a_configuration_sealed_under_a_root_not_unwrapped_holds_model_wor
     monkeypatch.setattr(provider_runtime, "open_configuration", open_configuration)
     with caplog.at_level(logging.WARNING, logger="server.boot"):
         await boot.require_embedder_before_enrolling(object())
-        assert asked == ["unwrap", "open"]
+        assert asked == ["unwrap uncounted", "open"]
         assert await _after_enrolling(monkeypatch, rows) is None
     assert provider_runtime.sealed_configuration_held() == "c2"
     assert provider_runtime.get_model_work_gate().closed

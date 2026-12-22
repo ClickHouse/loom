@@ -15,7 +15,7 @@ from server.embedding import embedder
 from server.insights.api.models_ops import OpsHealthInput
 from server.insights.app import ops as ops_mod
 from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF
-from server.observability.problems import HealthState, collect_problems
+from server.observability.problems import SEALING_ROOT_UNWRAP_FIX, HealthState, collect_problems
 from server.settings import settings
 
 
@@ -242,7 +242,8 @@ def test_ops_health_names_the_hold_of_a_configuration_held_sealed(
 
     [check] = [c for c in out.checks if c.name == "session_search"]
     if held:
-        assert (check.status, check.detail, check.repair) == ("warn", *ops_mod.SEALED_HOLD_GAP)
+        assert (check.status, check.detail, check.repair) == ("warn", *ops_mod.sealed_hold_gap())
+        assert check.repair == SEALING_ROOT_UNWRAP_FIX
     elif key:
         assert check.status == "ok"
     else:

@@ -57,12 +57,14 @@ _refused: list[str] = []
 _reopen: list[Callable[[], Awaitable[object]]] = []
 
 
-async def unwrap_once() -> None:
+async def unwrap_once(*, backoff: bool = True) -> None:
     """Unwrap LOOM_SEALING_KMS_KEY when it is configured and not yet unwrapped here: run
     LOOM_SEALING_KMS_COMMAND with the wrapped value on stdin; exit 0 and at least 32 bytes
     on stdout hold the root. Anything else leaves it unavailable, and the next refresh waits
-    the next step of the backoff. One run at a time per process. Logs the exit status only,
-    never the command's output."""
+    the next step of the backoff; with `backoff=False` the failure is not counted and the
+    next refresh tries at once, for a try ahead of the boot's own
+    (`boot.require_embedder_before_enrolling`). One run at a time per process. Logs the exit
+    status only, never the command's output."""
     global _unwrap_lock, _failures, _retry_at
     if settings.sealing_secret or not settings.sealing_kms_key or sealing_root():
         return
@@ -79,6 +81,8 @@ async def unwrap_once() -> None:
         set_sealing_root(root)
         if root:
             _failures = 0
+            return
+        if not backoff:
             return
         _retry_at = time.monotonic() + _BACKOFF_S[min(_failures, len(_BACKOFF_S) - 1)]
         _failures += 1

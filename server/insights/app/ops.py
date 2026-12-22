@@ -492,16 +492,20 @@ def unopened_gap() -> tuple[str, str]:
 # the line's detail names what stopped the read.
 UNREAD_REPAIR = "run loom doctor again once it can read the saved model configurations"
 
-# Where a server holds model work while the key manager has not unwrapped the sealing root
-# its committed configuration is sealed under: the refresh loop applies that configuration
-# once the root opens, so the hold ends with the `sealing_root` problem.
-SEALED_HOLD_GAP = (
-    "unavailable: session search by meaning — model work is held until the key manager "
-    "unwraps the sealing root the configuration saved in Settings → Models & keys is sealed "
-    "under (sealing_root)",
-    "fix the sealing_root problem: check LOOM_SEALING_KMS_COMMAND and the key manager; the "
-    "saved configuration applies once it answers",
-)
+
+def sealed_hold_gap() -> tuple[str, str]:
+    """Where a server holds model work while the key manager has not unwrapped the sealing
+    root its committed configuration is sealed under: the refresh loop applies that
+    configuration once the root opens, so the hold ends with the `sealing_root` problem,
+    whose fix the line gives."""
+    from server.observability.problems import SEALING_ROOT_UNWRAP_FIX
+
+    return (
+        "unavailable: session search by meaning — model work is held until the key manager "
+        "unwraps the sealing root the configuration saved in Settings → Models & keys is "
+        "sealed under (sealing_root), and that configuration applies once it does",
+        SEALING_ROOT_UNWRAP_FIX,
+    )
 
 
 def _meaning_gap(
@@ -529,7 +533,7 @@ def _meaning_gap(
             MODEL_CONFIGURATION_REFUSED_FIX,
         )
     if held_sealed:
-        return SEALED_HOLD_GAP
+        return sealed_hold_gap()
     if saved is not None:
         if (gap := saved_embedder_gap(saved)) is None:
             return None

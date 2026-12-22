@@ -164,9 +164,9 @@ line is a `WARN` saying search by meaning is not checked.
 While the gateway check refuses the saved configuration, the line in `ops.health` and in
 the doctor names that hold (`model_configuration_refused`), with that problem's fix,
 whatever the embedder. While a server holds the saved configuration sealed, as the key
-manager has not unwrapped its sealing root, its `ops.health` line names that hold with
-the `sealing_root` problem's fix. `sources_capped` counts the mirrored sources assigned to a worker
-whose stored `permission_lag_bound_s` is above the cap the deployment applies
+manager has not unwrapped its sealing root, its `ops.health` line names that hold with the
+`sealing_root` problem's fix. `sources_capped` counts the mirrored sources assigned to a
+worker whose stored `permission_lag_bound_s` is above the cap the deployment applies
 (`knowledge_source_permission_lag_max_seconds`, with its stored override), so every read
 trusts their access lists for the cap only: `WARN` while any is, naming how to raise the
 cap, and also while the cap is below twice the sync interval, the least bound an

@@ -583,6 +583,13 @@ def _llm_problems(settings: Any, state: HealthState) -> list[Problem]:
 # How to end the hold of a saved configuration the gateway check refuses: the
 # `model_configuration_refused` problem and the session-search gap it leaves
 # (`ops.session_search_checks`) both print it.
+# The `sealing_root` problem's fix while the key manager has not unwrapped the root, which
+# `ops.health`'s session line gives for a configuration held sealed too.
+SEALING_ROOT_UNWRAP_FIX = (
+    "Check LOOM_SEALING_KMS_COMMAND and the key manager; stored credentials do not open "
+    "until it answers."
+)
+
 MODEL_CONFIGURATION_REFUSED_FIX = (
     "Save one whose endpoints are in LOOM_INFERENCE_GATEWAY_HOSTS (Settings, "
     "Models & keys), or reset it to the environment's."
@@ -794,8 +801,7 @@ def _sealing_problems(state: HealthState) -> list[Problem]:
             "error",
             "The key manager has not unwrapped LOOM_SEALING_KMS_KEY: every stored "
             "credential answers 503 sealing_unavailable.",
-            "Check LOOM_SEALING_KMS_COMMAND and the key manager; stored credentials do "
-            "not open until it answers.",
+            SEALING_ROOT_UNWRAP_FIX,
             source="runtime",
         )
     ]

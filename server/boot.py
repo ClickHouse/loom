@@ -2154,10 +2154,11 @@ async def require_embedder_before_enrolling(ch: Any) -> None:
     raises its RuntimeError first (`provider_runtime.committed_setup`): an envelope that
     does not open, or a reset whose embedding settings differ from the environment's.
     The committed envelope may be sealed under a sealing root, which the key manager is
-    asked to unwrap first (`sealing.unwrap_once`), as the boot's sealing refresh does
-    after enrolling. Return otherwise; rows that cannot be read, and an envelope sealed
-    under a root the key manager does not unwrap, leave the refusal to `require_embedder`,
-    which stays the authority: a configuration committed after this read decides there.
+    asked to unwrap first (`sealing.unwrap_once`), a failure left uncounted so the boot's
+    sealing refresh after enrolling asks again at once. Return otherwise; rows that cannot
+    be read, and an envelope sealed under a root the key manager does not unwrap, leave the
+    refusal to `require_embedder`, which stays the authority: a configuration committed
+    after this read decides there.
     Under the Postgres authority it reads Postgres before `require_storage_authority`, so
     it first refuses a Postgres that is not the deployment ClickHouse records, as
     `start_postgres` does: another deployment's configurations would decide the refusal.
@@ -2192,7 +2193,7 @@ async def require_embedder_before_enrolling(ch: Any) -> None:
         return
     active = committed_configuration(rows)
     if active is not None:
-        await sealing.unwrap_once()
+        await sealing.unwrap_once(backoff=False)
         try:
             # As the load: `committed_setup` raises where it refuses to start, and answers
             # None for a reset, where the environment's refusal stands.
