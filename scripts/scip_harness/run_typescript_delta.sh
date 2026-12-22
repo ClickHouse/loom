@@ -514,9 +514,9 @@ CONVERT_ARGS=(--index "$WORK/index.scip" --commit "$HEAD_SHA")
 # counts, the configs every member reads included, adds or deletes a TypeScript file that
 # can move a member an umbrella's include covers, or adds or deletes a file or changes a
 # link that moves an alias the paths rewrite writes, or without it a file the compiler
-# can resolve an entry of a package linked in node_modules to, or one an import a
-# package's own files make by its name, or a `#` import, resolves to; a check that fails,
-# rather than answering no, fails the run.
+# can resolve an entry of a package linked in node_modules to; or, with the rewrite or
+# without it, a file an import a package's own files make by its name, or a `#` import,
+# resolves to; a check that fails, rather than answering no, fails the run.
 has_config() {
   local rc=0 projects=() rewrite=()
   ((${#ALL_PROJECTS[@]} == 0)) || projects=(-- "${ALL_PROJECTS[@]}")
@@ -561,7 +561,8 @@ if [[ "$BASE" != "--full" ]]; then
     # or a config one of them extends, converts the whole index (deleting a config one
     # still extends fails the indexer), and so does one that adds or deletes a file the
     # paths rewrite, or without it the compiler through a link in node_modules, resolves
-    # an export to, or changes a link on the way to one.
+    # an export to, or changes a link on the way to one, or one an import a package's own
+    # files make by its name, or a `#` import, resolves to.
     if has_config; then
       CONFIG_ONLY_REBUILD=1
     fi

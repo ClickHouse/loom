@@ -4272,12 +4272,16 @@ def test_an_import_by_a_package_s_own_name_reads_an_output_path_as_a_source_wher
     assert moved is (emits and imported)
 
 
-@pytest.mark.parametrize("lib", ["packages/lib", ":lib"], ids=["text", "pathspec-magic"])
+@pytest.mark.parametrize(
+    "lib",
+    ["packages/lib", ":lib", os.fsdecode(b"packages/caf\xe9")],
+    ids=["binary", "binary-under-pathspec-magic", "binary-not-utf8"],
+)
 def test_a_source_git_reads_as_binary_still_names_its_package(tmp_path: Path, lib: str) -> None:
     """`src/use.gen.ts` imports `@x/lib` by the package's own name, and `.gitattributes`
-    reads it as binary (`-diff`), or the package's directory begins with `:`, which a
-    pathspec reads as magic: the check still finds the import, so adding
-    `src/index.native.ts` under the config's `[".native", ""]` moves it."""
+    reads it as binary (`-diff`); the package's directory is plain, begins with `:`, which
+    a pathspec reads as magic, or is not UTF-8. The check still finds the import, so
+    adding `src/index.native.ts` under the config's `[".native", ""]` moves it."""
     _write(tmp_path, f"{lib}/package.json", json.dumps(_LIB_INDEX))
     _write(tmp_path, f"{lib}/tsconfig.json", json.dumps({"compilerOptions": _NATIVE}))
     _write(tmp_path, f"{lib}/src/index.ts", "export const f = 1;\n")
@@ -4288,6 +4292,33 @@ def test_a_source_git_reads_as_binary_still_names_its_package(tmp_path: Path, li
     _commit(tmp_path, "native")
     added = [f"{lib}/src/index.native.ts"]
     assert _MOD.sources_moved(tmp_path, base, added, [], [lib], paths=False)
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["node16", "unknown-options"])
+def test_an_import_by_a_package_s_own_name_reads_its_fields_only_where_exports_may_be_unread(
+    tmp_path: Path, known: bool
+) -> None:
+    """`@x/lib` has `exports` and `types` beside them, a hoisted `node_modules/@x/lib` leads
+    back to it, and `src/use.ts` imports `@x/lib`. Under Node16 the compiler resolves the
+    package's own name by its `exports` alone, so adding the file `types` names moves
+    nothing. Where the config extends one the check cannot read, its resolution may be
+    Node10, which reads `types` through the link: the window moves the import."""
+    manifest = {"name": "@x/lib", "exports": {".": "./src/index.js"}, "types": "./types/main.d.ts"}
+    _write(tmp_path, "packages/lib/package.json", json.dumps(manifest))
+    _write(tmp_path, "packages/lib/base.json", "{not json")
+    config = {"compilerOptions": _NATIVE} if known else {"extends": "./base.json"}
+    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/lib/src/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/lib/src/use.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    (tmp_path / "node_modules/@x").mkdir(parents=True)
+    (tmp_path / "node_modules/@x/lib").symlink_to("../../packages/lib")
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "packages/lib/types/main.d.ts", "export declare const f: number;\n")
+    _commit(tmp_path, "types")
+    added = ["packages/lib/types/main.d.ts"]
+    moved = _MOD.sources_moved(tmp_path, base, added, [], ["packages/lib"], paths=False)
+    assert moved is not known
 
 
 @pytest.mark.parametrize("projects", [[], ["."]], ids=["no-member-list", "member"])

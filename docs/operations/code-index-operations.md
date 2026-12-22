@@ -3265,10 +3265,7 @@ its move does not follow (the file-rows fence held, a failed write, a stopped pr
 the next claim, or a batch, marks the same files at that commit and gives the key up, and
 the pass goes on: a file its own window applies is built again and its mark ended, and
 one it does not, as a change the branch reverted since, reads stale until a delta of the
-tier applies it. A Go pass ends the unbuilt marks of a module its run built only once
-its move lands, and keeps each module it retried in `scip_commit_go_retry` until then,
-so a move that does not follow leaves the marks, and the module runs again from its
-base. Until a claim or a batch marks them, and while an apply the key names is
+tier applies it. Until a claim or a batch marks them, and while an apply the key names is
 under way, its files read stale: each file of the tier with a compiler row written or
 removed, or a mark of the tier ended, since the key named that attempt of the apply,
 from a minute before. That is every file the apply listed, as one that finds a file's
@@ -3276,7 +3273,10 @@ rows unchanged, or unchanged but for symbols it retires, writes one of them agai
 commit (above), so after a full run whose
 move did not follow, the whole tier reads stale until a delta applies each file. A file
 another build wrote since is marked too, and every
-mark stands under a later move until a delta that applies the file ends it. A later batch
+mark stands under a later move until a delta that applies the file ends it. A Go pass
+ends the unbuilt marks of a module its run built only once its move lands, and keeps
+each module it retried in `scip_commit_go_retry` until then, so a move that does not
+follow leaves the marks, and the module runs again from its base. A later batch
 of the tier that finds the key naming such a batch, or another batch still pending with
 every part in whose move was held, marks the same files before it names itself; the
 pending one applies again later, and its delta ends the marks of the files it lists. A

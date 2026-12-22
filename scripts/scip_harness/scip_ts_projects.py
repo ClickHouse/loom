@@ -27,11 +27,11 @@ cannot read it fails with a message. This module turns the oracle into:
   resolves its exports to, or the compiler resolves an export of a package a
   member reaches through a link in node_modules to, without the rewrite or for
   an entry it writes no alias of, by adding or deleting one or changing a
-  link (`sources_moved`), keeps the full set; one that moves an import a package's own
-  files make by its name, or a `#` import, adds the members whose configs make it
-  (`sources_moved_for`). So does a TypeScript path
+  link (`sources_moved`), keeps the full set, and so does a TypeScript path
   that no member's directory holds when the window also selects a member or
-  changes a manifest, a lockfile, a tsconfig or a jsconfig. A changed source
+  changes a manifest, a lockfile, a tsconfig or a jsconfig. A window that moves an
+  import a package's own files make by its name, or a `#` import, adds the members
+  whose configs make it (`sources_moved_for`). A changed source
   that lies in no member's directory selects the members whose compiler file
   list holds it.
 * `plan`: each project of the members' reference closures runs once; a
@@ -2343,16 +2343,15 @@ def sources_moved_for(
                 unknown.add(pkg[1])
     at_base = _FilesAtBase(root, added, deleted)
     # each moved own-name resolution, then those of packages a source of which names them
-    moving = {
-        (pkg[1], how): (pkg, reaching)
+    moving = [
+        (pkg, reaching)
         for pkg, tries in named.values()
         for how, reaching in tries.items()
         if _named_moved(root, rewrite, pkg, how, (at_base, added | deleted, relinked))
-    }
-    moved_packages = list({pkg[1]: pkg for pkg, _reaching in moving.values()}.values())
-    naming = _naming_themselves(root, rewrite, moved_packages, scoped)
+    ]
+    naming = _naming_themselves(root, rewrite, [pkg for pkg, _reaching in moving], scoped)
     by_name = frozenset(
-        project for pkg, reaching in moving.values() if pkg[1] in naming for project in reaching
+        project for pkg, reaching in moving if pkg[1] in naming for project in reaching
     )
     reach = _Reach(aliased, linked, patching, suffixes, unknown, bare, held)
     moved = _aliased_moved(root, rewrite, reach, at_base, added | deleted, relinked)
@@ -2431,11 +2430,12 @@ def _named_entries(
     rewrite: Any, package: tuple[str, Path, dict[str, Any]], by_link: bool
 ) -> list[tuple[tuple[str, Path, dict[str, Any]], frozenset[str] | None]]:
     """The entries the files of `package` import it by with no alias (`_self_named`), as
-    `_resolution_moved` reads them: its own, by its `exports` and fields, where it has a
-    name, and its `#` imports, by its `imports`, read as the targets of an `exports` of
-    that name. Each by the target's own form alone (each key of
-    `scip_ts_paths.export_entries`, of the module `rewrite`), and through a link
-    (`by_link`) by each entry and form, as for a package another config links (None)."""
+    `_resolution_moved` reads them: its own, where it has a name, by its `exports` alone
+    where it has them, and by its fields too through a link (`by_link`, also where the
+    config's options are unknown), and its `#` imports, by its `imports`, read as the
+    targets of an `exports` of that name. Each by the target's own form alone (each key
+    of `scip_ts_paths.export_entries`, of the module `rewrite`), and through a link by
+    each entry and form, as for a package another config links (None)."""
     name, pkg_dir, data = package
     # with `exports`, the compiler resolves the name by them alone, its fields aside
     own = data if by_link or data.get("exports") is None else {"exports": data["exports"]}
@@ -2513,7 +2513,8 @@ def _named_moved(
     an entry whose file name is all extension takes any module of its directory."""
     tried, emitted, by_link = how
     at_base, touched, relinked = window
-    entries = _named_entries(rewrite, package, by_link)
+    # a config whose options are unknown may read no `exports`, as Node10 through a link
+    entries = _named_entries(rewrite, package, by_link or tried is None)
     suffixes = {package[1]: {"", *(tried or ())}}
     if _resolution_moved(root, rewrite, entries, at_base, touched, relinked, suffixes, set()):
         return True
@@ -2580,12 +2581,12 @@ def _naming_themselves(
     scopes: list[tuple[str, Path, dict[str, Any]]],
 ) -> set[Path]:
     """The directories of `packages` one of whose own tracked sources (`is_typescript_path`),
-    those the package is the nearest scope above of `scopes` (`scip_ts_paths.owner`),
-    names the package's name, or a `#` specifier where it has `imports`, after a quote:
-    the files that can import it by its own name (`_self_named`), read in one `git grep`
-    of the checkout `root`, binary files as text and each directory as a literal path
-    (`scip_ts_paths.owner` of the module `rewrite`). A name in a comment, or one that
-    begins another package's, counts too, which rebuilds more, never less."""
+    those the package is the nearest scope above of `scopes` (`scip_ts_paths.owner`, of
+    the module `rewrite`), names the package's name, or a `#` specifier where it has
+    `imports`, after a quote: the files that can import it by its own name
+    (`_self_named`), read in one `git grep` of the checkout `root`, binary files as text
+    and each directory as a literal path. A name in a comment, or one that begins another
+    package's, counts too, which rebuilds more, never less."""
     quotes = ('"', "'", "`")
     names: dict[str, set[Path]] = {}
     for name, pkg_dir, data in packages:
@@ -2606,7 +2607,7 @@ def _naming_themselves(
     if proc.returncode > 1:  # 1: no file names any
         raise subprocess.CalledProcessError(proc.returncode, proc.args, proc.stdout, proc.stderr)
     found: set[Path] = set()
-    for line in proc.stdout.decode(errors="replace").splitlines():
+    for line in os.fsdecode(proc.stdout).split("\n"):  # git's bytes, as `_added_at` reads
         path, _, spec = line.partition("\0")
         if is_typescript_path(path):  # a source that can import, not its `package.json`
             found |= {rewrite.owner((root / path).parent, scopes)} & names.get(spec, set())
