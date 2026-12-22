@@ -1628,9 +1628,11 @@ def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
         assert datetime.fromisoformat(step.started) <= datetime.fromisoformat(step.ended)
 
 
-def _outbox(monkeypatch: pytest.MonkeyPatch, *, refuse: str = "") -> list[dict[str, Any]]:
-    """A bucket journal store over a ClickHouse outbox that keeps every row it takes and
-    refuses the rows of kind `refuse`."""
+def _outbox(
+    monkeypatch: pytest.MonkeyPatch, *, refuse: str = "", into: str = "insert_ch"
+) -> list[dict[str, Any]]:
+    """A bucket journal store over an outbox, ClickHouse's unless `into` names Postgres's
+    (`insert_pg`), that keeps every row it takes and refuses the rows of kind `refuse`."""
     from server.core.store import governance_outbox
 
     monkeypatch.setattr(settings, "document_object_store", "s3")
@@ -1642,7 +1644,7 @@ def _outbox(monkeypatch: pytest.MonkeyPatch, *, refuse: str = "") -> list[dict[s
             raise RuntimeError("outbox down")
         rows.extend(batch)
 
-    monkeypatch.setattr(governance_outbox, "insert_ch", insert)
+    monkeypatch.setattr(governance_outbox, into, insert)
     return rows
 
 
@@ -1724,6 +1726,47 @@ def test_a_reconcile_that_stops_still_leaves_its_restore_record(
     else:
         assert asyncio.run(run) == rc
     (mark,) = _marks(rows)
+    assert (mark["listed"], mark["failed"], mark["completed"]) == (listed, failed, False)
+
+
+@pytest.mark.parametrize(
+    ("stop", "listed", "failed"),
+    [
+        ("originals", None, 0),  # the relink raised once the refusal checks passed
+        ("leases", None, 0),
+        ("source_states", None, 0),
+        ("mirror", LISTED, 1),  # raised after a replayed erasure did not complete
+    ],
+)
+def test_a_postgres_reconcile_whose_step_raises_leaves_its_restore_record(
+    monkeypatch: pytest.MonkeyPatch, stop: str, listed: dict[str, int] | None, failed: int
+) -> None:
+    """Under the Postgres authority, as `loom reconcile` runs, the record goes through
+    Postgres's outbox. A Postgres restore's own steps run before the run lists anything,
+    and an erasure that did not complete is counted before the mirror step after it."""
+    from server.core import pg, pg_mirrors
+    from server.knowledge.app import originals_restore
+
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    rows = _outbox(monkeypatch, into="insert_pg")
+    down = AsyncMock(side_effect=RuntimeError("down"))
+    if stop == "originals":
+        monkeypatch.setattr(settings, "document_s3_bucket", "originals")
+        monkeypatch.setattr(originals_restore, "unnamed_in_bucket", AsyncMock(return_value=0))
+        monkeypatch.setattr(originals_restore, "relink", down)
+    elif stop == "leases":
+        monkeypatch.setattr(leases, "forget_rows_after_restore", down)
+    elif stop == "source_states":
+        monkeypatch.setattr(source_states_boot, "copy_at_boot", down)
+    else:
+        monkeypatch.setattr(replay, "replay", AsyncMock(return_value="failed"))
+        monkeypatch.setattr(pg_mirrors, "backlog", down)
+    run = cli_restore.reconcile("postgres", _now(), apply=True, live=True, ch=_CH(), steps=[])
+    with pytest.raises(RuntimeError, match="down"):
+        asyncio.run(run)
+    (mark,) = _marks(rows)
+    assert mark["points"][0][0] == "postgres"
     assert (mark["listed"], mark["failed"], mark["completed"]) == (listed, failed, False)
 
 

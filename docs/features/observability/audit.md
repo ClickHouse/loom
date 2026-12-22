@@ -300,8 +300,9 @@ every checkpoint and signature ClickHouse held before it.
 
 The checkpoint row is inserted first and its record follows, in the same run even when
 sealing a later window failed: a pass that stops in between hands the record at the next
-run. An outbox that refuses leaves the progress where it was and is noted on the pass,
-and the window stays sealed and signed in ClickHouse. A record's id is derived from its
+run. An outbox that refuses leaves the progress where the table check below put it, as
+it was or cleared for a walk from the oldest checkpoint, and is noted on the pass; the
+window stays sealed and signed in ClickHouse. A record's id is derived from its
 window and a digest of its whole body, so a window handed again is the same record, and
 a window sealed again with any other contents, after a restore, is another, also when
 only its note or its receipts differ, which `checkpoint_hash` leaves out.

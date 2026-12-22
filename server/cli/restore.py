@@ -351,13 +351,15 @@ async def reconcile(
         return 2
     store: Restored = "clickhouse" if restored == "clickhouse" else "postgres"
     try:
-        if store == "postgres" and not await _originals(ch, apply=apply, steps=steps):
+        if store == "postgres" and not await _originals_kept(ch, apply=apply, steps=steps):
             return 2
-        if not apply:
-            return await _reconcile(
-                store, point, apply=False, live=live, ch=ch, steps=steps, tally=_Tally()
-            )
-        return await _applied(store, point, live=live, ch=ch, steps=steps)
+        if apply:
+            return await _applied(store, point, live=live, ch=ch, steps=steps)
+        if store == "postgres":
+            await _relink_originals(ch, apply=False, steps=steps)
+        return await _reconcile(
+            store, point, apply=False, live=live, ch=ch, steps=steps, tally=_Tally()
+        )
     finally:
         _print_times(steps)
 
@@ -372,6 +374,7 @@ async def _applied(
     code = 1
     try:
         if store == "postgres":
+            await _relink_originals(ch, apply=True, steps=steps)
             await _forget_leases(steps)
             await _copy_source_states(ch, steps)
             await _copy_source_registry(ch, steps)
@@ -385,34 +388,45 @@ async def _applied(
     return max(code, mark)
 
 
-async def _originals(ch: Any, *, apply: bool, steps: list[StepTime]) -> bool:
-    """The document originals the restore would lose to the bucket walk: a refusal while
-    the catalog's first-boot copy has not passed and the bucket holds an original no
-    ClickHouse row holds, else the catalog rows relinked to their moved objects; a dry
-    run counts both. False when the reconcile refuses. With no bucket, nothing."""
+async def _originals_kept(ch: Any, *, apply: bool, steps: list[StepTime]) -> bool:
+    """Whether the bucket walk would keep every document original, checked before the run
+    changes anything: False, the reconcile refused, while the catalog's first-boot copy
+    has not passed and the bucket holds an original no ClickHouse row holds; a dry run
+    counts those. With no bucket, True."""
     from server.knowledge.app import originals_restore
     from server.settings import settings
 
     if not settings.document_s3_bucket:
         return True
-    with _timed(steps, "originals") as step:
-        unnamed = await originals_restore.unnamed_in_bucket(ch)
-        if unnamed and apply:
-            print(
-                f"loom reconcile: refused: the bucket holds {unnamed} object(s) of originals "
-                "no ClickHouse loom.document_blobs row holds, and this Postgres has not passed "
-                f"the first boot's {originals_restore.CATALOG_STEP} step: a boot would copy "
-                "no catalog row for them and the sweep would delete them. Restore Postgres "
-                "from a backup taken after the first boot under this release",
-                file=sys.stderr,
-            )
-            return False
-        step.rows = await originals_restore.relink(apply=apply, ch=ch)
+    with _timed(steps, "originals_check") as step:
+        step.rows = unnamed = await originals_restore.unnamed_in_bucket(ch)
+    if unnamed and apply:
+        print(
+            f"loom reconcile: refused: the bucket holds {unnamed} object(s) of originals "
+            "no ClickHouse loom.document_blobs row holds, and this Postgres has not passed "
+            f"the first boot's {originals_restore.CATALOG_STEP} step: a boot would copy "
+            "no catalog row for them and the sweep would delete them. Restore Postgres "
+            "from a backup taken after the first boot under this release",
+            file=sys.stderr,
+        )
+        return False
     if not apply:
         print(f"  objects in the bucket of originals no ClickHouse row holds: {unnamed}")
+    return True
+
+
+async def _relink_originals(ch: Any, *, apply: bool, steps: list[StepTime]) -> None:
+    """The catalog rows relinked to their moved originals, or with no `apply` counted
+    (`originals_restore.relink`). With no bucket, nothing."""
+    from server.knowledge.app import originals_restore
+    from server.settings import settings
+
+    if not settings.document_s3_bucket:
+        return
+    with _timed(steps, "originals") as step:
+        step.rows = await originals_restore.relink(apply=apply, ch=ch)
     verb = "relinked" if apply else "to relink"
     print(f"  catalog rows {verb} to their moved originals: {step.rows}")
-    return True
 
 
 async def _forget_leases(steps: list[StepTime]) -> None:
@@ -559,7 +573,7 @@ async def _reconcile(
     if not await _legal_holds(ch, store, apply=True, steps=steps):
         return 1
     # Counted as they go, so the restore's record has them however the run ends.
-    unfinished = tally.failed = await _erasures(ch, store, point, erasures, still_open, steps)
+    unfinished = await _erasures(ch, store, point, erasures, still_open, steps, tally)
     tally.failed += await _index_reset(steps)
     if store == "clickhouse":
         # After the erasures: a row republished before one ran would be deleted with it.
@@ -851,31 +865,33 @@ async def _erasures(
     erasures: list[dict[str, Any]],
     still_open: list[dict[str, Any]],
     steps: list[StepTime],
+    tally: _Tally,
 ) -> int:
     """The completed erasures run again, then the open ones left to the recovery worker:
-    how many did not complete. An entry whose run raises is counted and the rest run:
-    the republication of memory rows runs whatever an erasure did, and the knowledge
-    documents held for publication are published only when every entry completed
-    (`_republish`). After a Postgres restore the registry's mirror then takes the
-    deliveries the replays owe it (`_land_namespaces_mirror`)."""
+    how many did not complete, each added to `tally` as it ends. An entry whose run raises
+    is counted and the rest run: the republication of memory rows runs whatever an
+    erasure did, and the knowledge documents held for publication are published only when
+    every entry completed (`_republish`). After a Postgres restore the registry's mirror
+    then takes the deliveries the replays owe it (`_land_namespaces_mirror`)."""
     from server.erasure.app import replay as erasure_replay
     from server.erasure.store.steps_pg import threads_copy_unchecked
 
-    failed = 0
+    before = tally.failed
     # Every process is stopped, so no copy of the thread rows runs beside a replay.
     with _timed(steps, "erasures") as step, threads_copy_unchecked():
         step.rows = len(erasures)
         for entry in erasures:
             status = await _run_entry(erasure_replay.replay(entry, store, point))
             print(f"  erasure {entry['id']} ({entry['scope_type']}): {status}")
-            failed += status != "completed"
+            tally.failed += status != "completed"
     with _timed(steps, "open_erasures") as step:
         step.rows = len(still_open)
         for entry in still_open:
-            failed += await _run_entry(erasure_replay.requeue(entry, store, point)) == "failed"
+            status = await _run_entry(erasure_replay.requeue(entry, store, point))
+            tally.failed += status == "failed"
     if store == "postgres":
         await _land_namespaces_mirror(ch, steps)
-    return failed
+    return tally.failed - before
 
 
 async def _index_reset(steps: list[StepTime]) -> int:
