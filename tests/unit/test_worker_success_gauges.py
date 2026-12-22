@@ -126,15 +126,21 @@ def test_a_worker_held_for_an_llm_exports_no_age_and_starts_one_when_released(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A worker held under LOOM_LLM_PROVIDER=none runs no pass, and `workers.status`
-    reads it off. Fails when it exports an age at boot, keeps one once `none` holds it or
-    after a pass that ends held, or when its first look once released starts no age, or
-    moves one it exports."""
+    reads it off. Fails when it exports an age at boot or reads its last passes there,
+    keeps one once `none` holds it or after a pass that ends held, or when its first look
+    once released starts no age, or moves one it exports; or when a worker that needs no
+    LLM starts an age at a look."""
     held = [True]
     monkeypatch.setattr(supervisor, "held_for_llm", lambda needs_llm: needs_llm and held[0])
     monkeypatch.setattr(supervisor, "_lease_fresh", lambda spec: True)
     monkeypatch.setattr(supervisor, "_finish_pass", lambda *a, **k: None)
-    spec = WorkerSpec("entity_extractor", 300, AsyncMock(), needs_llm=True)
-    _begin_loop(monkeypatch, spec, AsyncMock(return_value=status_store.LastPasses(NOW, NOW)))
+    spec = WorkerSpec("structured_profile", 300, AsyncMock(), needs_llm=True)
+    read = AsyncMock(return_value=status_store.LastPasses(NOW, NOW))
+    _begin_loop(monkeypatch, spec, read)
+    read.assert_not_awaited()
+    assert metrics_gauges._worker_success == {}
+    plain = WorkerSpec("audit_verifier", 300, AsyncMock())
+    assert supervisor._hold_back(plain) is None
     assert metrics_gauges._worker_success == {}
     metrics_gauges.set_worker_success(spec.name, 1000.0, 900.0)  # exported before `none`
     assert supervisor._hold_back(spec) == supervisor._llm_recheck_seconds(spec)

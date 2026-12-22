@@ -504,7 +504,8 @@ def _hold_back(spec: WorkerSpec) -> float | None:
     if held_for_llm(spec.needs_llm):
         _hold_success(spec)
         return _llm_recheck_seconds(spec)
-    _resume_success(spec)
+    if spec.needs_llm:  # only such a worker can be here exporting no age
+        _resume_success(spec)
     return None
 
 
@@ -636,12 +637,15 @@ async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
     spreads a boot burst, it must not hold a table empty. A worker held for an LLM at boot
     (`held_for_llm`) looks first within one held wait instead. The resume cursor is read
     here, once, fail-quiet ('' = start from the beginning), and so are the worker's last
-    pass and last success, which the overdue start and the success age share."""
+    pass and last success, which the overdue start and the success age share; a held
+    worker uses neither and skips that read."""
     stagger = first_pass_delay(spec)
     state = LoopState()
     objective = _success_objective(spec)
-    last = await _last_passes(spec) if stagger > 0 or objective is not None else None
-    if held_for_llm(spec.needs_llm):
+    held = held_for_llm(spec.needs_llm)
+    reads = not held and (stagger > 0 or objective is not None)
+    last = await _last_passes(spec) if reads else None
+    if held:
         # Offset by its name, a phase the held workers keep between looks, so an LLM
         # coming into force does not start them all in one second.
         recheck = _llm_recheck_seconds(spec)
