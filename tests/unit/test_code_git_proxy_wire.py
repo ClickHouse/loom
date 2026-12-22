@@ -162,7 +162,12 @@ async def test_a_refusal_at_an_entry_s_first_contact_names_the_proxy_and_its_sta
         reason = await bootstrap.clone_mirror(entry)
         with pytest.raises(ValueError) as probe:
             await reg.remote_has_branch(
-                "acme/widgets", "main", "", git_remote=REMOTE, proxy_identity=IDENTITY
+                "acme/widgets",
+                "main",
+                "",
+                git_remote=REMOTE,
+                proxy_identity=IDENTITY,
+                by_path=False,
             )
     assert reason == f"git clone failed: {GIT_PROXY_REFUSED} ({status})"
     assert (
