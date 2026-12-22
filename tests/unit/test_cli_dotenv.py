@@ -265,7 +265,8 @@ def test_an_export_in_another_letter_case_wins_over_the_file(
 
 def test_python_dotenv_disabled_copies_nothing(cwd: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The CLI's load copies nothing while PYTHON_DOTENV_DISABLED is true, as `load_dotenv`
-    loads nothing: fails when the load ignores the flag. The next test takes each value."""
+    loads nothing: fails when the load ignores the flag. Each value:
+    `test_python_dotenv_disabled_reads_as_load_dotenv_reads_it`."""
     import os
 
     (cwd / ".env").write_text("ZZ_DOTENV_A=file\n")

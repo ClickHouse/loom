@@ -25,13 +25,17 @@ _CASE_BLIND = os.name == "nt"
 
 
 def dotenv_copies(env_file: str) -> dict[str, str]:
-    """The names and values the `loom` CLI copies from `env_file` into os.environ: those
-    python-dotenv's `load_dotenv(env_file, override=False)` sets (none while
-    PYTHON_DOTENV_DISABLED is true, `${VAR}` filled from the environment first, and on
-    Windows a name's first spelling alone), with every spelling of a LOOM_* name, the last
-    one set winning as `Settings` reads the file, less one beside a LOOM_* name the
-    environment holds in another letter case, which `Settings` would read in place of the
-    shell's. Lite reads here which provider key the server it starts gets."""
+    """The names and values the `loom` CLI copies from `env_file` into os.environ, those
+    python-dotenv's `load_dotenv(env_file, override=False)` sets:
+
+    - none while PYTHON_DOTENV_DISABLED is true;
+    - a `${VAR}` value filled from the environment first;
+    - on Windows, a name's first spelling alone, but every spelling of a LOOM_* name, the
+      last one set winning, as `Settings` reads the file;
+    - no LOOM_* name the environment holds in another letter case, which `Settings` would
+      read in place of the shell's.
+
+    Lite reads here which provider key the server it starts gets."""
     from dotenv.main import DotEnv
 
     if os.environ.get("PYTHON_DOTENV_DISABLED", "").casefold() in _DOTENV_DISABLED:

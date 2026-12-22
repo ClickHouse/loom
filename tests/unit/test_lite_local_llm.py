@@ -926,7 +926,11 @@ def _loaded(server: Any) -> tuple[str, str, str, bool]:
     command = [sys.executable, "-c", _SERVE_UNTIL_UVICORN, *server.argv[3:]]
     pipe = subprocess.PIPE
     with _POPEN(command, env=server.env, cwd=REPO_ROOT, stdout=pipe, stderr=pipe) as child:
-        out, err = child.communicate(timeout=60)
+        try:
+            out, err = child.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            child.kill()  # leaving the block waits for the child with no bound
+            raise
     assert child.returncode == 0, err.decode()
     provider, model, base_url, fake = json.loads(out.decode().splitlines()[-1])
     return provider, model, base_url, fake
