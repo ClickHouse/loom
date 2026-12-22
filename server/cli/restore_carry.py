@@ -2923,10 +2923,10 @@ async def _headless(run: _Apply, e: dict[str, Any], *, derived: bool, deleted: b
         return "failed: an earlier entry of the key failed; run again"
     if e.get("unproven") or not derived or key in run.tombstoned:
         return left
-    version, _ = run.newest[key]
+    version, checked = run.newest[key]
     before, kinds = run.deleted[key]
     found = await handlers.retire_headless(
-        key, kinds, version=version, before=before, apply=run.apply
+        key, kinds, version=version, before=before, checked=checked is not None, apply=run.apply
     )
     run.tombstoned.add(key)
     if not found:

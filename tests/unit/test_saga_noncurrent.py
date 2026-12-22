@@ -315,3 +315,52 @@ def test_a_completion_is_stamped_after_the_bucket_read_and_its_receipt_carries_t
     [versions] = [r for r in reach if r.store == NONCURRENT_RESIDUE]
     assert versions.gone_by == receipts.noncurrent_bound(stamped, 3)
     assert row["row"]["detail"] == receipts.with_reach("", reach, stamped)
+
+
+def test_a_receipt_that_was_not_written_fails_the_run_on_the_bucket_rules_it_read(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """A user erasure whose receipt was not written records its failed row, which names
+    the stores it reached, with the bucket's rules it read before its stamp: they are read
+    once."""
+    settings_override(document_object_store="s3", document_s3_bucket=BUCKET)
+    reads: list[str] = []
+    rows: list[dict[str, Any]] = []
+
+    async def rules(*args: Any, **kw: Any) -> object_store.BucketRules:
+        reads.append("rules")
+        return object_store.BucketRules(True, 3)
+
+    async def refused(*args: Any, **kw: Any) -> None:
+        raise RuntimeError("the audit log refused the insert")
+
+    async def checkpoint(**kw: Any) -> None:
+        rows.append(kw)
+
+    async def quiet(*args: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(object_store, "bucket_rules_async", rules)
+    monkeypatch.setattr(saga, "_audit_completed", refused)
+    monkeypatch.setattr(saga, "checkpoint", checkpoint)
+    monkeypatch.setattr(saga.webhooks, "announce_erasure", quiet)
+    monkeypatch.setattr(saga.audit, "emit", quiet)
+    verify = {"verified_at": datetime(2026, 3, 4, 10, 0, 0), "per_table": {"loom.memory": 0}}
+    run = SimpleNamespace(
+        erasure_id="e1",
+        input=SimpleNamespace(org="o", scope_type="user_id", scope_value="ada", requester="r"),
+        row={"detail": "", "attempts": 1, "actor": "human:r"},
+        steps=[],
+        verify=verify,
+        completed=set(),
+        requested_at=datetime(2026, 3, 4, 9, 0, 0),
+        run_id="r1",
+        scope_value="ada",
+    )
+    out = asyncio.run(saga._record_completed(run))
+    assert out.status == "failed" and str(out.failure_reason).startswith("audit.receipt: ")
+    assert reads == ["rules"]
+    ((failed),) = rows
+    assert failed["status"] == "failed"
+    [versions] = [r for r in out.copies_reached or [] if r.store == NONCURRENT_RESIDUE]
+    assert versions.note == "noncurrent_days:3"

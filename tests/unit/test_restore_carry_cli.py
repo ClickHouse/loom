@@ -990,6 +990,7 @@ _NO_KEY = "skipped: the copy does not hold the key"
 _DELETED = "skipped: deleted in the copy"
 
 
+@pytest.mark.parametrize("checked", [None, 9])
 @pytest.mark.parametrize("tombstoned", [False, True])
 @pytest.mark.parametrize(
     ("vectors", "chunks", "memory_type", "held", "retired"),
@@ -1014,6 +1015,7 @@ def test_a_delete_of_a_key_the_copy_holds_no_live_row_of_retires_what_was_derive
     held: bool | None,
     retired: bool,
     tombstoned: bool,
+    checked: int | None,
 ) -> None:
     """The copy holds no row of k1, which the store deleted at version 10, or only the
     store's tombstone of it, which a backup that copied the derived tables before the
@@ -1027,9 +1029,11 @@ def test_a_delete_of_a_key_the_copy_holds_no_live_row_of_retires_what_was_derive
 
     asked: list[tuple[Any, ...]] = []
 
-    async def retire(key: Any, kinds: Any, *, version: int, before: Any, apply: bool) -> bool:
+    async def retire(
+        key: Any, kinds: Any, *, version: int, before: Any, checked: bool, apply: bool
+    ) -> bool:
         assert before == AFTER.replace(tzinfo=None, microsecond=0)
-        asked.append((key, kinds, version, apply))
+        asked.append((key, kinds, version, checked, apply))
         return bool(held)
 
     key = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-", "memory_key": "k1"}
@@ -1044,8 +1048,9 @@ def test_a_delete_of_a_key_the_copy_holds_no_live_row_of_retires_what_was_derive
     copy = _Copy(monkeypatch, ch)
     copy.heads = {"k1": _head(10, tombstoned=True) if tombstoned else None}
     monkeypatch.setattr(handlers, "retire_headless", retire)
-    newest = _delete(AFTER, "k1", version=10) | {"memory_type": memory_type}
-    path = _record(tmp_path, newest | {"version": 8}, newest)
+    # A memory.delete_version as the newest delete keeps every live head's chunks.
+    newest = _delete(AFTER, "k1", version=10) | {"memory_type": memory_type, "checked": checked}
+    path = _record(tmp_path, newest | {"version": 8, "checked": None}, newest)
     rows = restore_carry._DELETED_ROWS if tombstoned else restore_carry._DERIVED_ROWS
     left = _DELETED if tombstoned else _NO_KEY
     for apply in (False, True):
@@ -1055,7 +1060,8 @@ def test_a_delete_of_a_key_the_copy_holds_no_live_row_of_retires_what_was_derive
         assert f"v8 at {_iso(AFTER)}: {status}\n" in out, out
         assert f"v10 at {_iso(AFTER)}: {left}\n" in out, out
     identity = ("o", "n", "a", "u1", "-", "k1")
-    calls = [(identity, frozenset({memory_type}), 10, apply) for apply in (False, True)]
+    versioned = checked is not None
+    calls = [(identity, frozenset({memory_type}), 10, versioned, a) for a in (False, True)]
     assert asked == ([] if held is None else calls)
     assert copy.issued == [] and copy.audits == []
 
@@ -1070,7 +1076,9 @@ def test_a_key_the_copy_holds_no_row_of_retires_what_each_of_its_deletes_removed
 
     asked: list[tuple[Any, ...]] = []
 
-    async def retire(key: Any, kinds: Any, *, version: int, before: Any, apply: bool) -> bool:
+    async def retire(
+        key: Any, kinds: Any, *, version: int, before: Any, checked: bool, apply: bool
+    ) -> bool:
         asked.append((kinds, version, before))
         return True
 

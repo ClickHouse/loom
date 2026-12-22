@@ -24,13 +24,15 @@ BEFORE = datetime(2000, 1, 1, 0, 0, 10)
 def copy(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The copy's rows derived from the key, and every write and count asked for."""
     held: dict[str, Any] = {"versions": [], "chunks": 0, "records": 0, "runs": 0, "asked": []}
+    held["unserved"] = []
 
     async def live(keys: list[Any], **_: Any) -> list[dict[str, Any]]:
         assert keys == [KEY]
         return [{"version": v} for v in held["versions"]]
 
-    async def heads_chunks(key: Any, head: Any) -> frozenset[tuple[int, str]]:
+    async def heads_chunks(key: Any, head: Any, *, unserved: bool) -> frozenset[tuple[int, str]]:
         assert key == KEY and head is None
+        held["unserved"].append(unserved)
         return frozenset({(0, "kept")})
 
     async def chunks(*, apply: bool, keep: Any, user_id: str, before: Any, **_: Any) -> int:
@@ -72,8 +74,10 @@ def copy(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return held
 
 
-async def _retire(kinds: tuple[str, ...], *, apply: bool) -> bool:
-    return await handlers.retire_headless(KEY, kinds, version=10, before=BEFORE, apply=apply)
+async def _retire(kinds: tuple[str, ...], *, apply: bool, checked: bool = False) -> bool:
+    return await handlers.retire_headless(
+        KEY, kinds, version=10, before=BEFORE, checked=checked, apply=apply
+    )
 
 
 @pytest.mark.parametrize("apply", [False, True])
@@ -87,6 +91,18 @@ async def test_the_search_rows_below_the_tombstone_and_the_stale_chunks_go(
     assert await _retire(("semantic",), apply=apply)
     vectors = [("vectors", 10)] if apply else []
     assert copy["asked"] == [*vectors, ("chunks", apply)]
+
+
+@pytest.mark.parametrize("checked", [False, True])
+async def test_a_delete_version_keeps_the_chunks_of_every_live_head_of_the_key(
+    copy: dict[str, Any], checked: bool
+) -> None:
+    """A memory.delete retired every chunk of the key's user, and its carry keeps only
+    those a head search serves writes; a memory.delete_version retired only the removed
+    value's, and its carry keeps those of every live head, served or not."""
+    copy["chunks"] = 1
+    assert await _retire(("semantic",), apply=True, checked=checked)
+    assert copy["unserved"] == [checked]
 
 
 async def test_a_later_write_s_search_row_stays(copy: dict[str, Any]) -> None:
@@ -271,3 +287,55 @@ def test_the_chunk_tombstone_stops_at_the_delete_s_second(tmp_path: Path) -> Non
         )
     )
     assert [int(r["chunk_index"]) for r in live] == [2, 3]
+
+
+def _head(session: str, version: int, **row: Any) -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "namespace": "shop",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": session,
+        "memory_key": "k",
+        "memory_id": f"00000000-0000-0000-0000-{version:012d}",
+        "memory_type": "semantic",
+        "value": f'"the value of {session}"',
+        "version": version,
+        "status": "active",
+        **row,
+    }
+
+
+@_SKIP
+def test_the_live_heads_of_a_key_are_read_whether_or_not_search_serves_them(
+    tmp_path: Path,
+) -> None:
+    """On clickhouse-local: every live head of the key under another identity is read,
+    an expired one, one past its validity and a high one too, which search does not
+    serve; a tombstoned head, a type that writes no chunk and the asker's own are not."""
+    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("memory"))
+    past = datetime(2000, 1, 1)
+    rows = [
+        _head("-", 1, tombstoned_at=past),  # the asker's, deleted
+        _head("s1", 2),
+        _head("s2", 3, expires_at=past),
+        _head("s3", 4, valid_to=past),
+        _head("s4", 5, sensitivity="high"),
+        _head("s5", 6, tombstoned_at=past),
+        _head("s6", 7, memory_type="profile"),
+    ]
+
+    async def run() -> tuple[list[str], list[str]]:
+        await ch.insert("loom.memory", rows)
+        besides = ("a", "u", "-")
+        live = await memory_repo.live_key_rows("acme", "shop", "k", besides=besides, ch=ch)
+        from server.identity.domain.read_scope import WHOLE_NAMESPACE
+
+        served = await memory_repo.served_key_rows(
+            "acme", "shop", "k", besides=besides, scope=WHOLE_NAMESPACE, ch=ch
+        )
+        return sorted(str(r["value"]) for r in live), sorted(str(r["value"]) for r in served)
+
+    live, served = asyncio.run(run())
+    assert live == [f'"the value of {s}"' for s in ("s1", "s2", "s3", "s4")]
+    assert served == ['"the value of s1"']

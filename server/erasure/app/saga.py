@@ -995,9 +995,11 @@ async def _bucket_reach(run: _Run, census: dict[str, int] | None) -> receipts.Bu
     """What the document bucket does with an erased original, for `_reach`: a namespace
     scope's verify step left it; a run of a scope whose steps delete originals without it
     (a user's, whose deleted keys cannot be listed again, or a namespace's that stopped
-    before that step) reads the bucket's rules here. A refused read of them is noted on
-    the record, never a failure: the doctor's `document_bucket_lifecycle` line is the
-    gate. None with no complete census, or when no bucket holds originals."""
+    before that step) reads the bucket's rules here, once: the run keeps them where the
+    verify step keeps its own, for the failed row of a receipt that was not written. A
+    refused read of them is noted on the record, never a failure: the doctor's
+    `document_bucket_lifecycle` line is the gate. None with no complete census, or when no
+    bucket holds originals."""
     if census is None:
         return None
     bucket: receipts.BucketReach | None = run.verify.get("bucket")
@@ -1011,6 +1013,7 @@ async def _bucket_reach(run: _Run, census: dict[str, int] | None) -> receipts.Bu
         except Exception as e:  # noqa: BLE001 — a receipt's record never fails the erasure
             log.warning("erasure %s: bucket rules unread: %s", run.erasure_id, error_summary(e))
             bucket = receipts.BucketReach(False, None, False)
+        run.verify["bucket"] = bucket
     return bucket
 
 

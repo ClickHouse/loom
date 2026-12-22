@@ -1708,7 +1708,8 @@ async def test_a_carried_delete_version_over_an_older_head_retires_the_checked_v
     # table once the version a memory.delete_version later checked was written: the copy
     # holds that version's chunks, which the head's passages do not name. The carry over
     # the older head retires them by the delete's time, and keeps those another session's
-    # row of the key writes and those a write after the delete made.
+    # row of the key writes, an expired one's too, which the op kept, and those a write
+    # after the delete made.
     from server.memory.domain.delete_marks import restore_carry_trace
 
     ch.create("SET enable_quantized_codec = 1", ddl("memory_chunks"), ddl("memory_embeddings"))
@@ -1718,11 +1719,16 @@ async def test_a_carried_delete_version_over_an_older_head_retires_the_checked_v
     other = {**_row(other_value, head + 1_000_000_000), "memory_type": "semantic"}
     other |= {"memory_id": "00000000-0000-0000-0000-00000000000b", "session_id": "s2"}
     await ch.insert("loom.memory", [other])
+    expired_value = " ".join(f"expired passage {i} about the old runbook." for i in range(400))
+    expired = {**_row(expired_value, head + 1_500_000_000), "memory_type": "semantic"}
+    expired |= {"memory_id": "00000000-0000-0000-0000-00000000000c", "session_id": "s3"}
+    expired["expires_at"] = datetime(2026, 1, 1)
+    await ch.insert("loom.memory", [expired])
     deleted = datetime.now(UTC).replace(tzinfo=None, microsecond=0) + timedelta(minutes=1)
     checked_value = " ".join(f"checked passage {i} about the deploy window." for i in range(400))
     later_value = " ".join(f"later passage {i} about the code freeze." for i in range(400))
     later = [{**r, "created_at": deleted + timedelta(seconds=1)} for r in _chunk_rows(later_value)]
-    kept = _chunk_rows(other_value) + later
+    kept = _chunk_rows(other_value) + _chunk_rows(expired_value) + later
     await ch.insert("loom.memory_chunks", _chunk_rows(checked_value) + kept)
     existing = await _read_back(ch)
     checked = head + 2_000_000_000

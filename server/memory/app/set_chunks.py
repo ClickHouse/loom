@@ -282,20 +282,28 @@ async def tombstone_row_chunks(row: Any, *, ch: Any = None, only_its_own: bool =
     return await tombstone_set_chunks(**_row_chunks(row, only_its_own), ch=ch, strong=True)
 
 
-async def copy_heads_chunks(key: tuple[str, ...], head: Any) -> frozenset[tuple[int, str]]:
+async def copy_heads_chunks(
+    key: tuple[str, ...], head: Any, *, unserved: bool = False
+) -> frozenset[tuple[int, str]]:
     """The `(chunk_index, content_sha256)` of the chunks a restored copy's live heads of
     the memory key write: `head`, the copy's head of `key` (None for none), and the rows
-    search serves under every other identity (`served_key_rows`). A backup that copied the
-    chunk table after the memory tables holds a later write's chunks live, which no head
-    of the copy wrote: `loom restore-carry` judges a memory.set chunk by the heads. A
-    chunk only a head search does not serve writes is no live head's either."""
+    search serves under every other identity (`served_key_rows`), or with `unserved` every
+    live head under one, served or not (`live_key_rows`). A backup that copied the chunk
+    table after the memory tables holds a later write's chunks live, which no head of the
+    copy wrote: `loom restore-carry` judges a memory.set chunk by the heads. A chunk only
+    a head search does not serve writes is no live head's either, but a
+    memory.delete_version leaves it, as it leaves every row's but the one it removed."""
     import server.memory.store as memory_repo
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
 
     org, namespace, agent, user_id, session_id, memory_key = key
-    rows = await memory_repo.served_key_rows(
-        org, namespace, memory_key, besides=(agent, user_id, session_id), scope=WHOLE_NAMESPACE
-    )
+    besides = (agent, user_id, session_id)
+    if unserved:
+        rows = await memory_repo.live_key_rows(org, namespace, memory_key, besides=besides)
+    else:
+        rows = await memory_repo.served_key_rows(
+            org, namespace, memory_key, besides=besides, scope=WHOLE_NAMESPACE
+        )
     heads = [(memory_repo.parse_memory_value(str(r["value"])), str(r["memory_type"])) for r in rows]
     if head is not None:
         heads.append((head.value, head.memory_type))
