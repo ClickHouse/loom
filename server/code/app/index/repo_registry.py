@@ -226,7 +226,8 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         github_token=token,
         github_token_unopened=unopened,
         git_proxy_identity=str(r.get("git_proxy_identity") or ""),
-        org_readable=False,
+        # A restricted entry is never org-readable, whatever its row says.
+        org_readable=bool(r.get("org_readable")) and not restricted,
         scip_checkout_dir=checkout_dir_for(org, namespace),
         exclude=_strings(r.get("exclude")),
         classification=classification,
@@ -490,8 +491,9 @@ async def insert_entry(
     ch: Any | None = None,
 ) -> None:
     """Write a new version of the entry's row. `columns` are the row's other columns
-    (`indexing_columns`), written over the defaults. `inherits_trunk_access`: whether a
-    branch takes its trunk's readers; undecided leaves it to the refresher's rule."""
+    (`indexing_columns`), written over the defaults; a row written restricted is never
+    org-readable, whatever `columns` says. `inherits_trunk_access`: whether a branch takes
+    its trunk's readers; undecided leaves it to the refresher's rule."""
     from datetime import UTC, datetime
 
     from server.code.store.index import CodeRepo
@@ -518,6 +520,9 @@ async def insert_entry(
             "indexer": indexer,
             "name_stem": name_stem,
             "inherits_trunk_access": inherits_trunk_access,
+            "org_readable": int(
+                bool((columns or {}).get("org_readable")) and classification != "restricted"
+            ),
             "created_by": created_by,
             "active": True,
             "created_at": now,

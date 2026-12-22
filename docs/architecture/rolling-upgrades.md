@@ -14961,6 +14961,16 @@ in ClickHouse as before.
      serves `insights.query` only once it opens the analyst secrets N sealed
      (`Scenario.analysis_across`).
 
+659. **Per-repository settings on the registry row** (`346_code_repo_org_readable.sql`
+     for ClickHouse, `150_code_repo_org_readable.sql` for the Postgres head; the op
+     `code.repo.update`). The column `org_readable` of `loom.code_repos` is additive: N-1
+     reads the table by column name, ignores it and copies a row whole, so it keeps what N
+     wrote, and reads every entry as not org-readable (narrower, never wider). The new
+     parameters of `code.repo.add` and `code.repo.add_branch` are named in N-1's
+     `ignored_args`, and N-1 has no `code.repo.update`: an SDK of N calling it on N-1 gets an
+     unknown operation. A rollback keeps the column and its values. The mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

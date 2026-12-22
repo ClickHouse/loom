@@ -2940,6 +2940,11 @@ export interface CodeRepoAddInput {
   include_contrib?: boolean;
   include_contrib_paths?: string[];
   ignore_file?: string | null;
+  forge?: "" | "forgejo" | "git";
+  depends_on?: string[];
+  scip_extra_producers?: Array<"go" | "typescript" | "clang" | "python" | "jvm">;
+  scip_ts_projects?: string[];
+  org_readable?: boolean;
   branches?: string[];
   indexer?: "local" | "external";
   index_namespace?: string;
@@ -2966,6 +2971,11 @@ export interface CodeRepoAddBranchInput {
   namespace: string;
   branch: string;
   inherits_trunk_access?: boolean;
+  forge?: "" | "forgejo" | "git" | null;
+  depends_on?: string[] | null;
+  scip_extra_producers?: Array<"go" | "typescript" | "clang" | "python" | "jvm"> | null;
+  scip_ts_projects?: string[] | null;
+  org_readable?: boolean;
 }
 
 export interface CodeRepoRemoteBranchesInput {
@@ -3219,6 +3229,38 @@ export interface CodeRepoSetSourceOutput {
   effective_within_s: number;
   not_covering?: string[];
   warning?: string;
+}
+
+export interface CodeRepoUpdateInput {
+  org: string;
+  namespace: string;
+  forge?: "" | "forgejo" | "git" | null;
+  depends_on?: string[] | null;
+  org_readable?: boolean | null;
+  /** A rotation of the stored token for the entry's remote. */
+  access_token?: string | null;
+  scip_producer?: "" | "go" | "typescript" | "clang" | "python" | "jvm" | null;
+  scip_extra_producers?: Array<"go" | "typescript" | "clang" | "python" | "jvm"> | null;
+  scip_ts_projects?: string[] | null;
+  repo?: string | null;
+  branch?: string | null;
+  path_prefixes?: string[] | null;
+  exclude?: string[] | null;
+  exclude_generated?: boolean | null;
+  embed_exclude?: string[] | null;
+  include_contrib?: boolean | null;
+  include_contrib_paths?: string[] | null;
+  ignore_file?: string | null;
+}
+
+export interface CodeRepoUpdateOutput {
+  org: string;
+  namespace: string;
+  repo: string;
+  changed?: string[];
+  applies_at_once?: string[];
+  applies_next_pass?: string[];
+  effective_within_s: number;
 }
 
 export interface CodeRepoGroupDeleteInput {
@@ -25124,6 +25166,7 @@ export type OpName =
   | "code.repo.set_documents"
   | "code.repo.set_pr_decisions"
   | "code.repo.set_source"
+  | "code.repo.update"
   | "code.repo_group.delete"
   | "code.repo_group.list"
   | "code.repo_group.set"
@@ -25707,6 +25750,7 @@ export interface OpMap {
   "code.repo.set_documents": { input: CodeRepoSetDocumentsInput; output: CodeRepoSetDocumentsOutput };
   "code.repo.set_pr_decisions": { input: CodeRepoSetPrDecisionsInput; output: CodeRepoSetPrDecisionsOutput };
   "code.repo.set_source": { input: CodeRepoSetSourceInput; output: CodeRepoSetSourceOutput };
+  "code.repo.update": { input: CodeRepoUpdateInput; output: CodeRepoUpdateOutput };
   "code.repo_group.delete": { input: CodeRepoGroupDeleteInput; output: CodeRepoGroupDeleteOutput };
   "code.repo_group.list": { input: CodeRepoGroupListInput; output: CodeRepoGroupListOutput };
   "code.repo_group.set": { input: CodeRepoGroupSetInput; output: CodeRepoGroupSetOutput };
@@ -26290,6 +26334,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.repo.set_documents", group: "code", method: "repoSetDocuments", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": "", "description": "card", "item_descriptions": "card", "tags": "card"} },
   { name: "code.repo.set_pr_decisions", group: "code", method: "repoSetPrDecisions", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"read_back": "read_back"} },
   { name: "code.repo.set_source", group: "code", method: "repoSetSource", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
+  { name: "code.repo.update", group: "code", method: "repoUpdate", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "code.repo_group.delete", group: "code", method: "repoGroupDelete", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "code.repo_group.list", group: "code", method: "repoGroupList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "code.repo_group.set", group: "code", method: "repoGroupSet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },

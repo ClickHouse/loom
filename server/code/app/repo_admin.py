@@ -51,6 +51,8 @@ from server.code.api.models_repos import (
     CodeRepoSetPrDecisionsInput,
     CodeRepoSetPrDecisionsOutput,
     CodeRepoSetSourceOutput,
+    CodeRepoUpdateInput,
+    CodeRepoUpdateOutput,
     InheritancePreview,
 )
 from server.code.app import pr_decisions_state
@@ -388,6 +390,19 @@ def _require_git_proxy_admin(identity: str, refusal: str) -> None:
 
 
 _NAMES_GIT_PROXY_IDENTITY = "git_proxy_identity is a platform admin's to set"
+
+
+def _require_org_readable_admin(named: bool) -> None:
+    """`org_readable` is the deployment's to decide, as the operator's configuration treats
+    it: only a platform admin (`_is_platform_admin`) names it, whatever
+    LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY says. Anyone else is refused naming it, before
+    any remote job."""
+    auth = current_auth()
+    if named and not _is_platform_admin(auth):
+        message = "org_readable: a platform admin's to set"
+        raise AuthInsufficientError(
+            authz.unwielded_note(message, authz.wielding_admits(auth), auth)
+        )
 
 
 async def _namespace_taken(org: str, namespace: str) -> bool:
@@ -812,15 +827,32 @@ def _stripped(values: list[str]) -> list[str]:
 def _indexing_columns(input: CodeRepoAddInput) -> dict[str, Any]:
     """The indexing fields an add names beyond its paths, as the row columns
     `repo_registry._indexing` reads: what the entry embeds, the `contrib/` paths it takes
-    in and its ignore file, which the row leaves at its default when unset."""
+    in, its ignore file, which the row leaves at its default when unset, where its pull
+    requests are read from, the namespaces it depends on, its further compiler tiers and
+    whether the whole org reads it."""
     columns: dict[str, Any] = {
         "embed_exclude": _stripped(input.embed_exclude),
         "include_contrib": int(input.include_contrib),
         "include_contrib_paths": _stripped(input.include_contrib_paths),
+        "forge": input.forge,
+        "depends_on": _stripped(input.depends_on),
+        "scip_extra_producers": list(input.scip_extra_producers),
+        "scip_ts_projects": _stripped(input.scip_ts_projects),
+        "org_readable": int(input.org_readable),
     }
     if input.ignore_file is not None:
         columns["ignore_file"] = input.ignore_file
     return columns
+
+
+def _require_reach(input: CodeRepoAddInput) -> None:
+    """What an add names of its reach, before any remote job: a platform admin's
+    (`_require_org_readable_admin`), never an org-readable restricted repository."""
+    _require_org_readable_admin(input.org_readable)
+    if input.org_readable and input.classification == "restricted":
+        raise ValidationError(
+            "a restricted repository is never org-readable", code="RESTRICTED_NOT_ORG_READABLE"
+        )
 
 
 def _remote_of(repo: str, hint: str = "") -> tuple[str, str, str]:
@@ -883,6 +915,7 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     (`path_snapshot.shape_of`): the repository, the namespace, the branch and the
     indexing fields of the indexer's own entry, which the add takes as given."""
     _require_same_org(input.org)
+    _require_reach(input)
     if not settings.code_paths_apply_enabled:
         raise ValidationError(
             "this deployment applies no shipped index (LOOM_CODE_PATHS_APPLY_ENABLED), so an "
@@ -962,6 +995,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     await _require_sandbox()
     _require_same_org(input.org)
     _require_git_proxy_admin(input.git_proxy_identity, _NAMES_GIT_PROXY_IDENTITY)
+    _require_reach(input)
     await _require_branch_claim_fleet(input.name)
     token, proxy_identity = input.access_token, input.git_proxy_identity
     repo, git_remote, provider, by_path = await _named_remote(input.repo, token, proxy_identity)
@@ -1067,6 +1101,166 @@ def repo_add_audit_subject(input: CodeRepoAddInput, response: Any) -> dict[str, 
         subject[registered] = response[registered]
     subject["also"] = [extra["namespace"] for extra in response["also"]]
     return subject
+
+
+# What `code.repo.update` takes, with whether each applies at once (every process reads the
+# entry per request, within `code_repos_refresh_seconds`) or at the next ingest pass or
+# fetch; and what it refuses as deciding what is indexed.
+_UPDATABLE = (
+    "forge",
+    "depends_on",
+    "org_readable",
+    "access_token",
+    "scip_producer",
+    "scip_extra_producers",
+    "scip_ts_projects",
+)
+_AT_ONCE = ("depends_on", "org_readable")
+_DECIDES_WHAT_IS_INDEXED = (
+    "repo",
+    "branch",
+    "path_prefixes",
+    "exclude",
+    "exclude_generated",
+    "embed_exclude",
+    "include_contrib",
+    "include_contrib_paths",
+    "ignore_file",
+)
+
+
+def repo_update_audit_subject(input: CodeRepoUpdateInput, response: Any) -> dict[str, Any]:
+    """What an update's audit row records: the request without the access token, whether one
+    was given (`rotated`), and the fields it wrote. `loom.audit_log` outlives the repository
+    and must hold no secret."""
+    subject = input.model_dump(mode="json", exclude_none=True, exclude={"access_token"})
+    subject["rotated"] = input.access_token is not None
+    subject["changed"] = response["changed"]
+    return subject
+
+
+def _update_columns(input: CodeRepoUpdateInput) -> dict[str, Any]:
+    """The columns `input` names, as `code.repo.update` writes them."""
+    wanted: dict[str, Any] = {
+        "forge": input.forge,
+        "depends_on": None if input.depends_on is None else _stripped(input.depends_on),
+        "org_readable": None if input.org_readable is None else int(input.org_readable),
+        "github_token_enc": None
+        if input.access_token is None
+        else reg.encrypt_token(input.access_token),
+        "scip_producer": input.scip_producer,
+        "scip_extra_producers": input.scip_extra_producers,
+        "scip_ts_projects": None
+        if input.scip_ts_projects is None
+        else _stripped(input.scip_ts_projects),
+    }
+    return {column: value for column, value in wanted.items() if value is not None}
+
+
+async def _require_updatable(input: CodeRepoUpdateInput) -> Any:
+    """The entry `input` names, from the registry: a repository added from the page that
+    this deployment fetches when a token is rotated, with nothing refused yet that needs no
+    read. Refusals come before any change."""
+    from server.code.domain.index.repos import repo_for_namespace
+
+    if refused := [f for f in _DECIDES_WHAT_IS_INDEXED if getattr(input, f) is not None]:
+        verb = "decides" if len(refused) == 1 else "decide"
+        raise ValidationError(
+            f"{', '.join(refused)} {verb} what is indexed, which an update does not change: "
+            "remove the repository with code.repo.remove and add it again with code.repo.add",
+            code="REMOVE_AND_ADD",
+        )
+    if not [f for f in _UPDATABLE if getattr(input, f) is not None]:
+        raise ValidationError(
+            f"send at least one of {', '.join(_UPDATABLE)}", reason="nothing_to_change"
+        )
+    _require_org_readable_admin(input.org_readable is not None)
+    await reg.refresh_db_repos(force=True)
+    cfg: Any = repo_for_namespace(input.org, input.namespace)
+    if cfg is None:
+        raise ValidationError(
+            f"{quoted_name(input.namespace)} is not a repository index", code="NOT_A_REPO"
+        )
+    if cfg.source != "registry":
+        raise ValidationError(
+            f"{quoted_name(input.namespace)} is an entry of the deployment's configuration: "
+            "it changes there",
+            code="REPO_FROM_CONFIG",
+        )
+    return cfg
+
+
+async def _check_token(cfg: Any, token: str) -> None:
+    """A rotated token opens the entry's remote, before it is stored: `git ls-remote` of
+    its branch with the token, as an add checks it."""
+    try:
+        await reg.remote_has_branch(
+            cfg.repo,
+            cfg.git_branch,
+            token,
+            git_remote=cfg.git_remote,
+            proxy_identity=cfg.git_proxy_identity,
+        )
+    except ValueError as e:
+        raise ValidationError(caller_text(e), code="REMOTE_REFUSED") from None
+
+
+@pg_registry.landing()
+async def handle_code_repo_update(input: CodeRepoUpdateInput) -> CodeRepoUpdateOutput:
+    """The repository's maintainer (the transport's ADMIN gate on the namespace) changes
+    what its registry entry says about itself without changing what is indexed
+    (`CodeRepoUpdateInput`). The entry's row is read under the account claim every writer
+    of the whole row holds (busy once the usual wait ends), with the caller's admin right on the
+    namespace, and the write is refused when the row is not the one read: nothing is written
+    on a refusal. Each
+    process re-reads the entry within `code_repos_refresh_seconds`; this one at once."""
+    require_code_intel()
+    _require_self_service()
+    _require_same_org(input.org)
+    cfg = await _require_updatable(input)
+    if input.access_token is not None:
+        await _check_token(cfg, input.access_token)
+    from server.code.store.index import CodeRepo
+    from server.core.ch import get_client
+    from server.operations.base import Role
+
+    ch = get_client()
+    async with account_change(cfg.org, cfg.namespace):
+        # Under the claim: the caller's right, and the row as it stands now.
+        await authz.check_authorized(
+            current_auth(), Role.ADMIN, org=cfg.org, namespace=cfg.namespace, allow_trunk_read=False
+        )
+        row = await reg.live_row(cfg, ch)
+        if row is None or row.get("row_kind") == "access":
+            raise ValidationError(
+                f"{quoted_name(cfg.namespace)} is an entry of the deployment's configuration: "
+                "it changes there",
+                code="REPO_FROM_CONFIG",
+            )
+        if input.org_readable and row.get("classification") == "restricted":
+            raise ValidationError(
+                "a restricted repository is never org-readable", code="RESTRICTED_NOT_ORG_READABLE"
+            )
+        changes = _update_columns(input)
+        if not await CodeRepo(ch).change_code_repo_fields(row, changes):
+            raise GrantBusyError(
+                f"{quoted_name(cfg.namespace)} changed while this update was made; retry"
+            )
+    await reg.refresh_db_repos(force=True)
+    changed = [f for f in _UPDATABLE if _column_of(f) in changes]
+    return CodeRepoUpdateOutput(
+        org=cfg.org,
+        namespace=cfg.namespace,
+        repo=cfg.repo,
+        changed=changed,
+        applies_at_once=[f for f in changed if f in _AT_ONCE],
+        applies_next_pass=[f for f in changed if f not in _AT_ONCE],
+        effective_within_s=int(settings.code_repos_refresh_seconds),
+    )
+
+
+def _column_of(field: str) -> str:
+    return "github_token_enc" if field == "access_token" else field
 
 
 @pg_registry.landing()
@@ -1535,6 +1729,21 @@ def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
     }
 
 
+def _branch_rules(src: code_repos.RepoConfig, input: CodeRepoAddBranchInput) -> dict[str, Any]:
+    """`inherited_rules` of the index a branch is added from, with the fields the call names
+    in place of the index's own, and whether the whole org reads the branch (which a branch
+    never inherits)."""
+    rules = inherited_rules(src)
+    columns = rules["columns"]
+    for field in ("forge", "depends_on", "scip_extra_producers", "scip_ts_projects"):
+        if (value := getattr(input, field)) is not None:
+            columns[field] = (
+                _stripped(value) if field in ("depends_on", "scip_ts_projects") else value
+            )
+    columns["org_readable"] = int(input.org_readable)
+    return rules
+
+
 async def _branch_source(input: CodeRepoAddBranchInput) -> tuple[Any, str]:
     """The entry a branch is added from (`reg.branch_base`: as its row reads now, not as
     this process's snapshot holds it), with the stem the branch inherits from it, once the
@@ -1578,6 +1787,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     _require_same_org(input.org)
     from server.code.store.index import CodeRepo
 
+    _require_org_readable_admin(input.org_readable)
     src, stem = await _branch_source(input)
     _require_reachable(remote := src.git_remote or reg.remote_for(src.repo))
     branch = input.branch.strip()
@@ -1613,6 +1823,10 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         join_policy = "open"
     else:
         join_policy = "approval"
+    if input.org_readable and (restricted or src.classification == "restricted"):
+        raise ValidationError(
+            "a restricted repository is never org-readable", code="RESTRICTED_NOT_ORG_READABLE"
+        )
     namespace = reg.namespace_for(src.repo, branch, stem)
     from server.code.app.index.gitrepo import is_path_entry
 
@@ -1652,7 +1866,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         classification="restricted" if restricted else src.classification,
         join_policy=join_policy,
         github_token=src.github_token,
-        **inherited_rules(src),
+        **_branch_rules(src, input),
         remote_head=head,
         git_proxy_identity=src.git_proxy_identity,
         base_namespace=src.namespace,

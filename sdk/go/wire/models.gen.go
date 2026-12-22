@@ -3555,10 +3555,15 @@ type CodeRenamePlanOutput struct {
 
 // CodeRepoAddBranchInput is the request to code.repo.add_branch.
 type CodeRepoAddBranchInput struct {
-	Org                 string `json:"org"`
-	Namespace           string `json:"namespace"`
-	Branch              string `json:"branch"`
-	InheritsTrunkAccess *bool  `json:"inherits_trunk_access,omitempty"`
+	Org                 string             `json:"org"`
+	Namespace           string             `json:"namespace"`
+	Branch              string             `json:"branch"`
+	InheritsTrunkAccess *bool              `json:"inherits_trunk_access,omitempty"`
+	Forge               Optional[string]   `json:"forge,omitempty"`
+	DependsOn           Optional[[]string] `json:"depends_on,omitempty"`
+	ScipExtraProducers  Optional[[]string] `json:"scip_extra_producers,omitempty"`
+	ScipTsProjects      Optional[[]string] `json:"scip_ts_projects,omitempty"`
+	OrgReadable         *bool              `json:"org_readable,omitempty"`
 }
 
 // CodeRepoAddBranchOutput is the response from code.repo.add_branch.
@@ -3582,6 +3587,11 @@ type CodeRepoAddInput struct {
 	IncludeContrib      *bool            `json:"include_contrib,omitempty"`
 	IncludeContribPaths *[]string        `json:"include_contrib_paths,omitempty"`
 	IgnoreFile          Optional[string] `json:"ignore_file,omitempty"`
+	Forge               *string          `json:"forge,omitempty"`
+	DependsOn           *[]string        `json:"depends_on,omitempty"`
+	ScipExtraProducers  *[]string        `json:"scip_extra_producers,omitempty"`
+	ScipTsProjects      *[]string        `json:"scip_ts_projects,omitempty"`
+	OrgReadable         *bool            `json:"org_readable,omitempty"`
 	Branches            *[]string        `json:"branches,omitempty"`
 	Indexer             *string          `json:"indexer,omitempty"`
 	IndexNamespace      *string          `json:"index_namespace,omitempty"`
@@ -3984,6 +3994,43 @@ type CodeRepoSummary struct {
 	PrDecisions          Optional[CodeRepoPrDecisions] `json:"pr_decisions,omitempty"`
 	MatchedVia           Optional[string]              `json:"matched_via,omitempty"`
 	CheckoutSlug         Optional[string]              `json:"checkout_slug,omitempty"`
+}
+
+// CodeRepoUpdateInput is the request to code.repo.update.
+type CodeRepoUpdateInput struct {
+	Org                 string             `json:"org"`
+	Namespace           string             `json:"namespace"`
+	Forge               Optional[string]   `json:"forge,omitempty"`
+	DependsOn           Optional[[]string] `json:"depends_on,omitempty"`
+	OrgReadable         Optional[bool]     `json:"org_readable,omitempty"`
+	AccessToken         Optional[string]   `json:"access_token,omitempty"`
+	ScipProducer        Optional[string]   `json:"scip_producer,omitempty"`
+	ScipExtraProducers  Optional[[]string] `json:"scip_extra_producers,omitempty"`
+	ScipTsProjects      Optional[[]string] `json:"scip_ts_projects,omitempty"`
+	Repo                Optional[string]   `json:"repo,omitempty"`
+	Branch              Optional[string]   `json:"branch,omitempty"`
+	PathPrefixes        Optional[[]string] `json:"path_prefixes,omitempty"`
+	Exclude             Optional[[]string] `json:"exclude,omitempty"`
+	ExcludeGenerated    Optional[bool]     `json:"exclude_generated,omitempty"`
+	EmbedExclude        Optional[[]string] `json:"embed_exclude,omitempty"`
+	IncludeContrib      Optional[bool]     `json:"include_contrib,omitempty"`
+	IncludeContribPaths Optional[[]string] `json:"include_contrib_paths,omitempty"`
+	IgnoreFile          Optional[string]   `json:"ignore_file,omitempty"`
+}
+
+// CodeRepoUpdateOutput is the response from code.repo.update.
+type CodeRepoUpdateOutput struct {
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	Org              string             `json:"org"`
+	Namespace        string             `json:"namespace"`
+	Repo             string             `json:"repo"`
+	Changed          *[]string          `json:"changed,omitempty"`
+	AppliesAtOnce    *[]string          `json:"applies_at_once,omitempty"`
+	AppliesNextPass  *[]string          `json:"applies_next_pass,omitempty"`
+	EffectiveWithinS int64              `json:"effective_within_s"`
 }
 
 // CodeReposInput is the request to code.repos.

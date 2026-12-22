@@ -272,9 +272,8 @@ Rules:
   returned. A rotation of that root keeps stored tokens usable when the operator sets
   `LOOM_SEALING_SECRET_PREVIOUS` to the old root and runs `loom secrets reseal`; a token
   sealed under a root the deployment no longer holds is unusable until then. Where that
-  root is lost, no operation takes a new token for an
-  entry: remove the entry (`code.repo.remove`, which erases its index) and add it again
-  with the token.
+  root is lost, `code.repo.update` takes a new token for the entry
+  ([changing a repository's settings](#changing-a-repositorys-settings)).
 - `code.repo.remove` retires the registry rows, clearing the stored token, deletes the
   namespace and erases what Loom stores in it, the `code_*` rows and any memories and
   documents, through a resumable erasure saga. Copies an external trace backend holds
@@ -348,6 +347,48 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.add" \
 
 The answer names each branch's namespace. Branches it could not add come back in
 `skipped` with the reason.
+
+### Settings an add takes
+
+`code.repo.add` and `code.repo.add_branch` take the fields an operator's entry sets in
+`LOOM_CODE_REPOS_JSON`, each stored on the entry's registry row:
+
+- `forge` (`forgejo` or `git`; blank lets the host say) decides where the entry's merged
+  pull requests are read from.
+- `depends_on` names the namespaces the entry's code calls into.
+- `scip_extra_producers` and `scip_ts_projects` name further compiler tiers and the
+  TypeScript projects of a tree whose root is not one.
+- `org_readable` lets every member of the org read the index; a restricted index is
+  never org-readable, and an entry written restricted (a taken-back name included) stores
+  it off. A platform admin alone may name it, whatever
+  `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` says.
+
+`git_dir` and `scip_checkout_dir` stay fields of `LOOM_CODE_REPOS_JSON` alone: an entry
+added here uses the mirror and checkout directories derived from its org, repository and
+namespace.
+
+`embed_exclude` is a field of the add as well. A branch added with `code.repo.add_branch`
+takes the index's `forge`, `depends_on` and tier fields unless the call names them; it
+takes no `org_readable` from the index.
+
+### Changing a repository's settings
+
+`code.repo.update` changes what a repository added here says about itself without
+changing what is indexed. A maintainer (role `admin` on the namespace) names the fields:
+
+| Field                                                                | Applies                                                                                                                       |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `depends_on`, `org_readable` (a platform admin's)                    | at once: every process reads the entry within `LOOM_CODE_REPOS_REFRESH_SECONDS`, this one immediately                         |
+| `forge`, `scip_producer`, `scip_extra_producers`, `scip_ts_projects` | at the next ingest pass                                                                                                       |
+| `access_token` (a rotation)                                          | at the next fetch; the new token is checked with `git ls-remote` of the entry's branch, then stored sealed and never returned |
+
+The call takes the entry's account claim, waiting as the other registry writers do,
+reads the row under it and writes only that row: if another change still holds the entry
+when the wait ends, it answers busy and nothing changes. The answer lists the fields written and when each applies.
+
+An update does not change the remote, the branch, the paths and excludes, `embed_exclude`, the contrib and ignore-file rules or the embedding
+model: naming one is refused (`REMOVE_AND_ADD`); remove the repository and add it again.
+An operator's entry is refused (`REPO_FROM_CONFIG`): it changes in the configuration.
 
 ### An index another Loom instance builds
 

@@ -18427,6 +18427,31 @@ fn code_repo_add_branch() {
     );
 }
 #[test]
+fn code_repo_update() {
+    let value: clickhouse_loom::CodeRepoUpdateInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeRepoUpdateOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"repo\":\"sample\",\"effective_within_s\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["changed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo.update:changed"
+    );
+    assert_eq!(
+        encoded["applies_at_once"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo.update:applies_at_once"
+    );
+    assert_eq!(
+        encoded["applies_next_pass"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo.update:applies_next_pass"
+    );
+}
+#[test]
 fn code_repo_remove() {
     let value: clickhouse_loom::CodeRepoRemoveInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();

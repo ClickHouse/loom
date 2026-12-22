@@ -29,6 +29,13 @@ from server.settings.catalog import GIT_PROXY_IDENTITY
 # An empty `git_proxy_identity` (the deployment's default) or one identity.
 _GIT_PROXY_IDENTITY_OR_EMPTY = f"^(?:{GIT_PROXY_IDENTITY.pattern})?$"
 
+# A compiler tier's producer, as `scip_producer` names it.
+_Producer = Literal["go", "typescript", "clang", "python", "jvm"]
+# Where a repository's pull requests are read from: '' lets the host say (GitHub by its
+# remote); `forgejo` a Forgejo host's REST API; `git` the mirror's first-parent history, for
+# a self-hosted server whose `#N` names a pull request.
+_Forge = Literal["", "forgejo", "git"]
+
 # ============================================================
 # code.repos — readable repositories and permitted access metadata
 # ============================================================
@@ -402,6 +409,19 @@ class CodeRepoAddInput(BaseModel):
     # The repository's own ignore file, whose patterns are never indexed; '' honours none.
     # Unset: `.loomignore`.
     ignore_file: str | None = None
+    # Where the repository's merged pull requests are read from ('' = the host says).
+    forge: _Forge = ""
+    # Namespaces this repository's code calls into (a vendored submodule indexed as its own
+    # entry): a definition missing here is looked for there, under the caller's own
+    # authorization. Blank entries are dropped.
+    depends_on: list[str] = Field(default_factory=list, fail_fast=True)
+    # Further compiler tiers over the same tree, beside `scip_producer`.
+    scip_extra_producers: list[_Producer] = Field(default_factory=list, fail_fast=True)
+    # The TypeScript projects (directories) when the tree's root is not one.
+    scip_ts_projects: list[str] = Field(default_factory=list, fail_fast=True)
+    # Every member of the org reads the index, as `org_readable` does for an operator's
+    # entry; never a restricted one's. Only a platform admin may set it.
+    org_readable: bool = False
     # More branches chosen at add time, each its own index sharing the mirror and
     # inheriting rule, token, git proxy identity, paths and indexing fields; per-branch
     # refusals come back in `skipped`, never undoing the ones registered.
@@ -491,6 +511,15 @@ class CodeRepoAddBranchInput(BaseModel):
     # the trunk, on a repository with no trunk yet and from a branch registered before its
     # trunk (`newer_trunk`), whose readers that branch never takes.
     inherits_trunk_access: bool = True
+    # What the branch takes in place of the index's own; None keeps the index's. `forge`,
+    # `depends_on` and the two further-tier fields are as `code.repo.add` takes them.
+    forge: _Forge | None = None
+    depends_on: list[str] | None = Field(default=None, fail_fast=True)
+    scip_extra_producers: list[_Producer] | None = Field(default=None, fail_fast=True)
+    scip_ts_projects: list[str] | None = Field(default=None, fail_fast=True)
+    # A branch is org-readable only when told so here, never one of a restricted index.
+    # Only a platform admin may set it, as for `code.repo.add`.
+    org_readable: bool = False
 
 
 class CodeRepoRemoveInput(BaseModel):
@@ -512,6 +541,65 @@ class CodeRepoRemoveInput(BaseModel):
     namespace: str
     # Must equal `namespace`, or the call is refused with CONFIRM_REQUIRED.
     confirm: str = ""
+
+
+class CodeRepoUpdateInput(BaseModel):
+    """Change what a repository added from the page (a registry entry) says about itself
+    without changing what is indexed: where its pull requests are read from, the namespaces
+    it depends on, whether the whole org reads it (a platform admin's), its access token
+    (a rotation: the new token is checked against the remote, then stored sealed) and its
+    compiler tiers. Name the fields to change; None keeps a field. An operator's entry
+    (listed in the deployment's configuration) changes there. What decides what is indexed
+    (the remote, the branch, the paths and excludes, the embedding and contrib rules, the
+    ignore file) is not changed here: naming one is refused, and the way is
+    `code.repo.remove` and `code.repo.add`."""
+
+    org: str
+    namespace: str
+    # Applies at the next pass: the history of merged pull requests reads it then.
+    forge: _Forge | None = None
+    # Applies at once (the entry is read per request); `[]` clears.
+    depends_on: list[str] | None = Field(default=None, fail_fast=True)
+    # Applies at once; only a platform admin may set it, and a restricted index is never
+    # org-readable.
+    org_readable: bool | None = None
+    # A new token for a private HTTPS remote: checked with `git ls-remote` of the entry's
+    # branch before it is stored, sealed, never returned. Applies at the next fetch.
+    access_token: str | None = Field(
+        None,
+        min_length=1,
+        description="A rotation of the stored token for the entry's remote.",
+        json_schema_extra=CREDENTIAL,
+    )
+    # The compiler tier's producer, '' inferred; applies at the next pass, which runs the
+    # new producer.
+    scip_producer: Literal["", "go", "typescript", "clang", "python", "jvm"] | None = None
+    scip_extra_producers: list[_Producer] | None = Field(default=None, fail_fast=True)
+    scip_ts_projects: list[str] | None = Field(default=None, fail_fast=True)
+    # Refused with REMOVE_AND_ADD when named: each decides what is indexed.
+    repo: str | None = None
+    branch: str | None = None
+    path_prefixes: list[str] | None = Field(default=None, fail_fast=True)
+    exclude: list[str] | None = Field(default=None, fail_fast=True)
+    exclude_generated: bool | None = None
+    embed_exclude: list[str] | None = Field(default=None, fail_fast=True)
+    include_contrib: bool | None = None
+    include_contrib_paths: list[str] | None = Field(default=None, fail_fast=True)
+    ignore_file: str | None = None
+
+
+class CodeRepoUpdateOutput(BaseModel):
+    org: str
+    namespace: str
+    repo: str
+    # The fields written.
+    changed: list[str] = Field(default_factory=list)
+    # Of `changed`: those every process applies within `effective_within_s`, and those the
+    # next ingest pass or fetch applies.
+    applies_at_once: list[str] = Field(default_factory=list)
+    applies_next_pass: list[str] = Field(default_factory=list)
+    # Seconds within which every process re-reads the entry.
+    effective_within_s: int
 
 
 class CodeRepoSetAccessInput(BaseModel):

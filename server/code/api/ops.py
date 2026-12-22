@@ -97,6 +97,8 @@ from server.code.api.models_repos import (
     CodeRepoSetSourceOutput,
     CodeReposInput,
     CodeReposOutput,
+    CodeRepoUpdateInput,
+    CodeRepoUpdateOutput,
 )
 from server.code.api.models_review import (
     CodePrCheckInput,
@@ -198,9 +200,11 @@ from server.code.app.repo_admin import (
     handle_code_repo_set_documents,
     handle_code_repo_set_pr_decisions,
     handle_code_repo_set_source,
+    handle_code_repo_update,
     repo_add_audit_subject,
     repo_remove_all_audit_subject,
     repo_set_access_audit_subject,
+    repo_update_audit_subject,
 )
 from server.code.app.repos import handle_code_repos
 from server.code.app.review_brief import handle_code_review_brief
@@ -670,6 +674,19 @@ OPERATIONS: list[Operation] = [
         idempotent=False,
         required_role=Role.ADMIN,
         audit=True,
+    ),
+    Operation(
+        name="code.repo.update",
+        input_model=CodeRepoUpdateInput,
+        output_model=CodeRepoUpdateOutput,
+        handler=handle_code_repo_update,
+        # A token rotation reads the remote once; the write is one claimed row read and one
+        # row write, then a forced registry refresh
+        idempotent=True,
+        required_role=Role.ADMIN,
+        audit=True,
+        audit_subject=repo_update_audit_subject,
+        maturity="experimental",
     ),
     Operation(
         name="code.repo.remove",

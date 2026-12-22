@@ -743,6 +743,7 @@ def _written() -> dict[tuple[str, str], Collection[str | int]]:
             inheritance.YES,
             inheritance.UNDECIDED,
         ),
+        ("loom.code_repos", "org_readable"): (0, 1),
         ("loom.namespace_invites", "state"): (
             invite.state,
             invite.accepted("user:cy").state,
