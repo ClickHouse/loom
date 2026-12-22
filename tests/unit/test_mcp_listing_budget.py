@@ -19,6 +19,7 @@ from server.operations.toolsets import (
     _MCP_ATOMIC_OPS,
     _MCP_CODE_CORE_OPS,
     _MCP_CODING_OPS,
+    _MCP_CONTEXT_OPS,
     _MCP_CORE_OPS,
     _MCP_HIDDEN_OPS,
 )
@@ -201,6 +202,11 @@ _TOOLSETS = [
     ("all", False),
     ("all", True),
     ("coding+tracker", False),
+    ("context", False),
+    ("context", True),
+    ("core+context", False),
+    ("core+context", True),
+    ("coding+context", False),
 ]
 
 
@@ -265,7 +271,7 @@ def test_adding_a_source_leaves_every_listing_byte_identical(
 
 
 # The modules that render a tool listing.
-_LISTING_MODULES = ("mcp_tools", "mcp_descriptions", "mcp_config", "mcp_primer")
+_LISTING_MODULES = ("mcp_tools", "mcp_context", "mcp_descriptions", "mcp_config", "mcp_primer")
 
 
 def test_no_listing_module_reads_the_catalogue():
@@ -746,6 +752,9 @@ def test_roster_sizes_derive_from_the_registry():
     # The coding tier carries the code tools regardless of the flag
     assert len(_listing("coding", False)) == len(_MCP_CODING_OPS | _MCP_CODE_CORE_OPS) + synthetic
     assert len(_listing("coding", True)) == len(_MCP_CODING_OPS | _MCP_CODE_CORE_OPS) + synthetic
+    # `context` lists its ops and `loom_op`, with no code tools and no `loom_activate`:
+    # search.query is `loom_search`.
+    assert len(_listing("context", True)) == len(_MCP_CONTEXT_OPS) + 1
     # `all` lists the stable surface plus every curated-tier op.
     visible_all = [
         op
@@ -776,11 +785,59 @@ CODING_CEILING_END = 10_504
 COMPACT_CEILING_END = 4_052
 CODING_CEILING = 10_500
 COMPACT_CEILING = 4_034
+CORE_CEILING = 5_300
+CORE_CODE_CEILING = 8_769
+
+# The `context` listing: `loom_search` and `loom_fetch`, each with its fixed set of options,
+# and `loom_op`. It may reach 3,500 tokens, with `loom_search` at most 1,600, `loom_fetch`
+# 650 and `loom_op` 350, and keeps 900 of them for a third typed read tool, so its working
+# ceiling stays at or under 2,600 until that tool is listed. On a connection that joins it
+# to another roster, `loom_search` carries the union of both schemas, at most 1,800, and
+# the listing may reach its parent's ceiling less the parent's own `loom_search` and
+# `loom_op` (1,242 and 223 tokens on core, 877 and 216 on coding), plus the whole context
+# listing and 200 for the union.
+CONTEXT_CEILING_END = 3_500
+CONTEXT_SEARCH_END = 1_600
+CONTEXT_FETCH_END = 650
+CONTEXT_QUERY_END = 900
+CONTEXT_OP_END = 350
+UNION_SEARCH_END = 1_800
+CORE_CONTEXT_END = CORE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
+CORE_CODE_CONTEXT_END = CORE_CODE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
+CODING_CONTEXT_END = CODING_CEILING_END - 877 - 216 + CONTEXT_CEILING_END + 200
+CONTEXT_CEILING = 2_210
+CORE_CONTEXT_CEILING = 6_340
+CORE_CODE_CONTEXT_CEILING = 9_810
+CODING_CONTEXT_CEILING = 11_790
 
 
 def test_the_working_ceilings_stay_within_the_end_state():
     assert CODING_CEILING <= CODING_CEILING_END
     assert COMPACT_CEILING <= COMPACT_CEILING_END
+    assert CONTEXT_CEILING <= CONTEXT_CEILING_END - CONTEXT_QUERY_END
+    assert CORE_CONTEXT_CEILING <= CORE_CONTEXT_END
+    assert CORE_CODE_CONTEXT_CEILING <= CORE_CODE_CONTEXT_END
+    assert CODING_CONTEXT_CEILING <= CODING_CONTEXT_END
+
+
+@pytest.mark.parametrize(
+    ("toolset", "code", "ceiling"),
+    [
+        ("context", False, CONTEXT_CEILING),
+        ("context", True, CONTEXT_CEILING),
+        ("core+context", False, CORE_CONTEXT_CEILING),
+        ("core+context", True, CORE_CODE_CONTEXT_CEILING),
+        ("coding+context", False, CODING_CONTEXT_CEILING),
+    ],
+)
+def test_a_listing_with_context_stays_within_its_budget(toolset: str, code: bool, ceiling: int):
+    """The whole listing, and each tool `context` brings to it."""
+    tools = {t["name"]: t for t in _listing(toolset, code)}
+    assert _tok({"tools": list(tools.values())}) <= ceiling
+    search_end = CONTEXT_SEARCH_END if toolset == "context" else UNION_SEARCH_END
+    assert _tok(tools["loom_search"]) <= search_end
+    assert _tok(tools["loom_fetch"]) <= CONTEXT_FETCH_END
+    assert _tok(tools["loom_op"]) <= CONTEXT_OP_END
 
 
 def test_listing_budget_chars_over_four():
@@ -852,7 +909,7 @@ def test_listing_budget_chars_over_four():
     # listing and 110 on the atomic one): an agent asks for less of each hit, so more hits
     # fit its reply budget. The coding listing, at its end-state ceiling, and the tasks
     # listing, at its own, leave them out.
-    assert _tok({"tools": _listing("core", True)}) <= 8_769
+    assert _tok({"tools": _listing("core", True)}) <= CORE_CODE_CEILING
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
@@ -860,7 +917,7 @@ def test_listing_budget_chars_over_four():
     # tokens each where listed): a capped reply with its note must reach the model inline.
     # `vocabulary` among `loom_context_pack`'s `only_sections` (4 tokens here).
     # `knowledge.cut.next` in `loom_search`'s paging rule (6 tokens).
-    assert _tok({"tools": _listing("core", False)}) <= 5_300
+    assert _tok({"tools": _listing("core", False)}) <= CORE_CEILING
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
     # (82 tokens).

@@ -117,7 +117,7 @@ export class LoomMemoryRetriever extends BaseRetriever {
     this.body = {
       ...opts.scope,
       top_k: this.k,
-      // Unpinned, a large top_k serves excerpts (above 15 by default) and drops each hit's explanation.
+      // Pinned: the stored clip with no ranking terms, whatever the namespace's search defaults, and from a server a release behind too.
       bodies: "full",
       explain: false,
       ...(opts.searchTags?.length ? { tags: [...opts.searchTags] } : {}),

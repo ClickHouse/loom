@@ -1220,11 +1220,10 @@ class RemovalMark(NamedTuple):
     done: bool  # the link repair left the source holding no item
 
 
-def removal_mark(detail: str, source_id: str) -> RemovalMark | None:
-    """The mark in the stored sync state `detail` that `knowledge.source.remove` retired
-    the source `source_id` (`REMOVAL_MARK`); None when it names no removal, another
-    source's, or a time it cannot read."""
-    mark = json_object(detail).get(REMOVAL_MARK)
+def removal_mark(mark: object, source_id: str) -> RemovalMark | None:
+    """The mark `mark`, a sync state's `REMOVAL_MARK` member, that `knowledge.source.remove`
+    retired the source `source_id`; None when it names no removal, another source's, or
+    a time it cannot read."""
     if not isinstance(mark, dict) or mark.get("source_id") != source_id:
         return None
     try:

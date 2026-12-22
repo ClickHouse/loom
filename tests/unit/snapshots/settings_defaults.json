@@ -1154,7 +1154,6 @@
  "memory_search_entity_boost_max_pairs": 400,
  "memory_search_entity_boost_top_entities": 20,
  "memory_search_entity_summaries_top_n": 5,
- "memory_search_excerpt_bodies_k": 15,
  "memory_search_excerpt_chars": 200,
  "memory_search_fact_codes_fetch_multiplier": 3.0,
  "memory_search_fact_codes_first": "auto",

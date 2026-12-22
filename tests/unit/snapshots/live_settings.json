@@ -436,7 +436,6 @@
  "memory_search_entity_boost_max_pairs",
  "memory_search_entity_boost_top_entities",
  "memory_search_entity_summaries_top_n",
- "memory_search_excerpt_bodies_k",
  "memory_search_excerpt_chars",
  "memory_search_fact_codes_fetch_multiplier",
  "memory_search_fact_codes_first",

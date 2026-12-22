@@ -4148,7 +4148,8 @@ class McpSettings(BaseModel):
     # server/operations/toolsets.py plus loom_search, loom_activate and loom_op (none on
     # "assistant", nor where "coding" lists the code tools alone); on every toolset but
     # "assistant" this is visibility only and every op stays callable by name over MCP and
-    # /v1/*, except that loom_op on "readonly" routes read ops only.
+    # /v1/*, except that loom_op on "readonly" and "context" routes read ops only, and
+    # "context" refuses a direct call of any other op too.
     #   "core"      — (default) _MCP_CORE_OPS (+ _MCP_CODE_CORE_OPS when
     #                 mcp_code_tools is on).
     #   "coding"    — _MCP_CODING_OPS + _MCP_CODE_CORE_OPS; the plugin selects it
@@ -4160,6 +4161,10 @@ class McpSettings(BaseModel):
     #                 policy-shaped descriptions.
     #   "readonly"  — the "all" listing without the tools whose readOnlyHint is false;
     #                 loom_op routes read ops only.
+    #   "context"   — the typed read tools loom_search and loom_fetch, each with its fixed
+    #                 set of options, and loom_op, which routes read ops only. It joins
+    #                 any curated roster: "core+context" and "coding+context" keep their
+    #                 other part's tools and route writes by role.
     #   "assistant" — MCP_ASSISTANT_OPS only, and only those are callable on a connection
     #                 that resolves to it. Not a server-wide read-only switch: a request
     #                 naming another toolset gets it, and the token is the boundary.
@@ -5568,15 +5573,9 @@ class MemorySearchSettings(BaseModel):
     # spelling roll-up by key for a whole-namespace caller, of the caller's own rows
     # for a narrowed one; fail-open. 0 = off.
     memory_search_query_spelling_max_words: Annotated[int, LIVE] = Field(default=6, ge=0)
-    # Body length (chars) for bodies="excerpt" (the MCP search default); a decision or
-    # constraint row keeps its stored excerpt.
+    # Body length (chars) for bodies="excerpt"; a decision or constraint row keeps its
+    # stored excerpt.
     memory_search_excerpt_chars: Annotated[int, LIVE] = Field(default=200, ge=1)
-    # Above this top_k a search that pinned no `bodies` serves excerpts, and
-    # per-hit explanation / score_components ride only under `explain: true`.
-    # Keys, order and scores are unchanged. 0 = never. Deprecated: the next minor
-    # release removes this setting; a search that pins no `bodies` then serves the
-    # write-time clip at every `top_k`, and an unset `explain` is off at every `top_k`.
-    memory_search_excerpt_bodies_k: Annotated[int, LIVE] = 15
     # Seconds loom_search's read of the scoped repository's decisions may take; a slower
     # read adds nothing and the memory section serves the home search alone.
     memory_repo_decisions_timeout_s: Annotated[float, LIVE] = Field(default=1.5, gt=0)

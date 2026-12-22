@@ -23607,7 +23607,8 @@ type SearchInput struct {
 	Kinds             *[]string          `json:"kinds,omitempty"`
 	Order             Optional[string]   `json:"order,omitempty"`
 	Recipe            *string            `json:"recipe,omitempty"`
-	Bodies            *string            `json:"bodies,omitempty"`
+	Bodies            Optional[string]   `json:"bodies,omitempty"`
+	BodyBudgetTokens  Optional[int64]    `json:"body_budget_tokens,omitempty"`
 	Explain           *bool              `json:"explain,omitempty"`
 	Live              *bool              `json:"live,omitempty"`
 	LiveDeadlineMs    Optional[int64]    `json:"live_deadline_ms,omitempty"`

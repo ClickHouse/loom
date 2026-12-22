@@ -22942,7 +22942,8 @@ export interface SearchQueryInput {
   kinds?: string[];
   order?: "relevance" | "recent" | null;
   recipe?: "" | "fast" | "balanced" | "quality" | "verbatim" | "code" | "temporal" | "graph";
-  bodies?: "full" | "excerpt" | "none" | "unit";
+  bodies?: "full" | "excerpt" | "none" | "unit" | null;
+  body_budget_tokens?: number | null;
   explain?: boolean;
   live?: boolean;
   live_deadline_ms?: number | null;

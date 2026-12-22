@@ -468,6 +468,10 @@ def test_loom_search_text_appends_why_only_under_explain() -> None:
     ]
     plain = "\n".join(mcp_tools._memory_section_lines({}, hits, top_k=5))
     assert "why" not in plain
+    # A hit that carries its explanation, as a page of a call that sent `explain: true`
+    # does, prints none on a call without it.
+    explained = [{**hits[0], "explanation": "key_match"}]
+    assert "key_match" not in "\n".join(mcp_tools._memory_section_lines({}, explained, top_k=5))
     text = "\n".join(mcp_tools._memory_section_lines({}, hits, top_k=5, explain=True))
     assert "[user_hobby] (ns=ns) hiking [why: key_match+0.25]" in text
     assert "[user_pet] (ns=ns) dog" in text and "user_pet] (ns=ns) dog [why" not in text
