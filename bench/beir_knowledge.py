@@ -69,6 +69,7 @@ import math
 import os
 import sys
 import zipfile
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -84,7 +85,6 @@ from bench.bench_namespaces import (
 )
 from bench.knowledge_retrieval import (
     OPS,
-    QUERY_RERANK_SETTING,
     Op,
     check_arm_reranked,
     check_corpus,
@@ -99,6 +99,7 @@ from bench.knowledge_retrieval import (
     settings_to_record,
 )
 from bench.quality import run_metadata
+from bench.retrieval_gate import QUERY_RERANK_SETTING
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.domain.discussion import discussion_kind
 
@@ -265,7 +266,8 @@ def search(
     """The report of `params` over `queries`, judged by `qrels`; `rerank_default` as in
     `knowledge_retrieval.search`."""
     rows = []
-    reranked = lexical_fired = literal_ran = 0
+    lexical_fired = literal_ran = 0
+    rerankers: Counter[str] = Counter()  # answers by the reranker they name
     sent = sent_params(op, params)
     # Each document scores once already; `search.query` keeps its default, as an agent gets it.
     fixed = {"collapse_sections": False} if op == "knowledge.search" else {}
@@ -280,7 +282,8 @@ def search(
             "top_k": DEPTH,
         }
         found = search_hits(post, op, body)
-        reranked += found.reranked
+        if found.reranked_by:
+            rerankers[found.reranked_by] += 1
         lexical_fired += any(h.get("lexical_score", 0) > 0 for h in found.hits)
         literal_ran += found.literal_ran
         ranked = ranked_docs(found.hits, qid)
@@ -291,13 +294,13 @@ def search(
     mode = params.get("search_mode", KnowledgeSearchInput.model_fields["search_mode"].default)
     if mode != "semantic" and not lexical_fired:
         raise SystemExit("the lexical leg never fired: the arm ran as semantic")
-    check_arm_reranked(sent, reranked, rerank_default)
+    check_arm_reranked(sent, rerankers, rerank_default)
     keys = rows[0]["metrics"]
     means = {k: round(sum(r["metrics"][k] for r in rows) / len(rows), 4) for k in keys}
     return {
         "params": sent,  # as sent
         "metrics": means,
-        "reranked": reranked,
+        "reranked": rerankers.total(),
         "lexical_fired": lexical_fired,
         "literal_ran": literal_ran,
         "queries": rows,

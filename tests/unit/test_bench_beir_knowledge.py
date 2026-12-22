@@ -310,8 +310,9 @@ def test_a_search_query_arm_is_held_to_its_named_reranker() -> None:
 
 def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_default() -> None:
     """Fails when a `search.query` arm that leaves `rerank` out writes a report though no
-    answer names the default reranker the run recorded: the default did not run. An unset
-    default names none, which an answer with no reranker meets."""
+    answer names the default reranker the run recorded, or an answer names another: the
+    default did not run. An unset default names none, which an answer with no reranker
+    meets."""
     hits = [{"source_uri": "beir:d1", "lexical_score": 1.0}]
     leg = {"leg": "knowledge", "state": "searched", "literal": "none"}
     answer = {"knowledge": {"results": hits}, "coverage": {"legs": [leg]}}
@@ -321,6 +322,18 @@ def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_defau
     ):
         bk.search(
             lambda p, b: answer,
+            "o",
+            "beir-x",
+            queries,
+            qrels,
+            {},
+            "search.query",
+            rerank_default="builtin:openai",
+        )
+    other = {**answer, "knowledge": {"results": hits, "reranked_by": "builtin:cohere"}}
+    with pytest.raises(SystemExit, match="names 'builtin:openai': another reranker ran$"):
+        bk.search(
+            lambda p, b: other,
             "o",
             "beir-x",
             queries,

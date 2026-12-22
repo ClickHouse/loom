@@ -116,12 +116,19 @@ def arm_values(
     return baseline.get(part, {}).get(arm), treatment.get(part, {}).get(arm)
 
 
+def served_default_reranker(value: str) -> str:
+    """The reranker a recorded default (`QUERY_RERANK_SETTING`) names as the server serves
+    it: stripped, and `none` when empty."""
+    return value.strip() or "none"
+
+
 def _as_served(value: Any, arm: str | None = None) -> Any:
     """A knob's or a recorded setting's value with a string stripped, as the server strips
-    `rerank` and `knowledge_search_rerank_default`; an empty default reranker (`arm`
-    `QUERY_RERANK_SETTING`) is `none`, as the server serves it."""
-    served = value.strip() if isinstance(value, str) else value
-    return "none" if arm == QUERY_RERANK_SETTING and served == "" else served
+    `rerank` and `knowledge_search_rerank_default`; a default reranker (`arm`
+    `QUERY_RERANK_SETTING`) as `served_default_reranker` reads it."""
+    if not isinstance(value, str):
+        return value
+    return served_default_reranker(value) if arm == QUERY_RERANK_SETTING else value.strip()
 
 
 def _sides(baseline: bool, treatment: bool) -> str:

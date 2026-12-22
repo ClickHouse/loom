@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections import Counter
 
 import pytest
 
@@ -343,23 +344,33 @@ def test_the_corpus_check_returns_the_chunk_count_the_run_measured() -> None:
 
 
 @pytest.mark.parametrize(
-    ("rerank", "reranked", "fails"),
+    ("rerank", "rerankers", "why"),
     [
-        ("none", 0, False),
-        ("none", 3, True),
-        ("builtin:openai", 0, True),
-        ("builtin:openai", 1, False),
+        ("none", {}, None),
+        ("none", {"builtin:openai": 3}, "^3 answers name a reranker, though the arm names none$"),
+        ("builtin:openai", {}, "names 'builtin:openai': it did not run$"),
+        ("builtin:openai", {"builtin:openai": 1}, None),
+        (
+            "builtin:openai",
+            {"builtin:openai": 2, "builtin:cohere": 1},
+            r"^answers name \['builtin:cohere'\], though the arm names 'builtin:openai':"
+            " another reranker ran$",
+        ),
     ],
-    ids=["baseline", "baseline-reranked", "rerank-never-ran", "rerank-ran"],
+    ids=["baseline", "baseline-reranked", "rerank-never-ran", "rerank-ran", "another-ran"],
 )
-def test_an_arm_whose_reranker_did_not_run_as_it_says_fails(rerank, reranked, fails) -> None:
+def test_an_arm_whose_reranker_did_not_run_as_it_says_fails(
+    rerank: str, rerankers: dict[str, int], why: str | None
+) -> None:
+    """Fails when an arm passes though its answers name no reranker under a named one, one
+    under `none`, or another reranker than the one it names."""
     from bench.knowledge_retrieval import check_reranked
 
-    if fails:
-        with pytest.raises(SystemExit):
-            check_reranked(rerank, reranked)
+    if why:
+        with pytest.raises(SystemExit, match=why):
+            check_reranked(rerank, Counter(rerankers))
     else:
-        check_reranked(rerank, reranked)
+        check_reranked(rerank, Counter(rerankers))
 
 
 def test_an_arm_that_leaves_rerank_out_pins_none() -> None:
@@ -520,6 +531,11 @@ def test_a_search_query_arm_that_names_a_reranker_is_held_to_it(
         ),
         ("", "builtin:openai", "knowledge_search_rerank_default names none"),
         ("none ", "builtin:openai", "knowledge_search_rerank_default names none"),
+        (
+            "builtin:openai",
+            "builtin:cohere",
+            "knowledge_search_rerank_default names 'builtin:openai': another reranker ran",
+        ),
     ],
     ids=[
         "default-ran",
@@ -530,6 +546,7 @@ def test_a_search_query_arm_that_names_a_reranker_is_held_to_it(
         "default-skipped",
         "unset-reranked",
         "padded-none-reranked",
+        "another-ran",
     ],
 )
 def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_default(
@@ -538,7 +555,8 @@ def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_defau
     """Fails when a `search.query` arm that leaves `rerank` out writes a report though its
     answers disagree with the default reranker the run recorded: a default the server
     refused, or skipped on a read that may call no model, ran as no reranker, so an arm
-    of `knowledge_search_rerank_default` would compare two runs of none."""
+    of `knowledge_search_rerank_default` would compare two runs of none; an answer
+    naming another reranker ran at another default."""
     queries = [
         {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
     ]
@@ -557,15 +575,37 @@ def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_defau
     assert run()["reranked"] == int(bool(reranked_by))
 
 
+def test_a_search_query_run_whose_answers_name_two_rerankers_fails() -> None:
+    """Fails when a `search.query` run passes though one answer names the recorded default
+    reranker and another the previous one, as a replica answers that has not yet read the
+    change: the gate would judge a mixed run as the recorded default's arm."""
+    queries = [
+        {"id": i, "query": i, "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
+        for i in ("a", "b")
+    ]
+    hit = {"source_uri": "a.md", "content": "y", "similarity": 0.5, "lexical_score": 1.0}
+    by_query = {"a": "builtin:openai", "b": "builtin:cohere"}
+
+    def post(path: str, body: dict) -> dict:
+        return {"knowledge": {"results": [hit], "reranked_by": by_query[body["query"]]}}
+
+    with pytest.raises(
+        SystemExit,
+        match=r"^answers name \['builtin:cohere'\], though knowledge_search_rerank_default"
+        " names 'builtin:openai': another reranker ran$",
+    ):
+        search(post, "o", "n", queries, {}, "search.query", rerank_default="builtin:openai")
+
+
 @pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
 def test_an_answer_that_served_a_sent_field_otherwise_fails_the_run(op: Op) -> None:
     """Fails when an arm writes a report though the answer's `applied` says the server
     served a field the arm sent otherwise: `rewrite: "on"` on a deployment that turned the
     leg off ran as the baseline. On `search.query` the knowledge section's entries come in
-    the top-level `applied`. An entry for a field the arm did not send is the op's own and
-    passes: the archived down-rank factor every `knowledge.search` names under its default
-    `lifecycle`, or `literal`, whose default on `search.query` is `auto`, served off under
-    one search mode."""
+    the top-level `applied`. An entry for a field the arm did not send passes: on
+    `search.query`, `literal`, whose default there is `auto`, served off under one search
+    mode; on `knowledge.search`, where no field the harness leaves out draws an entry, a
+    `lifecycle` entry, which names its factor even when served as asked."""
     queries = [
         {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
     ]
