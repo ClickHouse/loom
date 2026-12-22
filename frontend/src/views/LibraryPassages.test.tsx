@@ -1657,6 +1657,39 @@ describe("LibraryPassages: whole identifier, sources, dates and evidence", () =>
     expect(navigationHref("knowledge")).toContain("passage_source=wiki");
   });
 
+  // Fails when a search at a record time, which refuses a source and the creation date,
+  // sends either or offers its control, or when the address loses them for the present.
+  it("at a record time the row offers neither Source nor Dates by and sends neither", async () => {
+    history.replaceState(null, "", "/?passage_from=2026-03-01&passage_source=wiki&passage_date=created");
+    vi.mocked(listKnowledgeSources).mockResolvedValue(sourcesListed("wiki"));
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: [HIT],
+      coverage: {
+        clock: "record",
+        known_as_of: "2026-01-01T00:00:00Z",
+        namespace: "docs",
+        complete: true,
+        gaps: [],
+        summary: "",
+      },
+    });
+    const props = { identity, navEnabled: true, onHitsShown: vi.fn(), onOpen: vi.fn() };
+    const { rerender } = render(<LibraryPassages {...props} knownAsOf="2026-01-01T00:00:00Z" />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Passage to find"), "events");
+    await user.click(screen.getByRole("button", { name: "Find" }));
+    await screen.findByRole("list", { name: "Passages found" });
+    expect(sentFields()).toEqual({ since: dayBound("2026-03-01") });
+    expect(within(filterRow()).queryByRole("radiogroup", { name: "Dates by" })).toBeNull();
+    expect(within(filterRow()).queryByRole("group", { name: "Source" })).toBeNull();
+    expect(listKnowledgeSources).not.toHaveBeenCalled();
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT] });
+    rerender(<LibraryPassages {...props} />);
+    await waitFor(() =>
+      expect(sentFields()).toEqual({ since: dayBound("2026-03-01"), sources: ["wiki"], date: "created" }),
+    );
+  });
+
   // Fails when Whole identifier is sent without the text it applies to, or its hits are not
   // the answer's.
   it("Exact text with Whole identifier sends contains_whole and lists the answer's hits", async () => {
@@ -1805,14 +1838,15 @@ describe("LibraryPassages: whole identifier, sources, dates and evidence", () =>
     expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
   });
 
-  // Fails when the server's sentence is shown for a complete answer, or missing or shown
-  // twice for one that is not.
+  // Fails when the server's sentence is shown for a complete answer, or missing, shown
+  // twice or above the passages for one that is not.
   it("says the coverage sentence once for an answer that is not complete, and none for one that is", async () => {
     const cut = "The words leg was cut off: more passages may match.";
     answers({ results: [HIT], coverage: { complete: false, summary: BEHIND } });
     const { user } = await openAndFind("events");
-    await screen.findByRole("list", { name: "Passages found" });
+    const list = await screen.findByRole("list", { name: "Passages found" });
     expect(screen.getAllByText(BEHIND)).toHaveLength(1);
+    expect(list.compareDocumentPosition(screen.getByText(BEHIND)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     answers({ results: [HIT], coverage: { complete: false, summary: cut } });
     await user.click(screen.getByRole("button", { name: "Find" }));
     expect(await screen.findByText(cut)).toBeVisible();

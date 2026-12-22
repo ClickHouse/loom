@@ -155,7 +155,8 @@ export function usePassageFilters(): {
 /** What a search sends for the row: the days as instants and, with a day set, the date
  *  they compare; the tags when every one is asked for; the folder as typed without the
  *  spaces around it; the sources; the mode, the order, every word and the exact text, whole
- *  only with a text. A search at a record time is not ordered by date (`pastTime`). */
+ *  only with a text. A search at a record time (`pastTime`) is not ordered by date, filtered
+ *  by source or dated by creation: it refuses all three. */
 export function passageFiltersSent(state: PassageFilterState, tags: string[], pastTime: boolean): PassageFilters {
   const since = dayBound(state.from);
   const until = dayBound(state.to, true);
@@ -163,7 +164,7 @@ export function passageFiltersSent(state: PassageFilterState, tags: string[], pa
     since,
     until,
     // The date compared narrows nothing without a day.
-    created: state.created && !!(since || until),
+    created: state.created && !!(since || until) && !pastTime,
     tagsEvery: state.allTags ? tags : [],
     words: state.words,
     recent: state.recent && !pastTime,
@@ -171,7 +172,7 @@ export function passageFiltersSent(state: PassageFilterState, tags: string[], pa
     contains: state.exact,
     whole: state.whole && !!state.exact,
     folder: state.folder.trim(),
-    sources: state.sources,
+    sources: pastTime ? [] : state.sources,
   };
 }
 
@@ -299,7 +300,8 @@ export const PassageFilterRow = memo(function PassageFilterRow({
   set: (patch: Partial<PassageFilterState>) => void;
   /** The tags chosen in the Library's list, as its documents store them. */
   tags: string[];
-  /** The search reads at a record time, which takes no order by date. */
+  /** The search reads at a record time, which takes no order by date, source or
+   *  creation date: the row offers none of them. */
   pastTime: boolean;
   /** The server's words for a refusal, under the control its code names. */
   refused: { control: RefusedSearchControl; text: string } | null;
@@ -319,13 +321,15 @@ export const PassageFilterRow = memo(function PassageFilterRow({
         onChange={set}
         error={refused?.control === "range" ? refused.text : null}
       />
-      <ChoiceGroup
-        label="Dates by"
-        inline
-        value={state.created ? "created" : "modified"}
-        onChange={(basis) => set({ created: basis === "created" })}
-        options={DATES_BY}
-      />
+      {!pastTime && (
+        <ChoiceGroup
+          label="Dates by"
+          inline
+          value={state.created ? "created" : "modified"}
+          onChange={(basis) => set({ created: basis === "created" })}
+          options={DATES_BY}
+        />
+      )}
       <div className="flex min-w-0 items-center gap-2">
         <Switch
           label="All of these tags"
@@ -399,7 +403,7 @@ export const PassageFilterRow = memo(function PassageFilterRow({
           </p>
         )}
       </div>
-      <SourcePicker place={place} picked={state.sources} onChange={(sources) => set({ sources })} />
+      {!pastTime && <SourcePicker place={place} picked={state.sources} onChange={(sources) => set({ sources })} />}
     </fieldset>
   );
 });

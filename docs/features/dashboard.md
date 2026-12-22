@@ -901,7 +901,8 @@ Under the query the panel has one row of filters, each a field of `knowledge.sea
   a tag; while it is off the search reads every document, whatever the tag filter.
 - **Dates by** is **Modified**, the date at the source, else the upload time, or
   **Created**, when each document was created at its source (`date: "created"`, sent
-  with a day set), which leaves out a document whose source does not say.
+  with a day set), which leaves out a document whose source does not say. It is not
+  offered for a search at a record time, which compares the last change.
 - **Folder** keeps the documents whose address starts with the text typed
   (`uri_prefix`).
 - **Match** is **Meaning and words** or **Words** (`search_mode: "lexical"`). **Order** is
@@ -913,15 +914,17 @@ Under the query the panel has one row of filters, each a field of `knowledge.sea
   (`contains_whole`): `x-ab-12` but not `x-ab-123`. It is sent only with an exact text,
   and says so while the field is empty.
 - **Source** keeps the documents of the sources ticked (`sources`), from the sources of
-  the place shown, read again when the place changes.
+  the place shown, read again when the place changes. It is not offered for a search at a
+  record time.
 
 A change to the row searches the query on screen again from its first page, and the row
 is in the page's address (`passage_from`, `passage_to`, `passage_date`, `passage_tags`,
 `passage_folder`, `passage_source`, `passage_mode`, `passage_order`, `passage_match`,
-`passage_text`, `passage_whole`), so a reload and a copied link keep it. An answer whose
-coverage is not complete, a source behind or a count withheld, shows the server's
-sentence for it under the count, and a search that lists no passage then shows its count
-of none.
+`passage_text`, `passage_whole`), so a reload and a copied link keep it. A search at a
+record time leaves the order, sources and creation date there unsent, and they apply
+again once the time is cleared. An answer whose coverage is not complete, a source
+behind or a count withheld, shows the server's sentence for it under the passages, and
+a search that lists no passage then shows its count of none.
 The states of a filtered search:
 
 - **Loading.** The passages on screen stay, dimmed, and the row's controls stay

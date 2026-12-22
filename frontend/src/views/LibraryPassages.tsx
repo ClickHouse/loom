@@ -8,7 +8,7 @@
  * "Report missing knowledge…", with passages or with none: the report names that response
  * and the documents it served, in the one place searched. An answer that left something
  * out lists the server's notes under the count and never reads as matching nothing; one
- * whose coverage is not complete says why in the server's sentence. Each hit says when its
+ * whose coverage is not complete says why under the passages, in the server's sentence. Each hit says when its
  * item was created at its source, where a copy was synced from and its source's grade. With
  * connected sources picked ("Live sources"), the same call searches them now: their hits
  * and one line per source show under the passages, and nothing of them is stored, on the
@@ -827,8 +827,6 @@ export function LibraryPassages({
           )}
         </div>
         <DegradedNotes notes={answer?.degraded ?? []} />
-        {/* At a record time the time control shows the block. */}
-        {!knownAsOf && !asked.stale && <CoverageNote coverage={answer?.coverage} />}
         {shown && list}
         {more && hits && (
           <BusyButton
@@ -844,6 +842,8 @@ export function LibraryPassages({
             Show more
           </BusyButton>
         )}
+        {/* Under the passages. At a record time the time control shows the block. */}
+        {!knownAsOf && !asked.stale && <CoverageNote coverage={answer?.coverage} />}
         {answer?.live !== undefined && <LiveSourceResults live={answer.live} placeLabel={placeLabel} />}
       </div>
     </section>

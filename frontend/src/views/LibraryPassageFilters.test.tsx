@@ -103,9 +103,10 @@ describe("passageFiltersSent", () => {
     sources: [],
   };
 
-  // Fails when Whole identifier or the creation date is sent where it narrows nothing, or
-  // the order is dropped in a mode.
-  it("sends Whole with a text, Created with a day, and the order in both modes but at a record time", () => {
+  // Fails when Whole identifier or the creation date is sent where it narrows nothing, the
+  // order is dropped in a mode, or a search at a record time, which refuses them, is sent
+  // the order, a source or the creation date.
+  it("sends Whole with a text, Created with a day, and the order and sources but at a record time", () => {
     expect(passageFiltersSent({ ...row, whole: true }, [], false).whole).toBe(false);
     expect(passageFiltersSent({ ...row, whole: true, exact: "x-ab-12" }, [], false).whole).toBe(true);
     expect(passageFiltersSent({ ...row, created: true }, [], false).created).toBe(false);
@@ -117,5 +118,10 @@ describe("passageFiltersSent", () => {
     expect(passageFiltersSent({ ...row, recent: true, words: true }, [], false).recent).toBe(true);
     expect(passageFiltersSent({ ...row, recent: true }, [], true).recent).toBe(false);
     expect(passageFiltersSent({ ...row, sources: ["wiki"] }, [], false).sources).toEqual(["wiki"]);
+    expect(passageFiltersSent({ ...row, sources: ["wiki"] }, [], true).sources).toEqual([]);
+    expect(passageFiltersSent({ ...row, created: true, from: "2026-03-01" }, [], true)).toMatchObject({
+      created: false,
+      since: dayBound("2026-03-01"),
+    });
   });
 });

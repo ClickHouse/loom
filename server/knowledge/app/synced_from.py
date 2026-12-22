@@ -357,7 +357,8 @@ async def of_document(
     parsed metadata: what `fill` sets on a search hit of it, by the same rules from the
     same sync state, so the hit and the read of its document name the same origin. None
     for a document no source wrote, which reads nothing."""
-    # `fill` reads a hit's address, tags and class alone; the rest are placeholders.
+    # `fill` reads a hit's namespace, address, stored address, tags and class alone; the
+    # rest are placeholders. tests/unit/test_knowledge_get_evidence.py holds it to that.
     hit = _SearchHit(
         source_uri=source_uri,
         chunk_idx=0,
