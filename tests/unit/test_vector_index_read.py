@@ -363,17 +363,22 @@ _NOT_A_FILTER = {
     "avgdl",
     "recent",
     "after",
+    "list_all",  # a listing ordered by date: the lexical leg's scan, which reads no index
     "brute_force",
     "rows_after_fusion",  # when the lexical leg's rows are read; the vector leg reads its own
     "include_hidden",  # widens the scope past what an index holds: scanned, as a filter is
     "literals",  # the literal leg's terms: that leg is a scan of its own, the others read none
     "literal_leg",  # marks the literal leg's scan, which reads no vector index
+    "rewrite_vec",  # the rewrite leg's vector: its statement ranks by it, as by `query_vec`
+    "measured_from",  # the rewrite leg's statement measures a column from it, keeps every row
 }
 _FILTERS: dict[str, Any] = {
     "tags": ["policy"],
     "exclude_tags": ["draft"],
     "since_seconds": 3600,
     "dated": DateRange(datetime(2020, 1, 1, tzinfo=UTC), None),
+    "created": DateRange(datetime(2020, 1, 1, tzinfo=UTC), None),
+    "source_homes": (("team", "source:wiki"),),
     "uri_prefixes": ["doc://a"],
     "session_ids": ["s-1"],
     "source_classes": ["asserted"],
@@ -684,6 +689,26 @@ async def test_a_deeper_fetch_of_a_namespace_replaces_what_the_first_recorded(
     assert report.vector_index_skipped() == []
 
 
+async def test_the_rewrite_leg_leaves_the_report_to_the_vector_leg(clock: ManualClock) -> None:
+    """The rewrite leg runs beside the vector leg and ranks by another vector, so its
+    read records nothing: when its index read fails and the vector leg's did not, the
+    answer still names the vector leg's method, with no skip and no note, whichever leg
+    ends last."""
+    _hold(_state())
+    ch = _CH(candidates=[_candidate("doc://a", 0.1)], scan=[_scanned("doc://a", 0.4)])
+
+    with vector_index_read.reporting() as report:
+        await hybrid_search(_q(), ch=ch)  # type: ignore[arg-type]
+        ch.candidate_error = TimeoutError("1 s")
+        rewritten = _q(rewrite_vec=[0.25] * WIDTH)
+        (hit,) = await search.rewrite_search(rewritten, ch=ch)  # type: ignore[arg-type]
+
+    assert ch.kinds() == ["candidates", "keyed", "candidates", "scan"]
+    assert ch.calls[2][2]["q"] == [0.25] * WIDTH and hit.source_uri == "doc://a"
+    assert report.vector_methods() == ["hnsw"] and report.vector_index_skipped() == []
+    assert degradations.current() == []
+
+
 async def test_the_fallback_note_stays_out_of_provider_health(clock: ManualClock) -> None:
     """One namespace's index does not mark the deployment: the note is in `degraded`
     and no provider's failures count it."""
@@ -881,15 +906,19 @@ async def test_the_keyed_read_leaves_out_a_withheld_sources_copies(
     [
         {"pairs": frozenset({("docs", "11111111-1111-4111-8111-111111111111")})},
         {"unread": frozenset({"docs"})},
+        # A native source past its deletion bound, and withhold cards that were not read.
+        {"org": ORG, "tagged": frozenset({("docs", "source:wiki")})},
+        {"org": ORG, "unread_native": frozenset({"docs"})},
     ],
 )
 async def test_a_namespace_with_a_withheld_source_is_scanned_as_a_filtered_request_is(
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch, held: dict[str, Any]
 ) -> None:
-    """Fails when a namespace that holds a withheld source, or whose stamps could not be
-    read, is read through its index: the term would cut the graph's page short, so the
-    scan ranks it under the term, the reason is `filtered`, no read of the index is
-    counted as failed, and a namespace beside it with nothing withheld keeps its index."""
+    """Fails when a namespace that holds a withheld source, or whose stamps or withhold
+    cards could not be read, is read through its index: the term would cut the graph's
+    page short, so the scan ranks it under the term, the reason is `filtered`, no read of
+    the index is counted as failed, and a namespace beside it with nothing withheld keeps
+    its index."""
     from server.knowledge.app import copy_freshness
 
     left_out = copy_freshness.Withheld(**held)
@@ -909,6 +938,6 @@ async def test_a_namespace_with_a_withheld_source_is_scanned_as_a_filtered_reque
     assert report.ranked == {"docs": vi.BRUTE_FORCE, "wiki": vi.HNSW}
     assert ch.of("candidates")[1]["idx"] == ["wiki"]
     sql, params, _settings = ch.of("scan")
-    assert "NOT (startsWith(source_uri, {wh_prefix:String}) AND (" in sql
+    assert left_out.sql({}) in sql
     assert params["nss"] == ["docs"]
     assert degradations.current() == [] and len(vector_index_read._skips) == 0

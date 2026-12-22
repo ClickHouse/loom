@@ -66,7 +66,13 @@ PAGES_ITSELF = {
 DECLARED = {
     "search.query": (
         "items",
-        ("memory.results", "knowledge.results", "conversations.results", "tracker.results"),
+        (
+            "memory.results",
+            "knowledge.results",
+            "conversations.results",
+            "tracker.results",
+            "catalog.results",
+        ),
         ("top_k", "sections", "bodies"),
     ),
     "knowledge.search": ("items", ("results",), ("top_k",)),
@@ -144,7 +150,7 @@ def test_a_derived_field_follows_a_part_the_shape_cuts():
         for op in ALL_OPERATIONS
         if op.reply_shape and op.reply_shape.derived
     }
-    assert set(derived) == {"search.query", "memory.search", "knowledge.get"}
+    assert set(derived) == {"search.query", "memory.search", "knowledge.get", "knowledge.search"}
     for name, shape in derived.items():
         for path, fields in shape.derived:
             assert path in shape.paths and fields, name

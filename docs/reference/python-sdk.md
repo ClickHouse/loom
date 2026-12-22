@@ -368,27 +368,42 @@ print(OPS["memory.search"].idempotent, OPS["memory.search"].role)
 
 ### The assistant
 
-`agent.assistant.stream(question, history=..., namespace=...)` asks the Loom assistant
-through `POST /v1/assistant/chat/completions` as the Agent's token, about the Agent's
-namespace unless `namespace` names another. It yields an `AssistantText` for each piece of
-the answer, then one `AssistantAnswer` (`text`, `run_id`, `model`, token usage, and the
-`citations` the server checked, each an `AssistantCitation` with `verified`, `reason` and
-`ref`, and for a verified one the display fields of the item it matched, such as `title`,
-`link`, `date` and `snippet` ([citation fields](../architecture/assistant.md#citation-fields);
-empty from an older server); `.verified` holds the verified ones), and its `support`
+`agent.assistant.stream(question, history=..., namespace=..., answer_chars=...)` asks the
+Loom assistant through `POST /v1/assistant/chat/completions` as the Agent's token, about
+the Agent's namespace unless `namespace` names another. It yields an `AssistantText` for
+each piece of the answer, then one `AssistantAnswer` (`text`, `run_id`, `model`, token
+usage, and the `citations` the server checked, each an `AssistantCitation` with
+`verified`, `reason` and `ref`, and for a verified one the display fields of the item it
+matched, such as `title`, `link`, `date` and `snippet`
+([citation fields](../architecture/assistant.md#citation-fields); empty from an older
+server); `.verified` holds the verified ones), and its `support`
 ([support](../architecture/assistant.md#support): `supported`, `unsupported`, `unchecked`
 or `none`; a value the SDK does not know, or none from an older server, reads as
-`unchecked`), and `steps`: what it read, one `AssistantStep` (`op`, `text`, `ok`) per tool
-call ([steps](../architecture/assistant.md#steps); empty from an older server, and when
-the server could not read the run (a run that made no call has none either)), with
-`steps_cut` when the run held more than 200 ledger rows, so `steps` lists its first ones.
-The live `loom.step` events and `loom.text_done` are skipped. `ask` returns the
-`AssistantAnswer` whole. The generated `client.assistant_ask` op method returns the
-server's output as it is. A refusal raises its typed error before any text, and an `error`
-event after the answer began raises the same way. An answer that began is never resent,
-nor one refused with a 429; a stored login's 401, which comes before the answer starts, is
-sent once more with a fresh token. `read_timeout_s` (300 s) bounds each read, as an answer
-is silent while a tool call runs. `SyncAgent` iterates `stream` blocking.
+`unchecked`), and `steps`: what it did, one `AssistantStep` (`op`, `ok`, `origin`,
+`duration_ms`, `phase`, `label`) per tool call and per step the server took itself, such
+as starting the text ([steps](../architecture/assistant.md#steps); a step with no `label`,
+as an older server sends, is left out; keep those whose `origin` is not `host` for the
+calls alone), with `steps_cut` when `steps` lists only the run's first steps, and what
+its searches covered: `searched`, one entry per distinct set of filters such as
+`"all sources"`, and `coverage`, the union of their coverage blocks as a mapping, or None
+when no search reported one ([what an answer searched](../architecture/assistant.md#what-an-answer-searched);
+`()` and None from an older server), and `completion`, how it ran: an
+`AssistantCompletion` with `cost_usd` (None when unknown, never 0 for unknown),
+`cost_status`, `duration_ms`, `queue_ms`, `usage` (an `AssistantUsage`), `steps`,
+`tool_calls`, `run_id`, `model`, `request_id` and `outcome`
+([how an answer ran](../architecture/assistant.md#how-an-answer-ran); None from an older
+server). `answer_chars` asks for about that many characters, a hint the model is told,
+sent in the body's `loom` object; `ignored_args` names the options the server did not
+read. A server that predates options sends no completion, so with `completion` None they
+may not have been read. The live `loom.step` events, `loom.text_done` and any other
+`loom.*` event, such as one a newer server sends, are skipped, and `loom.done` is read
+into `completion`. `ask` returns the `AssistantAnswer` whole. The generated
+`client.assistant_ask` op method returns the server's output as it is. A refusal raises
+its typed error before any text, and an `error` event after the answer began raises the
+same way. An answer that began is never resent, nor one refused with a 429; a stored
+login's 401, which comes before the answer starts, is sent once more with a fresh token.
+`read_timeout_s` (300 s) bounds each read, as an answer is silent while a tool call runs.
+`SyncAgent` iterates `stream` blocking.
 
 ## Sessions and tools
 

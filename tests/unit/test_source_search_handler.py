@@ -10,12 +10,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core.diagnostics import codes_only
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import knowledge_search as app
 from server.knowledge.app import source_access, source_search_passes
 from server.knowledge.app.search import ChunkHit
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.app.source_ranking import RankedHit
+from tests.unit.fusion_fake import DEFAULT_FUSION
 
 
 def hit(namespace, *, mirrored=False):
@@ -86,7 +88,9 @@ def world(monkeypatch):
 
         return search
 
-    async def rerank(_endpoint, _query, hits, _pool):
+    async def rerank(_endpoint, _query, hits, _pool, *, org):
+        # a marked search reranks as private work, under the org it addresses
+        assert (org, codes_only()) == ("acme", True)
         phases.append("rerank")
         return hits, False
 
@@ -159,7 +163,7 @@ async def test_ordinary_stale_copy_is_removed_before_it_can_shadow_a_mirror(monk
 
     stale, live = hit("docs").chunk, hit("other").chunk
     query = HybridSearchQuery("acme", ("docs", "other"), "fake", [1.0], 2)
-    pools = search_legs.LegPools(query, {"semantic": [stale, live]}, 2, 1.0)
+    pools = search_legs.LegPools(query, {"semantic": [stale, live]}, 2, DEFAULT_FUSION)
     monkeypatch.setattr(search_legs, "collect", AsyncMock(return_value=pools))
     monkeypatch.setattr(pg, "enabled", lambda: True)
 
@@ -179,6 +183,8 @@ async def test_ordinary_stale_copy_is_removed_before_it_can_shadow_a_mirror(monk
         0,
         app._Dropped(),
         checked=checked,
+        rewrite_vec=[],
+        fusion=DEFAULT_FUSION,
     )
     await search(["docs", "other"])
     ordinary = checked.collect.await_args.args[1]
@@ -197,7 +203,7 @@ async def test_a_stale_ordinary_copy_shadows_no_copy_the_scope_leaves_out(monkey
 
     stale, live = hit("docs").chunk, hit("other").chunk
     query = HybridSearchQuery("acme", ("docs", "other"), "fake", [1.0], 2)
-    pools = search_legs.LegPools(query, {"semantic": [stale, live]}, 2, 1.0)
+    pools = search_legs.LegPools(query, {"semantic": [stale, live]}, 2, DEFAULT_FUSION)
     monkeypatch.setattr(search_legs, "collect", AsyncMock(return_value=pools))
     monkeypatch.setattr(pg, "enabled", lambda: True)
 
@@ -218,6 +224,8 @@ async def test_a_stale_ordinary_copy_shadows_no_copy_the_scope_leaves_out(monkey
         0,
         app._Dropped(),
         left_out=plan,
+        rewrite_vec=[],
+        fusion=DEFAULT_FUSION,
     )
     await search(["docs", "other"])
     count.assert_awaited_once_with(
@@ -235,7 +243,7 @@ async def test_ordinary_head_retired_after_legacy_search_is_removed_from_fallbac
         HybridSearchQuery("acme", ("docs",), "fake", [1.0], 2),
         {"semantic": [retired]},
         2,
-        1.0,
+        DEFAULT_FUSION,
     )
     monkeypatch.setattr(search_legs, "collect", AsyncMock(return_value=pools))
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -258,6 +266,8 @@ async def test_ordinary_head_retired_after_legacy_search_is_removed_from_fallbac
         0,
         dropped,
         checked=checked,
+        rewrite_vec=[],
+        fusion=DEFAULT_FUSION,
     )
     await search(["docs"])
     assert calls == 2
@@ -277,7 +287,7 @@ async def test_new_serving_version_cannot_keep_the_retired_fallback_version(monk
         HybridSearchQuery("acme", ("docs",), "fake", [1.0], 2),
         {"semantic": [old, new]},
         2,
-        1.0,
+        DEFAULT_FUSION,
     )
     monkeypatch.setattr(search_legs, "collect", AsyncMock(return_value=pools))
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -299,6 +309,8 @@ async def test_new_serving_version_cannot_keep_the_retired_fallback_version(monk
         0,
         app._Dropped(),
         checked=checked,
+        rewrite_vec=[],
+        fusion=DEFAULT_FUSION,
     )
     await search(["docs"])
     assert calls == 2

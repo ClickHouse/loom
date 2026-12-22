@@ -154,6 +154,13 @@ built from it is right.
   `--fetch` pulls one small dataset (checked against its published MD5) into
   `bench/datasets/beir/`; `--param KEY=VALUE` sets a ranking knob as for
   `knowledge_retrieval.py`, except section collapse.
+- **`retrieval_gate.py`** — the paired verdict on a document-search ranking
+  change: two `--out` reports of `knowledge_retrieval.py` or `beir_knowledge.py`,
+  one measurement that differs in one arm (a request knob, `--arm-field`, or a
+  runtime setting each run recorded with `--setting`, `--arm-setting`), judged per
+  query class on nDCG@10 at a -3-point non-inferiority margin. A class under 300
+  queries is `unresolved`; exit 0 only when every class passes. Offline: it reads the
+  two files.
 - **`window_classes.py`** — the default window of each content class: nDCG@10
   and recall@10 of `knowledge.search` at each token size on a candidate server
   against the character windows of a server of the release before token windows,
@@ -329,6 +336,14 @@ External harnesses with loom plugged in live in their own folders:
   graded passes?
 - **`ask_cost_rollup.py`** — what a `memory.ask` outcome costs per consumer
   per day, joined to the `used` / `evidence` events.
+- **`assistant_cache_replay.py`** — what prompt caching saves the answer loop on the
+  `anthropic` and `bedrock` routes: 20 questions over a synthetic corpus
+  (`fixtures/assistant_cache_replay/`) asked through `assistant.ask` with
+  `assistant_prompt_cache` off, then on, priced from `cost.summary`, with each answer's
+  support and verified refs checked against its golden answer. `--pair` also reads from
+  the ledger that a question after a greeting reads the prefix the greeting cached.
+  Spends model money and changes two live settings while it runs, caching and its
+  lifetime (pinned to `5m`), putting both back at its end.
 - **`session_ab.py`** — cost per session on a consumer's own traffic, paired
   by PR / issue, from the agent's invocation ledger. `--metric` reads a series
   ledger instead (the Harbor corrections study): per-arm means, the paired

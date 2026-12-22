@@ -644,6 +644,10 @@ def drafting(asked: _Questions, monkeypatch: pytest.MonkeyPatch) -> _Drafting:
     async def persist(row: dict[str, Any], *, wait_s: float = 0.0) -> None:
         d.queue[row["candidate_id"]] = row
 
+    async def no_rolling_copy(org: str, keys: Any) -> dict[Any, bool]:
+        return dict.fromkeys(keys, False)  # every passage is an upload's
+
+    monkeypatch.setattr(step.hit_documents, "rolling_rows", no_rolling_copy)
     monkeypatch.setattr(worker, "_memory_room", yes)
     monkeypatch.setattr(gates, "no_model_error", lambda: "")
     monkeypatch.setattr(curator_draft_review, "fleet_ready", yes)

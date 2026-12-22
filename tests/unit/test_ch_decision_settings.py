@@ -7,8 +7,9 @@ statement outside the block, a caller's own value that turns the cache back on i
 a task spawned in the block that loses it, and the block tied to sequential reads, which
 would take the cache from the mirror candidate stream too. A new decision statement adds
 its funnel to `FUNNELS`; the provisioning census, which needs the attach fixtures, has its
-case in `tests/unit/test_cell_scim_precondition.py`, and the registry's reads of whether a
-namespace is a repository's, which the unit fixtures stand in for, have their case below.
+case in `tests/unit/test_cell_scim_precondition.py`, and the repository registry's reads
+have their cases below: those of whether a namespace is a repository's, which the unit
+fixtures stand in for, and `REGISTRY_READS`, each with the consistency it is sent at.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -25,20 +26,30 @@ import pytest
 from server.auth import alias_rows, aliases, authz, revocation, scim, scim_people
 from server.auth.alias_rows import AliasClaim
 from server.auth.reader_identity import ReaderIdentity
-from server.code.app.index import repo_registry
+from server.code.app import repo_admin
+from server.code.app.index import mirrors, repo_registry, retire
+from server.code.app.index import registry as code_registry
 from server.core import ch, control_state, grant_cache, idempotency
 from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import include
 from server.erasure.domain.speaker_match import HashedPerson
-from server.erasure.store import census
+from server.erasure.store import census, speaker_code_rows
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import direct_roles, namespace_classification
 from server.identity.store import instance_transfers
+from server.insights.store import sql_access as sql_access_store
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
-from server.knowledge.app import access_explain, item_links_write, source_access, source_search
+from server.knowledge.app import (
+    access_explain,
+    copy_freshness,
+    item_links_write,
+    source_access,
+    source_search,
+)
+from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.access_list import AccessList, to_json
@@ -51,8 +62,11 @@ from server.knowledge.store import (
     source_controls,
     source_governance,
     source_retirements,
+    speaker_matches,
     transcribed_audio,
 )
+from server.knowledge.store import catalog as catalog_store
+from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
 
@@ -64,9 +78,11 @@ from server.live.store import handles as live_handles
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
 from server.memory.app import decision_people_read, decision_versions_read
-from server.memory.store import MemoryRow, history
+from server.memory.store import MemoryRow, entity_records, history
 
 OFF = {"use_query_condition_cache": 0}
+# Kept before the unit suite's stand-in replaces it for every read of withheld sources.
+_WITHHOLDING_CARDS = catalog_store.withholding_cards
 
 
 def test_decision_settings_is_a_new_dict_on_every_call() -> None:
@@ -269,7 +285,8 @@ async def _access_explanation(client: _SettingsRecorder) -> None:
 
 
 async def _speaker_census(client: _SettingsRecorder) -> None:
-    """The speaker erasure's census of one decision the saga recorded."""
+    """The speaker erasure's census of one decision the saga recorded and of the code rows
+    of a person matched by an upstream id: the logins a step read before are read again."""
 
     async def recorded(kind: str, namespace: str | None, **_: Any) -> AsyncIterator[list[Item]]:
         if kind == "decision":
@@ -277,12 +294,19 @@ async def _speaker_census(client: _SettingsRecorder) -> None:
 
     run = SimpleNamespace(
         org="acme",
-        scope=SimpleNamespace(namespaces=()),
+        scope=SimpleNamespace(namespaces=("docs",)),
+        namespaces=(),
         recorded=recorded,
-        person=HashedPerson("acme", frozenset(), frozenset(), frozenset()),
+        person=HashedPerson(
+            "acme", frozenset(), frozenset(), frozenset(), uids=frozenset({"a" * 64})
+        ),
         principals={},
+        code_logins=("read-before",),
+        code_namespaces=lambda: ["docs"],
     )
+    run.logins = lambda: speaker_saga.SpeakerRun.logins(run)  # type: ignore[arg-type]
     await speaker_saga.speaker_residue(run)  # type: ignore[arg-type]
+    assert any("lowerUTF8(author) AS login" in sql for sql, _ in client.sent)
 
 
 async def _speaker_release(client: _SettingsRecorder) -> None:
@@ -365,6 +389,57 @@ async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
         await read()
 
 
+class _AddStopped(Exception):
+    pass
+
+
+async def _repo_add_registry_read(client: _SettingsRecorder) -> None:
+    """The registry read an add of a repository makes under its claim, whose snapshot decides
+    whether the repository is already indexed. The add is stopped at its next check."""
+
+    @asynccontextmanager
+    async def claim(org: str, namespace: str) -> AsyncIterator[None]:
+        yield
+
+    async def taken(org: str, namespace: str) -> bool:
+        raise _AddStopped
+
+    read = repo_registry.read_registry
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(repo_admin, "account_change", claim)
+        patch.setattr(repo_admin, "_namespace_taken", taken)
+        patch.setattr(repo_admin, "current_caller", lambda: ("ada", None))
+        patch.setattr(repo_admin.reg, "read_registry", lambda: read(client))
+        patch.setattr(repo_registry, "set_registry_repos", lambda *_: None)
+        patch.setattr(repo_registry, "_LOADED_AT", repo_registry._LOADED_AT)
+        patch.setattr(repo_registry.settings, "code_self_service_enabled", True)
+        patch.setattr(repo_registry.pg, "enabled", lambda: False)
+        patch.setattr(repo_admin.code_repos, "configured_repos", lambda: [])
+        with pytest.raises(_AddStopped):
+            await repo_admin._register(
+                org="acme",
+                namespace="code-x",
+                repo="o/x",
+                git_remote="https://github.com/o/x",
+                provider="github",
+                branch="main",
+                classification="standard",
+                join_policy="open",
+                github_token="",
+                path_prefixes=[],
+                exclude=[],
+                remote_head="abc",
+            )
+
+
+async def _withheld_sources(client: _SettingsRecorder) -> None:
+    """The withhold cards of a namespace, which decide whether a native source's documents
+    are left out of every read."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(catalog_store, "withholding_cards", _WITHHOLDING_CARDS)
+        await copy_freshness._read_withholding("acme", ["team"], client)
+
+
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
 _SPEC = "a" * 64
 _HANDLE = "lh_t5m2k0_" + "0" * 32
@@ -413,6 +488,33 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "speaker erasure census": _speaker_census,
     "speaker release runner": _speaker_release,
+    # The person's code-host logins and the changes they authored, which decide the code
+    # rows a person erasure strips and the decisions read back from them it purges.
+    "speaker code logins": lambda c: speaker_code_rows.logins_of(
+        "acme",
+        ["docs"],
+        {"a" * 64},
+        prefix="p",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "speaker authored changes": lambda c: speaker_code_rows.authored_changes(
+        "acme",
+        "docs",
+        ["octo-ana"],
+        after=0,
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The copies below a gone passage's head, which decide `erased` or `already_removed`.
+    "speaker retained copies": lambda c: speaker_matches.retained_text(
+        "acme",
+        "docs",
+        {"doc://acme/meetings/planning": (2, 2)},
+        per=64,
+        cap=100,
+        total=1_000,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "hold release residue": _hold_release_residue,
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     # The grants a widening's confirm hashes.
@@ -429,6 +531,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme", ["ada", "ada@example.com"], c
     ),
     "org deletion count": _org_deletion_count,
+    "repository add registry read": _repo_add_registry_read,
     "provisioning decision": _provisioning_decision,
     "scim deactivation check": _scim_deactivation,
     "revocation refresh": lambda c: revocation.refresh(),
@@ -441,12 +544,26 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "restricted namespaces of several orgs": lambda c: _restricted_rows(
         lambda: namespace_classification.restricted_sets(["acme", "globex"])
     ),
+    # `loom sql-access grant` refuses a scope that names one of them.
+    "restricted namespaces a SQL grant refuses": lambda c: sql_access_store.restricted(
+        "acme",
+        ch=c,  # type: ignore[arg-type]
+    ),
     "mirror permission check": _mirror_check,
     "mirror access set admission": _mirror_admission,
     "fresh read access check": _fresh_access_check,
     "access explanation": _access_explanation,
     "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
     "retirement pending": lambda c: source_retirements.pending(_ITEM, ch=c),  # type: ignore[arg-type]
+    "withheld sources": _withheld_sources,
+    # The tags that say whether an address a read holds is a withheld source's document.
+    "withheld tags": lambda c: copy_freshness.kept(
+        Withheld(org="acme", tagged=frozenset({("team", "source:wiki")})),
+        "acme",
+        "team",
+        ["kb/notes.md"],
+        ch=c,
+    ),
     "retirement switches": lambda c: switched_in(  # type: ignore[arg-type]
         "acme", ["docs", "wiki"], limit=5, ch=c
     ),
@@ -509,6 +626,22 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "docs",
         "source:notes",
         ["kb://acme/notes.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "source addresses another writer wrote": lambda c: source_store.written_by_others(
+        "acme",
+        "docs",
+        "source:notes",
+        ["kb://acme/notes.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "rolling source addresses past their age": lambda c: rolling_store.stale_addresses(
+        "acme",
+        "docs",
+        "source:notes",
+        stale_before=datetime(2026, 1, 1),
+        after="",
+        limit=10,
         ch=c,  # type: ignore[arg-type]
     ),
     "source revalidation page": lambda c: source_store.revalidation_page(
@@ -628,6 +761,26 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "deleted item's link retraction": _deleted_item_retraction,
+    # The sources retired in the last day are those the governance pass may retract.
+    "sources retired since": lambda c: source_store.retired_since(
+        datetime(2026, 1, 1, tzinfo=UTC),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # Whether a source removed in the last day still holds items decides its retraction.
+    "retired source's held items": lambda c: item_links.holds_items(
+        "acme",
+        "docs",
+        "notes",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The owners of a kind's keys decide which records an origin may write.
+    "entity record owners": lambda c: entity_records.owners(
+        "acme",
+        "team",
+        "service",
+        ["billing"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
     "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(
         "acme",
@@ -656,6 +809,76 @@ async def test_the_registry_reads_of_a_repository_namespace_are_decision_reads(
     assert len(client.sent) == 2
     for _sql, sent in client.sent:
         assert (sent["use_query_condition_cache"], sent["select_sequential_consistency"]) == (0, 1)
+    assert not ch.decision_reads_var.get()
+
+
+# An operator entry: with no registry row, `live_row` answers None for it.
+_ENTRY = SimpleNamespace(org="acme", namespace="code-app", source="config")
+
+
+async def _registry_snapshot(client: _SettingsRecorder) -> None:
+    """The read of the registry's rows into the snapshot a process serves."""
+    with pytest.MonkeyPatch.context() as patch:
+        # Set to itself, so the context restores the stamp the read writes.
+        patch.setattr(repo_registry, "_LOADED_AT", repo_registry._LOADED_AT)
+        assert await repo_registry.read_registry(client)
+
+
+async def _page_entry_retirement(client: _SettingsRecorder) -> None:
+    """A page entry's retirement: the count of its live row, then the insert that selects
+    the row again and writes it inactive."""
+    record = client.query_one
+
+    async def live(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> dict[str, Any]:
+        await record(sql, params, settings, **kw)
+        return {"n": 1}
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_one", live)
+        assert await retire.deactivate_registry_row(client, "acme", "code-app")
+    assert [sql.split()[0] for sql, _ in client.sent] == ["SELECT", "INSERT"]
+
+
+# The registry's other reads that decide, each driven against the recording client, and
+# whether the function reads at sequential consistency itself.
+REGISTRY_READS: dict[str, tuple[Callable[[_SettingsRecorder], Awaitable[Any]], bool]] = {
+    # The repository cap admits or refuses an add on it.
+    "repository count": (lambda c: repo_registry.active_count("acme", c), False),
+    # `code.repo.set_access` refuses a removed branch on it, or writes its next version.
+    "row an access change replaces": (lambda c: repo_registry.live_row(_ENTRY, c), True),
+    # The registrar registers, opens, narrows or widens the namespace's directory row by
+    # it, under claims that make the read current
+    # (`tests/unit/test_registry_narrow_only.py`).
+    "row a directory write follows": (lambda c: code_registry._access_row(_ENTRY, c), False),
+    # The authorization gate reads the snapshot before it asks `registered`, and the
+    # vocabulary reconcile pass names the retired repositories from it; a caller that
+    # needs it current reads it under its own `sequential_reads()`.
+    "snapshot": (_registry_snapshot, False),
+    # A short answer leaves a repository listed whose namespace the removal then erases.
+    # The removal's account claim makes both statements current.
+    "retirement of a page entry": (_page_entry_retirement, False),
+    # A host's sweeps remove the mirror, checkouts and caches of an entry it leaves out.
+    "active rows a sweep keeps": (lambda c: mirrors._active_entries("mirror sweep"), False),
+}
+
+
+@pytest.mark.parametrize("read", sorted(REGISTRY_READS))
+async def test_a_registry_read_that_decides_sends_the_cache_off(
+    read: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each statement of a registry read that admits, refuses, retires or lists what is
+    kept sends the condition cache off, and reads at sequential consistency where the
+    function asks for it itself."""
+    drive, current = REGISTRY_READS[read]
+    client = _SettingsRecorder()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    await drive(client)
+    assert client.sent, "the read sent no statement"
+    for sql, sent in client.sent:
+        assert sent.get("use_query_condition_cache") == 0, sql
+        assert sent.get("select_sequential_consistency") == (1 if current else None), sql
     assert not ch.decision_reads_var.get()
 
 
@@ -688,9 +911,14 @@ async def test_the_mirror_candidate_stream_keeps_the_condition_cache(
     client = _SettingsRecorder()
     monkeypatch.setattr(source_search.store, "get_client", lambda: client)
     monkeypatch.setattr(source_search.pg, "enabled", lambda: False)
+
+    async def admits_none(batch: list[Any], *, chunks: bool = False) -> list[Any]:
+        return []
+
     plan = SimpleNamespace(
         discovery_sources={("acl-mirror", "s1"): "docs"},
         discovery_reader=None,
+        check=admits_none,
         failed=False,
         unread=False,
     )

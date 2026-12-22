@@ -35,9 +35,10 @@ def _now(**changed: str) -> Prints:
         ("class", "container", _now(sig="s2"), True),
         ("class", "container", _now(own="o2"), True),
         ("class", "container", _now(members_sig="m2"), True),
-        # a data leaf changes with its text
+        # a data leaf and a Markdown section change with their text
         ("table", "leaf", _now(), True),
         ("model", "leaf", _now(), True),
+        ("section", "leaf", _now(), True),
         # a file ref never changes
         ("", "file", _now(sig="s2"), False),
     ],
@@ -52,6 +53,7 @@ def test_change_kind_names_the_head_then_columns_then_members() -> None:
     assert d.change_kind("view", BASE, _now()) == "columns"
     assert d.change_kind("class", BASE, _now(members_sig="m2")) == "members"
     assert d.change_kind("model", BASE, _now()) == "members"
+    assert d.change_kind("section", BASE, _now()) == "members"
 
 
 def test_settled_state_reads_the_new_prints() -> None:

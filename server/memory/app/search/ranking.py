@@ -190,6 +190,7 @@ async def _run_external_rerank(ctx: SearchContext) -> None:
             prompt_template=ctx.prompt_template,
             query=input.query,
             candidates=candidates,
+            org=input.org,
             timeout_s=settings.memory_search_rerank_timeout_s,
         )
     # Candidates map back to their hits by identity: extraction writes a key once per

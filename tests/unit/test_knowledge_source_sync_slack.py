@@ -574,6 +574,56 @@ def test_a_day_that_lost_a_message_with_no_thread_in_its_span_is_removed(
     assert reread and reread[0].url.params["oldest"] == _ts(slack_domain.day_start(DAY.date()))
 
 
+def _answer(at: datetime, text: str) -> dict[str, Any]:
+    """A post the answer app wrote, marked as such in its metadata."""
+    meta = {"event_type": slack_domain.ANSWER_APP_EVENT, "event_payload": {}}
+    return _msg(at, text, "U0000APP1", bot_id="B0000APP1", metadata=meta)
+
+
+@pytest.mark.parametrize(
+    ("ready", "authors", "removed"),
+    [
+        (True, [slack_domain.ANSWER_APP_AUTHOR], True),
+        (True, [], False),  # the source keeps the app's posts
+        (False, [slack_domain.ANSWER_APP_AUTHOR], False),  # an older build still copies them
+    ],
+)
+def test_a_stored_day_left_with_only_excluded_posts_is_removed_naming_their_entry(
+    world: _World,
+    docs: _Docs,
+    monkeypatch: pytest.MonkeyPatch,
+    ready: bool,
+    authors: list[str],
+    removed: bool,
+) -> None:
+    """Fails when a channel-day copy whose every kept message an excluded author wrote
+    stays searchable, or is removed under another cause, another entry, an empty list or
+    before every live process leaves those authors out."""
+    gate = {"ready": False}
+
+    async def fleet(migration: int) -> bool:
+        return gate["ready"]
+
+    monkeypatch.setattr(source_sync_slack, "fleet_at_cached", fleet)
+    src = _added(world)
+    world.slack.messages[DESIGN] = [_answer(DAY, "Refunds take five days.")]
+    _turn(world, src, monkeypatch)  # before the gate the app's posts are copied
+    uri = _day_uri(DESIGN, DAY)
+    assert docs.written() == [uri]
+    world.set_controls(src)
+    world.controls[src.name]["exclude_authors"] = authors
+    gate["ready"] = ready
+    world.slack.messages[DESIGN].append(_answer(DAY + timedelta(hours=1), "Returns too."))
+    world.advance(4000)
+    _turn(world, src, monkeypatch)
+    if removed:
+        assert docs.removals == [("excluded_author", [uri])]
+        assert docs.removal_rules == [slack_domain.ANSWER_APP_AUTHOR]
+        assert docs.written() == [uri]
+    else:
+        assert docs.removals == [] and docs.written() == [uri, uri]
+
+
 # ---- archived copies --------------------------------------------------------------------
 
 

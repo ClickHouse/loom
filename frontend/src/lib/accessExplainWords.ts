@@ -13,7 +13,8 @@ export const ACCESS_CODE_WORDS: Record<string, string> = {
   not_a_person: "This is a bot, an agent or a group: an access list admits one only when it admits anyone.",
   identity_ambiguous: "The address belongs to more than one account, so nothing was judged for it.",
   no_verified_email: "The person has no verified email, so no email, domain or group entry can match.",
-  copy_withheld: "Reads leave a copy out: its source was not verified recently, or switched to provider permissions.",
+  copy_withheld:
+    "Reads leave the item out: its source was not verified recently, switched to provider permissions, or is set to withhold and past its deletion bound.",
   list_unread: "A copy has no current access list, so nobody reads it.",
   list_stale: "A copy's access list, or its source's listing, is older than the source allows.",
   anyone: "A copy's access list admits anyone.",

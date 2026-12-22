@@ -445,6 +445,46 @@ def test_a_by_name_document_search_leaves_out_default_evidence(
     assert http["results"] == hits
 
 
+def test_a_document_read_over_mcp_leaves_out_default_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `knowledge.get` answer over MCP renders `authority: "unrated"`, a null
+    `created_at` or a null `synced_from`, or drops a graded authority, a creation time or
+    an origin; HTTP's body keeps every field."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.arg_check import response_body
+
+    arguments = {"org": "acme", "namespace": "team", "source_uri": "docs/rota.md"}
+    plain = {
+        "found": True,
+        "source_uri": "docs/rota.md",
+        "content": "The lamp is trimmed at dusk.",
+        "authority": "unrated",
+        "created_at": None,
+        "synced_from": None,
+    }
+    lean = _served(monkeypatch, "knowledge.get", arguments, copy.deepcopy(plain))
+    for key in ("authority", "created_at", "synced_from"):
+        assert key not in lean["structuredContent"], key
+    origin = {"name": "notes", "kind": "pages", "document_id": "page-1", "synced_at": ""}
+    graded = {
+        **plain,
+        "authority": "primary",
+        "created_at": "2030-03-04T05:06:07+00:00",
+        "synced_from": origin,
+    }
+    kept = _served(monkeypatch, "knowledge.get", arguments, copy.deepcopy(graded))
+    assert kept["structuredContent"]["authority"] == "primary"
+    assert kept["structuredContent"]["created_at"] == "2030-03-04T05:06:07+00:00"
+    assert kept["structuredContent"]["synced_from"] == {
+        "name": "notes",
+        "kind": "pages",
+        "document_id": "page-1",
+    }
+    http = response_body(OPERATIONS_BY_NAME["knowledge.get"], arguments, copy.deepcopy(plain))
+    assert (http["authority"], http["created_at"], http["synced_from"]) == ("unrated", None, None)
+
+
 @pytest.mark.parametrize("schema_profile", ["compact", "plugin"])
 def test_a_compact_listing_keeps_the_default_next(
     monkeypatch: pytest.MonkeyPatch, schema_profile: str
@@ -942,6 +982,38 @@ def test_a_time_field_with_no_scope_named_searches_one_namespace_over_mcp() -> N
         arguments = {"query": "q", **fields}
         coerce_search_arguments(arguments)
         assert arguments["namespace_scope"] == scope, fields
+
+
+def test_a_top_k_past_the_setting_is_clamped_over_mcp_and_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over MCP a `top_k` past `search_top_k_max` reads the setting and one below 1 reads
+    1, each returned as the reply's `applied` entry, and a `top_k` inside the bounds is
+    kept with none: fails when the cap is a fixed number, or a clamp goes unnamed."""
+    from server.core import request_work
+    from server.core.read_envelope import Applied
+    from server.settings import settings
+    from server.transport import mcp_call
+    from server.transport.mcp_defaults import coerce_search_arguments
+
+    monkeypatch.setattr(settings, "search_top_k_max", 250)
+    arguments: dict[str, Any] = {"query": "q", "top_k": 400}
+    capped = coerce_search_arguments(arguments)
+    assert arguments["top_k"] == 250
+    assert capped == [Applied(field="top_k", requested=400, served=250, setting="search_top_k_max")]
+    arguments = {"query": "q", "top_k": 0}
+    assert coerce_search_arguments(arguments) == [Applied(field="top_k", requested=0, served=1)]
+    assert arguments["top_k"] == 1
+    arguments = {"query": "q", "top_k": 200}
+    assert coerce_search_arguments(arguments) == [] and arguments["top_k"] == 200
+
+    # The clamp noted for the call is named first in the reply's `applied`.
+    held = Applied(field="order", requested="recent", served="relevance", reason="no_query")
+    result = SimpleNamespace(applied=[held])
+    with request_work.bind(request_work.RequestWork()):
+        request_work.note_argument_clamp(capped[0])
+        mcp_call._with_argument_clamps(result)
+    assert result.applied == [capped[0], held]
 
 
 def test_stage_kept_only_when_undecided() -> None:

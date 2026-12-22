@@ -21,8 +21,9 @@ async def handle_knowledge_dedup_list(
     """List cross-URI doc + optional chunk duplicate clusters."""
     from server.knowledge.store import chunks as knowledge_repo
 
-    # The copies of an assigned source nobody verified within the bound are in no
-    # cluster and in no count.
+    # The copies of an assigned source nobody verified within the bound, and the
+    # documents of a native source withheld past its deletion bound, are in no cluster
+    # and in no count.
     withheld = await copy_freshness.withheld(input.org, [input.namespace])
     doc_rows = await knowledge_repo.find_doc_duplicate_clusters(
         input.org,

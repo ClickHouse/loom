@@ -157,7 +157,7 @@ def test_a_budget_shorter_than_a_model_call_skips_the_pick() -> None:
         ):
             plan = cs_rerank._rerank_plan("builtin:pick", units, {}, prose=True, issue=True)
             ranked, ordered = asyncio.run(
-                cs_rerank._rerank_stage(plan, ISSUE, list(units), {}, result)
+                cs_rerank._rerank_stage(plan, ISSUE, list(units), {}, result, org="o")
             )
         assert len(ordered) == len(model.calls)
         return ranked, result

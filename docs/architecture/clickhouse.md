@@ -2988,6 +2988,11 @@ send the same `query_id`. A carried insert prefixes it with `loom-carry/<process
 statement-shape hash and the first 200 characters; a statement that carries a secret, or
 one run as the analyst, gets the hash alone. A new background loop calls
 `server.core.ch.set_query_tag(...)`; work scheduled from a request keeps the request's tag.
+A step whose reads are told apart from the rest of its request runs them under
+`server.core.ch.query_step_tag(<step>)`, which adds the step's name after the request's
+tag and so keeps the operation and the request id first: `namespace.tune <id>
+code.domain_types` for the reads that draft entity types from code, and `facts.traverse
+<id> memory.facts_closure` for a closure's hops.
 
 ```sql
 -- ClickHouse work per operation over the last hour
@@ -3356,9 +3361,10 @@ token or a reader a row's access list leaves out, or passes an erasure with rows
 live. Such a statement runs inside `ch.decision_reads()`, which adds
 `use_query_condition_cache = 0` over a caller's own value as each statement in the block is
 built, tasks spawned inside it included, or sends `ch.decision_settings()` itself. The
-funnels that do are the erasure residue census, the speaker erasure's census, the org
-deletion's residue count, the residue count of a released hold's documents and the whole
-speaker release runner, the directory read of a person's spellings, the revocation
+funnels that do are the erasure residue census, the speaker erasure's census and its read
+of the copies below the head of a passage gone since the preview, the org deletion's
+residue count, the residue count of a released hold's documents and the whole speaker
+release runner, the directory read of a person's spellings, the revocation
 snapshot and the keyed and outright revocation reads, the grant load, the reads of the
 restricted or closed directory rows of one org and of several, the provisioning decision
 of a cell that requires SCIM provisioning (under the Postgres authority its reads of the
@@ -3369,17 +3375,35 @@ and `loom cell update` with every ClickHouse statement built in its block
 commands require, its reads are Postgres statements), a mirror's per-row permission check
 and its admission of the access lists a catalogue count is kept by
 (`ReadPlan.admits`), the source retirement listing, a document source's reads of its
-stored copies, the idempotency replay read, the keyed revision lookup of a memory
-update resend, the read of the instance transfers' org index a reconcile after a
-Postgres restore ends a transfer by and the repository registry's reads of whether a
-namespace is a repository's, which the authorization gate asks before platform or org
-admin authority covers a namespace and the vocabulary reconcile pass asks under a retired
-repository's lease before it deletes the repository's ref rows
-(`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
+stored copies, the reads of a namespace's withhold cards, their sources and clocks, and of
+the tags of the addresses a read holds while a native source is withheld, every statement
+a task sends once it has built the term that leaves a withheld native source out
+(`copy_freshness.Withheld.sql`, until the request ends, or the worker's next pass), the
+idempotency replay read, the keyed revision lookup of a memory update resend and the read
+of the instance transfers' org index a reconcile after a Postgres restore ends a transfer
+by (`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its
+own).
+
+The repository registry's reads that decide are funnels too (Postgres statements under the
+Postgres authority):
+
+| Read                                                            | What its answer decides                                                                                                                                                                               |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| whether a namespace is a repository's                           | the authorization gate asks it before platform or org admin authority covers a namespace, and the vocabulary reconcile pass asks it under a retired repository's lease before it deletes its ref rows |
+| the registry's rows, read into the snapshot each process serves | the gate checks the snapshot, the reconcile pass lists retired repositories from it and an add checks it for a duplicate branch while holding the branch claim                                        |
+| the count of an org's repositories                              | the repository cap admits or refuses an add                                                                                                                                                           |
+| the row `code.repo.set_access` reads                            | the change is refused as removed, or replaces the row                                                                                                                                                 |
+| the row the registrar reads                                     | a namespace's directory row is registered, opened, narrowed or widened                                                                                                                                |
+| the live row of a page entry                                    | its removal writes it inactive                                                                                                                                                                        |
+| the active rows a host's sweeps list                            | the mirrors, checkouts and caches the sweeps keep                                                                                                                                                     |
+| the namespaces the registry or the directory classes restricted | `loom sql-access` refuses a grant whose scope names one                                                                                                                                               |
+
 Other reads keep the cache: a sequential read is not a decision read, so the mirror
 candidate stream, whose every candidate still passes the permission check, keeps what the
-cache skips. No statement under `server/` turns the query cache or the condition cache on,
-in SQL text, a settings mapping or the JSON default of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
+cache skips. Two registry reads keep it too: the repository counts of a quota report and
+the join policy the retirement row of an operator entry keeps. No statement under
+`server/` turns the query cache or the condition cache on, in SQL text, a settings mapping
+or the JSON default of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
 (`tests/unit/test_clickhouse_statement_lint.py`).
 
 ## Invariants

@@ -13,12 +13,24 @@ from server.core.ch import query_tag, sequential_reads, set_query_tag
 from server.core.datetimes import parse_iso_dt
 from server.core.diagnostics import private_work
 from server.knowledge.app import coverage_tally
-from server.knowledge.app.search import HybridSearchQuery, _common_where, literal_dropped
+from server.knowledge.app.search import (
+    HybridSearchQuery,
+    _common_where,
+    literal_dropped,
+    rewrite_dropped,
+    rewrite_query,
+)
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.domain.access_list import candidate_keys
 from server.knowledge.domain.search_order import copy_position
 from server.knowledge.store import source_candidates as store
 from server.observability import degradations
+
+# The legs whose failed discovery drops their own pool alone, and how each records it.
+_ADDITIVE: dict[store.Leg, Callable[[], None]] = {
+    "literal": literal_dropped,
+    "rewrite": rewrite_dropped,
+}
 
 
 @dataclass(frozen=True)
@@ -27,7 +39,9 @@ class Hydrated:
     row: dict[str, Any]
 
 
-def _family(item: Admitted) -> tuple[str, str]:
+def served_family(item: Admitted) -> tuple[str, str]:
+    """The document an admitted copy is served as: the namespace that reads it and the
+    copy's address without its source suffix, so the copies of one item count once."""
     return item.namespace, item.candidate["source_uri"].rsplit("#", 1)[0]
 
 
@@ -39,18 +53,21 @@ async def collect_leg(
     limit: int,
     ordinary: set[tuple[str, str]] | None = None,
     filled: dict[store.Leg, Admitted] | None = None,
+    written_after: datetime | None = None,
 ) -> list[Admitted]:
     """Close one ranked discovery stream when its admitted pool fills or it ends
     (`_first_admitted`). A pool that fills names its last copy in `filled`: the stream
-    was closed there, so copies may follow it.
+    was closed there, so copies may follow it. `written_after` keeps the recent leg's
+    copies written in that time's second or after (`recent_statement`), for whether a
+    listing changed since it was read.
 
     With a tally open, the leg also counts the copies of the sources whose listing is
     past the bound (`ReadPlan.stale_sources`) from a statement of its own, closed at
     `limit` rows (`_count_stale`): the stream never reads them.
 
-    A failed statement leaves every mirror unread, except the literal leg's: that leg
-    is additive, so its failure drops its own pool and the other legs still serve, as
-    on the ordinary scan (`search.literal_scan`)."""
+    A failed statement leaves every mirror unread, except the literal and rewrite legs':
+    each is additive, so its failure drops its own pool and the other legs still serve,
+    as on the ordinary scan (`search.literal_scan`, `search.rewrite_search`)."""
     sources = _asked(plan.discovery_sources, query)
     stale = _asked(plan.stale_sources, query) if coverage_tally.counting() else {}
     if not (sources or stale) or limit <= 0:
@@ -61,16 +78,23 @@ async def collect_leg(
         with sequential_reads(), private_work():
             if sources:
                 out = await _first_admitted(
-                    plan, query, leg, sources, plan.check, limit=limit, ordinary=ordinary
+                    plan,
+                    query,
+                    leg,
+                    sources,
+                    plan.check,
+                    limit=limit,
+                    ordinary=ordinary,
+                    written_after=written_after,
                 )
             if stale:
                 after = query.after if leg == "recent" else None
                 await _count_stale(plan, query, leg, stale, limit=limit, after=after)
     except Exception:  # noqa: BLE001 — a discovery failure invalidates every mirror leg
-        if leg == "literal":
+        if leg in _ADDITIVE:
             # An additive leg: it drops alone, named without its error as `mirror_unread`
             # is, since the read spans copies the caller may not see.
-            literal_dropped()
+            _ADDITIVE[leg]()
             return []
         degradations.partial("knowledge", "mirror_unread")
         plan.failed = plan.unread = True
@@ -97,16 +121,24 @@ def _statement(
     *,
     after: tuple[datetime, str, str, int] | None,
     limit: int | None = None,
+    written_after: datetime | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """The discovery statement of `leg` over the copies of `sources` in their mirrors,
-    ended at `limit` rows when one is given. The literal leg's keeps the copies holding
-    one of the query's literal terms."""
+    ended at `limit` rows when one is given, of copies written in the second of
+    `written_after` or after when one is given. The literal leg's keeps the copies
+    holding one of the query's literal terms; the rewrite leg's ranks by the query's
+    rewrite vector and measures each copy from the query too (`search.rewrite_query`), so
+    discovery and both counts rank that leg alike."""
     # served: hidden_text.served
     mirrors = tuple(sorted({ns for ns, _sid in sources}))
     # A mirror copy of a source assigned to a worker subject is judged by its own list's
     # age (`ReadPlan.current`), so this read takes the scope without the copy stamp check
     # of `search._where`.
-    leg_query = replace(query, namespaces=mirrors, literal_leg=leg == "literal")
+    leg_query = replace(
+        rewrite_query(query) if leg == "rewrite" else query,
+        namespaces=mirrors,
+        literal_leg=leg == "literal",
+    )
     where, params = _common_where(leg_query)
     where.append("hasAny(tags, {source_tags:Array(String)})")
     params.update(
@@ -124,7 +156,17 @@ def _statement(
             domains=reader.domains if reader else frozenset(),
         )
     )
-    return store.statement(where, params, leg=leg, access_keys=coarse, after=after, limit=limit)
+    return store.statement(
+        where,
+        params,
+        leg=leg,
+        access_keys=coarse,
+        after=after,
+        limit=limit,
+        list_all=query.list_all,
+        written_after=written_after,
+        measured_from=leg_query.measured_from,
+    )
 
 
 async def _first_admitted(
@@ -136,6 +178,7 @@ async def _first_admitted(
     *,
     limit: int,
     ordinary: set[tuple[str, str]] | None,
+    written_after: datetime | None = None,
 ) -> list[Admitted]:
     """The first `limit` copies of `sources` that `leg` ranks, each chunk once, that
     `check` admits and search would show (`ReadPlan.discoverable`), read 64 chunks a
@@ -145,7 +188,8 @@ async def _first_admitted(
     ordered by date (`query.after`) a copy counts only when the date and the address it
     is served under sort after the position (`search_order.copy_position`): a copy at the
     position's own address and second is left out whatever its version, as one answered
-    or shadowed there."""
+    or shadowed there. `written_after` keeps the copies written in that time's second
+    or after."""
     after = query.after if leg == "recent" else None
     ordinary = ordinary or set()
     out: list[Admitted] = []
@@ -155,7 +199,7 @@ async def _first_admitted(
         for item in await check(batch, chunks=True):
             if not plan.discoverable(item):
                 continue  # a fetch by address still serves it
-            family = _family(item)
+            family = served_family(item)
             key = (*family, int(item.candidate["chunk_idx"]))
             if after is not None:
                 dated_at = parse_iso_dt(item.candidate.get("dated_at"))
@@ -169,7 +213,8 @@ async def _first_admitted(
 
     # Open and consume in this coroutine: acquiring all streams first can deadlock when
     # selected legs exceed the available stream slots.
-    async with store.candidates(*_statement(plan, query, leg, sources, after=after)) as stream:
+    statement = _statement(plan, query, leg, sources, after=after, written_after=written_after)
+    async with store.candidates(*statement) as stream:
         batch = []
         async for row in stream:
             batch.append(row)

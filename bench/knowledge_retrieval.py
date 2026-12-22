@@ -26,6 +26,11 @@ run's own fresh namespace (`knowledge-retrieval-run-…`) cannot be named. A
 run records the server's embedding model and build (`instrument`) and refuses a
 fake embedder.
 
+`--setting NAME` records the value in force of a runtime setting in the report's
+`settings`, read with an admin token before the searches: the evidence that a run
+changed only by `loom settings set` ran its arm (`bench/retrieval_gate.py
+--arm-setting`).
+
 `--param KEY=VALUE` (JSON value, or a plain string) sets one of the ranking
 knobs of `knowledge.search` (`SEARCH_FIELDS`), so two arms differ by one flag;
 the depth, scope, filters and order the harness fixes (`FIXED_FIELDS`) and any
@@ -164,7 +169,9 @@ def mean_by_kind(rows: list[dict]) -> dict[str, dict[str, float]]:
 # adds the passages an original hid, which no agent's search reads. `include_turns` lists
 # a meeting hit's turns, which changes no ranking, and `coverage` how much the answer's
 # coverage block lists. `page` reads a later page and `reply_chars` cuts the reply, so a
-# run scores the first page whole.
+# run scores the first page whole. `sources` and `kinds` keep the documents of some
+# sources, and `date` picks the date `since` and `until` compare: more filters. `exclude`
+# leaves out hits a caller has seen, which no query of a run has.
 FIXED_FIELDS = (
     "top_k",
     "org",
@@ -182,6 +189,9 @@ FIXED_FIELDS = (
     "since_seconds",
     "since",
     "until",
+    "date",
+    "sources",
+    "kinds",
     "session_ids",
     "source_classes",
     "formats",
@@ -194,6 +204,8 @@ FIXED_FIELDS = (
     # The run's namespace archives nothing, so `lifecycle` would change no hit; its
     # `exclude_archived` is one more filter.
     "lifecycle",
+    # The fixture's documents name no author kind, so `machine_authored` would move no hit.
+    "machine_authored",
     "order",
     "cursor",
     "include_hidden",
@@ -201,6 +213,7 @@ FIXED_FIELDS = (
     "coverage",
     "page",
     "reply_chars",
+    "exclude",
 )
 # The ranking knobs an arm may set. An allow-list: a field added to knowledge.search later
 # is refused until it is named here, and the unit test fails until it is in one list.
@@ -210,9 +223,13 @@ SEARCH_FIELDS = frozenset(
         "lexical_weight",
         "narrow_spans",
         "collapse_sections",
+        "collapse_documents",
+        "dedupe",
         "rerank",
         "brute_force",
         "literal",
+        "prefer",
+        "rewrite",
     )
 )
 
@@ -234,6 +251,21 @@ def parse_params(pairs: list[str]) -> dict:
             out[key] = json.loads(raw)
         except json.JSONDecodeError:
             out[key] = raw
+    return out
+
+
+def read_settings(post: SyncPost, names: list[str]) -> dict[str, Any]:
+    """The value in force of each runtime setting `names` holds, as the server lists it
+    (`/v1/admin/settings.list`, an admin read): what a report records (`--setting`) so
+    the gate of a setting arm can tell its two runs apart (`retrieval_gate.py
+    --arm-setting`). A name the server has no setting of is refused."""
+    out: dict[str, Any] = {}
+    for name in names:
+        rows = post("/v1/admin/settings.list", {"prefix": name})["settings"]
+        found = [row["value"] for row in rows if row["name"] == name]
+        if not found:
+            raise SystemExit(f"--setting {name}: the server has no such setting")
+        out[name] = found[0]
     return out
 
 
@@ -466,6 +498,14 @@ def main() -> int:
     )
     ap.add_argument("--phase", choices=("ingest", "search", "both"), default="both")
     ap.add_argument("--param", action="append", default=[], help="ranking knob KEY=VALUE")
+    ap.add_argument(
+        "--setting",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="record the value in force of runtime setting NAME in the report (needs an "
+        "admin token), the arm `retrieval_gate.py --arm-setting` compares",
+    )
     ap.add_argument("--out", type=Path, help="write the full report (per query) as JSON")
     ap.add_argument(
         "--compare",
@@ -506,8 +546,9 @@ def main() -> int:
             if args.phase == "ingest":
                 return 0
             instrument["chunks"] = check_corpus(post, args.org, namespace, docs)
+            recorded = read_settings(post, args.setting)
             report = search(post, args.org, namespace, queries, params)
-    report = {"instrument": instrument, **report}
+    report = {"instrument": instrument, "settings": recorded, **report}
     if args.out:
         args.out.write_text(json.dumps(report, indent=1) + "\n")
     summary = {k: v for k, v in report.items() if k != "queries"}

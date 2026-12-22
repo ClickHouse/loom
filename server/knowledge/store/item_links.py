@@ -340,6 +340,45 @@ async def live_aliases(
     return out
 
 
+ENTITY_ALIASES_PER_KEY: Final = 32  # not a setting: the alias rows one address resolves by
+# The live aliases of entity addresses under the given alias keys, in the given namespaces
+# only: the `(org, alias_key, namespace)` prefix of the table's key, so a row of another
+# namespace is never read or counted against a key's bound. One row past the bound per
+# key shows its reader that the bound cut.
+ENTITY_ALIASES_BY_KEY: Final = (
+    "SELECT alias_key, namespace, alias_address, canonical_address, owner_uri, "
+    f"toString(reason) AS reason FROM {ALIAS_TABLE} FINAL "
+    "WHERE org = {org:String} AND alias_key IN {keys:Array(UInt64)} "
+    "AND namespace IN {readable:Array(String)} AND removed = 0 "
+    "AND startsWith(canonical_address, 'entity:') "
+    "ORDER BY alias_key, namespace, canonical_address, owner_uri "
+    f"LIMIT {ENTITY_ALIASES_PER_KEY + 1} BY alias_key"
+)
+
+
+async def entity_aliases_by_key(
+    org: str,
+    alias_keys: Sequence[int],
+    readable: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The live entity aliases under `alias_keys` in the `readable` namespaces, by key,
+    namespace and canonical address: ENTITY_ALIASES_PER_KEY of each key, and one more
+    when it has more. One read per form field's worth of keys; none for no key or no
+    namespace."""
+    if not alias_keys or not readable:
+        return []
+    client = ch or _default_client()
+    out: list[dict[str, Any]] = []
+    for part in ch_params.chunks(sorted(set(alias_keys))):
+        out += await client.query_all(
+            ENTITY_ALIASES_BY_KEY,
+            params={"org": org, "keys": part, "readable": sorted(set(readable))},
+        )
+    return out
+
+
 async def insert_links(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
     """One statement of link rows (`item_links.statements` packed it): one part of
     `item_links`, one block of its end rows."""
@@ -409,6 +448,16 @@ _OF_SOURCE: Final = (
     f"FROM {DERIVATION_TABLE} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}} "
     "AND source_name = {src:String}"
 )
+# The items whose record the source wrote that read `pending`: a failed wave's, a deleted
+# copy's among them. The set index on `state` skips every granule that holds no pending
+# version, so the read costs the granules of those records and of the recent writes.
+_PENDING_ITEMS: Final = (
+    f"SELECT source_uri {_OF_SOURCE} AND state = 'pending' "
+    "ORDER BY source_uri LIMIT {limit:UInt32}"
+)
+# Whether the source still holds an item whose record is not retracted: a range of the
+# namespace's key, read whole when it holds none.
+_HOLDS_ITEMS: Final = f"SELECT 1 AS held {_OF_SOURCE} AND state IN ('pending', 'current') LIMIT 1"
 # A record already pending stays as it is; the filter is the inner query's, since beside
 # the REPLACE `state` would be the replacement's.
 _PENDING_RECORDS: Final = f"""INSERT INTO {DERIVATION_TABLE}
@@ -486,6 +535,26 @@ _RETRACT_BLOCKS: Final = {
 }
 
 
+async def pending_items(
+    org: str, namespace: str, source_name: str, *, limit: int, ch: _CHClient | None = None
+) -> list[str]:
+    """The first `limit` items, in address order, whose derivation record `source_name`
+    wrote and reads `pending`."""
+    params = {"org": org, "ns": namespace, "src": source_name, "limit": limit}
+    rows = await (ch or _default_client()).query_all(_PENDING_ITEMS, params=params)
+    return [str(r["source_uri"]) for r in rows]
+
+
+async def holds_items(
+    org: str, namespace: str, source_name: str, *, ch: _CHClient | None = None
+) -> bool:
+    """Whether an item whose derivation record `source_name` wrote still reads `pending` or
+    `current`. A decision statement: it chooses whether a retired source is retracted."""
+    params = {"org": org, "ns": namespace, "src": source_name}
+    with decision_reads():
+        return await (ch or _default_client()).query_one(_HOLDS_ITEMS, params=params) is not None
+
+
 async def retract_source_rows(
     org: str,
     namespace: str,
@@ -507,13 +576,14 @@ async def retract_source_rows(
     page before (`next_page`). Each statement reads the page's range of addresses. A
     failure leaves the records of the page it cut and of every page after it `pending`,
     so a retry starts at the cut page with a first page again: each attempt keeps what
-    its whole pages wrote, and retries converge. While the source stays active, a sync
-    that marks copies behind derives the items left again at its next turn, and any
-    other sync an item that changes upstream. A record a wave wrote
-    `current` meanwhile stays `current`, so the next call tombstones what the wave wrote
-    after these statements read. A call after a whole one with no wave between writes no
-    row. Each tombstone keeps its owner's identity columns, so it goes with the owner's
-    user, and takes `actor`. Decision statements: they choose what a removal retracts.
+    its whole pages wrote, and retries converge. While the source stays active, each sync
+    turn the server runs for it takes up the `pending` records left (`pending_items`); a
+    source assigned to a worker subject runs none, and its items wait for their next
+    write. A record a wave wrote `current` meanwhile stays `current`, so the next call
+    tombstones what the wave wrote after these statements read. A call after a whole one
+    with no wave between writes no row. Each tombstone keeps its owner's identity
+    columns, so it goes with the owner's user, and takes `actor`. Decision statements:
+    they choose what a removal retracts.
     Sent with no deduplication token (`dedup=False`): each selects again what is left,
     which for the link statement includes the tombstones of a cut attempt on the same
     page, whose end rows it writes again. The rows written, the views' copies included."""

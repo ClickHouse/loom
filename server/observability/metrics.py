@@ -59,6 +59,7 @@ _search_session_truncated: Any = None
 _search_session_hits: Any = None
 _search_coverage_incomplete: Any = None
 _reply_cut: Any = None
+_search_collapsed: Any = None
 _memory_writes: Any = None
 _paid_errors: Any = None
 _meter_lost: Any = None
@@ -92,6 +93,7 @@ _hidden_recheck: Any = None
 _stt_jobs: Any = None
 _stt_audio_seconds: Any = None
 _document_purge: Any = None
+_rolling_documents: Any = None
 _ontology_refs_owed: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
@@ -133,6 +135,8 @@ _worker_passes: Any = None
 _worker_pass_duration: Any = None
 _auth_refusals: Any = None
 _assistant_refusals: Any = None
+_assistant_cost_status: Any = None
+_assistant_first_step: Any = None
 _agents_provisioned: Any = None
 _orgs_signed_up: Any = None
 _jit_orgs_created: Any = None
@@ -236,6 +240,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_hidden_text_instruments(meter)
         _init_screen_instruments(meter)
         _init_document_purge_instruments(meter)
+        _init_rolling_instruments(meter)
         _init_ontology_refs_instruments(meter)
         _init_lineage_instruments(meter)
         _init_discussion_instruments(meter)
@@ -274,7 +279,7 @@ def _init_search_instruments(meter: Any) -> None:
     global _search_results, _search_top_similarity, _search_confidence
     global _search_judged_relevance, _search_judge_verdict, _search_abstain
     global _search_plane_hits, _search_assist, _search_session_truncated, _search_session_hits
-    global _search_coverage_incomplete, _reply_cut
+    global _search_coverage_incomplete, _reply_cut, _search_collapsed
     # --- Retrieval quality -------------------------------------------
     # The core question: did the search find anything, and did it know
     # how sure it was?
@@ -364,6 +369,14 @@ def _init_search_instruments(meter: Any) -> None:
     _reply_cut = meter.create_counter(
         name="loom.reply.cut",
         description="Read replies cut to their reply budget, by reply shape and reason",
+        unit="1",
+    )
+    # Document hits folded into a hit an answer serves: a copy of the same passage, or
+    # under `collapse_documents` another passage of the same document. Tells how much of
+    # a page copies would otherwise fill.
+    _search_collapsed = meter.create_counter(
+        name="loom.search.collapsed_total",
+        description="Document hits folded into another hit, by reason",
         unit="1",
     )
 
@@ -648,6 +661,22 @@ def _init_document_purge_instruments(meter: Any) -> None:
         description="Documents removed for privacy that a knowledge_document_purge pass "
         "handled, by outcome: purged (every version and copy gone), left (rows still "
         "readable, purged again at a later pass)",
+        unit="1",
+    )
+
+
+def _init_rolling_instruments(meter: Any) -> None:
+    """The instrument of the copies a rolling source's turns derive again and its
+    governance leg removes."""
+    global _rolling_documents
+    _rolling_documents = meter.create_counter(
+        name="loom.knowledge.rolling.documents",
+        description="Copies of rolling sources by outcome: rederived (a sync turn fetched, "
+        "converted and embedded one again before its window ended), gone (the file is gone, "
+        "trashed or out of the source's reach, so it was not derived again), "
+        "purged_unrederived (the governance pass removed a live copy at its window less a "
+        "day, none derived again), expired_retired (it removed a retired copy at that age), "
+        "versions_purged (it purged the older versions below a newer copy)",
         unit="1",
     )
 
@@ -1215,7 +1244,7 @@ def _init_live_instruments(meter: Any) -> None:
 
 def _init_assistant_instruments(meter: Any) -> None:
     """The native assistant's instruments."""
-    global _assistant_refusals
+    global _assistant_refusals, _assistant_cost_status, _assistant_first_step
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -1226,6 +1255,26 @@ def _init_assistant_instruments(meter: Any) -> None:
             " none for no reason, other for one the assistant's table does not name)"
         ),
         unit="1",
+    )
+    # Every answer that ended, by how sure its reported cost is: a rise of `estimated`
+    # says provider usage went missing, one of `unknown` a cost sum that is not finite (an
+    # unpriced route fails its first model turn and completes no answer). A mirrored
+    # answer's work is private, so it is not counted.
+    _assistant_cost_status = meter.create_counter(
+        name="loom.assistant.cost_status",
+        description=(
+            "Answers the native assistant completed, by the status of their cost"
+            " (reported, estimated or unknown)"
+        ),
+        unit="1",
+    )
+    # How long a person watching a streamed answer waits for its first progress line.
+    _assistant_first_step = meter.create_histogram(
+        name="loom.assistant.first_step_ms",
+        description=(
+            "Milliseconds from a streamed native assistant answer's opening to its first step"
+        ),
+        unit="ms",
     )
 
 
@@ -1303,6 +1352,29 @@ def record_assistant_refusal(reason: str) -> None:
         return
     try:
         _assistant_refusals.add(1, attributes={"reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_assistant_cost_status(status: str) -> None:
+    """One tick of `loom.assistant.cost_status`; `status` is a `CostStatus`. Never
+    raises."""
+    if _assistant_cost_status is None:
+        return
+    try:
+        _assistant_cost_status.add(1, attributes={"status": status})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_assistant_first_step(ms: int) -> None:
+    """One reading of `loom.assistant.first_step_ms`. Never raises."""
+    if _assistant_first_step is None:
+        return
+    try:
+        _assistant_first_step.record(ms)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -1767,6 +1839,22 @@ def record_reply_cut(op_class: str, reason: str) -> None:
         return
     try:
         _reply_cut.add(1, attributes={"op_class": op_class, "reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_search_collapsed(folded: Mapping[str, int]) -> None:
+    """The document hits one answer serves folded into another, by reason: `same_text`,
+    `same_link` or `replaced` for a copy in a hit's `alternates` (`dedupe`), `document`
+    for another passage of the hit's document (`collapse_documents`). Counts only;
+    never raises."""
+    if _search_collapsed is None:
+        return
+    try:
+        for reason, n in folded.items():
+            if n > 0:
+                _search_collapsed.add(n, attributes={"reason": reason})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -2362,6 +2450,32 @@ def record_document_purge(*, purged: int, left: int) -> None:
         for outcome, n in (("purged", purged), ("left", left)):
             if n:
                 _document_purge.add(n, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_rolling(
+    *,
+    rederived: int = 0,
+    gone: int = 0,
+    purged_unrederived: int = 0,
+    expired_retired: int = 0,
+    versions_purged: int = 0,
+) -> None:
+    """Count a rolling source's copies by outcome: a turn's rederived or gone, the
+    governance leg's purged_unrederived, expired_retired or versions_purged."""
+    if _rolling_documents is None:
+        return
+    try:
+        for outcome, n in (
+            ("rederived", rederived),
+            ("gone", gone),
+            ("purged_unrederived", purged_unrederived),
+            ("expired_retired", expired_retired),
+            ("versions_purged", versions_purged),
+        ):
+            if n:
+                _rolling_documents.add(n, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

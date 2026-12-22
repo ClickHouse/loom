@@ -31,10 +31,21 @@ import {
   channelName,
   detailsHidden,
   hasMiningSwitch,
+  isRolling,
   MAX_BACKFILL_DAYS,
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
   okChannelNames,
+  rollingChoice,
+  rollingDaysValid,
+  ROLLING_DAYS_HELP,
+  ROLLING_DAYS_LABEL,
+  ROLLING_DAYS_MAX,
+  ROLLING_DAYS_MIN,
+  ROLLING_DAYS_PROBLEM,
+  ROLLING_NOT_MINED,
+  ROLLING_REDERIVE_HELP,
+  ROLLING_REDERIVE_LABEL,
   slackChannelsOf,
   slackRefusalLines,
   SOURCE_FIELD_LABELS,
@@ -155,6 +166,15 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const [storedComments, setStoredComments] = useState(commentsChoice(source));
   const [comments, setComments] = useState(storedComments);
   const commentsChanged = comments !== storedComments;
+  // A shared Drive source's window and re-derive switch likewise; null: the source has
+  // neither (a connected or crawl source keeps the defaults).
+  const [storedRolling, setStoredRolling] = useState(() => rollingChoice(source));
+  const [rollingText, setRollingText] = useState(storedRolling === null ? "" : String(storedRolling.days));
+  const [rederive, setRederive] = useState(storedRolling?.rederive ?? null);
+  const rollingValid = storedRolling === null || rollingDaysValid(rollingText);
+  const rollingDays = storedRolling !== null && rollingValid ? Number(rollingText.trim()) : null;
+  const rollingDaysChanged = storedRolling !== null && rollingDays !== null && rollingDays !== storedRolling.days;
+  const rederiveChanged = storedRolling !== null && rederive !== null && rederive !== storedRolling.rederive;
   // A slack source's backfill window as the server holds it, and as the form has it; null:
   // the source answered none.
   const [storedDays, setStoredDays] = useState(slack ? (source.backfill_days ?? null) : null);
@@ -164,10 +184,12 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const daysChanged = storedDays !== null && days !== null && days !== storedDays;
   // A wider window reads further back in every channel: its notice changes.
   const widens = daysChanged && days > storedDays;
-  // Both options travel in one `kind_options`, each only when changed.
+  // The options travel in one `kind_options`, each only when changed.
   const options = {
     ...(tagsChanged && tags !== null ? authorTagsBody(tags).kind_options : {}),
     ...(commentsChanged && comments !== null ? { include_comments: comments } : {}),
+    ...(rollingDaysChanged ? { rolling_days: rollingDays } : {}),
+    ...(rederiveChanged ? { rolling_rederive: rederive } : {}),
   };
   const switched = {
     ...(miningChanged && mining !== null ? { mine_decisions: mining } : {}),
@@ -180,6 +202,8 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     daysChanged && `threads read back ${fmtInt(days)} ${days === 1 ? "day" : "days"}`,
     tagsChanged && `author tags turned ${tags}`,
     commentsChanged && `comments turned ${comments ? "on" : "off"}`,
+    rollingDaysChanged && `rolling window set to ${fmtInt(rollingDays)} days`,
+    rederiveChanged && `re-derivation turned ${rederive ? "on" : "off"}`,
   ];
   const [review, setReview] = useState<{ stamp: string; links: KnowledgeSourceParsedLink[]; valid: boolean } | null>(
     null,
@@ -199,13 +223,21 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   // A slack source's notice the mining switch rewrote, to post again; Done closes.
   const [changedNotice, setChangedNotice] = useState("");
   const links = sourceLinks(linksText);
-  const stamp = JSON.stringify([links, removed, mining, tags, comments, days, followSent]);
+  const stamp = JSON.stringify([links, removed, mining, tags, comments, days, followSent, rollingDays, rederive]);
   const rows = slack ? channels.length : items.length;
   const selected = items.filter((_, index) => !slack && removed.includes(index));
   const selectedChannels = channels.filter((_, index) => slack && removed.includes(index));
   const removals = slack ? selectedChannels.length : selected.length;
   const changed =
-    links.length > 0 || removals > 0 || miningChanged || tagsChanged || commentsChanged || daysChanged || followChanged;
+    links.length > 0 ||
+    removals > 0 ||
+    miningChanged ||
+    tagsChanged ||
+    commentsChanged ||
+    daysChanged ||
+    followChanged ||
+    rollingDaysChanged ||
+    rederiveChanged;
   // A slack source's added channels and a wider window need the check's notice and the
   // person's statement; a removal, a narrower window or a switch alone needs neither.
   const needsNotice = slack && (links.length > 0 || widens);
@@ -223,6 +255,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     problems.push("A source keeps at least one item: retire the source to remove them all.");
   if (following) problems.push(...followPatternProblems(includeText, excludeText));
   if (storedDays !== null && !daysValid) problems.push(BACKFILL_PROBLEM);
+  if (!rollingValid) problems.push(ROLLING_DAYS_PROBLEM);
 
   const run = async (save: boolean) => {
     if (!current() || !allowed || needsReload || running.current || !changed || problems.length || (save && !reviewed))
@@ -320,6 +353,8 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     if (!missed.includes("kind_options")) {
       setStoredTags(tags);
       setStoredComments(comments);
+      if (storedRolling !== null)
+        setStoredRolling({ days: rollingDays ?? storedRolling.days, rederive: rederive ?? storedRolling.rederive });
     }
     if (!missed.includes("backfill_days")) setStoredDays(days ?? storedDays);
     if (!missed.includes("add_items") && !missed.includes("remove_items")) setStoredFollow(storedFollowItem(out.items));
@@ -419,6 +454,10 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       const freshComments = commentsChoice(fresh);
       setStoredComments(freshComments);
       setComments(freshComments);
+      const freshRolling = rollingChoice(fresh);
+      setStoredRolling(freshRolling);
+      setRollingText(freshRolling === null ? "" : String(freshRolling.days));
+      setRederive(freshRolling?.rederive ?? null);
       const freshDays = slack ? (fresh.backfill_days ?? null) : null;
       setStoredDays(freshDays);
       setDaysText(freshDays === null ? "" : String(freshDays));
@@ -630,7 +669,51 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         {tags !== null && storedTags !== null && (
           <SourceAuthorTags value={tags} onChange={setTags} stored={storedTags} id="source-author-tags" />
         )}
+        {mining === null &&
+          source.credential_mode === "shared" &&
+          source.access === "namespace" &&
+          isRolling(source) && (
+            <div>
+              <Switch label={MINE_DECISIONS_LABEL} checked={false} disabled aria-describedby="source-mining-help" />
+              <p id="source-mining-help" className="mt-1 text-xs text-text-muted">
+                {ROLLING_NOT_MINED}
+              </p>
+            </div>
+          )}
         {comments !== null && <SourceComments checked={comments} onChange={setComments} id="source-comments" />}
+        {storedRolling !== null && (
+          <div>
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span>{ROLLING_DAYS_LABEL}</span>
+              <div className="w-24">
+                <NumberField
+                  value={rollingText}
+                  onChange={(v: string) => setRollingText(v)}
+                  min={ROLLING_DAYS_MIN}
+                  max={ROLLING_DAYS_MAX}
+                  aria-label={ROLLING_DAYS_LABEL}
+                  aria-describedby="source-rolling-help"
+                />
+              </div>
+            </div>
+            <p id="source-rolling-help" className="mt-1 text-xs text-text-muted">
+              {ROLLING_DAYS_HELP}
+            </p>
+          </div>
+        )}
+        {rederive !== null && (
+          <div>
+            <Switch
+              label={ROLLING_REDERIVE_LABEL}
+              checked={rederive}
+              onCheckedChange={(on) => setRederive(on === true)}
+              aria-describedby="source-rederive-help"
+            />
+            <p id="source-rederive-help" className="mt-1 text-xs text-text-muted">
+              {ROLLING_REDERIVE_HELP}
+            </p>
+          </div>
+        )}
       </fieldset>
       {problems.length > 0 && <ErrorNote>{problems.join(" ")}</ErrorNote>}
       {review?.stamp === stamp && (

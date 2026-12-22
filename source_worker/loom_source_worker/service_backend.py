@@ -6,6 +6,9 @@ JSON, the `profile_digest` an administrator approves when assigning a source, an
 worker claims only a source whose digest it holds. What a reader reaches comes from its
 profile alone: the claim names no address, root or credential. A credential is a file
 the profile names, read before each request and sent only to the profile's `origin`.
+A profile may declare a `link_pattern` (`link_pattern.check`), which its digest covers:
+the harness checks it on the recorded fixtures, and the server resolves links through it
+once that check passed.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from typing import Any, Protocol
 import httpx
 from pydantic import ValidationError
 
+from . import link_pattern
 from ._startup import read_file, read_token
 from ._syntax import canonical, https_origin, loads_once, loopback_http_origin
 from .conformance.fake_upstream import Faults, Recorded
@@ -42,7 +46,7 @@ PROFILE_BYTES = 1024 * 1024
 # A reader's name, as an assignment may spell it.
 _READER = re.compile(r"[a-z][a-z0-9_]{0,31}")
 # The profile's own keys: every other key is its reader's configuration.
-PROFILE_OWN_KEYS = frozenset({"reader", "origin", "credential_file", "conformance"})
+PROFILE_OWN_KEYS = frozenset({"reader", "origin", "credential_file", "conformance", "link_pattern"})
 # The address a recorded origin's name resolves to. A reader asks only a public address,
 # and no request reaches this one: the recorded epoch's transport answers each itself.
 _RECORDED_ADDRESS = ipaddress.IPv6Address("2600::10")
@@ -131,14 +135,16 @@ class Upstream:
 @dataclass(frozen=True, repr=False)
 class Profile:
     """One approved profile. `config` holds the reader's own keys: the file without
-    `reader`, `origin`, `credential_file` and `conformance`. `upstream` is None for a
-    profile that names no origin, `conformance` for one that claims no word."""
+    `reader`, `origin`, `credential_file`, `conformance` and `link_pattern`. `upstream`
+    is None for a profile that names no origin, `conformance` for one that claims no
+    word; `link_pattern` is '' for one that declares none."""
 
     reader: str
     digest: str
     config: Mapping[str, Any]
     upstream: Upstream | None
     conformance: Conformance | None = None
+    link_pattern: str = ""
 
 
 class ProfileReader(Protocol):
@@ -214,6 +220,11 @@ def parse_profile(raw: bytes, *, transport: httpx.AsyncBaseTransport | None = No
             raise ProfileRefused(
                 "a profile's conformance block is malformed", "$.conformance"
             ) from None
+    pattern = document.get("link_pattern", "")
+    if not isinstance(pattern, str):
+        raise ProfileRefused("a profile's link_pattern is a link with one {id}", "$.link_pattern")
+    if pattern and (rule := link_pattern.check(pattern)) is not None:
+        raise ProfileRefused(f"a profile's link_pattern breaks the {rule} rule", "$.link_pattern")
     upstream = None
     if origin is not None:
         upstream = Upstream(
@@ -221,7 +232,7 @@ def parse_profile(raw: bytes, *, transport: httpx.AsyncBaseTransport | None = No
         )
     config = {key: value for key, value in document.items() if key not in PROFILE_OWN_KEYS}
     digest = hashlib.sha256(canonical(document)).hexdigest()
-    return Profile(reader, digest, config, upstream, conformance)
+    return Profile(reader, digest, config, upstream, conformance, pattern)
 
 
 async def _recorded_address(host: str) -> ipaddress.IPv6Address:
@@ -298,6 +309,19 @@ class ServiceBackend:
     async def still_bound(self, binding: SyncBinding) -> bool:
         return binding.profile_digest in self._profiles
 
+    def link_pattern(self, binding: SyncBinding) -> str:
+        """The link pattern the bound profile declares; '' for none."""
+        profile = self._profiles.get(binding.profile_digest)
+        return profile.link_pattern if profile is not None else ""
+
+    def declared_contract(self, binding: SyncBinding) -> dict[str, Any] | None:
+        """The contract the bound profile's `conformance` block declares; None for none."""
+        profile = self._profiles.get(binding.profile_digest)
+        conformance = profile.conformance if profile is not None else None
+        if conformance is None or conformance.contract is None:
+            return None
+        return conformance.contract.wire()
+
     def qualification_plan(self, binding: SyncBinding) -> Subject | None:
         """The bound profile as the conformance harness qualifies it: over a recorded
         epoch, a new reader of the profile whose requests the epoch answers with no delay
@@ -344,4 +368,5 @@ class ServiceBackend:
             make_reader=make_reader,
             credential_mode="service" if service else "none",
             aclose=aclose,
+            link_pattern=profile.link_pattern,
         )
