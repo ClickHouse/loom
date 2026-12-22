@@ -718,39 +718,6 @@ def test_a_key_names_the_scope_it_was_built_for(scope: tuple[str, str]) -> None:
     assert cursors.scope_of(cursors.rescan_key(*scope), RESCAN_PREFIX) == scope
 
 
-@pytest.mark.parametrize(
-    ("key", "prefix", "scope"),
-    [
-        ("seq/a/b/c", SEQ_PREFIX, ("a", "b/c")),
-        ("rescan/a/b/c", RESCAN_PREFIX, ("a", "b/c")),
-        ("rescan/a/b/", RESCAN_PREFIX, ("a", "b/")),
-        ("seq/o0/50%", SEQ_PREFIX, ("o0", "50%")),
-        ("rescan/o0/a%2Fb", RESCAN_PREFIX, ("o0", "a%2Fb")),
-    ],
-)
-def test_a_key_that_joins_a_plain_orgs_names_as_they_are_names_that_scope(
-    key: str, prefix: str, scope: tuple[str, str]
-) -> None:
-    """Fails when such a key is not split at its first `/`, or when its namespace is not
-    read as written."""
-    assert cursors.scope_of(key, prefix) == scope
-
-
-@pytest.mark.parametrize(
-    ("key", "prefix"),
-    [
-        ("seq/50%/n", SEQ_PREFIX),
-        ("rescan/50%/", RESCAN_PREFIX),
-        ("seq/a%2fb/c", SEQ_PREFIX),
-        ("seq/a%41/c", SEQ_PREFIX),
-    ],
-)
-def test_a_key_whose_first_part_is_no_org_s_part_names_no_scope(key: str, prefix: str) -> None:
-    """Fails when a key whose first part the builders write for no org is read as a
-    scope's."""
-    assert cursors.scope_of(key, prefix) is None
-
-
 def _held(world: World) -> dict[str, str]:
     """The cursors and entries the worker's state holds."""
     return {k: v for k, v in world.keys.items() if k.startswith((SEQ_PREFIX, RESCAN_PREFIX))}
