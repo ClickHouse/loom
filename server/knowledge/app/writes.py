@@ -116,6 +116,7 @@ from server.knowledge.domain.sources import (
     SOURCE_METADATA_OWNERS,
     SYNC_WORKER_ACTOR,
     json_object,
+    require_live_card_writer,
     source_metadata,
     source_tags,
 )
@@ -125,6 +126,7 @@ from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import held_items
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
+from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
 from server.memory.app.provenance import acting_actor, writer_actor
 from server.memory.domain import trust
 from server.memory.domain.lineage import source_name_of
@@ -731,19 +733,30 @@ def _plan(
 ) -> _Plan:
     """The plan of writing `body` over `head` as `stamp` (the writer's authorship), once
     the source's locks let it (`_require_source_tags_kept`, `_require_source_metadata_kept`
-    raise). `kind`: the writer's author kind (`writer_author_kind`), which text the body
-    declares machine-written replaces, and the body's evidence class with it ('' when it
-    sends none). A write that keeps a live head's text keeps its kind, and its evidence
-    class unless the body sends one; with `keep_kind` (an internal rewrite of the head) it
-    keeps both whatever the text and the body. None, before every live process stores
-    them: new text stores neither, and a write that keeps the head's text keeps both.
-    Pure: made on the read before the claim, and again on a head that moved since, under
-    the claim."""
+    and `require_live_card_writer` raise). `kind`: the writer's author kind
+    (`writer_author_kind`), which text the body declares machine-written replaces, and the
+    body's evidence class with it ('' when it sends none). A write that keeps a live head's
+    text keeps its kind, and its evidence class unless the body sends one; with `keep_kind`
+    (an internal rewrite of the head) it keeps both whatever the text and the body. None,
+    before every live process stores them: new text stores neither, and a write that keeps
+    the head's text keeps both. A write that leaves a live source's schema card exactly as
+    it is passes the card's lock: a rechunk sends its stored fields again, and its rows keep
+    the cards writer as their author. One that sends `derived_from` or `replaces` does not,
+    since their links apply to the card, nor one that sends a `change_note`, which its
+    revision would store and serve as the cards writer's. Pure: made on the read before the
+    claim, and again on a head that moved since, under the claim."""
     author = _author_for(head, body.content, stamp, fresh_sha)
     if body.derived_from is not None:  # the sent list decides the class, whoever wrote the text
         author = {**author, "source_class": _class_of(stamp, body)}
     _require_source_tags_kept(head, stamp["actor"], author["actor"], body.tags)
     _require_source_metadata_kept(head, stamp["actor"], author["actor"], body.metadata)
+    if body.source_uri.startswith(LIVE_CARD_ROOT) and (
+        body.derived_from is not None
+        or body.replaces is not None
+        or bool(body.change_note)
+        or not write_outcome.is_unchanged(head, _proposed(body, stamp, fresh_sha, kind=kind))
+    ):
+        require_live_card_writer(body.source_uri, stamp["actor"])
     revision = next_revision(head)
     live = head if head is not None and head.superseded_at is None else None
     if live is None or not (keep_kind or _keeps_author(live, body.content, fresh_sha)):
@@ -2167,7 +2180,9 @@ async def handle_knowledge_delete(
     revision is kept and answered as a `conflict`. An agent's delete of a protected
     document is refused (423); `review_route` is the internal route
     (`document_review.ROUTES`) an in-process deleter is judged as. Never a field of the op.
+    A live source's schema card is deleted by its cards writer alone (`LIVE_CARD_LOCKED`).
     """
+    require_live_card_writer(input.source_uri, writer_actor())
     await legal_holds.assert_not_held(input.org, input.namespace, [input.source_uri], verb="delete")
     with own_write_reads():
         async with source_claims.holding_source(input.org, input.namespace, input.source_uri):
@@ -2876,9 +2891,11 @@ async def handle_knowledge_update_metadata(
     and their embeddings remain as-is, so both search legs keep matching
     the old context until `reindex=True` or a re-upload (`knowledge.upsert`).
     The row is written under the source's claim, over the document read there; with
-    `expected_revision`, only when that is the live revision.
+    `expected_revision`, only when that is the live revision. A live source's schema card
+    is refused (`LIVE_CARD_LOCKED`).
     """
     # not served: a write's prior row; the write serves no text
+    require_live_card_writer(input.source_uri, writer_actor())
     if input.hidden_visible is not None:
         await hidden_visible.require_person_on_fleet()
     existing = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
@@ -3879,6 +3896,9 @@ async def handle_knowledge_bulk_delete(
     an agent's call naming a protected document is refused whole before anything goes
     (423, naming up to ten refused sources); `review_route` as `knowledge.delete`'s."""
     uris = list(dict.fromkeys(input.source_uris))  # a source named twice is deleted once
+    writer = writer_actor()
+    for uri in uris:  # a live source's schema card refuses the whole call
+        require_live_card_writer(uri, writer)
     await legal_holds.assert_not_held(input.org, input.namespace, uris, verb="delete")
     with own_write_reads():
         async with source_claims.holding_sources(input.org, input.namespace, uris):

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  BLANK_SYNC,
+  statusBadge,
+  TIP_LINE_STATUSES,
   absentHeldLine,
   absentHeldSourcesWords,
   acceptAbsentDescription,
@@ -15,6 +18,8 @@ import {
   withheldSourcesWords,
   copiesExpired,
   commentsChoice,
+  addFileType,
+  DEFAULT_FILE_TYPES,
   DEFAULT_INCLUDE,
   detailsHidden,
   credentialLabel,
@@ -37,7 +42,12 @@ import {
   rollingLine,
   ROLLING_DAYS_MAX,
   ROLLING_DEFAULT_LINE,
-  INCLUDE_OPTIONS,
+  FILE_TYPES,
+  FILE_TYPES_SUPPORTED,
+  fileTypePatterns,
+  fileTypesProblem,
+  NO_FILE_TYPE,
+  parseFileTypes,
   kindLabel,
   databaseIds,
   meetingIds,
@@ -51,9 +61,12 @@ import {
   projectIds,
   removedForGoodMessage,
   retiredMessage,
+  revocationLine,
+  revokedSourceLines,
   rpsOf,
   rpsWords,
   sourceAddBody,
+  sourceItemText,
   sourceFormFingerprint,
   sourceFormProblems,
   sourceNameProblem,
@@ -63,7 +76,6 @@ import {
   syncBadge,
   syncCounts,
   syncRequestWords,
-  toggleInclude,
   unconvertedDetail,
   workerModeWords,
   type KnowledgeSourceSync,
@@ -82,7 +94,9 @@ import {
   retentionSummary,
   retireRetentionLines,
   waitingLine,
+  DEPENDENCY_WORDS,
 } from "./knowledgeSources";
+import { listTimeTitle } from "./format";
 
 function sync(over: Partial<KnowledgeSourceSync> = {}): KnowledgeSourceSync {
   return {
@@ -214,6 +228,68 @@ describe("syncBadge", () => {
       text: "Waiting to sync",
       tone: "warn",
       tip: "Loom could not check the upstream's rate limit, so it sent nothing; the next pass tries again.",
+    });
+  });
+
+  // Fails when a held turn reads as failed, or the badge names the code instead of the
+  // dependency and the next try.
+  it("reads a turn a dependency outage held as waiting for that dependency, with its next try", () => {
+    const until = "2026-01-01T00:05:00Z";
+    const held = sync({
+      status: "dependency_hold",
+      dependency_hold: { dependency: "embedder", since: "2026-01-01T00:00:00Z", until, backoff_s: 300 },
+    });
+    expect(syncBadge(held)).toEqual({
+      text: "Waiting for the embedding model",
+      tone: "warn",
+      tip: `Nothing is charged to the items; the next try is at ${listTimeTitle(until)}.`,
+    });
+    expect(syncBadge(sync({ status: "dependency_hold" }))).toEqual({
+      text: "Waiting for a dependency",
+      tone: "warn",
+      tip: "Nothing is charged to the items; the next try is at the next pass.",
+    });
+    expect(Object.keys(DEPENDENCY_WORDS)).toEqual(["embedder", "extractor", "store", "upstream"]);
+  });
+
+  // Fails when a turned-off upstream reads as a raw code or a plain failure, or loses the
+  // admin action the server sent.
+  it("reads an upstream whose API is turned off with what an admin does", () => {
+    const action = "Ask an admin of the upstream account to turn the API back on.";
+    const off = sync({
+      status: "upstream_disabled",
+      error: "the upstream API is turned off (accessnotconfigured)",
+      disabled: { reason: "accessnotconfigured", action, at: "2026-01-01T00:00:00Z" },
+    });
+    expect(syncBadge(off)).toEqual({ text: "Upstream API turned off", tone: "danger", tip: action });
+    expect(syncBadge(sync({ status: "upstream_disabled" }))).toEqual({
+      text: "Upstream API turned off",
+      tone: "danger",
+      tip: "An admin of the upstream account must turn the API back on.",
+    });
+    expect(TIP_LINE_STATUSES.has("upstream_disabled")).toBe(true);
+  });
+
+  // Fails when a source a passing check released reads as never synced.
+  it("reads a blank status as a requested sync once the source has synced", () => {
+    expect(syncBadge(sync({ last_synced_at: "2026-01-01T00:00:00Z" }))).toMatchObject({
+      text: "Sync requested",
+      tone: "muted",
+    });
+    expect(syncBadge(sync())).toMatchObject({ text: "Never synced", tone: "muted" });
+  });
+
+  it("words a bare status the way a whole sync block with it reads", () => {
+    expect(statusBadge("failed")).toEqual(syncBadge(sync({ status: "failed" })));
+    expect(statusBadge("failed")).toEqual(syncBadge({ ...BLANK_SYNC, status: "failed" }));
+  });
+
+  it("reads a turn that could not open the credential while the key manager is down as waiting, never the code", () => {
+    const waiting = sync({ status: "credential_unavailable", error: "the sealing root is not available" });
+    expect(syncBadge(waiting)).toEqual({
+      text: "Waiting to sync",
+      tone: "warn",
+      tip: "The deployment's key manager has not answered, so Loom could not open the source's credential and read nothing; the next pass tries again.",
     });
   });
 
@@ -354,6 +430,42 @@ describe("syncBadge", () => {
     expect(refused(7)).toEqual([
       "7 documents not imported: the model gateway refused their embedding call for this namespace.",
     ]);
+  });
+
+  it("words a revocation purge while it runs, once it ended, and the holds that defer copies", () => {
+    const times = { learned_at: "2026-04-01T09:00:00+00:00", due_by: "2026-04-01T10:00:00+00:00" };
+    expect(revocationLine({ revocation: { ...times, state: "pending" } })).toBe(
+      "Purging after revocation, due Apr 1, 2026, 10:00 UTC",
+    );
+    const done = { ...times, state: "done" as const, done_at: "2026-04-01T09:40:00+00:00", purged: 12 };
+    expect(revocationLine({ revocation: done })).toBe("Purged Apr 1, 2026, 09:40 UTC");
+    expect(revocationLine({ revocation: { ...done, deferred: 1, hold_ids: ["H-3"] } })).toBe(
+      "Purged Apr 1, 2026, 09:40 UTC; 1 copy deferred by hold H-3",
+    );
+    // A caller who is not an admin is not told which holds.
+    expect(revocationLine({ revocation: { ...done, deferred: 2, hold_ids: null } })).toBe(
+      "Purged Apr 1, 2026, 09:40 UTC; 2 copies deferred by legal holds",
+    );
+    // A source that was not rolling, a cancelled purge, none started, an older server: nothing.
+    expect(revocationLine({ revocation: { ...times, state: "not_rolling" } })).toBe("");
+    expect(revocationLine({ revocation: { ...times, state: "cancelled" } })).toBe("");
+    expect(revocationLine({ revocation: null })).toBe("");
+    expect(revocationLine({})).toBe("");
+  });
+
+  it("names each source no longer listed whose copies a revocation purges", () => {
+    const revocation = {
+      state: "pending" as const,
+      learned_at: "2026-04-01T09:00:00+00:00",
+      due_by: "2026-04-01T10:00:00+00:00",
+    };
+    expect(revokedSourceLines([{ name: "drive-notes", revocation }])).toEqual([
+      "drive-notes: Purging after revocation, due Apr 1, 2026, 10:00 UTC",
+    ]);
+    // An entry with nothing to say, none, and an older server's answer: no line.
+    expect(revokedSourceLines([{ name: "old", revocation: { ...revocation, state: "not_rolling" } }])).toEqual([]);
+    expect(revokedSourceLines([])).toEqual([]);
+    expect(revokedSourceLines(undefined)).toEqual([]);
   });
 
   it("says an assigned source's copies were removed until a turn ends after it", () => {
@@ -591,7 +703,13 @@ describe("the add form", () => {
     const ok = { ...emptySourceForm(), name: " Design-Docs ", folders: FOLDER, credential: "{}" };
     expect(sourceFormProblems(ok)).toEqual([]);
     expect(sourceFormProblems({ ...ok, folders: "short" })).toEqual(["Not a folder id: short."]);
-    expect(sourceFormProblems({ ...ok, include: [] })).toEqual(["Pick at least one file kind."]);
+    expect(sourceFormProblems({ ...ok, fileTypes: " , " })).toEqual(["Name at least one file type."]);
+    expect(sourceFormProblems({ ...ok, fileTypes: "*.pdf, *.zip" })).toEqual([
+      "Loom can't read .zip files from Drive.",
+    ]);
+    expect(sourceFormProblems({ ...ok, inputMode: "links", links: "https://example.com/f", fileTypes: "*" })).toEqual([
+      "* is not a file type: name each file type, such as *.pdf, not a file name, a path or a wildcard.",
+    ]);
   });
 
   // Fails when a dialog that names a source takes a name the server refuses, or refuses one
@@ -802,35 +920,134 @@ describe("the add form's other kinds", () => {
   });
 });
 
-describe("toggleInclude", () => {
-  it("keeps the options' order, so unticking and ticking again gives the same list", () => {
-    const defaults = emptySourceForm().include;
-    expect(defaults).not.toContain("docx");
-    const without = toggleInclude(defaults, "docs");
-    expect(without).toEqual(["slides", "pdf", "pptx"]);
-    expect(toggleInclude(without, "docs")).toEqual(defaults);
-    expect(toggleInclude(["pptx"], "pdf")).toEqual(["pdf", "pptx"]);
-    expect(toggleInclude(["docx"], "pdf")).toEqual(["pdf", "docx"]);
-    expect(toggleInclude(["html", "docs"], "sheets")).toEqual(["docs", "sheets", "html"]);
+describe("the file types field", () => {
+  it("reads each pattern as *.ext, .ext or ext, in any case, separated by commas, semicolons or spaces", () => {
+    expect(parseFileTypes("*.gdoc, .GSLIDES pdf\n*.Pptx,,*.pdf")).toEqual({
+      include: ["docs", "slides", "pdf", "pptx"],
+      unknown: [],
+      notTypes: [],
+    });
+    // A file dialog's form.
+    expect(parseFileTypes("*.pdf;*.docx; *.md")).toEqual({ include: ["pdf", "docx", "md"], unknown: [], notTypes: [] });
+    // The include keys the API, the CLI and the docs name Google's types by.
+    expect(parseFileTypes("docs, SLIDES sheets")).toEqual({
+      include: ["docs", "slides", "sheets"],
+      unknown: [],
+      notTypes: [],
+    });
+    expect(parseFileTypes("*.docs").unknown).toEqual([".docs"]);
+    // The other extensions a type takes, and the order the server keeps whatever was typed.
+    expect(parseFileTypes("*.htm *.markdown *.gsheet *.docx").include).toEqual(["docx", "sheets", "md", "html"]);
+    expect(parseFileTypes("*.html *.md *.txt *.csv *.xlsx").include).toEqual(["xlsx", "md", "txt", "csv", "html"]);
+    expect(parseFileTypes("").include).toEqual([]);
   });
 
-  // A kind the form cannot offer is one a folder can never be set to read; one the
+  it("names an extension Loom does not read, and a file name, a wildcard or a path, apart from the types", () => {
+    expect(parseFileTypes("*.pdf *.zip .EXE *.zip")).toEqual({
+      include: ["pdf"],
+      unknown: [".zip", ".exe"],
+      notTypes: [],
+    });
+    // A dot before the extension is a file's name: its type is not ".report.pdf".
+    expect(parseFileTypes("report.pdf *.tar.gz Notes.MD.")).toEqual({
+      include: [],
+      unknown: [],
+      notTypes: ["report.pdf", "*.tar.gz", "Notes.MD."],
+    });
+    expect(parseFileTypes("* **/*.pdf *.* docs/x.pdf *. *pdf *.p?f").notTypes).toEqual([
+      "*",
+      "**/*.pdf",
+      "*.*",
+      "docs/x.pdf",
+      "*.",
+      "*pdf",
+      "*.p?f",
+    ]);
+  });
+
+  it("refuses an unknown type, a file name, a wildcard and an empty field, and takes every type the server reads", () => {
+    expect(fileTypesProblem("*.gdoc, *.zip")).toBe("Loom can't read .zip files from Drive.");
+    expect(fileTypesProblem("*.zip *.exe")).toBe("Loom can't read .zip and .exe files from Drive.");
+    expect(fileTypesProblem("*")).toBe(
+      "* is not a file type: name each file type, such as *.pdf, not a file name, a path or a wildcard.",
+    );
+    expect(fileTypesProblem("report.pdf")).toBe(
+      "report.pdf is not a file type: name each file type, such as *.pdf, not a file name, a path or a wildcard.",
+    );
+    expect(fileTypesProblem("report.pdf *")).toBe(
+      "report.pdf and * are not file types: name each file type, such as *.pdf, not a file name, a path or a wildcard.",
+    );
+    expect(fileTypesProblem("**/*.pdf *.zip")).toBe(
+      "**/*.pdf is not a file type: name each file type, such as *.pdf, not a file name, a path or a wildcard. Loom can't read .zip files from Drive.",
+    );
+    expect(fileTypesProblem("")).toBe(NO_FILE_TYPE);
+    expect(fileTypesProblem(" ,, ")).toBe("Name at least one file type.");
+    expect(fileTypesProblem(FILE_TYPES.map((t) => t.pattern).join(" "))).toBe("");
+    expect(FILE_TYPES_SUPPORTED).toBe(
+      "Use *.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv or *.html.",
+    );
+  });
+
+  // Fails when a stored source's types, written back as patterns, read as other types,
+  // or come back in another order than the server keeps them.
+  it("writes include keys as patterns in the server's order, which read back as the same keys", () => {
+    expect(fileTypePatterns(["pdf", "docs"])).toBe("*.gdoc, *.pdf");
+    expect(fileTypePatterns(["html", "sheets", "md"])).toBe("*.gsheet, *.md, *.html");
+    // A key a later server adds is shown as it came, so nothing stored is hidden.
+    expect(fileTypePatterns(["pdf", "epub"])).toBe("*.pdf, epub");
+    const all = FILE_TYPES.map((t) => t.value);
+    for (const value of all) expect(parseFileTypes(fileTypePatterns([value])).include).toEqual([value]);
+    expect(parseFileTypes(fileTypePatterns([...all].reverse())).include).toEqual(all);
+    expect(fileTypePatterns(parseFileTypes(" PDF .gdoc *.htm ").include)).toBe("*.gdoc, *.pdf, *.html");
+  });
+
+  it("adds a type's pattern at the end once, and starts a new source at the server's defaults", () => {
+    expect(addFileType("*.pdf", "docs")).toBe("*.pdf, *.gdoc");
+    expect(addFileType("*.pdf, ", "md")).toBe("*.pdf, *.md");
+    expect(addFileType("*.pdf;", "docs")).toBe("*.pdf, *.gdoc");
+    expect(addFileType("*.pdf; ", "docs")).toBe("*.pdf, *.gdoc");
+    expect(addFileType("*.pdf *.pptx", "csv")).toBe("*.pdf *.pptx, *.csv");
+    expect(addFileType("", "sheets")).toBe("*.gsheet");
+    expect(addFileType(".PDF", "pdf")).toBe(".PDF");
+    expect(addFileType("*.pdf", "epub")).toBe("*.pdf");
+    expect(DEFAULT_FILE_TYPES).toBe("*.gdoc, *.gslides, *.pdf, *.pptx");
+    expect(emptySourceForm().fileTypes).toBe(DEFAULT_FILE_TYPES);
+    expect(parseFileTypes(DEFAULT_FILE_TYPES).include).toEqual([...DEFAULT_INCLUDE]);
+  });
+
+  // A type the form cannot name is one a folder can never be set to read; one the
   // defaults gain would start pulling files an older form's sources leave out.
-  it("offers every file kind the server reads, and the defaults stay the server's", () => {
-    expect(INCLUDE_OPTIONS.map((o) => [o.value, o.label])).toEqual([
-      ["docs", "Documents"],
-      ["slides", "Presentations"],
-      ["pdf", "PDF files"],
-      ["pptx", ".pptx decks"],
-      ["docx", ".docx documents"],
-      ["sheets", "Spreadsheets"],
-      ["xlsx", ".xlsx workbooks"],
-      ["md", "Markdown files"],
-      ["txt", "Text files"],
-      ["csv", "CSV files"],
-      ["html", "HTML files"],
+  it("offers every file type the server reads, and the defaults stay the server's", () => {
+    expect(FILE_TYPES.map((t) => [t.value, t.pattern])).toEqual([
+      ["docs", "*.gdoc"],
+      ["slides", "*.gslides"],
+      ["pdf", "*.pdf"],
+      ["pptx", "*.pptx"],
+      ["docx", "*.docx"],
+      ["sheets", "*.gsheet"],
+      ["xlsx", "*.xlsx"],
+      ["md", "*.md"],
+      ["txt", "*.txt"],
+      ["csv", "*.csv"],
+      ["html", "*.html"],
     ]);
     expect(DEFAULT_INCLUDE).toEqual(["docs", "slides", "pdf", "pptx"]);
+  });
+
+  it("words a Drive filter's kinds as the field's patterns", () => {
+    expect(sourceItemText({ type: "filter", name_contains: "Roadmap", kinds: ["pdf", "docs"] })).toBe(
+      "Files matching name contains: Roadmap file types: *.gdoc, *.pdf",
+    );
+    expect(sourceItemText({ type: "folder", id: "abc", recursive: true })).toBe("Folder abc (with subfolders)");
+  });
+
+  it("sends the keys the field names, so the order typed changes nothing the check read", () => {
+    const f = { ...emptySourceForm(), name: "decks", folders: FOLDER, credential: "{}", fileTypes: "*.pdf *.gdoc" };
+    expect(sourceAddBody("o", "code-x", f, true)).toMatchObject({
+      config: { folder_ids: [FOLDER], include: ["docs", "pdf"] },
+    });
+    expect(sourceFormFingerprint(f)).toBe(sourceFormFingerprint({ ...f, fileTypes: ".GDOC, pdf" }));
+    expect(sourceFormFingerprint(f)).not.toBe(sourceFormFingerprint({ ...f, fileTypes: "*.gdoc" }));
   });
 });
 
@@ -970,7 +1187,9 @@ describe("kind words", () => {
     expect(kindLabel("linear")).toBe("Linear");
     expect(kindLabel("notion")).toBe("Notion");
     expect(kindLabel("recording")).toBe("meeting transcripts");
+    expect(kindLabel("github")).toBe("GitHub issues");
     expect(kindLabel("other")).toBe("other");
+    expect(credentialLabel("github")).toMatch(/^GitHub App credential \(JSON: app_id, /);
     expect(credentialLabel("linear")).toMatch(/^Read-only API key/);
     expect(credentialLabel("notion")).toMatch(/^Integration token/);
     expect(credentialLabel("recording")).toMatch(/^Read-only credential/);

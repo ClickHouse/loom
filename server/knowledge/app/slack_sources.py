@@ -37,10 +37,8 @@ import logging
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
-from server.auth import authz
-from server.auth.context import current_auth
 from server.auth.directory import ClassificationUnavailable
 from server.clients import slack
 from server.core.ch import sequential_reads
@@ -148,8 +146,6 @@ _FOLLOW_FIELDS = ("follow", "followed_since", "pending_since", "confirmed_at")
 # The fields of a private source's channel a namespace admin who is not a platform admin
 # is shown: enough to confirm a waiting channel, and no reading position.
 _NAME_ONLY_FIELDS = ("id", "name", "status", "follow", "pending_since", "confirmed_at")
-# How much of a source's channels a caller is shown (`_channel_view`).
-_ChannelView = Literal["full", "names", "none"]
 CONFIRM_ALONE = "confirm_channels goes alone: send the other changes in their own call"
 NOTICE_CHANGED = "the source's notice changed; post the new notice, then confirm"
 # The sources whose lost config was logged by this process, by source id: once each.
@@ -351,13 +347,16 @@ async def write_own(
     full: bool = False,
 ) -> dict[str, Any]:
     """Merge `keys` into the sync state `state_of` read under the lease and, with `ask`,
-    a sync request, full with `full` or while a full one waits: the request written, {}
-    without one. A mirrored source keeps its channels under its mirror and its request in
-    its namespace row, which the turn reads it from, and where a waiting one is read."""
+    a sync request, full with `full`, merged over the one waiting
+    (`sources.request_for_change`): the request written, {} without one. A mirrored
+    source keeps its channels under its mirror and its request in its namespace row,
+    which the turn reads it from, and where a waiting one is read."""
     request: dict[str, Any] = {}
     if not domain.slack_mirrored(src):
         if ask:
-            request = source_ops._asked(full=full or source_ops._full_request_waiting(state))
+            request = source_ops.request_for_change(
+                domain.json_object(state.get("detail", "")), full=full
+            )
         if keys or request:
             await source_ops._update_state(src, state, {**keys, **request})
         return request
@@ -376,7 +375,9 @@ async def write_own(
         )
     if ask:
         row = await source_ops._read_state(src)
-        request = source_ops._asked(full=full or source_ops._full_request_waiting(row))
+        request = source_ops.request_for_change(
+            domain.json_object(row.get("detail", "")), full=full
+        )
         await source_ops._update_state(src, row, request)
     return request
 
@@ -857,17 +858,17 @@ async def listed(
     }
 
 
-async def _channel_view(src: KnowledgeSource) -> _ChannelView:
-    """How much of `src`'s channels the caller is shown: `full` for a public source or a
-    platform admin; for a private source, `names` for a namespace admin (enough to
-    confirm a waiting channel) and `none` for anyone else."""
-    if not domain.private_slack(src) or authz.is_platform_admin(current_auth()):
+async def _channel_view(src: KnowledgeSource) -> source_controls.PrivateView:
+    """How much of `src`'s channels the caller is shown: `full` for a public source, else
+    `source_controls.private_view` (a namespace admin's `names` are enough to confirm a
+    waiting channel)."""
+    if not domain.private_slack(src):
         return "full"
-    return "names" if await source_controls.is_admin(src.org, src.namespace) else "none"
+    return await source_controls.private_view(src)
 
 
 def _shown(
-    channels: list[KnowledgeSourceChannel], view: _ChannelView
+    channels: list[KnowledgeSourceChannel], view: source_controls.PrivateView
 ) -> list[KnowledgeSourceChannel]:
     """The channel entries a caller with `view` (`_channel_view`) is shown: every one in
     full, each one's `_NAME_ONLY_FIELDS`, or none."""
@@ -880,7 +881,9 @@ def _shown(
     ]
 
 
-def _shown_items(items: list[dict[str, Any]], view: _ChannelView) -> list[dict[str, Any]]:
+def _shown_items(
+    items: list[dict[str, Any]], view: source_controls.PrivateView
+) -> list[dict[str, Any]]:
     """A slack source's items as a caller with `view` (`_channel_view`) is shown them:
     every one in full; each channel item by its id alone, with no reading position, and
     the follow item, whose patterns the follow block shows an admin; or none."""
@@ -1316,8 +1319,9 @@ async def _write(
         if change.follow_changed and change.follow is None:
             keys |= slack_follow.cleared_state()
         asked = change.found is not None or bool(optout) or change.deepens or change.follow_changed
-        # A full pass when a floor moved down: each channel's walk lists down to it. A full
-        # request that waits stays full.
+        # A full pass when a floor moved down: each channel's walk lists down to it. A
+        # request that waits is never narrowed, and a turn already running never clears
+        # this one (`request_for_change`).
         await write_own(updated, state, keys, ask=asked, full=change.deepens)
         if asked:
             await source_ops.start_soon(updated, state)

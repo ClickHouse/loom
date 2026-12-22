@@ -570,7 +570,7 @@ def register_ch_setup_cli(sub: Any) -> None:
         help=(
             "Apply only the analyst user, after live policy, writer and private-event checks. "
             "Run it in a server's environment, whose insights.query caps it writes and whose "
-            "LOOM_JWT_SECRET opens and seals the secrets, with LOOM_CH_USER and "
+            "LOOM_SEALING_SECRET opens and seals the secrets, with LOOM_CH_USER and "
             "LOOM_CH_PASSWORD set to a user with access management. Does not prepare the "
             "reader."
         ),

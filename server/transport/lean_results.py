@@ -41,8 +41,8 @@ from server.memory.api.models_loom_search import DecisionQuoteHit
 from server.memory.domain import prompt_fence
 from server.memory.domain.lineage import citation_prefix
 from server.memory.domain.review_state import Confirmation
+from server.observability.assistant_call import assistant_call
 from server.observability.degradations import on_response
-from server.transport.assistant_call import assistant_call
 
 # Ranking and accounting detail the model never acts on. `explanation` is
 # the per-hit provenance note the text block already folds into `why`.
@@ -237,13 +237,13 @@ def search_reply_is_places(arguments: dict[str, Any] | None) -> bool:
 # breakpoints acts on, and that harness calls /v1/context.pack (the plugin
 # hooks do). Untrimmed, a pack of tokens_estimate ~1,000 costs ~3,600
 # response tokens over MCP.
-PACK_KEEP: tuple[str, ...] = ("rendered", "truncated", "use_guidance")
+PACK_KEEP: tuple[str, ...] = ("rendered", "truncated", "use_guidance", "audience")
 
 
 def lean_pack(payload: Any) -> Any:
-    """The MCP shape of a context.pack: the rendered bundle once, the
-    citations of its blocks (deduplicated, in pack order), guidance for
-    rendered items, `truncated` when set, and the memory search's abstain / retrieval_risk
+    """The MCP shape of a context.pack: the rendered bundle once, the citations of its
+    blocks (deduplicated, in pack order), guidance for rendered items, `truncated` and
+    the `audience` echo when set, and the memory search's abstain / retrieval_risk
     verdict, which the decisions entry carries alone when every hit is a decision.
     """
     if not isinstance(payload, dict) or "rendered" not in payload:
@@ -687,7 +687,7 @@ def lean_knowledge_hits(
     and keeps its namespace unless that is `home_ns` and the hit keeps a `next`."""
     if not isinstance(section, dict):
         return
-    mode = str(bodies or "excerpt")
+    mode = str(bodies or "excerpt")  # unset leans as excerpt: no tags
     for h in section.get("results") or []:
         if not isinstance(h, dict):
             continue
@@ -720,7 +720,7 @@ def lean_conversation_hits(section: Any, bodies: Any, home_ns: str = "") -> None
     per-turn `msg_id` (the `ref` reads around the turn and the `thread_id` opens the
     thread; 13% of the section's tokens), the `source` and `match` the ranking used,
     `deletable` (the leg never computes it), `ts` to the minute, the home namespace.
-    `bodies="full"` / `"unit"` keep the msg_id."""
+    `bodies="full"` / `"unit"` keep the msg_id; unset leans as excerpt."""
     if not isinstance(section, dict):
         return
     keep_ids = str(bodies or "excerpt") in ("full", "unit")
@@ -739,17 +739,21 @@ def lean_conversation_hits(section: Any, bodies: Any, home_ns: str = "") -> None
             h.pop("namespace", None)
 
 
-def lean_catalog_hits(section: Any, home_ns: str) -> None:
+def lean_catalog_hits(section: Any, home_ns: str, *, reads_by_address: bool) -> None:
     """Trim the catalogue hits in place: `evidence`, which every one holds as
-    `discovery`, and `namespace` when it is the caller's home namespace (`next` still
-    names it)."""
+    `discovery`, a `next` that reads the card at the hit's own address and namespace
+    where the reader was told to read a hit by its address (`reads_by_address`), and
+    `namespace` when it is the caller's home namespace and the hit keeps its `next`,
+    which names it."""
     hits = section.get("results") if isinstance(section, dict) else None
     for h in hits if isinstance(hits, list) else ():
         if not isinstance(h, dict):
             continue
         if h.get("evidence") == "discovery":
             h.pop("evidence")
-        if home_ns and h.get("namespace") == home_ns:
+        if reads_by_address and is_default_next(h.get("next"), h):
+            del h["next"]
+        if home_ns and "next" in h and h.get("namespace") == home_ns:
             h.pop("namespace")
 
 
@@ -792,7 +796,7 @@ def lean_search_result(
         reads_by_address=reads_by_address,
     )
     lean_conversation_hits(out.get("conversations"), bodies, home_ns)
-    lean_catalog_hits(out.get("catalog"), home_ns)
+    lean_catalog_hits(out.get("catalog"), home_ns, reads_by_address=reads_by_address)
     # The answer carries its coverage block whole.
     coverage = payload.get("coverage") if isinstance(payload, dict) else None
     if coverage is not None:
@@ -858,7 +862,8 @@ def fence_structured(resp: dict[str, Any], agent: str) -> dict[str, Any]:
 def single_channel(resp: dict[str, Any], agent: str) -> dict[str, Any]:
     """Drop the duplicate text block of a `tools/call` answer for a client
     that reads the whole result (`SINGLE_CHANNEL_AGENTS`), keeping the note on the fence
-    that leads a text block which fenced an item (`tool_text`)."""
+    that leads a text block which fenced an item (`tool_text`), whichever block that is:
+    a mirror-marked `loom_search` answer's flag block comes first."""
     if agent not in SINGLE_CHANNEL_AGENTS:
         return resp
     result = resp.get("result")
@@ -870,6 +875,6 @@ def single_channel(resp: dict[str, Any], agent: str) -> dict[str, Any]:
     if any(c.get("type") != "text" for c in content):
         return resp  # images / resources ride only in content
     note = prompt_fence.UNTRUSTED_NOTE
-    fenced = bool(content) and str(content[0].get("text", "")).startswith(note)
+    fenced = any(str(c.get("text", "")).startswith(note) for c in content)
     text = f"{note}\n{STRUCTURED_POINTER}" if fenced else STRUCTURED_POINTER
     return {**resp, "result": {**result, "content": [{"type": "text", "text": text}]}}

@@ -40,7 +40,7 @@ from pydantic import BaseModel
 from server.auth import agents, delegation, machines, oauth, revocation
 from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo, verify_token
-from server.core import fail_open
+from server.core import limiter_errors
 from server.core.ratelimit import CallerCharge, CheckResult, Slot
 from server.identity.domain import read_scope
 from server.observability.traffic_class import DEFAULT_CLASS
@@ -497,18 +497,30 @@ def test_a_handshake_draws_once_for_each_initialize_entry_in_the_org_its_caller_
     assert limiter.asked == [(Slot("mcp-initialize", "o", "bob"), "context.pack", "o")] * 2
 
 
-def test_a_limiter_that_fails_admits_the_handshake(
+def test_a_limiter_that_fails_refuses_the_handshake_unless_an_operator_opts_in(
     sessions: _Sessions, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A limiter error is counted as the rate limit's other failures are, and the
-    handshake is answered and its agent kept."""
+    """A limiter error answers the handshake 503 by default, as any call's does; under
+    `admit` it is answered and its agent kept. These tokens are service accounts', so
+    `admit_interactive`, which admits a person's own reads, refuses them too."""
     limiter = _drawing_from(monkeypatch, RuntimeError("limiter down"))
-    noted = fail_open.counts().get("rate_limit", 0)
+    monkeypatch.setattr(limiter_errors, "_gates", {})
+    monkeypatch.setattr(limiter_errors, "_totals", {})
 
+    refused = _initialize(sessions.client, "alice", _CLIENT, _CHOSEN).json()
+    assert refused["error"]["data"]["reason"] == "rate_limiter_unavailable"
+    assert limiter_errors.totals() == {("context.pack", "refused"): 1}
+
+    monkeypatch.setattr(settings, "ratelimit_on_error", "admit_interactive")
+    assert "error" in _initialize(sessions.client, "alice", _CLIENT, _CHOSEN).json()
+    monkeypatch.setattr(settings, "ratelimit_on_error", "admit")
     session = _started(sessions, "alice", assigned=False)
 
-    assert limiter.asked == [(Slot("mcp-initialize", "o", "alice"), "context.pack", "o")]
-    assert fail_open.counts().get("rate_limit", 0) == noted + 1
+    assert limiter.asked == [(Slot("mcp-initialize", "o", "alice"), "context.pack", "o")] * 3
+    assert limiter_errors.totals() == {
+        ("context.pack", "refused"): 2,
+        ("context.pack", "admitted"): 1,
+    }
     assert sessions.write("alice", session) == (_AGENT, _RESULT)
 
 
@@ -574,6 +586,35 @@ def test_a_refused_session_end_names_the_tier_that_refused_it(
     assert answer.status_code == 429 and answer.headers["Retry-After"] == "3"
     body = answer.json()
     assert (body["code"], body["retry_after_s"], body["tier"]) == ("RATE_LIMITED", 3, "slot")
+    assert sessions.closed == []
+
+
+def test_a_session_end_whose_limiter_fails_answers_503_in_the_shape_of_its_429(
+    sessions: _Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the default `ratelimit_on_error`, a limiter that fails refuses the session end
+    503 with its text under `error`, as the 429 puts it, and closes nothing."""
+    session = _started(sessions, "alice", assigned=False)
+
+    class _Down:
+        def check(self, *_a: Any, **_k: Any) -> CheckResult:
+            raise RuntimeError("limiter down")
+
+    monkeypatch.setattr("server.core.ratelimit.get_limiter", _Down)
+    monkeypatch.setattr(limiter_errors, "_gates", {})
+    monkeypatch.setattr(limiter_errors, "_totals", {})
+
+    answer = sessions.client.delete("/mcp", headers=_headers("alice", session))
+
+    assert answer.status_code == 503 and answer.headers["Retry-After"] == "5"
+    body = answer.json()
+    assert body["error"] == limiter_errors.REFUSED and "message" not in body
+    assert (body["code"], body["reason"], body["retry_after_s"]) == (
+        "BACKEND_UNAVAILABLE",
+        "rate_limiter_unavailable",
+        5,
+    )
+    assert limiter_errors.totals() == {("run.complete", "refused"): 1}
     assert sessions.closed == []
 
 

@@ -1,15 +1,22 @@
-"""GET /v1/whoami — service-account self-introspection."""
+"""GET /v1/whoami — service-account self-introspection, and `loom whoami`, which prints
+the endpoint's answer for the same token and headers."""
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
 import sys
+import uuid
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import httpx
 import jwt as pyjwt
 import pytest
 
+from tests.integration._eventually import acl_change_adopted
 from tests.integration._resources import unique_org
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -149,3 +156,105 @@ async def test_whoami_from_a_trusted_caller_reports_the_person_it_acts_for(
         "person@example.com",
         "gateway",
     )
+
+
+def _both(
+    base: str, token: str, tmp_path: Path, *, acting_for: str = "", audience: str = ""
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """`/v1/whoami`'s answer and `loom whoami`'s, for `token` with the acting-for and
+    audience headers given; the CLI's without the credential and server it names first."""
+    from loom._address import server_shown
+
+    headers = {"Authorization": f"Bearer {token}"}
+    argv = [sys.executable, "-m", "loom", "whoami"]
+    if acting_for:
+        headers["X-Loom-On-Behalf-Of"] = acting_for
+        argv += ["--on-behalf-of", acting_for]
+    if audience:
+        headers["X-Loom-Audience"] = audience
+        argv += ["--audience", audience]
+    r = httpx.get(f"{base}/v1/whoami", headers=headers, timeout=10.0)
+    assert r.status_code == 200, r.text
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path),  # no stored session or token file of this machine
+        "LOOM_API_KEY": token,
+        "LOOM_BASE_URL": base,
+        "PYTHONPATH": os.pathsep.join(
+            filter(None, [str(ROOT / "sdk" / "python"), os.environ.get("PYTHONPATH")])
+        ),
+    }
+    done = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60, cwd=ROOT)
+    assert done.returncode == 0, done.stderr[-2000:]
+    printed = json.loads(done.stdout)
+    named = {"credential": printed.pop("credential"), "server": printed.pop("server")}
+    assert named == {"credential": "LOOM_API_KEY", "server": server_shown(base.rstrip("/"))}
+    return r.json(), printed
+
+
+def _strict_bot_for_a_person_in_a_group(base: str) -> tuple[str, str, str]:
+    """A strict bot's token acting through `gateway`, a person, and a group the person is
+    in, whose name is unique to this case."""
+    from server.auth.jwt import mint_token
+
+    org, nonce = unique_org("whoami-acting"), uuid.uuid4().hex[:8]
+    person, group = f"p{nonce}", f"g{nonce}"
+    idp = mint_token(
+        subject="whoami-idp", org=org, namespaces=["*"], roles=["org_admin"], ttl_seconds=600
+    )
+    r = httpx.post(
+        f"{base}/scim/v2/Groups",
+        json={"externalId": group, "members": [{"value": person}]},
+        headers={"Authorization": f"Bearer {idp}"},
+        timeout=30.0,
+    )
+    assert r.status_code == 201, r.text[:400]
+    acl_change_adopted()
+    bot = mint_token(
+        subject="gateway",
+        org=org,
+        namespaces=["n"],
+        roles=[],
+        ns_roles={"n": "viewer"},
+        ttl_seconds=600,
+        bot_flags={"acting_for": "strict"},
+    )
+    return bot, person, group
+
+
+@pytest.mark.parametrize("audience", ["", "group:h-whoami"])
+def test_loom_whoami_prints_the_acting_party_mode_and_audience_whoami_answers(
+    control_plane_url: str, tmp_path: Path, audience: str
+) -> None:
+    """Fails when `loom whoami` and `/v1/whoami` differ for a strict bot acting for a
+    person, with or without an audience, or either names the person's group."""
+    bot, person, group = _strict_bot_for_a_person_in_a_group(control_plane_url)
+    http, cli = _both(control_plane_url, bot, tmp_path, acting_for=person, audience=audience)
+    if http["effective_subject"] != person:
+        pytest.skip("the server under test does not trust `gateway` (LOOM_TRUSTED_CALLERS)")
+    if "act" not in http:
+        pytest.skip("the server under test answers no `act` for a call that acts for a subject")
+    assert cli == http
+    assert (http["act"], http["acting_for_mode"]) == ("gateway", "strict")
+    assert http["audience"] == (audience or None)
+    assert "groups" not in http and group not in json.dumps(http)
+
+
+def test_loom_whoami_from_a_bearer_that_is_not_trusted_answers_its_own_identity(
+    control_plane_url: str, tmp_path: Path, mint_test_token: Callable[..., str]
+) -> None:
+    """Fails when a token no trusted caller holds, naming a person in the acting-for
+    header, is answered as acting for them, or either output names them."""
+    person = f"p{uuid.uuid4().hex[:8]}"
+    viewer = mint_test_token(
+        org=unique_org("whoami-other"),
+        namespaces=["n"],
+        roles=["viewer"],
+        subject=f"v{uuid.uuid4().hex[:8]}",
+    )
+    http, cli = _both(control_plane_url, viewer, tmp_path, acting_for=person)
+    if "act" not in http:
+        pytest.skip("the server under test answers no `act` for a caller reading as itself")
+    assert cli == http
+    assert (http["act"], http["acting_for_mode"], http["impersonated_by"]) == ("", "own", "")
+    assert person not in json.dumps(http)

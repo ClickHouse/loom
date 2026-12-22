@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Literal
 
 from server.core.error_summary import error_summary
 from server.core.naming import is_mirror_name
+from server.knowledge.app import dependency_holds
 from server.knowledge.domain.chunking import embed_input_digest
 from server.knowledge.domain.sources import same_address_copies
 from server.knowledge.store import chunks as chunks_repo
@@ -98,7 +99,8 @@ async def embed_reusing(
     and outside one nothing more is. Then at most `PROBE_MAX` digests still missing are
     read namespace-wide, in a namespace small enough for that read, and more are embedded
     without it. `reuse=False` embeds every input (a writer that must re-derive). Identical
-    inputs are embedded once. The embedder's errors propagate."""
+    inputs are embedded once. The embedder's errors propagate; its answer ends a hold of
+    it (`dependency_holds.answered`)."""
     if not texts:
         return Embedded([], 0, 0)
     digests = [embed_input_digest(t) for t in texts]
@@ -112,6 +114,9 @@ async def embed_reusing(
     if missing:
         text_of = dict(zip(digests, texts, strict=True))
         fresh = await embedder.embed_many([text_of[d] for d in missing])
+        # The embedder answered: a hold of it ends. A write whose vectors were all reused
+        # asked it nothing, so it ends none.
+        dependency_holds.answered("embedder")
         vectors.update(zip(missing, fresh, strict=True))
     reused = sum(d in stored for d in digests)
     if (counted := _tally.get()) is not None:

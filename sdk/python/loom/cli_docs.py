@@ -313,7 +313,12 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.files.replaced_unreadable": (
         "loom docs cat: {address}: replaced by a document you cannot read"
     ),
-    "cli.files.turns_alone": "loom docs cat: --turns takes no --lines or -n",
+    "cli.files.turns_alone": "loom docs cat: --turns takes no --lines, -n or --fresh",
+    "cli.files.turns_one_address": "loom docs cat: --turns reads one address",
+    "cli.files.cat_orgs": (
+        "loom docs cat: the addresses are in more than one org ({orgs}); read each org's "
+        "documents in a cat of its own"
+    ),
     "cli.files.pages_alone": (
         "loom docs cat: --chars and --reply-chars take no --lines, -n or --turns"
     ),
@@ -323,6 +328,10 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.files.cut_short": "the server cut its answer and names no call that reads on",
     "cli.files.changed": "the document changed between two pages, which do not join; read it again",
     "cli.files.unsupported": "this server does not support {field}",
+    # What --fresh says of each document printed, after the documents: `outcome` is
+    # changed or unchanged, or the state of one no longer present at its source.
+    "cli.files.fresh": "{address}: fresh: read {read_at}, {outcome}",
+    "cli.files.fresh_unavailable": "{address}: fresh unavailable: {reason}",
     "cli.files.no_turns": "loom docs cat: {address}: no turns (time_precision: {precision})",
     "cli.files.not_discussion": "loom docs cat: {address}: not a meeting or chat document",
     "cli.files.grep_stopped": (
@@ -630,11 +639,19 @@ def add_parser(sub: Any) -> None:
     cli_docs_deleted.add_parser(actions, common)
 
 
+# The help of `--audience` on `loom call` and the `loom docs` commands.
+AUDIENCE_HELP = (
+    "Answer audience: who will read the answer (group:<id>, everyone, public or a person), "
+    "sent as X-Loom-Audience (default: LOOM_AUDIENCE)"
+)
+
+
 def common_options(namespace_help: str) -> argparse.ArgumentParser:
     """The options every `loom docs` command takes, with what `--namespace` means for it."""
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--namespace", help=namespace_help)
     common.add_argument("--org", help="its org (default: the token's)")
+    common.add_argument("--audience", help=AUDIENCE_HELP)
     common.add_argument(
         "--server",
         help=SERVER_HELP,
@@ -784,7 +801,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
             # in the code plane's org. A document target may name its own namespace: the
             # token's default is asked only when it names none (`resolve_document`).
             code = args.action == "from-code"
-            later = not args.namespace and bool(_document_target(args))
+            later = not args.namespace and _names_document(args)
             async with docs_session(
                 args, base_url, defaults_namespace=not (code or later), plane=code
             ) as agent:
@@ -799,14 +816,9 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     return asyncio.run(go())
 
 
-def _document_target(args: argparse.Namespace) -> str:
-    """The document the action names (`cat`'s address, a target, `--uri`), '' for none."""
-    return str(
-        getattr(args, "address", None)
-        or getattr(args, "target", None)
-        or getattr(args, "uri", None)
-        or ""
-    )
+def _names_document(args: argparse.Namespace) -> bool:
+    """Whether the action names a document: `cat`'s addresses, a target or `--uri`."""
+    return any(getattr(args, name, None) for name in ("address", "target", "uri"))
 
 
 @contextlib.asynccontextmanager
@@ -833,6 +845,8 @@ async def docs_session(
         base_url=base_url,
         profile=args.profile,
         consumer=consumer,
+        # A command outside `loom docs` takes no --audience; LOOM_AUDIENCE still applies.
+        audience=getattr(args, "audience", None),
         **agent_options(),
     )
     try:

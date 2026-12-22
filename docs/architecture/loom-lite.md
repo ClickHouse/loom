@@ -122,10 +122,15 @@ can stop both when it receives Ctrl-C.
   refused (exit 1, "pass `--port`"), so a start never reports a server that does not
   hold its directory.
 - It gives the directory a root secret of its own, `loom.key` (`0600`), unless a setting
-  names `LOOM_JWT_SECRET`. The server signs with it and seals the provider keys saved in
-  the dashboard with it, so the keys stay with the data they decrypt. The key is written
-  and synced under a temporary name, then linked into place, so it is never seen partial
-  and never replaced; one shorter than 32 bytes stops the start, naming the backup
+  names `LOOM_JWT_SECRET`. The server signs with it and, with auth off and no sealing
+  root set, Lite passes it as `LOOM_SEALING_SECRET` too, so the provider keys saved in
+  the dashboard are sealed with it and stay with the data they decrypt. With auth on, the
+  sealing root must differ from the signing root: set `LOOM_SEALING_SECRET` to the value
+  of `loom.key` and `LOOM_JWT_SECRET` to a new secret of at least 32 bytes, and the saved
+  keys keep opening. A start with auth on and no sealing root stops before the server
+  starts (exit 2), with these steps. The key is written and synced under a temporary name,
+  then linked into place, so it is never seen partial and never replaced; one shorter than
+  32 bytes stops the start, naming the backup
   ([backing up Lite](../operations/backup-and-recovery.md#loom-lite)).
 - With a local embedder, it fetches the model before the server starts
   (`python -m server.embedding.local_models fetch`), so the first write does not wait
@@ -486,6 +491,27 @@ A Linux host without bubblewrap refuses the add, as a server does, and still ind
 the repositories `LOOM_CODE_REPOS_JSON` lists. Native Windows lacks the repository
 sandbox and the resource limits for bounded code parsing. Use WSL 2 for repository jobs,
 bounded code parsing and instance transfers.
+
+With its defaults Lite is a single-user server that only this machine reaches
+([the one user](security.md#the-one-user)), so its user adds a checkout on the machine
+by its path, under a directory `LOOM_CODE_LOCAL_ROOTS` lists
+([a checkout on a single-user server](../features/code-index/repositories.md#a-checkout-on-a-single-user-server)).
+The setting goes in the data directory's `loom.env`, followed by a restart, or in the
+environment of an ephemeral start, which reads no `loom.env`. A list that names the
+home directory itself, as `~/` or its absolute path, loads, and each add under it is
+then refused, since no repository job mounts it: list a directory below it, such as
+`~/src`. A path inside the directories where Lite keeps its mirrors and checkouts is
+refused. With Lite running, a call to its address adds the checkout:
+
+```bash
+curl -fsS -X POST http://127.0.0.1:7777/v1/code.repo.add \
+  -H 'Content-Type: application/json' \
+  -d '{"org":"<org>","repo":"/home/me/src/widgets"}'
+```
+
+The address is Lite's, with the port `--port` named if it named one. With
+authentication turned on, Lite takes no path and stops reading the checkouts it has
+([why](security.md#a-path-the-one-user-names)).
 
 ## Packaging
 

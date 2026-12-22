@@ -1580,14 +1580,19 @@ async def owner_reads(auth: Any, op_name: str, org: str | None, namespace: str |
     of (org, namespace)'s live row (`owner_completes`), calling an op that reads it. Asked
     once the role gate refused; the token must still pass the gate on the org alone at
     the viewer role, as `namespace.register` does, so every refusal but the namespace's
-    stands (another org, an ended subject, an end user). An unread row admits nobody, and
-    the refusal is counted as the server's (`fail_closed.note_unreadable`)."""
+    stands (another org, an ended subject, an end user). The row is read for that owner
+    alone, so under an audience that narrows the request (`server.auth.reach`) the
+    refusal stands too. An unread row admits nobody, and the refusal is counted as the
+    server's (`fail_closed.note_unreadable`)."""
+    from server.auth import reach
     from server.auth.authz import check_authorized
     from server.auth.fail_closed import note_unreadable
     from server.auth.gateway import is_end_user
     from server.core.errors import IdentityIncompleteError
 
     if auth is None or not org or not namespace or op_name not in OWNER_READ_OPS:
+        return False
+    if reach.narrowed():
         return False
     # Only a token its principal uses itself (`owners_complete`), asked of `auth` itself.
     if auth.org != org or not auth.subject or is_end_user(auth) or not auth.principal_own:
@@ -2054,8 +2059,10 @@ async def handle_namespace_browse(
     resolved join policy and the caller's standing on it, so a client can render Join /
     Request / Pending without a second call: for a delegated token, its own grant or request,
     which its leave or withdraw ends, and the role its gate admits (`authz.delegated_role`),
-    as `code.repos` reports them. Member counts come from a LEFT JOIN against
-    `namespace_grants FINAL`, so an empty namespace shows `0` rather than omitting the row.
+    as `code.repos` reports them; for a delegation token, only on the namespaces its role
+    map names, so no closed namespace outside the consent is listed to it. Member counts
+    come from a LEFT JOIN against `namespace_grants FINAL`, so an empty namespace shows `0`
+    rather than omitting the row.
     """
     from server.auth.context import current_auth
     from server.auth.directory import directory
@@ -2072,6 +2079,15 @@ async def handle_namespace_browse(
         )
     else:
         gate_standing = own_standing = await _my_standing(input.org, who) if who else {}
+    if auth is not None and auth.act:
+        # A delegation token (its subject the person, its creator) learns of the person's
+        # grants and requests only where its role map names the namespace, as
+        # `namespace.list_mine` lists them: never a membership outside the consent.
+        gate_standing = own_standing = {
+            ns: held
+            for ns, held in own_standing.items()
+            if auth.effective_role(input.org, ns) is not None
+        }
     # To a caller with no grant or request there, `namespace.join` answers a closed row as
     # an absent name, so it is kept in SQL, before the LIMIT, as a restricted one is: a
     # page's length must not tell one is there either. A flat admin sees them all (adopt),

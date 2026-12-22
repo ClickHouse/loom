@@ -25,7 +25,7 @@
  * use. The counts are information only; the one thing a row waits for a person to confirm
  * is the loss a held retirement keeps back.
  */
-import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useReducer, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -75,10 +75,13 @@ import {
   retentionSummary,
   takesControls,
   typedCounts,
+  revocationLine,
+  revokedSourceLines,
   silentLine,
   sourceActions,
   SYNC_OFF,
   syncBadge,
+  TIP_LINE_STATUSES,
   waitingNote,
   syncCounts,
   syncRequestWords,
@@ -123,7 +126,7 @@ import { Tip } from "../components/ui/Tooltip";
 import { ListState } from "../components/ui/ListState";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import type { SourceDestinations } from "./SourceDestination";
-import { SourcesTabs } from "./SourcesTabs";
+import { SourcesTabs, sourcesTabOf } from "./SourcesTabs";
 import { sourceColumns } from "../lib/sourceColumns";
 import { docsUrl } from "../lib/docsLinks";
 
@@ -218,6 +221,8 @@ type State =
       withheld: string;
       /** How many sources hold a retirement, in words; "" for none. */
       held: string;
+      /** The purges of sources no longer listed, a line each. */
+      revoked: string[];
     }
   | { kind: "absent" }
   | { kind: "refused" }
@@ -310,6 +315,7 @@ function SourceRow({
   // Its copies are still served: the line says for how long nobody verified them. The
   // withheld line says the same and more.
   const silent = assigned && !withheld ? silentLine(s.sync, s.created_at) : "";
+  const revocation = revocationLine(s.sync);
   // Its own rhythm is slower than a copy bound: every copy goes between two turns.
   const outside = assigned ? outsideBound(s.sync) : "";
   const privateSync = detailsHidden(s) || worker;
@@ -329,8 +335,14 @@ function SourceRow({
     : "";
   const follow = slack ? slackFollowLine(s.sync) : null;
   const waiting = waitingNote(s);
+  // A native row whose status names its remedy shows the badge's tip, never the raw error,
+  // which is a code or the upstream's words.
+  const tipLine = !assigned && !privateSync && TIP_LINE_STATUSES.has(s.sync.status) ? badge.tip : "";
   const errorShown =
-    !!s.sync.error && s.sync.status !== "ok" && (s.kind !== "slack" || slackErrorShown(s.sync, stoppedChannels));
+    !tipLine &&
+    !!s.sync.error &&
+    s.sync.status !== "ok" &&
+    (s.kind !== "slack" || slackErrorShown(s.sync, stoppedChannels));
   // Its retention, each confirmed change that deletes documents once its hour has passed
   // (an admin stops one from here), and the documents in scope that have no date.
   // With none and no deletion pending, what keeps its documents, on a source whose copies
@@ -568,11 +580,13 @@ function SourceRow({
           </div>
         )}
         {waits && <div className="text-xs text-text-muted break-words">{waits}</div>}
+        {tipLine && <div className="text-xs text-text-muted break-words">{tipLine}</div>}
         {held && <div className="text-xs text-text-muted break-words">{held}</div>}
         {expired && <div className="text-xs text-text-muted break-words">{expired}</div>}
         {withheld && <div className="text-xs text-text-muted break-words">{withheld}</div>}
         {outside && <div className="text-xs text-text-muted break-words">{outside}</div>}
         {silent && <div className="text-xs text-text-muted break-words">{silent}</div>}
+        {revocation && <div className="text-xs text-text-muted break-words">{revocation}</div>}
         {channelLine && <div className="text-xs text-text-muted break-words">{channelLine}</div>}
         {limit && <div className="text-xs text-text-muted break-words">{limit}</div>}
         {follow?.behind && <div className="text-xs text-warn break-words">{follow.text}</div>}
@@ -667,6 +681,9 @@ function ScopedSourcesList({
   // every render; a repository card's list has no section and ignores the key.
   const sourcesParam = useUrlParam("sources");
   const open = !!section && sourcesParam === "open";
+  // The panel's open tab: its Sources tab shows this list, and a switch draws it again.
+  const onSourcesTab = sourcesTabOf(useUrlParam("sources_tab")) === "sources";
+  const [, tabMoved] = useReducer((n: number) => n + 1, 0);
   const phone = useMedia(PHONE_QUERY);
   const listFocus = useRef<HTMLElement>(null);
   const [nonce, setNonce] = useState(0);
@@ -747,6 +764,7 @@ function ScopedSourcesList({
           copyCounts: copyCountsLine(r.copy_counts),
           withheld: withheldSourcesWords(r.copy_counts),
           held: absentHeldSourcesWords(r.sources),
+          revoked: revokedSourceLines(r.revoked_sources),
         });
       } catch (e) {
         if (!live()) return;
@@ -1016,12 +1034,13 @@ function ScopedSourcesList({
   const nothingToShow = (closedAndEmpty || nothingForReader) && !accountsEntry && !returned;
   const toggleHidden = nothingToShow || loading || failedForReader;
   const hidden = !!section && !open && toggleHidden;
-  // Asked once, when the Library's section is open and its list is read: a Library load
-  // with the section closed reads nothing more, a repository card's list (no section) never
-  // asks, and a link that opens the section (`?sources=open`) reads the accounts of an
-  // empty place too. An ended session asks nothing; signing in again asks, so a section
-  // opened in between is not left without its entry.
-  const drawn = state.kind === "ready" && !!section && open;
+  // Asked once, when the Library's section is open on its Sources tab and its list is read:
+  // a Library load with the section closed or on another tab reads nothing more, a
+  // repository card's list (no section) never asks, and a link that opens the section
+  // (`?sources=open`) reads the accounts of an empty place too. An ended session asks
+  // nothing; signing in again asks, so a section opened in between is not left without its
+  // entry.
+  const drawn = state.kind === "ready" && !!section && open && onSourcesTab;
   const probed = useRef(false);
   useAbortableEffect(
     async (signal, live) => {
@@ -1074,6 +1093,12 @@ function ScopedSourcesList({
         </p>
       )}
       {state.kind === "ready" && state.copyCounts && <p className="text-xs text-text-muted">{state.copyCounts}</p>}
+      {state.kind === "ready" &&
+        state.revoked.map((line) => (
+          <p key={line} className="text-xs text-text-muted break-words">
+            {line}
+          </p>
+        ))}
       {state.kind === "ready" && state.sources.length > 0 && (
         <ul
           ref={rows}
@@ -1456,7 +1481,14 @@ function ScopedSourcesList({
             <h2 id={headingId} className="mb-2 text-sm font-semibold text-text">
               {section}
             </h2>
-            <SourcesTabs list={list} org={org} namespace={namespace} admin={manageable} />
+            <SourcesTabs
+              list={list}
+              org={org}
+              namespace={namespace}
+              admin={manageable}
+              onTabChange={tabMoved}
+              onChanged={reload}
+            />
           </section>,
           panel,
         )}

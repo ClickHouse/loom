@@ -8,9 +8,10 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 PatternType = Literal["substring", "regex"]
 Scope = Literal["namespace", "org", "global"]
@@ -79,7 +80,7 @@ class BlacklistSweepOutput(BaseModel):
     error: str = ""
 
 
-class BlacklistListInput(ReplyChars, PerItemInput):
+class BlacklistListInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # scope=None returns every pattern that applies to this (org, namespace),
@@ -104,7 +105,7 @@ class _BlacklistRow(BaseModel):
     created_at: datetime
 
 
-class BlacklistListOutput(BaseModel):
+class BlacklistListOutput(AudienceEcho):
     # The live patterns that match the scope filter, newest first.
     rows: list[_BlacklistRow]
 

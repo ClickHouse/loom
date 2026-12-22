@@ -261,7 +261,8 @@ class Approval:
             raise Refused()
         if await scim.any_deactivated(list(identity.emails), org=scope.org):
             raise Refused()
-        # Same metadata and role law as a real request, with fresh target grants and lineage.
+        # Same metadata and role law as a real request, with fresh target grants and lineage:
+        # the registrant's own, never the audience of the request that reads the source.
         if fresh:
             spellings = await aliases.verified_spellings(scope.org, claims.subject)
             grant_cache.invalidate(scope.org, [*spellings, claims.creator, *claims.parent_subjects])
@@ -269,4 +270,4 @@ class Approval:
             grant_cache.invalidate(scope.org, kind=grant_cache.COLLECTIONS)
         with own_write_reads():
             await authz.check_acted_for(claims, scope.org)
-            await authz._check_authorized_claims(claims, Role.ADMIN, scope.org, scope.namespace)
+            await authz._check_caller(claims, Role.ADMIN, scope.org, scope.namespace)

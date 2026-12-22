@@ -490,6 +490,27 @@ No migration runs. During the rollout a replica of the previous build serves the
 mirrored passages as before and names `include_per_item` in `ignored_args`. A rollback
 leaves nothing behind.
 
+## Rows derived from a decision a provider's terms remove
+
+From this release, when a document is removed because a provider's terms ended its text
+(`rolling_expired`), the decision cascade purges the rows derived from each decision mined
+from it before the decision itself: the rows of any writer at a key declared
+`derived_from` the decision since it was mined, written since then, the promoted row at
+the key included ([terms causes](../architecture/decision-lineage.md#terms-causes)). Each
+leaves every read first, is then purged with every version and copy, and cannot be
+restored. Each writes a `decision.cascade` audit subject with reason
+`derived_from:rolling_expired` and counts as `derived_deleted` in
+`loom.decision.cascade`. Every other removal cause purges the extractor's decisions only,
+as before.
+
+No migration runs and no setting gates the step: a replica of the release runs it from
+its first pass. During the rollout a replica of the previous build purges such a decision
+alone, and no later pass looks for the rows derived from a decision purged that way. A
+rollback leaves the purged rows deleted; a decision a pass left waiting for its derived
+rows is then purged alone by the previous build. A derived row a pass took out of reads
+but had not purged yet stays out of reads, and its history stays until an erasure or the
+retention window removes it.
+
 ## Outbound host enforcement
 
 Migration 274 marks the first release whose every outbound client checks the
@@ -571,6 +592,45 @@ newer one serves only declared audiences. For a registered source, a namespace a
 declares the audience (`tracker.source.set_audience`) once every replica runs the new
 release: an older replica that rewrites the source's row (a rotate or a mapping change)
 drops the audience, and the namespace then serves nothing until it is declared again.
+
+## Branches take their trunk's readers
+
+A repository branch is read by whoever reads its trunk unless it is classified differently,
+its join rule is stricter, or its `inherits_trunk_access` is false
+([branch inheritance](../architecture/branch-inheritance.md)). Migration
+`339_branch_inheritance.sql` adds the column, and under the Postgres memory authority
+`145_code_repos_inheritance.sql` adds it to the head, with `146_namespaces_code.sql`
+indexing the code namespaces the authorization gate's snapshot reads. Every branch
+registered before the upgrade reads as undecided, which keeps its own readers. The
+code-repos refresher then decides each one once: false for a restricted branch and for one
+whose join rule is stricter than its trunk's, true for the rest.
+
+No process applies inheritance until every live process runs migration 339
+(`machines.fleet_at`): during the rollout a branch reads as before, and `code.repos` shows
+`inheritance: from_upgrade` for each branch that will take its trunk's readers once the
+rollout completes. The refresher decides at most 32 branches a pass, so before the last
+old replica stops, wait until `code.repos` lists no branch with
+`inheritance_blocked_by: undecided`: a branch still undecided then takes its trunk's
+readers as soon as it is decided, without being listed `from_upgrade` first. Then review
+the `from_upgrade` list. For a branch that must keep its own readers:
+
+- added from the Repositories page, turn its Inherit trunk access switch off
+  (`code.repo.set_access` with `inherits_trunk_access: false`). An older replica refuses
+  that call; repeat it until a replica of this release answers;
+- configured in `LOOM_CODE_REPOS_JSON`, set `"inherits_trunk_access": false` on its
+  entry before the upgrade. An entry on a branch other than `master` or `main` that is its
+  repository's trunk takes `"trunk": true`, and so does one of a repository's entries on
+  `master` and `main` when it has both: with two candidates it has no trunk.
+
+A value other than true or false for either key skips the entry, logged and counted in
+`loom.code.repos_config_errors`. A rollback to a build without migration 339 stops
+inheritance at each process's next registry read; the column and the decided values stay
+for the next upgrade.
+
+Change a repository's access only once every replica runs this release. A trunk change an
+older replica serves changes the trunk alone and leaves its branches as they were; the
+Repositories page then says the branches were not changed, and the change is repeated
+once the rollout completes.
 
 ## Tracker bindings per org
 
@@ -672,6 +732,110 @@ WHERE lower(subject) = 'public' AND revoked_at IS NULL AND status = 'active';
 Under the Postgres memory authority, run the same two statements in Postgres, without
 `FINAL`.
 
+## The public principal and content audiences
+
+From this release `public` is the public principal, which every caller holds, and a
+content read may name the audience of its answer
+([reading for an audience](../architecture/sharing.md#reading-for-an-audience)).
+Migration 347 gives every live grant row stored under `public` a revoked version, as
+`grants.revoke` does, and under the Postgres memory authority Postgres migration 150
+revokes the same rows on its head: such a row was the grant of an older account whose
+login handle is `public`, and would otherwise open its collection to every caller. Run
+the listing statements in [the reserved subject `public`](#the-reserved-subject-public)
+first, and give each such person an account under another handle with the grants the
+rows held. A rollback does not restore the revoked rows.
+
+The ledger's `bot` column now names the bot each request ran as, and a bot's
+`daily_cost_usd` quota counts its spend from those rows. Until this release no row named
+a bot, so the quota counted nothing; from it every request the bot is behind counts, the
+assistant chat route's answers included, and a bot past its quota in a rolling 24 hours
+is refused 429 `RATE_LIMITED` with reason `bot_daily_cost`. Before upgrading, list the
+bots whose quota sets `daily_cost_usd` (`/v1/admin/bots.list`) and raise or clear a
+bound such a bot would pass (`/v1/admin/ratelimit.set`); `cost.summary` grouped by `bot`
+shows their spend from the upgrade on.
+
+While a replica of the previous build serves, a read sent with `audience` may reach it:
+that build names the field in `ignored_args`, does not read the `X-Loom-Audience`
+header, and answers for the caller alone, with no `audience` echo. `ops.capabilities`
+reports `audience: pending` until every live process runs this release, then
+`enforced`. A client that posts answers to an audience waits for `enforced`, or checks
+the echo on every answer.
+
+Before a rollback below this release:
+
+1. Revoke every live grant under `public`: `grants.revoke` with `subject` `public` takes
+   the rows under `public` alone, and the second statement in
+   [the reserved subject `public`](#the-reserved-subject-public) lists them. The
+   previous build reads such a row as the grant of an account whose login handle is
+   `public`, which opens the collection and every collection below it to that account's
+   verified email.
+2. Once `ops.capabilities` reports `audience: enforced`, this release records a person
+   audience in the ledger by login handle (`user:<handle>`). The previous build's user
+   erasure matches a ledger audience only as `user:<user id>`, so an erasure it runs by
+   email leaves those rows: once this release serves again, run again each user erasure
+   the previous build completed after the rollback.
+
+## The sealing root
+
+From this release stored credentials, signing keys and the audit key open only under the
+sealing root, `LOOM_SEALING_SECRET` (or a key manager's `LOOM_SEALING_KMS_KEY`), or under
+`LOOM_SEALING_SECRET_PREVIOUS` while it replaces one, never under the signing root
+`LOOM_JWT_SECRET` ([the sealing root](../architecture/security.md#the-sealing-root)). A
+server with auth on does not start without a sealing root. `LOOM_JWT_SECRET_PREVIOUS` and
+the chart's `secrets.jwtSecretPrevious` are removed: the signing root seals no stored
+value, so replacing it reseals nothing.
+
+Loom 1.5.0 introduced the sealing root and still opens values under `LOOM_JWT_SECRET`, so
+upgrade through it. On 1.5.0, before upgrading to this release:
+
+1. Set the sealing root. The 1.5.0 installer appends one to a kept `.env` that has none; on
+   Helm set `secrets.sealingSecret` ([Kubernetes](./kubernetes.md)). Set it together with
+   the upgrade to 1.5.0, in one roll. On a deployment already at 1.5.0, roll it first as
+   `LOOM_SEALING_SECRET_PREVIOUS` alone, which opens and never seals, then move it to
+   `LOOM_SEALING_SECRET` in a second roll, so no replica seals under a root another replica
+   does not hold. Replace `LOOM_JWT_SECRET` in a separate upgrade: while a sealing root is
+   set and a replica of an earlier build still runs, the `loom secrets reseal --dry-run` a
+   signing-root publish runs first exits 2.
+2. Once every replica runs 1.5.0, run `loom secrets reseal --to-sealing-root`. It moves
+   every stored value another root opens to the sealing root, keeping its creation time.
+   It exits 2 while a replica still runs an earlier build or the key manager has not
+   answered, and 3 while a model change is pending: run it again. The chart's
+   `post-upgrade` Job runs it on its own, and so does the 1.5.0 installer once it has
+   started the stack; with `LOOM_SKIP_START=1` that installer prints the commands to run
+   after `up`.
+3. Sync every tracker feed repository, as [the rotation
+   steps](./deployment.md#identity-and-authentication) give: the reseal does not reach a
+   feed's token.
+4. `loom secrets reseal --check-open` exits 0 once every stored value opens under the
+   sealing root. Under the Postgres authority it also names the SSO sessions' refresh
+   grants issued before the reseal: their identity-provider token stays under
+   `LOOM_JWT_SECRET`, unresealed, until the grant lapses, 30 days after it was issued.
+
+This release's installer runs that check on the installed 1.5.0 before it changes a file,
+and refuses the upgrade while it fails, with `.env`, `compose.yaml` and `VERSION` as they
+were. It refuses too while `.env` names no sealing root, asking for the deployment's
+`LOOM_SEALING_SECRET` (or `LOOM_SEALING_KMS_KEY`) back in `.env`. Below 1.5.0 it installs
+neither 1.5.0 nor a later release, since it does not set the root or reseal: it names
+1.5.0's own installer, which does both,
+`https://github.com/ClickHouse/loom/releases/download/v1.5.0/install.sh`. The chart runs
+the check with this release's build in a `pre-upgrade` Job ahead of every other hook Job,
+and the upgrade fails while it does; Argo CD skips that Job, so there step 4 is the only
+check ([Kubernetes](./kubernetes.md)). Under the Postgres authority that can take up to 30
+days after the reseal, while the grants step 4 names lapse.
+
+Once every replica runs this release, run `loom secrets reseal --check-open` on it again.
+During the roll, a 1.5.0 replica whose read of the fleet fails, or finds no live replica,
+seals what it saves under `LOOM_JWT_SECRET` until its next keyring refresh, and this
+release opens none of it. The check names each such value: enter it again. Under the
+Postgres authority a session's refresh grant it names is not entered again: that session
+signs in again at its next refresh.
+
+A rollback to 1.5.0 needs no step: it opens values under the sealing root. Below 1.5.0,
+first roll back to 1.5.0 with the sealing root still set, then, on its build, set
+`LOOM_SEALING_SECRET_PREVIOUS` to the sealing root, unset `LOOM_SEALING_SECRET`, roll the
+replicas and run `loom secrets reseal`, which moves every value back under
+`LOOM_JWT_SECRET`.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor
@@ -720,6 +884,38 @@ Two changes to the same flow in that release need no notice, and are listed here
 A client that builds the `speaker` request itself, and the SDK and CLI of an earlier release, send
 the old form, which that release refuses; the SDK's `speaker_request_from_preview`, the CLI and the
 dashboard of that release send the new one.
+
+## Sync concurrency
+
+Document source sync turns run side by side on every workers pod, and the document bound
+is a turn's own:
+
+- Under the Postgres authority every workers pod runs the `knowledge_source_sync` worker,
+  whether or not it leads; under ClickHouse-only the leader alone runs it. Each runs up to
+  `knowledge_source_sync_concurrency` turns at once (4 by default, 1 to 64), the sources
+  with a sync request first. A source never runs two turns at once: a turn takes its
+  source's lease without waiting, and a pod leaves a source that another pod's pass
+  turned within half the sync interval. A leader of the previous release runs its own
+  pass beside the new pods during the rollout and takes the same leases
+  ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules)).
+- The Slack token lanes are gone. A Slack source's turns share
+  `knowledge_source_sync_concurrency` with every other kind, and the upstream budget
+  paces each token. A deployment whose Slack sources turned in up to 16 lanes side by side
+  now runs 4 turns at once on each workers pod;
+  `loom settings set knowledge_source_sync_concurrency 16` restores 16 on each, and 16
+  divided by the number of workers pods gives the earlier total.
+- `knowledge_source_sync_documents_per_turn` (500 by default) replaces
+  `knowledge_source_sync_documents_per_pass` (40 by default). It bounds each turn's own
+  fetches, writes and retirements, where the old setting bounded the whole pass; the
+  pass's retirement of removed sources and its decision mining share one more budget of
+  that size, and the sync requests' turns of a process share one per sync interval. A
+  value under the old name, stored with `loom settings set` or given in the environment
+  or the settings file, is ignored, and each process logs it once. The previous release
+  reads only the old name: a deployment that changed the bound gives both names in its
+  environment or settings file until every replica runs this release, then removes the
+  old one.
+- A turn writes its listed items newest first, so a backfill's newest documents are
+  searchable first and an item edited during it is stored at its new revision.
 
 ## Upgrade procedure
 
@@ -1722,12 +1918,13 @@ build without that hold stores such a write as an ordinary active row when its t
 rows stay served. This procedure lists them in one namespace after an upgrade.
 
 No store holds the `proposed` argument as a column. A request event keeps a digest of the
-whole argument object (`args['_sha256']`, `server/observability/event_args.py`), which
-proves the argument only for a write whose arguments can be rebuilt exactly. So the
-statements list candidates: the served rows of those kinds that a write of such a build
-created. They read keys, ids, types, labels and writers, never a value, and write nothing.
-They are an operator's read on the database, outside Loom's API and its tenant check: bind
-`org` and `ns` every time.
+argument object without its identity fields and without an argument that carries a
+credential or could be one under another name (`args['_sha256']`,
+`server/observability/event_args.py`), which proves the argument only for a write whose
+arguments can be rebuilt exactly. So the statements list candidates: the served rows of
+those kinds that a write of such a build created. They read keys, ids, types, labels and
+writers, never a value, and write nothing. They are an operator's read on the database,
+outside Loom's API and its tenant check: bind `org` and `ns` every time.
 
 ### Which builds hold every proposal
 
@@ -1993,7 +2190,7 @@ serves (rule 219). Under the Postgres authority, a rollback to a build without r
 times loses the times the newer build set: the previous build's next version of such a
 memory drops them, and its delivery worker parks a revision that holds one; once the
 newer build serves again, retry the parked deliveries and set the lost times again
-(rule 626). A namespace erasure the previous build runs leaves the
+(rule 668). A namespace erasure the previous build runs leaves the
 namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one
@@ -2034,10 +2231,13 @@ build has exited, the send bound (80 s by default) has passed since the last one
 and the check above finds no insert into either table: that build's erasure has no step
 for either table
 ([knowledge gaps](../architecture/knowledge-gaps.md#rolling-upgrades), rule 48).
-Before rolling back to a build without read receipts, turn `read_receipts_enabled` off
-for the deployment (`loom settings set read_receipts_enabled false`, which every replica
-applies within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` and which wins over a replica's
-environment) and run
+Before rolling back to a build without read receipts, turn `read_receipts_enabled` and
+`audit_reads_required` off for the deployment (`loom settings set read_receipts_enabled
+false` and `loom settings set audit_reads_required off`, which every replica applies
+within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` and which win over a replica's
+environment: a read `audit_reads_required` covers commits its receipts whatever
+`read_receipts_enabled` says, and is refused once a replica of the older build is live)
+and run
 `TRUNCATE TABLE <LOOM_CH_DATABASE>.read_receipts SETTINGS max_table_size_to_drop = 0`
 (`loom.read_receipts` by default; without the setting ClickHouse refuses to truncate a
 table above its `max_table_size_to_drop`, 50 GB by default) and the same for
@@ -2048,7 +2248,8 @@ older build's erasure has no step for the tables, or none for the private one an
 person and audience columns
 ([read receipts](../architecture/read-receipts.md#rolling-upgrades), rules 75 and 478).
 Once the newer build serves alone again, `loom settings reset read_receipts_enabled` turns
-receipts back on.
+receipts back on, and `audit_reads_required` is set back to the value it had
+(`loom settings history audit_reads_required`).
 Before rolling back to a build without knowledge reports, delete the rows of
 `loom.knowledge_reports`
 (`TRUNCATE TABLE <LOOM_CH_DATABASE>.knowledge_reports SETTINGS max_table_size_to_drop = 0`),
@@ -2231,8 +2432,25 @@ do not roll back yet: that build serves such a bot without its flags. Disable ea
 then roll back. A rollback to the release that added the flags, or a later one, needs no
 check: it refuses these bots' tokens with a 503 or refuses a grants-only bot's calls itself,
 and a newer replica still serving reads every role of a read-only bot's token that build
-issues at viewer ([rolling upgrades](../architecture/rolling-upgrades.md), rules 598 and
-600).
+issues at viewer ([rolling upgrades](../architecture/rolling-upgrades.md), rules 598, 600
+and 663).
+
+Before rolling back to a build older than the release that issues delegation tokens, set
+`auth_delegation_enabled` to false and wait 15 minutes, the longest a delegation token
+lives whatever `auth_delegation_token_ttl_s` was when it was minted. With the setting off,
+the newer build refuses every delegation token on each request and mints none, so once the
+last one has expired no older build sees one: it would serve such a token as the person's
+own, without the bot's checks ([rolling upgrades](../architecture/rolling-upgrades.md),
+rule 627). The consents and the bots' refresh grants keep: turn the setting on again once
+the newer build serves alone.
+
+Before rolling back to a build older than the release that binds bot tokens to a proof key,
+set `auth_sender_constrained_tokens` to `off` and wait until the bound tokens have expired:
+the longest `max_access_token_s` of a bot that sends DPoP proofs (at most a day), and
+`auth_delegation_token_ttl_s`. With the setting off, the newer build binds no new token,
+and the older build would serve a bound token as a bearer token, without its proof
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 629). Bots keep working
+across the rollback: they get bearer tokens again.
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).

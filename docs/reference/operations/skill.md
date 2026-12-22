@@ -16,6 +16,7 @@ Report whether a skill folder passes the package rules (not whether its text is 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the folder is checked for. |
@@ -27,6 +28,7 @@ Report whether a skill folder passes the package rules (not whether its text is 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `ok` | `bool` | Whether the package rules pass (`refusals` is empty), never whether the text is safe to follow. |
 | `refusals` | `list[SkillNote]` | Every rule the package breaks. |
 | `findings` | `list[SkillNote]` | What a reviewer may want to read; a finding refuses nothing. |
@@ -48,6 +50,7 @@ Publish or reject a revision of a namespace's skill, or archive the skill.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | required | The skill's name, as `skill.list` answers it. |
@@ -60,6 +63,7 @@ Publish or reject a revision of a namespace's skill, or archive the skill.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `namespace` | `str` | The namespace that holds the skill. |
 | `name` | `str` | The skill's name. |
 | `decision` | `Literal['publish', 'reject', 'archive']` | The decision asked. |
@@ -99,6 +103,7 @@ Copy another namespace's published skill into this namespace as its next draft.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the fork is saved to. |
 | `from_namespace` | `str` | required | The namespace that holds the original; it must differ from `namespace`. |
@@ -109,6 +114,7 @@ Copy another namespace's published skill into this namespace as its next draft.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `written` | `bool` | True when this call stored a new revision. |
 | `conflict` | `bool` | True when the skill moved past `expected_revision` and the fork would store a revision, also over files equal to a latest revision that records no original: nothing was stored, and `current` names that revision. |
 | `namespace` | `str` | The namespace that holds the skill. |
@@ -134,7 +140,11 @@ Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | required | The skill's name, as `skill.list` answers it. |
@@ -149,6 +159,7 @@ Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` | Whether the skill exists and the caller may read it; when false, every other field is empty, except `coverage`, `since` and `superseded_at` on a read with `known_as_of`. |
 | `namespace` | `str` | The namespace that holds the skill; empty for a built-in. |
 | `name` | `str` | The frontmatter's `name`. |
@@ -195,7 +206,11 @@ List skills: the ones the caller's namespaces hold, then the ones built into the
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `namespace_scope` | `Literal['this', 'all_mine']` | `'all_mine'` | Which namespaces: `this` reads the addressed namespace alone, `all_mine` (the default) also the caller's other namespaces, up to the search fan-out's cap. |
@@ -210,6 +225,7 @@ List skills: the ones the caller's namespaces hold, then the ones built into the
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `skills` | `list[SkillRow]` | The page's skills: a namespace's first (the addressed namespace, then the others in the fan-out's order, each by name), the built-in ones last; empty with `count_only`. |
 | `total` | `int` | How many skills the caller may see match `kind`, `state`, `open_draft_only` and `query`, over every page. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; empty on the last page and with `count_only`. |
@@ -224,6 +240,7 @@ Save a skill folder as the next draft revision of the namespace's skill.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `files` | `list[SkillFile]` | required | Every file of the folder: `SKILL.md` at the root and the text files beside it. |
@@ -236,6 +253,7 @@ Save a skill folder as the next draft revision of the namespace's skill.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `written` | `bool` | True when this call stored a new revision. |
 | `conflict` | `bool` | True when the skill moved past `expected_revision` and the files differ from its latest revision: nothing was stored, and `current` names that revision. |
 | `namespace` | `str` | The namespace that holds the skill. |
@@ -261,6 +279,9 @@ Report which revisions of a namespace's skills were fetched, and which skills ar
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | `''` | The skill to report; empty (the default) reports every skill of the namespace the caller can list. |

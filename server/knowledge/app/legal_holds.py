@@ -1042,7 +1042,9 @@ async def handle_knowledge_legal_hold_place(
         if len(await _active_or_503(org, ns)) >= MAX_ACTIVE_HOLDS:
             raise BadConfigError(_HOLD_LIMIT, reason="hold_limit")
         draft = _draft(org, ns, 0, input.reason, targets)
-        return KnowledgeLegalHoldPlaceOutput(hold=await _answered(draft), placed=False)
+        return KnowledgeLegalHoldPlaceOutput(
+            hold=await _answered(draft), placed=False, warnings=await rolling_warnings(draft)
+        )
     async with _holds_lease(org, ns):
         if len(await _active_or_503(org, ns)) >= MAX_ACTIVE_HOLDS:
             raise BadConfigError(_HOLD_LIMIT, reason="hold_limit")
@@ -1050,7 +1052,9 @@ async def handle_knowledge_legal_hold_place(
         async with _directory_row(org, ns):
             await _refuse_table_ttl(org, ns)  # a namespace retention set since the first check
             await store.write(hold_row(hold))
-    return KnowledgeLegalHoldPlaceOutput(hold=await _answered(hold), placed=True)
+    return KnowledgeLegalHoldPlaceOutput(
+        hold=await _answered(hold), placed=True, warnings=await rolling_warnings(hold)
+    )
 
 
 async def _answered(hold: Hold) -> HoldOut:
@@ -1107,6 +1111,41 @@ async def _fill_conflicts(org: str, pairs: Sequence[tuple[Hold, HoldOut]]) -> No
         return
     for hold, out in active:
         out.conflicts = found.get(_conflict_key(hold))
+
+
+async def rolling_warnings(hold: Hold) -> list[str]:
+    """One sentence per active source the hold names whose card computes `rolling`: its
+    copies stay past their window, and a revocation's purge waits for the release. The
+    named sources' modes are read together (`revocation_purge.rolling_ids`); a failed
+    read of the sources or their modes answers none and is noted in `degraded`, since the
+    hold is written by then."""
+    # in-body: revocation_purge imports this module (held_set)
+    from server.knowledge.app import revocation_purge
+
+    named = {t.value for t in hold.targets if t.kind == "source"}
+    if not named:
+        return []
+    try:
+        found = sorted(
+            (
+                s
+                for s in await sources_store.list_sources(hold.org, hold.namespace)
+                if s.name in named
+            ),
+            key=lambda s: s.name,
+        )
+        rolling = await revocation_purge.rolling_ids(found)
+    except Exception as e:  # noqa: BLE001 — a hold's answer must not fail on its warning
+        log.warning("legal holds: rolling sources unread: %s", type(e).__name__)
+        degradations.partial("knowledge", "hold_warnings_unread", e)
+        return []
+    which = f"Hold {hold.label}" if hold.hold_no else "This hold"
+    return [
+        f"{which} covers rolling source {quoted_name(src.name)}. Its copies stay past the "
+        "terms bound, and a credential revocation's purge waits until the hold is released."
+        for src in found
+        if src.source_id in rolling
+    ]
 
 
 def _conflict_key(hold: Hold) -> tuple[str, str]:
@@ -1338,6 +1377,7 @@ async def handle_knowledge_legal_hold_update(
             hold=await _answered(draft),
             would_run=wr.model_copy(update={"preview_sha256": digest}),
             changed=False,
+            warnings=await rolling_warnings(draft),
         )
     confirm = {
         "confirm": input.confirm,
@@ -1364,7 +1404,17 @@ async def handle_knowledge_legal_hold_update(
                 version=_version(hold),
             )
             await store.write(hold_row(hold))
-    return KnowledgeLegalHoldUpdateOutput(hold=await _answered(hold), would_run=wr, changed=changed)
+    if not changed:
+        # A hold write whose record write failed fails the call, and the next pass of the
+        # release leg records the stored row. The repeat of an update that changes nothing
+        # records it at once; the repeat of a removal is refused, the removal being stored.
+        await record([hold_row(hold)])
+    return KnowledgeLegalHoldUpdateOutput(
+        hold=await _answered(hold),
+        would_run=wr,
+        changed=changed,
+        warnings=await rolling_warnings(hold),
+    )
 
 
 def _released(hold: Hold) -> Hold:
@@ -1389,11 +1439,13 @@ async def handle_knowledge_legal_hold_release(
     input: KnowledgeLegalHoldReleaseInput,
 ) -> KnowledgeLegalHoldReleaseOutput:
     """Release a hold: as an update removing every target, with nothing to keep. A hold
-    already released answers `released: false` and writes nothing."""
+    already released answers `released: false` and writes no hold row; unless a dry run,
+    it records the stored row, so the repeat of a release whose record write failed is
+    recorded at once and not by the release leg's next pass."""
     org, ns, no = input.org, input.namespace, parse_hold_label(input.hold_id)
     hold = await _stored_hold(org, ns, no)
     if hold.state != "active":
-        return await _not_released(hold)
+        return await _not_released(hold, dry_run=input.dry_run)
     wr, digest = await would_run(org, ns, hold, hold.targets)
     if input.dry_run:
         return KnowledgeLegalHoldReleaseOutput(
@@ -1411,7 +1463,7 @@ async def handle_knowledge_legal_hold_release(
     async with _holds_lease(org, ns):
         hold = await _stored_hold(org, ns, no)
         if hold.state != "active":
-            return await _not_released(hold)
+            return await _not_released(hold, dry_run=False)
         wr, digest = await would_run(org, ns, hold, hold.targets)
         _require_confirm(hold, wr, digest, **confirm)  # this check binds
         done = _released(hold)
@@ -1419,10 +1471,18 @@ async def handle_knowledge_legal_hold_release(
     return KnowledgeLegalHoldReleaseOutput(released=True, would_run=wr, hold=await _answered(done))
 
 
-async def _not_released(hold: Hold) -> KnowledgeLegalHoldReleaseOutput:
+async def _not_released(hold: Hold, *, dry_run: bool) -> KnowledgeLegalHoldReleaseOutput:
+    if not dry_run:
+        await record([hold_row(hold)])
     return KnowledgeLegalHoldReleaseOutput(
         released=False, would_run=WouldRun(), hold=await _answered_stored(hold)
     )
+
+
+async def record(hold_rows: Sequence[Mapping[str, Any]]) -> None:
+    """Under the Postgres authority, record hold rows already stored in ClickHouse: one
+    upsert that changes nothing where the record is current, so it needs no lease."""
+    await store.record(hold_rows)
 
 
 async def mark_erased(org: str, namespaces: Sequence[str], *, placed_before: datetime) -> int:

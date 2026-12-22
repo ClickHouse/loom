@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
@@ -16,6 +16,7 @@ from server.auth import keyring, routes
 from server.auth.jwt import AuthUnavailable, RevocationUnavailable, mint_token
 from server.settings import settings
 from tests import end_user_issuer
+from tests.unit.delegation_tokens import CONSENT, delegation_token
 
 
 def _client() -> TestClient:
@@ -151,9 +152,29 @@ def test_whoami_with_a_valid_token_returns_its_claims(monkeypatch: pytest.Monkey
     assert body["wielded_roles"] == ["WRITER"] and body["delegated"] is False
     assert body["reads_org"] is False
     assert isinstance(body["iat"], int)
-    assert set(body) == _WHOAMI_KEYS
+    assert set(body) == _WHOAMI_KEYS and body["sender_constrained"] is False
     # No acting-for header: the bearer's own subject, acting for no one.
     assert (body["effective_subject"], body["impersonated_by"]) == ("alice", "")
+    assert (body["act"], body["acting_for_mode"]) == ("", "own")
+    assert body["audience"] is None
+
+
+def test_whoami_echoes_the_audience_a_content_read_would_answer_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when whoami does not echo the audience header as a content op echoes it, or
+    lets the header replace the audience a token is bound to."""
+    monkeypatch.setattr(rev, "_loaded", True)
+    token = mint_token(subject="alice", org="o", namespaces=["n"], roles=["viewer"])
+    headers = {"Authorization": f"Bearer {token}", "X-Loom-Audience": " Group:Finance "}
+    body = _client().get("/v1/whoami", headers=headers).json()
+    assert body["audience"] == "group:finance"
+    bound = mint_token(
+        subject="alice", org="o", namespaces=["n"], roles=["viewer"], aud_principal="group:ops"
+    )
+    for sent in ({}, {"X-Loom-Audience": "group:finance"}):
+        headers = {"Authorization": f"Bearer {bound}", **sent}
+        assert _client().get("/v1/whoami", headers=headers).json()["audience"] == "group:ops"
 
 
 _WHOAMI_KEYS = {
@@ -171,7 +192,11 @@ _WHOAMI_KEYS = {
     "iat",
     "effective_subject",
     "impersonated_by",
+    "act",
+    "acting_for_mode",
     "bot_flags",
+    "sender_constrained",
+    "audience",
 }
 
 
@@ -206,9 +231,7 @@ def test_whoami_reports_the_fleets_bot_flags_and_a_bot_tokens_own(
     assert set(body) == _WHOAMI_KEYS | {"flags"}
 
 
-@pytest.mark.parametrize(
-    "claim", [{"require_audience": True}, {"read_only": True, "reads_as": ["support"]}]
-)
+@pytest.mark.parametrize("claim", [{"later": True}, {"read_only": True, "reads_as": ["support"]}])
 def test_whoami_refuses_a_bot_token_whose_flags_this_server_does_not_enforce(
     monkeypatch: pytest.MonkeyPatch, claim: dict[str, object]
 ) -> None:
@@ -250,15 +273,16 @@ def test_whoami_reports_the_subject_a_trusted_caller_acts_for(
     body = _whoami_as("gateway", "x")
     assert (body["effective_subject"], body["impersonated_by"]) == ("x", "gateway")
     assert body["subject"] == "gateway" and body["roles"] == ["VIEWER"]
-    assert body["acting_for_mode"] == "attribution"
-    assert set(body) == _WHOAMI_KEYS | {"acting_for_mode"}
+    assert (body["act"], body["acting_for_mode"]) == ("gateway", "attribution")
+    assert set(body) == _WHOAMI_KEYS
 
 
 def test_whoami_describes_a_strict_bots_call_for_a_person(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when whoami describes the bearer alone rather than the identity a strict
-    bot's call for a person runs as, which the op endpoint serves."""
+    bot's call for a person runs as, which the op endpoint serves, or lists any role or
+    group of the person."""
     monkeypatch.setattr(rev, "_loaded", True)
     monkeypatch.setattr(settings, "trusted_callers", "sa:chat")
     token = mint_token(
@@ -272,14 +296,91 @@ def test_whoami_describes_a_strict_bots_call_for_a_person(
     headers = {"Authorization": f"Bearer {token}", "X-Loom-On-Behalf-Of": "alice@example.com"}
     body = _client().get("/v1/whoami", headers=headers).json()
     assert (body["effective_subject"], body["impersonated_by"]) == ("alice@example.com", "sa:chat")
-    assert body["acting_for_mode"] == "strict"
+    assert (body["act"], body["acting_for_mode"]) == ("sa:chat", "strict")
+    # The bearer's own roles, and nothing read of the person's.
+    assert body["roles"] == [] and body["ns_roles"] == {"a": "viewer", "r": "writer"}
+    assert set(body) == _WHOAMI_KEYS | {"flags", "ceiling", "ns_roles"}
     assert body["ceiling"] == [
         {"namespace": "a", "role": "viewer"},
         {"namespace": "r", "role": "writer"},
     ]
     # Without the header the bot reads as itself: its roles bound it, and it acts for nobody.
     alone = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"}).json()
-    assert "acting_for_mode" not in alone and alone["ceiling"] == body["ceiling"]
+    assert (alone["act"], alone["acting_for_mode"]) == ("", "own")
+    assert alone["ceiling"] == body["ceiling"]
+
+
+def test_whoami_names_a_delegation_tokens_bot_and_consent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when whoami leaves out the bot a delegation token reads as the person for, or
+    the consent it reads under, or reports the bot as acting for the person under the
+    header's field."""
+    from server.auth import authz, consent
+
+    monkeypatch.setattr(rev, "_loaded", True)
+    monkeypatch.setattr(settings, "auth_delegation_enabled", True)
+    monkeypatch.setattr(authz, "bot_ended", AsyncMock(return_value=False))
+    monkeypatch.setattr(consent, "creator_account_active", AsyncMock(return_value=True))
+    token = delegation_token(org="o", ns_roles={"n": "viewer"})
+    body = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"}).json()
+    assert (body["subject"], body["act"], body["delegation_id"]) == ("ada", "sa:helpdesk", CONSENT)
+    assert body["acting_for_mode"] == "delegated"
+    assert (body["effective_subject"], body["impersonated_by"]) == ("ada", "")
+    assert body["ceiling"] == [{"namespace": "n", "role": "viewer"}]
+    # A token minted with no consent end answers none, and no renewal link.
+    assert body["consent_expires_at"] is None and "renewal_link" not in body
+    person = mint_token(subject="ada", org="o", namespaces=["n"], roles=["viewer"])
+    alone = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {person}"}).json()
+    assert (alone["act"], alone["acting_for_mode"]) == ("", "own")
+    assert "delegation_id" not in alone
+    assert "consent_expires_at" not in alone
+
+
+@pytest.mark.parametrize(("left_days", "renewal"), [(40, False), (3, True)])
+def test_whoami_says_when_a_delegation_tokens_consent_ends_and_offers_renewal_in_the_notice(
+    monkeypatch: pytest.MonkeyPatch, left_days: int, renewal: bool
+) -> None:
+    """Fails when whoami does not answer the consent's end from the token's claim, or
+    offers no renewal link within the notice, or one outside it."""
+    import time
+    from urllib.parse import parse_qs, urlsplit
+
+    from server.auth import authz, consent
+    from server.core.datetimes import iso_utc_ms
+
+    monkeypatch.setattr(rev, "_loaded", True)
+    monkeypatch.setattr(settings, "auth_delegation_enabled", True)
+    monkeypatch.setattr(settings, "oauth_issuer", "https://loom.example.com")
+    monkeypatch.setattr(authz, "bot_ended", AsyncMock(return_value=False))
+    monkeypatch.setattr(consent, "creator_account_active", AsyncMock(return_value=True))
+    cid, now = "e" * 32, int(time.time())
+    ends = now + left_days * 86400
+    token = mint_token(
+        subject="ada",
+        org="o",
+        namespaces=["n"],
+        roles=[],
+        ns_roles={"n": "viewer"},
+        is_service_account=False,
+        issued_at=now,
+        parents=[cid],
+        parent_subjects=["sa:helpdesk"],
+        parent_iats=[now],
+        creator="ada",
+        reads_as_creator=True,
+        ceiling_bound=True,
+        act="sa:helpdesk",
+        delegation_id=cid,
+        consent_exp=ends,
+    )
+    body = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"}).json()
+    assert body["consent_expires_at"] == iso_utc_ms(datetime.fromtimestamp(ends, UTC))
+    assert ("renewal_link" in body) is renewal
+    if renewal:
+        state = parse_qs(urlsplit(body["renewal_link"]).query)["state"][0]
+        link = consent.read_link(state, now=datetime.now(UTC))
+        assert (link.renew_of, link.hint, link.bot) == (cid, "ada", "helpdesk")
 
 
 def test_whoami_from_an_untrusted_bearer_ignores_the_header(
@@ -293,6 +394,7 @@ def test_whoami_from_an_untrusted_bearer_ignores_the_header(
         "sa:bot",
         "",
     )
+    assert (body["act"], body["acting_for_mode"]) == ("", "own")
 
 
 @pytest.mark.parametrize("acted_for", ["bob", "nobody@example.com"])
@@ -314,7 +416,7 @@ def test_whoami_never_checks_the_acted_for_subject(
     monkeypatch.setattr(authz, "check_acted_for", _refuses)
     body = _whoami_as("gateway", acted_for)
     assert body["effective_subject"] == acted_for
-    assert set(body) == _WHOAMI_KEYS | {"acting_for_mode"}
+    assert set(body) == _WHOAMI_KEYS
 
 
 def test_whoami_from_an_end_user_token_names_the_service_that_signed_it(
@@ -339,6 +441,7 @@ def test_whoami_from_an_end_user_token_names_the_service_that_signed_it(
             "user:u-1",
             end_user_issuer.ISSUER,
         )
+        assert (body["act"], body["acting_for_mode"]) == (end_user_issuer.ISSUER, "attribution")
 
 
 def test_whoami_refuses_a_subject_no_trusted_caller_may_act_for(

@@ -88,16 +88,13 @@ _SYNC_ASKED: TtlCache[tuple[str, str], bool] = TtlCache(
 )
 
 
-def item_of(
-    org: str, namespace: str, document: Mapping[str, Any], range: tuple[int, int] | None
-) -> FreshItem | None:
+def item_of(org: str, namespace: str, document: Mapping[str, Any]) -> FreshItem | None:
     """The copy `document` is, as a fresh read re-reads it for a caller who named the
     source's `namespace`, or None when no reader can: a row no source sync wrote, of a
     kind with no reader, at an address its reader does not bind, outside `namespace` or
     without its source's tag, or in a mirror without a registration's id. `verify`
     checks that the source is registered in `namespace` and that a mirrored copy is its
-    registration's. `range` is the [start, end) of the copy the caller read, None for
-    none."""
+    registration's."""
     from server.knowledge.app import read_item
 
     raw = document.get("metadata") or {}
@@ -127,7 +124,6 @@ def item_of(
         stored_revision=str(metadata.get("source_revision") or ""),
         stored_sha256=str(document.get("content_sha256") or ""),
         mirrored=mirrored,
-        range=range,
         source_uri=uri,
         copy_namespace=copy_namespace,
         source_id=source_id,
@@ -139,8 +135,10 @@ async def verify(
     item: FreshItem, reach: LiveReach, *, deadline: float | None = None
 ) -> Fresh | FreshUnavailable:
     """`item` as its upstream reads it now, for the caller `reach` names, read until the
-    monotonic `deadline` (default `knowledge_live_search_timeout_s` from now). Raises
-    nothing but the caller's own cancellation."""
+    monotonic `deadline` (default `knowledge_live_search_timeout_s` from now). Under an
+    audience that narrows the read (`LiveReach.narrowed`), a mirrored copy and a copy of a
+    connected source answer `not_permitted`, unread. Raises nothing but the caller's own
+    cancellation."""
     from server.knowledge.app import read_item
 
     if deadline is None:
@@ -174,6 +172,10 @@ async def verify(
         return _done(item, refusal)
     if not (item.mirrored or src.credential_mode == "connected"):
         return await _reread(item, src, entry, reach, deadline)
+    # A mirrored copy or a person's own account reads as that one person, never for an
+    # audience that narrows the read, and before the request is marked as theirs.
+    if reach.narrowed:
+        return _done(item, FreshUnavailable(reason="not_permitted"))
     # A mirrored copy or a person's own account: read as their private work, in a
     # response that carries the privacy flag.
     with private_work():
@@ -227,7 +229,9 @@ async def _reread(
 
     async def runner(leg: Leg, ctx: LegContext) -> EngineAnswer:
         opts = read_item.ReadOptions(
-            text=item.range is not None,
+            # Only a copy written without a revision is told changed by its text, which is
+            # hashed and never served.
+            text=not item.stored_revision,
             deadline=ctx.deadline,
             upstream_id=item.upstream_id,
             stored_revision=item.stored_revision,
@@ -294,7 +298,7 @@ def _unavailable(res: LegResult) -> FreshUnavailable:
         return FreshUnavailable(reason="rate_limited", retry_after_s=res.retry_after_s)
     if res.state == "cut_off":
         return FreshUnavailable(reason="deadline")
-    if res.state == "not_found" or (res.state, res.reason) == ("skipped", "identity"):
+    if res.state == "not_found" or (res.state == "skipped" and res.reason in ("identity", "owner")):
         return FreshUnavailable(reason="not_permitted")
     return FreshUnavailable(reason="unavailable")
 
@@ -316,7 +320,13 @@ async def _fresh(
             # Read through the owner's own account, as the sync writes the list.
             access = owned_by(access, src.owner_subject)
         if not await source_access.current_access_admits(
-            item.org, item.copy_namespace, src.source_id, access, reader=reach.reader
+            item.org,
+            item.copy_namespace,
+            src.source_id,
+            access,
+            reader=reach.reader,
+            bot=reach.bot,
+            reads_as=src.reads_as,
         ):
             return no_access
     if read.state != "present" or read.changed:
@@ -327,10 +337,6 @@ async def _fresh(
         changed = sha256_text(read.text) != item.stored_sha256
     else:
         changed = False
-    text = None
-    if read.state == "present" and changed and item.range is not None and read.text is not None:
-        start, end = item.range
-        text = read.text[start:end]
     return Fresh(
         read_at=utc_now(),
         changed=changed,
@@ -340,7 +346,6 @@ async def _fresh(
         status=_cut(read.status, STATUS_MAX),
         title=_cut(read.title, TITLE_MAX),
         permalink=_cut(read.permalink, PERMALINK_MAX),
-        text=text,
     )
 
 

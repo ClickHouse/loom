@@ -26,6 +26,7 @@ from starlette.requests import ClientDisconnect
 
 from server.assistant.api.models import AskOptions
 from server.assistant.app import outcomes, runtime
+from server.auth import agents, reach
 from server.auth.authz import ActedForRefused, check_acted_for
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
@@ -52,9 +53,9 @@ from server.core.request_ids import bind_request, request_id_from
 from server.identity.app.caller_home import default_namespace
 from server.identity.app.restricted_access import note_restricted_access
 from server.identity.app.traffic_class_registry import classify, classify_cached
-from server.observability import cost_accumulator, genai, sli
+from server.observability import budget, cost_accumulator, genai, sli
 from server.observability.budgets import ledger_budget_ms
-from server.observability.ledger import emit_agent_event
+from server.observability.ledger import acting_party, emit_agent_event
 from server.observability.run_context import set_ledger_run
 from server.observability.traffic_class import (
     bind_claimed_class,
@@ -127,8 +128,13 @@ def _internal(e: Exception, request_id: str) -> LoomServerError:
 async def _bearer(request: Request) -> AuthInfo:
     """The caller, or its refusal: a refused credential, or none where auth is required."""
     # `op`: the route's rows count as assistant.ask's in the request metrics.
+    # `route`: an audience-bound token is refused in `runtime.authorize`, with its outcome.
     auth = await verify_bearer_header(
-        request.headers.get("Authorization"), acts_for_end_users=True, surface="op"
+        request.headers.get("Authorization"),
+        acts_for_end_users=True,
+        surface="op",
+        serves_delegation=True,
+        audience="route",
     )
     if auth is None and settings.auth_actually_required():
         raise missing_bearer(surface="op")  # a 401, so the dashboard signs in again
@@ -150,8 +156,11 @@ async def _identified(request: Request) -> tuple[AuthInfo, str]:
 class _Row:
     """The answer's one ledger row, written once, when it ends however it ends."""
 
-    def __init__(self, auth: AuthInfo, org: str, namespace: str, request_id: str) -> None:
+    def __init__(
+        self, auth: AuthInfo, org: str, namespace: str, request_id: str, audience: str = ""
+    ) -> None:
         self.auth, self.org = auth, org
+        self.audience = audience  # the request's X-Loom-Audience
         # `sent` is the header as it arrived. The row is filed under it only within the
         # bound a call may send, so the row of no refusal holds a name past it.
         self.sent = namespace
@@ -163,7 +172,11 @@ class _Row:
         cost_accumulator.begin_op()  # the answer's spend lands on this row
 
     def write(self, error: BaseException | None) -> None:
-        with request_work.bind(self.work):
+        # The route reads for the caller alone. Its reach names the bot behind the call
+        # on the row (`turn_identity`), so the answer's spend counts toward the bot's
+        # daily cost bound. Bound here because a streamed answer writes the row once the
+        # route has returned.
+        with request_work.bind(self.work), reach.bound(reach.for_token(self.auth, self.org)):
             self._write(error)
 
     def bind_identity(self, auth: AuthInfo, org: str, namespace: str) -> None:
@@ -177,7 +190,7 @@ class _Row:
         )
 
     async def authorize(self, auth: AuthInfo, org: str, namespace: str) -> None:
-        await runtime.authorize(auth, org, namespace)
+        await runtime.authorize(auth, org, namespace, audience_header=self.audience)
         # Admitted as an op's gate admits (`gates.authorize`): the usage meter bills an
         # answer that ends, once, under this org.
         self.work.admitted = (org, namespace)
@@ -212,7 +225,7 @@ class _Row:
                 success=error is None,
                 error_code=code,
                 error=None if code == _CLIENT_CLOSED else error,
-                impersonated_by=self.auth.impersonated_by or "",
+                impersonated_by=acting_party(self.auth),
                 # The caller's own client asked: its tool calls are `loom-assistant`'s.
                 subject=self.auth.subject,
                 transport="http",
@@ -273,13 +286,19 @@ class _Held:
         )
         self.finished = False  # the stream reached its end, or its error event
 
-    def close(self, error: BaseException | None) -> None:
-        self.ticket.release()
-        self.slots.close()
-        # The answer's id from the answer itself: a streamed body runs in a task of its
-        # own, whose context this row does not see.
-        set_ledger_run(self.answer.run_id)
-        self.row.write(error)
+    async def close(self, error: BaseException | None) -> None:
+        """Give everything back and write the row. The turn key is released first (a
+        completed answer's key is ended by `turn_keys.complete`), and the rest is given
+        back even when a cancel ends that release's wait."""
+        try:
+            await self.ticket.end_turn()
+        finally:
+            self.ticket.release()
+            self.slots.close()
+            # The answer's id from the answer itself: a streamed body runs in a task of
+            # its own, whose context this row does not see.
+            set_ledger_run(self.answer.run_id)
+            self.row.write(error)
 
 
 class _AnswerStream(StreamingResponse):
@@ -322,7 +341,7 @@ class _AnswerStream(StreamingResponse):
                 # ASGI 2.3 can absorb a disconnect without raising it to the response.
                 error = asyncio.CancelledError()
             try:
-                self.held.close(error)
+                await self.held.close(error)
             except request_tail.RequiredTailError:
                 if error is None:
                     raise
@@ -378,7 +397,9 @@ def _charge(
     context than this one, and the answer's tool calls must not read this charge as
     theirs (`ratelimit.org_charged`)."""
     early_class, _source = classify_cached(_classed(auth), auth.org, namespace or None, payload)
-    charge = ratelimit.charge_route(runtime.ASSISTANT_OP, auth, traffic_class=early_class)
+    charge = ratelimit.charge_route(
+        runtime.ASSISTANT_OP, auth, traffic_class=early_class, bot=agents.bot_of(auth)
+    )
     slots.callback(charge.settle)
     return charge
 
@@ -403,7 +424,13 @@ async def chat_completions(request: Request) -> Any:
     bearer, request_id = await _identified(request)
     # An org-wide token's `*` is no org a row can name, as the op transport keeps it out.
     org_seen = "-" if bearer.org == "*" else bearer.org
-    row = _Row(bearer, org_seen, request.headers.get("X-Loom-Namespace") or "", request_id)
+    row = _Row(
+        bearer,
+        org_seen,
+        request.headers.get("X-Loom-Namespace") or "",
+        request_id,
+        request.headers.get(reach.AUDIENCE_HEADER) or "",
+    )
     slots = contextlib.ExitStack()
     try:
         try:
@@ -438,8 +465,9 @@ async def chat_completions(request: Request) -> Any:
             traffic_class=current_traffic_class(),
             org_tier=not charge.drew_org,
         )
+        await budget.admit_bot_of(auth, org)  # the daily cost of a bot behind the call
         slots.enter_context(tenant_slots.hold(org))
-        ticket = await runtime.open_answer(auth, org, namespace)
+        ticket = await runtime.open_answer(auth, org, namespace, turn_key=options.turn_key)
         charge.kept = True  # the answer opened: the early charge is spent
     except (LoomServerError, HTTPException, PermissionError) as e:
         slots.close()
@@ -457,7 +485,7 @@ async def chat_completions(request: Request) -> Any:
             auth, op=runtime.ASSISTANT_OP, org=org, namespace=namespace, transport="http"
         )
     except BaseException as e:  # noqa: BLE001 — `_raise_failure` raises it, answered or as it is
-        held.close(e)
+        await held.close(e)
         _raise_failure(e, row.request_id)
     # Only a streamed answer sends its steps and the end of its text while it runs (a whole
     # one sends neither).
@@ -480,7 +508,7 @@ async def _streamed(chunks: AsyncIterator[bytes], held: _Held) -> AsyncIterator[
                 publication.commit()
             if chunk == b"data: [DONE]\n\n":
                 await chunks.aclose()  # type: ignore[attr-defined]
-                held.close(None)
+                await held.close(None)
                 await request_tail.publish_current()
             yield chunk
     except (ClientDisconnect, request_tail.RequiredTailError):
@@ -490,7 +518,7 @@ async def _streamed(chunks: AsyncIterator[bytes], held: _Held) -> AsyncIterator[
         # names as an internal error.
         failure = e if isinstance(e, LoomServerError) else _internal(e, held.row.request_id)
         await chunks.aclose()  # type: ignore[attr-defined]
-        held.close(e)
+        await held.close(e)
         await request_tail.settle_current()
         held.finished = True
         yield runtime.error_event(failure)
@@ -512,7 +540,7 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
                 error = e
                 raise
             finally:
-                held.close(error)
+                await held.close(error)
             publication.commit()
     except BaseException as e:  # noqa: BLE001 — `_raise_failure` raises it, answered or as it is
         _raise_failure(e, held.row.request_id)
@@ -537,6 +565,9 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
             "unknown_names": answer.unknown_names,
             "searched": answer.searched,
             "coverage": answer.coverage.model_dump(mode="json") if answer.coverage else None,
+            "wrapped_up": answer.wrapped_up,
+            "not_checked": [n.model_dump() for n in answer.not_checked],
+            "history_used": answer.history_used.model_dump(),
             "usage": {
                 "prompt_tokens": answer.prompt_tokens,
                 "completion_tokens": answer.completion_tokens,

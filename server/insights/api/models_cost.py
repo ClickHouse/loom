@@ -8,7 +8,7 @@ from typing import Any, Final, Literal, get_args
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.naming import declared_id
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 # `memory_key` and `user_id` live only on loom.agent_events, not the MV grain —
 # grouping or filtering by either switches cost.summary to a direct
@@ -23,8 +23,8 @@ from server.operations.reply_shape import ReplyChars
 # `prompt_id`, `run_id` and `session_id` roll up a caller-declared turn (`x-loom-prompt-id`),
 # the server's run and the identity tuple's session: each is the summary's only dimension,
 # over at most `TURN_WINDOW_DAYS`. Events-scan only.
-# `bot` is the bot a call ran as, `source` the registered source whose work a row
-# records (a sync turn, a worker turn's calls), and `idp_group` each of the caller's
+# `bot` is the bot behind a call, by its name, `source` the registered source whose work
+# a row records (a sync turn, a worker turn's calls), and `idp_group` each of the caller's
 # identity-provider groups, by membership at read time: a call counts once in each of
 # its caller's groups, so those rows overlap. Events-scan only.
 GroupDim = Literal[
@@ -59,7 +59,7 @@ def _default_group_by() -> list[GroupDim]:
     return ["operation"]
 
 
-class CostSummaryInput(ReplyChars):
+class CostSummaryInput(ReplyResume):
     """Cost rollup over a date window.
 
     Set `namespace=None` (or omit) to aggregate across all the org's
@@ -145,7 +145,7 @@ class CostSummaryRow(BaseModel):
     # Events-scan only.
     instance_label: str | None = None
     build_commit: str | None = None
-    # The bot the calls ran as ('' when none was recorded). Events-scan only.
+    # The bot behind the calls, by its name ('' when none was recorded). Events-scan only.
     bot: str | None = None
     # The source id the rows record work for ('' for work of no source), and its name, a
     # removed source's included ('' when the registry no longer holds the id, or the
@@ -265,7 +265,7 @@ class CostSummaryOutput(BaseModel):
 
 
 # namespace=None returns an org-wide rollup across every namespace in the org.
-class BudgetStatusInput(ReplyChars):
+class BudgetStatusInput(ReplyResume):
     org: str
     namespace: str | None = None
     # Named end user's daily budget within namespace; omitted returns namespace totals.
@@ -374,7 +374,7 @@ class CostRecordTurnsOutput(BaseModel):
 AgentGroupDim = Literal["namespace", "agent", "day", "model", "consumer", "session_id", "prompt_id"]
 
 
-class CostAgentSummaryInput(ReplyChars):
+class CostAgentSummaryInput(ReplyResume):
     """The coding agent's own spend (loom.agent_turn_usage)
     over a date window — the series `cost.summary` does not cover, which
     prices what LOOM spends upstream. `namespace=None` aggregates the

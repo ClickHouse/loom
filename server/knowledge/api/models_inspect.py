@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from server.code.domain.index.remote import RepoReference
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.identity.api.models_findings import FindingContract, ReportCoverage
 from server.knowledge.api.models_anchors import (
     AnchorOut,
@@ -27,7 +28,7 @@ from server.knowledge.domain.check_rules import (
     SECTION_BUDGET_BYTES,
 )
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 InspectSeverity = Literal["info", "warning"]
 # not a setting: the wire bound of `decisions_of`, the addresses one removal preview reads
@@ -79,7 +80,7 @@ class CheckTextIn(BaseModel):
     content: str = Field(max_length=CHECK_TEXTS_BYTES_MAX)
 
 
-class KnowledgeInspectInput(ReplyChars, PerItemInput):
+class KnowledgeInspectInput(ReplyResume, PerItemInput, AudienceInput):
     """Report a namespace's documents, read-only.
 
     Counts by format, source and revision; the newest live documents with their live chunks,
@@ -342,6 +343,9 @@ class InspectDocument(BaseModel):
 
     source_uri: str
     title: str
+    # Its source class: `imported` or `external` for text copied from outside Loom, whose
+    # title, change notes and repository path an MCP reply fences.
+    source_class: str = ""
     # The format the row records, else the format a source sync converted it from, else
     # the stored content type, else the file extension; "(none)" when none is known.
     format: str
@@ -833,7 +837,7 @@ class CheckTextResult(BaseModel):
     links_broken: list[CheckTextLink] = Field(default_factory=list)
 
 
-class KnowledgeInspectOutput(BaseModel):
+class KnowledgeInspectOutput(AudienceEcho):
     org: str
     namespace: str
     # When the report started (UTC).

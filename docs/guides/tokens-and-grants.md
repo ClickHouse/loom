@@ -147,6 +147,7 @@ loom mint-token --service-account --subject sa:ci --org acme \
 | `jti`                                                  | The token's id: stamped on the audit and exposure ledgers as `token_id`, and the handle `loom revoke-token --jti` takes. Not a secret.                                                                                                        |
 | `parents`, `parent_subjects`, `parent_iats`, `creator` | Delegated tokens only: the ids, `sub`s and `iat`s of every ancestor token (`parents` also names a third-party MCP client's session), and the person whose live grants the token is rechecked against ([delegated tokens](#delegated-tokens)). |
 | `reads_as_creator`                                     | Boolean, absent means false: an explicitly minted personal-agent or assistant answer token names its creator for mirrored permission checks. Ordinary delegation never copies it.                                                             |
+| `reads_as_bot`                                         | Boolean, absent means false: an assistant answer token minted from a registered bot's own token reads mirrored documents through the bot's `reads_as` mappings, as that token does. Ordinary delegation never copies it.                      |
 | `exp`                                                  | Expiry, when minted with a TTL.                                                                                                                                                                                                               |
 | `iss`, `aud`, `iat`                                    | `LOOM_JWT_ISSUER` (`loom`), `LOOM_JWT_AUDIENCE` (`loom-platform`), issued-at.                                                                                                                                                                 |
 
@@ -181,17 +182,17 @@ have separate access rules.
 
 ### Signing keys
 
-`LOOM_JWT_SECRET` is the root secret. It signs and verifies as kid `default` (HS256) and
-seals every stored credential and every other signing key ([Security](../architecture/security.md)).
+`LOOM_JWT_SECRET` is the root secret. It signs and verifies as kid `default` (HS256);
+the sealing root, `LOOM_SEALING_SECRET`, seals every stored credential and every other
+signing key ([Security](../architecture/security.md#the-sealing-root)).
 The other keys live in `loom.signing_keys`, added by `loom signing-key rotate`
 ([rotate](#revoke-and-rotate)). Every process re-reads them every
 `LOOM_JWT_KEYRING_REFRESH_SECONDS` and records that interval in `loom.keyring_readers`;
-the newest active key signs. A PEM `LOOM_JWT_SECRET` seals, and signs RS256 as kid
-`default`.
+the newest active key signs. A PEM `LOOM_JWT_SECRET` signs RS256 as kid `default`.
 
 | Setting                            | Meaning                                                                                                                             |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_JWT_SECRET`                  | The root secret: kid `default`, and the key that seals stored credentials and keyring keys.                                         |
+| `LOOM_JWT_SECRET`                  | The root secret: kid `default`. It seals no stored credential.                                                                      |
 | `LOOM_JWT_KEYRING_REFRESH_SECONDS` | Seconds between re-reads of `loom.signing_keys` (default 30, at least 1). `rotate` waits out twice the slowest process's.           |
 | `LOOM_JWT_PUBLIC_KEYS_JSON`        | `{kid: PEM public key}` of a gateway whose RS256 tokens this deployment accepts; a token without a `kid` is looked up as `default`. |
 | `LOOM_JWT_TRUSTED_ISSUERS`         | Extra accepted `iss` values, for a gateway minting Loom-shaped tokens.                                                              |
@@ -548,12 +549,41 @@ and a delegated token reads a collection only when its claim lists it. _Only wha
 choose_ lists three groups: **Namespaces**, **Collections** and **Repositories
 (read-only)**. A collection is offered by its title and the collections it sits in
 (`Documents › Papers`, its `col-…` name in its tooltip), and only where the person holds a
-grant on it directly, the grant the mint accepts; one read through a parent, a group or
-everyone is not offered. **Saves memories to** never lists a collection.
+grant on it directly; one read through a parent, a group or everyone is not offered.
+**Saves memories to** never lists a collection.
 
 Blank names become `token-<day>-<hex>`. Every token the person made is listed with what it
 reads and, when it records one, where it saves, and revoking it there ends it in every
 tool at once; a collection there is named by its title.
+
+### Toolset
+
+The setups a new token comes with mount an MCP listing, its toolset
+([choosing a toolset](../features/integrations/mcp-clients.md#choosing-a-toolset)). The
+**Toolset** choice of the dialog that shows a new token, under **Connect**, sets it for the
+setup shown, and `loom token create --toolset` and `create_token(toolset=...)` for the
+answer's `mcp_url` and `clients`:
+
+| Choice                             | `?toolset=`      | The client lists                                                                         |
+| ---------------------------------- | ---------------- | ---------------------------------------------------------------------------------------- |
+| Client default                     | none             | the `coding` tools in a coding agent, the server's default listing in any other client   |
+| Read only (`context`)              | `context`        | `loom_search`, `loom_fetch`, `loom_query` and `loom_op`, which serve reads only over MCP |
+| Memory and read (`core+context`)   | `core+context`   | the `core` memory tools beside the read tools                                            |
+| Coding and read (`coding+context`) | `coding+context` | the `coding` tools beside the read tools                                                 |
+
+A toolset is a setup, not a grant: it is not stored with the token, and the token's grants
+are the same on any URL, so another choice never needs a new token. The dashboard keeps the
+last choice for the next token and does not send it with the mint. A mint that names one
+gets it back as `toolset`, in the spelling the listing uses (`Coding context` is
+`coding+context`); a name that is no listing is a 422 and makes no token. A server a release
+behind makes the token without it and answers no `toolset`: `loom token create` prints the
+token, then `not applied by this server: toolset`, and exits 1, and the SDKs raise
+`NotAppliedError` with the token in its `answer`. Add `?toolset=<name>` to that token's MCP
+URL by hand.
+
+The Claude Code plugin's step keeps the coding tools it is built for: it takes Client
+default or Coding and read, and installs the plugin on the `coding` toolset under any other
+choice, which still applies to the `claude mcp add` command below it.
 
 ## Delegated tokens
 
@@ -574,10 +604,13 @@ what was asked for, cut to what the caller's token allows and to the caller's li
   `admin/token.mint` at most three `roles` entries. `loom mint-token` trims each name
   and refuses `-` with exit 2;
 - on each named namespace, at most the person's live grant; a namespace without one is
-  refused (403 naming it). A per-namespace child of a sign-in token (or of a flat
-  `loom mint-token` token) takes that grant, as the gate admits the token there on its
-  grant alone. A flat child, a child of a delegated or per-namespace token, and a child on
-  a restricted namespace also stay inside the caller's token role there;
+  refused (403 naming it). On a collection that grant is the one the person reads it by:
+  their own, a group's or `everyone`'s, on the collection or on one above it, or a
+  `public` grant on the collection itself at `viewer`. A per-namespace child of a sign-in
+  token (or of a flat `loom mint-token` token) takes that grant, as the gate admits the
+  token there on its grant alone. A flat child, a child of a delegated or per-namespace
+  token, and a child on a restricted namespace also stay inside the caller's token role
+  there;
 - `*` only from a sign-in token or a delegated `*` token, and it means "wherever the person
   holds a grant", at the caller's token role; from a narrower token it becomes that token's
   own namespace list, at the lowest role the narrower token holds on it (a role per
@@ -653,12 +686,34 @@ server requires sign-in, and a captured token cannot issue another; a token it d
 carries no origin. A token whose `capture_origin` claim names another integration, or that
 is not a service account's, is refused.
 
+### My coding agent token
+
+A **My coding agent** token acts as you, for your own coding agent on any machine: its
+sessions count as yours, as when you sign in, and it reads mirrored documents as you
+([reader identity](#personal-agent-reader-identity)). Make one from **Settings → Tokens**
+(the **Credential type** of the **New token** form), with `loom token create --personal`
+after `loom login`, or with `create_token(personal=True)` on the session `loom.login()`
+stores. A token from `LOOM_API_KEY`, a file or a `/me#token=` link cannot make one.
+
+Its code reads follow the rule of every [delegated token](#delegated-tokens): it reads
+every repository the org may read, and any other repository you joined whatever
+namespaces it lists. A restricted repository is read only when the token names it, as
+every restricted namespace is.
+
+```bash
+loom login
+loom token create --personal --toolset coding+context --namespace app --namespace app-notes
+```
+
 ### Personal-agent reader identity
 
 `POST /v1/me/personal_tokens.create` accepts the same token options as
-`service_accounts.create`, from your primary first-party sign-in session alone: a password
-or SSO sign-in of the dashboard, or `loom login`. A dashboard opened with a token from a
-`/me#token=` link shows the **My coding agent** type disabled and says to sign in. It
+`service_accounts.create`, from your primary first-party sign-in session alone: a single
+sign-on sign-in of the dashboard, or `loom login`. A password sign-in to the dashboard is
+refused (`reason: sign_in_required`): it is a one-year token with no sign-in session. A
+dashboard signed in with a password, or opened with a token from a `/me#token=` link,
+shows the **My coding agent** type disabled and says to sign in with single sign-on or run
+`loom login`. It
 creates a token carrying `reads_as_creator: true` and lists it as
 `kind: personal_agent` in `GET /v1/me/service_accounts`. Revoke it with
 `POST /v1/me/service_accounts.revoke`, like your other tokens. Its namespace roles,
@@ -1041,24 +1096,35 @@ another org grants nothing there.
 A [bot](../operations/sso.md#bots-and-ci) can be registered with a flag that narrows
 every token it gets, at `loom bot create` or `/v1/admin/bots.create`:
 
-| Flag                             | API field                             | What the bot's token may do                                                                                                                                                                                                                                                                                                                     |
-| -------------------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--read-only`                    | `read_only`                           | Hold every role at viewer on each namespace it is registered on, whatever role the registration names: every call that needs writer or above is refused, a repository member's own team-rule write included. A call open to a viewer that records something, such as a seen-marker or a removal request, is still served.                       |
-| `--grants-only [viewer\|writer]` | `grants_only`, `grants_only_max_role` | Call `grants.list`, `grants.create` and `grants.revoke` and nothing else. It grants and revokes for persons only (an account or `user:<id>`), at most the role named (default `viewer`), and never takes or lowers a wider grant. Its reads are answered as for a namespace that does not exist; every other call is refused 403 `grants_only`. |
-| `--acting-for strict`            | `acting_for: strict`                  | Act for a person only within what that person may read (below). The default is `attribution`.                                                                                                                                                                                                                                                   |
+| Flag                             | API field                             | What the bot's token may do                                                                                                                                                                                                                                                                                                                                                                        |
+| -------------------------------- | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--read-only`                    | `read_only`                           | Hold every role at viewer on each namespace it is registered on, whatever role the registration names: every call that needs writer or above is refused, a repository member's own team-rule write included. A call open to a viewer that records something, such as a seen-marker or a removal request, is still served.                                                                          |
+| `--grants-only [viewer\|writer]` | `grants_only`, `grants_only_max_role` | Call `grants.list`, `grants.create` and `grants.revoke` and nothing else. It grants and revokes for persons only (an account or `user:<id>`), at most the role named (default `viewer`), and never takes or lowers a wider grant. Its reads are answered as for a namespace that does not exist; every other call is refused 403 `grants_only`.                                                    |
+| `--acting-for strict`            | `acting_for: strict`                  | Act for a person only within what that person may read (below). The default is `attribution`.                                                                                                                                                                                                                                                                                                      |
+| `--require-audience`             | `require_audience`                    | Name who will read the answer on every call that answers content (a write such as `memory.set` included), by the `audience` argument, the `X-Loom-Audience` header or a token bound to an audience ([reading for an audience](./audience-scoped-retrieval.md)). One that names none is refused 400 `audience_required`, and the watch stream, which takes no audience, 403 `audience_unsupported`. |
 
 A bot is read-only or grants-only, not both, and a platform-admin bot takes none of them.
 A grants-only bot reads no content, so it cannot also read as consenting people
 (`--delegation consented`, [below](#letting-a-bot-read-as-a-person)).
 The flags are set only once every replica enforces them: until then `ops.capabilities`
 and `/v1/whoami` report `bot_flags: pending`, and a registration that sets one is refused
-(422, or exit 2 from the CLI) naming the migration every replica must run. The bot's flags
+(422, or exit 2 from the CLI) naming the migration every replica must run.
+`--require-audience` waits for a later migration of its own, named the same way. The bot's flags
 show in `loom bot list`, `/v1/admin/bots.list` and the bot's own `/v1/whoami`.
 
 A change of flags is a replace (`--replace`, `replace: true`), which ends the bot's earlier
 tokens, its delegation tokens included. A replace names every flag the bot keeps: one that
 leaves out a flag or attribute the bot carries is refused, naming each as its option is
 spelled, unless it sends `--clear-flags` (`clear_flags: true`) to drop them.
+
+A bot also carries identity labels (`--reads-as LABEL`, repeatable, at most 16;
+`reads_as` on the route): lower-case letters, digits, `.`, `_` or `-`, at most 64
+characters, each named once. A label grants nothing by itself. A namespace administrator
+maps it, on a mirrored source, to principals that source's lists name, and the bot's own
+token then reads that source's copies those principals may read
+([read mirrored documents](headless-bots.md#5-read-mirrored-documents)). The labels live
+on the bot's row, never in its token, and show in `loom bot list` and
+`/v1/admin/bots.list`; changing them is a replace like any flag's.
 
 ### Acting for a person: attribution or strict
 
@@ -1071,7 +1137,8 @@ namespace, so the bot reads only what that person may read, within its own roles
 revoked grant ends it at the next grant read. The one exception is a code repository open
 to the whole org: inside the bot's roles, its read needs no grant, as for anyone in the
 org. A namespace outside either answers as one that does not exist, with no hint about
-joining it, and mirrored sources read as for no one. `/v1/whoami` with the header reports
+joining it, and mirrored sources read as for no one. `/v1/whoami` with the header, or
+`loom whoami --on-behalf-of <subject>` with the bot's token, reports `act` (the bot),
 `acting_for_mode` (`attribution` or `strict`) and `ceiling`, the roles that bound every
 call. A strict bot must also be listed in `LOOM_TRUSTED_CALLERS` to act for anyone;
 `loom bot create` warns when it is not.
@@ -1104,8 +1171,11 @@ curl -s "$LOOM_BASE_URL/v1/knowledge.search" -H "Authorization: Bearer $END_USER
 - The request runs as `user:u-42` alone, in the token's org: an org member with no claim,
   reads pinned to that user's rows, reaching what grants give `user:u-42`, the groups that
   list it, the agent the token names, and `everyone`. A token with any other claim
-  (namespaces, roles, a read scope), an org its issuer does not list, no `jti` or a longer
-  life is refused, and the key verifies its own issuer's end-user tokens and nothing else.
+  (namespaces, roles, a read scope, or an actor: RFC 8693's `act`, or `delegation_id`), an
+  org its issuer does not list, no `jti` or a longer life is refused, and the key verifies
+  its own issuer's end-user tokens and nothing else. A token exchanged at the service's
+  identity provider for another party carries `act`; Loom would serve it as the user's
+  own, past any bound on that party, so it refuses it.
   Until an issuer's JWKS is first fetched, its tokens are answered 503 (retry). MCP,
   `/v1/me/*` and the admin routes refuse an end-user token.
 - Grants name these principals as subjects: `grants.create` with `subject: "user:u-42"`,
@@ -1226,7 +1296,9 @@ ClickHouse outage keeps the last good copy.
 3. `loom signing-key retire <kid>` stops the old key verifying, within one refresh
    interval. `default` can be retired too, for example in an RS256-only deployment; a
    retire that would leave no signing key is refused, and a second retire while one runs
-   anywhere in the deployment is refused with "retry in a moment".
+   anywhere in the deployment is refused with "retry in a moment". Retiring a key also
+   ends every refresh grant it signed, which cannot be re-minted: each bot that reads as
+   people then gets `invalid_grant`, and each person approves again through a new link.
 
 `loom signing-key list` shows the keys. Every replica reads the same table, so a rotation
 needs no step on them.
@@ -1256,11 +1328,11 @@ namespaces it asks for with a role on each, and the expiry, and approves or deni
 the page lists is the bot's roles on the namespaces the person reads themself, through
 their own grants, each at the lower of the bot's role and the person's: a namespace the
 person cannot read is not named, even to an org admin, whose role reaches past their
-grants. The consent records each namespace at the role shown. The consent lasts
-`LOOM_AUTH_DELEGATION_MAX_DAYS` (90 days by default), and the link
+grants. The consent records each namespace at the role shown: a token carries the lower
+of that role and the bot's role at its exchange, never above the person's. The consent
+lasts `LOOM_AUTH_DELEGATION_MAX_DAYS` (90 days by default), and the link
 `LOOM_AUTH_DELEGATION_LINK_TTL_S` (600 s). The feature is off until
-`LOOM_AUTH_DELEGATION_ENABLED` is on. No endpoint exchanges the approval's code for a token:
-Loom records the consent, and the bot reads with its own roles.
+`LOOM_AUTH_DELEGATION_ENABLED` is on.
 
 ```bash
 # the bot, with its own token
@@ -1285,6 +1357,158 @@ can carry, and the `platform_user_hint`, the return URL and the `client_state` s
 `delegation.consent_link` answers 422 with `reason: link_too_long` when the three make it
 longer.
 
+### Tokens that read as the person
+
+The approval sends the person's browser to the bot's return URL with a `code` that lasts
+60 seconds. The bot redeems it once at `/oauth/token`, proving its key as it does for its
+own tokens, with the verifier of the challenge it sent and the same return URL:
+
+```bash
+curl -s https://loom.example.com/oauth/token \
+  -d grant_type=authorization_code -d code=<code> -d client_id=helpdesk \
+  -d redirect_uri=https://helpdesk.example.com/loom/callback -d code_verifier=<verifier> \
+  -d client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer \
+  -d client_assertion=<a fresh assertion signed with the bot's key>
+```
+
+The answer holds an `access_token` and a `refresh_token`, the bot's refresh grant for this
+person, which it keeps. For each later token it exchanges the grant with a fresh assertion
+(RFC 8693 token exchange):
+
+```bash
+curl -s https://loom.example.com/oauth/token \
+  -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange -d client_id=helpdesk \
+  -d subject_token=<refresh grant> \
+  -d subject_token_type=urn:ietf:params:oauth:token-type:refresh_token \
+  -d actor_token=<a fresh assertion signed with the bot's key> \
+  -d actor_token_type=urn:ietf:params:oauth:token-type:jwt
+```
+
+An access token lasts `LOOM_AUTH_DELEGATION_TOKEN_TTL_S` (300 s by default, at most 900),
+never past the consent. Its subject is the person, with the bot in `act` and the consent in
+`delegation_id` (`/v1/whoami` shows both). It reaches the namespaces the person approved,
+at the lower of the role approved there and the bot's role then (viewer for a read-only
+bot), and only where the person still holds a grant, except an org-readable code repository inside the bot's roles, which it reads with
+no grant as anyone in the org does. It reads mirrored documents as the person. Its writes
+record `process:<person>` as their actor: the person's, made by an agent, so the bot is
+judged as an agent wherever Loom tells a person from one (document protection, hidden
+text, Agent drafts, draft and proposal decisions, verifying as a person). The request
+ledger records the person as `subject` and the bot as `impersonated_by`, and the bot's rate
+limit counts its calls for every person together.
+
+The token is served by the op endpoint over HTTP and MCP, downloads, uploads, the
+assistant's chat route, the task-watch stream and `/v1/whoami`. Every other route,
+`/v1/me/*` and the admin routes among them, answers it 403 `AUTH_INSUFFICIENT` with
+`reason: delegation_route`: those routes act for the person with no namespace to bound
+them, so the person's tokens, sharing and default namespace stay theirs alone.
+
+`assistant.ask` takes only a token that outlives an answer (`LOOM_ASSISTANT_ANSWER_TTL_S`,
+600 s by default), so it refuses a delegation token of the default lifetime with 403
+`reason: token_expires_soon`: an answer's token never outlives the token it was made from,
+and an answer cut off at that expiry would end half-read. A deployment whose bots ask the
+assistant sets `LOOM_AUTH_DELEGATION_TOKEN_TTL_S` above `LOOM_ASSISTANT_ANSWER_TTL_S` (for
+example 900 and 600), and the bot asks with a token it has just exchanged.
+
+Both answers carry `consent_expires_at`, when the consent ends, and the access token
+carries it too (`/v1/whoami` answers it).
+
+An exchange whose consent was revoked or has expired, or whose refresh grant passed its own
+expiry, answers 400 with `reason` beside the OAuth error:
+
+```json
+{
+  "error": "invalid_grant",
+  "reason": "delegation_required",
+  "consent_link": "https://loom.example.com/oauth/delegate?state=...",
+  "error_description": "the person's consent for this bot is not live: show them consent_link, to them alone"
+}
+```
+
+`consent_link` is a fresh consent link for the same person. The server cannot make up the
+PKCE challenge or the return URL a link needs, so it signs one only when the exchange sends
+them: `consent_code_challenge` (the S256 challenge of a verifier the bot keeps for the
+person), `consent_return_url` (one of the bot's registered redirect URIs) and optionally
+`consent_client_state`. Without them the refusal carries `reason` alone, and the bot asks
+`delegation.consent_link` itself. A malformed challenge, an unregistered return URL or a
+state over 512 characters answers `invalid_request` naming the field. The SDK helper below
+always sends them.
+
+The exchange also answers `invalid_grant`, with no `reason`, for a code that is spent,
+expired, another bot's or sent with another verifier or return URL, and for a refresh grant
+that is another bot's or that this deployment did not sign; `unauthorized_client` for a bot
+no longer registered with `--delegation consented` and while `LOOM_AUTH_DELEGATION_ENABLED`
+is off; 429 `temporarily_unavailable` once the bot's exchanges for all its people pass
+`LOOM_WORKLOAD_EXCHANGES_PER_TRUST` in 10 minutes; and 503 `temporarily_unavailable` with
+`Retry-After: 30` during a rolling upgrade that has not reached every replica. A redemption
+answered 503 for a read that failed leaves the code unspent, so the bot sends it again.
+
+Each request with the token is checked again, and answers 401 `AUTH_INVALID` with one of
+three reasons once the token no longer stands:
+
+- `revoked`: the consent was revoked, the bot was disabled or replaced, or the person was
+  deactivated over SCIM, and the revocation list holds it;
+- `invalid`, with a message that the person is not actively provisioned: the identity
+  provider deactivated the person over SCIM;
+- `delegation_inactive`: delegation is turned off, or the bot or the person's account is
+  no longer active and the revocation list does not hold it yet.
+
+On any of the three the bot exchanges again, and asks the person to approve again when the
+exchange answers `delegation_required`. A request answers 503 `AUTH_UNAVAILABLE` when the
+revocation list, the bot or the person's account cannot be read. How it is checked:
+[bots that read as a person](../architecture/delegation.md).
+
+### Renewing a consent
+
+From `LOOM_AUTH_DELEGATION_RENEW_NOTICE_DAYS` (7 by default, at most half of
+`LOOM_AUTH_DELEGATION_MAX_DAYS`; 0 sends none) before a consent ends, every exchange answer
+and the delegation token's `/v1/whoami` carry `renewal_link`. The bot shows it to the person
+alone; it lives as long as any consent link (`LOOM_AUTH_DELEGATION_LINK_TTL_S`), so the bot
+shows the newest one it was answered, at most once a day. The person signs in on the same
+page, which names the consent's bot, its namespaces they can still read with the role on
+each, and the new end, and Approve extends the same consent by
+`LOOM_AUTH_DELEGATION_MAX_DAYS` from that moment. The browser goes back to the return URL
+the exchange sent with `state` and `renewed=1` and no code, or the page says "Renewed until"
+when there is none. No request is refused in between: the bot's refresh grant outlives the
+consent, the next exchange mints tokens past the old end, and its answer carries a
+re-signed `refresh_token` for the later end, which the bot keeps in place of the old one.
+Deny changes nothing, and either answer spends the link. A renewal link opened by another
+person, a stale one, or one for a consent that has ended records nothing.
+
+### Bots that read as you
+
+A person lists the consents they gave and revokes any of them; an org admin lists every
+person's. In the dashboard, a person uses **Settings → Connected accounts → Bots that read
+as you**. From the CLI:
+
+```bash
+loom call delegation.list scope=own
+loom call delegation.revoke consent_id=<id>
+# an org admin: every person's, or one bot's or one person's
+loom call delegation.list scope=org bot=helpdesk
+loom call delegation.list scope=org person=ada@example.com
+```
+
+Each row names the consent's `consent_id`, the bot, the person, the namespaces,
+`granted_at`, `expires_at`, `last_used_at` (when a token was last issued under it, or null
+for none in 30 days) and `renewable` (it ends within the renewal notice; the bot asks the
+person again first). A page holds `limit` rows (50 by default, at most 200); pass the
+answer's `next_cursor` as `cursor` for the next. The namespaces are cut to the caller's own
+view of the org: one the person can no longer read, or a restricted namespace an org admin
+holds no grant on, is not named, a row cut this way answers `last_used_at` null, and a
+consent the caller's view reaches none of is not listed. When the last uses cannot be read
+within 150 ms, which an org with millions of exchanges in 30 days can take,
+`last_use_unread` is true and every row answers null.
+
+Both ops answer only a sign-in session of the person, an MCP client's included, or an org
+admin; a token a bot holds to read as the person gets 403 `AUTH_INSUFFICIENT`.
+`delegation.revoke` is admitted for the consent's person, an org admin whose view reaches
+one of its namespaces, and an admin of a namespace it names; for anyone else it answers 404
+`RESOURCE_NOT_FOUND`, the same body as for an unknown id. Its answer's `revoked` is false
+when the consent was revoked already, and `effective_within_s` is the revocation list's
+refresh (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, 30 s by default): the bot's next request
+under the consent is refused within it on every replica, and its next exchange answers
+`delegation_required`.
+
 ## Where to use it
 
 - `delegation.consent_link`
@@ -1295,6 +1519,13 @@ longer.
   person approves on the authorization page the consent link opens, or with
   `loom call delegation.grant` from their own sign-in; not served over MCP, because only
   the person approves.
+- `delegation.list` ([reference](../reference/operations/delegation.md#delegationlist)): in the
+  dashboard, Connected accounts → Bots that read as you for a person;
+  `loom call delegation.list` with `scope=own`, or `scope=org` for an org admin; over MCP
+  through `loom_op`.
+- `delegation.revoke` ([reference](../reference/operations/delegation.md#delegationrevoke)):
+  in the dashboard, Revoke on Connected accounts → Bots that read as you;
+  `loom call delegation.revoke` with `consent_id=<id>`; over MCP through `loom_op`.
 
 ## Related
 

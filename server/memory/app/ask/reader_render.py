@@ -58,40 +58,44 @@ def _date_of(h: Any) -> str:
 READER_ABSTAIN_TEXT = "Not enough information in memory to answer."
 
 
-def reader_instructions() -> str:
-    """The synthesizer's system prompt plus the abstention rule an external
-    reader needs because it sits after no retrieval gate."""
+def reader_instructions(*, fenced: bool) -> str:
+    """The synthesizer's system prompt, for a block that fences text (`fenced`,
+    `reader_block`) the sentence that says what its data markers mean
+    (`prompt_fence.UNTRUSTED_NOTE`), then the abstention rule an external reader needs
+    because it sits after no retrieval gate. The rule comes last, so nothing follows the
+    words it says to reply exactly."""
     from server.memory.app.ask.prompts import _SYNTH_SYSTEM
 
+    note = f" {prompt_fence.UNTRUSTED_NOTE}" if fenced else ""
     return (
-        f"{_SYNTH_SYSTEM} If none of the memories supports an answer to the question, "
+        f"{_SYNTH_SYSTEM}{note} If none of the memories supports an answer to the question, "
         f"or the question presumes something the memories contradict or never state, "
         f"reply exactly: {READER_ABSTAIN_TEXT}"
     )
 
 
-def render_reader_block(
+def reader_block(
     hits: list[Any], question: str = "", *, label_namespace: str = "", namespace: str = ""
-) -> str:
-    """One paragraph per hit: `[date] [memory_key] (type) excerpt`, in the
-    order `memory.ask` would read them for this question (chronological for
-    temporal questions, rank order otherwise). A hit with use guidance names its next
-    step after its key (`[use: <step>]`): the excerpt follows the type and the code note,
-    and nothing but a restatement note follows the excerpt on its line, so a row served
-    short ends with its cut mark (`cut_mark.marked`). A meeting decision's words no person
-    checked follow on lines indented under it, one `Check …` line each
-    (`check_flags.check_lines`). A hit from `label_namespace`
-    names it beside its type: `(decision, code-acme)`. A hit that names code says
-    before its excerpt which state its code is in, the commit its link was anchored
-    at and the day it was written, and one whose code is now at another name or path
-    says where (`code_change.hit_note`); one past its writer's recheck time says
-    `(recheck due)` there too. A labelled hit (`served_label.line_label`: out of date,
-    contradicted, refuted, set aside, upstream changed, undecided or scoped) carries its
-    label before its served text (`served_label.text`), and no `[use: …]`: a step beside
-    the label would be a second instruction on one line. An out-of-date or upstream-changed
-    hit prints no code or recheck note, and an out-of-date one names the writer of a row the
-    caller did not write after its type (`by=`, from its event's `writer`, set only on a
-    server with sign-in). The text of a hit copied from outside Loom
+) -> tuple[str, bool]:
+    """The reader block of `hits`, and whether it fences any text. One paragraph per hit,
+    `[date] [memory_key] (type) excerpt`, in the order `memory.ask` would read them for
+    this question (chronological for temporal questions, rank order otherwise). A hit
+    with use guidance names its next step after its key (`[use: <step>]`): the excerpt
+    follows the type and the code note, and nothing but a restatement note follows the
+    excerpt on its line, so a row served short ends with its cut mark (`cut_mark.marked`).
+    A meeting decision's words no person checked follow on lines indented under it, one
+    `Check …` line each (`check_flags.check_lines`). A hit from `label_namespace` names it
+    beside its type: `(decision, code-acme)`. A hit that names code says before its
+    excerpt which state its code is in, the commit its link was anchored at and the day it
+    was written, and one whose code is now at another name or path says where
+    (`code_change.hit_note`); one past its writer's recheck time says `(recheck due)`
+    there too. A labelled hit (`served_label.line_label`: out of date, contradicted,
+    refuted, set aside, upstream changed, undecided or scoped) carries its label before
+    its served text (`served_label.text`), and no `[use: …]`: a step beside the label
+    would be a second instruction on one line. An out-of-date or upstream-changed hit
+    prints no code or recheck note, and an out-of-date one names the writer of a
+    row the caller did not write after its type (`by=`, from its event's `writer`, set
+    only on a server with sign-in). The text of a hit copied from outside Loom
     (`UNTRUSTED_CLASSES`), and the body of another claim copied so (`DisputeItem.copied`),
     is fenced as data under one nonce drawn for the block, its links written as text
     (`prompt_fence.fence_data`). The block then opens with what was compared
@@ -107,7 +111,7 @@ def render_reader_block(
     the paragraph that holds the last of them printed, and after the read that lists
     every claim when no line named it yet."""
     if not hits:
-        return ""
+        return "", False
     from server.memory.app.ask.rendering import evidence_order
 
     # evidence_order reads attributes (it is written for hit models); a dict
@@ -129,6 +133,7 @@ def render_reader_block(
     labels = []
     writer_shown = False
     read_named = False
+    fenced = False
     nonce = prompt_fence.new_nonce()
     for h, lead, claims, noted in zip(ordered, leads, under, unshown_notes(disputes), strict=True):
         key = str(_get(h, "memory_key") or "")
@@ -156,7 +161,7 @@ def render_reader_block(
         )
         text = excerpt[:READER_EXCERPT_CHARS]
         if _get(h, "source_class") in UNTRUSTED_CLASSES:
-            text = _fenced(text, rest_mark(h), nonce)
+            text, fenced = _fenced(text, rest_mark(h), nonce), True
         guidance = _get(h, "use_guidance")
         step = _get(guidance, "next_step") if guidance and not lbl else ""
         use = f" [use: {step}]" if step else ""
@@ -171,6 +176,7 @@ def render_reader_block(
         items = ""
         for claim in claims:
             line = dispute_item_line(claim, body_chars=None, read=not read_named, nonce=nonce)
+            fenced = fenced or claim.copied  # the line fences a copied body
             # Each line of the item is indented under the paragraph's first.
             items += "\n  " + one_item(line).replace("\n", "\n  ")
             read_named = True
@@ -184,7 +190,7 @@ def render_reader_block(
     compared = code_change.compared(str(_get(h, "code_state") or "") for h in ordered)
     legend = served_label.legend(labels, writer_shown=writer_shown)
     opening = [x for x in (compared, legend) if x]
-    return "\n\n".join([*opening, *parts])
+    return "\n\n".join([*opening, *parts]), fenced
 
 
 def _fenced(text: str, mark: str, nonce: str) -> str:

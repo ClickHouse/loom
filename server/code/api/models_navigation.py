@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
+from pydantic import Field, SerializerFunctionWrapHandler, model_serializer
 
 from server.code.api.models_common import (
     _CodeIdentity,
@@ -16,8 +16,9 @@ from server.code.api.models_common import (
 )
 from server.code.domain.units import CodeUnit
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 # ============================================================
 # code.outline (one file's declarations with line spans)
@@ -48,7 +49,7 @@ OUTLINE_DEFAULT_KINDS: tuple[str, ...] = (
 )
 
 
-class CodeOutlineInput(_CodeIdentity, _ResultLessons, ReplyChars, PerItemInput):
+class CodeOutlineInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemInput, AudienceInput):
     """ "What is in this file?" — the question a whole-file read answers at
     the price of the whole file. The outline answers it from the symbol
     table: every declaration in source order with its line span, so the
@@ -64,7 +65,7 @@ class CodeOutlineInput(_CodeIdentity, _ResultLessons, ReplyChars, PerItemInput):
     token_budget: int = Field(default=0, ge=0)
 
 
-class CodeOutlineOutput(_LessonsOut):
+class CodeOutlineOutput(_LessonsOut, AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_empty_head(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # only a reference fixture carries a head; other outlines omit it
@@ -118,7 +119,7 @@ class CodeOutlineOutput(_LessonsOut):
 # ============================================================
 
 
-class CodeEnclosingInput(_CodeIdentity, _ResultLessons, ReplyChars, PerItemInput):
+class CodeEnclosingInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemInput, AudienceInput):
     """Batched `path:line` -> enclosing function. Built for the grep shim:
     real grep stays exact, then ONE round-trip names the function every hit
     sits in — the "which function is this line in?" question that otherwise
@@ -167,7 +168,7 @@ class CodeEnclosingInput(_CodeIdentity, _ResultLessons, ReplyChars, PerItemInput
     )
 
 
-class CodeEnclosingOutput(_LessonsOut):
+class CodeEnclosingOutput(_LessonsOut, AudienceEcho):
     # one entry per input location, input order preserved:
     # {path, line, symbol, symbol_id, qualified_name, signature, tier, kind,
     #  start_line, end_line}
@@ -213,7 +214,7 @@ class CodeEnclosingOutput(_LessonsOut):
 # ============================================================
 
 
-class CodeTraceInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeTraceInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     """Paste a stack trace / backtrace; get each frame resolved to its
     definition in one call — the incident-workflow entry point. Frames the
     index can't resolve are returned unresolved, never dropped: the frame
@@ -230,7 +231,7 @@ class CodeTraceInput(_CodeIdentity, ReplyChars, PerItemInput):
     token_budget: int = Field(default=0, ge=0)
 
 
-class CodeTraceOutput(BaseModel):
+class CodeTraceOutput(AudienceEcho):
     # One entry per recognized frame, trace order: {frame, qualified_name, path, line,
     # symbol_id, resolved}; `frame` is the frame as read (a Python frame as
     # `dir/file.py:N in name`), the other fields its definition's.
@@ -248,7 +249,7 @@ class CodeTraceOutput(BaseModel):
 # ============================================================
 
 
-class CodeExamplesInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeExamplesInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     # The symbol: a qualified name or a `path:line` inside it; ignored when `symbol_id` is set.
     name: str = ""
     # The symbol's id from an earlier code.* answer; wins over `name`.
@@ -257,7 +258,7 @@ class CodeExamplesInput(_CodeIdentity, ReplyChars, PerItemInput):
     top_k: int = Field(default=3, ge=1, le=10)
 
 
-class CodeExamplesOutput(BaseModel):
+class CodeExamplesOutput(AudienceEcho):
     # Call sites, test-covered callers first: {caller, path, line, tier, test_covered, body},
     # body = the smallest chunk around the line (up to 4,000 chars, '' when none).
     examples: Annotated[list[dict[str, Any]], CONTENT]

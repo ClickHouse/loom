@@ -25,7 +25,7 @@ from server.core import rmt_carry
 from server.core.ch import sequential_reads
 from server.core.errors import ErasureRunningError
 from server.core.errors import ValidationError as RequestError
-from server.core.secrets_at_rest import open_sealed, seal
+from server.core.secrets_at_rest import open_sealed, seal_handle
 from server.knowledge.app import mirrors
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.mcp_worker_approval import (
@@ -516,7 +516,7 @@ def seal_evidence(name: str, grant: VerifiedSelectionGrant) -> str:
         source_id=grant.source_id,
         selection_generation=grant.selection_generation,
     )
-    return seal(_EVIDENCE_PURPOSE, evidence.model_dump_json())
+    return seal_handle(_EVIDENCE_PURPOSE, evidence.model_dump_json())
 
 
 def open_evidence(setup: WorkerSourceSetup, token: str) -> VerifiedSelectionGrant:

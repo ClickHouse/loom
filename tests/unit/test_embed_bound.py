@@ -339,4 +339,9 @@ def test_every_search_embed_goes_through_the_bound() -> None:
     knowledge = _embed_callers(
         [_KNOWLEDGE_APP / "knowledge_search.py", _KNOWLEDGE_APP / "past_time.py"]
     )
-    assert not knowledge & {("knowledge_search.py", "_run_search"), ("past_time.py", "search_past")}
+    assert not knowledge & {
+        ("knowledge_search.py", "_run_search"),
+        ("knowledge_search.py", "_search_and_render"),
+        ("knowledge_search.py", "_vector_and_rewrite"),
+        ("past_time.py", "search_past"),
+    }

@@ -23,6 +23,10 @@ _CONFLICTS = re.compile(r"\bconflicts?\b", re.I)
 # The line the dashboard sends before a question: the page it is asked from, then the item
 # "Ask about this" named, if any (frontend/src/views/assistant/pageContext.ts).
 _PAGE_PREFIX = "Context: "
+# The most characters a plan's search query holds: the question's words and item.
+QUERY_CHARS: Final = 500
+# What a greeting or a thanks says, which no read answers.
+_GREETINGS: Final = frozenset({"hi", "hello", "hey", "thanks", "thank you"})
 
 Plan = list[tuple[str, dict[str, object]]]
 
@@ -42,6 +46,11 @@ def asked(message: str) -> tuple[str, str]:
     return message[end + 2 :], item
 
 
+def is_greeting(question: str) -> bool:
+    """Whether a question's words are a greeting or a thanks, which plan no read."""
+    return question.strip().rstrip("!?.").casefold() in _GREETINGS
+
+
 def initial(questions: list[str]) -> Plan:
     """The reads before the first model request, from the caller's questions, oldest first.
     The newest question's words decide the kind of read, so a change of topic is planned
@@ -51,8 +60,8 @@ def initial(questions: list[str]) -> Plan:
     conversation. An item's words are searched for and choose no read."""
     question, item = asked(questions[-1])
     before = asked(questions[-2])[0] if len(questions) > 1 else ""
-    query = "\n".join(part for part in (item, question, before) if part)[:500]
-    if question.strip().rstrip("!?.").casefold() in {"hi", "hello", "hey", "thanks", "thank you"}:
+    query = "\n".join(part for part in (item, question, before) if part)[:QUERY_CHARS]
+    if is_greeting(question):
         return []
     # Before the count rule: how many rows wait is each kind's total. The words reach past
     # the worklist's kinds (a task or an embedding waits too), so a count question also
@@ -115,12 +124,19 @@ DESCRIPTIONS = {
     "knowledge.search": (
         "Search this namespace's documents; each hit carries the `source_uri`, `section` "
         "and `revision` a document citation names; `sources` takes only a name a hit's "
-        "`synced_from.name` gave, as the search refuses any other, which ends the answer; "
-        "a `repo_file` hit (`repo:<id>`) names no source and no kind, so narrow to its "
-        "repository with `uri_prefix` `repo-doc:<id>:`."
+        "`synced_from.name` gave: the search refuses any other and names the readable "
+        "sources nearest to it; a `repo_file` hit (`repo:<id>`) names no source and no "
+        "kind, so narrow to its repository with `uri_prefix` `repo-doc:<id>:`."
     ),
     "knowledge.get": (
         "Read one document by its `source_uri`, with the `revision` a document citation names."
+    ),
+    "search.query": (
+        "Search this namespace's documents and memories in one call; each `knowledge` hit "
+        "carries the `source_uri`, `section` and `revision` a document citation names, and "
+        "each `memory` hit the `memory_key` and `version` a memory citation names; `sources` "
+        "takes only a name a hit's `synced_from.name` gave: the search refuses any other and "
+        "names the readable sources nearest to it."
     ),
     "help.search": (
         "Search this build's Loom documentation; each hit names its page `path`, its "
@@ -170,7 +186,9 @@ DESCRIPTIONS = {
     ),
     "grants.list": "List the live grants on this namespace: who has access, at which role.",
 }
-# The tools every answer is offered, whatever its question: each described op. They lead
-# the prompt prefix the provider caches, so they must not depend on what is asked. Only the
-# host's first reads (`initial`) follow the question.
-ROSTER: Final[frozenset[str]] = frozenset(DESCRIPTIONS)
+# The tools an answer is offered outside corpus mode (`corpus.CORPUS_CARDS`), whatever its
+# question: each described op but `search.query`, which a corpus answer searches through
+# instead (`corpus.ROSTER`). They lead the prompt prefix the provider caches, so they must
+# not depend on what is asked. Only the host's first reads (`initial`) follow the
+# question.
+ROSTER: Final[frozenset[str]] = frozenset(DESCRIPTIONS) - {"search.query"}

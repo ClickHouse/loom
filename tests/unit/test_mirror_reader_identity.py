@@ -39,6 +39,19 @@ def auth_on(monkeypatch: pytest.MonkeyPatch) -> None:
         ({"creator": "alice", "reads_as_creator": True, "impersonated_by": "bob"}, ""),
         ({"session_id": "sid", "agent_principal": "agent:bot"}, ""),
         ({"session_id": "sid", "read_user_id": "end-user"}, ""),
+        # A delegation token reads as the person who consented to its bot; a strict bot's
+        # call for a person, whom the person never consented to, as nobody.
+        (
+            {
+                "creator": "alice",
+                "reads_as_creator": True,
+                "ceiling_bound": True,
+                "act": "sa:helpdesk",
+                "delegation_id": "e" * 32,
+            },
+            "alice",
+        ),
+        ({"creator": "alice", "ceiling_bound": True, "impersonated_by": "sa:chat"}, ""),
     ],
 )
 def test_reader_subject_matrix(claims: dict[str, Any], subject: str) -> None:
@@ -57,26 +70,29 @@ def test_auth_off_has_no_reader_even_with_a_primary_session(
     assert reader_subject(_caller(session_id="sid")) == ""
 
 
-@pytest.mark.parametrize("personal", [False, True])
-def test_signed_reader_claim_roundtrip(personal: bool) -> None:
-    token = tokens.mint_token(
-        "sa:personal", "o", ["a"], ["viewer"], creator="alice", reads_as_creator=personal
-    )
-    assert tokens.verify_token(token).reads_as_creator is personal
+READER_CLAIMS = ("reads_as_creator", "reads_as_bot")
+
+
+@pytest.mark.parametrize("claim", READER_CLAIMS)
+@pytest.mark.parametrize("on", [False, True])
+def test_signed_reader_claim_roundtrip(claim: str, on: bool) -> None:
+    token = tokens.mint_token("sa:personal", "o", ["a"], ["viewer"], creator="alice", **{claim: on})
+    assert getattr(tokens.verify_token(token), claim) is on
     decoded = jwt.decode(token, options={"verify_signature": False})
-    assert ("reads_as_creator" in decoded) is personal
+    assert (claim in decoded) is on
 
 
+@pytest.mark.parametrize("claim", READER_CLAIMS)
 @pytest.mark.parametrize("value", ["true", "false", 0, 1, None, [], {}])
-def test_malformed_reader_claim_is_refused(value: Any) -> None:
+def test_malformed_reader_claim_is_refused(claim: str, value: Any) -> None:
     token = tokens.mint_token("alice", "o", ["a"], ["viewer"])
     decoded = jwt.decode(token, options={"verify_signature": False})
-    decoded["reads_as_creator"] = value
+    decoded[claim] = value
     from server.auth import keyring
 
     key = keyring.signing_key()
     forged = jwt.encode(decoded, key.secret, algorithm=key.algorithm, headers={"kid": key.kid})
-    with pytest.raises(tokens.TokenError, match="reads_as_creator"):
+    with pytest.raises(tokens.TokenError, match=claim):
         tokens.verify_token(forged)
 
 
@@ -119,7 +135,7 @@ async def test_service_account_mint_never_takes_a_reader_claim_from_the_body(
 @pytest.mark.parametrize(
     "claims",
     [
-        {},
+        {},  # a password sign-in to the dashboard: no sign-in session
         {"session_id": "sid", "first_party": False},
         {"session_id": "sid", "first_party": True, "is_service_account": True},
         {"session_id": "sid", "first_party": True, "creator": "alice"},
@@ -137,7 +153,8 @@ async def test_personal_mint_refuses_nonprimary_sessions_before_writing(
     # The refusal names the step that makes one, not a role the caller lacks, and says so
     # in `reason`, which the dashboard words as the session's refusal.
     assert failure.value.detail["message"].startswith(
-        "sign in with your password or SSO to connect your own agent"
+        "sign in to the dashboard with single sign-on, or with `loom login`, to connect your"
+        " own agent"
     )
     assert failure.value.detail["reason"] == "sign_in_required"
     assert saved == []

@@ -16,6 +16,7 @@ Export the rows about a user, a namespace or a list of namespaces, each section 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `scope_type` | `Literal['user_id', 'namespace', 'namespace_list']` | required | `user_id` exports one user's rows across the org (org admin only); `namespace` exports one namespace (admin on it); `namespace_list` exports several (org admin only). |
 | `scope_value` | `str` | required | The user id, the namespace, or (for `namespace_list`) a JSON array of 1–500 names or {"namespaces": [...]}; never a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits). |
@@ -26,6 +27,7 @@ Export the rows about a user, a namespace or a list of namespaces, each section 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `exported_at` | `datetime` | When the export was read (UTC). |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `scope_type` | `Literal['user_id', 'namespace', 'namespace_list']` | Echo of the requested scope kind. |
@@ -48,6 +50,9 @@ Audit-shaped roll-up of the org's erasures the caller may see: the org-wide view
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `limit` | `int` | `50` | Sagas per page, newest first; 1 to 500. |
 | `status` | `Literal['in_progress', 'completed', 'failed'] \| None` | `None` | filter to one status if needed |
@@ -109,6 +114,7 @@ Preview one person's words and items across the sources of one or more namespace
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespaces` | `list[str]` | required | Namespaces to search; ["*"] searches the first 500 namespaces, by name, that hold meetings, chats or the person's change history (org admin) and lists the rest in unchecked_namespaces. |
@@ -120,6 +126,7 @@ Preview one person's words and items across the sources of one or more namespace
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `namespaces` | `list[SpeakerPreviewNamespace]` |  |
 | `preview_id` | `str` | The preview record's id: the erasure request names it, with only the edits of the selection; a request for a record more than 89 days old answers preview_stale. |
 | `preview_sha256` | `str` |  |
@@ -138,6 +145,9 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `erasure_id` | `str` | required | Id returned by `erasure.request`. |
 
 | Output field | Type | Meaning |

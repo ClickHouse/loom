@@ -99,12 +99,12 @@ def _emit_token_refusal(
     request_id: str,
     consumer: str,
 ) -> None:
+    from server.observability.assistant_call import answer_run
     from server.observability.consumer import bind_current_consumer
-    from server.observability.ledger import emit_agent_event
+    from server.observability.ledger import acting_party, emit_agent_event
     from server.observability.run_context import set_ledger_run
     from server.observability.traffic_class import bind_claimed_class
     from server.transport._common import begin_call, sli_columns
-    from server.transport.assistant_call import answer_run
 
     begin_call()
     # An answer's refused tool call is ledgered under the answer, as its admitted ones are
@@ -126,6 +126,7 @@ def _emit_token_refusal(
         success=False,
         error_code=code,
         subject=str(getattr(auth, "subject", "") or "") or None,
+        impersonated_by=acting_party(auth),
         server_fault=server_fault,
         **sli_columns(op_name, "mcp"),
     )

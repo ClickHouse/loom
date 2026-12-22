@@ -2,17 +2,23 @@
 
 authn → early rate charge (`charge_call`) and one of the org's in-flight slots
 (`tenant_slot`; a call whose token names no org takes its slot once authorized)
-→ authz target → authz → the namespace `*` refusal (`wildcard_refusal`) → traffic
-class → namespace rate tier → what an admitted call leaves (`admitted`) → read scope →
-per-item scope → history policy → dispatch. HTTP and MCP
-each verify the token and render refusals in their own protocol (a status +
+→ audience → authz target → authz → the namespace `*` refusal (`wildcard_refusal`) →
+traffic class → namespace rate tier → a bot's daily cost (`bot_cost`) → what an admitted
+call leaves (`admitted`) → read scope → per-item scope → history policy → dispatch. HTTP
+and MCP each verify the token and render refusals in their own protocol (a status +
 detail, an `isError` tool result); the decisions in between are made here, once:
 
-- `charge_call`: the org and credential buckets, drawn from the verified token
-  before any gate reads or writes, so a caller over its rate costs nothing but
-  the token check and the parse. A call refused before its handler gets its org
-  token back (`server.core.ratelimit.CallerCharge`).
+- `charge_call`: the org and credential buckets, and a bot's own rate and daily request
+  buckets (`server.core.bot_quota`), drawn from the verified token before any gate reads
+  or writes, so a caller over its rate costs nothing but the token check and the parse.
+  A call refused before its handler gets its org token back
+  (`server.core.ratelimit.CallerCharge`).
 
+- `audience`: the audience a content read names (its `audience` field, HTTP's
+  `X-Loom-Audience` header or the token's `aud_principal` claim), resolved into the
+  request's reach (`server.auth.reach`), which the transport binds from here to the
+  response: the gate then admits only what both the caller and the audience read, and
+  the answer echoes it (`handled`). Refused before anything is read for the call.
 - `authz_target`: the (org, namespace) a call is authorized against, which
   is also what its handler reads. An empty or "-" field is absent. The org is
   the request's, else the code plane's for code.*, else the verified token's own
@@ -65,7 +71,9 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   row it acts on, or admits the caller on the namespace the call names, which asks
   the gate for that namespace (`policy_gate.gate_row`).
 - `read_scope`: the read scope (token ceiling and pin, narrowed by the
-  request), resolved once and bound for the handler's store reads.
+  request), resolved once and bound for the handler's store reads. Under a narrowed
+  audience it reads the rows of no one user (`user_id` `-`), and refuses a call that
+  names a user's rows or an op that cannot keep its answer inside that scope.
 - `per_item`: the per-item scope (`server.core.per_item_scope`), resolved once from the
   op's census class, the call's `include_per_item`, the client's build and the automatic
   mark, and bound for the handler's reads; `handled` puts its `applied` entry in the
@@ -73,17 +81,22 @@ detail, an `isError` tool result); the decisions in between are made here, once:
 - `scope_completes`: whether the request's read scope would pass `read_scope` on
   another op, which the transports hand the mentor so that a narrowed call is pointed
   only at an op it is served. It binds nothing.
-- `traffic_class` and `rate_limit`: availability controls. Both FAIL OPEN on
-  their own errors — an unclassifiable call is `interactive`, a limiter that
-  raises admits the call — and each failure is counted and logged once per
-  interval, so a broken limiter is visible without logging every request.
+- `traffic_class` and `rate_limit`: availability controls. Classification FAILS OPEN
+  on its own errors: an unclassifiable call is `interactive`, counted and logged once
+  per interval. A limiter that raises meets `ratelimit_on_error`
+  (`server.core.limiter_errors`): by default the call is refused with 503
+  BACKEND_UNAVAILABLE, reason `rate_limiter_unavailable`; each error is counted at the
+  gate that meets it, and logged and listed in `ops.incidents` once per gate per window.
+- `bot_cost`: after the namespace tier, the daily cost bound of the bot behind the call
+  (`server.observability.budget.admit_bot`): 429 RATE_LIMITED at or past it, 503 when
+  its spend cannot be read.
 - `handler_refusal`: after the dispatch, a code handler's own refusal of a call that
   names no namespace is told the code namespaces its caller reads, as the gate's is, and
   a provider's refused key or unknown model answers PROVIDER_REFUSED.
 - `code_names_rate_limit`: the budget of that lookup, for both refusals. A call that
   names no namespace draws no bucket, so the lookup draws code.repos' from a slot of
   the caller's own. Past it, or when the limiter fails, nothing is read and the refusal
-  names none.
+  names none; the limiter's failure is logged as the others are (`limiter_errors.note`).
 """
 
 from __future__ import annotations
@@ -93,12 +106,13 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from pydantic import BaseModel
 
-from server.auth import agents, bot_flags, org_host, tenancy
+from server.auth import agents, bot_flags, org_host, reach, tenancy
 from server.clients._http_errors import ConfigurationRefused, provider_refusal
 from server.code.app.common import (
     NoCodeNamespaceError,
@@ -109,8 +123,10 @@ from server.code.app.common import (
     plane_namespace_for,
     plane_org_for,
 )
-from server.core import fail_open, per_item_scope, request_work
+from server.core import fail_open, limiter_errors, per_item_scope, request_work
 from server.core.errors import (
+    AudienceRequiredError,
+    AuthInsufficientError,
     BackendUnavailableError,
     IdentityIncompleteError,
     ProviderRefusedError,
@@ -464,6 +480,34 @@ def wildcard_refusal(op: Operation, target: Target) -> ValidationError | None:
     return None
 
 
+async def audience(
+    op: Operation, auth: AuthInfo | None, payload: Any, header: str | None, *, transport: str
+) -> reach.Reach:
+    """The call's reach (`reach.resolve`): the audience its `audience` field, `header`
+    (HTTP's `X-Loom-Audience`; MCP reads the field alone) or its token's claim names, for
+    an op that answers content; the caller alone for any other op, which names the field
+    in `ignored_args`. A refusal is raised for the transport to answer and ledger, an
+    `AuthInsufficientError` or a bot's missing audience (`AudienceRequiredError`) counted
+    in `loom.auth.refusals` too. A token that may not act in the call's org reads for
+    itself: `authorize` refuses it next, and no group or person of an org it has no
+    standing in is looked up, so the answer never tells whether one exists there."""
+    from server.auth.authz import may_act_in_org
+    from server.operations.content import returns_content
+
+    org = resolve_org(op, getattr(payload, "org", None), auth) or ""
+    try:
+        return await reach.resolve(
+            auth,
+            org,
+            field=getattr(payload, "audience", None),
+            header=header,
+            content=returns_content(op) and (auth is None or may_act_in_org(auth, org)),
+        )
+    except (AuthInsufficientError, AudienceRequiredError) as e:
+        record_auth_refusal(e, transport=transport, surface="op")
+        raise
+
+
 async def authorize(
     op: Operation, auth: AuthInfo | None, target: Target, *, transport: str
 ) -> None:
@@ -659,11 +703,12 @@ async def handled(
     op: Operation, auth: AuthInfo | None, target: Target | None, input_obj: Any, *, transport: str
 ) -> Any:
     """The handler's answer, with the per-item scope's `applied` entry when a read of the
-    request counted and the answer has `applied` (`per_item_scope.applied_entry`). Once the
-    handler has answered or failed, the call leaves what its handler's own admission
-    leaves (`_row_admitted`). A call a history rule refuses in its handler, after the
-    handler's check (`policy_gate.gate_row`), leaves it too, as a call `policy` refuses
-    has left what `admitted` wrote."""
+    request counted and the answer has `applied` (`per_item_scope.applied_entry`), and the
+    audience a content read was served for. Once the handler has answered or failed, the
+    call leaves what its handler's own admission leaves (`_row_admitted`). A call a
+    history rule refuses in its handler, after the handler's check
+    (`policy_gate.gate_row`), leaves it too, as a call `policy` refuses has left what
+    `admitted` wrote."""
     try:
         # A check that admits the caller on a namespace is kept only while the handler
         # runs: the stored answer of the call records what its handler asked.
@@ -673,7 +718,7 @@ async def handled(
         await _row_admitted(op, auth, target, transport=transport)
         raise
     await _row_admitted(op, auth, target, transport=transport)
-    return _with_per_item_entry(result)
+    return _echoed(op, _with_per_item_entry(result))
 
 
 def _with_per_item_entry(result: Any) -> Any:
@@ -684,6 +729,22 @@ def _with_per_item_entry(result: Any) -> Any:
     if entry is None or not isinstance(result, BaseModel) or not isinstance(held, list):
         return result
     return result.model_copy(update={"applied": [*held, entry]})
+
+
+def _echoed(op: Operation, result: Any) -> Any:
+    """`result` with `audience` set to the spelling the request sent (`Audience.echo`) for
+    a content op, so a client tells an answer kept to its audience from one of a build
+    that read none; as it is when no audience was sent. A copy: a handler's answer may be
+    shared."""
+    from server.operations.content import returns_content
+
+    bound = reach.current()
+    echo = bound.audience.echo() if bound is not None else None
+    if echo is None or not returns_content(op):
+        return result
+    if isinstance(result, BaseModel) and "audience" in type(result).model_fields:
+        return result.model_copy(update={"audience": echo})
+    return {**result, "audience": echo} if isinstance(result, dict) else result
 
 
 async def _row_admitted(
@@ -846,6 +907,8 @@ def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:
         narrowed = result.narrowed
     except (AuthInsufficientError, IdentityIncompleteError) as e:
         result, narrowed = e, True
+    if reach.narrowed():
+        result = _audience_read_scope(op, auth, input_obj, result)
     bind_request_read_filters(auth, result)
     if narrowed and not honours_read_scope(op.name):
         raise AuthInsufficientError(
@@ -862,6 +925,40 @@ def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:
         # Bound above: a memory read inside this op raises the same refusal or is not made.
         return input_obj
     return with_read_identity(input_obj, result)
+
+
+# Ops that refuse every audience themselves, with a next step of their own: the assistant
+# (`server.assistant.app.runtime.authorize`, `assistant_audience_unsupported`).
+_REFUSES_AUDIENCE_ITSELF: Final = frozenset({"assistant.ask"})
+
+
+def _audience_read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any, result: Any) -> Any:
+    """The read scope under a narrowed audience: the rows of no one user (`user_id` `-`),
+    which every reader of the namespace reads. A call that names a user's rows (a
+    `user_id`, a token pinned to a user, `own_session`) is refused, a scope the token's
+    own claims do not resolve stays refused, and so is an op that cannot keep its answer
+    inside that scope: fail closed."""
+    from server.identity.domain.read_scope import ReadFilters, honours_read_scope, pinned_user
+
+    user_id = getattr(input_obj, "user_id", None)
+    if (
+        user_id not in (None, "", SENTINEL)
+        or pinned_user(auth)
+        or (isinstance(result, ReadFilters) and result.scope == "own_session")
+    ):
+        raise AuthInsufficientError(
+            "an audience-scoped read serves shared rows only: send it without user_id, or "
+            "with the audience set to the reading person",
+            reason="audience_user_rows",
+        )
+    if isinstance(result, Exception):
+        raise result
+    if not honours_read_scope(op.name) and op.name not in _REFUSES_AUDIENCE_ITSELF:
+        raise AuthInsufficientError(
+            f"{op.name} cannot keep its answer to an audience; call it without one",
+            reason="audience_unsupported",
+        )
+    return ReadFilters(scope="own_user", user_id=SENTINEL, session_id=None)
 
 
 def _read_scope_error(op: Operation, e: Exception) -> Exception:
@@ -977,11 +1074,12 @@ def _trust_group(auth: AuthInfo | None) -> str:
 
 def charge_call(op_name: str, auth: AuthInfo | None, args: Any) -> CallerCharge:
     """The early charge of a call to `op_name` (`server.core.ratelimit.charge_caller`):
-    the token's org bucket, its credential's and, for an agent's worker call, its trust
-    domain's share, in the class known without a read (the token claim, the cached
-    registry class, the request's hint or bench prefix), so a bench sweep draws the
-    bench bucket. A wildcard-org token draws only its credential's here; its org bucket
-    is drawn with the namespace tier, against the target org."""
+    the token's org bucket, its credential's, for an agent's worker call its trust
+    domain's share and, for a call a bot is behind, the bot's own rate and daily request
+    buckets, in the class known without a read (the token claim, the cached registry
+    class, the request's hint or bench prefix), so a bench sweep draws the bench bucket.
+    A wildcard-org token draws only its credential's here; its org bucket is drawn with
+    the namespace tier, against the target org."""
     from server.core.ratelimit import caller_credential, caller_org, charge_caller
     from server.identity.app.traffic_class_registry import classify_cached
 
@@ -1001,6 +1099,8 @@ def charge_call(op_name: str, auth: AuthInfo | None, args: Any) -> CallerCharge:
         credential=caller_credential(auth),
         traffic_class=cls,
         group=_trust_group(auth),
+        bot=agents.bot_of(auth),
+        person_read=partial(agents.person_read, op_name, auth, cls),
     )
 
 
@@ -1009,7 +1109,8 @@ def rate_limit(
 ) -> CheckResult | None:
     """The namespace tier's answer for this call (and the org tier's with the calling
     agent's trust-domain share, when the early charge did not draw them), or None when
-    it does not apply or the limiter itself failed (FAILS OPEN). The namespace and actor
+    it does not apply or the limiter itself failed and `ratelimit_on_error` admitted the
+    call; under its default the failure raises 503 BACKEND_UNAVAILABLE. The namespace and actor
     buckets are drawn only for a namespace the gate authorized: a call that names no
     namespace, or names one the gate does not check, draws only the org tier here, and
     only where the early charge could not draw it: for a wildcard-org token, and for a
@@ -1030,14 +1131,28 @@ def rate_limit(
             target.named_namespace,
             op.name,
             org=org,
-            actor=(auth.subject if auth is not None and auth.subject else None),
+            # A delegation token's calls draw its bot's bucket, whoever it reads as.
+            actor=(auth.act or auth.subject or None) if auth is not None else None,
             traffic_class=traffic,
             org_tier=not org_charged(),
             group=_trust_group(auth),
         )
-    except Exception as e:  # noqa: BLE001 — FAILS OPEN: a limiter error admits the call
-        fail_open.note("rate_limit", op.name, e)
+    except Exception as e:  # noqa: BLE001 — the limiter failed: ratelimit_on_error decides
+        limiter_errors.on_limiter_error(
+            "namespace", op.name, e, person_read=partial(agents.person_read, op.name, auth, traffic)
+        )
         return None
+
+
+async def bot_cost(auth: AuthInfo | None, target: Target) -> None:
+    """The daily cost bound of the bot behind the call, in the org it acts in (the
+    verified token's, else the target's), once the namespace tier admitted it
+    (`server.observability.budget.admit_bot`): 429 RATE_LIMITED at or past it, 503
+    BACKEND_UNAVAILABLE when its spend cannot be read. Nothing with auth off, nor for a
+    call no bot is behind."""
+    from server.observability.budget import admit_bot_of
+
+    await admit_bot_of(auth, _rate_limit_org(auth, target) or "")
 
 
 def session_end_rate_limit(auth: AuthInfo | None, org: str) -> CheckResult | None:
@@ -1045,7 +1160,8 @@ def session_end_rate_limit(auth: AuthInfo | None, org: str) -> CheckResult | Non
     draws run.complete's buckets from a slot of the caller's own (its token's org and
     subject; one slot for the callers with no token), so no other caller's calls and
     no namespace's name can use it up; every DELETE still counts against the org's
-    shared bucket. FAILS OPEN, as `rate_limit` does."""
+    shared bucket. A limiter that fails meets `ratelimit_on_error` as a call that is no
+    person's read: a session end is no read, and an unclosed session expires."""
     from server.core.ratelimit import caller_slot, get_limiter
 
     try:
@@ -1054,8 +1170,8 @@ def session_end_rate_limit(auth: AuthInfo | None, org: str) -> CheckResult | Non
             "run.complete",
             org=org or None,
         )
-    except Exception as e:  # noqa: BLE001 — FAILS OPEN: a limiter error admits the DELETE
-        fail_open.note("rate_limit", "run.complete", e)
+    except Exception as e:  # noqa: BLE001 — the limiter failed: ratelimit_on_error decides
+        limiter_errors.on_limiter_error("session_end", "run.complete", e)
         return None
 
 
@@ -1067,22 +1183,30 @@ def initialize_rate_limit(auth: AuthInfo | None, org: str) -> CheckResult | None
     still counts against that org's shared bucket. Both are the buckets of the token's
     traffic class, as `charge_call` reads it, so a bench token's handshakes draw the
     bench buckets. None with no verified token, the limiter not asked: that handshake
-    reads no profile and files no row, and the callers with no token share no slot.
-    FAILS OPEN, as `rate_limit` does."""
+    reads no profile and files no row, and the callers with no token share no slot. A
+    limiter that fails meets `ratelimit_on_error` as a call to context.pack does: a
+    person's own handshake is a read."""
     if auth is None:
         return None
     from server.core.ratelimit import caller_slot, get_limiter
     from server.identity.app.traffic_class_registry import classify_cached
 
     try:
+        cls = classify_cached(auth, org, None, None)[0]
+    except Exception as e:  # noqa: BLE001 — FAILS OPEN: classification never refuses a call
+        fail_open.note("traffic_class", "mcp.initialize", e)
+        cls = ""
+    try:
         return get_limiter().check(
-            caller_slot("mcp-initialize", auth),
-            "context.pack",
-            org=org or None,
-            traffic_class=classify_cached(auth, org, None, None)[0],
+            caller_slot("mcp-initialize", auth), "context.pack", org=org or None, traffic_class=cls
         )
-    except Exception as e:  # noqa: BLE001 — FAILS OPEN: an error here admits the handshake
-        fail_open.note("rate_limit", "mcp.initialize", e)
+    except Exception as e:  # noqa: BLE001 — the limiter failed: ratelimit_on_error decides
+        limiter_errors.on_limiter_error(
+            "initialize",
+            "context.pack",
+            e,
+            person_read=partial(agents.person_read, "context.pack", auth, cls),
+        )
         return None
 
 
@@ -1093,15 +1217,15 @@ def code_names_rate_limit(auth: AuthInfo | None, org: str) -> bool:
     slot of the caller's own (its token's org and subject; one slot for the callers
     with no token), so no other caller's calls and no namespace's name can use it up,
     and each lookup still counts against the org's shared bucket. A limiter that fails
-    is noted as `rate_limit`'s other failures are and leaves the names unread: the
-    refusal needs none."""
+    leaves the names unread, since the refusal needs none, and is logged and listed as
+    the limiter's other failures are (`limiter_errors.note`)."""
     from server.core.ratelimit import caller_slot, get_limiter
 
     try:
         slot = caller_slot("code-namespace-hint", auth)
         return get_limiter().check(slot, "code.repos", org=org).allowed
     except Exception as e:  # noqa: BLE001 — a limiter error leaves the names unread
-        fail_open.note("rate_limit", "code.repos", e)
+        limiter_errors.note("hint", "code.repos", e)
         return False
 
 
@@ -1150,8 +1274,9 @@ async def idempotency_check(
     (its answer must not outlive what it names), so neither costs a lookup or an
     in-progress claim. Otherwise the key scoped to the verified caller, the end user
     its token is pinned to included (an anonymous call to the target's org), and the op, the
-    validated input's hash — `unset` names fields the transport filled for the caller — and
-    what the replay cache holds for them. The row is filed under the org the call acted in
+    validated input's hash — `unset` names fields the transport filled for the caller, and
+    the audience the call reads for stands in its `audience` field — and what the replay
+    cache holds for them. The row is filed under the org the call acted in
     (`target.org`), and under the caller's where the call has none.
     A store that cannot answer refuses the call under either authority (503
     BACKEND_UNAVAILABLE, `idempotency.unanswered()`), since running it could apply its
@@ -1182,7 +1307,10 @@ async def idempotency_check(
         pinned_user=pinned_user(auth),
         filed_under=target.org or keyed_org,
     )
-    body_hash = idempotency.request_hash(input_obj, unset=unset)
+    bound = reach.current()
+    body_hash = idempotency.request_hash(
+        input_obj, unset=unset, audience=bound.audience.sent if bound is not None else ""
+    )
     with request_work.gate_wait():
         try:
             if pg.enabled():

@@ -172,14 +172,17 @@ def test_a_bots_flags_are_registered_and_answered_as_the_listing_shows_them(
     assert made["flags"] == bot_flags.flags_out(flags, row=True)
     strict = c.post("/v1/admin/bots.create", json={**body, "acting_for": "strict"}).json()
     assert strict["label"] == "strict acting-for" and saved[-1][1] is False
+    aud = c.post("/v1/admin/bots.create", json={**body, "require_audience": True}).json()
+    assert aud["label"] == "requires an audience" and aud["flags"]["require_audience"] is True
     for wrong in (
         {"read_only": True, "grants_only": True},
         {"grants_only_max_role": "writer"},
         {"grants_only": True, "grants_only_max_role": "admin"},
         {"acting_for": "always"},
+        {"require_audience": True, "platform_admin": True},
     ):
         assert c.post("/v1/admin/bots.create", json={**body, **wrong}).status_code == 422
-    assert len(saved) == 2
+    assert len(saved) == 3
 
 
 def test_a_dry_run_adopt_writes_nothing(calls) -> None:

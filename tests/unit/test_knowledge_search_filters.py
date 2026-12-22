@@ -18,6 +18,7 @@ import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 from pydantic import ValidationError
 
+from server.auth.fanout import AudienceCut
 from server.core import errors
 from server.core.ch_params import FIELD_BYTES
 from server.core.errors import DateRangeEmptyError
@@ -296,6 +297,7 @@ async def test_the_filters_reach_every_leg_and_the_mirrored_pass(
         org="o",
         discovery_sources={(MIRROR, SID): "ns"},
         discovery_reader=None,
+        discovery_keys=lambda: ["anyone"],
         failed=False,
         unread=False,
         check=AsyncMock(return_value=[]),
@@ -532,6 +534,7 @@ async def test_the_search_and_a_search_at_a_past_time_pass_the_excluded_tags_to_
         knowledge_search._Dropped(),
         rewrite_vec=[],
         fusion=DEFAULT_FUSION,
+        audience_cut=AudienceCut(),
     )
     with pytest.raises(_Seen):
         await run(["ns"])

@@ -18,6 +18,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceDocument,
     KnowledgeSourceExclusion,
     KnowledgeSourceInspectOutput,
+    KnowledgeSourceRevocation,
     KnowledgeSourceSync,
     KnowledgeSourceWorker,
 )
@@ -516,6 +517,34 @@ def test_files_a_suite_holds_are_named_with_the_command_that_records_results(
     ]
     sync_lines = printed.out[printed.out.index("sync:") :].splitlines()
     assert sync_lines == ["sync:", "  status: ok", "  checks_held_total: 4"]
+
+
+def test_a_revocation_purge_prints_as_one_line_of_sync(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the purge a credential revocation started prints as JSON, or when its
+    due time, its end, the copies a hold defers or the holds an admin is shown go
+    unsaid."""
+    times = {"learned_at": "2026-04-01T09:00:00+00:00", "due_by": "2026-04-01T10:00:00+00:00"}
+
+    def line(**fields: Any) -> str:
+        sync = KnowledgeSourceSync(revocation=KnowledgeSourceRevocation(**(times | fields)))
+        return _shown(monkeypatch, capsys, _plain(sync=sync))[-1]
+
+    assert line(state="pending") == "  revocation: purging, due 2026-04-01T10:00:00+00:00"
+    done = {"state": "done", "done_at": "2026-04-01T09:40:00+00:00", "purged": 12}
+    assert line(**done) == "  revocation: purged 2026-04-01T09:40:00+00:00"
+    held = line(**done, deferred=2, hold_ids=["H-3", "H-7"])
+    assert held == "  revocation: purged 2026-04-01T09:40:00+00:00, 2 deferred by H-3, H-7"
+    # A viewer who is not an admin is told how many wait, not on which hold.
+    assert line(**done, deferred=2).endswith(", 2 deferred")
+    assert line(state="not_rolling") == "  revocation: not rolling"
+    assert line(state="cancelled") == "  revocation: cancelled"
+    # A state a newer server adds prints as it was sent, never as another state, and an
+    # answer without one claims none.
+    assert inspect_cli._revocation({**times, "state": "superseded"}) == "superseded"
+    assert inspect_cli._revocation(times) == ""
+    assert inspect_cli._revocation({**times, "deferred": 2}) == "2 deferred"
 
 
 def test_text_a_source_sent_stays_on_its_line(

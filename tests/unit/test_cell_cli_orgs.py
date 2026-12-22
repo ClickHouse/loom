@@ -237,9 +237,15 @@ def test_an_org_free_write_or_revocation_checks_its_clickhouse_against_its_postg
 # A command whose kind depends on its flags: the picker, the flags of its read-only mode,
 # and the kind each mode gets.
 _MODE_PICKED = [
-    ("secrets", "_reseal_org_free", {"dry_run": True, "check": False}, "read"),
-    ("secrets", "_reseal_org_free", {"dry_run": False, "check": True}, "read"),
-    ("secrets", "_reseal_org_free", {"dry_run": False, "check": False}, "write"),
+    ("secrets", "_reseal_org_free", {"dry_run": True, "check": False, "check_open": False}, "read"),
+    ("secrets", "_reseal_org_free", {"dry_run": False, "check": True, "check_open": False}, "read"),
+    ("secrets", "_reseal_org_free", {"dry_run": False, "check": False, "check_open": True}, "read"),
+    (
+        "secrets",
+        "_reseal_org_free",
+        {"dry_run": False, "check": False, "check_open": False},
+        "write",
+    ),
     ("restore", "_reconcile_org_free", {"dry_run": True}, "read"),
     ("restore", "_reconcile_org_free", {"dry_run": False}, "write"),
     ("restore", "_restore_cleanup_org_free", {"dry_run": True}, "read"),
@@ -1358,6 +1364,10 @@ def test_reconcile_records_its_org_on_a_recording_cell_only_when_it_heals(
     monkeypatch.setattr(cell, "cli_gate_reason", lambda: "")
     monkeypatch.setattr(ch_mod, "get_client", lambda: types.SimpleNamespace(connected=True))
     monkeypatch.setattr(code_maintenance, "_repo_cfg", lambda _a: types.SimpleNamespace(org="acme"))
+    monkeypatch.setattr(
+        "server.embedding.embedder.get_embedder",
+        lambda: types.SimpleNamespace(model_name="text-embedding-3-small"),
+    )
 
     class _Stop(Exception):
         pass

@@ -55,6 +55,9 @@ for _name in [
 ]:
     os.environ.pop(_name, None)
 os.environ["LOOM_ENV_FILE"] = ""
+# Stored credentials are sealed under the sealing root alone: every test holds one, apart
+# from the signing root, and a test of none sets it empty.
+os.environ["LOOM_SEALING_SECRET"] = "unit-test-sealing-root-" + "0" * 16
 
 from server.auth.context import current_auth_var  # noqa: E402
 from server.code.app import common as code_common  # noqa: E402
@@ -64,6 +67,7 @@ from tests._per_item_scope import handlers_run_as_a_read  # noqa: E402, F401 —
 
 if TYPE_CHECKING:
     from server.clients.upstream_draw import DrawScope
+    from tests.unit.claims_fake import FakeLockTable
     from tests.unit.clock_fake import ManualClock
     from tests.unit.upstream_budget_fake import FakeBudgets
 
@@ -123,14 +127,14 @@ def _no_live_broker_state() -> Iterator[None]:
     """The live broker keeps a breaker per registration, each org's and registration's
     legs in flight, a result cache and a bound on the result bytes it holds, both of
     which follow the process's memory share, and the upstream calls identical legs share
-    per process, and writes audit rows; the ClickHouse runner keeps its clients. Each
-    test starts with none, and the rows go nowhere unless the test captures
-    `broker._emit` itself. A shared call runs on after the legs that waited for it end,
-    and the tests share one event loop: one left running is cancelled, so a later test
-    neither joins it nor finds its result in the cache. Set by hand, not through
-    `monkeypatch`, which would then undo the test's settings after their check."""
+    per process, and writes audit rows; the ClickHouse runner keeps its clients and the
+    Postgres one its pools. Each test starts with none, and the rows go nowhere unless the
+    test captures `broker._emit` itself. A shared call runs on after the legs that waited
+    for it end, and the tests share one event loop: one left running is cancelled, so a
+    later test neither joins it nor finds its result in the cache. Set by hand, not
+    through `monkeypatch`, which would then undo the test's settings after their check."""
     from server.live.app import broker
-    from server.live.app.engines import clickhouse
+    from server.live.app.engines import clickhouse, postgres
 
     async def no_rows(*args: Any, **kwargs: Any) -> None:
         return None
@@ -144,6 +148,7 @@ def _no_live_broker_state() -> Iterator[None]:
         broker.result_bytes_per_process.cache_clear()
         broker._RESULTS = broker._ResultBytes()
         clickhouse._CLIENTS = clickhouse._Clients()
+        postgres._POOLS = postgres._Pools()
         for call in broker._FLIGHTS._running.values():
             call.cancel()
         broker._FLIGHTS._running.clear()
@@ -453,6 +458,39 @@ def census_guard(strict_guard: None, monkeypatch: pytest.MonkeyPatch) -> Callabl
             return await send(sql, *args, **kw)
 
         monkeypatch.setattr(client, "execute", execute)
+
+    return observed
+
+
+@pytest.fixture
+def pooled_guard(
+    census_guard: Callable[[Any], None], monkeypatch: pytest.MonkeyPatch
+) -> Callable[[Any], Any]:
+    """The helper it returns makes a stand-in for pooled Postgres hand each statement to
+    the governance guard first, as the pool's query logger does, and answers the stand-in:
+    a function that takes the statement first, or an object, whose `fetch`, `fetchrow`,
+    `fetchval` and `execute` it wraps. A stand-in for a dedicated connection takes no
+    helper: the guard is not shown that connection's statements. It takes the strict guard
+    over the census with it: without the census the guard checks no delete from a Postgres
+    content table."""
+    import inspect
+
+    from server.core import governance_journal
+
+    def shown(send: Callable[..., Any]) -> Callable[..., Any]:
+        async def statement(sql: str, *args: Any, **kw: Any) -> Any:
+            governance_journal.observe_pg(sql)
+            return await send(sql, *args, **kw)
+
+        return statement
+
+    def observed(stand_in: Any) -> Any:
+        if inspect.isroutine(stand_in):
+            return shown(stand_in)
+        for name in ("fetch", "fetchrow", "fetchval", "execute"):
+            if hasattr(stand_in, name):
+                monkeypatch.setattr(stand_in, name, shown(getattr(stand_in, name)))
+        return stand_in
 
     return observed
 
@@ -1241,6 +1279,19 @@ async def pg_clock(
     assert not leaked, f"the test left tasks on its loop: {leaked}"
 
 
+@pytest.fixture
+def lease_table(monkeypatch: pytest.MonkeyPatch, pg_clock: ManualClock) -> FakeLockTable:
+    """The lock table, `leases` and the send deadlines of `rmt_carry` on the clock the
+    test's loop runs on (`pg_clock`), which moves only while every task waits: a claim's
+    bound is no race with a loaded host."""
+    from server.core import leases, rmt_carry
+    from tests.unit.claims_fake import FakeLockTable
+
+    for module in (leases, rmt_carry):
+        monkeypatch.setattr(module, "time", types.SimpleNamespace(monotonic=pg_clock.monotonic))
+    return FakeLockTable(pg_clock.monotonic)
+
+
 @pytest.fixture(autouse=True)
 def _settings_left_as_found() -> Iterator[None]:
     """Fail a test that leaves a settings field changed.
@@ -1449,12 +1500,14 @@ def _code_registry_read() -> Iterator[None]:
     """Every reader of the configured repositories refuses until the self-service
     registry has been read; unit tests fake that read. A test of an unread registry
     sets `repos._registry_loaded` itself. A gate's refusal of the default namespace
-    is one request's; no test inherits another's."""
+    is one request's, and an entry index the entries another test served; no test
+    inherits another's."""
     from server.code.app import common
     from server.code.domain.index import repos
 
     before = repos._registry_loaded
     repos._registry_loaded = True
+    repos._index = None
     token = common._GATE_DEFAULT_REFUSED.set(None)
     yield
     common._GATE_DEFAULT_REFUSED.reset(token)
@@ -2402,6 +2455,56 @@ def _pass_context_left_as_found() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _budget_shape_left_as_found() -> Iterator[None]:
+    """Start every test with no budget shape noted, put back what was there, and fail a
+    test that leaves one noted.
+
+    A handler notes its request's shape in the context it runs in (`note_budget_shape`),
+    and `decision_trust.row_trust` notes it when called, not when awaited. A sync test
+    that calls such a function outside a coroutine notes the main thread's shape, which
+    every later test inherits: a later test that checks the shape its call noted reads
+    the leaked one. Async tests run in a copy of the context, so this sees only what
+    sync code left.
+    """
+    from server.observability.budget_shape import budget_shape_var
+
+    token = budget_shape_var.set("")
+    yield
+    left = budget_shape_var.get()
+    budget_shape_var.reset(token)
+    if left:
+        pytest.fail(
+            f"test left the budget shape {left!r} noted: make the call that notes it "
+            "inside a coroutine, as a handler does"
+        )
+
+
+@pytest.fixture(autouse=True)
+def _postgres_wiring_left_as_found() -> Iterator[None]:
+    """Put back the registered security mirrors and ClickHouse statement guards after
+    every test.
+
+    `server.wiring.wire` registers both in Postgres mode only, and every in-process CLI
+    command runs it (`server.cli.dispatch.run_parsed`), as does the first import of
+    `server.main`. A test that runs one under a patched `pg.enabled` would leave the
+    session's ClickHouse-mode wiring in Postgres mode: every later test's publication
+    lanes would start mirror senders that open a Postgres pool with no DSN, and the
+    mirrors' statement guard would make a read of `loom.namespaces` or `loom.code_repos`
+    wait on its barrier, which reads the owed deliveries from Postgres, and refuse a
+    write to either with `MirrorWriteRefused`. Wiring is product behaviour, not the
+    test's own change, so it is put back here rather than failing the test that ran it.
+    """
+    from server.core import ch, pg_mirrors
+
+    mirrors, guards = pg_mirrors._mirrors, ch._STATEMENT_GUARDS
+    mirrors_before, guards_before = dict(mirrors), list(guards)
+    yield
+    mirrors.clear()
+    mirrors.update(mirrors_before)
+    guards[:] = guards_before
+
+
+@pytest.fixture(autouse=True)
 def _trace_tasks_left_as_found() -> Iterator[None]:
     """Drain `code_common._TRACE_TASKS` after every test.
 
@@ -2447,13 +2550,16 @@ def _model_call_holds_left_empty() -> Iterator[None]:
     A job that met a held identity (`server.workers.holds`) leaves that work out of
     its next selections, and the gateway holds an identity's job calls
     (`server.llm.gateway`): either, kept, would make a later test's selection or call
-    depend on what an earlier test refused.
+    depend on what an earlier test refused. A dependency outage a pass confirmed
+    (`dependency_holds`) would hold a later test's pass, and its backoff would double.
     """
     yield
+    from server.knowledge.app import dependency_holds
     from server.llm import gateway
     from server.workers import holds
 
     holds._reset_for_tests()
+    dependency_holds._reset_for_tests()
     gateway._held.clear()
     from server.llm import customer
 

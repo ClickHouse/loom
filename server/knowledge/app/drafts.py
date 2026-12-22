@@ -690,6 +690,7 @@ def draft_out(row: DraftRow, live: Live, *, content: bool = False) -> DraftOut:
         namespace=row.namespace,
         source_uri=row.source_uri,
         title=row.title,
+        source_class=row.source_class,
         author=row.actor,
         author_kind=author_kind(row.actor),
         session_id=row.session_id,

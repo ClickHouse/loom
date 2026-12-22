@@ -9,9 +9,10 @@ from pydantic import BaseModel, Field
 from server.code.domain.index.remote import RepoReference
 from server.code.domain.run_links import PR_NUMBER_MAX
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.domain.pr_block import MAX_BODY_CHARS, Stage
 from server.memory.domain.pr_block_select import ELSEWHERE_PRS_MAX, RemovedWhy, RunsFrom
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 from server.tasks.domain.repo_ref import REF_MAX
 from server.tasks.domain.run_states import BRANCH_CHARS
 
@@ -22,7 +23,7 @@ PRIVATE_KEYS_MAX: Final = 10  # not a setting: the private keys an answer names
 Forge = Literal["github", "forgejo", ""]
 
 
-class DecisionPrBlockInput(ReplyChars):
+class DecisionPrBlockInput(ReplyResume, AudienceInput):
     """Render the Loom decisions block of a pull request's description: the current
     decisions of the runs linked to the PR that the caller may read, spliced into `body`.
     Nothing is stored; the caller writes the description to the forge."""
@@ -110,7 +111,7 @@ class PrBlockNotCurrent(BaseModel):
     expired: int = 0
 
 
-class DecisionPrBlockOutput(BaseModel):
+class DecisionPrBlockOutput(AudienceEcho):
     # The block; "" when there is nothing to show and the sent body holds no block.
     block: Annotated[str, CONTENT] = ""
     # The block's hash (its marker's sha256=); "" for no block.

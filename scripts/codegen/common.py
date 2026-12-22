@@ -24,6 +24,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 _WORD_SPLIT = re.compile(r"[._\-\s]+")
 _NON_IDENT = re.compile(r"[^A-Za-z0-9_]")
+# A Markdown code span: a run of backticks up to the next run of the same length.
+CODE_SPAN = r"(?<!`)(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`)"
+_CODE_SPAN_OR_ANGLE = re.compile(rf"{CODE_SPAN}|<(?!\s)", re.DOTALL)
 
 
 def pascal(name: str) -> str:
@@ -35,6 +38,13 @@ def ident(name: str) -> str:
     """`name` with every non-identifier character replaced, never starting with a digit."""
     n = _NON_IDENT.sub("_", name)
     return f"_{n}" if n[:1].isdigit() else n
+
+
+def prose(text: str) -> str:
+    """`text` for a Markdown page: outside a code span, a `<` that no white space follows
+    is written `&lt;`, so a placeholder such as `<id>` shows as written and opens no
+    element. A backslash escapes nothing here: no description writes one before a `<`."""
+    return _CODE_SPAN_OR_ANGLE.sub(lambda found: found[0] if found["ticks"] else "&lt;", text)
 
 
 @dataclass(frozen=True)
@@ -179,9 +189,15 @@ def applied_fields() -> dict[str, dict[str, str]]:
     each op is served, each field is one of its input's (`entries[].f` one of each
     entry's), each proof is one of its output's, and a field of each entry names a proof,
     since a server that does not know it drops it without naming it. ValueError names the
-    first entry that is not so."""
+    first entry that is not so. After the table's rows, every op whose input takes
+    `ReplyResume` gets `reply_offset` with no proof (a continuation a server a release
+    behind serves from the start names it in `ignored_args`), and every content read
+    (`Operation.returns_content`) gets `"audience": "audience"` (its answer echoes the
+    audience it was read for)."""
     from server.operations.applied_fields import APPLIED_FIELDS
-    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.operations.content import returns_content
+    from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+    from server.operations.reply_shape import ReplyResume
 
     for name, fields in APPLIED_FIELDS.items():
         op = OPERATIONS_BY_NAME.get(name)
@@ -197,7 +213,13 @@ def applied_fields() -> dict[str, dict[str, str]]:
                 raise ValueError(f"APPLIED_FIELDS: {name} takes no request field {field}")
             if proof and proof not in op.output_model.model_fields:
                 raise ValueError(f"APPLIED_FIELDS: {name} answers no field {proof}")
-    return APPLIED_FIELDS
+    table = {name: dict(fields) for name, fields in APPLIED_FIELDS.items()}
+    for op in sorted(ALL_OPERATIONS, key=lambda op: op.name):
+        if issubclass(op.input_model, ReplyResume):
+            table.setdefault(op.name, {})["reply_offset"] = ""
+        if returns_content(op):
+            table.setdefault(op.name, {})["audience"] = "audience"
+    return table
 
 
 def running_checkout() -> Path | None:

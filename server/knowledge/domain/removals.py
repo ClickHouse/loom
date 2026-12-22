@@ -34,12 +34,17 @@ PRIVACY_CAUSES: Final = (
     "rolling_expired",
     "excluded_author",
 )
+# The privacy causes a provider's terms decide. The terms bound everything the source's
+# text produced, so a decision deleted for one also takes, one hop, the rows any writer
+# derived from it (docs/architecture/decision-lineage.md, "Terms causes").
+TERMS_CAUSES: Final = ("rolling_expired",)
 RESTORABLE_CAUSES: Final = ("source_retired", "store_retired", "copy_expired")
 # The change_id of a deferral the retirement queue owns: the queue deletes the copy once
 # nothing holds it, so a hold's release cancels the record.
 RETIREMENT_QUEUE: Final = "retirement_queue"
 OPEN_STATES: Final = ("candidate", "deferred")  # at most one per address and cause
 PURGE_ACTOR: Final = "worker:knowledge-document-purge"
+MAX_CANDIDATES: Final = 10_000  # not a setting: the addresses one candidate count takes
 # not a setting: the record's transitions; set_state refuses any other. A deferred record
 # is deferred again with new hold numbers.
 TRANSITIONS: Final[Mapping[str, frozenset[str]]] = {

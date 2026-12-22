@@ -311,13 +311,16 @@ class Member(NamedTuple):
     """One declaration: what its fingerprint covers, its rename shapes and the text the
     judge reads, the first and last under its conditions. `signature` is its head (the
     tokens before its body, the declared name written `_`; read as a member, as its
-    container's members print reads it: `_member_body`), `doc_blind` what it hashes
-    with a docstring's text left empty, `own` its tokens with each member declaration it
-    nests as one placeholder ('' when it nests none), `members` each nested member's
-    name and fingerprint in source order, `member_heads` each listed member's spelling,
-    head and the line its name is on, stripped, in source order, and `head` its head as a
-    vocabulary ref compares it: `signature`, but for a Go type the tokens before the
-    fields or methods it lists, which its `signature` covers (a Go type has no body)."""
+    container's members print reads it: `_member_body`), `doc_blind` what it hashes with a
+    first-statement docstring's text left empty, `own` its tokens with each member
+    declaration it nests as one placeholder ('' when it nests none), `members` each nested
+    member's name and fingerprint in source order, `member_heads` each listed member's
+    spelling, head and the line its name is on, stripped, in source order, `head` its head
+    as a vocabulary ref compares it: `signature`, but for a Go type the tokens before the
+    fields or methods it lists, which its `signature` covers (a Go type has no body), and
+    `docless_own` its own print as a vocabulary ref compares it: `own` with a Python class's
+    string statements (such as its docstring, an attribute docstring or a string after a
+    method) left out, quotes and all."""
 
     hashed: str
     shape: Shape
@@ -328,6 +331,7 @@ class Member(NamedTuple):
     members: tuple[tuple[str, str], ...] = ()
     member_heads: tuple[tuple[str, str, str], ...] = ()
     head: str = ""
+    docless_own: str = ""
 
     @classmethod
     def unparsed(cls, hashed: str, shown: str) -> Member:
@@ -339,11 +343,12 @@ class Member(NamedTuple):
 
 class Prints(NamedTuple):
     """A definition's fingerprints, and the text the judge reads of it. `signature`,
-    `doc_blind` and `own` print its declarations' heads, its text but docstrings, and its
-    own statements with each member as a placeholder ('' for a leaf); `members` holds a
-    container's (member name, member fingerprint), source order, overloads joined;
-    `member_heads` its declarations' `Member.member_heads`, one after another; `head`
-    its declarations' `Member.head`."""
+    `doc_blind` and `own` print its declarations' heads, its text with each first-statement
+    docstring's text left empty, and its own statements with each member as a placeholder
+    ('' for a leaf); `members` holds a container's (member name, member fingerprint), source
+    order, overloads joined; `member_heads` its declarations' `Member.member_heads`, one
+    after another; `head` and `docless_own` its declarations' `Member.head` and
+    `Member.docless_own`."""
 
     body: str
     shape: Shape
@@ -354,11 +359,13 @@ class Prints(NamedTuple):
     members: tuple[tuple[str, str], ...] = ()
     member_heads: tuple[tuple[str, str, str], ...] = ()
     head: str = ""
+    docless_own: str = ""
 
     @classmethod
     def over(cls, members: Sequence[Member]) -> Prints:
         """The fingerprints and judge's text of `members` together, in order."""
         own = [m.own for m in members]
+        docless_own = [m.docless_own for m in members]
         return cls(
             fingerprint([m.hashed for m in members]),
             _joined([m.shape for m in members]),
@@ -369,6 +376,7 @@ class Prints(NamedTuple):
             _joined_members([m.members for m in members]),
             tuple(head for m in members for head in m.member_heads),
             fingerprint([m.head for m in members]),
+            fingerprint(docless_own) if any(docless_own) else "",
         )
 
 
@@ -662,16 +670,22 @@ class Declarations:
         head = (
             signature if opening is None else _guarded(guard, _signature(found[1], opening, tokens))
         )
+        own_print = docless_own = ""
+        if spans:
+            strings = _string_statements(found[2]) if self.grammar == "python" else []
+            as_written, docless = _own(tokens, [span for span, _, _ in spans], strings)
+            own_print, docless_own = _guarded(guard, as_written), _guarded(guard, docless)
         return Member(
             hashed,
             shape,
             shown,
             signature,
             _guarded(guard, _hashed(tokens._replace(texts=_doc_blind(tokens)))),
-            _guarded(guard, _own(tokens, [span for span, _, _ in spans])) if spans else "",
+            own_print,
             members,
             heads,
             head,
+            docless_own,
         )
 
     def _nested(self, body: Any) -> list[tuple[tuple[int, int], str, tuple[Any, Any]]]:
@@ -1054,28 +1068,48 @@ def _signature(named: Any, body: Any, tokens: _Tokens) -> str:
 
 
 def _doc_blind(tokens: _Tokens) -> list[str]:
-    """`tokens`' texts with each docstring's text empty: a docstring-only edit leaves
-    what they hash."""
+    """`tokens`' texts with each first-statement docstring's text (`_DocGap`) empty: an
+    edit of only that text leaves what they hash."""
     return [
         "" if isinstance(x, _DocGap) else t
         for x, t in zip(tokens.leaves, tokens.texts, strict=True)
     ]
 
 
-def _own(tokens: _Tokens, spans: Sequence[tuple[int, int]]) -> str:
+def _own(
+    tokens: _Tokens, spans: Sequence[tuple[int, int]], strings: Sequence[tuple[int, int]]
+) -> tuple[str, str]:
     """The tokens outside `spans` (its nested members) with each span as one `<member>`
-    token; a token's closing marks are left out, so a member's own nesting never reaches
-    the tokens after it."""
+    token, as written and with `strings` (its string statements, `_string_statements`)
+    left out, both built in one pass over the tokens; a token's closing marks are left
+    out, so a member's own nesting never reaches the tokens after it. A left-out
+    statement's opening quote hands what it opens outside the statement (a class's
+    `block`, before its first statement) to the token after it, which opens that when
+    the statement is not there, so adding, removing or editing one leaves the second
+    print."""
     out: list[str] = []
+    docless: list[str] = []
     seen: set[tuple[int, int]] = set()
+    handed = ""  # what the string statements left out right before this token opened
     for x, mark, text in zip(tokens.leaves, tokens.marks, tokens.texts, strict=False):
         span = next((s for s in spans if s[0] <= x.start_byte < s[1]), None)
         if span is None:
-            out.append(f"{mark.replace(')', '')} {text}")
+            opened = mark.replace(")", "")
+            out.append(f"{opened} {text}")
+            string = next((s for s in strings if s[0] <= x.start_byte < s[1]), None)
+            if string is None:
+                docless.append(f"{handed}{opened} {text}")
+                handed = ""
+            elif x.start_byte == string[0]:
+                handed += opened.removesuffix(_STRING_STATEMENT_QUOTE)
         elif span not in seen:
             seen.add(span)
             out.append("<member>")
-    return "\n".join(out)
+            docless.append("<member>")
+            # with no string statement before it the member's first token opens what was
+            # handed on, and the placeholder stands for that token
+            handed = ""
+    return "\n".join(out), "\n".join(docless)
 
 
 def _ends(parent: Any, node: Any) -> bool:
@@ -1326,6 +1360,11 @@ class _DocGap(_Gap):
     docstring-blind print."""
 
 
+# how a string statement's opening quote is marked (`_leaves`): it opens the expression
+# statement and the string, then reads as its own type
+_STRING_STATEMENT_QUOTE = "(expression_statement(stringstring_start"
+
+
 def _gaps(node: Any, source: bytes, grammar: str) -> list[Any]:
     """`node`'s children in order with the text between them that none covers, trimmed
     and only when not blank; a string's text as `_runs` reads it, a docstring as
@@ -1393,6 +1432,20 @@ def _docstring(node: Any, source: bytes) -> list[Any] | None:
     text = inspect.cleandoc(_decoded(source[opener.end_byte : closer.start_byte]))
     cleaned = "\n".join(line.rstrip() for line in text.splitlines())
     return [opener, _DocGap(opener.end_byte, closer.start_byte, cleaned), closer]
+
+
+def _string_statements(body: Any) -> list[tuple[int, int]]:
+    """(start, end) bytes of each string statement directly in a Python class's `body`,
+    such as its docstring, an attribute docstring after a field or a string after a
+    method. Such a statement does nothing, so it documents the class; an f-string that
+    interpolates runs code."""
+    return [
+        (s.start_byte, s.end_byte)
+        for s in body.named_children
+        if s.type == "expression_statement"
+        and [c.type for c in s.named_children] == ["string"]
+        and not any(c.type == "interpolation" for c in s.named_children[0].children)
+    ]
 
 
 def _decoded(text: bytes) -> str:

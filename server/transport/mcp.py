@@ -46,10 +46,16 @@ from server.auth import bot_flags
 from server.auth.context import caller_org
 from server.core import admission, per_item_scope, ratelimit, request_tail, request_work
 from server.core.admission import ServerBusyError
-from server.core.errors import LoomServerError, RateLimitedError, classified
+from server.core.errors import (
+    BackendUnavailableError,
+    LoomServerError,
+    RateLimitedError,
+    classified,
+)
 from server.core.listed_names import quoted_name, shown_name
 from server.core.ttl_cache import TtlCache
 from server.observability import invocation, otel
+from server.observability.assistant_call import set_answer_run
 from server.observability.consumer import (
     ASSISTANT_CONSUMER,
     STARTUP_RECALL_CONSUMER,
@@ -61,8 +67,8 @@ from server.operations.toolsets import resolve_toolset, toolset_parts
 from server.transport import gates, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
 from server.transport.arg_check import unservable_name
-from server.transport.assistant_call import set_answer_run
 from server.transport.mcp_auth import (
+    _audience_header_refused,
     _echo_request_id,
     _effective_auth_mode,
     _first_method_requiring_auth,
@@ -73,7 +79,7 @@ from server.transport.mcp_auth import (
     _token_refused,
     _verify_bearer,
 )
-from server.transport.mcp_call import _call_tool
+from server.transport.mcp_call import _call_tool, gate_unavailable
 from server.transport.mcp_config import (
     _LOOM_ACTIVATE_TOOL_NAME,
     _TRANSPORT_ERROR_ID,
@@ -125,7 +131,11 @@ from server.transport.mcp_primer import (
     _prompts_descriptor,
     _read_resource,
     _resources_descriptor,
+    audience_bound,
+    audience_refusal,
     inlines_profile,
+    must_name_audience,
+    profile_withheld,
 )
 from server.transport.mcp_refusals import (
     classify_tool_errors,
@@ -351,9 +361,13 @@ async def _dispatch_request(
             # row like `loom_activate` does, and the Profile page's "read by"
             # chip stops saying "never read" to a client that reads it on
             # every connect. Anonymous probes carry no profile and no row, and neither
-            # does a primer that inlines none: the assistant toolset's, and a
-            # plugin's in code mode.
-            if auth is not None and inlines_profile(toolset, schema_profile):
+            # does a primer that inlines none: the assistant toolset's, a plugin's in
+            # code mode, and one that withholds the caller's (`profile_withheld`).
+            if (
+                auth is not None
+                and not profile_withheld(auth)
+                and inlines_profile(toolset, schema_profile)
+            ):
                 await _emit_initialize_event(auth, client_name)
         return _ok(req_id, result)
 
@@ -389,6 +403,8 @@ async def _dispatch_request(
 
     if method in ("prompts/get", "resources/read") and auth and bot_flags.refuses(auth):
         return _grants_only_err(req_id)
+    if method in ("prompts/get", "resources/read") and audience_bound(auth):
+        return _audience_err(req_id)
 
     if method == "prompts/get":
         return await _get_prompt(req_id, params, auth, client_name, toolset, schema_profile)
@@ -410,6 +426,12 @@ def _grants_only_err(req_id: Any) -> dict[str, Any]:
     refused = bot_flags.route_refusal(transport="mcp")
     said = {"code": "AUTH_INSUFFICIENT", "message": str(refused), "reason": refused.reason}
     return _err(req_id, SERVER_ERROR, str(refused), classified(said, 403))
+
+
+def _audience_err(req_id: Any) -> dict[str, Any]:
+    """An audience-bound token's refusal of a prompt or a resource (`audience_refusal`)."""
+    refused = audience_refusal()
+    return _err(req_id, SERVER_ERROR, refused.message, classified(refused.to_detail(), 403))
 
 
 async def _list_result(
@@ -557,6 +579,8 @@ async def _dispatch_batch(
                 if marked:
                     if resp is not None and len(payload) > 1:
                         resp = _err(resp.get("id"), INVALID_REQUEST, _SEND_ALONE)
+                        # Its result never goes out, whatever the response's status.
+                        request_work.withhold_answer()
                     await request_tail.drain_required()
                 if resp is not None:
                     if not marked or len(payload) == 1:
@@ -614,8 +638,12 @@ def _busy_answer(req: Any, e: LoomServerError) -> dict[str, Any] | None:
 def _initialize_refusal(req: dict[str, Any], auth: Any) -> dict[str, Any] | None:
     """The answer to an `initialize` entry past its caller's rate limit
     (`gates.initialize_rate_limit`), None for one that is admitted. The refusal is sent
-    at once, with no server-side wait: MCP hosts do not retry a handshake."""
-    limited = gates.initialize_rate_limit(auth, caller_org(auth) or "")
+    at once, with no server-side wait: MCP hosts do not retry a handshake. A limiter that
+    fails and that `ratelimit_on_error` refuses answers its 503 the same way."""
+    try:
+        limited = gates.initialize_rate_limit(auth, caller_org(auth) or "")
+    except BackendUnavailableError as e:
+        return _busy_answer(req, e)
     if limited is None or limited.allowed:
         return None
     wait = gates.retry_after_s(limited)
@@ -689,13 +717,15 @@ async def _charged_call(
     org or namespace name is past its bound (`unservable_name`), is refused before either
     reads the field, in the op's arguments and in the keys of a `loom_op` call itself."""
     op, args = op_of(req)
-    charge = gates.charge_call(op.name if op is not None else "", auth, args)
+    try:
+        charge = gates.charge_call(op.name if op is not None else "", auth, args)
+    except BackendUnavailableError as e:  # the limiter failed and its setting refuses
+        name = _tool_name(req, op)
+        emit_token_refusal(name, auth, error_code=e.code)
+        return classify_tool_errors(_with_op_detail(gate_unavailable(req["id"], name, e), op))
     if charge.refused:
         name = _tool_name(req, op)
-        error = RateLimitedError(
-            f"{name} rate limit exceeded", retry_after_s=charge.retry_after_s, tier=charge.tier
-        )
-        return _early_refused(req, op, auth, error)
+        return _early_refused(req, op, auth, charge.refusal(f"{name} rate limit exceeded"))
     with ExitStack() as slots:
         slots.enter_context(ratelimit.charged(charge))
         if ratelimit.caller_org(auth):
@@ -736,7 +766,9 @@ def _startup_recall_call() -> dict[str, Any]:
 
 # The toolsets that list the memory loop. A coding connection keeps its fixed-wording
 # instructions and a plugin's hook prints its own recall; a tracker or task inbox entry,
-# often registered beside a coding one, reads no memory.
+# often registered beside a coding one, reads no memory, nor does a `context` entry, which
+# reads what a question asks for through its typed read tools (`core+context` recalls as
+# `core` does).
 _RECALL_TOOLSETS = frozenset({"core", "atomic", "readonly", "all"})
 # What the recall may add to the handshake, its gates included.
 _RECALL_WAIT_S = 1.5  # not a setting: the pack's deadline_ms above is sized under it
@@ -770,8 +802,14 @@ async def _with_startup_recall(
 
     result = (answer or {}).get("result")
     # A coding plugin's connection names its client (`X-Loom-Client: claude-code` or
-    # `codex`), and the plugin's hook prints its own recall.
-    if method != "initialize" or auth is None or current_request_client():
+    # `codex`), and the plugin's hook prints its own recall. The recall names no audience,
+    # so a bot that must name one would be refused it, and counted, on every handshake.
+    if (
+        method != "initialize"
+        or auth is None
+        or current_request_client()
+        or must_name_audience(auth)
+    ):
         return answer
     if not isinstance(result, dict) or not result.get("instructions"):
         return answer
@@ -839,6 +877,23 @@ def _bound_connection(request: Request, req: dict[str, Any], method: str) -> dic
     return None
 
 
+def _refused_before_dispatch(
+    request: Request, response: Response, payload: Any, auth: Any, mode: str
+) -> dict[str, Any] | None:
+    """A POST's refusal once its bearer is read, before any message is dispatched: 401 for
+    one with no principal that sends a method `mode` gates, 403 for one that sends
+    `X-Loom-Audience` (`_audience_header_refused`); None for one MCP serves."""
+    gated = _first_method_requiring_auth(payload, mode) if auth is None else None
+    if gated is not None:
+        return _reject_unauthenticated(
+            request,
+            response,
+            payload,
+            message=f"missing bearer token ({gated} requires auth in mcp_auth_mode={mode!r})",
+        )
+    return _audience_header_refused(request, response, payload)
+
+
 def attach(app: FastAPI) -> None:
     router = APIRouter()
 
@@ -902,14 +957,10 @@ def attach(app: FastAPI) -> None:
                 e,
             )
             auth = None
-        gated = _first_method_requiring_auth(payload, mode) if auth is None else None
-        if gated is not None:
-            return _reject_unauthenticated(
-                request,
-                response,
-                payload,
-                message=f"missing bearer token ({gated} requires auth in mcp_auth_mode={mode!r})",
-            )
+        if (
+            refused := _refused_before_dispatch(request, response, payload, auth, mode)
+        ) is not None:
+            return refused
 
         async def _dispatch_one(req: Any) -> dict[str, Any] | None:
             nonlocal session_id
@@ -994,7 +1045,8 @@ def attach(app: FastAPI) -> None:
         closes the ones that go idle. A DELETE costs one indexed read of the run
         by (org, id), plus a close when it finds one, under the caller's
         ClickHouse quota key; it draws the rate limiter like a run.complete call,
-        so a loop of them is answered 429 instead of reaching ClickHouse."""
+        so a loop of them is answered 429 instead of reaching ClickHouse. One that
+        sends `X-Loom-Audience` is refused, as every MCP request that sends it is."""
         from server.auth.jwt import TokenError
 
         mode = _effective_auth_mode()
@@ -1008,12 +1060,20 @@ def attach(app: FastAPI) -> None:
             auth = None
         if mode != "open" and auth is None:
             return _reject_unauthenticated(request, response, None, message="missing bearer token")
+        if (refused := _audience_header_refused(request, response, None)) is not None:
+            return refused
         from server.auth.context import set_current_auth
         from server.identity.domain.read_scope import pinned_user
 
         set_current_auth(auth)  # the run's close counts against the caller's quota
         org = caller_org(auth) or ""
-        rl = gates.session_end_rate_limit(auth, org)
+        try:
+            rl = gates.session_end_rate_limit(auth, org)
+        except BackendUnavailableError as e:  # the limiter failed and its setting refuses
+            response.status_code = e.status_code
+            response.headers.update(e.headers() or {})
+            # The 429's shape below: the text under `error`.
+            return classified({"error": e.message, "code": e.code, **e.extra}, e.status_code)
         if rl is not None and not rl.allowed:
             wait = gates.retry_after_s(rl)
             response.status_code = 429

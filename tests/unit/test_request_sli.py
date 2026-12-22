@@ -711,6 +711,12 @@ def test_a_refusal_made_without_readable_grants_is_the_server_s(monkeypatch) -> 
         def code_entry(self, org: str, namespace: str) -> None:
             return None
 
+        async def trunk_of(self, org: str, namespace: str) -> str:
+            return ""  # no branch takes a trunk's readers
+
+        def inheriting_branches(self, org: str, trunks: Any) -> dict[str, tuple[str, ...]]:
+            return {}
+
     client, directory = _Client(), _Directory()
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
     monkeypatch.setattr(authz, "directory", lambda: directory)
@@ -1374,6 +1380,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/tasks/app/questions.py", "_reads_decisions", cond),
         ("server/identity/app/registration.py", "refused_as_in_use", cond),
         ("server/identity/app/registration.py", "namespace_claimable", cond),
+        # Who may revoke a consent, which answers as missing to a caller who may not: a
+        # check that could not be read, with none passing, marks.
+        ("server/identity/app/delegation.py", "_revoker", cond),
         # The admin check of an audit document check: an unverified verdict marks.
         ("server/insights/app/audit.py", "_require_admin", cond),
         # A namespace a sync records in or names as unwritable: an unverified verdict marks.
@@ -1419,7 +1428,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/repo_groups.py", "handle_code_repo_group_list", never),
         # A source is listed in the org's health either way; this picks whether its
         # retry flag is set.
-        ("server/knowledge/app/source_health.py", "_synced_page", never),
+        ("server/knowledge/app/source_health.py", "_synced_rows", never),
         # The code namespaces of an org a caller reads, each checked for admin without
         # the caller naming it: an unread check counts as not admin and is named in
         # `degraded` (`identity: code_reach_unverified`, no namespace).

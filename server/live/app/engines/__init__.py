@@ -3,9 +3,9 @@
 An adapter says what its engine accepts on an add (its credential modes, the fields it
 needs and the ones it refuses, the defaults a field left unset takes), whether it seals a
 secret, how it keeps its own options, which checklist proves a candidate, and how it
-parses a spec and proves its operations with their golden parameters, and which runners
-run an approved operation and an ad hoc statement. The handlers name no engine: they read
-the adapter.
+parses a spec and proves its operations with their golden parameters, which runners run
+an approved operation and an ad hoc statement, and the dialect the ad hoc guard reads a
+statement in. The handlers name no engine: they read the adapter.
 """
 
 from __future__ import annotations
@@ -18,11 +18,12 @@ from typing import Any
 from server.live.api.models_sources import LiveSourceAddInput
 from server.live.app import checklist
 from server.live.app.checklist import Candidate
-from server.live.app.engines import clickhouse
+from server.live.app.engines import clickhouse, postgres
 from server.live.domain import spec
 from server.live.domain.checks import CheckResult
 from server.live.domain.model import Runner, Spec
 from server.live.domain.spec import SpecRefusal
+from server.live.domain.sqltext import Dialect
 
 # (candidate, secret, *, principal) -> (results, the target's version, objects JSON)
 Checklist = Callable[..., Awaitable[tuple[list[CheckResult], str, str]]]
@@ -44,6 +45,7 @@ def _no_option_fields(_: str) -> Mapping[str, Any]:
 @dataclass(frozen=True, slots=True)
 class EngineAdapter:
     engine: str
+    # The credential modes it takes.
     modes: frozenset[str]
     # The add fields the engine needs, and those it refuses when sent.
     required: frozenset[str]
@@ -68,6 +70,13 @@ class EngineAdapter:
     runner: Runner | None = None
     # What runs one ad hoc statement that a reader wrote; None: the engine runs none.
     sql_runner: Runner | None = None
+    # How the ad hoc guard reads a statement's text (`sqltext`).
+    dialect: Dialect = "clickhouse"
+    # Whether the database is where the login connects, so a re-add that changes it moves
+    # the source, as another host does: its approval waits for the golden check there.
+    # Postgres's decides which tables a connection sees; ClickHouse's only names the
+    # default for an unqualified table.
+    database_moves: bool = False
 
 
 def _always(_: Candidate) -> bool:
@@ -88,8 +97,39 @@ ENGINES: dict[str, EngineAdapter] = {
         runner=clickhouse.run_operation,
         sql_runner=clickhouse.run_sql_leg,
     ),
+    "postgres": EngineAdapter(
+        "postgres",
+        modes=frozenset({"service"}),
+        required=frozenset({"host", "database", "login", "objects"}),
+        # ClickHouse's estimate, value index and cancel facts, which no Postgres path reads.
+        refused=frozenset(
+            {
+                "cluster_reads",
+                "required_filters",
+                "value_columns",
+                "attested_objects",
+                "replica_hosts",
+            }
+        ),
+        needs_secret=_always,
+        checklist=postgres.check,
+        defaults=MappingProxyType({"port": 5432}),
+        parse_spec=postgres.parse_spec,
+        check_spec=postgres.check_spec,
+        runner=postgres.run,
+        sql_runner=postgres.run,
+        dialect="postgres",
+        database_moves=True,
+    ),
 }
 
 
 def adapter(engine: str) -> EngineAdapter | None:
     return ENGINES.get(engine)
+
+
+def dialect_of(engine: str) -> Dialect:
+    """The dialect `engine`'s statements are read in: ClickHouse's for an engine this build
+    does not serve, whose text is read only for a refusal's suggestions."""
+    a = adapter(engine)
+    return a.dialect if a is not None else "clickhouse"

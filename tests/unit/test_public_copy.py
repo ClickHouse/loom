@@ -75,6 +75,7 @@ SCAN_DIRS = (
     "skills",
     "examples",
     "source_worker",
+    "chat_app",
     ".github",
     ".claude-plugin",
     ".agents/plugins",
@@ -144,6 +145,7 @@ COMPARISON_COPY = (
     "docs/guides/index.md",
     "docs/use-cases/multi-agent.md",
     "docs/use-cases/self-hosted-clickhouse.md",
+    "docs/use-cases/memory-linked-to-code.md",
     "docs/faq.md",
 )
 
@@ -205,9 +207,9 @@ DECISION_REFERENCE_DATA = {
 
 
 # Scanned through git-tracked files only: `.claude/` holds worktrees and installed
-# skills, `docs/` generated site output and `source_worker/` an operator's ignored
-# configuration.
-TRACKED_ONLY_DIRS = {".claude", "docs", "source_worker"}
+# skills, `docs/` generated site output, `source_worker/` an operator's ignored
+# configuration and `chat_app/` its own virtualenv.
+TRACKED_ONLY_DIRS = {".claude", "docs", "source_worker", "chat_app"}
 
 
 def _iter_scan_files():

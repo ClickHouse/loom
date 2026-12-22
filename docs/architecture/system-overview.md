@@ -166,10 +166,11 @@ Why this order:
   the row and is served once the caller holds the op's role there. Otherwise the call
   runs as one sent with no key.
 
-**Fail-open gates.** Traffic classification and the rate limiter are availability
-controls. When either raises, the call is admitted and the failure is counted and logged
-at most once a minute (`fail_open.note` in `server/core/fail_open.py`). Authentication
-and authorization fail closed.
+**Fail-open gates.** Traffic classification is an availability control. When it raises,
+the call is admitted as `interactive` and the failure is counted and logged at most once a
+minute (`fail_open.note` in `server/core/fail_open.py`). A rate limiter that raises follows
+`ratelimit_on_error` (`server/core/limiter_errors.py`), which refuses the call with a 503
+by default. Authentication and authorization fail closed.
 
 **Unknown arguments.** Input models ignore unknown top-level keys, so `server/transport/arg_check.py`
 names them: the response carries `ignored_args` (and `did_you_mean` for a close field
@@ -557,9 +558,10 @@ flowchart LR
   S3-compatible bucket instead. Under the Postgres authority, Postgres holds the tables
   [storage authority](storage-authority.md#the-tables) lists, among them the idempotency
   cache, its own erasure ledger and a copy of the recorded authority. A new Loom with
-  the same ClickHouse (and Postgres, under that authority), env config and
-  `LOOM_JWT_SECRET`, and that bucket while rows name objects in it, gets every feature
-  back.
+  the same ClickHouse (and Postgres, under that authority), env config,
+  `LOOM_JWT_SECRET` and sealing root (`LOOM_SEALING_SECRET`, or the key manager's
+  `LOOM_SEALING_KMS_KEY`, and `LOOM_SEALING_SECRET_PREVIOUS` while a reseal moves values
+  off it), and that bucket while rows name objects in it, gets every feature back.
 - **State outside ClickHouse and Postgres.** The code plane's git mirrors under
   `var/code_repos` (a cache: a host without them re-clones) and the rate-limit buckets
   on the `loom-shared` volume, neither the system of record; and, while any catalog row

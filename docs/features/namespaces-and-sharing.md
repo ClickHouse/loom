@@ -2213,16 +2213,21 @@ paths, and infrastructure names (`…Config`, `…Client`, `…Error`, `Base…`
 are left out. Each definition drafts its name folded as vocabulary names compare
 ([team vocabulary](team-vocabulary.md#finding-a-term-by-name)): a `customers` table, a
 `Customer` Prisma model and a `Customer` message all draft `customer`, one draft whose
-members, at most 8 and at most 2 from one file, become its code refs. A draft ranks by
-its best member's weight times log2(2 + uses), the weight 3 for a schema type, 2 for a
-struct or record and 1 for a class, enum, type or interface, so a class used from enough
-places ranks above a table nothing uses; equal scores rank by name, so the order is the
-same on every read. A `.sql` file's tables are in the index only with
-`LOOM_CODE_SQL_STATEMENT_RECORDS` on ([code index](code-index/overview.md)).
+members, at most 8 and at most 2 from one file, become its code refs. A member scores
+its weight times log2(2 + uses), the weight 3 for a schema type, 2 for a struct or record
+and 1 for a class, enum, type or interface, and a draft ranks by its highest-scoring
+member, so a class used from enough places ranks above a table nothing uses. That member
+need not be the one its refs list first: a `customers` table nothing uses and a
+`Customer` class used from 100 definitions draft one `customer`, whose refs list the
+table first and whose score, log2(102) ≈ 6.7, comes from the class. Equal scores rank by
+name, so the order is the same on every read. A `.sql` file's tables are in the index
+only with `LOOM_CODE_SQL_STATEMENT_RECORDS` on ([code index](code-index/overview.md)).
 
 - **Repositories.** The namespace's own repository, the document repository of its anchor
   rules and the repositories its terms' refs point at, those the caller can read, at most
-  8; `code_repos` (at most 8, each as `--repo` takes it) names others instead.
+  8; `code_repos` names others instead: at most 8, each the id, `owner/name`,
+  `host/owner/name`, a code namespace or a remote URL of a repository,
+  [read without its user info](code-index/repositories.md#how-loom-reads-a-repository-reference).
 - **Names.** A name the namespace holds at any status, of any kind, as a name or an alias,
   is never drafted, and neither is a name a draft from memories holds in the same answer:
   the two share their ids. An Accept of a pending name would replace the description and
@@ -2247,9 +2252,10 @@ same on every read. A `.sql` file's tables are in the index only with
 Each cause of drafting nothing, or less, is a `skipped` line starting `code:` and a
 `code_skipped` entry: `rollout_incomplete` (a replica cannot store code refs yet),
 `no_repository`, `repository_unknown` (a `code_repos` entry names no repository you can
-read), `not_indexed`, `all_taken` (every name the code suggests is registered) and
-`none_qualify`. A repository whose read fails is named in `skipped` as `code.<repo>` and
-the others still draft. A server a release behind names `sources` in `ignored_args`.
+read; its `skipped` line and `code_skipped` entry quote it as read), `not_indexed`,
+`all_taken` (every name the code suggests is registered) and `none_qualify`. A repository
+whose read fails is named in `skipped` as `code.<repo>` and the others still draft. A
+server a release behind names `sources` in `ignored_args`.
 
 ### Document drafts
 
@@ -2363,6 +2369,12 @@ The guide reaches agents without being asked for:
   describes what it needs. A private row shows no guide to someone who is not a member,
   and a restricted row shows none at all.
 - **`namespace.get`** carries `guide_revision` and `guide_summary`.
+- **In an assistant answer** in a namespace with documents, the guide follows the source
+  catalogue in the system block, fenced as stored data under a heading that says the
+  namespace's writers wrote it and that it cannot change the answer's tools, reach or
+  limits, cut to `assistant_guide_chars` (8,000 characters by default; 0 leaves it out).
+  A save shows in answers within a minute
+  ([corpus context](../architecture/assistant.md#corpus-context)).
 
 The MCP primer (the `initialize` instructions and `loom_activate`) holds no guide: an MCP
 session reads it in a pack or with `namespace.guide_get`.

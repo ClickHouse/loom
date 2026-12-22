@@ -109,6 +109,13 @@ _SENTENCES: dict[str, tuple[str, str, bool | None, str | None]] = {
         False,
         "configuration",
     ),
+    "assistant_audience_unsupported": (
+        "misconfigured",
+        "This server does not answer under an audience yet; ask without one, or ask again "
+        "once ops.capabilities reports assistant_audience as enforced.",
+        False,
+        "configuration",
+    ),
     "disabled": ("disabled", "Answers are switched off right now.", False, "configuration"),
     "misconfigured": (
         "misconfigured",
@@ -132,6 +139,12 @@ _SENTENCES: dict[str, tuple[str, str, bool | None, str | None]] = {
     "option": (
         "misconfigured",
         "The request carries an option Loom does not accept. Fix the named option and ask again.",
+        False,
+        "input",
+    ),
+    "history": (
+        "misconfigured",
+        "The request's history is not valid. Fix what the error names and ask again.",
         False,
         "input",
     ),
@@ -534,7 +547,14 @@ def test_every_raise_names_a_known_reason() -> None:
             raised += 1
             assert _reasons_of(call) <= known, f"{path}:{call.lineno}"
     assert raised > 40
-    access = {"subject_refused", "token_expires_soon", "narrowed", "org_wide", "no_read"}
+    access = {
+        "subject_refused",
+        "token_expires_soon",
+        "narrowed",
+        "org_wide",
+        "no_read",
+        "assistant_audience_unsupported",
+    }
     for path in assistant:
         for call in _calls_of(ast.parse(path.read_text()), "AuthInsufficientError"):
             reasons = _reasons_of(call)
@@ -590,6 +610,9 @@ def test_a_refused_option_is_the_callers_and_another_field_is_not() -> None:
 
     assert reason(["answer_chars"]) == "option_invalid"
     assert reason(["org"]) == ""
+    # A refused earlier message is the history's, as the chat route refuses it.
+    assert reason(["history", 0, "name"]) == "history_invalid"
+    assert reason(["history"]) == "history_invalid"
     # Without the options named, no field reads as one.
     assert outcomes.infer_reason("VALIDATION_FAILED", {"errors": [{"loc": ["answer_chars"]}]}) == ""
     over = {"code": "VALIDATION_FAILED", "errors": [{"loc": ["answer_chars"]}]}

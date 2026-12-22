@@ -395,6 +395,12 @@ of its checked head, so two subjects never share a cursor:
 - `seen/{org}/{code namespace}`: where the catch-up resumes;
 - the checked head, in the code namespace's own state row under the subject's mark.
 
+A cursor's key writes the org with `%` as `%25` and `/` as `%2F` and the code namespace
+as it is (`server/core/state_keys.py`). The first `/` after the prefix ends the org, so a
+key names one repository whichever characters either name holds, and the key of an org
+whose name holds neither character joins the two names as they are
+([rolling upgrades](rolling-upgrades.md), rule 655).
+
 Memories' links keep their cursors under the namespace `memory_code_links` and their
 checked head under `memory_links_checked`; documents' anchors under `code_doc_anchors`
 and `doc_anchors_checked`; vocabulary refs under `ontology_code_refs` and
@@ -515,7 +521,10 @@ reconcile backlog never delays the follow:
   see [resting on decisions](#resting-on-decisions)). A setter asks for its namespace's or
   repository's documents, a page per turn read with sequential consistency, since a
   replica that has the item may not yet have the rules stored before it. An item of a
-  kind the build does not know is left for the build that wrote it.
+  kind the build does not know is left for the build that wrote it. An item's key is
+  `focus/{org}/{kind}/{id}`; a kind and an id hold no `/`, so the org of a key is all
+  that stands between `focus/` and its last two parts, and an org's turn takes only the
+  items whose key is its own.
 
 One worker process runs both legs for the whole deployment: raise
 `LOOM_CODE_DOC_ANCHORS_FOLLOW_CONCURRENCY` when `loom workers status` shows repositories
@@ -528,8 +537,9 @@ Every write of either leg goes through `mark_writes.for_each_claimed_wave` or
 100 and 32 MiB of text for the reconcile) and writes inside the claim, in the order a
 write uses. A document busy under another writer's claim goes to the repository's
 `retry/` cursor and waits for the next pass, which takes it off only once its recheck has
-finished. A re-parse of unchanged text is quiet: it writes only rows whose content
-differs and raises no mark.
+finished. That cursor's key and the gate's (`gate/`) hold the org and the code namespace
+as the follow's cursors do ([passes and cursors](#passes-and-cursors)). A re-parse of
+unchanged text is quiet: it writes only rows whose content differs and raises no mark.
 
 Each repository's last pass is its `doc_anchors_pass` state row (`at`, `outcome`, `gate`,
 `error`, `head`, `checked`, `behind_since`, the counts of what it rechecked, raised,
@@ -915,7 +925,8 @@ delete, bulk delete, move, restore, dedup, dataset approval), `person_only`
 (`draft_decide`, refused to agents and over MCP) and `exempt`. The exempt
 routes are the text's owners and Loom's own rewrites: the source worker and sync
 (`internal:source-sync`, `internal:source-retire`), the repository mirror
-(`internal:repo-documents`), `loom rechunk` and a `reindex` (`internal:rechunk`,
+(`internal:repo-documents`), a live source's schema cards (`internal:live-schema-cards`),
+`loom rechunk` and a `reindex` (`internal:rechunk`,
 `internal:reindex`), the hidden-text recheck (`internal:recheck-hidden`, which publishes
 the live revision's own text again), erasure, retention and namespace deletion, which call
 no write route and are named so the table is the one list of what protection never
@@ -1167,7 +1178,7 @@ under the Postgres memory authority they trail a commit by its publication, whic
 next read corrects. Erasure deletes a draft whole, every version in one statement, for a
 namespace and for a user who wrote, decided or authorized it (`document_drafts.delete`,
 predicate `DRAFT_PERSON`); `loom erasure-re-verify` deletes the versions written before
-a completed erasure's census. A user erasure's `documents.tombstone` also rewrites the
+a completed erasure's census. A user erasure's `document_people.scrub` rewrites the
 documents other people wrote that name the user as `published_by`, `protected_by` or
 `hidden_visible_by` (`PERSON_COLUMNS`, predicate `DOCUMENT_PERSON`): `<erased>` stands
 in for the person on every version, in the Postgres authority's heads and owed rows
@@ -1180,9 +1191,13 @@ rewrite ended (until a read finds the claims free, and at most the claim's 60 se
 and a margin, since a claim is never renewed and one live after that was taken by a write
 that reads the rewritten row), then looks again and rewrites again until a read finds no
 version that names the user. The rewrite counts the versions it rewrites with sequential
-consistency, as the address read does. While a document still names the user after three
-rewrites the step fails: the erasure stops there, runs no later step in that attempt, is
-retried by `erasure_recovery` and ends abandoned after 5 attempts, and the server log
+consistency, as the address read does. The erasure runs the step after the external
+backends and every delete but the removal from a `loom authority migrate` pre-copy, which
+follows the step, and before it records its held documents and counts, and every
+run of the erasure runs it, a resumed one whose checkpoint names it too. While a
+document still names the user after three rewrites the step fails: the erasure's status
+names the step and counts the versions that still name the user, `erasure_recovery`
+retries it, the erasure ends abandoned after 5 attempts, and the server log
 names how many addresses still name the user and their namespaces. A run of the step
 that finds no name waits for no write, a resumed one too: where the run before it
 stopped during a rewrite or the wait after it, and the resume comes within the claim's
@@ -1203,8 +1218,14 @@ and only an admin of the namespace removes the protection. Both predicates read 
 principal column (`actor`, `decided_by` and the `PERSON_COLUMNS`) as the user under any
 of their spellings as a person, as an end user (`human:user:<id>`) and as a service
 account (`names_user`). The census counts a document version that still names the user,
-and `loom erasure-re-verify` rewrites the ones a completed erasure left before its
-census, in the Postgres authority's heads and owed rows first, as the step does.
+and `loom erasure-re-verify` counts the versions, and the Postgres authority's heads and
+owed rows, that name the user from before a completed erasure's census and rewrites
+them, the heads and owed rows first, as the step does. When `loom reconcile` runs a
+completed user erasure again after a Postgres restore, it runs the Postgres side of the
+rewrite alone: `<erased>` stands in for a name set up to the second the erasure
+completed in, in the restored heads and owed rows but those of a held document the
+erasure waits on (one it skipped keeps the name until its release) or that ClickHouse
+still names the user on, and a name set after that second stays.
 
 **What a person reviews.** Every lister reads the effective-open drafts in one
 statement (`document_drafts.open_rows`: no text, oldest first, at most 1,000 a read) for

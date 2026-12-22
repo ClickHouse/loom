@@ -15,6 +15,7 @@ fixtures stand in for, and `REGISTRY_READS`, each with the consistency it is sen
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -29,12 +30,20 @@ from server.auth.reader_identity import ReaderIdentity
 from server.code.app import repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
-from server.core import ch, control_state, grant_cache, idempotency
+from server.core import ch, control_state, grant_cache, idempotency, lease_writes
 from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import include
 from server.erasure.domain.speaker_match import HashedPerson
-from server.erasure.store import census, speaker_code_rows, steps_principals
+from server.erasure.store import (
+    census,
+    hold_waits,
+    speaker_code_rows,
+    steps_living_documents,
+    steps_memory,
+    steps_pg,
+    steps_principals,
+)
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.predicates import CONSENT_PERSON
 from server.erasure.store.speaker_items import Item, decision_item
@@ -47,6 +56,7 @@ from server.knowledge.app import (
     access_explain,
     copy_freshness,
     item_links_write,
+    revocation_purge,
     source_access,
     source_search,
 )
@@ -55,11 +65,16 @@ from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.item_links import ItemRef, Writer
+from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import (
     archive_imports,
+    document_removals,
+    documents,
     held_items,
     ingestions,
     item_links,
+    legal_holds,
+    revocation_queue,
     source_controls,
     source_governance,
     source_retirements,
@@ -72,14 +87,25 @@ from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
 
 # Imported before the unit suite's stand-in replaces the module's function for every read
+# of a namespace's active holds (`_no_legal_holds`).
+from server.knowledge.store.legal_holds import active_count as _active_count
+
+# Imported before the unit suite's stand-in replaces the module's function for every read
 # of copy stamps (`_no_assigned_sources`).
 from server.knowledge.store.source_retirements import switched_in
 from server.live.domain import reduce as live_reduce
 from server.live.store import handles as live_handles
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
-from server.memory.app import decision_people_read, decision_versions_read
+from server.memory.app import (
+    decision_cascade_acts,
+    decision_people_read,
+    decision_purge,
+    decision_versions_read,
+)
 from server.memory.store import MemoryRow, entity_records, history
+from server.memory.store import decision_purge as decision_purge_store
+from server.memory.store import shared as shared_repo
 
 OFF = {"use_query_condition_cache": 0}
 # Kept before the unit suite's stand-in replaces it for every read of withheld sources.
@@ -332,6 +358,24 @@ async def _hold_release_residue(client: _SettingsRecorder) -> None:
     await census.document_residue("acme", "namespace", "docs", keys, ch=client)  # type: ignore[arg-type]
 
 
+async def _held_originals(client: _SettingsRecorder) -> None:
+    """A document purge's hold read: the count of the namespace's active holds, sent and
+    then answered as one hold, and the originals the stored versions of its held
+    documents name. Both statements read at sequential consistency."""
+
+    async def one_hold(org: str, namespace: str, *, ch: Any = None) -> int:
+        await _active_count(org, namespace, ch=ch)
+        return 1
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(legal_holds, "active_count", one_hold)
+        await legal_holds.held_originals("acme", "docs", ["a" * 64], ch=client)  # type: ignore[arg-type]
+    count, originals = (sql for sql, _ in client.sent)
+    assert "count() AS n FROM loom.legal_holds" in count
+    assert "arrayJoin([blob_path, artifact_sha256])" in originals
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+
 async def _org_deletion_count(client: _SettingsRecorder) -> None:
     """The count that closes an org's deletion once it reads zero."""
     record = Deletion(org="acme", stop_from=datetime(2026, 1, 1), d_s=0.0, step=org_delete.COUNT)
@@ -344,6 +388,36 @@ async def _org_deletion_count(client: _SettingsRecorder) -> None:
         patch.setattr(org_delete.store, "save", saved)
         await org_delete._count(org_delete._Pass([record], 60, record.stop_from))
     assert record.step == org_delete.CLOSE
+
+
+async def _catalog_walk(client: _SettingsRecorder) -> None:
+    """The walk of a held namespace's catalog, which a namespace erasure's step and its
+    census read beside a legal hold: one page of one original with no bytes row, so the
+    walk also reads the namespace's holds and the originals the held heads name."""
+    sha = "a" * 64
+
+    async def page(org: str, namespace: str, after: str, limit: int, root: str) -> list[Any]:
+        return [] if after else [steps_pg.CatalogRow(sha, "", False, datetime(2026, 1, 1))]
+
+    async def no_bytes_row(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        client._record(sql, settings)
+        return [{"sha": sha}] if sql == steps_memory._NO_BYTES_ROW else []
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(steps_pg, "catalog_page", page)
+        patch.setattr(client, "query_all", no_bytes_row)
+        walked = [
+            rows
+            async for _, rows in steps_memory.catalog_rows_without_bytes(
+                "acme",
+                ["held"],
+                ch=client,  # type: ignore[arg-type]
+            )
+        ]
+    assert [[row.sha for row in rows] for rows in walked] == [[sha]]
+    assert len(client.sent) == 3  # the bytes rows, the holds, the held heads' originals
 
 
 async def _provisioning_decision(client: _SettingsRecorder) -> None:
@@ -367,7 +441,7 @@ async def _provisioning_decision(client: _SettingsRecorder) -> None:
         patch.setattr(client, "query_all", owners)
         patch.setattr(client, "query_one", one_row)
         patch.setattr(scim_people, "requires_provisioning", lambda: True)
-        patch.setattr(authz, "_remembered", unkept)
+        patch.setattr(authz, "remembered", unkept)
         assert await scim_people.refuses_subject("ada", org="globex", home="acme", issued_at=0)
     assert "loom.sso_links" in client.sent[-1][0]
 
@@ -442,6 +516,23 @@ async def _withheld_sources(client: _SettingsRecorder) -> None:
 
 
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
+_REVOCATION = revocation_queue.Revocation(
+    "acme",
+    "docs",
+    "notes",
+    "s1",
+    "gdrive",
+    ("docs",),
+    "source-id:s1",
+    "",
+    "credential_revoked",
+    datetime(2026, 4, 1, 9, 0, tzinfo=UTC),
+    datetime(2026, 4, 1, 10, 0, tzinfo=UTC),
+)
+# A worker source, whose sync state says whether it read its upstream again.
+_ASSIGNED = KnowledgeSource(
+    "acme", "docs", "notes", "gdrive", "s1", credential_mode="worker", worker_subject="agent:w"
+)
 _SPEC = "a" * 64
 _HANDLE = "lh_t5m2k0_" + "0" * 32
 _REDUCTION = live_reduce.resolve(
@@ -478,8 +569,65 @@ async def _deleted_item_retraction(client: _SettingsRecorder) -> None:
     await item_links_write._retract("acme", "docs", [gone], item_links_write.EVERY_ASSERTER)
 
 
+async def _decision_purge_reads(client: _SettingsRecorder) -> None:
+    """The decision purge's reads: the rows derived from a decision a provider's terms
+    purge, the suggestions it deletes, a group's reads before its deletes (a busy fence
+    stops it there), what its mutations take, and its residue check."""
+    c: Any = client
+    await decision_purge_store.identities_at("acme", "team", ["note:a"], ch=c)
+    await decision_purge_store.suggestion_prints(
+        "acme", "team", ["note:a"], [("agent-x", "u1", "s1", "note:b")], ch=c
+    )
+    await decision_purge_store.mutations_due(
+        "acme", "team", {("agent-x", "u1", "s1", "note:a"): {"m1"}}, ch=c
+    )
+
+    @asynccontextmanager
+    async def busy(names: list[str], **_: Any) -> AsyncIterator[Any]:
+        raise lease_writes.FenceUnavailableError("busy", kind="busy")
+        yield
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(lease_writes, "fenced_many", busy)
+        group = await decision_purge._purge_group(
+            "acme",
+            "team",
+            ("agent-x", "u1", "s1"),
+            ["note:a"],
+            derived=True,
+            vectors="window",
+            due_by=None,
+        )
+    assert group == []
+    await decision_purge_store.residue("acme", "team", ["note:a"], {"note:a": {"m1"}}, ch=c)
+
+
+async def _derived_purge_reads(client: _SettingsRecorder) -> None:
+    """The reads that decide which rows a provider's terms purge with a decision and how:
+    the edges into its key, a derived decision's own terms marks, the edges a wait between
+    decisions is traced along, whether a promoted row is live to be demoted, and whether a
+    derived memory head is live to be tombstoned."""
+    acts = decision_cascade_acts
+    c: Any = client
+    await shared_repo.promotion_heads("acme", "team", ["note:s"], ch=c)
+    head: Any = SimpleNamespace(created_at=datetime(2026, 12, 1, tzinfo=UTC))
+    batch = acts.Batch(
+        "acme", "team", "p1", {"decision:k": head}, {}, lambda ref: True, {}, Counter()
+    )
+    due = datetime(2026, 12, 2, tzinfo=UTC)
+    assert await acts.purge_derived_of(
+        batch, ["decision:k"], cause="rolling_expired", due_by=due, purging=()
+    ) == {"decision:k"}
+    assert await acts._terms_marked(batch, ["decision:e"]) == set()
+    assert await acts._waiting_on(batch, {"decision:e"}, ["decision:k"]) == set()
+    row = ("acme", "team", "agent-x", "-", "-", "note:x")
+    assert await acts._leave_reads(batch, [row], {}, "rolling_expired") == ([row], set())
+
+
 # Each decision funnel, driven against the recording client.
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
+    "decision purge reads": _decision_purge_reads,
+    "derived purge reads": _derived_purge_reads,
     "erasure residue census": lambda c: census.residue_census(
         "acme",
         "user_id",
@@ -517,6 +665,33 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "hold release residue": _hold_release_residue,
+    # The originals a document purge keeps beside a hold, read next to its delete.
+    "purge held originals": _held_originals,
+    "erasure catalog walk": _catalog_walk,
+    "erasure wait rows": lambda c: hold_waits.waiting_addresses(
+        "acme",
+        "00000000-0000-0000-0000-000000000001",
+        [("legal", "doc://held")],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A name rewrite after a completed erasure keeps the held heads this read answers.
+    "held documents naming a user": lambda c: steps_living_documents.held_documents_naming_before(
+        "acme",
+        ["ada"],
+        [("legal", "doc://held")],
+        before=datetime(2026, 1, 1),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # What a re-verify's count of the versions naming a user takes off: those at the
+    # addresses its name rewrite keeps.
+    "named versions at kept addresses": lambda c: steps_living_documents.count_document_people_at(
+        "acme",
+        ["ada"],
+        [("legal", "doc://held")],
+        before=datetime(2026, 1, 1),
+        held={},
+        ch=c,  # type: ignore[arg-type]
+    ),
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     # The grants a widening's confirm hashes.
     "namespace grants": lambda c: direct_roles.namespace_grants("acme", "team"),
@@ -549,6 +724,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         unended=consent.UNENDED,
         ch=c,  # type: ignore[arg-type]
     ),
+    # The consents a person lists, cut to their view, the orgs a deployment-wide credential
+    # list reads them of, and the one a revoke names by its id.
+    "delegation consent listing": lambda c: consent.listing(
+        "acme", persons=["ada"], view=None, limit=10
+    ),
+    "orgs holding a live consent": lambda c: consent.live_orgs(),
+    "delegation consent by id": lambda c: consent.by_id("acme", "c" * 32),
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),
@@ -579,9 +761,79 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["kb/notes.md"],
         ch=c,
     ),
+    "revocation entries": lambda c: revocation_queue.of_sources(
+        "acme",
+        "docs",
+        ["s1"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "revocation pending page": lambda c: revocation_queue.pending_page(("", "", ""), ch=c),  # type: ignore[arg-type]
+    "revocation receipt lookup": lambda c: revocation_queue.receipt_filed(_REVOCATION, ch=c),  # type: ignore[arg-type]
+    # The walk that decides which copies a revocation purge removes, the residue counts
+    # that decide it is done, and the addresses whose read receipts its finish deletes.
+    "revocation copy walk": lambda c: source_store.sync_copies(
+        "acme",
+        "docs",
+        tag="source-id:s1",
+        since=datetime(1970, 1, 1, tzinfo=UTC),
+        live=True,
+        after="",
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "removal state counts": lambda c: document_removals.state_counts(
+        "acme",
+        "docs",
+        cause="credential_revoked",
+        source_name="notes",
+        since=_REVOCATION.learned_at,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "deferring holds": lambda c: document_removals.deferring_holds(
+        "acme",
+        "docs",
+        cause="credential_revoked",
+        source_name="notes",
+        since=_REVOCATION.learned_at,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The heads that keep a namespace document's recalled receipts at a mirror copy's
+    # answered address.
+    "revocation registry heads": lambda c: revocation_purge._answered_alone(
+        "acme", "docs", ["drive/a#s1"]
+    ),
+    # The mode that queues and walks a revocation purge, the sync state that cancels one
+    # or keeps a released copy, and the done entries whose released copies' receipts go.
+    "revocation mode read": lambda c: revocation_purge.rolling_ids([_ASSIGNED]),
+    "revocation read again": lambda c: revocation_purge._read_again_at(_ASSIGNED),
+    "released revocation verdicts": lambda c: revocation_purge.revoked_verdicts(_ASSIGNED, []),
+    "revocation held page": lambda c: revocation_queue.held_page(("", "", ""), ch=c),  # type: ignore[arg-type]
+    "revocation receipt addresses": lambda c: document_removals.source_addresses(
+        "acme",
+        "docs",
+        cause="credential_revoked",
+        source_name="notes",
+        since=_REVOCATION.learned_at,
+        after="",
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The probe that sends a done entry's counts and receipt deletes after a release.
+    "revocation release probe": lambda c: document_removals.changed_since(
+        "acme",
+        ["docs"],
+        cause="credential_revoked",
+        source_name="notes",
+        since=_REVOCATION.learned_at,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "retirement switches": lambda c: switched_in(  # type: ignore[arg-type]
         "acme", ["docs", "wiki"], limit=5, ch=c
     ),
+    # The registry rows a namespace erasure writes retired, on ClickHouse and in the
+    # ClickHouse leg under Postgres.
+    "retired mapped sources": lambda c: source_store.retire_mapped("acme", ["docs"], ch=c),  # type: ignore[arg-type]
+    "retired frozen sources": lambda c: source_store.retire_frozen("acme", ["docs"], ch=c),  # type: ignore[arg-type]
     "removal copy page": lambda c: source_governance.stored_addresses(
         "acme",
         "docs",
@@ -590,7 +842,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         page=500,
         ch=c,  # type: ignore[arg-type]
     ),
-    "restorable copy page": lambda c: source_store.deleted_copies(
+    "restorable copy page": lambda c: source_store.sync_copies(
         "acme",
         "docs",
         tag="source:notes",
@@ -607,6 +859,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "idempotency replay": lambda c: idempotency._stored("key-1"),
+    "turn key marker read": lambda c: idempotency.read_marker(
+        idempotency.Scope(key="key-1", org="acme", subject="alice")
+    ),
     "transcription quota read": lambda c: transcribed_audio.seconds_today(
         "acme",
         "docs",
@@ -670,6 +925,17 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "source document count": lambda c: source_store.count_documents(
         "acme", "docs", "source:notes", ch=c
     ),  # type: ignore[arg-type]
+    "source container counts": lambda c: source_store.container_counts(
+        "acme", "docs", "source:tracker", ch=c
+    ),  # type: ignore[arg-type]
+    "source addresses in containers": lambda c: source_store.addresses_in(
+        "acme",
+        "docs",
+        "source:tracker",
+        ["team-1"],
+        limit=1000,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "keyed revision replay": lambda c: history.revision_by_client_op(_HEAD, "key-1", since=0, ch=c),  # type: ignore[arg-type]
     "live source head": lambda c: live_sources.head("acme", "team", "events", ch=c),  # type: ignore[arg-type]
     "live source count": lambda c: live_sources.count_namespace("acme", "team", ch=c),  # type: ignore[arg-type]
@@ -683,6 +949,26 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "live spec headers": lambda c: live_specs.headers(
+        "acme",
+        [("team", "events", _SPEC)],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The stored schema cards of a live source, which decide the cards a run writes and
+    # retires, and those a remove retires.
+    "live schema card page": lambda c: documents.fields_under(
+        "acme",
+        "team",
+        "live-card:events:",
+        "",
+        500,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The operation row a probe write carries forward.
+    "live operation row": lambda c: live_specs.op_row(
+        "acme", "team", "events", _SPEC, "errors", ch=c
+    ),  # type: ignore[arg-type]
+    # The pending spec a namespace admin reviews before approving it.
+    "live spec keyed rows": lambda c: live_specs.keyed_rows(
         "acme",
         [("team", "events", _SPEC)],
         ch=c,  # type: ignore[arg-type]
@@ -781,6 +1067,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         datetime(2026, 1, 1, tzinfo=UTC),
         ch=c,  # type: ignore[arg-type]
     ),
+    # Of those, the ones whose sync state holds an open removal mark are retracted: the
+    # pass reads the marks, and reads them again under each source's turn lease.
+    "retired sources' removal marks": lambda c: source_store.read_removal_marks(
+        "acme",
+        {("docs", "notes"): "src_1"},
+        ch=c,  # type: ignore[arg-type]
+    ),
     # Whether a source removed in the last day still holds items decides its retraction.
     "retired source's held items": lambda c: item_links.holds_items(
         "acme",
@@ -861,8 +1154,12 @@ async def _page_entry_retirement(client: _SettingsRecorder) -> None:
 REGISTRY_READS: dict[str, tuple[Callable[[_SettingsRecorder], Awaitable[Any]], bool]] = {
     # The repository cap admits or refuses an add on it.
     "repository count": (lambda c: repo_registry.active_count("acme", c), False),
-    # `code.repo.set_access` refuses a removed branch on it, or writes its next version.
-    "row an access change replaces": (lambda c: repo_registry.live_row(_ENTRY, c), True),
+    # `code.repo.set_access` refuses a removed branch on it, or writes its next version;
+    # `code.repo.add_branch` refuses on it, or seals the branch's row from its token.
+    "row an access change replaces and a branch add opens": (
+        lambda c: repo_registry.live_row(_ENTRY, c),
+        True,
+    ),
     # The registrar registers, opens, narrows or widens the namespace's directory row by
     # it, under claims that make the read current
     # (`tests/unit/test_registry_narrow_only.py`).
@@ -934,6 +1231,7 @@ async def test_the_mirror_candidate_stream_keeps_the_condition_cache(
         discovery_sources={("acl-mirror", "s1"): "docs"},
         discovery_reader=None,
         check=admits_none,
+        discovery_keys=lambda: ["anyone"],
         failed=False,
         unread=False,
     )

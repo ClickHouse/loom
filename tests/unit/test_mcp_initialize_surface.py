@@ -446,32 +446,28 @@ def test_initialize_keeps_established_session_id(_mcp_client) -> None:
 
 def test_loom_search_output_schema_declares_all_returned_sections() -> None:
     from server.memory.api.models_loom_search import SearchOutput
-    from tests.unit.loom_op_marks import synthetic_descriptors
 
-    descriptors = synthetic_descriptors("core")
-    loom_search = next(d for d in descriptors if d["name"] == "loom_search")
-    schema = loom_search["outputSchema"]
+    schema = mcp_tools.search_output_schema()
     sections = {"memory", "knowledge", "profile", "conversations"}
     # Strict clients must also accept the optional connected-source section, `applied`,
     # sent only when a request option was served other than as asked, `abstain_code`,
-    # sent only when a page is no longer served, and `set_changed`, sent only on a later
-    # page of a search ordered by date.
-    assert set(schema["properties"]) == sections | {
-        "live",
-        "tracker",
-        "coverage",
+    # sent only when a page is no longer served, `set_changed`, sent only on a later
+    # page of a search ordered by date, `catalog`, sent only when catalogue cards were
+    # searched, `namespaces_unread_count`, sent only when the request names namespaces,
+    # and `audience`, sent only when the read named one.
+    optional = {
         "applied",
         "abstain_code",
         "set_changed",
+        "catalog",
+        "namespaces_unread_count",
+        "audience",
     }
-    assert "applied" not in schema.get("required", [])
-    assert "abstain_code" not in schema.get("required", [])
-    assert "set_changed" not in schema.get("required", [])
+    assert set(schema["properties"]) == sections | {"live", "tracker", "coverage"} | optional
+    # No key is required: a lean answer leaves out its empty sections, and a previous
+    # build's answer has no coverage during a rolling upgrade.
+    assert "required" not in schema
     assert schema["properties"]["live"]["type"] == "object"
-    assert "live" not in schema.get("required", [])
-    # Every answer of this build carries its coverage, but a strict client must still
-    # accept a previous build's answer, which has none during a rolling upgrade.
-    assert "coverage" not in schema.get("required", [])
 
     payload = SearchOutput.model_validate(
         {**{key: {"results": []} for key in sections}, "coverage": SEARCHED}
@@ -907,3 +903,41 @@ def test_a_refused_recall_or_a_plugin_connection_gets_no_section(
     assert seen["ran"] == [] and seen["rows"] == []
     assert _initialize(_recall_world, "sa:bot", **{"X-Loom-Client": "claude-code"}) == "RULES"
     assert seen["ran"] == [] and seen["rows"] == []
+
+
+def test_a_bot_that_must_name_an_audience_gets_no_recall(
+    _recall_world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the handshake of a bot that must name an audience runs the recall: the
+    pack names no audience, so it would be refused 400 `audience_required` and counted
+    in `loom.auth.refusals` on every connect of a bot that did nothing wrong. The same
+    bot on a token bound to an audience gets its recall, read for that audience."""
+    import server.auth.bearer as bearer_mod
+    from server.auth import reach
+    from server.auth.bot_flags import BotFlags
+    from server.observability.metrics import auth_refusal_reason
+    from server.transport import gates
+
+    flags = BotFlags(require_audience=True)
+    seen = _recall_world["seen"]
+    counted: list[str] = []
+    audiences: list[str] = []
+
+    async def verify(token: str) -> AuthInfo:
+        bound = "group:g" if token == "bound" else ""
+        return dataclasses.replace(CALLER, bot_flags=flags, aud_principal=bound)
+
+    async def resolved(base: Any, requested: Any) -> Any:
+        audiences.append(requested.sent)
+        return base
+
+    monkeypatch.setattr(bearer_mod, "authenticate_token", mock.AsyncMock(side_effect=verify))
+    monkeypatch.setattr("server.auth.jwt.authenticate_token", mock.AsyncMock(side_effect=verify))
+    monkeypatch.setattr(
+        gates, "record_auth_refusal", lambda e, **_: counted.append(auth_refusal_reason(e))
+    )
+    monkeypatch.setattr(reach, "_resolved", resolved)
+    assert _initialize(_recall_world, "unbound") == "RULES"
+    assert seen["ran"] == [] and counted == [] and audiences == []
+    assert "Recalled" in _initialize(_recall_world, "bound"), "the control"
+    assert len(seen["ran"]) == 1 and counted == [] and audiences == ["group:g"]

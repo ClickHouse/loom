@@ -127,11 +127,18 @@ CALLS: dict[str, Call] = {
         ORG, sample=3, scope="", scope_params={}, ch=ch
     ),
     "org_sources_page": lambda ch: sources.org_sources_page(ORG, MEMBER, ("", ""), limit=5, ch=ch),
+    "org_sources_page_kinds": lambda ch: sources.org_sources_page(
+        ORG, MEMBER, ("", ""), limit=5, kinds=["slack", "mcp"], ch=ch
+    ),
+    "org_sources_totals": lambda ch: sources.org_sources_totals(ORG, MEMBER, ch=ch),
     "notice_waiting_sources": lambda ch: sources.notice_waiting_sources(
         ORG, sample=3, cutoff="2026-01-02T03:04:05+00:00", scope="", scope_params={}, ch=ch
     ),
     "read_follow_states": lambda ch: sources.read_follow_states(
         ORG, NS, {"chat": SOURCE.source_id}, ch=ch
+    ),
+    "read_removal_marks": lambda ch: sources.read_removal_marks(
+        ORG, {(NS, "docs"): SOURCE.source_id}, ch=ch
     ),
     "sources_changed_since": lambda ch: sources.sources_changed_since(AT, ch=ch),
     "slack_team_ids": lambda ch: sources.slack_team_ids(ORG, NS, ch=ch),
@@ -208,7 +215,11 @@ def _sent(ch: RecordingCH) -> list[Any]:
 def _recorded() -> dict[str, list[Any]]:
     out: dict[str, list[Any]] = {}
     for label, call in CALLS.items():
-        ch = RecordingCH(strict=False).on("count() AS n", [{"n": 0}])
+        ch = (
+            RecordingCH(strict=False)
+            .on("count() AS n", [{"n": 0}])
+            .on("count() AS sources", [{"sources": 0, "failing": 0}])
+        )
         asyncio.run(call(ch))
         out[label] = json.loads(json.dumps(_sent(ch), default=str))
     return out

@@ -391,6 +391,28 @@ Thresholds, legs, judge, rerank, bisect scope and test-signal settings are in th
   namespace borrows the org's standard fit.
 - **The vector leg lags by at most one pass**, and a query-time catch-up embeds items
   changed since the pass within `LOOM_TRACKER_SIMILAR_CATCH_UP_BUDGET_MS`.
+- **A vector leg held for its endpoint is left out.** When the embedding endpoint may
+  not receive the query text the leg embeds ([model endpoint
+  posture](../../architecture/security.md#model-endpoint-posture)), nothing is sent: the
+  leg reads `tracker_unavailable`, `degraded` names `vector_leg_dropped`, and the other
+  legs answer. A duplicate check's `leg_status` gives the reason
+  `model_endpoint_insecure` and its `epistemic` is `degraded`. A held catch-up sends
+  nothing either: the leg keeps the table's answer and `degraded` names
+  `vector_fresh_dropped`. The weekly refit stops at the first held replay and stores
+  nothing, so the stored fit keeps serving.
+- **A duplicate check retries a leg once, and only for a transient failure.** A leg whose
+  read timed out, lost its connection or met an upstream 5xx runs once more inside the
+  op's latency budget; with too little left, `leg_status` says `retry_skipped_budget`. A
+  failure only an operator's change ends is not retried: a Loom error of category
+  `configuration` in the [errors reference](../../reference/errors.md#error-codes), such
+  as `GATEWAY_REQUIRED` or `EGRESS_REFUSED` on the vector leg's embedding, or the
+  embedding provider's refusal of the deployment's key (401) or model (404), which is
+  `PROVIDER_REFUSED`. The leg's row in `leg_status` gives the reason `configuration` (the
+  endpoint hold above keeps `model_endpoint_insecure`) with the error code in its
+  message, and the weekly refit stops at the first such replay with the status `held`
+  and stores nothing. A provider's 403 reads `unavailable`: it is not retried and the
+  refit replays on, since a proxy in front of the provider can answer one text's content
+  with a 403.
 - **A template answers `not_provided` for what a source lacks.** A `tracker.answer`
   template answers `not_provided`, never `empty`, naming each input it decides on that
   the source lacks or fills with a default, such as the file list `prs_touching` reads. A

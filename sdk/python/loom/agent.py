@@ -31,7 +31,9 @@ from loom.conflicts import ConflictsClient
 from loom.context import ContextClient
 from loom.conversations import ConversationsClient
 from loom.cost import CostClient
+from loom.credentials import StoredLogin
 from loom.decision import DecisionClient
+from loom.delegation import DelegationClient
 from loom.deployment import DeploymentClient
 from loom.erasure import ErasureClient
 from loom.facts import FactsClient
@@ -39,6 +41,8 @@ from loom.grants import GrantsClient
 from loom.instance import InstanceClient
 from loom.knowledge import KnowledgeClient
 from loom.learnings import LearningsClient
+from loom.live import LiveClient
+from loom.machine import MachineLogin
 from loom.memory import SENTINEL, MemoryClient
 from loom.namespace import NamespaceClient
 from loom.policy import PolicyClient
@@ -106,12 +110,16 @@ class Agent:
         profile: str | None = None,
         session_protection: SessionProtection | None = None,
         declare_session_protection: bool = False,
+        auth: StoredLogin | MachineLogin | None = None,
+        audience: str | None = None,
     ) -> None:
         """The options are described in docs/reference/python-sdk.md ("Construction").
         `auto_run` (None reads `LOOM_AUTO_RUN`) is off by default because a
         write under a run is scoped to it: a restatement of another scope's
         row is inserted as a `duplicate`, not merged. `consumer` is stamped
-        on every op body that names none; '' stamps nothing."""
+        on every op body that names none; '' stamps nothing. `audience` (None
+        reads `LOOM_AUDIENCE`) names who will read every answer, sent as
+        `X-Loom-Audience` on every call; '' names none."""
         # "" leaves org and namespace to the server (python-sdk.md#identity-defaults).
         self.org = org
         self.namespace = namespace
@@ -148,7 +156,7 @@ class Agent:
             )
         self.auto_run: bool = bool(auto_run)
 
-        base_url, api_key, auth, source = resolve_credential(base_url, api_key, profile)
+        base_url, api_key, auth, source = resolve_credential(base_url, api_key, profile, auth=auth)
 
         self.transport: Transport = Transport(
             base_url=base_url,
@@ -162,6 +170,7 @@ class Agent:
             session_protection=session_protection,
             declare_session_protection=declare_session_protection,
             key_source=source,
+            audience=os.environ.get("LOOM_AUDIENCE", "") if audience is None else audience,
         )
         #: The consumer label as the transport stamps it ('' = none).
         self.consumer: str = self.transport.consumer
@@ -216,6 +225,11 @@ class Agent:
         self.code: CodeClient = CodeClient(self)
         self.tracker: TrackerClient = TrackerClient(self)
         self.context: ContextClient = ContextClient(self)
+        # Tokens that read as a person who approved this bot: a.delegation.token_for.
+        # A bot on several replicas replaces it once with its own shared GrantStore.
+        self.delegation: DelegationClient = DelegationClient(self)
+        # Named live operations: a.live.query(calls=[...]), the answer as the server sent it.
+        self.live: LiveClient = LiveClient(self)
 
     @property
     def ambient_run_id(self) -> str:

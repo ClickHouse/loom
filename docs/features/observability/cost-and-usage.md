@@ -135,8 +135,8 @@ bench by label.
 
 ### By bot, by source and by identity-provider group
 
-- **`bot`** is the bot a call ran as, from the ledger row's `bot` column; a call that
-  ran as no bot reads `''`.
+- **`bot`** is the bot behind a call, by its name, from the ledger row's `bot` column;
+  a call with no bot behind it reads `''`.
 - **`source`** is the registered knowledge source a row books to, the
   `args['source_id']` of its ledger row, and each row also carries `source_name`. A
   source's sync turn writes one `worker.knowledge_source_sync.turn` row (or
@@ -644,7 +644,7 @@ What does move:
 | --------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
 | `LOOM_DEFAULT_DAILY_COST_CAP_USD`             | `1.0`   | per-namespace daily cap when the namespace sets none; 0 = uncapped                                           |
 | `LOOM_BUDGET_SPEND_CACHE_SECONDS`             | `60`    | how long a process answers cost checks from one read of a namespace's caps and spend; 0 reads on every check |
-| `LOOM_BUDGET_SPEND_STALE_SECONDS`             | `600`   | how long that read still answers a fail-open check while the next reads fail                                 |
+| `LOOM_BUDGET_SPEND_STALE_SECONDS`             | `600`   | how long that read still answers a fail-open check or a bot's daily cost quota while reads run or fail       |
 | `LOOM_WORKER_LEDGER_ROWS`                     | `true`  | a `worker.<name>.pass` ledger row per pass that spent or failed                                              |
 | `LOOM_COST_UNIT_PRICE_STORAGE_GIB_MONTH`      | unset   | estimated USD per GiB-month of storage, for `cost.summary`'s `estimated_cost_usd`                            |
 | `LOOM_COST_UNIT_PRICE_INDEX_MEMORY_GIB_MONTH` | unset   | estimated USD per GiB-month of loaded vector index memory                                                    |

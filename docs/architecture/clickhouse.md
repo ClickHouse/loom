@@ -77,9 +77,10 @@ the supervisor lease are in ClickHouse too, so a new Loom pointed at this ClickH
 its Postgres, under the Postgres memory authority), and the document bucket while rows name
 objects in it, gets every feature back. On the filesystem: the code plane's git mirrors
 under `var/code_repos`, a cache of the remotes ClickHouse records that a host without them
-re-clones. The root secret `LOOM_JWT_SECRET`, which seals the signing keys and stored
-credentials, is in the env. Process caches and file locks are listed in [system
-overview](system-overview.md#deployment-topology).
+re-clones. The root secrets are in the env: `LOOM_SEALING_SECRET` (or a key manager's
+`LOOM_SEALING_KMS_KEY`), which seals the signing keys, the audit key and stored
+credentials, and `LOOM_JWT_SECRET`, which signs tokens. Process caches and file locks are
+listed in [system overview](system-overview.md#deployment-topology).
 
 ## Conventions every table follows
 
@@ -2657,11 +2658,13 @@ versions.
   mutations: `memory_versions`, `entity_edge_rows` and `entity_triple_rows` carry
   projections, so the decision purge removes their rows with `ALTER TABLE ... DELETE`,
   listed in `tests/unit/test_clickhouse_mutation_inventory.py`, and never waits for them.
-  It sends a table's mutation only while none of that table runs, and
-  `decision_purge.mutations_behind` tells its caller to defer while a table holds
-  `MUTATIONS_AHEAD_PER_TABLE` (2) unfinished mutations, any writer's. The history's
-  mutation is sent only once no entity table holds a row of the key's ids: until it
-  finishes, the history is what names every id the key held. The decision purge runs its
+  It sends a table's mutation only while none of that table runs, one statement for a
+  group's rows or for those of every writer of a derived purge call (the history's bound
+  by identity and key), binding what one form field holds and leaving the rest to a later
+  call, and `decision_purge.mutations_behind` tells its caller to defer
+  while a table holds `MUTATIONS_AHEAD_PER_TABLE` (2) unfinished mutations, any writer's.
+  A row's history mutation is sent only once no entity table holds a row of its ids:
+  until it finishes, the history is what names every id the key held. The decision purge runs its
   deletes inside the rule-256 fence a forget takes (the namespace's gate and every
   stripe). Under the ClickHouse authority no write of the extractor's namespace lands
   between them. Under Postgres a delivery's send holds no stripe: the purge waits out the
@@ -2992,7 +2995,8 @@ A step whose reads are told apart from the rest of its request runs them under
 `server.core.ch.query_step_tag(<step>)`, which adds the step's name after the request's
 tag and so keeps the operation and the request id first: `namespace.tune <id>
 code.domain_types` for the reads that draft entity types from code, and `facts.traverse
-<id> memory.facts_closure` for a closure's hops.
+<id> memory.facts_closure` for a closure's walk: its hops and the identity reads for the
+names they reach.
 
 ```sql
 -- ClickHouse work per operation over the last hour
@@ -3034,6 +3038,19 @@ it for one block. A statement that hit its deadline is not re-run; only transien
 errors get the one reconnect-retry. A statement that gets no pool slot within
 `LOOM_CH_POOL_WAIT_MS` fails with 503 `OVERLOADED` (`LOOM_CH_POOL_MAXSIZE` slots per
 process).
+
+A caller's own bound can end the wait for a statement before its deadline does: the bound
+of a claim (`leases.holding`, `leases.holding_all`) or of a grant change. The client cannot
+tell whether a `write` or `ddl` statement whose attempt had started reached the server, and
+the server runs one it was sent even when nobody waits for the answer. Such a cut answers
+503 `BACKEND_UNAVAILABLE` with `outcome_unknown: true` (`timeout_cut_a_write`), and so
+does a cut after an attempt that failed: during the reconnect, the retry's wait for its
+slot or an insert's re-describe. Its `retry_after_s` is the statement's bound under that
+claim, the longest the server runs a statement it waits on; a mutation the statement
+queued is applied after that. Three cuts answer `outcome_unknown: false`: at a statement
+of the `read` class, which holds `GRANT` and `REVOKE` too; at a statement still waiting
+for its first pool slot; and at the take of a lease, which releases the key it may have
+written.
 
 The request pool is one of five gates in the client. The pool's share stands in front of it
 for work that fans out wider than the pool. Each of the other three keeps one kind of work
@@ -3364,7 +3381,8 @@ built, tasks spawned inside it included, or sends `ch.decision_settings()` itsel
 funnels that do are the erasure residue census, the speaker erasure's census and its read
 of the copies below the head of a passage gone since the preview, the org deletion's
 residue count, the residue count of a released hold's documents and the whole speaker
-release runner, the directory read of a person's spellings, the revocation
+release runner, a document purge's read of the originals the stored versions of held
+documents name, the directory read of a person's spellings, the revocation
 snapshot and the keyed and outright revocation reads, the grant load, the reads of the
 restricted or closed directory rows of one org and of several, the provisioning decision
 of a cell that requires SCIM provisioning (under the Postgres authority its reads of the

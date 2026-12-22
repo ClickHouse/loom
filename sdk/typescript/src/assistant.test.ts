@@ -8,7 +8,7 @@ import {
   type AssistantTurn,
 } from "./assistant.js";
 import { LoomClient } from "./client.js";
-import { AuthError, BackendUnavailable, LoomError, RateLimited, TimeoutError } from "./errors.js";
+import { AnswerAlreadyStarted, AuthError, BackendUnavailable, LoomError, RateLimited, TimeoutError } from "./errors.js";
 import type { TokenProvider } from "./machine.js";
 import { Transport } from "./transport.js";
 
@@ -131,6 +131,9 @@ describe("loom.assistant.stream", () => {
         coverage: null,
         completion: null,
         ignoredArgs: [],
+        wrappedUp: false,
+        notChecked: [],
+        historyUsed: null,
       },
     });
     expect(out).toHaveLength(3);
@@ -238,6 +241,27 @@ describe("loom.assistant.stream", () => {
     expect(last?.type === "answer" && last.answer.coverage).toEqual(coverage);
   });
 
+  it("reads whether the answer wrapped up and what it did not check", async () => {
+    const stream = sse(chunk("Deploys freeze on Fridays."), {
+      object: "loom.citations",
+      id: "chatcmpl-1",
+      citations: [],
+      wrapped_up: true,
+      not_checked: [
+        { op: "memory.search", label: "Searching memories" },
+        { op: "knowledge.search" },
+        "Searching documents",
+      ],
+    });
+    const { loom } = client(() => new Response(body(stream)));
+    const last = (await collect(loom)).at(-1);
+    expect(last?.type === "answer" && last.answer.wrappedUp).toBe(true);
+    // An entry without a label is skipped.
+    expect(last?.type === "answer" && last.answer.notChecked).toEqual([
+      { op: "memory.search", label: "Searching memories" },
+    ]);
+  });
+
   it("skips a loom event it does not know, so a newer server's event changes nothing", async () => {
     const known = [
       chunk("Seven."),
@@ -318,9 +342,57 @@ describe("loom.assistant.stream", () => {
     const { loom, sent } = client(() => new Response(body(ANSWER)));
     await collect(loom, { namespace: "handbook", question: "q", answerChars: 400 });
     await collect(loom, { namespace: "handbook", question: "q" });
-    const [hinted, plain] = sent.map(({ init }) => JSON.parse(String(init.body)));
+    await collect(loom, { namespace: "handbook", question: "q", answerChars: 400, historyBudgetChars: 5000 });
+    const [hinted, plain, budgeted] = sent.map(({ init }) => JSON.parse(String(init.body)));
     expect(hinted.loom).toEqual({ answer_chars: 400 });
     expect(plain).not.toHaveProperty("loom");
+    expect(budgeted.loom).toEqual({ answer_chars: 400, history_budget_chars: 5000 });
+  });
+
+  it("sends each turn's labels and reads what the answer did with the history", async () => {
+    const used = { object: "loom.citations", id: "chatcmpl-1", history_used: { read: 3, left_out: 2, cut: 1 } };
+    const { loom, sent } = client(() => new Response(body(sse(chunk("Seven."), used))));
+    const history: AssistantTurn[] = [
+      { role: "user", content: "hi", name: "Ada", speaker: "person" },
+      { role: "assistant", content: "Hello.", speaker: "assistant" },
+    ];
+    const last = (await collect(loom, { namespace: "handbook", question: "q", history })).at(-1);
+    expect(last?.type === "answer" && last.answer.historyUsed).toEqual({ read: 3, leftOut: 2, cut: 1 });
+    expect(JSON.parse(String(sent[0].init.body)).messages).toEqual([...history, { role: "user", content: "q" }]);
+  });
+
+  it("sends the turn key in the loom object beside the other options", async () => {
+    const { loom, sent } = client(() => new Response(body(ANSWER)));
+    await collect(loom, { namespace: "handbook", question: "q", turnKey: "chat-42:3" });
+    await collect(loom, { namespace: "handbook", question: "q", turnKey: "chat-42:4", answerChars: 400 });
+    const [keyed, both] = sent.map(({ init }) => JSON.parse(String(init.body)));
+    expect(keyed.loom).toEqual({ turn_key: "chat-42:3" });
+    expect(both.loom).toEqual({ answer_chars: 400, turn_key: "chat-42:4" });
+  });
+
+  it("throws a repeated turn key as AnswerAlreadyStarted naming the run, and never resends it", async () => {
+    const runId = `assistant-${"d".repeat(32)}`;
+    const detail = { code: "ANSWER_ALREADY_STARTED", message: "m", reason: "completed", run_id: runId };
+    const { loom, sent } = client(() => new Response(JSON.stringify({ detail }), { status: 409 }));
+    const err = await collect(loom, { namespace: "handbook", question: "q", turnKey: "chat-42:3" }).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(AnswerAlreadyStarted);
+    expect([(err as AnswerAlreadyStarted).reason, (err as AnswerAlreadyStarted).runId]).toEqual(["completed", runId]);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("reads whether the turn key was checked, absent when the server sends no boolean", async () => {
+    const checkedOf = async (value: unknown) => {
+      const done = { object: "loom.done", id: "chatcmpl-1", completion: { turn_key_checked: value } };
+      const { loom } = client(() => new Response(body(sse(chunk("Seven."), done))));
+      const last = (await collect(loom)).at(-1);
+      return last?.type === "answer" ? last.answer.completion : undefined;
+    };
+    expect((await checkedOf(false))?.turnKeyChecked).toBe(false);
+    expect((await checkedOf(true))?.turnKeyChecked).toBe(true);
+    expect(await checkedOf("yes")).not.toHaveProperty("turnKeyChecked");
+    expect(await checkedOf(undefined)).not.toHaveProperty("turnKeyChecked");
   });
 
   it("reads every display field of a verified citation", async () => {

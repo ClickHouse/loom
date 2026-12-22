@@ -10,6 +10,7 @@ from typing import Any
 
 from server.core.datetimes import naive_utc_now_ms
 from server.live.app.reach import LiveReach
+from server.live.domain.leg_identity import ReachView
 from server.live.domain.model import (
     CredentialMode,
     Engine,
@@ -39,6 +40,7 @@ def registration(
     generation: int = 1,
     active_spec: str = "spec-1",
     check_ok_at: datetime | None = _NOW,
+    owner: str = "",
 ) -> Registration:
     """A registration; its last passing check is now unless `check_ok_at` says when (None:
     none passed)."""
@@ -50,6 +52,7 @@ def registration(
         engine=engine,
         credential_mode=credential_mode,
         generation=generation,
+        owner=owner,
         limits=Limits(
             max_execution_s=max_execution_s,
             max_in_flight=max_in_flight,
@@ -114,24 +117,46 @@ class ScriptedReach(LiveReach):
             return None
         return self.verdicts.get(namespace, self.default)
 
+    async def view(self) -> ReachView | None:
+        return ReachView(
+            mode=self.mode,
+            person=self.person,
+            bot=self.acting_bot,
+            delegation_id=self.delegation_id,
+            audience=self.audience,
+            signed_in=bool(self.signed_in_subject) and self.signed_in_subject == self.person,
+        )
+
 
 def reach(
     *,
     org: str = "acme",
     subject: str = "alice@example.com",
-    headless: bool = False,
+    mode: str = "own",
+    person: str | None = None,
+    acting_bot: str = "",
+    delegation_id: str = "",
     unreadable: bool = False,
     default: bool | None = True,
     reader: str = "",
+    signed_in_subject: str | None = None,
     **verdicts: bool | None,
 ) -> ScriptedReach:
+    """`subject`'s reach, by default their own token as the person `subject` names, whose
+    handle the directory gives as it is spelled; `reader` is whom it reads mirrored
+    documents as, and `signed_in_subject` whose own sign-in session it is, `reader` unless
+    set."""
     return ScriptedReach(
         org=org,
         subject=subject,
         principal=f"p-{subject}",
-        headless=headless,
         unreadable=unreadable,
         reader=reader,
+        signed_in_subject=reader if signed_in_subject is None else signed_in_subject,
+        mode=mode,
+        person=subject if person is None else person,
+        acting_bot=acting_bot,
+        delegation_id=delegation_id,
         verdicts=dict(verdicts),
         default=default,
     )

@@ -136,6 +136,77 @@ def test_a_namespace_scope_pages_each_named_namespace_with_a_bound_the_key_analy
     assert seen == ["a", "b"]
 
 
+def _doc_id(n: int) -> str:
+    return f"00000000-0000-0000-0000-{n:012d}"
+
+
+@pytest.mark.parametrize("in_statement", [True, False])
+def test_the_evidence_read_under_a_filter_by_address_names_no_id_at_an_address_it_keeps(
+    monkeypatch: pytest.MonkeyPatch, in_statement: bool
+) -> None:
+    """A filter that keeps documents by address carries no hash, so it gives the read of
+    the scope's document ids no predicate of its own. The read leaves out every version
+    at an address the filter keeps: in its statement where the kept addresses of the
+    namespace fit one filter's parameters, and otherwise from each page it read, whose
+    last key is the next page's cursor whether the filter keeps it or not. The same
+    address in another namespace is not kept."""
+    from server.erasure.domain.held_scope import DocFilter
+    from server.erasure.store import mutations
+    from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    stored = [
+        ("legal", "doc://a", 1, "2026-01-05"),
+        # Two versions of one kept document, in two partitions: no insert merges them.
+        ("legal", "doc://kept-1", 2, "2025-12-05"),
+        ("legal", "doc://kept-1", 3, "2026-01-05"),
+        ("legal", "doc://kept-2", 4, "2026-01-05"),
+        ("legal", "doc://z", 5, "2026-01-05"),
+        ("open", "doc://kept-1", 6, "2026-01-05"),
+    ]
+    values = ", ".join(
+        f"('o', '{ns}', '{uri}', '{_doc_id(n)}', {n}, '{day} 00:00:00')"
+        for ns, uri, n, day in stored
+    )
+    sent: list[str] = []
+
+    class _Recorded(LocalCH):
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
+            sent.append(sql)
+            return await super().query_all(sql, params, **kw)
+
+    local = _Recorded(
+        ddl("documents"),
+        "INSERT INTO loom.documents (org, namespace, source_uri, doc_id, version, ingested_at) "
+        f"VALUES {values}",
+    )
+    monkeypatch.setattr(settings, "pg_erasure_evidence_page_rows", 2)
+    if not in_statement:
+        monkeypatch.setattr(steps_pg, "HELD_PARAMS", 0)
+    kept = DocFilter(
+        mode="exclude",
+        docs=(("legal", "doc://kept-1"), ("legal", "doc://kept-2")),
+        namespaces=("legal",),
+        by_address=True,
+    )
+
+    async def collect() -> list[tuple[str, str, str]]:
+        read = steps_pg.documents_in_clickhouse("o", ["legal", "open"], None, ch=local)
+        with mutations.doc_filter_scope(kept):
+            return [row async for page in read for row in page]
+
+    assert asyncio.run(collect()) == [
+        ("legal", "doc://a", _doc_id(1)),
+        ("legal", "doc://z", _doc_id(5)),
+        ("open", "doc://kept-1", _doc_id(6)),
+    ]
+    in_legal = [sql for sql in sent if "source_uri NOT IN {kept:Array(String)}" in sql]
+    # In the statement: the two unkept versions fill one page, and a second ends the
+    # namespace. In the process: three pages, the second of kept versions alone.
+    assert (len(in_legal), len(sent)) == ((2, 3) if in_statement else (0, 4))
+
+
 def test_the_erasure_reads_each_named_namespace_once_with_an_idle_limit_for_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

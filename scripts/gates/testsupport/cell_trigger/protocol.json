@@ -57,6 +57,7 @@
     "sensitivity",
     "actor",
     "source_class",
+    "evidence_class",
     "lock_mode",
     "lock_reason",
     "lock_until",
@@ -137,7 +138,8 @@
     "pinned": "uint8_0_or_1_not_bool",
     "char_limit": "nullable_uint32_not_bool",
     "content_sha256": "hex64_fixedstring",
-    "requires_review": "uint8_0_or_1_not_bool"
+    "requires_review": "uint8_0_or_1_not_bool",
+    "evidence_class": "string"
   },
   "sparse_defaults": {
     "status": "active",
@@ -186,7 +188,8 @@
     "client_op_id": "",
     "recheck_at": null,
     "recheck_after_seconds": 0,
-    "requires_review": 0
+    "requires_review": 0,
+    "evidence_class": ""
   },
   "audit_fields": [
     "ts",

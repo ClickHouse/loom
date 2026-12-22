@@ -127,6 +127,7 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
         "SCIM users keyed by a uuid of the email, so no row says which org it belongs to.",
     ),
     "loom.signing_keys": ("deployment", "the deployment's token signing keys."),
+    "loom.audit_keys": ("deployment", "the deployment's audit note signing keys."),
     "loom.storage_authority": ("deployment", "the deployment's memory authority and epoch."),
     "loom.worker_status": ("deployment", "each worker pass's outcome and counts."),
     "loom.namespace_write_keys": (
@@ -380,6 +381,8 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.context_offloads", (("namespace", "text"), ("blob_key", "text"))),
     # The record schemas, with no ClickHouse mirror.
     Batch("loom.record_schemas", (("namespace", "text"), ("name", "text"))),
+    # The record of the legal holds; the org's ClickHouse delete removes the holds.
+    Batch("loom.legal_holds", (("namespace", "text"), ("hold_no", "integer"))),
     # The record heads; a head's field rows go with it (ON DELETE CASCADE).
     Batch(
         "loom.records",

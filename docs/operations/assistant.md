@@ -94,10 +94,55 @@ prompt prefix with `cache_control` and the `bedrock` route with cache points
 inference profile without prompt caching can refuse the cache points, which fails every
 answer with `provider_refused`; run such a model with `LOOM_ASSISTANT_PROMPT_CACHE=false`.
 
+An answer whose next step would take a hard budget (steps, tool calls, tokens, the
+context bound, cost or time) past `LOOM_ASSISTANT_WRAP_UP_SHARE` of its limit (0.8 by
+default, from 0.5 to 0.95, a live setting) is asked once to answer from what it holds,
+and completes as `ok_partial` with the calls it was refused listed as not checked
+([wrap-up](../architecture/assistant.md#wrap-up)). A lower share leaves more of each
+budget for the answer; the budgets themselves still end an answer that does not fit.
+`loom.assistant.wrap_ups` counts wrap-ups by budget, and `loom.assistant.recoverable`
+counts tool calls refused for their arguments, which the model corrects instead of the
+answer failing.
+
+In a namespace with documents, an answer's system block also holds the source catalogue
+and the namespace's guide ([corpus context](../architecture/assistant.md#corpus-context)),
+each within a live setting:
+
+| Setting                        | Default | Bounds       | Past the bound                                                                       |
+| ------------------------------ | ------- | ------------ | ------------------------------------------------------------------------------------ |
+| `LOOM_ASSISTANT_CATALOG_CHARS` | 12,000  | 1,000–64,000 | item descriptions, then item names, then counts and dates, with a line counting them |
+| `LOOM_ASSISTANT_GUIDE_CHARS`   | 8,000   | 0–32,000     | the guide is cut at a line break, with a note; 0 leaves it out                       |
+
+Both bounds count characters, headings and fences included, so a guide bound too small to
+hold the guide's heading and fence also leaves the guide out. A character takes up to 4
+bytes of UTF-8, so at their defaults the two take 20,000 to 80,000 bytes of
+`LOOM_ASSISTANT_MAX_CONTEXT_BYTES` (100,000 bytes). Every model turn sends the system
+block again: a turn's request is checked against `LOOM_ASSISTANT_MAX_TOKENS` and its cost
+reserved against `LOOM_ASSISTANT_ANSWER_CEILING_USD` by its size in bytes, and the input
+the turn was billed for, cache reads included, counts toward the token bound after it. A
+namespace whose catalogue and guide fill their bounds therefore brings an answer of
+several turns to `token_budget` or `cost_ceiling` sooner: raise the context, token and
+cost bounds before these two. Each process keeps a catalogue and a guide it read for 60
+seconds, so an edit of a source's card or of the guide shows in answers within a minute.
+
 Configure the total deadline, model steps, tool count, context, output, token and
 cost bounds in the [configuration reference](../reference/configuration.md).
 The namespace's assistant share and concurrency limit still apply. Real model
 verification spends budget and needs its owner's authorization.
+
+A request that carries a [turn key](../architecture/assistant.md#turn-keys) is refused
+with a 409 while an answer with the same key from the same caller runs, and for
+`LOOM_ASSISTANT_TURN_KEY_WINDOW_S` seconds (default 3600, 60 to 86400, a live setting)
+after it completes. The window is capped at the 24 hour lifetime of an idempotency row.
+`loom.assistant.duplicate_turns` counts the refused repeats by `state`, and
+`loom.assistant.turn_key_unchecked` the answers that ran because the claim store could not
+answer. A steady rate of the second means the lease store or `loom.idempotency` is
+failing its reads, and repeats run as separate answers until it recovers:
+
+```promql
+sum by (state) (increase(loom_assistant_duplicate_turns_total[1h]))
+sum(increase(loom_assistant_turn_key_unchecked_total[10m])) > 0
+```
 
 Helm's `assistant.nativeEnabled: true` sets the server switch. Put provider credentials in
 the existing release Secret and model settings in `env` or `settingsFile`. Compose

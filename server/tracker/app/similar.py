@@ -9,7 +9,7 @@ import logging
 import time
 from typing import Any
 
-from server.core.errors import ValidationError, caller_text
+from server.core.errors import ModelEndpointInsecure, ValidationError, caller_text
 from server.llm import customer, endpoint_posture
 from server.observability import degradations
 from server.settings import settings
@@ -300,7 +300,9 @@ async def _similar_legs(
         except TrackerUnavailable:
             raise
         except customer.HOLDS:
-            raise  # the org's model calls are held: the request answers that, not an outage
+            # the org's model calls are held: the request answers that, not an outage;
+            # `_guarded` answers a call held for its endpoint as the leg's own outage
+            raise
         except Exception as e:
             # The leg's own store or embedder failed: the leg is unavailable and the
             # answer degraded (`_guarded` records it), never a 500 that also leaves the
@@ -317,8 +319,8 @@ async def _similar_legs(
             name, coro, ns=input.namespace, status=status, errors=errors, timings=timings
         )
 
-    # Every leg runs to its end; then a held model call (`customer.HOLDS`) is the
-    # request's answer, rather than a degraded one without the vector leg.
+    # Every leg runs to its end; then a hold `_guarded` let through (`customer.HOLDS`) is
+    # the request's answer, not a degraded one.
     results = await asyncio.gather(
         leg("lexical", lexical()),
         leg("frames", frames()),
@@ -343,13 +345,15 @@ async def _guarded(
     errors: dict[str, BaseException] | None,
     timings: dict[str, int],
 ) -> tuple[str, list[dict[str, Any]]]:
-    """One leg's rows; an unavailable leg is named in `status` (and `errors`) and
-    answers none, so its siblings still serve."""
+    """One leg's rows; an unavailable leg, or one whose model call was held for its
+    endpoint (`ModelEndpointInsecure`, nothing sent), is named in `status` (and `errors`)
+    and answers none, so its siblings still serve."""
     t0 = time.monotonic()
     try:
         return name, await coro
-    except TrackerUnavailable as e:
-        common._unavailable(f"tracker.similar/{name}", ns, e)
+    except (TrackerUnavailable, ModelEndpointInsecure) as e:
+        if isinstance(e, TrackerUnavailable):  # a hold is logged where it is held
+            common._unavailable(f"tracker.similar/{name}", ns, e)
         status[name] = "tracker_unavailable"
         if errors is not None:
             errors[name] = e
@@ -571,6 +575,9 @@ async def _vector_catch_up(src: Any, repo: Any, org: str, ns: str, *, kinds: lis
             closed_days=ei.window_days_by_kind(),
             body_chars=int(settings.tracker_embed_body_chars),
         )
+    except ModelEndpointInsecure as e:  # held unsent, and logged where it is held
+        degradations.partial("tracker", "vector_fresh_dropped", e)
+        return ei.CatchUp(status="tracker_unavailable")
     except Exception as e:  # noqa: BLE001 — the table's answer stands
         degradations.partial("tracker", "vector_fresh_dropped", e)
         logger.info("tracker.similar/vector catch-up on %s failed: %s: %s", ns, type(e).__name__, e)

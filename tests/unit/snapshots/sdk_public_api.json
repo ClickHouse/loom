@@ -15,7 +15,9 @@
     "mentor_brief",
     "profile",
     "session_protection",
-    "declare_session_protection"
+    "declare_session_protection",
+    "auth",
+    "audience"
   ],
   "Agent.methods": {
     "call": [
@@ -113,7 +115,9 @@
     "mentor_brief",
     "profile",
     "session_protection",
-    "declare_session_protection"
+    "declare_session_protection",
+    "auth",
+    "audience"
   ],
   "SyncAgent.__init__": [
     "org",
@@ -132,7 +136,9 @@
     "mentor_brief",
     "profile",
     "session_protection",
-    "declare_session_protection"
+    "declare_session_protection",
+    "auth",
+    "audience"
   ],
   "clients": {
     "account": {
@@ -143,7 +149,9 @@
           "name",
           "role",
           "ttl_days",
-          "saves_to"
+          "saves_to",
+          "toolset",
+          "personal"
         ],
         "default_namespace": [],
         "revoke_token": [
@@ -164,14 +172,25 @@
           "history",
           "namespace",
           "answer_chars",
-          "read_timeout_s"
+          "turn_key",
+          "history_budget_chars",
+          "read_timeout_s",
+          "request_id",
+          "on_behalf_of",
+          "extra_headers"
         ],
         "stream": [
           "question",
           "history",
           "namespace",
           "answer_chars",
-          "read_timeout_s"
+          "turn_key",
+          "history_budget_chars",
+          "read_timeout_s",
+          "request_id",
+          "on_behalf_of",
+          "extra_headers",
+          "progress"
         ]
       }
     },
@@ -825,6 +844,15 @@
             ]
           }
         },
+        "credentials": {
+          "class": "CredentialsOps",
+          "methods": {
+            "list": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "curator": {
           "class": "CuratorOps",
           "methods": {
@@ -875,6 +903,14 @@
               "options"
             ],
             "grant": [
+              "body",
+              "options"
+            ],
+            "list": [
+              "body",
+              "options"
+            ],
+            "revoke": [
               "body",
               "options"
             ]
@@ -1231,6 +1267,10 @@
               "options"
             ],
             "ingest_cancel": [
+              "body",
+              "options"
+            ],
+            "ingest_retry": [
               "body",
               "options"
             ],
@@ -3371,6 +3411,20 @@
         ]
       }
     },
+    "delegation": {
+      "class": "DelegationClient",
+      "methods": {
+        "redeem": [
+          "code",
+          "person"
+        ],
+        "token_for": [
+          "person",
+          "client_state",
+          "refused"
+        ]
+      }
+    },
     "deployment": {
       "class": "DeploymentClient",
       "methods": {
@@ -3787,7 +3841,17 @@
           "turns_cursor",
           "draft",
           "draft_id",
-          "machine_authored"
+          "machine_authored",
+          "fields",
+          "fresh"
+        ],
+        "get_many": [
+          "items",
+          "fields",
+          "reply_chars",
+          "include_hidden",
+          "include_superseded",
+          "fresh"
         ],
         "get_pages": [
           "source_uri",
@@ -3795,7 +3859,9 @@
           "lines",
           "reply_chars",
           "include_hidden",
-          "include_superseded"
+          "include_superseded",
+          "fields",
+          "fresh"
         ],
         "grep": [
           "pattern",
@@ -3973,6 +4039,23 @@
           "approver",
           "approved_sha256",
           "value"
+        ]
+      }
+    },
+    "live": {
+      "class": "LiveClient",
+      "methods": {
+        "query": [
+          "calls",
+          "handle",
+          "offset",
+          "limit",
+          "reduce",
+          "deadline_ms",
+          "handle_ttl_s",
+          "max_age_s",
+          "reply_chars",
+          "format"
         ]
       }
     },
@@ -5304,11 +5387,16 @@
   "loom.__all__": [
     "Agent",
     "AgentTools",
+    "AnswerAlreadyStarted",
     "AssistantAnswer",
     "AssistantCitation",
     "AssistantCompletion",
+    "AssistantHistoryUsed",
+    "AssistantNotChecked",
+    "AssistantProgress",
     "AssistantStep",
     "AssistantText",
+    "AssistantTextRetry",
     "AssistantUsage",
     "AuthInsufficient",
     "AuthInvalid",
@@ -5317,12 +5405,17 @@
     "Capabilities",
     "DEFAULT_RETRY_POLICY",
     "Datapack",
+    "DelegatedToken",
+    "DelegationClient",
+    "DelegationRequired",
     "ErrorCategory",
+    "GrantStore",
     "INVALID_RESPONSE_CODE",
     "IdempotentConflict",
     "LOOM_TOOL_SPECS",
     "Locked",
     "LoomError",
+    "MemoryGrantStore",
     "NETWORK_ERROR_CODE",
     "NotAppliedError",
     "NotFound",

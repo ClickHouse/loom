@@ -1,0 +1,527 @@
+"""A content read's audience (`server.auth.reach`): how it is spelled, when it narrows,
+what each audience reads, how a request resolves it, and the withheld state a request
+shares with its own tasks and with no other request."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Iterable
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.auth import aliases, machines, reach, sharing
+from server.auth.directory import ClassificationUnavailable
+from server.code.domain.index import repos
+from server.code.domain.index.repos import RepoConfig
+from server.core import grant_cache
+from server.core.errors import (
+    AudienceRequestError,
+    AuthInsufficientError,
+    BackendUnavailableError,
+    ValidationError,
+)
+from server.core.grant_cache import GrantMap
+from server.core.principals import EVERYONE, PUBLIC
+from server.identity.app import namespace_classification
+from server.identity.app.directory import IdentityDirectory
+from server.settings import settings
+from tests.unit.code_fixtures import repo_config
+from tests.unit.principals import principal
+
+ORG = "acme"
+
+
+@pytest.mark.parametrize(
+    ("text", "kind", "name", "sent"),
+    [
+        ("", "self", "", ""),
+        ("   ", "self", "", ""),
+        ("everyone", "everyone", "", "everyone"),
+        (" PUBLIC ", "public", "", "public"),
+        ("group:finance", "group", "finance", "group:finance"),
+        ("group:Finance", "group", "finance", "group:finance"),
+        ("user:alice", "user", "alice", "user:alice"),
+        ("user:Alice@Example.com", "user", "alice@example.com", "user:alice@example.com"),
+    ],
+)
+def test_each_spelling_reads_as_its_audience(text: str, kind: str, name: str, sent: str) -> None:
+    audience = reach.parse_audience(text)
+    assert (audience.kind, audience.name, audience.sent) == (kind, name, sent)
+    assert audience.echo() == (sent or None)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "group:",
+        "user:",
+        "agent:x",
+        "*",
+        "user:a@b@c",
+        "group:a b",
+        "user:" + "a" * 250 + "@example.com",
+        "group:" + "a" * 315,
+    ],
+)
+def test_a_spelling_that_names_no_audience_is_refused(text: str) -> None:
+    with pytest.raises(ValidationError) as refused:
+        reach.parse_audience(text)
+    assert refused.value.extra == {"reason": "audience_unresolved", "field": "audience"}
+
+
+def test_the_wire_names_the_resolved_principal_and_the_echo_the_spelling() -> None:
+    audience = reach.Audience("user", name="alice", sent="user:alice@example.com")
+    assert audience.wire() == "user:alice"
+    assert audience.echo() == "user:alice@example.com"
+    assert reach.SELF.wire() == "" and reach.SELF.echo() is None
+    assert reach.Audience("group", name="g").principals() == ("group:g", EVERYONE, PUBLIC)
+    assert reach.Audience("public", sent="public").principals() == (PUBLIC,)
+
+
+_ALICE = reach.Audience("user", name="alice", sent="user:alice")
+
+
+@pytest.mark.parametrize(
+    ("audience", "person", "mode", "narrowed"),
+    [
+        (reach.SELF, "alice", "own", False),
+        (_ALICE, "alice", "own", False),
+        (_ALICE, "alice", "delegated", False),
+        (_ALICE, "alice", "strict", False),
+        (_ALICE, "alice", "attribution", True),
+        (reach.SELF, "alice", "attribution", False),
+        (reach.Audience("user", name="bob", sent="user:bob"), "alice", "own", True),
+        (_ALICE, "", "own", True),
+        (reach.Audience("group", name="g", sent="group:g"), "alice", "own", True),
+        (reach.Audience("everyone", sent="everyone"), "alice", "own", True),
+    ],
+)
+def test_only_an_audience_other_than_the_person_read_as_narrows(
+    audience: reach.Audience, person: str, mode: reach.Mode, narrowed: bool
+) -> None:
+    resolved = reach.Reach(org=ORG, mode=mode, person=person, audience=audience)
+    assert resolved.narrowed is narrowed
+
+
+class _Directory(IdentityDirectory):
+    """The org's directory, with the branches that take their trunk's readers. It
+    subclasses the real directory on purpose, so its org-readable repositories come from
+    the real `org_readable_code_namespaces`, run over the `config_entries` and
+    `restricted_set` the `org` fixture patches; that method reads no instance state."""
+
+    def __init__(self, branches: dict[str, tuple[str, ...]]) -> None:
+        self.branches = branches
+
+    def inheriting_branches(self, org: str, trunks: Iterable[str]) -> dict[str, tuple[str, ...]]:
+        return {trunk: self.branches[trunk] for trunk in trunks if trunk in self.branches}
+
+
+@pytest.fixture
+def org(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The org's tree, groups, grants, aliases and repositories, served without a store:
+    `readable` the configured org-readable entries, `restricted` the namespaces the
+    directory rows restrict (None: the directory cannot be read)."""
+    state: dict[str, Any] = {
+        "tree": sharing.Tree(parent={"col-p": "", "col-p-child": "col-p", "col-k": ""}),
+        "groups": {"alice": ["group:g"]},
+        "grants": {},
+        "spellings": {"alice": ["alice", "alice@example.com"]},
+        "readable": ["repo-open"],
+        "restricted": frozenset(),
+        "directory": _Directory({"repo-open": ("repo-open@release",)}),
+    }
+
+    async def _tree(o: str) -> sharing.Tree:
+        return state["tree"]
+
+    async def _groups(o: str, subject: str) -> list[str]:
+        return state["groups"].get(subject, [])
+
+    async def _map(o: str, subject: str) -> GrantMap:
+        return GrantMap(ranks=state["grants"].get(subject, {}))
+
+    async def _spellings(o: str, handle: str) -> list[str]:
+        return state["spellings"].get(handle, [handle])
+
+    def _entries() -> list[RepoConfig]:
+        return [repo_config(org=ORG, namespace=ns, org_readable=True) for ns in state["readable"]]
+
+    async def _restricted(o: str) -> frozenset[str]:
+        if state["restricted"] is None:
+            raise ClassificationUnavailable("the directory could not be read")
+        return frozenset(state["restricted"])
+
+    monkeypatch.setattr(sharing, "tree", _tree)
+    monkeypatch.setattr(repos, "config_entries", _entries)
+    monkeypatch.setattr(namespace_classification, "restricted_set", _restricted)
+    monkeypatch.setattr(sharing, "groups_of", _groups)
+    monkeypatch.setattr(grant_cache, "grant_map", _map)
+    monkeypatch.setattr(aliases, "verified_spellings", _spellings)
+    monkeypatch.setattr("server.auth.directory.directory", lambda: state["directory"])
+    return state
+
+
+def _reads(audience: str) -> frozenset[str]:
+    return asyncio.run(reach.audience_namespaces(ORG, reach.parse_audience(audience)))
+
+
+def test_public_opens_the_collection_it_names_and_not_its_child(org: dict[str, Any]) -> None:
+    org["grants"] = {PUBLIC: {"col-p": 1}}
+    assert _reads("public") == {"col-p"}
+    assert _reads("group:g") == {"col-p", "repo-open", "repo-open@release"}
+
+
+def test_everyone_reaches_a_child_of_what_it_reads(org: dict[str, Any]) -> None:
+    org["grants"] = {EVERYONE: {"col-p": 1}}
+    assert {"col-p", "col-p-child"} <= _reads("everyone")
+    assert "col-p" not in _reads("public")
+
+
+def test_a_group_reads_its_own_grants_and_never_another_group_s(org: dict[str, Any]) -> None:
+    org["grants"] = {"group:g": {"col-k": 1}, "group:h": {"col-p": 1}}
+    assert "col-k" in _reads("group:g")
+    assert "col-p" not in _reads("group:g")
+
+
+def test_an_ordinary_namespace_never_qualifies_for_a_group(org: dict[str, Any]) -> None:
+    org["grants"] = {"group:g": {"team-notes": 3, "col-k": 1}}
+    assert "team-notes" not in _reads("group:g")
+    assert "col-k" in _reads("group:g")
+
+
+def test_a_person_reads_their_direct_grants_groups_and_open_repositories(
+    org: dict[str, Any],
+) -> None:
+    org["grants"] = {"alice": {"team-notes": 1, "col-gone": 0}, "group:g": {"col-k": 1}}
+    found = _reads("user:alice")
+    assert {"team-notes", "col-k", "repo-open", "repo-open@release"} <= found
+    assert "col-gone" not in found
+
+
+def test_past_the_group_cap_no_group_grant_counts_for_a_person(
+    org: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org["grants"] = {"group:g": {"col-k": 1}}
+    org["groups"] = {"alice": ["group:g", "group:h"]}
+    monkeypatch.setattr(settings, "knowledge_identity_max_groups_per_reader", 1)
+    assert "col-k" not in _reads("user:alice")
+    monkeypatch.setattr(settings, "knowledge_identity_max_groups_per_reader", 2)
+    assert "col-k" in _reads("user:alice")
+
+
+def test_an_inheriting_branch_is_read_with_its_trunk(org: dict[str, Any]) -> None:
+    org["readable"] = []
+    org["directory"] = _Directory({"repo-trunk": ("repo-trunk@release",)})
+    org["grants"] = {"alice": {"repo-trunk": 1}}
+    assert {"repo-trunk", "repo-trunk@release"} <= _reads("user:alice")
+    assert "repo-trunk@release" not in _reads("group:g")
+
+
+def test_an_org_readable_entry_its_directory_row_restricts_reaches_only_a_direct_grant(
+    org: dict[str, Any],
+) -> None:
+    """The gate asks the directory row before the entry's flag, so no audience reads a
+    repository the row restricts, nor its branches, but a person with a grant on it."""
+    org["restricted"] = {"repo-open"}
+    for audience in ("everyone", "group:g", "user:alice"):
+        assert not {"repo-open", "repo-open@release"} & _reads(audience), audience
+    org["grants"] = {"alice": {"repo-open": 1}}
+    assert "repo-open" in _reads("user:alice")
+
+
+def test_an_unreadable_directory_refuses_every_audience_that_reads_repositories(
+    org: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each refusal carries its own reason, is retryable and is counted as `unreadable`,
+    so neither a client nor an operator takes it for a store outage."""
+    from server.observability import metrics
+
+    ticks: list[str] = []
+    monkeypatch.setattr(metrics, "record_read_audience", ticks.append)
+    org["restricted"] = None
+    for audience in ("everyone", "group:g", "user:alice"):
+        with pytest.raises(BackendUnavailableError) as refused:
+            _reads(audience)
+        detail = refused.value.to_detail()
+        assert (detail["reason"], detail["retryable"]) == ("audience_directory_unread", True)
+    assert ticks == ["unreadable"] * 3
+    assert _reads("public") == set(), "the public principal reads no repository"
+
+
+# ── resolve ───────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def members(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    state: dict[str, Any] = {"groups": {"group:g"}, "owners": {"bob": "bob"}, "fleet": True}
+
+    async def _groups(o: str) -> set[str]:
+        if isinstance(state["groups"], Exception):
+            raise state["groups"]
+        return state["groups"]
+
+    async def _owner(o: str, name: str) -> str | None:
+        return state["owners"].get(name)
+
+    async def _canonical(o: str, subject: str) -> str:
+        return subject.split("@")[0]
+
+    async def _fleet(migration: int) -> bool:
+        assert migration == reach.AUDIENCE_MIGRATION
+        return bool(state["fleet"])
+
+    monkeypatch.setattr(sharing, "groups_with_members", _groups)
+    monkeypatch.setattr(aliases, "verified_owner", _owner)
+    monkeypatch.setattr(aliases, "canonical_subject", _canonical)
+    monkeypatch.setattr(machines, "fleet_at_cached", _fleet)
+    return state
+
+
+def _resolve(
+    field: str | None = None, header: str | None = None, *, content: bool = True, **token: Any
+) -> reach.Reach:
+    auth = principal("viewer", **token)
+    return asyncio.run(reach.resolve(auth, ORG, field=field, header=header, content=content))
+
+
+def test_a_field_and_a_header_naming_two_audiences_conflict(members: dict[str, Any]) -> None:
+    with pytest.raises(AudienceRequestError) as refused:
+        _resolve("group:g", "everyone")
+    assert refused.value.status_code == 400
+    assert refused.value.extra["reason"] == "audience_conflict"
+    assert _resolve("group:G", "group:g").audience.wire() == "group:g"
+
+
+def test_a_bound_token_reads_only_for_its_audience(members: dict[str, Any]) -> None:
+    with pytest.raises(AuthInsufficientError) as refused:
+        _resolve("everyone", aud_principal="group:g")
+    assert refused.value.extra["reason"] == "audience_bound"
+    assert _resolve(aud_principal="group:g").audience.sent == "group:g"
+    assert _resolve("group:g", aud_principal="group:g").narrowed
+
+
+def test_an_unknown_group_and_an_unreadable_membership_answer_alike(
+    members: dict[str, Any],
+) -> None:
+    with pytest.raises(ValidationError) as unknown:
+        _resolve("group:nobody")
+    members["groups"] = RuntimeError("membership store down")
+    with pytest.raises(ValidationError) as unread:
+        _resolve("group:g")
+    assert unknown.value.to_detail() == unread.value.to_detail()
+    assert unknown.value.extra["reason"] == "audience_unresolved"
+
+
+def test_a_person_audience_names_the_login_handle(members: dict[str, Any]) -> None:
+    resolved = _resolve("user:bob", subject="bob@example.com", service_account=False)
+    assert resolved.audience.wire() == "user:bob"
+    assert resolved.person == "bob" and not resolved.narrowed
+    with pytest.raises(ValidationError):
+        _resolve("user:nobody")
+
+
+@pytest.mark.parametrize("service_account", [True, False])
+def test_only_a_request_that_reads_within_the_person_is_not_narrowed_by_them(
+    members: dict[str, Any], service_account: bool
+) -> None:
+    """A delegation and a strict trusted caller acting for a person read within that
+    person's live grants, so `user:<them>` narrows neither. A trusted caller acting for
+    them by attribution reads under its own token's roles, so their audience narrows it
+    as any other does. Each names the person, whatever the bot's token."""
+    from server.auth.bot_flags import BotFlags
+
+    person = {"subject": "bob@example.com", "service_account": False}
+    delegated = _resolve("user:bob", act="sa:helper", **person)
+    assert (delegated.mode, delegated.person, delegated.narrowed) == ("delegated", "bob", False)
+    for flags, narrowed in [(BotFlags(acting_for="strict"), False), (BotFlags(), True)]:
+        acting = _resolve(
+            "user:bob",
+            subject="bob@example.com",
+            service_account=service_account,
+            impersonated_by="sa:gateway",
+            bot_flags=flags,
+        )
+        assert (acting.mode, acting.bot, acting.person) == (flags.acting_for, "gateway", "bob")
+        assert acting.narrowed is narrowed
+        assert _resolve(
+            "group:g",
+            subject="bob@example.com",
+            service_account=service_account,
+            impersonated_by="sa:gateway",
+            bot_flags=flags,
+        ).narrowed
+
+
+def test_the_ledger_records_an_audience_once_every_process_reads_it(
+    members: dict[str, Any],
+) -> None:
+    """A user erasure of an earlier build matches a person audience under the one
+    spelling it is given, so a reach records its audience only once the fleet runs the
+    audience gate."""
+    from server.observability import ledger
+
+    for fleet in (False, True):
+        members["fleet"] = fleet
+        resolved = _resolve("user:bob", subject="ann", service_account=False, act="sa:helper")
+        assert resolved.recorded is fleet
+        with reach.bound(resolved):
+            turn = ledger.turn_identity()
+        assert (turn.bot, turn.audience) == ("helper", "user:bob" if fleet else "")
+
+
+def test_an_op_that_answers_no_content_reads_for_the_caller(members: dict[str, Any]) -> None:
+    assert _resolve("group:nobody", content=False).audience is reach.SELF
+    assert _resolve().audience is reach.SELF
+
+
+@pytest.mark.parametrize("audience", ["group:g", "group:nobody", "user:bob", "user:nobody"])
+def test_a_token_of_another_org_learns_nothing_of_its_groups_or_people(
+    monkeypatch: pytest.MonkeyPatch, members: dict[str, Any], audience: str
+) -> None:
+    """The op gate reads no group or person of an org the token may not act in: it
+    reads for the caller alone, whether the name exists there or not, and the
+    authorization that follows refuses the org. A token of the org reads them."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    reads: list[str] = []
+
+    async def _groups(o: str) -> set[str]:
+        reads.append(o)
+        return {"group:g"}
+
+    async def _owner(o: str, name: str) -> str | None:
+        reads.append(o)
+        return "bob" if name == "bob" else None
+
+    monkeypatch.setattr(sharing, "groups_with_members", _groups)
+    monkeypatch.setattr(aliases, "verified_owner", _owner)
+    payload = SimpleNamespace(org=ORG, audience=audience)
+
+    def _audience(org: str) -> reach.Reach:
+        caller = principal("viewer", org=org)
+        op = OPERATIONS_BY_NAME["search.query"]
+        return asyncio.run(gates.audience(op, caller, payload, None, transport="http"))
+
+    resolved = _audience("other")
+    assert resolved.audience is reach.SELF and resolved.org == ORG and not reads
+    try:
+        _audience(ORG)
+    except ValidationError:
+        pass
+    assert reads == [ORG]
+
+
+# ── the withheld state ────────────────────────────────────────────────────
+
+
+def _group() -> reach.Reach:
+    return reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
+
+
+def test_a_note_makes_the_request_s_cut_true() -> None:
+    assert not reach.audience_cut()
+    with reach.bound(_group()):
+        assert not reach.audience_cut()
+        reach.note_withheld("col-k")
+        assert reach.audience_cut() and reach.withheld_namespaces() == {"col-k"}
+    with reach.bound(_group()):
+        reach.note_unlisted()
+        assert reach.audience_cut() and not reach.withheld_namespaces()
+    assert reach.current() is None and not reach.audience_cut()
+
+
+def test_two_requests_never_share_a_cut_and_a_request_s_tasks_do() -> None:
+    async def request(note: bool) -> bool:
+        with reach.bound(_group()):
+
+            async def child() -> None:
+                if note:
+                    reach.note_withheld("col-k")
+
+            await asyncio.gather(child(), asyncio.sleep(0))
+            await asyncio.sleep(0)
+            return reach.audience_cut()
+
+    async def both() -> list[bool]:
+        return list(await asyncio.gather(request(True), request(False)))
+
+    assert asyncio.run(both()) == [True, False]
+
+
+def test_a_shared_read_s_failure_is_retrieved_once_its_awaiter_was_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The request's audience read runs on when its only awaiter is cancelled; when it
+    then fails, the loop has no unretrieved failure to report."""
+    import gc
+
+    release = asyncio.Event()
+    reported: list[dict[str, Any]] = []
+
+    async def _namespaces(org: str, audience: reach.Audience) -> frozenset[str]:
+        await release.wait()
+        raise RuntimeError("grant maps down")
+
+    monkeypatch.setattr(reach, "_namespaces", _namespaces)
+
+    async def request() -> None:
+        asyncio.get_running_loop().set_exception_handler(
+            lambda _, context: reported.append(context)
+        )
+        group = _group()
+        with reach.bound(group):
+            waiter = asyncio.ensure_future(reach.audience_namespaces(ORG, group.audience))
+            await asyncio.sleep(0)
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+        release.set()
+        for _ in range(3):
+            await asyncio.sleep(0)
+
+    asyncio.run(request())
+    gc.collect()
+    assert reported == []
+
+
+def test_a_request_names_each_spelling_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every check of a request that asks reads one login handle per spelling; another
+    request, another org and no request read again, and a failed read raises each time
+    it is asked."""
+    asked: list[tuple[str, str]] = []
+
+    async def canonical_subject(org: str, subject: str, **kw: Any) -> str:
+        asked.append((org, subject))
+        await asyncio.sleep(0)
+        if subject == "down@example.com":
+            raise ConnectionError("directory")
+        return "alice"
+
+    monkeypatch.setattr(aliases, "canonical_subject", canonical_subject)
+    email = "alice@example.com"
+
+    async def requests() -> None:
+        with reach.bound(reach.Reach(org=ORG)):
+            both = await asyncio.gather(
+                reach.login_handle(ORG, email), reach.login_handle(ORG, email)
+            )
+            assert both == ["alice", "alice"] and await reach.login_handle(ORG, email) == "alice"
+            await reach.login_handle("other", email)
+            for _ in range(2):
+                with pytest.raises(ConnectionError):
+                    await reach.login_handle(ORG, "down@example.com")
+        with reach.bound(reach.Reach(org=ORG)):
+            await reach.login_handle(ORG, email)
+        await reach.login_handle(ORG, email)
+
+    asyncio.run(requests())
+    assert asked == [
+        (ORG, email),
+        ("other", email),
+        (ORG, "down@example.com"),
+        (ORG, email),
+        (ORG, email),
+    ]

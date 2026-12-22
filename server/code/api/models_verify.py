@@ -6,19 +6,20 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from server.code.api.models_common import _CodeIdentity, _PrPostImage
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 # ============================================================
 # code.verify (claim -> verdict with evidence)
 # ============================================================
 
 
-class CodeVerifyInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeVerifyInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     """Verify one closed-form claim against the index and return a
     three-valued verdict. The epistemic rule: the call graph and chunk store
     are FLOORS (name-matched edges, incomplete chunking, no dynamic
@@ -47,7 +48,7 @@ class CodeVerifyInput(_CodeIdentity, ReplyChars, PerItemInput):
     depth: int = Field(default=4, ge=1, le=6)
 
 
-class CodeVerifyOutput(BaseModel):
+class CodeVerifyOutput(AudienceEcho):
     # A subject or object that resolves no symbol is a RESOURCE_NOT_FOUND refusal, not a
     # verdict; its detail carries `role` (subject | object) and `did_you_mean`, up to 5
     # of code.symbol's near misses {qualified_name, path, kind, tier, start_line, end_line}.
@@ -98,7 +99,9 @@ class CodeVerifyOutput(BaseModel):
 # ============================================================
 
 
-class CodeVerifyCitationsInput(_CodeIdentity, _PrPostImage, ReplyChars, PerItemInput):
+class CodeVerifyCitationsInput(
+    _CodeIdentity, _PrPostImage, ReplyResume, PerItemInput, AudienceInput
+):
     """Every citation a draft carries, resolved against the index before
     the draft is posted somewhere public and irreversible. Citations are
     extracted by shape, never by a model: `path:line`, `path:start-end`,
@@ -147,7 +150,7 @@ class CodeVerifyCitationsInput(_CodeIdentity, _PrPostImage, ReplyChars, PerItemI
     limit: int = Field(default=200, ge=1, le=500)
 
 
-class CodeVerifyCitationsOutput(BaseModel):
+class CodeVerifyCitationsOutput(AudienceEcho):
     # all_resolved | has_unresolved | has_stale | no_citations. Unresolved
     # outranks stale; `ambiguous` counts as resolved (the name exists).
     verdict: str
@@ -198,7 +201,7 @@ class CodeVerifyCitationsOutput(BaseModel):
 # ============================================================
 
 
-class CodePathGuardsInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodePathGuardsInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     """The conditions that stand on the call path from `from_symbol` to
     `to_symbol`: the verify(reaches) chain, and for each hop the guards the
     call site sits under inside its caller — `if`/`else`/`switch`-case/
@@ -221,7 +224,7 @@ class CodePathGuardsInput(_CodeIdentity, ReplyChars, PerItemInput):
     depth: int = Field(default=4, ge=1, le=4)
 
 
-class CodePathGuardsOutput(BaseModel):
+class CodePathGuardsOutput(AudienceEcho):
     #   guarded_by      a guard on some hop names `mentions`
     #   no_guard_named  the path was found, no guard on it names `mentions`
     #   path_found      the path was found and `mentions` was empty (listing)

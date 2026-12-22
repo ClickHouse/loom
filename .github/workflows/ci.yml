@@ -406,7 +406,7 @@ jobs:
           done
           uvx --python "$PYTHON_VERSION" --from "$coverage_package" coverage lcov -o "$RUNNER_TEMP/python.lcov"
       - name: Report Python changed-line coverage
-        uses: ClickHouse/loom/.github/actions/patch-coverage@f6618b4849338300e5ffdb3399c812afb8294b18
+        uses: ClickHouse/loom/.github/actions/patch-coverage@d199c4acf23646226084260641f0270d31909ab8
         with:
           component: Python server and SDK
           report: ${{ runner.temp }}/python.lcov
@@ -617,6 +617,7 @@ jobs:
           set -euo pipefail
           chart=deploy/helm/loom
           secret=$(openssl rand -hex 32)
+          sealing=$(openssl rand -hex 32)
           # Every optional object on, so each template renders at least once.
           on=(--set analyticsExport.enabled=true --set analyticsExport.bucket=ci --set analyticsExport.nameKeySecret.name=ci)
           extractor=(--set extractor.enabled=true --set secrets.extractorToken="$(openssl rand -hex 24)")
@@ -636,6 +637,8 @@ jobs:
           # alone; the Postgres cell's on all three.
           for overlays in values-eks.yaml values-kind.yaml "values-eks.yaml values-clickhouse-cloud.yaml" "values-eks.yaml values-clickhouse-cloud.yaml values-cell.yaml" "values-eks.yaml values-cell.yaml" "values-eks.yaml values-clickhouse-cloud.yaml values-cell.yaml values-cell-postgres.yaml"; do
             args=(--set secrets.jwtSecret="$secret")
+            # The EKS overlay names an existing Secret, which holds the sealing root instead.
+            [[ $overlays == *values-eks.yaml* ]] || args+=(--set secrets.sealingSecret="$sealing")
             for overlay in $overlays; do args+=(-f "$chart/$overlay"); done
             # A publish runs every web pod twice over, which the Postgres cell's connection
             # budget holds at 131 pods with the analytics export on, not its 211.
@@ -653,7 +656,7 @@ jobs:
           # exits non-zero, so the output is taken first and read after.
           refused() {
             local want=$1; shift
-            if out=$(helm template loom "$chart" -f "$chart/values-kind.yaml" --set secrets.jwtSecret="$secret" "$@" 2>&1); then
+            if out=$(helm template loom "$chart" -f "$chart/values-kind.yaml" --set secrets.jwtSecret="$secret" --set secrets.sealingSecret="$sealing" "$@" 2>&1); then
               echo "the chart accepted $*"; exit 1
             fi
             grep -qF "$want" <<<"$out" || { echo "unexpected refusal for $*: $out"; exit 1; }
@@ -698,7 +701,7 @@ jobs:
           # An existing claim needs its name.
           refused "cache.volume existingClaim needs cache.existingClaim" --set cache.volume=existingClaim
           # A workers existing claim needs no claim size: the template it replaces is not rendered.
-          render() { helm template loom "$chart" -f "$chart/values-kind.yaml" --set secrets.jwtSecret="$secret" "$@"; }
+          render() { helm template loom "$chart" -f "$chart/values-kind.yaml" --set secrets.jwtSecret="$secret" --set secrets.sealingSecret="$sealing" "$@"; }
           count() { grep -c -e "$1" <<<"$2" || true; }
           render --set workers.enabled=true --set workers.claim.size= --set workers.claim.existingClaim=ci-workers >/dev/null || { echo "a workers existing claim still requires claim.size"; exit 1; }
           # A ReadWriteOnce claim serves one pod: the server's three replicas, an autoscaled
@@ -796,7 +799,8 @@ jobs:
           echo "an existing claim renders as expected"
           # A value `--set` types as a number is compared in its string form. A digits-only
           # Secret name is a legal name, and trustedProxies is a string; neither aborts the render.
-          if ! render --set secrets.existingSecret=12345 >/dev/null 2>"$RUNNER_TEMP/render.err"; then
+          # The sealing root lives in the existing Secret, so the render sets none.
+          if ! render --set secrets.existingSecret=12345 --set secrets.sealingSecret= >/dev/null 2>"$RUNNER_TEMP/render.err"; then
             echo "a numeric secrets.existingSecret does not render: $(cat "$RUNNER_TEMP/render.err")"; exit 1
           fi
           if ! out=$(render --set ingress.enabled=true --set trustedProxies=10 2>&1); then
@@ -812,6 +816,10 @@ jobs:
       # A Secret name `--set` types as a number reaches Kubernetes as a string, and `0` is a name.
       - name: Secret name
         run: python3 -m scripts.gates.helm_secret_name
+      # The sealing root reaches the release and hook Secrets, is guarded on every other route,
+      # rolls the pods, and the reseal Job retries exit 2 and ends on exit 3.
+      - name: sealing
+        run: python3 -m scripts.gates.helm_sealing
       # What the extractor's pods can be reached by and reach, read off the render.
       - name: extractor isolation
         run: python3 scripts/gates/helm_extractor_isolation.py
@@ -949,7 +957,7 @@ jobs:
       - name: Collect dashboard unit coverage
         run: npm run test -- --coverage --testTimeout=10000
       - name: Report dashboard changed-line coverage
-        uses: ClickHouse/loom/.github/actions/patch-coverage@f6618b4849338300e5ffdb3399c812afb8294b18
+        uses: ClickHouse/loom/.github/actions/patch-coverage@d199c4acf23646226084260641f0270d31909ab8
         with:
           component: Dashboard
           working-directory: frontend
@@ -1026,6 +1034,7 @@ jobs:
       LOOM_CH_SECURE: "false"
       LOOM_AUTH_REQUIRED: "false"
       LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_SEALING_SECRET: ci-only-sealing-root-0123456789abcdef
       # The caller the acting-for cases send `X-Loom-On-Behalf-Of` as, as the development
       # server trusts it (tests/integration/test_whoami.py).
       LOOM_TRUSTED_CALLERS: gateway
@@ -1050,6 +1059,9 @@ jobs:
       LOOM_MEMORY_WEBHOOK_ALLOW_HTTP: "true"
       LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS: "127.0.0.1"
       LOOM_MEMORY_WEBHOOK_REFRESH_SECONDS: "1"
+      # The read parity test registers a live source on this job's ClickHouse, on the
+      # loopback address (tests/integration/test_read_op_parity.py).
+      LOOM_LIVE_PRIVATE_HOSTS: "127.0.0.1"
       # A pure web replica: tests that exercise a worker call its `run_pass`
       # in-process against their own namespace. A live supervisor's workers
       # have no namespace filter and would drain those tests' rows.
@@ -1328,9 +1340,11 @@ jobs:
           tests/integration/test_assistant_history.py
           tests/integration/test_assistant_refusals.py
           tests/integration/test_assistant_options.py
+          tests/integration/test_assistant_turn_keys.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
+          tests/integration/test_token_toolset.py
           tests/integration/_sdk_handoff_ci.py
           tests/integration/test_onboard_tenant.py
           tests/integration/test_session_briefs.py
@@ -1452,6 +1466,7 @@ jobs:
       LOOM_CH_SECURE: "false"
       LOOM_AUTH_REQUIRED: "false"
       LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_SEALING_SECRET: ci-only-sealing-root-0123456789abcdef
       LOOM_TRUSTED_CALLERS: gateway
       LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
       LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS: "2"
@@ -1463,6 +1478,7 @@ jobs:
       LOOM_MEMORY_WEBHOOK_ALLOW_HTTP: "true"
       LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS: "127.0.0.1"
       LOOM_MEMORY_WEBHOOK_REFRESH_SECONDS: "1"
+      LOOM_LIVE_PRIVATE_HOSTS: "127.0.0.1"
       LOOM_BACKGROUND_WORKERS: "off"
       LOOM_INSTANCE_LABEL: "ci:integration"
       LOOM_CODE_ORG: ci
@@ -1606,6 +1622,7 @@ jobs:
       LOOM_CH_SECURE: "false"
       LOOM_AUTH_REQUIRED: "false"
       LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_SEALING_SECRET: ci-only-sealing-root-0123456789abcdef
       LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
       LOOM_BASE_URL: http://localhost:7777
       LOOM_EMBEDDING_MODEL: fake-ngram-1024
@@ -1682,32 +1699,7 @@ jobs:
         env:
           PG_MAJOR: ${{ matrix.postgres }}
           PROFILE: ${{ matrix.profile }}
-          PG_REPACK_VERSION: 1.5.3-3
-        run: |
-          set -euo pipefail
-          keys=/usr/share/postgresql-common/pgdg
-          sudo install -d "$keys"
-          # The PGDG signing key, fingerprint B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8, pinned by hash.
-          sudo curl -fsSL -o "$keys/apt.postgresql.org.asc" https://www.postgresql.org/media/keys/ACCC4CF8.asc
-          echo "0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76  $keys/apt.postgresql.org.asc" | sha256sum -c -
-          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
-          echo "deb [signed-by=$keys/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $codename-pgdg main" \
-            | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
-          echo "deb [signed-by=$keys/apt.postgresql.org.asc] https://apt-archive.postgresql.org/pub/repos/apt $codename-pgdg-archive main" \
-            | sudo tee /etc/apt/sources.list.d/pgdg-archive.list >/dev/null
-          sudo apt-get update -q
-          if [ "$PROFILE" = storage ]; then
-            sudo apt-get install -y -q --no-install-recommends "postgresql-client-$PG_MAJOR"
-            echo "/usr/lib/postgresql/$PG_MAJOR/bin" >> "$GITHUB_PATH"
-          fi
-          sudo apt-get install -y -q --no-install-recommends libpq5
-          release=$(. /etc/os-release && echo "$VERSION_ID")
-          repack=$(mktemp -d)
-          (cd "$repack" \
-            && apt-get download "postgresql-$PG_MAJOR-repack=$PG_REPACK_VERSION.pgdg$release+1" \
-            && dpkg-deb -x ./*.deb .)
-          sudo install -m 0755 "$repack/usr/lib/postgresql/$PG_MAJOR/bin/pg_repack" /usr/local/bin/pg_repack
-          pg_repack --version
+        run: bash dev/ci_pg_repack.sh client
       - name: Create the router directory's database
         run: docker exec loom-pg psql -U loom -d loom -qc "CREATE DATABASE loom_router"
       - name: Start Postgres with pg_clickhouse
@@ -1780,6 +1772,7 @@ jobs:
           tests/integration/test_auth_attempts_pg.py
           tests/integration/test_oauth_signin_state_pg.py
           tests/integration/test_signing_keys_pg.py
+          tests/integration/test_audit_keys_pg.py
           tests/integration/test_service_accounts_pg.py
           tests/integration/test_bot_flags.py
           tests/integration/test_namespace_invites_pg.py
@@ -1794,6 +1787,7 @@ jobs:
           tests/integration/test_revocation_deltas_pg.py
           tests/integration/test_upstream_draw_fleet.py
           tests/integration/test_broker_fleet.py
+          tests/integration/test_live_postgres.py
           tests/integration/test_audit_verifier.py
           tests/integration/test_bench_drain_rate.py
           tests/integration/test_pg_lanes.py
@@ -2035,6 +2029,7 @@ jobs:
           tests/integration/test_conversation_saved_messages_live_ch.py
           tests/integration/test_conversation_unsave_message_live_ch.py
           tests/integration/test_knowledge_source_lists_pg.py
+          tests/integration/test_source_sync_pods.py
           tests/integration/test_conversation_saves_pg.py
           tests/integration/test_context_offloads_pg.py
           tests/integration/test_record_schemas_pg.py
@@ -2118,6 +2113,7 @@ jobs:
           tests/integration/test_code_scip_bucket_pg.py
           tests/integration/test_code_paths_jobs_pg.py
           tests/integration/test_code_paths_apply_pg.py
+          tests/integration/test_code_ship.py
           tests/integration/test_instance_transfers_ch.py::test_an_org_exports_downloads_uploads_and_imports
           tests/integration/test_instance_transfers_ch.py::test_a_boot_under_the_postgres_authority_carries_the_ledger_into_jobs
           tests/integration/test_pg_journal_partitions.py
@@ -2310,6 +2306,10 @@ jobs:
           LOOM_AUTH_REQUIRED: "true"
           LOOM_INSTANCE_LABEL: "ci:integration-postgres-auth"
           LOOM_CH_ANALYSIS_PROBE_INTERVAL_S: "10"
+          # The assistant on its offline provider, which calls no model, for the turn
+          # key file below.
+          LOOM_ASSISTANT_ENABLED: "true"
+          LOOM_ASSISTANT_PROVIDER: fake
         run: |
           LOOM_WEB_WORKERS=3 PORT=7778 nohup sh scripts/serve.sh > server-auth.log 2>&1 &
           for _ in $(seq 1 60); do
@@ -2336,12 +2336,16 @@ jobs:
       # authority. A brief save's claim is a Postgres row lease under the authority, so its
       # two concurrent-save cases run here as well. The org limit routes refuse an org admin
       # only under auth, and only this authority counts an org's documents against its limit.
+      # A completed answer's turn key marker is a sealed row of this authority's idempotency
+      # table, so the turn key file runs here too.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:
           LOOM_AUTH_REQUIRED: "true"
           LOOM_BASE_URL: http://localhost:7778
           LOOM_CH_ANALYSIS_PROBE_INTERVAL_S: "10"
+          # This server's assistant answers with its offline provider (set where it boots).
+          LOOM_TEST_ASSISTANT_OFFLINE: "1"
         run: >-
           pytest -q
           tests/integration/test_session_briefs.py
@@ -2369,6 +2373,7 @@ jobs:
           tests/integration/test_plugin_run_ledger.py::test_an_answer_in_the_session_is_the_persons_decision_on_the_run
           tests/integration/test_extraction_status_mine.py::test_only_the_queuing_principal_requeues_its_failed_job
           tests/integration/test_extraction_status_mine.py::test_a_held_job_is_reported_over_http_and_mcp
+          tests/integration/test_assistant_turn_keys.py
       # Last in each storage part: `loom reconcile` acts on the whole database, the
       # part's storage tests' rows included, so it runs after them in its files' order.
       # Every part runs it, so it reconciles what each storage file leaves behind.
@@ -2420,6 +2425,7 @@ jobs:
       LOOM_CH_SECURE: "false"
       LOOM_AUTH_REQUIRED: "true"
       LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_SEALING_SECRET: ci-only-sealing-root-0123456789abcdef
       LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
       LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS: "2"
       LOOM_BASE_URL: http://localhost:7777
@@ -2595,14 +2601,15 @@ jobs:
       # target branch's tip can carry a newer migration by the time the run starts.
       - name: Mixed-version gate
         run: python scripts/gates/mixed_version.py --require --base HEAD~1
-      # v1.3.0 checks the analyst version before probing retired relations. Head creates
-      # the schema here (--schema-from-head): v1.3.0's migrations set the block-number
-      # columns with MODIFY SETTING, which the resolved ClickHouse release can refuse, and
-      # a published tag cannot change. The step checks that the published build serves
-      # beside head on head's schema, not that it installs on an empty ClickHouse or that
-      # head migrates a schema the published build created.
+      # v1.5.0 is the oldest release head serves beside: it seals stored values under the
+      # sealing root, which head alone opens them under, and the gate gives every build
+      # the same one. Head creates the schema here (--schema-from-head): the published
+      # migrations set the block-number columns with MODIFY SETTING, which the resolved
+      # ClickHouse release can refuse, and a published tag cannot change. The step checks
+      # that the published build serves beside head on head's schema, not that it installs
+      # on an empty ClickHouse or that head migrates a schema the published build created.
       - name: Published build event-view compatibility
-        run: python scripts/gates/mixed_version.py --require --base 47b479dcdae4c089aef2690428fa4c9a8f54554c --schema-from-head
+        run: python scripts/gates/mixed_version.py --require --base v1.5.0 --schema-from-head
 
   sdk-rust:
     needs: validate-ref
@@ -2666,7 +2673,7 @@ jobs:
       - name: Report Rust SDK changed-line coverage
         if: steps.rust-coverage.outcome == 'success'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@f6618b4849338300e5ffdb3399c812afb8294b18
+        uses: ClickHouse/loom/.github/actions/patch-coverage@d199c4acf23646226084260641f0270d31909ab8
         with:
           component: Rust SDK
           working-directory: sdk/rust
@@ -2731,7 +2738,7 @@ jobs:
       - name: Report TypeScript SDK changed-line coverage
         if: github.event_name == 'pull_request'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@f6618b4849338300e5ffdb3399c812afb8294b18
+        uses: ClickHouse/loom/.github/actions/patch-coverage@d199c4acf23646226084260641f0270d31909ab8
         with:
           component: TypeScript SDK
           working-directory: sdk/typescript

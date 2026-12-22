@@ -23,6 +23,7 @@ from server.auth.fanout import knowledge_search_reads_collections
 from server.auth.jwt import AuthorizationClaims
 from server.code.domain.scope import current_code_scope
 from server.core import request_work
+from server.core.errors import AuthInsufficientError
 from server.core.listed_names import quoted_name
 from server.core.request_ids import bind_request
 from server.memory.domain.prompt_fence import UNTRUSTED_NOTE
@@ -154,6 +155,55 @@ async def _read_resource(
             **cache_hints(PRIMER_TTL_MS, "private"),
         },
     )
+
+
+def audience_bound(auth: Any) -> bool:
+    """Whether `auth` is a token bound to an audience (`aud_principal`). The primer
+    renders the caller's own profile and routing, which no surface can keep to an
+    audience: `initialize` and `server/discover` leave the profile out for such a token,
+    and the `loom` prompt, the resources and `loom_activate` refuse it
+    (`audience_refusal`)."""
+    return isinstance(auth, AuthorizationClaims) and bool(auth.aud_principal)
+
+
+def profile_withheld(auth: Any) -> bool:
+    """Whether the primer leaves the caller's authored profile out. The render reads for
+    the caller alone, and the handshake binds no reach to narrow it, so a token bound to an
+    audience (`audience_bound`) and a bot that must name one (`require_audience`) get
+    none; a grants-only bot reads no memory (`_reads_nothing`), so it gets none either."""
+    return (
+        audience_bound(auth)
+        or _reads_nothing(auth)
+        or (isinstance(auth, AuthorizationClaims) and auth.bot_flags.require_audience)
+    )
+
+
+# The row of a `loom_activate` call whose primer leaves the caller's profile out
+# (`profile_withheld`): a name outside `PROFILE_READ_OPERATIONS`, so the call is in cost
+# and audit and counts as no profile read.
+ACTIVATE_WITHOUT_PROFILE_OP = "loom_activate.without_profile"
+
+
+def must_name_audience(auth: Any) -> bool:
+    """Whether `auth` is a bot that must name an audience (`require_audience`) on a token
+    that names none, so a content read the server makes for it, which carries no
+    `audience` argument, is refused 400 `audience_required`."""
+    return (
+        isinstance(auth, AuthorizationClaims)
+        and auth.bot_flags.require_audience
+        and not auth.aud_principal
+    )
+
+
+def audience_refusal() -> AuthInsufficientError:
+    """The refusal of a primer surface to a token bound to an audience (`audience_bound`):
+    the HTTP routes' 403 `audience_unsupported`, counted alike."""
+    from server.auth.bearer import audience_unsupported
+    from server.observability.metrics import record_auth_refusal
+
+    refused = audience_unsupported()
+    record_auth_refusal(refused, transport="mcp")
+    return refused
 
 
 async def _render_primer_and_emit(
@@ -348,9 +398,9 @@ async def _profile_section(auth: Any, defaults: dict[str, Any] | None) -> str:
     profile.render at conversation start" nudge does not fire reliably. The render runs
     as the caller, under the token's read scope: a token pinned to one user gets that
     user's sections and the namespace's own, and one whose scope needs a user or a
-    session the handshake cannot name gets none. A grants-only bot reads no memory, so
-    it gets none either."""
-    if not (defaults and defaults["namespace"]) or _reads_nothing(auth):
+    session the handshake cannot name gets none, and nor does a caller whose profile the
+    primer withholds (`profile_withheld`)."""
+    if not (defaults and defaults["namespace"]) or profile_withheld(auth):
         return ""
     try:
         from server.auth.context import current_auth_var

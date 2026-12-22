@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from server.code.api.models_common import _CodeIdentity
 from server.code.domain.index.path_snapshot import PathsHeader
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 # ============================================================
 # code.paths_ingest / code.paths_status (an index another instance ships)
@@ -58,7 +58,7 @@ class CodePathsIngestOutput(BaseModel):
     complete: bool
 
 
-class CodePathsStatusInput(_CodeIdentity, ReplyChars):
+class CodePathsStatusInput(_CodeIdentity, ReplyResume):
     # The UUID the parts were uploaded under; '' asks for the entry and its newest batch.
     batch_id: str = ""
 
@@ -93,6 +93,9 @@ class CodePathsStatusOutput(BaseModel):
     applied_at: str = ""
     # The namespace's indexed commit now; '' before its first applied shipment.
     git_head: str = ""
+    # The batch id of the shipment the namespace applied last; '' before its first. A
+    # sender that sent that batch may follow it with a delta of what changed since.
+    index_shipment: str = ""
     # The shipment format version this deployment reads.
     format_version: int = 0
     # The entry a shipment must be built for (a header's `shape`), each value as canonical

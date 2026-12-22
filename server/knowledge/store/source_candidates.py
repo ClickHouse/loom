@@ -192,7 +192,7 @@ def recent_statement(
     *,
     page_k: int | None,
     after: tuple[datetime, str, str, int] | None = None,
-    held: tuple[str, str] | None = None,
+    held: tuple[str, str, str] | None = None,
     stream_k: int | None = None,
     list_all: bool = False,
     written_after: datetime | None = None,

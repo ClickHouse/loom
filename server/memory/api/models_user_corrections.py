@@ -9,9 +9,10 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import _Identity
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 
 class UserCorrectionEvent(BaseModel):
@@ -84,7 +85,7 @@ class UserCorrectionOffer(BaseModel):
     reopened_at: datetime | None = None
 
 
-class UserCorrectionsListInput(ReplyChars, PerItemInput):
+class UserCorrectionsListInput(ReplyResume, PerItemInput, AudienceInput):
     """List the user corrections session captures recorded in a namespace, with the
     namespace's totals. A reader sees their own; an admin may ask for every author's; a
     token narrowed below the namespace reads the totals only."""
@@ -105,7 +106,7 @@ class UserCorrectionsListInput(ReplyChars, PerItemInput):
     offers_only: bool = False
 
 
-class UserCorrectionsListOutput(BaseModel):
+class UserCorrectionsListOutput(AudienceEcho):
     """A namespace's correction totals and the events the caller may read."""
 
     # Whether a session capture here that declares it counts user corrections now: the

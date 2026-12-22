@@ -6,7 +6,7 @@
 
 import { PROVIDER_LABELS } from "./connections";
 import { NotAppliedError, notApplied } from "./notApplied";
-import { fmtInt, listTimeTitle, momentAhead, relativeTime, sentenceCase, utcDate } from "./format";
+import { andList, fmtInt, listTimeTitle, momentAhead, relativeTime, sentenceCase, utcDate } from "./format";
 import { parseChTime } from "./chTime";
 import { ApiError } from "./errors";
 import { wieldedRoles } from "./role";
@@ -31,6 +31,28 @@ export interface HeldDocument {
   content_sha256: string;
 }
 
+/** The purge of a rolling source's copies after its credential was revoked. The counts are
+ *  the server's once the purge is done (0 before, and for a mirrored source to anyone but a
+ *  namespace admin). */
+export interface KnowledgeSourceRevocation {
+  state: "pending" | "done" | "not_rolling" | "cancelled";
+  learned_at: string;
+  due_by: string;
+  done_at?: string;
+  removed?: number;
+  purged?: number;
+  deferred?: number;
+  /** The holds that defer copies ("H-7"), to a namespace admin; null for anyone else. */
+  hold_ids?: string[] | null;
+}
+
+/** A source the list no longer shows (a connected source whose account was disconnected)
+ *  whose copies are being purged after a revocation of its credential. */
+export interface KnowledgeSourceRevoked {
+  name: string;
+  revocation: KnowledgeSourceRevocation;
+}
+
 /** A source's sync state: a request waiting for the worker, and what its last turn did. */
 export interface KnowledgeSourceSync {
   /** When `sync_now` asked for a pass the worker has not run yet; "" = none waiting. */
@@ -38,8 +60,9 @@ export interface KnowledgeSourceSync {
   /** When the worker last finished a turn on the source; "" = never. */
   last_synced_at: string;
   /** ok · failed · rate_limited · credential_invalid · credential_revoked · provider_removed ·
-   *  upstream_budget_unavailable; "" = never run. A source assigned to a worker subject also
-   *  answers importing · needs_reconnect · blocked · revoked. */
+   *  upstream_budget_unavailable · dependency_hold · upstream_disabled · credential_unavailable;
+   *  "" = never run, or released by a passing check or probe and not synced since. A source
+   *  assigned to a worker subject also answers importing · needs_reconnect · blocked · revoked. */
   status: string;
   /** Only on an assigned source: why it is `blocked` or `failed`; "" on any other status. */
   reason?: string;
@@ -123,6 +146,9 @@ export interface KnowledgeSourceSync {
    *  at their window's end, a day before it, with none derived again, since the source
    *  began rolling. Absent from an older server. */
   purged_unrederived?: number;
+  /** The purge a revocation of a rolling source's credential started; null or absent when
+   *  none was started, and from an older server. */
+  revocation?: KnowledgeSourceRevocation | null;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -152,6 +178,12 @@ export interface KnowledgeSourceSync {
   /** Documents the last turn did not write because the source's secret policy refuses
    *  a document that holds a credential-shaped value. */
   documents_refused?: number;
+  /** The dependency the source's sync waits for while it does not answer; null or absent
+   *  when none is held. */
+  dependency_hold?: DependencyHold | null;
+  /** The source's failed items by class; null before a turn that read its waits, absent
+   *  from an older server. */
+  failed_counts?: FailedCounts | null;
   /** Links the last turn stored, tombstoned, refused for an attribute, address or validity
    *  not of its type, and cut at the per-item cap. Absent from an older server; 0 for a
    *  source the server shows no counts of (one that does not take controls). */
@@ -161,6 +193,47 @@ export interface KnowledgeSourceSync {
   links_capped?: number;
   /** Links the relation registry refused in the last turn, by reason. */
   links_refused?: Record<string, number>;
+  /** With `upstream_disabled`: the upstream's reason code, what an admin of the upstream does
+   *  and when Loom recorded it; null or absent otherwise. */
+  disabled?: UpstreamDisabled | null;
+  /** The source's last probe; null before one and for a source not shown to every reader of
+   *  its namespace, absent from an older server. */
+  probe?: SyncProbe | null;
+  /** How current its copies are, by the rule a read's coverage and the catalogue card use:
+   *  current · behind · not_syncing · paused · unknown. Only the namespace's source list
+   *  sends it, for a source shown to every reader of its namespace: null or absent
+   *  otherwise and from an older server. */
+  health?: string | null;
+  /** Seconds since its last successful pass, or since it was registered when none has
+   *  succeeded; null when no time is known. Only the namespace's source list sends it. */
+  last_success_age_s?: number | null;
+  /** The age its copies may reach before it stops reading current; null with none. Only
+   *  the namespace's source list sends it. */
+  lag_bound_s?: number | null;
+}
+
+/** How a source's last probe ended. A later server may send another. */
+export type ProbeStatus = "ok" | "failed" | "timeout" | "unconfigured" | "skipped";
+
+/** A source's last probe: a passing check that released it, or a scheduled probe while its
+ *  last pass failed or its upstream API is turned off. */
+export interface SyncProbe {
+  /** A `ProbeStatus`, or a status a later server sends. */
+  status: string;
+  /** When it ended, ISO UTC. */
+  at: string;
+  /** The probes in a row that failed or timed out; a passing one resets it. */
+  failures: number;
+  /** A fixed code: credential_invalid, credential_refused, unreachable, rate_limited,
+   *  budget_unavailable and the others; "" for none. Never upstream text. */
+  reason: string;
+}
+
+/** An upstream whose admin turned its API off: no sync runs until an admin acts. */
+export interface UpstreamDisabled {
+  reason: string;
+  action: string;
+  at: string;
 }
 
 /** The link counts of a source's last turn as Coverage lists them, the registry's
@@ -185,6 +258,26 @@ export function linkCounts(
   };
 }
 
+/** A dependency outage holding a source's sync: the next try is at `until`. */
+export interface DependencyHold {
+  /** embedder · extractor · store · upstream; a later server may send another. */
+  dependency: string;
+  since: string;
+  until: string;
+  backoff_s: number;
+}
+
+/** A source's failed items: given up for their own failure (`item`), given up while a
+ *  dependency did not answer (`dependency`), and waiting for another try (`queued`). */
+export interface FailedCounts {
+  item: number;
+  dependency: number;
+  queued: number;
+}
+
+/** The failure classes `knowledge.source.sync_now` re-queues with `retry`. */
+export type FailureClass = "dependency" | "item";
+
 /** Who reads the copies a source stores, as the server states it in codes. A later server
  *  may send a code this dashboard does not know; `accessRuleWords` words each. */
 export interface AccessRule {
@@ -203,6 +296,42 @@ export interface AccessRule {
   permission_lag_bound_s?: number | null;
   /** The source's own bound is above the deployment's cap, which reads apply instead. */
   capped?: boolean;
+}
+
+/** One team of a tracker source of team or workspace items, as its sync turns left it. */
+export interface KnowledgeSourceTeam {
+  id: string;
+  key: string;
+  name: string;
+  /** ok, private_withheld, not_visible or archived. */
+  status: string;
+  /** Whether its copies go to the privacy removal: a private team, or a not_visible one
+   *  taken as private. */
+  private: boolean;
+  /** A private team's issues left out at its last full listing; null before one. */
+  withheld?: number | null;
+  /** The copies the source holds of the team's issues; null to a caller shown its name alone. */
+  documents?: number | null;
+}
+
+const TEAM_STATUS_WORDS: Record<string, string> = {
+  ok: "Read",
+  archived: "Archived; its issues are still read",
+  private_withheld: "Private: its issues are left out",
+  not_visible: "Not visible to the key: its copies stay",
+};
+
+/** One team's line in a source's details: its status in words, then its counts. A team the
+ *  key no longer sees is taken as private when `private` says so, and its copies go. */
+export function teamLine(t: KnowledgeSourceTeam): string {
+  const words =
+    t.status === "not_visible" && t.private
+      ? "Not visible to the key: taken as private; its copies are removed"
+      : (TEAM_STATUS_WORDS[t.status] ?? t.status);
+  const parts = [words];
+  if (t.documents != null) parts.push(`${fmtInt(t.documents)} ${t.documents === 1 ? "copy" : "copies"}`);
+  if (t.withheld != null) parts.push(`${fmtInt(t.withheld)} ${t.withheld === 1 ? "issue" : "issues"} withheld`);
+  return parts.join("; ");
 }
 
 /** One channel of a slack source, as list, inspect, a check and a probe answer it. */
@@ -478,13 +607,18 @@ export interface KnowledgeSource {
   /** What the source reads, one object per item with its `type`; absent from an older
    *  server. */
   items?: Record<string, unknown>[];
-  /** The file kinds a gdrive source reads; absent from an older server. */
+  /** The file kinds a gdrive source reads, or the data sets a tracker source's teams read
+   *  between them; absent from an older server. */
   include?: string[];
   /** A slack source's channels, its days of earlier threads and the notice to post in
    *  them; absent on any other source and from an older server. */
   channels?: KnowledgeSourceChannel[];
   /** A slack source's follow item; null without one, absent from an older server. */
   follow?: KnowledgeSourceFollow | null;
+  /** A tracker source's teams, in name order, as far as the caller is shown them, and how
+   *  many in all; absent on any other source. */
+  teams?: KnowledgeSourceTeam[];
+  teams_total?: number;
   backfill_days?: number | null;
   /** The backfill window in days, or the source retention when shorter, which counts back
    *  from today, not from a channel's `read_from`; each channel's `read_floor` is the day it
@@ -868,6 +1002,9 @@ export interface KnowledgeSourceList {
    *  within seven days, how many are silent and how many have withheld copies; absent
    *  from an older server. */
   copy_counts?: CopyCounts;
+  /** The purges of sources `sources` no longer lists, while they run; absent from an
+   *  older server. */
+  revoked_sources?: KnowledgeSourceRevoked[];
 }
 
 export interface CopyCounts {
@@ -916,6 +1053,33 @@ export function silentLine(sync: KnowledgeSourceSync, createdAt: string, now: Da
   const since = parseChTime(sync.verified_at) ?? parseChTime(createdAt);
   const days = since ? Math.max(Math.floor((now.getTime() - since.getTime()) / 86_400_000), 1) : 1;
   return `Not verified for ${days} ${days === 1 ? "day" : "days"}`;
+}
+
+/** What a source's row says of the purge a credential revocation started: when it is
+ *  due while it runs, when it ended, and the copies a legal hold defers with the holds an
+ *  admin is shown. "" when none was started, for a source that was not rolling, whose
+ *  copies are retired as any revoked source's are, and for a purge cancelled because the
+ *  source read its upstream again. */
+export function revocationLine(sync: Pick<KnowledgeSourceSync, "revocation">): string {
+  const r = sync.revocation;
+  if (!r) return "";
+  if (r.state === "pending") return `Purging after revocation, due ${listTimeTitle(r.due_by)}`;
+  if (r.state !== "done") return "";
+  const purged = `Purged ${listTimeTitle(r.done_at)}`;
+  const deferred = r.deferred ?? 0;
+  if (deferred <= 0) return purged;
+  const ids = r.hold_ids ?? [];
+  const holds = ids.length ? `${ids.length === 1 ? "hold" : "holds"} ${ids.join(", ")}` : "legal holds";
+  return `${purged}; ${deferred} ${deferred === 1 ? "copy" : "copies"} deferred by ${holds}`;
+}
+
+/** What the list says of each source it no longer shows whose copies a revocation purges:
+ *  "<name>: Purging after revocation, due <time>"; [] for none and from an older server. */
+export function revokedSourceLines(revoked: KnowledgeSourceRevoked[] | null | undefined): string[] {
+  return (revoked ?? []).flatMap((r) => {
+    const line = revocationLine(r);
+    return line ? [`${r.name}: ${line}`] : [];
+  });
 }
 
 /** What an assigned source's access counts say to a namespace admin, as `loom knowledge
@@ -1067,8 +1231,11 @@ export interface KnowledgeSourceSyncNowResult extends Pick<SourceCopies, "copies
    *  when the request waits for the sync worker's next pass. Absent from an older server. */
   starts_after?: string;
   /** The request fields the server that answered did not read: one a release behind
-   *  names `accept_absent` here and records a plain full request. */
+   *  names `accept_absent` here and records a plain full request, and `retry`, recording
+   *  a plain request. */
   ignored_args?: string[];
+  /** With `retry`: the items of each class asked for that get one more try. */
+  requeued?: Partial<Record<FailureClass, number>> | null;
 }
 
 /** What `knowledge.source.update` answers a pause or a resume of a worker source. */
@@ -1340,6 +1507,7 @@ export function evidenceWords(
  *  label, since stored ones may predate the Zoom-only provider. */
 const KIND_LABEL: Record<string, string> = {
   ...PROVIDER_LABELS,
+  github: "GitHub issues",
   recording: "meeting transcripts",
   slack: "Slack channels",
   mcp: "worker source",
@@ -1358,8 +1526,11 @@ export const ITEM_LABELS: Record<string, string> = {
   page: "Page",
   database: "Database",
   project: "Project",
+  team: "Team",
+  workspace: "Whole workspace",
   channel: "Channel",
   name_contains: "name contains",
+  kinds: "file types",
   modified_after: "changed after",
   in: "in folder",
 };
@@ -1369,12 +1540,15 @@ export function sourceConfigText(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
-/** A stored item as a label, retaining its id and filter values. */
+/** A stored item as a label, retaining its id and filter values; a Drive filter's `kinds`
+ *  as the add form's file type patterns. */
 export function sourceItemText(item: Record<string, unknown>): string {
   const { type, recursive, ...rest } = item;
   const label = (key: string) => ITEM_LABELS[key] ?? key;
+  const text = (key: string, value: unknown) =>
+    key === "kinds" && Array.isArray(value) ? fileTypePatterns(value.map(String)) : sourceConfigText(value);
   const fields = Object.entries(rest).map(([key, value]) =>
-    key === "id" ? sourceConfigText(value) : `${label(key)}: ${sourceConfigText(value)}`,
+    key === "id" ? sourceConfigText(value) : `${label(key)}: ${text(key, value)}`,
   );
   return [label(String(type)), ...fields, ...(recursive ? ["(with subfolders)"] : [])].join(" ");
 }
@@ -1382,6 +1556,7 @@ export function sourceItemText(item: Record<string, unknown>): string {
 /** The credential field's label for a kind, in the add and rotate forms. */
 const CREDENTIAL_LABEL: Record<string, string> = {
   gdrive: "Service account key (JSON; stored encrypted, never shown again)",
+  github: "GitHub App credential (JSON: app_id, installation_id, private_key; stored encrypted, never shown again)",
   linear: "Read-only API key (stored encrypted, never shown again)",
   notion: "Integration token (stored encrypted, never shown again)",
   recording: "Read-only credential (JSON; stored encrypted, never shown again)",
@@ -1390,6 +1565,13 @@ const CREDENTIAL_LABEL: Record<string, string> = {
 
 export function credentialLabel(kind: string): string {
   return CREDENTIAL_LABEL[kind] ?? "Credential (stored encrypted, never shown again)";
+}
+
+/** The rotate form's credential label: its one field takes a tracker source's either form. */
+export function rotateCredentialLabel(kind: string): string {
+  return kind === "linear"
+    ? 'Read-only API key, or an app\'s {"client_id", "client_secret"} as JSON (stored encrypted, never shown again)'
+    : credentialLabel(kind);
 }
 
 export type SyncTone = "ok" | "warn" | "danger" | "muted";
@@ -1515,6 +1697,7 @@ export const RETENTION_KINDS: readonly string[] = ["recording", "gdrive", "notio
 
 /** Each kind by its product's name, as the server's refusals name it. */
 const PRODUCT_NAMES: Record<string, string> = {
+  github: "GitHub",
   recording: "Zoom",
   slack: "Slack",
   gdrive: "Google Drive",
@@ -1545,6 +1728,7 @@ export const PRIVACY_AND_RETENTION = "Privacy and retention…";
 /** How long a source with no retention of its own keeps its documents, after "kept",
  *  by kind; the SDK's `loom sources show` prints the same (`cli_sources.KEPT_WHILE`, tests/unit/test_source_retention_words.py). */
 export const KEPT_WHILE: Record<string, string> = {
+  github: "until someone deletes them in Loom",
   recording: "until someone deletes them in Loom",
   gdrive: "while Drive has them",
   slack: "while Slack has them",
@@ -2131,6 +2315,14 @@ export function outsideBound(sync: Pick<KnowledgeSourceSync, "outside_bound" | "
   return `${turns} than the bound: its copies will be ${then} between turns.`;
 }
 
+/** The dependencies a held sync waits for, as the badge names them. */
+export const DEPENDENCY_WORDS: Record<string, string> = {
+  embedder: "the embedding model",
+  extractor: "file reading",
+  store: "Loom's database",
+  upstream: "the upstream service",
+};
+
 /** The last sync as one badge. A turn that ended `ok` with a `cut_reason` reads
  *  "Incomplete", with what stopped it and when it goes on (`cutLine`); one with an
  *  `error` and no reason left a note and reads "Synced with a note", whatever the text
@@ -2154,7 +2346,16 @@ export function syncBadge(
   const cut = cutLine(sync, credentialMode);
   switch (sync.status) {
     case "":
-      return { text: "Never synced", tone: "muted", tip: "Loom has not synced this source yet." };
+      // A source a passing check released from a turned-off API has synced before.
+      return sync.last_synced_at
+        ? { text: "Sync requested", tone: "muted", tip: "The next sync writes the source's state." }
+        : { text: "Never synced", tone: "muted", tip: "Loom has not synced this source yet." };
+    case "upstream_disabled":
+      return {
+        text: "Upstream API turned off",
+        tone: "danger",
+        tip: sync.disabled?.action || "An admin of the upstream account must turn the API back on.",
+      };
     case "importing":
       return { text: "Importing", tone: "muted", tip: cut || "First import in progress." };
     case "needs_reconnect":
@@ -2202,11 +2403,26 @@ export function syncBadge(
         }),
       };
     }
+    case "dependency_hold": {
+      const hold = sync.dependency_hold;
+      const next = listTimeTitle(hold?.until);
+      return {
+        text: `Waiting for ${DEPENDENCY_WORDS[hold?.dependency ?? ""] ?? "a dependency"}`,
+        tone: "warn",
+        tip: `Nothing is charged to the items; the next try is ${next ? `at ${next}` : "at the next pass"}.`,
+      };
+    }
     case "upstream_budget_unavailable":
       return {
         text: "Waiting to sync",
         tone: "warn",
         tip: "Loom could not check the upstream's rate limit, so it sent nothing; the next pass tries again.",
+      };
+    case "credential_unavailable":
+      return {
+        text: "Waiting to sync",
+        tone: "warn",
+        tip: "The deployment's key manager has not answered, so Loom could not open the source's credential and read nothing; the next pass tries again.",
       };
     case "credential_revoked": {
       // Both times come with the status: the deletion date is derived from the first.
@@ -2253,6 +2469,34 @@ export function syncBadge(
       return { text: sync.status, tone: "warn", tip: sync.error || sync.status };
   }
 }
+
+/** A sync block no turn has written: what `statusBadge` fills in around a status. */
+export const BLANK_SYNC: KnowledgeSourceSync = {
+  requested_at: "",
+  last_synced_at: "",
+  status: "",
+  documents_seen: 0,
+  changed: 0,
+  removed: 0,
+  unconverted: 0,
+  unconverted_reasons: {},
+  skipped: 0,
+  error: "",
+};
+
+/** `syncBadge` for a caller that holds a status and a few of the block's fields, not a
+ *  whole sync block. */
+export function statusBadge(status: string, extra: Partial<KnowledgeSourceSync> = {}): SyncBadge {
+  return syncBadge({ ...BLANK_SYNC, ...extra, status });
+}
+
+/** The statuses whose badge tip says what to do or when the next try is: a row shows the
+ *  tip in place of the raw error, which is a code or the upstream's words. */
+export const TIP_LINE_STATUSES: ReadonlySet<string> = new Set([
+  "upstream_disabled",
+  "dependency_hold",
+  "upstream_budget_unavailable",
+]);
 
 /** "40 documents listed · 3 written · 1 retired · 2 not converted · 1 skipped · 2 held by a
  *  suite"; "" before a first turn. The source's details list the held files. */
@@ -2314,8 +2558,8 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
   },
   linear: {
     about:
-      "The documents of a project tracker's projects. Paste a read-only API key of an account that sees the projects; Loom checks the key and the projects before anything is stored.",
-    reads: "The key reads the projects",
+      "A project tracker's projects' documents, or its teams' issues with their comments, projects, project updates and project documents. Paste a read-only API key of an account that sees them, or an app's client credentials; Loom checks the credential, and the projects or teams, before anything is stored. A private team's issues are left out.",
+    reads: "The credential reads the projects",
     noCredential: "Paste the read-only API key.",
   },
   notion: {
@@ -2366,25 +2610,149 @@ export const KIND_OPTIONS = SOURCE_KINDS.map((k) => ({
   label: k === "recording" ? "Zoom transcripts" : k === "slack" ? KIND_LABEL.slack : PROVIDER_LABELS[k],
 }));
 
-/** The file kinds a shared folder's `include` takes, with the words the form shows. */
-export const INCLUDE_OPTIONS = [
-  { value: "docs", label: "Documents" },
-  { value: "slides", label: "Presentations" },
-  { value: "pdf", label: "PDF files" },
-  { value: "pptx", label: ".pptx decks" },
-  { value: "docx", label: ".docx documents" },
-  { value: "sheets", label: "Spreadsheets" },
-  { value: "xlsx", label: ".xlsx workbooks" },
-  { value: "md", label: "Markdown files" },
-  { value: "txt", label: "Text files" },
-  { value: "csv", label: "CSV files" },
-  { value: "html", label: "HTML files" },
-] as const;
+/** A file type a Drive source's `include` takes: its key, the pattern the form shows for
+ *  it, and any other extension the form takes for it. */
+export interface FileType {
+  value: string;
+  pattern: string;
+  also?: readonly string[];
+}
+
+/** The file types a Drive source's `include` takes, in the server's order
+ *  (GDRIVE_MIME_TYPES). Google's own files have no extension: they take the ones the Drive
+ *  desktop client shows for them. The list is closed: the server lists Drive by MIME type,
+ *  and each type has an extractor. */
+export const FILE_TYPES: readonly FileType[] = [
+  { value: "docs", pattern: "*.gdoc" },
+  { value: "slides", pattern: "*.gslides" },
+  { value: "pdf", pattern: "*.pdf" },
+  { value: "pptx", pattern: "*.pptx" },
+  { value: "docx", pattern: "*.docx" },
+  { value: "sheets", pattern: "*.gsheet" },
+  { value: "xlsx", pattern: "*.xlsx" },
+  { value: "md", pattern: "*.md", also: ["markdown"] },
+  { value: "txt", pattern: "*.txt" },
+  { value: "csv", pattern: "*.csv" },
+  { value: "html", pattern: "*.html", also: ["htm"] },
+];
 
 /** The kinds a folder takes unless its form says otherwise: the server's default
  *  `include` (GDRIVE_DEFAULT_INCLUDE), which leaves .docx, the spreadsheets and the text
  *  files out. */
 export const DEFAULT_INCLUDE = ["docs", "slides", "pdf", "pptx"] as const;
+
+/** The patterns of `include`, in FILE_TYPES order, comma-separated; a key this dashboard
+ *  does not know is kept as it came, last. */
+export function fileTypePatterns(include: readonly string[]): string {
+  const known = FILE_TYPES.filter((t) => include.includes(t.value)).map((t) => t.pattern);
+  const other = include.filter((k) => !FILE_TYPES.some((t) => t.value === k));
+  return [...known, ...other].join(", ");
+}
+
+/** What the File types field holds for a new source: DEFAULT_INCLUDE's patterns. */
+export const DEFAULT_FILE_TYPES = fileTypePatterns(DEFAULT_INCLUDE);
+
+/** Every extension the form takes, to the key it names. */
+const FILE_TYPE_BY_EXTENSION: ReadonlyMap<string, string> = new Map(
+  FILE_TYPES.flatMap((t) => [t.pattern.slice(2), ...(t.also ?? [])].map((ext) => [ext, t.value] as const)),
+);
+
+/** The File types field read: the keys it names in FILE_TYPES order, each once; the
+ *  extensions Loom does not read (".zip"); and the tokens that name no type, each as
+ *  typed: a file's name ("report.pdf"), a path ("docs/*.pdf") or a wildcard ("*"). */
+export interface ParsedFileTypes {
+  include: string[];
+  unknown: string[];
+  notTypes: string[];
+}
+
+/** Reads the patterns typed into the File types field, separated by commas, semicolons
+ *  (a file dialog's `*.pdf;*.docx`) or spaces. Each may be written `*.ext`, `.ext` or
+ *  `ext`, in any case, or as its `include` key (`docs`, `slides`, `sheets`), the name the
+ *  API and the CLI give it. */
+export function parseFileTypes(text: string): ParsedFileTypes {
+  const named = new Set<string>();
+  const unknown = new Set<string>();
+  const notTypes = new Set<string>();
+  for (const token of text.split(/[\s,;]+/).filter(Boolean)) {
+    const ext = token.toLowerCase().replace(/^\*?\./, "");
+    const value = FILE_TYPE_BY_EXTENSION.get(ext) ?? FILE_TYPES.find((t) => t.value === token.toLowerCase())?.value;
+    if (value) named.add(value);
+    // A dot left after the leading one is a file's name, not its type.
+    else if (!ext || /[.*?\/\\[\]{}]/.test(ext)) notTypes.add(token);
+    else unknown.add(`.${ext}`);
+  }
+  return {
+    include: FILE_TYPES.filter((t) => named.has(t.value)).map((t) => t.value),
+    unknown: [...unknown],
+    notTypes: [...notTypes],
+  };
+}
+
+/** The File types field's refusal when it names no type. */
+export const NO_FILE_TYPE = "Name at least one file type.";
+
+/** The types Loom reads, as the field's refusal ends with them. */
+export const FILE_TYPES_SUPPORTED = `Use ${FILE_TYPES.slice(0, -1)
+  .map((t) => t.pattern)
+  .join(", ")} or ${FILE_TYPES.at(-1)?.pattern}.`;
+
+/** What keeps the File types field from being sent; "" when every pattern names a type
+ *  and at least one does. */
+export function fileTypesProblem(text: string): string {
+  const { include, unknown, notTypes } = parseFileTypes(text);
+  const problems: string[] = [];
+  if (notTypes.length)
+    problems.push(
+      `${andList(notTypes)} ${notTypes.length > 1 ? "are not file types" : "is not a file type"}: name each file type, such as *.pdf, not a file name, a path or a wildcard.`,
+    );
+  if (unknown.length) problems.push(`Loom can't read ${andList(unknown)} files from Drive.`);
+  if (problems.length) return problems.join(" ");
+  return include.length ? "" : NO_FILE_TYPE;
+}
+
+/** The File types field with `value`'s pattern added at its end; unchanged when it names
+ *  that type already. */
+export function addFileType(text: string, value: string): string {
+  const type = FILE_TYPES.find((t) => t.value === value);
+  if (!type || parseFileTypes(text).include.includes(value)) return text;
+  const typed = text.trim().replace(/[,;]$/, "").trimEnd();
+  return typed ? `${typed}, ${type.pattern}` : type.pattern;
+}
+
+/** What a tracker source reads: its projects' documents, or teams or the whole workspace. */
+export const LINEAR_SCOPE_OPTIONS = [
+  { value: "projects", label: "Projects", hint: "The documents of each project named" },
+  { value: "teams", label: "Teams", hint: "The issues of each team named, and what it names beside them" },
+  { value: "workspace", label: "Whole workspace", hint: "Every team the key sees" },
+] as const;
+export type LinearScope = (typeof LINEAR_SCOPE_OPTIONS)[number]["value"];
+
+/** How a shared tracker source signs in: an API key, or an app's client credentials, whose
+ *  read-only token the server mints and never stores. */
+export const LINEAR_CREDENTIAL_OPTIONS = [
+  { value: "key", label: "API key" },
+  { value: "app", label: "App client credentials" },
+] as const;
+export type LinearCredential = (typeof LINEAR_CREDENTIAL_OPTIONS)[number]["value"];
+
+/** The data sets a tracker team or workspace item takes (the server's LINEAR_DATA_SETS),
+ *  with the words the form shows. Customer requests are offered on a restricted namespace
+ *  alone. */
+export const LINEAR_DATA_SETS = [
+  { value: "issues", label: "Issues and their comments" },
+  { value: "projects", label: "Projects" },
+  { value: "project_updates", label: "Project updates" },
+  { value: "documents", label: "Project documents" },
+  { value: "customer_requests", label: "Customer requests" },
+] as const;
+
+/** The data sets a team or workspace item reads unless its form says otherwise: the server's
+ *  LINEAR_DEFAULT_INCLUDE, every one but customer requests. */
+export const LINEAR_DEFAULT_INCLUDE = ["issues", "projects", "project_updates", "documents"] as const;
+
+/** A tracker source's team items, at most: the server's MAX_TEAMS. */
+export const MAX_TEAMS = 100;
 
 /** Each kind's id fields live side by side, so switching the kind keeps them; only the
  *  chosen kind's are sent, and the credential is cleared. `credentialMode` is the account:
@@ -2398,9 +2766,17 @@ export interface SourceForm {
   links: string;
   /** gdrive: folder ids or folder links, one per line or comma-separated. */
   folders: string;
-  include: string[];
+  /** gdrive: the file types to pull as typed, patterns separated by commas, semicolons or
+   *  spaces (`parseFileTypes`). */
+  fileTypes: string;
   /** linear: project ids (UUIDs). */
   projects: string;
+  /** linear, shared credential: what the source reads (projects, teams or the workspace). */
+  linearScope: LinearScope;
+  /** linear, teams: team keys (ENG) or team ids, one per line or comma-separated. */
+  teams: string;
+  /** linear, teams or workspace: the data sets each item reads, in LINEAR_DATA_SETS order. */
+  linearInclude: string[];
   /** notion: page ids and database ids, or their links. */
   pages: string;
   databases: string;
@@ -2424,6 +2800,11 @@ export interface SourceForm {
   followExclude: string;
   /** Held in the dialog only: sent with add, never shown back. */
   credential: string;
+  /** linear, shared credential: an API key in `credential`, or an app's client id and
+   *  secret, sent as one JSON credential and held as `credential` is. */
+  linearCredential: LinearCredential;
+  clientId: string;
+  clientSecret: string;
   /** Shared credential only: whether decisions are mined from the documents. */
   mineDecisions: boolean;
   /** Shared credential only: the repository its documents describe (`repoValue`); "" none. */
@@ -2444,11 +2825,108 @@ export interface SourceForm {
   followStore: boolean;
 }
 
-/** `include` with `kind` ticked or unticked, always in INCLUDE_OPTIONS order, so a box
- *  unticked and ticked again gives the form the check passed. */
-export function toggleInclude(include: readonly string[], kind: string): string[] {
-  const next = include.includes(kind) ? include.filter((k) => k !== kind) : [...include, kind];
-  return INCLUDE_OPTIONS.map((o) => o.value).filter((v) => next.includes(v));
+/** Whether the form adds a tracker source of team or workspace items: a shared one. */
+export function linearTeams(f: SourceForm): boolean {
+  return f.kind === "linear" && f.credentialMode === "shared" && f.linearScope !== "projects";
+}
+
+/** Whether the form sends an app's client credentials: a shared tracker source whose
+ *  credential is the app's. */
+export function linearApp(f: SourceForm): boolean {
+  return f.kind === "linear" && f.credentialMode === "shared" && f.linearCredential === "app";
+}
+
+/** The credential an add sends: the one typed, or an app's client id and secret as the JSON
+ *  object the server reads. */
+export function sourceCredential(f: SourceForm): string {
+  return linearApp(f)
+    ? JSON.stringify({ client_id: f.clientId.trim(), client_secret: f.clientSecret.trim() })
+    : f.credential.trim();
+}
+
+/** Every credential field of the form, empty: what a switch of kind or account clears. */
+export const CLEARED_CREDENTIAL = { credential: "", clientId: "", clientSecret: "" } as const;
+
+/** A tracker form's data sets with `set` ticked or unticked, in LINEAR_DATA_SETS order. */
+export function toggleLinearInclude(include: readonly string[], set: string): string[] {
+  const next = include.includes(set) ? include.filter((d) => d !== set) : [...include, set];
+  return LINEAR_DATA_SETS.map((o) => o.value).filter((v) => next.includes(v));
+}
+
+/** The team keys and ids typed: an id lower-cased, a key upper-cased, as the server stores
+ *  them; duplicates dropped. */
+export function teamRefs(text: string): string[] {
+  return pieces(text, ANY_SPACE, (p) => (TRACKER_ID_RE.test(p.toLowerCase()) ? p.toLowerCase() : p.toUpperCase()));
+}
+
+/** The team or workspace items a tracker form sends, each with its data sets unless they
+ *  are the default ones. */
+export function linearItems(f: SourceForm): Record<string, unknown>[] {
+  const include =
+    f.linearInclude.join(",") === LINEAR_DEFAULT_INCLUDE.join(",") ? {} : { include: [...f.linearInclude] };
+  if (f.linearScope === "workspace") return [{ type: "workspace", ...include }];
+  return teamRefs(f.teams).map((ref) =>
+    TRACKER_ID_RE.test(ref) ? { type: "team", id: ref, ...include } : { type: "team", key: ref, ...include },
+  );
+}
+
+/** Whether a source's item is a tracker team or the workspace, whose data sets the edit
+ *  dialog changes in place. */
+export function isTrackerItem(item: Record<string, unknown>): boolean {
+  return item.type === "team" || item.type === "workspace";
+}
+
+/** A tracker source's data sets by the names the form shows them, in the order given; a
+ *  value this build does not know is shown as it is. */
+export function linearDataSetNames(sets: readonly string[]): string {
+  return sets.map((d) => LINEAR_DATA_SETS.find((o) => o.value === d)?.label ?? d).join(", ");
+}
+
+/** A tracker item's data sets as the server reads them: its `include`, else the default. */
+export function trackerItemSets(item: Record<string, unknown>): string[] {
+  const raw = item.include;
+  return Array.isArray(raw) ? raw.filter((d): d is string => typeof d === "string") : [...LINEAR_DEFAULT_INCLUDE];
+}
+
+/** A tracker item's row in the edit dialog: the team's name and key as the source's teams
+ *  answer them, else the stored item without its data sets. */
+export function trackerItemText(item: Record<string, unknown>, teams: readonly KnowledgeSourceTeam[] = []): string {
+  if (item.type === "workspace") return "Whole workspace";
+  const team = teams.find((t) => t.id === item.id);
+  if (team) return `Team ${team.name} (${team.key})`;
+  const { include: _, ...rest } = item;
+  return sourceItemText(rest);
+}
+
+/** The tracker items whose data sets `sets` (by row) changes, as an update's `add_items`
+ *  sends them: each with its whole `include`, which replaces the held one. A row selected
+ *  for removal is left out, and so are customer requests on a place read as `standard`,
+ *  where the server refuses them; while the place is unread, a held set stays. */
+export function trackerSetChanges(
+  items: readonly Record<string, unknown>[],
+  sets: Readonly<Record<number, readonly string[]>>,
+  removed: readonly number[],
+  standard: boolean,
+): Record<string, unknown>[] {
+  return items.flatMap((item, index) => {
+    const next = sets[index];
+    if (!isTrackerItem(item) || removed.includes(index) || next === undefined) return [];
+    if (next.join(",") === trackerItemSets(item).join(",")) return [];
+    return [{ ...item, include: next.filter((d) => !standard || d !== "customer_requests") }];
+  });
+}
+
+function linearTeamProblems(f: SourceForm): string[] {
+  const problems: string[] = [];
+  if (f.linearScope === "teams") {
+    const refs = teamRefs(f.teams);
+    if (refs.length === 0) problems.push("Add at least one team.");
+    if (refs.length > MAX_TEAMS) problems.push(`At most ${MAX_TEAMS} teams.`);
+    const bad = refs.filter((r) => !TRACKER_ID_RE.test(r) && !TEAM_KEY_RE.test(r));
+    if (bad.length > 0) problems.push(`Not a team key or id: ${bad.join(", ")}.`);
+  }
+  if (f.linearInclude.length === 0) problems.push("Pick at least one data set.");
+  return problems;
 }
 
 export function emptySourceForm(): SourceForm {
@@ -2459,8 +2937,11 @@ export function emptySourceForm(): SourceForm {
     inputMode: "ids",
     links: "",
     folders: "",
-    include: [...DEFAULT_INCLUDE],
+    fileTypes: DEFAULT_FILE_TYPES,
     projects: "",
+    linearScope: "projects",
+    teams: "",
+    linearInclude: [...LINEAR_DEFAULT_INCLUDE],
     pages: "",
     databases: "",
     meetings: "",
@@ -2474,6 +2955,9 @@ export function emptySourceForm(): SourceForm {
     followInclude: "",
     followExclude: "",
     credential: "",
+    linearCredential: "key",
+    clientId: "",
+    clientSecret: "",
     mineDecisions: true,
     repo: "",
     authorTags: "default",
@@ -2490,7 +2974,9 @@ export function emptySourceForm(): SourceForm {
 // off until the server would read the config; the server checks them again.
 const NAME_RE = /^[a-z][a-z0-9_-]{1,31}$/;
 const FOLDER_ID_RE = /^[A-Za-z0-9_-]{10,128}$/;
-const PROJECT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// A tracker project's or team's id (the server's TRACKER_ID_RE).
+const TRACKER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const TEAM_KEY_RE = /^[A-Z0-9_-]{1,16}$/;
 const PAGE_ID_RE = /^[0-9a-f]{32}$/;
 const MEETING_ID_RE = /^[0-9]{9,12}$/;
 // Each kind takes 1 to 20 ids; a page store's pages and databases count together.
@@ -2522,7 +3008,7 @@ export function folderIds(text: string): string[] {
 /** Project ids, lower-cased as the server stores them; any other piece (a pasted link)
  *  is kept as typed, so the form can name it. */
 export function projectIds(text: string): string[] {
-  return pieces(text, ANY_SPACE, (p) => (PROJECT_ID_RE.test(p.toLowerCase()) ? p.toLowerCase() : p));
+  return pieces(text, ANY_SPACE, (p) => (TRACKER_ID_RE.test(p.toLowerCase()) ? p.toLowerCase() : p));
 }
 
 /** A bare id (dashed or not), a peek link's `p=` (pages field), or the 32 hex digits ending
@@ -2781,21 +3267,24 @@ export function sourceLinkProblems(kind: string, links: string[]): string[] {
 
 function configProblems(f: SourceForm): string[] {
   if (f.kind === "slack") return slackProblems(f);
+  if (linearTeams(f)) return linearTeamProblems(f);
   if (f.inputMode === "links" && f.kind !== "recording") {
     const links = sourceLinks(f.links);
     const problems = links.length ? [] : ["Paste at least one content link."];
     problems.push(...sourceLinkProblems(f.kind, links));
-    if (f.kind === "gdrive" && !f.include.length) problems.push("Pick at least one file kind.");
+    const fileTypes = f.kind === "gdrive" ? fileTypesProblem(f.fileTypes) : "";
+    if (fileTypes) problems.push(fileTypes);
     return problems;
   }
   switch (f.kind) {
     case "gdrive": {
       const problems = idProblems(folderIds(f.folders), FOLDER_ID_RE, "folder", "a folder id");
-      if (f.include.length === 0) problems.push("Pick at least one file kind.");
+      const fileTypes = fileTypesProblem(f.fileTypes);
+      if (fileTypes) problems.push(fileTypes);
       return problems;
     }
     case "linear":
-      return idProblems(projectIds(f.projects), PROJECT_ID_RE, "project", "a project id (a UUID)");
+      return idProblems(projectIds(f.projects), TRACKER_ID_RE, "project", "a project id (a UUID)");
     case "notion": {
       const pages = pageIds(f.pages);
       const databases = databaseIds(f.databases);
@@ -2830,7 +3319,9 @@ export function sourceFormProblems(f: SourceForm): string[] {
   if (name) problems.push(name);
   problems.push(...configProblems(f));
   const credential = f.credential.trim();
-  if (f.credentialMode === "shared" && !credential) problems.push(KIND_FORM[f.kind].noCredential);
+  if (linearApp(f)) {
+    if (!f.clientId.trim() || !f.clientSecret.trim()) problems.push("Paste the app's client ID and client secret.");
+  } else if (f.credentialMode === "shared" && !credential) problems.push(KIND_FORM[f.kind].noCredential);
   else if (f.kind === "slack" && !credential.startsWith("xoxb-"))
     problems.push("Paste a bot token: it starts with xoxb-.");
   if (formRetention(f)) {
@@ -2868,7 +3359,7 @@ function addRetention(
 function sourceConfig(f: SourceForm): Record<string, unknown> {
   switch (f.kind) {
     case "gdrive":
-      return { folder_ids: folderIds(f.folders), include: [...f.include] };
+      return { folder_ids: folderIds(f.folders), include: parseFileTypes(f.fileTypes).include };
     case "linear":
       return { project_ids: projectIds(f.projects) };
     case "notion":
@@ -2888,6 +3379,7 @@ export function sourceFormTouched(f: SourceForm): boolean {
     f.links,
     f.folders,
     f.projects,
+    f.teams,
     f.pages,
     f.databases,
     f.meetings,
@@ -2895,6 +3387,8 @@ export function sourceFormTouched(f: SourceForm): boolean {
     f.followInclude,
     f.followExclude,
     f.credential,
+    f.clientId,
+    f.clientSecret,
   ].some((v) => v !== "");
 }
 
@@ -2952,14 +3446,19 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
     namespace,
     name: normalisedName(f.name),
     kind: f.kind,
-    ...(f.inputMode === "links" && f.kind !== "recording"
-      ? { links: sourceLinks(f.links), ...(f.kind === "gdrive" ? { include: [...f.include] } : {}) }
-      : { config: sourceConfig(f) }),
+    ...(linearTeams(f)
+      ? { items: linearItems(f) }
+      : f.inputMode === "links" && f.kind !== "recording"
+        ? {
+            links: sourceLinks(f.links),
+            ...(f.kind === "gdrive" ? { include: parseFileTypes(f.fileTypes).include } : {}),
+          }
+        : { config: sourceConfig(f) }),
     ...(f.credentialMode === "connected"
       ? { credential_mode: "connected" as const }
       : // On is the server's default, so only off is sent; no repository is its default too.
         {
-          credential: f.credential.trim(),
+          credential: sourceCredential(f),
           ...(f.mineDecisions ? {} : { mine_decisions: false }),
           ...(f.repo ? { repo: f.repo } : {}),
           ...addKindOptions(f),
@@ -3303,7 +3802,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   remove_items: "the items to remove",
   mine_decisions: MINE_DECISIONS_LABEL,
   backfill_days: "the days of earlier threads to read",
-  include: "the file kinds to pull",
+  include: "the file types to pull",
   kind_options: "the source's options",
   secret_policy: "the secret policy",
   secret_allow_patterns: "the allow patterns",
@@ -3350,7 +3849,7 @@ export const SOURCE_ADD_LABELS: Readonly<Record<string, string>> = {
 /** The next step after an add stored without the field: the source exists, so adding it
  *  again answers 409. A field no dashboard control sets on every source that exists (the
  *  repository, the members' statement, the mining switch, the days of earlier threads, the
- *  file kinds) has none: its line ends at what the source lacks. */
+ *  file types) has none: its line ends at what the source lacks. */
 export const SOURCE_FIELD_THEN: Readonly<Partial<Record<string, string>>> = {
   recording_links: "Turn recording links on once every replica runs this build.",
   retention: "Open Privacy and retention… after the upgrade.",

@@ -17,6 +17,7 @@ from server.cli._ch import reads, revokes, run_connected
 
 def register_bot_cli(sub: Any) -> None:
     from server.auth import machines, oauth
+    from server.core.principals import READS_AS_MAX_LABELS
 
     p_bot = sub.add_parser(
         "bot", help="Bots and CI jobs that sign in with a key or their CI's identity."
@@ -56,7 +57,7 @@ def register_bot_cli(sub: Any) -> None:
         "--issuer", default="", help="CI trust: the platform's OIDC issuer (https)"
     )
     p_create.add_argument(
-        "--audience", default="", help="CI trust: the audience its token must name"
+        "--audience", default="", help="CI trust: the OIDC audience its token must name"
     )
     p_create.add_argument(
         "--claim",
@@ -123,6 +124,11 @@ def register_bot_cli(sub: Any) -> None:
         "bot's roles",
     )
     p_create.add_argument(
+        "--require-audience",
+        action="store_true",
+        help="Answer audience: refuse this bot's calls that answer content and name no audience",
+    )
+    p_create.add_argument(
         "--delegation",
         choices=["consented"],
         default="",
@@ -137,6 +143,14 @@ def register_bot_cli(sub: Any) -> None:
         help="With --delegation: where a person who answers is sent back, an https URL "
         f"(repeatable, at most {oauth.MAX_REDIRECT_URIS}); a consent link names one of them "
         "exactly",
+    )
+    p_create.add_argument(
+        "--reads-as",
+        action="append",
+        default=[],
+        metavar="LABEL",
+        help="An identity label a namespace admin may map, on a mirrored source, to "
+        f"principals its lists name (repeatable, at most {READS_AS_MAX_LABELS})",
     )
     p_create.add_argument(
         "--replace",
@@ -196,8 +210,10 @@ def _cmd_create(args: argparse.Namespace) -> int:
             grants_only=args.grants_only is not None,
             grants_only_max_role=args.grants_only or "viewer",
             acting_for=args.acting_for,
+            require_audience=args.require_audience,
             delegation=args.delegation,
             redirect_uris=args.redirect_uri,
+            reads_as=args.reads_as,
         )
     except (OSError, ValueError) as e:
         return _fail(str(e))
@@ -246,6 +262,8 @@ def _cmd_create(args: argparse.Namespace) -> int:
             print(f"  flags: {flags}")
         if bot["delegation"]:
             print(f"  delegation: {bot['delegation']}, back to {', '.join(bot['redirect_uris'])}")
+        if bot["reads_as"]:
+            print(f"  labels: {', '.join(bot['reads_as'])}")
         if replaced is not None:
             # A key rotation says what it cut; a delegating bot opens new tokens itself.
             again = (
@@ -280,8 +298,11 @@ def _cmd_list(args: argparse.Namespace) -> int:
             state = "active" if r["active"] else "disabled"
             roles = ", ".join(f"{ns}={role}" for ns, role in r["ns_roles"])
             roles = "platform_admin (every org)" if r.get("platform_admin") else roles
-            flags = bot_flags.label(bot_flags.from_row(r))
+            row_flags = bot_flags.from_row(r)
+            flags = bot_flags.label(row_flags)
+            labels = ", ".join(row_flags.reads_as)
             shown = " + ".join(proofs) + limit + (f"  {flags}" if flags else "")
+            shown += f"  labels: {labels}" if labels else ""
             print(f"  {r['name']:<24} {state:<8} {r['org']:<16} {roles:<40} {shown}")
         return 0
 

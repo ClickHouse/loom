@@ -43,8 +43,8 @@ from server.memory.store.fact_graph import _traverse_hop_sql
 NEEDS_ONE_RELATION = (
     "closure follows exactly one relation: send relations=[<name>] and labeled=false"
 )
-# The name a closure's hop statements carry in `system.query_log.log_comment`, after the
-# request's tag: a plain walk's hops carry the request's tag alone
+# The step a closure's walk adds after the request's tag in `system.query_log.log_comment`:
+# on its hop statements and on the identity reads for the names each hop reaches.
 TAG: Final = "memory.facts_closure"
 
 

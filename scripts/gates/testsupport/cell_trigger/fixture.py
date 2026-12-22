@@ -56,7 +56,7 @@ BUDGET_BYTES = 512
 HERE = Path(__file__).resolve().parent
 FILES = ("fixture.py", "native.py", "tls_proxy.py", "capture.py", "owned_children.py")
 PROTOCOL = "protocol.json"
-PROTOCOL_SHA = "ff29331868b8e71d8096e258ff8772bee10f14242bbebc668e4ce74efa1ac3e7"
+PROTOCOL_SHA = "c9ecee12f59a7afd557419ab7cd5155c2549615c36e9c386b98824c69e33bb39"
 SPEC_FIELDS = {
     "schema",
     "fixture_id",
@@ -263,6 +263,8 @@ def source(spec: dict) -> None:
             if name == "entrypoint"
             else root / ".github/workflows/cell-nightly.yml"
             if name == "workflow"
+            else root / "dev/ci_pg_repack.sh"
+            if name == "repack"
             else HERE / name
         )
         need(sha(path) == expected, "private source bytes")
@@ -430,7 +432,8 @@ def validate(spec: dict) -> None:
         "full source identity",
     )
     need(
-        set(spec["source_hashes"]) == set(FILES) | {"driver", "entrypoint", "workflow", PROTOCOL},
+        set(spec["source_hashes"])
+        == set(FILES) | {"driver", "entrypoint", "workflow", "repack", PROTOCOL},
         "source hash set",
     )
     need(spec["source_hashes"][PROTOCOL] == PROTOCOL_SHA, "fixed capture protocol")

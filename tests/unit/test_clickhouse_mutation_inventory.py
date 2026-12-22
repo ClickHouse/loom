@@ -174,10 +174,11 @@ _EXPECTED_MUTATIONS = Counter(
         # replica, at most one per table per pass and none while one is unfinished.
         ("server/memory/store/entity_repair.py", "entity_edge_rows", "DELETE"): 1,
         ("server/memory/store/entity_repair.py", "entity_triple_rows", "DELETE"): 1,
-        # The decision purge (server/memory/app/decision_purge.py) deletes a group's rows of
-        # the tables that carry a projection: each sent once per group of 500 keys, only
-        # when the table holds a row of the group and runs no mutation, never waited on;
-        # the history's only once no entity row of the keys' ids is left.
+        # The decision purge (server/memory/app/decision_purge.py) deletes its rows of the
+        # tables that carry a projection: each sent once per group of 500 keys, or once per
+        # call for the rows a derived purge's groups of every writer left, only for what the
+        # table holds of them and while it runs no mutation, never waited on; the history's
+        # only for rows none of whose ids an entity table holds.
         ("server/memory/store/decision_purge.py", "memory_versions", "DELETE"): 1,
         ("server/memory/store/decision_purge.py", "entity_edge_rows", "DELETE"): 1,
         ("server/memory/store/decision_purge.py", "entity_triple_rows", "DELETE"): 1,

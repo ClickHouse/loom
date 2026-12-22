@@ -138,29 +138,40 @@ built from it is right.
   codes, paraphrases, old and current policy versions, multi-document
   questions), and the top-hit similarity on answerable and unanswerable
   queries; `--param KEY=VALUE` sets one ranking knob of the search
-  (`SEARCH_FIELDS` in the harness); filters, scope, depth and the order by
-  date are refused. `--compare` pairs `--out` reports offline: a treatment's passes against a
-  baseline, with the bootstrap interval over the fixture's clusters.
+  (`SEARCH_FIELDS` in the harness); depth, scope, filters, order and reply
+  shape are refused. `--compare` pairs `--out` reports offline: a treatment's passes against a
+  baseline, with the bootstrap interval over the fixture's clusters. `--op search.query`
+  scores the knowledge section of `search.query` instead, under its similarity floor and
+  its defaults (`QUERY_FIELDS` in the harness names its knobs), and records the
+  deployment's default reranker in `settings`.
 - **`baseline_replay.py`** — the parity replay: a baseline search system's
   recorded queries replayed through `knowledge.get` and `knowledge.search` at
-  each query's recorded time, under viewer tokens: coverage of the documents it
+  each query's recorded time, or with `--op search.query` through the knowledge
+  section of `search.query` at the present time, which measures that op's
+  defaults, under viewer tokens: coverage of the documents it
   ranked, recall@k, overlap@k and rank-biased overlap per principal and query
   class, identifier misses and decoys, and reach loss against a reference
   token, judged against fixed thresholds (exit 1 on a failing gate). Reads
-  only, with no model call and no ClickHouse access
-  ([running](../docs/benchmarks/running.md#parity-replay)).
+  only, with no ClickHouse access and no model call, except that under
+  `--op search.query` the server's default reranker ranks each search, which
+  may call a model ([running](../docs/benchmarks/running.md#parity-replay)).
+- **`bot_parity_replay.py`** — a headless bot's parity: a recorded question set
+  asked through `assistant.ask` as a person, as a bot on its own token and as the bot's
+  delegation token for that person, with the mean overlap of the documents each pair's
+  answers cite, and a failure for any bot answer that cites a namespace outside the
+  token's roles (`/v1/whoami`). Three model calls a question.
 - **`beir_knowledge.py`** — BEIR passage retrieval through `knowledge.search`:
   nDCG@10, recall@10/100 and MRR@10 against the dataset's graded judgements;
   `--fetch` pulls one small dataset (checked against its published MD5) into
   `bench/datasets/beir/`; `--param KEY=VALUE` sets a ranking knob as for
-  `knowledge_retrieval.py`, except section collapse.
+  `knowledge_retrieval.py`, except section collapse; `--op search.query` as there.
 - **`retrieval_gate.py`** — the paired verdict on a document-search ranking
   change: two `--out` reports of `knowledge_retrieval.py` or `beir_knowledge.py`,
-  one measurement that differs in one arm (a request knob, `--arm-field`, or a
-  runtime setting each run recorded with `--setting`, `--arm-setting`), judged per
-  query class on nDCG@10 at a -3-point non-inferiority margin. A class under 300
-  queries is `unresolved`; exit 0 only when every class passes. Offline: it reads the
-  two files.
+  one measurement that differs in one arm (`--arm-field`, a request knob both reports
+  carry in `params`, or `--arm-setting`, a runtime setting each run recorded with
+  `--setting`), judged per query class on nDCG@10 at a -3-point non-inferiority
+  margin. A class under 300 queries is `unresolved`; exit 0 only when every class
+  passes. Offline: it reads the two files.
 - **`window_classes.py`** — the default window of each content class: nDCG@10
   and recall@10 of `knowledge.search` at each token size on a candidate server
   against the character windows of a server of the release before token windows,
@@ -344,6 +355,18 @@ External harnesses with loom plugged in live in their own folders:
   the ledger that a question after a greeting reads the prefix the greeting cached.
   Spends model money and changes two live settings while it runs, caching and its
   lifetime (pinned to `5m`), putting both back at its end.
+- **`assistant_corpus.py`** — whether an answer in a namespace with documents cites the
+  document an identifier names and none whose identifier only contains it: `build`
+  writes a target, a case variant and two decoys for each of 30 identifiers
+  (`fixtures/assistant_corpus/`), `run --set identifiers` asks each question through
+  `assistant.ask` and judges its citations, and `clean` deletes the documents.
+  `run --set time_scoped --source <name>` asks 20 questions about a relative time, some
+  about the named source, and passes a line when one of the answer's `searched` entries
+  names its sources and the window relative to the moment it was asked, each bound
+  within an hour (18 of 20 pass by default). It needs a namespace whose catalogue holds a
+  document source, else it stops with `withheld`, and reads each answer's ledger row
+  through ClickHouse (`--ch-url`) to withhold a line whose answer ran outside corpus
+  mode. Spends model money.
 - **`session_ab.py`** — cost per session on a consumer's own traffic, paired
   by PR / issue, from the agent's invocation ledger. `--metric` reads a series
   ledger instead (the Harbor corrections study): per-arm means, the paired
@@ -506,6 +529,11 @@ Latency, throughput and storage at scale.
   with the per-stage breakdown and event-loop lag every response carries.
   Point it at an isolated server from the branch under test, never at a
   shared process.
+- **`search_reply_chars.py`** — reply characters of a search at the server's
+  default bodies: `loom_search` over MCP and `memory.search` over HTTP at `top_k`
+  10 and 50, each question of a kept `longmemeval.py` run sent to its namespace.
+  It prints the median and p95 per call, explanation characters apart, under a
+  `--build` label, so one run per build compares a default change.
 - **`write_rate.py`** — writes at a fixed rate (`memory.set` and
   `conversation.append` against a server, or the append's inserts in-process:
   batched by default, as `ch_batched_inserts` sends them, and committed with
@@ -904,7 +932,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Did ranking regress on a corpus that already exists?                           | `retrieval_recall.py` (recall@k + MRR + rank@1)                               |
 | Did `knowledge.search` document ranking regress?                               | `knowledge_retrieval.py` (labelled fixture, per query kind)                   |
 | Where does `knowledge.search` sit on a public passage-retrieval set?           | `beir_knowledge.py` (SciFact ≈ 5K passages; ingest embeds the corpus)         |
-| Does Loom find what a baseline search system found, for the same people?       | `baseline_replay.py` (a recording and an id map; viewer tokens; no spend)     |
+| Does Loom find what a baseline search system found, for the same people?       | `baseline_replay.py` (viewer tokens; only `--op search.query` may spend)      |
 | Which window size should each content class default to?                        | `window_classes.py` (two servers; each class's documents embedded per arm)    |
 | Did the code plane regress?                                                    | `code_intel_qa.py` (`make bench-code-intel`)                                  |
 | Does throughput cliff under concurrency?                                       | `scripts/ops/benchmark.py` (not bench/)                                       |

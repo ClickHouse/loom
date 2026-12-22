@@ -22,8 +22,7 @@ from server.auth.reader_identity import ReaderIdentity
 from server.clients import gdrive, upstream_draw
 from server.clients._checked_access import CheckedAccess
 from server.core import background, ch, request_work
-from server.core.errors import AuthInsufficientError
-from server.core.fresh import Fresh, FreshItem, FreshUnavailable
+from server.core.fresh import Fresh, FreshItem, FreshUnavailable, FreshUnavailableReason
 from server.core.hashing import sha256_text
 from server.knowledge.app import (
     connected_accounts,
@@ -48,6 +47,7 @@ from server.knowledge.store import source_rules as rules_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.source_governance import StoredItem
 from server.live.app import broker, fresh
+from server.live.domain.model import LegResult
 from server.observability import metrics
 from server.operations.base import Role
 from server.settings import settings
@@ -228,7 +228,6 @@ def _item(**over: Any) -> FreshItem:
         "stored_revision": "r1",
         "stored_sha256": sha256_text("old text"),
         "mirrored": False,
-        "range": None,
         "source_uri": URI,
     }
     values.update(over)
@@ -261,7 +260,7 @@ async def test_an_item_closed_upstream_reads_closed_and_changed(
         True,
         "Login fails",
     )
-    assert got.read_at is not None and got.text is None
+    assert got.read_at is not None
     # The copy is never written; the leg's audit row is the one record.
     assert statements.sent == []
     [row] = rows
@@ -302,8 +301,10 @@ async def test_an_unchanged_item_asks_no_sync(
 ) -> None:
     registry["issues"] = _source()
     upstream.script(ItemRead("present", revision="r1", status="open"))
-    got = await _verify(_item(range=(0, 4)))
-    assert isinstance(got, Fresh) and (got.changed, got.text) == (False, None)
+    got = await _verify(_item())
+    assert isinstance(got, Fresh) and got.changed is False
+    # A copy written with a revision is compared by it: its text is not asked for.
+    assert upstream.opts[0].text is False
     assert asked == []
 
 
@@ -319,19 +320,21 @@ async def test_an_item_its_reader_finds_changed_at_the_same_revision_reads_chang
     assert asked == [("issues", False)]
 
 
-async def test_a_changed_item_serves_the_live_text_over_the_range(
+async def test_a_copy_written_without_a_revision_is_compared_by_its_texts_hash(
     upstream: _Upstream, registry: dict[str, KnowledgeSource], asked: list[tuple[str, bool]]
 ) -> None:
-    """With no revision to compare, the text's hash says whether the item changed."""
+    """With no revision to compare, the text is asked for and its hash says whether the
+    item changed; the answer holds no text."""
     registry["issues"] = _source()
     upstream.script(ItemRead("present", text="new text here"))
-    got = await _verify(_item(stored_revision="", range=(0, 8)))
-    assert isinstance(got, Fresh) and (got.changed, got.text) == (True, "new text")
+    got = await _verify(_item(stored_revision=""))
+    assert isinstance(got, Fresh) and got.changed is True
+    assert "text" not in got.model_dump()
     assert upstream.opts[0].text is True and upstream.opts[0].stored_revision == ""
     upstream.script(ItemRead("present", text="old text"))
     fresh._SYNC_ASKED.clear()
-    got = await _verify(_item(stored_revision="", range=(0, 3)))
-    assert isinstance(got, Fresh) and (got.changed, got.text) == (False, None)
+    got = await _verify(_item(stored_revision=""))
+    assert isinstance(got, Fresh) and got.changed is False
 
 
 async def test_a_long_upstream_value_is_cut_to_its_bound(
@@ -845,7 +848,7 @@ def connected(
 
     async def own_subject(auth: Any) -> tuple[str, str]:
         if auth is None:
-            raise AuthInsufficientError("a personal signed-in identity is required")
+            raise connected_accounts.no_own_session()
         return auth.org, auth.subject
 
     async def resolve_reader(org: str, subject: str) -> ReaderIdentity | None:
@@ -895,6 +898,47 @@ async def test_a_connected_source_reads_for_its_owner_only(
     assert isinstance(got, Fresh) and got.state == "present"
     assert isinstance(upstream.opts[0].credential, CheckedAccess)
     assert "locators" not in rows[-1]["subject"]
+
+
+async def test_a_connected_source_under_an_audience_reads_not_permitted(
+    upstream: _Upstream, connected: KnowledgeSource
+) -> None:
+    """Fails when a read cut to an audience reads a person's own account, or answers it
+    `unavailable`, which reads as a failure to retry: the account reads as its owner
+    alone, so even the owner's read for an audience answers `not_permitted`, unread and
+    before the request is marked as the owner's private work."""
+    narrowed = replace(reach(reader="alice@example.com"), audience="group:g", narrowed=True)
+    with _signed_in("alice@example.com"), request_work.bind(request_work.begin()):
+        got = await fresh.verify(_mirrored_item(), narrowed, deadline=time.monotonic() + 5)
+        assert not request_work.mirror_marked()
+    assert await background.drain_task_sets(timeout_s=5)
+    assert got == FreshUnavailable(reason="not_permitted") and upstream.calls == 0
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [("owner", "not_permitted"), ("identity", "not_permitted"), ("budget", "unavailable")],
+)
+def test_a_skipped_leg_reads_not_permitted_only_for_whom_it_reads_as(
+    reason: str, expected: FreshUnavailableReason
+) -> None:
+    """A leg the broker skips with `owner` or `identity` reads `not_permitted`, which no
+    retry changes; a leg skipped for any other reason reads `unavailable`."""
+    skipped = LegResult(
+        id=f"fresh:{KIND}",
+        namespace="team",
+        registration_id=SOURCE_ID,
+        source_name="docs",
+        engine="native",
+        operation_id="",
+        credential_mode="connected",
+        state="skipped",
+        reason=reason,
+        rows=0,
+        bytes=0,
+        locators=(),
+    )
+    assert fresh._unavailable(skipped) == FreshUnavailable(reason=expected)
 
 
 @pytest.mark.parametrize(
@@ -1078,7 +1122,7 @@ async def test_a_mirrored_file_the_caller_may_no_longer_read_reads_no_access(
     drive: dict[str, Any], world: dict[str, Any], asked: list[tuple[str, bool]]
 ) -> None:
     drive.update(world)
-    got = await _read_mirrored(_mirrored_item(range=(0, 10)))
+    got = await _read_mirrored(_mirrored_item())
     assert isinstance(got, Fresh)
     assert got.model_dump(exclude={"read_at"}) == {
         "changed": False,
@@ -1088,7 +1132,6 @@ async def test_a_mirrored_file_the_caller_may_no_longer_read_reads_no_access(
         "status": None,
         "title": None,
         "permalink": None,
-        "text": None,
     }
     assert asked == []
 

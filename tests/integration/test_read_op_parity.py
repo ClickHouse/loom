@@ -9,8 +9,17 @@ the fixture's. MCP answers in its own shape, so its leg is compared with the HTT
 after the server's MCP shaping; an op MCP keeps off answers `OP_NOT_ON_MCP` there instead.
 An answer past the MCP reply ceiling is read page by page through its `cut.next`.
 
-Skips without LOOM_BASE_URL (tests/integration/conftest.py); the `knowledge.query` and
-`knowledge.get` cases also without LOOM_CH_HOST, since they write in this process.
+The live vectors read an org of their own, whose namespace holds the parity source of
+`fixtures_live` over a database of the test's ClickHouse, registered on the server under
+test: the source's cards run writes documents to its namespace after the approval, which
+the other vectors would read. The server must list that ClickHouse's host in
+LOOM_LIVE_PRIVATE_HOSTS, as CI's integration job does. The seed fixes the `live.query`
+answer, so the HTTP leg must answer it as the vector holds it, which every SDK's round
+trip of the vector returns.
+
+Skips without LOOM_BASE_URL (tests/integration/conftest.py); the `knowledge.query`,
+`knowledge.get` and live cases also without LOOM_CH_HOST, since they write in this process
+or create ClickHouse users there.
 """
 
 from __future__ import annotations
@@ -19,12 +28,14 @@ import asyncio
 import hashlib
 import json
 import re
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import closing
 from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
 import pytest
+import pytest_asyncio
 from loom import Agent, cli
 from loom.errors import LoomError
 
@@ -33,12 +44,20 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS
 from server.transport import lean_results
 from server.transport.next_render import Listing, continuation_places, render_nexts
-from tests.integration import _speakers
+from tests.integration import _speakers, fixtures_live
 from tests.integration._in_process import run
-from tests.integration._resources import ch_target, past_rate_limit_sync, unique_org
+from tests.integration._live_targets import LiveTargets
+from tests.integration._resources import (
+    ch_client_from_env,
+    ch_target,
+    past_rate_limit_sync,
+    unique_org,
+)
 from tests.read_parity import IDENTITY, normalized, vectors
 
 VECTORS = vectors()
+# The vectors whose answer the seed fixes, but for their volatile fields.
+FIXED = frozenset({"live.query"})
 NAMESPACE, AGENT = IDENTITY["namespace"], IDENTITY["agent"]
 NOTE = "Deploys to the staging cluster run every Tuesday and Thursday."
 RUNBOOK = f"# Release runbook\n\n{NOTE}\nRoll back with the previous image tag.\n"
@@ -115,18 +134,26 @@ def _session(base: str, token: str) -> str:
     return _mcp(base, token, "initialize", hello).headers["Mcp-Session-Id"]
 
 
-@pytest.fixture(scope="module")
-def parity(control_plane_url: str) -> Parity:
+def _token(org: str, role: str) -> str:
     from server.auth.jwt import mint_token
 
+    return mint_token(
+        subject=f"parity-{role}", org=org, namespaces=[NAMESPACE], roles=[role], ttl_seconds=900
+    )
+
+
+def _parity(base: str, org: str, writer: str) -> Parity:
+    """The legs' identity in `org`: a viewer token, and the tools its MCP connection lists."""
+    viewer = _token(org, "viewer")
+    session = _session(base, viewer)
+    listed = _mcp(base, viewer, "tools/list", {}, session).json()["result"]["tools"]
+    return Parity(base, org, writer, viewer, frozenset(t["name"] for t in listed))
+
+
+@pytest.fixture(scope="module")
+def parity(control_plane_url: str) -> Parity:
     org = unique_org("read-parity")
-
-    def token(role: str) -> str:
-        return mint_token(
-            subject=f"parity-{role}", org=org, namespaces=[NAMESPACE], roles=[role], ttl_seconds=900
-        )
-
-    writer = token("writer")
+    writer = _token(org, "writer")
     scope = {"org": org, "namespace": NAMESPACE}
     seed: list[tuple[str, dict[str, Any]]] = [
         ("memory.set", {**scope, "agent": AGENT, "memory_key": "parity-note", "value": {"text": NOTE}}),
@@ -135,10 +162,38 @@ def parity(control_plane_url: str) -> Parity:
     for op, body in seed:
         r = _post(control_plane_url, writer, op, body)
         assert r.status_code == 200, f"{op}: {r.text[:300]}"
-    viewer = token("viewer")
-    session = _session(control_plane_url, viewer)
-    listed = _mcp(control_plane_url, viewer, "tools/list", {}, session).json()["result"]["tools"]
-    return Parity(control_plane_url, org, writer, viewer, frozenset(t["name"] for t in listed))
+    return _parity(control_plane_url, org, writer)
+
+
+@pytest_asyncio.fixture(scope="module")
+async def live(control_plane_url: str) -> AsyncIterator[Parity]:
+    """The org the live vectors read: the parity source registered in its namespace by a
+    namespace admin, over a database and user of the test's ClickHouse that are dropped
+    when the module ends. A process of the server keeps the registration as it last read
+    it for `_HEAD_TTL_S`, so one that answered the add or the spec could still answer the
+    source unapproved: the fixture waits that out."""
+    from server.auth.jwt import mint_token
+    from server.live.app.registrations import _HEAD_TTL_S
+
+    with closing(ch_client_from_env()) as ch:
+        targets = LiveTargets(ch)
+        try:
+            org = unique_org("read-parity-live")
+            admin = fixtures_live.admin_token(mint_token, org)
+            async with httpx.AsyncClient(base_url=control_plane_url) as client:
+                await fixtures_live.registered(
+                    client,
+                    admin,
+                    org,
+                    NAMESPACE,
+                    name=fixtures_live.NAME,
+                    spec="spec_parity.json",
+                    targets=targets,
+                )
+            await asyncio.sleep(_HEAD_TTL_S)
+            yield _parity(control_plane_url, org, admin)
+        finally:
+            targets.drop()
 
 
 async def _run_ingest(org: str, ingestion_id: str) -> None:
@@ -282,15 +337,25 @@ def _mcp_pages(p: Parity, first: dict[str, Any], key: str) -> dict[str, Any]:
     return {**page, key: items}
 
 
-@pytest.mark.parametrize("vector", list(VECTORS.values()), ids=list(VECTORS))
+def _case(stem: str, vector: dict[str, Any]) -> Any:
+    """The vector as a case. A live vector's source reads as a ClickHouse user of its own,
+    which Lite does not have, so the case skips there."""
+    marks = []
+    if vector["op"].startswith("live."):
+        reason = "creates ClickHouse users; chDB runs every statement as its one user"
+        marks.append(pytest.mark.lite_differs(reason))
+    return pytest.param(vector, id=stem, marks=marks)
+
+
+@pytest.mark.parametrize("vector", [_case(stem, v) for stem, v in VECTORS.items()])
 def test_every_leg_gives_the_same_answer(
-    parity: Parity,
     vector: dict[str, Any],
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     op, asked = vector["op"], vector["request"]
+    parity: Parity = request.getfixturevalue("live" if op.startswith("live.") else "parity")
     if op == "knowledge.query":
         request.getfixturevalue("dataset")
     if op == "knowledge.get":
@@ -308,6 +373,8 @@ def test_every_leg_gives_the_same_answer(
     else:
         assert status == 200, answered
         OPERATIONS_BY_NAME[op].output_model.model_validate(answered)
+        if op in FIXED:
+            assert normalized(answered, volatile) == normalized(vector["answer"], volatile)
         http = ("answer", answered)
     legs = {"http": http, "sdk": _sdk(parity, op, body), "cli": _cli(parity, op, body, capsys)}
     seen = {name: (kind, normalized(value, volatile)) for name, (kind, value) in legs.items()}

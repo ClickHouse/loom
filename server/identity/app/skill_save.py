@@ -196,7 +196,7 @@ async def save_files(
     refused a token bound to one end user and checked its labels."""
     # Lazy: server.auth.context pulls in authz, which imports the op modules, and the
     # knowledge write path imports its own plane.
-    from server.auth.context import current_auth
+    from server.auth.context import current_auth, process_caller
     from server.knowledge.app.writes import authorship_of
 
     auth = current_auth()
@@ -256,7 +256,7 @@ async def save_files(
         refusal = bound_refusal(
             report.name,
             states,
-            service_account=auth is not None and auth.is_service_account,
+            service_account=auth is not None and process_caller(auth),
         )
         if refusal is not None:
             return seen(refusals=[SkillNote(code=refusal.code, message=refusal.message)])

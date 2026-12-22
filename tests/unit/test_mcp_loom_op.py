@@ -56,7 +56,10 @@ def _client(monkeypatch: pytest.MonkeyPatch, *, authed: bool) -> TestClient:
     return TestClient(app)
 
 
-@pytest.mark.parametrize("toolset", ["core", "coding", "tracker", "tasks", "atomic", "readonly"])
+@pytest.mark.parametrize(
+    "toolset",
+    ["core", "coding", "tracker", "tasks", "atomic", "readonly", "context", "core+context"],
+)
 def test_every_roster_lists_loom_op(toolset: str) -> None:
     names = {t["name"] for t in asyncio.run(_tools_descriptor(toolset=toolset))}
     assert "loom_op" in names, toolset
@@ -434,6 +437,10 @@ def test_a_readonly_connection_routes_reads_only() -> None:
         _call("tracker.flaky", {"test_name": "t"}), toolset="readonly", auth=None
     )
     assert early is None and rewritten["params"]["name"] == "loom_tracker_flaky"
+    # the refusal of a write says which connection routes it
+    _, early = mcp_op.route(_call("memory.set", {"value": "x"}), toolset="context", auth=None)
+    assert early is not None
+    assert "?toolset=core+context" in early["result"]["structuredContent"]["error"]
 
 
 def test_a_readonly_connection_routes_the_report_queue() -> None:
@@ -566,7 +573,8 @@ def test_loom_op_text_is_built_for_its_listing(
 ) -> None:
     """The listed text is the one built for this listing: every op it names,
     the example call's included, is one the listing does not show and loom_op
-    routes on it."""
+    routes on it. A listing with a `context` part has its own text
+    (tests/unit/test_context_descriptions.py)."""
     monkeypatch.setattr(settings, "mcp_code_tools", True)
     tools = asyncio.run(_tools_descriptor(toolset=toolset))
     names = {d["name"] for d in tools}

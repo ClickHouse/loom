@@ -15,7 +15,7 @@ from typing import Any
 from server.auth import login, machines, source_registration
 from server.auth.context import current_auth
 from server.auth.single_user import acting_subject
-from server.clients import gdrive
+from server.clients import _vendor, gdrive
 from server.clients._vendor import RateLimited, Unreachable, VendorError
 from server.core import request_work
 from server.core.ch import get_client, own_write_reads, set_query_tag
@@ -26,6 +26,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.core.secrets_at_rest import seal
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceAddOutput,
@@ -60,6 +61,9 @@ def unavailable() -> ValidationError:
 
 @asynccontextmanager
 async def private() -> AsyncIterator[None]:
+    """A crawl op's private work, its failures as the op answers them. An upstream that
+    answered, in the scope its caller watches (`_vendor.watching`), that its API is turned
+    off is refused as such (`ops._disabled_refusal`), never as the authority."""
     if not request_work.mark_mirrored():
         raise unavailable()
     with private_work():
@@ -79,9 +83,20 @@ async def private() -> AsyncIterator[None]:
                 raise BackendUnavailableError(
                     "crawl provider unavailable", operation="crawl"
                 ) from None
+            if (off := _vendor.disabled()) is not None:
+                raise ops._disabled_refusal(off) from None
             raise unavailable() from None
         except (source_registration.Refused, ValueError):
             raise unavailable() from None
+
+
+@asynccontextmanager
+async def _registering() -> AsyncIterator[None]:
+    """`private` for add, update and rotate, in a scope of their own that notes an
+    upstream's answer that its API is turned off; a check's caller opens its scope."""
+    with _vendor.watching():
+        async with private():
+            yield
 
 
 async def require_operator(
@@ -178,7 +193,7 @@ async def _approve(
             source,
             registrant_subject=subject,
             approval_enc=approval,
-            secret_enc=ops._sealed(ops._SECRET_PURPOSE, credential),
+            secret_enc=seal(ops._SECRET_PURPOSE, credential),
             credential_enc="",
         )
         await draft.validate()
@@ -238,7 +253,7 @@ async def add(
         raise BadConfigError("a crawl source is a gdrive source")
     if input.crawl_options is None:
         raise BadConfigError("crawl_options is required for crawl credential mode")
-    async with private():
+    async with _registering():
         if not input.credential:
             raise unavailable()
         source = KnowledgeSource(
@@ -293,14 +308,16 @@ async def check(source: KnowledgeSource) -> KnowledgeSourceCheckOutput:
             await permit.validate(source.org)
         return KnowledgeSourceCheckOutput(
             name=source.name,
-            summary="the delegated read-only authority was accepted",
+            summary=await ops.standing_summary(
+                source, "the delegated read-only authority was accepted"
+            ),
             checked_at=ops._now_iso(),
         )
 
 
 async def rotate(source: KnowledgeSource, credential: str) -> KnowledgeSourceRotateOutput:
     set_query_tag("knowledge.crawl.rotate")
-    async with private():
+    async with _registering():
         # `_approve`'s draft proves the operator with a fresh permit.
         changed, draft = await _approve(_renew(source, credential), credential, expected=source)
         await _commit(changed, draft)
@@ -313,7 +330,7 @@ async def update(
     source: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
     set_query_tag("knowledge.crawl.update")
-    async with private():
+    async with _registering():
         # The operator is proven before the items are compared, so a refusal of the change
         # says nothing about which items a source reads to a caller who may not see them.
         await _draft(source, source)

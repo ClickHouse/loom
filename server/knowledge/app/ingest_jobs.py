@@ -14,20 +14,35 @@ deleted, which ClickHouse's TTL drops at a later merge.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Callable, Collection, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlsplit
 
-from server.core import org_registry, pg
+from server.core import leases, org_registry, pg
+from server.core.ch import sequential_reads
+from server.core.datetimes import to_naive_utc, utc_now
+from server.core.document_formats import KNOWN_FORMATS, MEDIA_FORMATS
+from server.knowledge.app import dependency_holds
+from server.knowledge.domain import job_routes
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.store import ingestions, pg_documents, pg_jobs
 from server.knowledge.store.ingestions import Lane
+from server.settings import settings
 
 # The open jobs, and the newest-saved non-pending ones, `unprojected` compares at most, each.
 UNPROJECTED_PAGE = 1_000  # not a setting: a report's bound, said when reached
 # The org whose jobs Postgres's queue of each lane last offered this process: the lane's
 # next pass reads the first org past it (`pg_jobs.due`), so the orgs take turns.
 _last_org: dict[Lane, str] = {}
+# The formats each lane's jobs are routed by: a document's to an extractor, audio and video
+# to a transcriber.
+_LANE_FORMATS: dict[Lane, tuple[str, ...]] = {
+    Lane.INGEST: KNOWN_FORMATS,
+    Lane.TRANSCRIBE: MEDIA_FORMATS,
+}
 
 
 async def get(org: str, namespace: str, ingestion_id: str) -> dict[str, Any] | None:
@@ -73,14 +88,92 @@ async def unprojected(org: str, namespace: str) -> tuple[int, bool]:
 
 
 async def submit(row: dict[str, Any]) -> None:
-    """Queue a new job. Under Postgres a key Postgres cannot store (a NUL character or a
-    lone surrogate in its org, namespace, source URI or user id) is refused (422) before
-    anything is written."""
+    """Queue a new job, with the format its route is read by (`job_routes.route_format`),
+    which the queue read leaves out by while that route is held. Under Postgres a key
+    Postgres cannot store (a NUL character or a lone surrogate in its org, namespace,
+    source URI or user id) is refused (422) before anything is written."""
+    row["route_format"] = job_routes.route_format(row)
     if pg.enabled():
         pg_documents.refuse_unstorable_keys(row)
         await pg_jobs.insert(row)
     else:
         await ingestions.insert_ingestion(row)
+
+
+def lease_name(ingestion_id: str) -> str:
+    """The deployment-wide lease a job is run, or queued again, under when ClickHouse
+    alone holds the jobs."""
+    return f"knowledge-ingest:{ingestion_id}"
+
+
+# How long a reopen, or a route format's fill, holds the job's lease: a read and one insert.
+_REOPEN_LEASE_S = 30.0  # not a setting: released at once; it bounds a dead holder
+
+
+async def reopen(job: dict[str, Any]) -> bool:
+    """Queue a failed job again from its stored upload: pending now, with no attempt
+    spent and its error and failure class cleared, under the identity, `actor` and
+    `source_class` it was submitted with, and with the format its route is read by
+    (`job_routes.route_format`), as `submit` queues one. False, writing nothing, when it
+    no longer reads failed (another call queued it again) or, under ClickHouse alone,
+    another holder has its lease (a run of it)."""
+    fields: dict[str, Any] = {
+        "route_format": job_routes.route_format(job),
+        "state": "pending",
+        "stage": "",
+        "attempts": 0,
+        "next_attempt_at": to_naive_utc(utc_now()),
+        "error_code": "",
+        "error_message": "",
+        "failure_class": "",
+    }
+    if pg.enabled():
+        return await pg_jobs.reopen(ingestions.ingestion_row(job, **fields))
+    lease = await leases.take(lease_name(job["ingestion_id"]), ttl_s=_REOPEN_LEASE_S)
+    if lease is None:
+        return False
+    try:
+        # Read again under the lease: a call that queued it again may have just written.
+        with sequential_reads():
+            current = await ingestions.get_ingestion(
+                job["org"], job["namespace"], job["ingestion_id"]
+            )
+        if current is None or current["state"] != "failed":
+            return False
+        await ingestions.insert_ingestion(ingestions.ingestion_row(current, **fields))
+        return True
+    finally:
+        await lease.release()
+
+
+async def fill_route_format(job: dict[str, Any]) -> None:
+    """Write the format its route is read by (`job_routes.route_format`) on an open job an
+    earlier build queued with none, which the queue read cannot leave out by its route
+    (`ingestions.held_sql`, `pg_jobs._up`): the next read leaves it out while that route
+    is held, so its namespace offers its next job. Nothing else of the job changes, its
+    `updated_at` included, so its turn in the queue, its namespace's last service and its
+    expiry stay as they were. A job a run holds is left to that run, whose saves write it
+    (`ingest_run._save`)."""
+    route_format = job_routes.route_format(job)
+    if not route_format:
+        return
+    key = (job["org"], job["namespace"], job["ingestion_id"])
+    if pg.enabled():
+        await pg_jobs.fill_route_format(*key, route_format)
+        return
+    lease = await leases.take(lease_name(job["ingestion_id"]), ttl_s=_REOPEN_LEASE_S)
+    if lease is None:
+        return
+    try:
+        # Read again under the lease: a run that held it may have just saved it.
+        with sequential_reads():
+            current = await ingestions.get_ingestion(*key)
+        if current is None or current["state"] not in OPEN_STATES or current["route_format"]:
+            return
+        row = ingestions.ingestion_row(current, route_format=route_format)
+        await ingestions.insert_ingestion({**row, "updated_at": current["updated_at"]})
+    finally:
+        await lease.release()
 
 
 async def request_cancel(
@@ -101,23 +194,103 @@ async def cancel_requested(org: str, namespace: str, ingestion_id: str) -> bool:
 
 
 async def due(
-    limit: int, *, stale_after_s: float, refused: Sequence[str], lane: Lane = Lane.INGEST
+    limit: int,
+    *,
+    stale_after_s: float,
+    refused: Sequence[str],
+    lane: Lane = Lane.INGEST,
+    probing: Collection[str] = (),
 ) -> list[dict[str, Any]]:
     """The `lane`'s queue (`ingestions.due`); under Postgres, Postgres's queue for the org
-    in turn (`pg_jobs.due`). Neither offers a job of the `refused` orgs
-    (`org_registry.work_refused`)."""
+    in turn (`pg_jobs.due`). One statement either way. Neither offers a job of the
+    `refused` orgs (`org_registry.work_refused`), nor one routed to an extractor service
+    whose hold runs in this process (`held_routes`), nor while a run asks it whether it is
+    back one whose hold ran out (`probing`, the routes of the runs in flight): such a job is
+    left out by the format its route is read by and its media type, after its source's
+    pick, so its namespace offers its next job on a route that is up. Once the hold ends the
+    read offers that route's jobs again, and the first one run asks the service whether it
+    is back. A job an earlier build queued has no route format stored and is not left out:
+    the worker checks each job's route before it leases it (`offered`)."""
+    held = held_routes(lane, asking={r for r in probing if dependency_holds.service_released(r)})
     if not pg.enabled():
-        return await ingestions.due(limit, stale_after_s=stale_after_s, refused=refused, lane=lane)
-    held = await pg_jobs.due(
+        return await ingestions.due(
+            limit, stale_after_s=stale_after_s, refused=refused, lane=lane, held=held
+        )
+    jobs = await pg_jobs.due(
         limit,
         stale_after_s=stale_after_s,
         refused=refused,
         after=_last_org.get(lane, ""),
         lane=lane,
+        held=held,
     )
-    if held:
-        _last_org[lane] = held[0]["org"]
-    return held
+    if jobs:
+        _last_org[lane] = jobs[0]["org"]
+    return jobs
+
+
+def held_routes(lane: Lane, *, asking: Collection[str] = ()) -> job_routes.HeldRoutes:
+    """The formats and media types of `lane` routed to the extractor services whose hold
+    runs in this process (`dependency_holds.held_services`), or that a run in flight asks
+    whether they are back (`asking`), as the deployment's routes send them."""
+    return job_routes.held_routes(
+        dependency_holds.held_services() | frozenset(asking),
+        settings.document_extractor_routes(),
+        settings.document_extractor_url,
+        _LANE_FORMATS[lane],
+    )
+
+
+@dataclass(frozen=True)
+class Offered:
+    jobs: list[dict[str, Any]]  # the candidates a run may take, in the queue's order
+    passed: Counter[str]  # the candidates passed over, by the URL of the route they wait for
+
+
+async def offered(
+    limit: int,
+    *,
+    stale_after_s: float,
+    refused: Sequence[str],
+    lane: Lane,
+    route_of: Callable[[dict[str, Any]], str],
+    probing: set[str],
+) -> Offered:
+    """`due`'s candidates, one queue statement, less those passed over with no run: a job
+    whose route (`route_of`) is held, which the read could not leave out (an earlier build
+    queued it, or the hold began after the read), and a job of a route whose hold ran out
+    with no answer since (`dependency_holds.service_released`) past the first one the read
+    offered. `probing` holds the routes of the runs in flight, whose jobs the read leaves
+    out while such a run asks the service whether it is back, and gains the route of each
+    such first job kept. So a hold's end lets one job ask the service, and the rest wait
+    for its answer or its renewed hold. A job passed over is not leased, read or written,
+    except one with no value in the column the read leaves a route out by (an earlier
+    build queued it): its route format is written (`fill_route_format`), so the next read
+    leaves it out and its namespace offers its next job."""
+    jobs = await due(
+        limit, stale_after_s=stale_after_s, refused=refused, lane=lane, probing=probing
+    )
+    kept: list[dict[str, Any]] = []
+    passed: Counter[str] = Counter()
+    for job in jobs:
+        route = route_of(job)
+        released = bool(route) and dependency_holds.service_released(route)
+        if released and route not in probing:
+            probing.add(route)
+        elif route and (released or dependency_holds.service_held(route) is not None):
+            passed[route] += 1
+            if not job.get(ingestions.route_column(lane)):
+                await fill_route_format(job)
+            continue
+        kept.append(job)
+    return Offered(kept, passed)
+
+
+def held_outcome(passed: Counter[str]) -> dict[str, int | str]:
+    """What a pass's outcome says of the candidates it passed over: how many, and the host
+    of each route they wait for (its URL's credentials left out)."""
+    hosts = sorted({urlsplit(url).netloc.rpartition("@")[2] for url in passed})
+    return {"passed_over": sum(passed.values()), "held_route": ",".join(hosts)}
 
 
 async def running_in_lane(

@@ -89,6 +89,7 @@ from server.live.app.handles import (
     ReduceStopped,
 )
 from server.live.app.reach import LiveReach
+from server.live.domain import cards as schema_cards
 from server.live.domain import (
     digests,
     fairshare,
@@ -125,6 +126,7 @@ from server.live.domain.spec import (
 )
 from server.live.store import sources
 from server.live.store import specs as spec_store
+from server.memory.domain import prompt_fence
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
@@ -168,15 +170,15 @@ _PLACEHOLDER_EXPIRY: Final = datetime(9999, 12, 31, 23, 59, 59, 999_999, tzinfo=
 _UNSTORED_RETRY_S: Final = int(machines.FLEET_CACHE_S)
 # The call options a reduction leaves out, since it reads the whole result.
 _WHOLE_ONLY: Final = ("max_rows", "fields", "estimate_only")
-# Each approved spec's operations' tables, by registration, digest and default database.
+# (org, namespace, source name, spec digest, engine, database)
+_SpecTablesKey = tuple[str, str, str, str, str, str]
+# Each approved spec's operations' tables, by registration, digest, engine and database.
 # A digest names fixed text, so an entry never goes stale.
 # not a setting: a memory bound
-_OP_TABLES: TtlCache[tuple[str, str, str, str, str], Mapping[str, frozenset[str]]] = TtlCache(
+_OP_TABLES: TtlCache[_SpecTablesKey, Mapping[str, frozenset[str]]] = TtlCache(
     math.inf, name="live.spec_tables", maxsize=1_000
 )
-_OP_TABLES_READS: SingleFlight[tuple[str, str, str, str, str], Mapping[str, frozenset[str]]] = (
-    SingleFlight()
-)
+_OP_TABLES_READS: SingleFlight[_SpecTablesKey, Mapping[str, frozenset[str]]] = SingleFlight()
 
 
 class CompositeRouter(Protocol):
@@ -486,10 +488,10 @@ async def _resolve_sql(org: str, call: LiveCallIn, call_id: str, reach: LiveReac
         return _registration_refused(call_id, address, source, **adhoc)
     adapter = engines.adapter(reg.engine)
     if adapter is None or adapter.sql_runner is None or not source_handlers.ad_hoc_allowed(row):
-        named = await asyncio.to_thread(_named, sql, row.database)
+        named = await asyncio.to_thread(_named, sql, row.database, engines.dialect_of(reg.engine))
         rewrite = await suggestion_rewrite(row, named, reach, None)
         return _refused(call_id, address, source, "sql_disabled", rewrite, **adhoc)
-    checked = await asyncio.to_thread(_checked, sql, row)
+    checked = await asyncio.to_thread(_checked, sql, row, adapter.dialect)
     if not isinstance(checked, sqltext.Lexed):
         refusal, named = checked
         _log_refusal(refusal, reg)
@@ -514,16 +516,19 @@ async def _resolve_sql(org: str, call: LiveCallIn, call_id: str, reach: LiveReac
 # statement near its bound takes tens of milliseconds.
 
 
-def _named(sql: str, default_db: str) -> suggest.Asked:
+def _named(sql: str, database: str, dialect: sqltext.Dialect) -> suggest.Asked:
     """What `sql` names, for a refusal's suggestions."""
-    return suggest.asked(sql, sqltext.lex_or_empty(sql), default_db)
+    return suggest.asked(sql, sqltext.lex_or_empty(sql, dialect), database, dialect)
 
 
-def _checked(sql: str, row: SourceRow) -> sqltext.Lexed | tuple[GuardRefusal, suggest.Asked]:
-    """`sql` as the guard's text rules pass it, else the rule it breaks, a DESCRIBE or SHOW
-    of a table the source does not allow included, and what it names."""
-    tokens = sqltext.lex(sql)
-    lexed = sqltext.check(sql, tokens)
+def _checked(
+    sql: str, row: SourceRow, dialect: sqltext.Dialect
+) -> sqltext.Lexed | tuple[GuardRefusal, suggest.Asked]:
+    """`sql` as the guard's text rules pass it in the engine's `dialect`, else the rule it
+    breaks, a DESCRIBE or SHOW of a table the source does not allow included, and what it
+    names."""
+    tokens = sqltext.lex(sql, dialect)
+    lexed = sqltext.check(sql, tokens, dialect)
     if isinstance(lexed, GuardRefusal):
         refusal = lexed
     elif lexed.target is None or sqltext.qualify(lexed.target, row.database) in row.objects:
@@ -531,7 +536,7 @@ def _checked(sql: str, row: SourceRow) -> sqltext.Lexed | tuple[GuardRefusal, su
     else:
         refusal = GuardRefusal("table_not_allowed", lexed.target)
     held = () if isinstance(tokens, GuardRefusal) else tokens
-    return refusal, suggest.asked(sql, held, row.database)
+    return refusal, suggest.asked(sql, held, row.database, dialect)
 
 
 def _log_refusal(refusal: GuardRefusal, reg: Registration) -> None:
@@ -546,15 +551,16 @@ def _log_refusal(refusal: GuardRefusal, reg: Registration) -> None:
 
 async def _operation_tables(row: SourceRow, spec: Spec) -> Mapping[str, frozenset[str]]:
     """The tables each operation of `spec`, the approved spec of `row`, reads, by id
-    (`suggest.operation_tables`): read off the event loop once per digest and database,
-    as an ad hoc statement is, however many refusals ask."""
-    key = (row.org, row.namespace, row.source_name, spec.digest, row.database)
+    (`suggest.operation_tables`): read off the event loop once per digest, engine and
+    database, as an ad hoc statement is, however many refusals ask."""
+    key = (row.org, row.namespace, row.source_name, spec.digest, row.engine, row.database)
     if (hit := _OP_TABLES.get(key)) is not None:
         return hit
     ops = tuple(spec.operations.values())
+    dialect = engines.dialect_of(row.engine)
 
     async def read() -> Mapping[str, frozenset[str]]:
-        found = await asyncio.to_thread(suggest.operation_tables, ops, row.database)
+        found = await asyncio.to_thread(suggest.operation_tables, ops, row.database, dialect)
         _OP_TABLES.put(key, found)
         return found
 
@@ -570,7 +576,8 @@ async def suggestion_rewrite(
     """The `rewrite` of an ad hoc call refused `sql_disabled` (`refusal` None) or
     `sql_refused`: the rule's sentence and name, the source's operations the caller's
     audience admits that best match what the statement names (`suggest.rank_operations`),
-    and an excerpt of the schema of the tables it most likely meant, within
+    and an excerpt of the schema of the tables it most likely meant, each naming its
+    schema card, within
     `suggest.REWRITE_MAX_CHARS`. Operations are best effort: a store that fails while
     they are read leaves the sentence, which then never says none is open to the caller,
     and the excerpt."""
@@ -608,6 +615,7 @@ async def suggestion_rewrite(
         {"text": text, "rule": refusal.rule if refusal is not None else None},
         [_suggestion(f"{prefix}/{op.id}", op) for op in ranked],
         [described[t] for t in tables if t in described],
+        {t: schema_cards.card_address(row.source_name, t) for t in tables},
     )
 
 
@@ -846,12 +854,18 @@ async def _answer(plan: _Planned, r: LegResult, reach: LiveReach) -> LiveCallRes
     if r.state == "unavailable" and r.reason == "reach_unverified":
         return _reach_unverified(leg.id, plan.op)
     rewrite = _rewrite(leg.registration.source_name, r)
+    if rewrite is not None and rewrite.get("class") == "unknown_identifier":
+        rewrite = await _drifted(leg.registration, plan.row, rewrite)
     adhoc = leg.kind == "sql"
     if adhoc and r.reason == "sql_refused" and plan.row is not None and leg.lexed is not None:
         refusal = GuardRefusal.of_detail(r.detail)
         _log_refusal(refusal, leg.registration)
         named = await asyncio.to_thread(
-            suggest.asked, leg.lexed.statement, leg.lexed.tokens, plan.row.database
+            suggest.asked,
+            leg.lexed.statement,
+            leg.lexed.tokens,
+            plan.row.database,
+            engines.dialect_of(leg.registration.engine),
         )
         rewrite = await suggestion_rewrite(plan.row, named, reach, refusal)
     answer = LiveCallResult(
@@ -996,16 +1010,17 @@ async def _plan(
     """`out` with each call that read rows filled in, fitted to the reply budget.
 
     A call's need is what its rows add to the reply, from the sizes measured as they were
-    read. The reply with no rows at all (the skeleton) is measured once, with each call
-    that can store its rows answered as a cut whose handle and `next` are as long as any
-    it is given, so the cuts never take the reply past the budget; a call that answers
-    whole leaves that room unused. What the skeleton leaves is shared by
-    `fairshare.allocate`. A call within its share answers whole; another answers the
-    whole rows that fit its share, found by bisection, and `store` keeps all its rows for
-    its `next`. A call whose first row needs more than all that is left answers
-    `reply_budget_too_small`, and its share goes to the others. The filled reply is
-    measured again, and what it is over taken from the largest previews; a routed call
-    arrives fitted to its own share and is never cut."""
+    read and, for a reply sent fenced, what the fence adds to each (`_add_fences`). The
+    reply with no rows at all (the skeleton) is measured once, with each call that can
+    store its rows answered as a cut whose handle and `next` are as long as any it is
+    given, so the cuts never take the reply past the budget, and with the line that says
+    what the fences mean when a row is fenced; a call that answers whole leaves that room
+    unused. What the skeleton leaves is shared by `fairshare.allocate`. A call within its
+    share answers whole; another answers the whole rows that fit its share, found by
+    bisection, and `store` keeps all its rows for its `next`. A call whose first row
+    needs more than all that is left answers `reply_budget_too_small`, and its share goes
+    to the others. The filled reply is measured again, and what it is over taken from the
+    largest previews; a routed call arrives fitted to its own share and is never cut."""
     reason = budget.cut_reason
     for d in done:
         if d.fmt == "table":
@@ -1021,10 +1036,16 @@ async def _plan(
         else:
             sizes = formats.row_sizes(d.table, d.fmt, d.constants)
         d.prefix = list(itertools.accumulate(sizes, initial=0))
+    fenced = False
+    # A csv text names no class, so the transport sends it as written.
+    if budget.fences_copied_text and (sent := [d for d in done if d.fmt != "csv"]):
+        fenced = await asyncio.to_thread(_add_fences, sent, budget.chars)
     # The transport names what set every budget it binds; one that names nothing is the
     # call's, never a planner that raises.
     bound_by = budget.bound_by or "call"
-    skeleton = _measure(_fill(out, done, reason, placeholder=store is not None), budget)
+    skeleton = _measure(
+        _fill(out, done, reason, placeholder=store is not None), budget, noted=fenced
+    )
     available = max(0, budget.chars - skeleton)
     for d in done:
         first = d.prefix[1] if len(d.prefix) > 1 else 0
@@ -1073,16 +1094,60 @@ def _trim(done: Sequence[_Done], over: int) -> bool:
     return bool(previews)
 
 
-def _measure(out: LiveQueryOutput, budget: ReplyBudget) -> int:
+def _measure(out: LiveQueryOutput, budget: ReplyBudget, *, noted: bool = False) -> int:
     """The reply by `units.reply_chars`, which is MCP's measure and bounds HTTP's, with
     what the transport adds after the handler: the clamp of the call's `reply_chars` in
-    `applied` and the request's `degraded` notes."""
+    `applied` and the request's `degraded` notes. When the transport fences copied text
+    (`ReplyBudget.fences_copied_text`, MCP), the reply is measured fenced, as a page of a
+    search cut's live hits is sent (`prompt_fence.fence_untrusted`), with the line before
+    the text block that says what the markers mean; with `noted`, that line is counted
+    though `out` holds no fenced text, as for the skeleton of a reply whose rows are."""
     payload = out.model_dump(mode="json")
     if budget.clamped_from is not None:
         payload = read_envelope.with_clamp(payload, budget)
     if notes := degradations.current():
         payload["degraded"] = notes
-    return units.reply_chars(payload)
+    note = 0
+    if budget.fences_copied_text:
+        nonce = prompt_fence.new_nonce()  # a fence is as long under any nonce
+        payload, count = prompt_fence.fence_untrusted(payload, nonce)
+        note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count or noted else 0
+    return units.reply_chars(payload) + note
+
+
+def _add_fences(done: Sequence[_Done], chars: int) -> bool:
+    """Add to each call's row sizes (`_Done.prefix`) what the transport's fence
+    (`prompt_fence.fence_untrusted`) adds to its rows as its answer writes them; whether
+    it fences a cell of any call. A fence only adds, so a row whose unfenced prefix passes
+    `chars` is never inlined and keeps its unfenced size: only the rows before it are
+    written and fenced to be measured, and always the first, whose size a refusal names.
+    A call whose rows can hold no fenced cell (`prompt_fence.may_fence_rows`) is not
+    written at all."""
+    fenced = False
+    for d in done:
+        reach = max(1, bisect.bisect_right(d.prefix, chars) - 1)
+        names = [name for name, _ in d.table.columns]
+        held = itertools.islice(d.table.rows, reach)
+        if not d.table.rows or not prompt_fence.may_fence_rows(names, held):
+            continue
+        rendered = formats.render(d.table, d.fmt, reach, d.constants)
+        # The cells a table's fence reads, as `_entry` writes them.
+        cells = {
+            "columns": list(d.table.columns),
+            "constants": rendered.constants,
+            "rows": rendered.rows,
+        }
+        out, count = prompt_fence.fence_untrusted(cells, prompt_fence.new_nonce())
+        if not count:
+            continue
+        fenced = True
+        adds = (
+            0 if new is row else units.reply_chars(new) - units.reply_chars(row)
+            for new, row in zip(out["rows"], rendered.rows, strict=True)
+        )
+        added = list(itertools.accumulate(adds, initial=0))
+        d.prefix = [size + added[min(k, reach)] for k, size in enumerate(d.prefix)]
+    return fenced
 
 
 def _fill(
@@ -1227,6 +1292,29 @@ def _again(call: Mapping[str, Any]) -> dict[str, Any]:
     return NextCall(op="live.query", arguments={"calls": [dict(call)]}).model_dump()
 
 
+async def _drifted(
+    reg: Registration, row: SourceRow | None, rewrite: dict[str, Any]
+) -> dict[str, Any]:
+    """An `unknown_identifier` rewrite that names the schema card listing the identifier
+    as of the last check (`card`), when a table of the source held it then."""
+    identifier = rewrite.get("identifier")
+    if not identifier:
+        return rewrite
+    if row is None:
+        row = await registrations.row(reg.org, reg.namespace, reg.source_name)
+    if row is None:
+        return rewrite
+    obj = schema_cards.section_for(schema_text.objects_from_json(row.objects_json), str(identifier))
+    if obj is None:
+        return rewrite
+    address = schema_cards.card_address(reg.source_name, obj)
+    return {
+        **rewrite,
+        "card": address,
+        "text": schema_cards.drift_text(str(identifier), address, obj),
+    }
+
+
 def _rewrite(name: str, r: LegResult) -> dict[str, Any] | None:
     """How to fix the leg's refusal: the runner's own keys, or those of the broker's
     reason."""
@@ -1245,6 +1333,8 @@ def _rewrite(name: str, r: LegResult) -> dict[str, Any] | None:
         return {"text": outcomes.BREAKER_OPEN.format(name=name, retry_after_s=wait)}
     if r.reason == "registration_refused":
         return {"text": outcomes.REGISTRATION_REFUSED.format(name=name)}
+    if r.reason == "credential":
+        return {"text": outcomes.CREDENTIAL_UNREADABLE.format(name=name)}
     return None
 
 

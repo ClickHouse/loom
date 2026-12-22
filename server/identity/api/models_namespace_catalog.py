@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.identity.api.models_findings import FindingContract, ReportCoverage
 from server.identity.domain.code_refs import REF_TEXT_MAX
 from server.identity.domain.relations import (
@@ -29,11 +30,11 @@ from server.identity.domain.vocabulary import (
 )
 from server.memory.domain.entity_kinds import EntitySpec
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 from server.settings.catalog import RELATION_ATTRIBUTES_CEILING
 
 
-class NamespaceTaxonomyInput(ReplyChars, PerItemInput):
+class NamespaceTaxonomyInput(ReplyResume, PerItemInput, AudienceInput):
     """The de-facto taxonomy of a namespace — tags + entities across its
     memories. Lets a writing agent reuse existing vocabulary instead of
     inventing new tags, reducing topic drift across sessions.
@@ -65,7 +66,7 @@ class _TaxonomyCommunity(BaseModel):
     top_entities: Annotated[list[str], CONTENT] = Field(default_factory=list)
 
 
-class NamespaceTaxonomyOutput(BaseModel):
+class NamespaceTaxonomyOutput(AudienceEcho):
     # The most frequent tags on live rows, most used first, at most `top_n_tags`.
     tags: list[_TaxonomyEntry]
     # The most frequent entities on live rows, most used first, at most `top_n_entities`.
@@ -114,7 +115,7 @@ class NamespaceRegisterCategoryOutput(BaseModel):
     written: bool | None = None
 
 
-class NamespaceListCategoriesInput(ReplyChars, PerItemInput):
+class NamespaceListCategoriesInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
 
@@ -126,12 +127,12 @@ class _CategoryEntry(BaseModel):
     item_count: int
 
 
-class NamespaceListCategoriesOutput(BaseModel):
+class NamespaceListCategoriesOutput(AudienceEcho):
     # Live categories, most linked memories first, then by name.
     categories: list[_CategoryEntry]
 
 
-class NamespaceSearchCategoriesInput(ReplyChars, PerItemInput):
+class NamespaceSearchCategoriesInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # Text embedded and compared with each category's embedding.
@@ -149,13 +150,13 @@ class _CategoryHit(BaseModel):
     similarity: float
 
 
-class NamespaceSearchCategoriesOutput(BaseModel):
+class NamespaceSearchCategoriesOutput(AudienceEcho):
     # Embedded categories nearest to the query first; empty when the query could not be
     # embedded.
     results: list[_CategoryHit]
 
 
-class NamespaceSummaryInput(ReplyChars, PerItemInput):
+class NamespaceSummaryInput(ReplyResume, PerItemInput, AudienceInput):
     """Aggregated read-only metadata for one namespace, for a single-shot
     dashboard tile (category/memory counts, top entities, recent activity)."""
 
@@ -177,7 +178,7 @@ class _NamespaceTopEntity(BaseModel):
     degree: int
 
 
-class NamespaceSummaryOutput(BaseModel):
+class NamespaceSummaryOutput(AudienceEcho):
     org: str
     namespace: str
     # Live (non-tombstoned) rows in the namespace.
@@ -231,7 +232,7 @@ class RelationAttributeIn(ClosedModel):
     required: bool = False
 
 
-class NamespaceRegisterOntologyInput(PerItemInput):
+class NamespaceRegisterOntologyInput(PerItemInput, AudienceInput):
     """Register an entity type or relation verb for a namespace.
 
     The extractor reads the accepted set and prefers registered names (cuts
@@ -349,14 +350,17 @@ class _OntologyRef(BaseModel):
     now: Annotated[str, CONTENT] = ""
     # changed: "signature" when the declaration head changed; else "columns" for a SQL
     # table or view whose columns changed, and "members" for a container or a model whose
-    # members changed. A method-body edit is never a change.
+    # members changed or a Markdown section whose text changed. A method-body edit is
+    # never a change.
     change: Literal["", "signature", "members", "columns"] = ""
     # The commit of the newest change since the entry was accepted or confirmed.
     commit: str = ""
     signature_before: Annotated[str, CONTENT] = ""
     signature_now: Annotated[str, CONTENT] = ""
     # change "members" or "columns" (the signature did not change): the line naming each
-    # direct member or column at the baseline and now, at most 30 each.
+    # direct member or column at the baseline and now, or a Markdown section's lines
+    # around the change (with no baseline to read, none before and its lines now from
+    # their start), at most 30 each.
     members_before: Annotated[list[str], CONTENT] = Field(default_factory=list)
     members_now: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # When the ref took this state.
@@ -418,7 +422,7 @@ class _OntologyEntry(BaseModel):
     entity: EntitySpec | None = None
 
 
-class NamespaceRegisterOntologyOutput(BaseModel):
+class NamespaceRegisterOntologyOutput(AudienceEcho):
     # Always true once the entry is written.
     registered: bool
     org: str
@@ -435,7 +439,7 @@ class NamespaceRegisterOntologyOutput(BaseModel):
     entry: _OntologyEntry | None = None
 
 
-class NamespaceListOntologyInput(ReplyChars, PerItemInput):
+class NamespaceListOntologyInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     kind: _OntologyKind | None = None  # None = both
@@ -460,7 +464,7 @@ class VocabularyDelivery(BaseModel):
     capped: int
 
 
-class NamespaceListOntologyOutput(BaseModel):
+class NamespaceListOntologyOutput(AudienceEcho):
     # The matching entries, ordered by kind, then name.
     entries: list[_OntologyEntry]
     org: str
@@ -474,7 +478,7 @@ class NamespaceListOntologyOutput(BaseModel):
 _ValidateSeverity = Literal["error", "warning", "info"]
 
 
-class NamespaceValidateInput(ReplyChars, PerItemInput):
+class NamespaceValidateInput(ReplyResume, PerItemInput, AudienceInput):
     """Integrity report for one namespace, in one call, shaped for the agent
     that just wrote to it.
 
@@ -522,7 +526,7 @@ class _NamespaceValidateFinding(FindingContract):
     totals: dict[str, int] = Field(default_factory=dict)
 
 
-class NamespaceValidateOutput(BaseModel):
+class NamespaceValidateOutput(AudienceEcho):
     org: str
     namespace: str
     # errors == 0 (and warnings == 0 when strict).
@@ -552,7 +556,7 @@ class NamespaceValidateOutput(BaseModel):
 _AuditSeverity = Literal["info", "warning", "critical"]
 
 
-class NamespaceAuditInput(ReplyChars):
+class NamespaceAuditInput(ReplyResume):
     """Usage report for one namespace: is it being used as a memory, or as an
     object store? Every check is one read over existing tables (loom.memory,
     loom.memory_embeddings, loom.memory_versions, loom.search_trace_log,

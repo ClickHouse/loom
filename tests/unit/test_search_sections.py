@@ -380,12 +380,12 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
     async def namespaces(org: str, namespace: str, scope: str) -> tuple[list[str], list[str]]:
         return [namespace], ["team-x", "team-y"] if scope == "all_mine" else []
 
-    async def knowledge_namespaces(
-        org: str, namespace: str, scope: str, **_kinds: Any
-    ) -> tuple[list[str], list[str]]:
+    async def knowledge_fanout(org: str, scope: str, **_kinds: Any) -> auth_fanout.Fanout | None:
         """The knowledge fan-out the catalogue section reads: what the knowledge search
         left unread."""
-        return [namespace], list(got.knowledge_skipped) if scope == "all_mine" else []
+        if scope != "all_mine":
+            return None
+        return auth_fanout.Fanout(org=org, namespaces=tuple(got.knowledge_skipped), cap=0)
 
     async def memory(inp: Any, *, repo_namespace: str) -> MemorySearchOutput:
         got.asked.append("memory")
@@ -432,7 +432,7 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
 
     monkeypatch.setattr(auth_fanout, "namespaces_to_search", namespaces)
     monkeypatch.setattr(catalog_section.catalog_store, "live_lines", catalog_lines)
-    monkeypatch.setattr(knowledge_search, "namespaces_to_search", knowledge_namespaces)
+    monkeypatch.setattr(knowledge_search.fanout, "fanout_to_search", knowledge_fanout)
     monkeypatch.setattr(catalog_section, "search", catalog)
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
     monkeypatch.setattr(fanout, "drop_off_line_search_hits", nothing)
@@ -744,13 +744,15 @@ async def test_the_catalogues_namespace_bound_leaves_the_answer_complete_and_its
 
     fanned = [HOME, *(f"docs-{n:02}" for n in range(39))]
 
-    async def forty(org: str, namespace: str, scope: str, **_kinds: Any) -> Any:
-        return fanned, []
+    async def forty(org: str, scope: str, **_kinds: Any) -> Any:
+        return knowledge_search.fanout.Fanout(
+            org=org, namespaces=tuple(fanned), cap=len(fanned), named=True
+        )
 
     misses: list[dict[str, Any]] = []
     full = catalog_section.INDEX_LINES_MAX
     reads.catalog_lines = dict.fromkeys(fanned, full)
-    monkeypatch.setattr(knowledge_search, "namespaces_to_search", forty)
+    monkeypatch.setattr(knowledge_search.fanout, "fanout_to_search", forty)
     monkeypatch.setattr(gaps_app, "record_miss", lambda **kw: misses.append(kw))
     monkeypatch.setattr(gaps_app, "reads_whole_namespace", lambda: True)
     monkeypatch.setattr(settings, "knowledge_gaps_enabled", True)
@@ -806,7 +808,7 @@ async def test_a_source_filter_judges_the_documents_leg_by_its_selected_sources(
     incomplete for its state."""
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
     from server.knowledge.app import coverage_sources
-    from server.knowledge.app.knowledge_search import SearchRequest
+    from server.knowledge.app.knowledge_search import SearchRequest, SearchScope
     from server.knowledge.app.repo_docs import RepoSearchRequest
     from server.knowledge.app.source_access import ReadPlan
     from server.knowledge.app.source_filter import SourceSelection
@@ -828,7 +830,8 @@ async def test_a_source_filter_judges_the_documents_leg_by_its_selected_sources(
     every = finish_coverage(cov, empty=True, view="full")
     assert {s.name for s in every.sources} == {"archive", "wiki"} and not every.complete
     wiki = KnowledgeSource(org=ORG, namespace=HOME, name="wiki", kind="wiki", source_id="id-wiki")
-    selected = dataclasses.replace(plan, selection=SourceSelection.of([wiki]))
+    sourced = SearchScope((HOME,), (), SourceSelection.of([wiki]))
+    selected = dataclasses.replace(plan, source_scope=sourced)
     _, cov = await fanout.search_sections(selected, NO_DEADLINE)
     finished = finish_coverage(cov, empty=True, view="full")
     assert [(s.name, s.state) for s in finished.sources] == [("wiki", "current")]

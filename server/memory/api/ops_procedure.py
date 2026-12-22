@@ -35,6 +35,7 @@ from server.memory.app.procedure_evolve import (
 from server.memory.app.read_receipts import memory_rows, records_receipts
 from server.memory.app.served_reads import procedure_keys, records_served
 from server.operations.base import Operation, Role
+from server.operations.reply_shape import ReplyShape
 
 procedure_add = Operation(
     name="procedure.add",
@@ -56,6 +57,11 @@ procedure_match = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # A call ranks its procedures through a memory search, which may rerank them with the
+    # namespace's reranker model, so a cut never replays it: the transport parks the hits
+    # of the matches it leaves out as a page its `page` reads by key
+    # (`search_pages.hit_list_parker`).
+    reply_shape=ReplyShape(kind="items", paths=("matches",), narrow=("top_k",)),
 )
 
 procedure_list = Operation(

@@ -39,11 +39,12 @@ from server.code.app.index.mirror_locks import (
     partial_temp_dir,
 )
 from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, repo_dir_mode, set_repo_dir_mode
-from server.code.domain.index.repos import INDEXED_ELSEWHERE, externally_indexed
+from server.code.domain.index.repos import INDEXED_ELSEWHERE, externally_indexed, token_refusal
 from server.code.domain.index.state import (
     CLONE_TIMED_OUT,
     SANDBOX_REQUIRED_REFUSAL,
     STAGE_KEY,
+    stage_stamp_key,
 )
 from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
@@ -129,9 +130,9 @@ def bootstrap_embedder() -> Any | None:
 async def _tree_in_scope(cfg: Any, sha: str) -> dict[str, str]:
     """path -> blob of the files of `cfg`'s entry at `sha` that its rules take."""
     from server.code.app.index import gitrepo
-    from server.code.app.index.ingest_pass import _scope_of
+    from server.code.app.index.denylist import scope_at
 
-    scope = await _scope_of(cfg, sha)
+    scope = await scope_at(cfg, sha)
     return {p: b for p, b in (await gitrepo.ls_tree_blobs(cfg.git_dir, sha)).items() if scope(p)}
 
 
@@ -304,24 +305,43 @@ async def staged_clone(cfg: Any, repo: Any) -> str:
     """The leader's clone: `clone_and_pin`, '' on success, else why not. An entry not
     indexed yet shows `cloning` then `error` on its card; an indexed one keeps its
     stage (the mirror is a cache: a new host clones it again), and the path is logged
-    so a mistyped operator git_dir is not a silent multi-GB clone."""
+    so a mistyped operator git_dir is not a silent multi-GB clone. A remote no job
+    starts for (`sandbox.unread_remote_refusal`) is answered with that fixed reason
+    first: nothing is logged or staged with the remote, and nothing starts."""
+    from server.code.app.index.gitrepo import (
+        is_local_remote,
+        job_remote,
+        remote_access,
+        shown_remote,
+    )
+    from server.code.app.index.sandbox import unread_remote_refusal
+
     indexed = bool(str(await repo.get_state(cfg.org, cfg.namespace, "git_head") or ""))
+    remote = job_remote(cfg.git_remote)
+    # A path on this host names no network remote, and its access looks at the disk
+    # (`gitrepo.job_access`): the check is asked of a network remote alone, which is
+    # the remote of no entry added by path.
+    if not is_local_remote(remote) and (
+        refused := unread_remote_refusal(remote_access(remote, by_path=False))
+    ):
+        if not indexed:
+            await set_stage(repo, cfg.org, cfg.namespace, "error", reason=refused)
+        return refused  # logged by the mirror job
     if indexed or cfg.source != "registry":
         logger.warning(
-            "bootstrap: %s has no mirror at %s (cwd %s); cloning %s there",
+            "bootstrap: %s has no mirror at %s (cwd %s); cloning there",
             cfg.label,
             cfg.git_dir,
             Path.cwd(),
-            cfg.git_remote,
         )
     if not indexed:
-        await set_stage(repo, cfg.org, cfg.namespace, "cloning", remote=cfg.git_remote)
+        await set_stage(repo, cfg.org, cfg.namespace, "cloning", remote=shown_remote(cfg))
     reason = await clone_and_pin(cfg)
     if reason:
         if not indexed:
             await set_stage(repo, cfg.org, cfg.namespace, "error", reason=reason)
         return reason  # logged by the mirror job
-    await repo.set_state(cfg.org, cfg.namespace, "repo_remote", cfg.git_remote)
+    await repo.set_state(cfg.org, cfg.namespace, "repo_remote", shown_remote(cfg))
     await repo.set_state(cfg.org, cfg.namespace, "repo_branch", cfg.git_branch)
     logger.info("bootstrap: cloned %s -> %s", cfg.git_remote, cfg.git_dir)
     return ""
@@ -347,18 +367,24 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
     clone got there first), else why not. The processes of one host share the
     mirror directory, so one clones while the others wait on its lock file. With
     `pin`, a clone this call made then pins the ledger merges it lacks. An entry
-    another Loom instance indexes is not cloned: no lock is taken and no directory made."""
+    another Loom instance indexes is not cloned, nor one whose stored token has not opened
+    (`repos.token_refusal`): no lock is taken and no directory made."""
     from server.code.app.index.git_proxy import GitProxyRefused, refused_by_proxy
     from server.code.app.index.gitrepo import (
+        PATH_NOT_MOUNTED,
+        PathNotMounted,
         auth_env,
+        is_path_entry,
+        job_access,
         job_remote,
-        remote_access,
         upload_pack_args,
     )
     from server.code.app.index.sandbox import SandboxRequiredError, run_job
 
     if externally_indexed(cfg):
         return INDEXED_ELSEWHERE
+    if reason := token_refusal(cfg):
+        return reason
     git_dir = cfg.git_dir
     # Absolute: the macOS sandbox runs the job in its scratch directory, where a relative
     # target would receive the clone and leave `tmp` empty.
@@ -379,6 +405,7 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
         await asyncio.to_thread(set_repo_dir_mode, tmp)
         # The clone runs as a repository job: the empty target its one writable path.
         remote = job_remote(cfg.git_remote)
+        access = await job_access(remote, cfg.git_proxy_identity, by_path=is_path_entry(cfg))
         done = await run_job(
             ["git", "clone", "-c", "gc.auto=0", "-c", "maintenance.auto=false"]
             # `--no-local`: a clone from a local path copies its loose objects as they
@@ -388,7 +415,7 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
             env=auth_env(cfg.github_token, remote),
             timeout_s=settings.code_bootstrap_clone_timeout_s,
             writable=[Path(tmp)],
-            **remote_access(remote, cfg.git_proxy_identity),
+            **access,
         )
         if done.returncode != 0:
             # The reason reaches `/v1/health?include=mirrors` without a token: git's
@@ -413,9 +440,11 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
     except SandboxRequiredError:
         return SANDBOX_REQUIRED_REFUSAL
     except EgressRefused as e:
-        return e.message  # a fixed sentence: the host is Health's to name, to an admin
+        return e.message  # a fixed sentence: it names no host and no part of the remote
     except GitProxyRefused as e:
         return e.reason  # a fixed sentence: it names settings, no path and no remote
+    except PathNotMounted:
+        return PATH_NOT_MOUNTED  # a fixed sentence: it holds no path
     except OSError as e:
         # The reason reaches `code.repos` and `/v1/health?include=mirrors`: the kind; the
         # mirror's path is logged.
@@ -429,11 +458,14 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
 
 async def fetch_mirror(cfg: Any) -> str:
     """Bring `cfg`'s mirror up to its remote branch; '' on success, else why not. An
-    entry another Loom instance indexes is not fetched."""
+    entry another Loom instance indexes is not fetched, nor one whose stored token has not
+    opened (`repos.token_refusal`)."""
     from server.code.app.index import gitrepo
 
     if externally_indexed(cfg):
         return INDEXED_ELSEWHERE
+    if reason := token_refusal(cfg):
+        return reason
     try:
         async with fetch_lock(cfg.git_dir):
             await gitrepo.fetch(
@@ -442,7 +474,10 @@ async def fetch_mirror(cfg: Any) -> str:
                 cfg.git_branch,
                 token=cfg.github_token,
                 proxy_identity=cfg.git_proxy_identity,
+                by_path=gitrepo.is_path_entry(cfg),
             )
+    except gitrepo.PathNotMounted:
+        return gitrepo.PATH_NOT_MOUNTED
     except gitrepo.GitError as e:
         # As for a clone: git's message is logged, the reason is fixed.
         logger.warning("mirror fetch failed: %s", e)
@@ -585,12 +620,13 @@ async def mirror_job(name: str, run: Any, cfg: Any, wait_s: float) -> bool:
 
 def network_refusal(cfg: Any) -> str:
     """Why this host must not clone or fetch `cfg` for a read, '' when it may: the
-    ingest pass's rule (`compiler_tier.unsandboxed_skip` for a `git_only` caller), so
-    a self-registered remote is reached by a plain process without the egress proxy
-    only where LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED says so."""
+    ingest pass's rules (a stored token that has not opened, `repos.token_refusal`, and
+    `compiler_tier.unsandboxed_skip` for a `git_only` caller), so a self-registered
+    remote is reached by a plain process without the egress proxy only where
+    LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED says so."""
     from server.code.app.index.compiler_tier import unsandboxed_skip
 
-    return unsandboxed_skip(cfg, "history_read", git_only=True)
+    return token_refusal(cfg) or unsandboxed_skip(cfg, "history_read", git_only=True)
 
 
 async def mirror_ready(
@@ -901,7 +937,7 @@ async def record_backfill_stamps(repo: Any, org: str, ns: str) -> None:
         await repo.set_state(
             org,
             ns,
-            f"extractor_stamp_{s}",
+            stage_stamp_key(s),
             current[s],
             detail=json.dumps({"at": now, "from": "", "backfill": True}),
         )

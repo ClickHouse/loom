@@ -47,7 +47,7 @@ from server.core.errors import ChecksRequiredError, ValidationError
 from server.knowledge.app import discussion_writes, source_controls, source_gate
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
-from server.knowledge.domain import recording_scope
+from server.knowledge.domain import failures, recording_scope
 from server.knowledge.domain.discussion import (
     DiscussionItem,
     ItemMeta,
@@ -531,7 +531,8 @@ async def _listed_turn(
         listed_ids = {f["id"] for f in items}
         result.waits = {k: v for k, v in result.waits.items() if k in listed_ids}
     stored = await sync.stored_copies_with_room(src, result, listed=[f["uri"] for f in items])
-    for meta in metas:
+    # Newest first: a turn cut at its document bound leaves the oldest for the next.
+    for meta in sync.newest_first(metas, key=lambda m: source.listed[m.item_id]):
         f = source.listed[meta.item_id]
         prior = stored.get(f["id"])
         write = functools.partial(
@@ -621,11 +622,10 @@ async def fetch_and_write(
         if e.refused:
             return sync.give_up(f, result, f"http_{e.status}")
         # A 5xx, a timeout, an answer that is not JSON: it may read next time.
-        reason = f"http_{e.status}" if e.status else "unreachable"
-        return sync.wait(f, result, reason, sync.client_error(e))
+        return sync.wait(f, result, sync.vendor_reason(e), sync.client_error(e))
     except Exception as e:  # noqa: BLE001 — one transcript's conversion must not stop the others
         log.warning("knowledge_source_sync: reading %s failed: %s", f["id"], e)
-        return sync.wait(f, result, f"fetch_failed:{type(e).__name__}", type(e).__name__)
+        return sync.wait(f, result, failures.failed_reason("fetch_failed", e), type(e).__name__)
     await sync.require_current(src)
     try:
         written = await discussion_writes.write_item(
@@ -643,7 +643,7 @@ async def fetch_and_write(
         return sync.give_up(f, result, f"write_refused:{code}")
     except Exception as e:  # noqa: BLE001 — one transcript's write must not stop the others
         log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], e)
-        return sync.wait(f, result, f"write_failed:{type(e).__name__}", type(e).__name__)
+        return sync.wait(f, result, failures.failed_reason("write_failed", e), type(e).__name__)
     return sync.counted(result, written)
 
 

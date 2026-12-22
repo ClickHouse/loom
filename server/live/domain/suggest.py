@@ -14,7 +14,15 @@ from typing import Any, Final
 
 from server.live.domain.model import Operation
 from server.live.domain.schema_text import ObjectSchema, excerpt
-from server.live.domain.sqltext import Token, lex_or_empty, qualify, tables_named, words
+from server.live.domain.sqltext import (
+    Dialect,
+    Token,
+    lex_or_empty,
+    qualify,
+    tables_named,
+    unqualified_in,
+    words,
+)
 
 # not a setting: the operations a refusal lists at most
 OPERATIONS_MAX: Final = 3
@@ -40,18 +48,26 @@ class Asked:
     words: frozenset[str]
 
 
-def asked(sql: str, tokens: Sequence[Token], default_db: str) -> Asked:
-    """What `sql`, lexed as `tokens` (none for text `lex` refuses), names."""
-    return Asked(tables_named(tokens, default_db), words(sql))
+def asked(
+    sql: str, tokens: Sequence[Token], database: str, dialect: Dialect = "clickhouse"
+) -> Asked:
+    """What `sql`, lexed in `dialect` as `tokens` (none for text `lex` refuses), names on a
+    live source of `database`."""
+    return Asked(tables_named(tokens, unqualified_in(database, dialect)), words(sql))
 
 
-def operation_tables(ops: Iterable[Operation], default_db: str) -> dict[str, frozenset[str]]:
-    """The lower-case `db.table` names each of `ops` reads, as `tables_named` gives them,
-    a view operation's view included, by operation id. An operation's statement may be as
-    long as an ad hoc one, so a caller reads them once per approved spec."""
+def operation_tables(
+    ops: Iterable[Operation], database: str, dialect: Dialect = "clickhouse"
+) -> dict[str, frozenset[str]]:
+    """The lower-case `db.table` names each of `ops` reads on a live source of `database`,
+    lexed in `dialect` and as `tables_named` gives them, a view operation's view included,
+    by operation id. An operation's statement may be as long as an ad hoc one, so a caller
+    reads them once per approved spec."""
+    default_db = unqualified_in(database, dialect)
     out: dict[str, frozenset[str]] = {}
     for op in ops:
-        tables = set(tables_named(lex_or_empty(op.body.get("sql", ""), strict=False), default_db))
+        tokens = lex_or_empty(op.body.get("sql", ""), dialect, strict=False)
+        tables = set(tables_named(tokens, default_db))
         if (view := op.body.get("view")) is not None:
             tables.add(qualify(view, default_db).lower())
         out[op.id] = frozenset(tables)
@@ -94,11 +110,13 @@ def bounded_rewrite(
     base: Mapping[str, Any],
     operations: Sequence[Mapping[str, Any]],
     objects: Sequence[ObjectSchema],
+    cards: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """`base` with the `operations` and the schema `excerpt` of `objects`, within
-    `REWRITE_MAX_CHARS` of JSON: the excerpt lists fewer columns first, then leaves out
-    its second table, then its first, and only then are operations left out, from the
-    last."""
+    """`base` with the `operations` and the schema `excerpt` of `objects`, each naming its
+    schema card's address from `cards` (by table), within `REWRITE_MAX_CHARS` of JSON: the
+    excerpt lists fewer columns first, then leaves out its second table, then its first,
+    and only then are operations left out, from the last."""
+    addresses = cards or {}
     for kept in range(len(operations), -1, -1):
         for shown in range(len(objects), -1, -1):
             for columns in _COLUMN_STEPS if shown else (0,):
@@ -106,7 +124,12 @@ def bounded_rewrite(
                     **base,
                     "operations": list(operations[:kept]),
                     "excerpt": [
-                        excerpt(o, max_columns=columns, comment_chars=EXCERPT_COMMENT_CHARS)
+                        excerpt(
+                            o,
+                            max_columns=columns,
+                            comment_chars=EXCERPT_COMMENT_CHARS,
+                            card=addresses.get(o.object, ""),
+                        )
                         for o in objects[:shown]
                     ],
                 }

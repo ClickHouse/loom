@@ -12,7 +12,7 @@ path's reads are keyed by owner and read no FINAL: the newest version of each ke
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Any, Final, Literal, NamedTuple
 
@@ -26,6 +26,7 @@ from server.knowledge.domain.item_links import (
     ALIAS_TABLE,
     DERIVATION_TABLE,
     EPOCH,
+    FAILED_ALONE,
     LINK_TABLE,
     AliasKey,
     AliasReason,
@@ -408,20 +409,27 @@ class DerivationRecord(NamedTuple):
     user_id: str
     session_id: str
     version: int
+    failed_alone: bool  # its last derive failed alone (`FAILED_ALONE`)
 
 
 _RECORD_COLUMNS: Final = (
     "source_uri, source_name, revision, content_sha256, profile_version, profile_digest, "
-    "toString(state) AS state, agent, user_id, session_id, version"
+    "toString(state) AS state, agent, user_id, session_id, version, "
+    f"counts['{FAILED_ALONE}'] > 0 AS failed_alone"
 )
-_RECORD_INTS: Final = frozenset({"revision", "profile_version", "version"})
+# The record's fields that read as numbers or a flag; every other field reads as text.
+_RECORD_TYPES: Final[dict[str, Callable[[Any], Any]]] = {
+    "revision": int,
+    "profile_version": int,
+    "version": int,
+    "failed_alone": bool,
+}
 
 
 def _record(r: dict[str, Any]) -> DerivationRecord:
-    typed: dict[str, Any] = {
-        n: int(r[n]) if n in _RECORD_INTS else str(r[n]) for n in DerivationRecord._fields
-    }
-    return DerivationRecord(**typed)
+    return DerivationRecord(
+        **{n: _RECORD_TYPES.get(n, str)(r[n]) for n in DerivationRecord._fields}
+    )
 
 
 async def derivation_records(
@@ -449,10 +457,12 @@ _OF_SOURCE: Final = (
     "AND source_name = {src:String}"
 )
 # The items whose record the source wrote that read `pending`: a failed wave's, a deleted
-# copy's among them. The set index on `state` skips every granule that holds no pending
-# version, so the read costs the granules of those records and of the recent writes.
+# copy's among them, but not one whose derive failed alone since `failed_since`. The set
+# index on `state` skips every granule that holds no pending version, so the read costs
+# the granules of those records and of the recent writes.
 _PENDING_ITEMS: Final = (
     f"SELECT source_uri {_OF_SOURCE} AND state = 'pending' "
+    f"AND NOT (counts['{FAILED_ALONE}'] > 0 AND version >= {{failed_since:UInt64}}) "
     "ORDER BY source_uri LIMIT {limit:UInt32}"
 )
 # Whether the source still holds an item whose record is not retracted: a range of the
@@ -536,11 +546,24 @@ _RETRACT_BLOCKS: Final = {
 
 
 async def pending_items(
-    org: str, namespace: str, source_name: str, *, limit: int, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_name: str,
+    *,
+    limit: int,
+    failed_since: int,
+    ch: _CHClient | None = None,
 ) -> list[str]:
     """The first `limit` items, in address order, whose derivation record `source_name`
-    wrote and reads `pending`."""
-    params = {"org": org, "ns": namespace, "src": source_name, "limit": limit}
+    wrote and reads `pending`, leaving out a record whose derive failed alone
+    (`FAILED_ALONE`) at a version from `failed_since` on."""
+    params = {
+        "org": org,
+        "ns": namespace,
+        "src": source_name,
+        "limit": limit,
+        "failed_since": failed_since,
+    }
     rows = await (ch or _default_client()).query_all(_PENDING_ITEMS, params=params)
     return [str(r["source_uri"]) for r in rows]
 
@@ -571,19 +594,20 @@ async def retract_source_rows(
     `pending` first; then, a page of items at a time in address order, the page's link
     tombstones, its alias tombstones, and its records still `pending` marked `retracted`.
     The first page holds as many items with `links_per_item` links (the most an item may
-    hold) as one page's link rows allow (`first_page`), so it fits the statement deadline
-    (`LOOM_CH_TIMEOUT_WRITE_S`); each next one is sized from the link rows per item of the
-    page before (`next_page`). Each statement reads the page's range of addresses. A
-    failure leaves the records of the page it cut and of every page after it `pending`,
-    so a retry starts at the cut page with a first page again: each attempt keeps what
-    its whole pages wrote, and retries converge. While the source stays active, each sync
-    turn the server runs for it takes up the `pending` records left (`pending_items`); a
-    source assigned to a worker subject runs none, and its items wait for their next
+    hold) as one page's link rows allow (`first_page`), so it fits the per-statement bound
+    of a turn lease or claim (`leases.statement_bound`), and the statement deadline
+    (`LOOM_CH_TIMEOUT_WRITE_S`) outside one; each next one is sized from the link rows per
+    item of the page before (`next_page`). Each statement reads the page's range of
+    addresses. A failure leaves the records of the page it cut and of every page after it
+    `pending`, so a retry starts at the cut page with a first page again: each attempt keeps
+    what its whole pages wrote, and retries converge. While the source stays active, each
+    sync turn the server runs for it takes up the `pending` records left (`pending_items`);
+    a source assigned to a worker subject runs none, and its items wait for their next
     write. A record a wave wrote `current` meanwhile stays `current`, so the next call
     tombstones what the wave wrote after these statements read. A call after a whole one
-    with no wave between writes no row. Each tombstone keeps its owner's identity
-    columns, so it goes with the owner's user, and takes `actor`. Decision statements:
-    they choose what a removal retracts.
+    with no wave between writes no row. Each tombstone keeps its owner's identity columns,
+    so it goes with the owner's user, and takes `actor`. Decision statements: they choose
+    what a removal retracts.
     Sent with no deduplication token (`dedup=False`): each selects again what is left,
     which for the link statement includes the tombstones of a cut attempt on the same
     page, whose end rows it writes again. The rows written, the views' copies included."""

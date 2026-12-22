@@ -33,7 +33,7 @@ import { fileURLToPath } from "node:url";
 // than that, and a shorter grace would kill a fire-and-forget post before it
 // left a slow link.
 import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
-import { identityParts, INVISIBLE_CLASS } from "./code-shunt.mjs";
+import { hostInLogin, identityParts, INVISIBLE_CLASS } from "./code-shunt.mjs";
 import { withoutTrailingSlashes } from "./end-strip.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { readStdinText } from "./hook-stdin.mjs";
@@ -706,8 +706,11 @@ export function resolveProject(cwd, { top } = {}) {
 /** {id, slug, canonical} for a git remote URL read as a repository reference:
  *  `host/owner/name`, the first three of its `identityParts`, and the id, 10
  *  hex of sha256 over that text. null when the remote has no repository
- *  identity, names no host/owner/name or is longer than a reference may be. */
+ *  identity, names no host/owner/name, is longer than a reference may be, or
+ *  holds a `/` or a square bracket, written or percent-encoded, in the text
+ *  before its host (`hostInLogin`): git reads its host by them. */
 export function repoIdentity(remoteUrl) {
+  if (hostInLogin(remoteUrl)) return null;
   const parts = identityParts(remoteUrl);
   if (parts.length < 3) return null;
   const canonical = parts.slice(0, 3).join("/");
@@ -884,7 +887,9 @@ export function resolveRemote(cwd, opts = {}) {
  *  remote over `origin`, so a fork and an upstream checkout tag their
  *  memories with one `repo:<id>`; else the first remote, so a checkout that
  *  names its remotes otherwise has an identity whether or not an index match
- *  is cached. `timeoutMs` bounds each git read (`git`'s default when
+ *  is cached. A remote whose text before its host holds a `/` or a square
+ *  bracket names no repository (`repoIdentity`), and no other remote is read
+ *  in its place. `timeoutMs` bounds each git read (`git`'s default when
  *  unset). */
 export function checkoutRemote(cwd, { tmp = tmpdir(), top, timeoutMs } = {}) {
   const dir = dirOf(cwd);

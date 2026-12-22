@@ -24,7 +24,7 @@ from server.core.content_tag import CONTENT
 from server.core.datetimes import fits_datetime_column
 from server.core.ifc import EvidenceClass
 from server.core.naming import SENTINEL, present
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.knowledge.api.models_citations import Citation
 from server.memory.api.models_common import (
     AS_OF_HELP,
@@ -71,10 +71,10 @@ from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.operations.read_projection import project as _project_fields
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 
-class MemoryGetInput(_Identity, ReplyChars, PerItemInput):
+class MemoryGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # The agent whose row is tried first; none named ('-') tries the row written under no agent.
     agent: str = SENTINEL
     # The key to read: tried under this identity, then the same user's row under any
@@ -166,7 +166,9 @@ class CodeLink(BaseModel):
     was_symbol: Annotated[str, CONTENT] = ""
 
 
-class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindStateOptional):
+class MemoryGetOutput(
+    ProjectedRow, PastTimeItem, DecisionTrustOptional, KindStateOptional, AudienceEcho
+):
     # `_projection` (a ProjectedRow) is the requested field
     # whitelist (plus `found` / `unchanged`, and `resolved_from` and `next` when set), or None =
     # every field. This row's own serializer drops two unset optionals first.
@@ -524,7 +526,7 @@ def _check_recheck(model: Any) -> None:
         raise ValueError("`recheck_at` must fall between 1970-01-01 and 2106-02-07")
 
 
-class MemorySetInput(_Identity, PerItemInput):
+class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     namespace: str = Field(description="The namespace to write to; MCP fills your default one.")
     # The key to write; a write to a key that already holds a row adds a new version.
     memory_key: str
@@ -686,7 +688,7 @@ class MemorySetInput(_Identity, PerItemInput):
         return self
 
 
-class MemorySetOutput(BaseModel):
+class MemorySetOutput(AudienceEcho):
     version: int  # nanosecond version assigned by the server
     # True when the stored row is pinned: a write with `pinned=true`, or a restatement
     # of a pinned row.
@@ -871,7 +873,7 @@ class MemoryRestoreOutput(BaseModel):
     from_status: str = ""
 
 
-class MemoryStatusesInput(ReplyChars):
+class MemoryStatusesInput(ReplyResume):
     """The current status of some memories, by id: which automatic retirements still
     stand (the Review queue's Auto-resolved tab reads it)."""
 
@@ -899,7 +901,7 @@ class MemoryStatusesOutput(BaseModel):
     rows: list[MemoryStatus] = Field(default_factory=list)
 
 
-class MemoryAutoRetirementsInput(ReplyChars, PerItemInput):
+class MemoryAutoRetirementsInput(ReplyResume, PerItemInput, AudienceInput):
     """The memories Loom retired on its own (the conflict resolver, `newest_wins`),
     newest record first, inside the request's read scope."""
 
@@ -946,7 +948,7 @@ class MemoryAutoRetirement(BaseModel):
     retired_capture_origin: str = ""
 
 
-class MemoryAutoRetirementsOutput(BaseModel):
+class MemoryAutoRetirementsOutput(AudienceEcho):
     # One row per retired memory, newest record first. `memory.statuses` tells which
     # still stand; `memory.restore` undoes one.
     rows: list[MemoryAutoRetirement] = Field(default_factory=list)
@@ -1044,7 +1046,7 @@ class MemoryTouchOutput(BaseModel):
     touched_count: int = 0
 
 
-class MemoryListInput(_Identity, ReplyChars, PerItemInput):
+class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """List memory keys under this identity, optionally filtered.
 
     Capped at 1000 entries per call and paged by `offset`. `sort_by`:
@@ -1266,7 +1268,7 @@ class _MemoryListEntry(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSt
         return self
 
 
-class MemoryListOutput(BaseModel):
+class MemoryListOutput(AudienceEcho):
     @model_serializer(mode="wrap")
     def _omit_past_time_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # `coverage` and `next_cursor` only on a list at another time.
@@ -1326,7 +1328,7 @@ class MemoryListOutput(BaseModel):
 MEMORY_KEYS_MAX = 100_000  # not a setting: a wire bound the request schema and SDKs publish
 
 
-class MemoryKeysInput(ReplyChars, PerItemInput):
+class MemoryKeysInput(ReplyResume, PerItemInput):
     org: str
     namespace: str
     # The most keys to answer; `truncated` says when the namespace holds more.
@@ -1350,7 +1352,7 @@ class MemoryKeysOutput(BaseModel):
     truncated: bool = False
 
 
-class MemoryGetByIdInput(ReplyChars, PerItemInput):
+class MemoryGetByIdInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     memory_id: str  # UUID returned by memory.set
     # Record time and world time, as on memory.get: the answer comes from the version
@@ -1367,7 +1369,7 @@ class MemoryGetByIdInput(ReplyChars, PerItemInput):
     include_reviews: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
-class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional, KindStateOptional):
+class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional, KindStateOptional, AudienceEcho):
     @model_serializer(mode="wrap")
     def _omit_past_time_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)

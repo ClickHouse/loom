@@ -28,6 +28,7 @@ from pydantic import (
 
 from server.core.hashing import valid_unicode
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.erasure.domain.receipts import store_label
 from server.erasure.domain.scopes import (
     parse_namespace_list,
@@ -37,7 +38,7 @@ from server.erasure.domain.scopes import (
 from server.knowledge.api.models_legal_holds import omit_none
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 ScopeType = Literal["user_id", "namespace", "namespace_list", "session", "speaker"]
 # An export reads a user or namespaces, never one session.
@@ -312,7 +313,7 @@ class ErasureRequestOutput(BaseModel):
 # ============================================================
 
 
-class ErasureStatusInput(ReplyChars):
+class ErasureStatusInput(ReplyResume):
     # Id returned by `erasure.request`.
     erasure_id: str
 
@@ -476,7 +477,7 @@ class ErasureStatusOutput(BaseModel):
 # ============================================================
 
 
-class ErasureExportInput(PerItemInput):
+class ErasureExportInput(PerItemInput, AudienceInput):
     org: str
     # `user_id` exports one user's rows across the org (org admin only); `namespace` exports
     # one namespace (admin on it); `namespace_list` exports several (org admin only). There
@@ -518,7 +519,7 @@ class ErasureExportSection(BaseModel):
     truncated: bool = False
 
 
-class ErasureExportOutput(BaseModel):
+class ErasureExportOutput(AudienceEcho):
     # When the export was read (UTC).
     exported_at: datetime
     org: str
@@ -551,7 +552,7 @@ class ErasureExportOutput(BaseModel):
     audit_log: ErasureExportSection
 
 
-class ErasureListInput(ReplyChars):
+class ErasureListInput(ReplyResume):
     org: str
     # Sagas per page, newest first; 1 to 500.
     limit: int = Field(default=50, ge=1, le=500)

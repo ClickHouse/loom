@@ -15,12 +15,13 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from server.auth import reach
 from server.auth.answer_tokens import is_answer_token
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
 from server.auth.reader_identity import reader_subject
 from server.core.ch import set_quota_key
-from server.core.ch_params import chunks, none_of
+from server.core.ch_params import chunks, none_of, one_of
 from server.core.naming import NOT_RESERVED_PG, is_reserved_name, not_reserved_sql, present
 from server.core.principals import COLLECTION_PREFIX
 from server.core.read_envelope import principal_set_digest
@@ -28,7 +29,7 @@ from server.core.read_envelope import principal_set_digest
 if TYPE_CHECKING:
     from server.auth.authz import CachedGate
     from server.auth.fanout import Fanout
-    from server.auth.jwt import AuthInfo
+    from server.auth.jwt import AuthInfo, AuthorizationClaims
     from server.core.grant_cache import GrantMap
     from server.operations.base import Role
 
@@ -68,6 +69,14 @@ def caller_org(auth: Any) -> str | None:
     return None
 
 
+def process_caller(auth: AuthorizationClaims) -> bool:
+    """Whether a program, not a person, makes `auth`'s calls: a service account's token,
+    and a delegation token, which its bot (`act`) carries for the person in `subject`.
+    Such a caller writes and decides as a process (`provenance.writer_actor`), so no check
+    that tells a person from an agent takes a bot for the person it reads as."""
+    return auth.is_service_account or bool(auth.act)
+
+
 def quota_key_for(auth: AuthInfo | None) -> str:
     """The ClickHouse quota key of a verified caller, `<org>:<subject>`; '' without one."""
     if auth is None:
@@ -78,20 +87,24 @@ def quota_key_for(auth: AuthInfo | None) -> str:
 def principal_of(auth: AuthInfo | None) -> str:
     """The digest of the principal set a token asks as (`principal_set_digest`): its
     org, its subject, the parties acting for it (a delegated token's creator, the bearer
-    acting on behalf of the subject, the agent an end-user token names), its reach claim
+    acting on behalf of the subject, the agent an end-user token names, the bot a
+    delegation token reads for and the consent it reads under), the audience the request
+    reads for (`reach.current()`, '' for the caller alone), its reach claim
     (the per-namespace roles, or else the namespaces) and what else in the token changes
     which rows it reads: the roles it wields, whether its principal uses it itself, the
-    person it reads mirrored documents as, an answer token's mirror admission,
-    `read_scope` and `read_user_id`. A part the token leaves unset adds nothing. It reads
-    the token, the request's host and the auth setting, with no grant and no query, so a
-    stored continuation binds who asked and the content it serves is checked against the
-    caller's grants when served. Every value is empty with no caller.
+    person it reads mirrored documents as, an answer token's mirror admission and whether
+    it reads them as its bot (`reads_as_bot`), `read_scope` and `read_user_id`. A part the
+    token leaves unset adds nothing. It reads the token, the request's host and the auth
+    setting, with no grant and no query, so a stored continuation binds who asked and the
+    content it serves is checked against the caller's grants when served. Every value is
+    empty with no caller.
 
     The org is the token's: a `*` token, which may act in more than one org, hashes alike
     in each. A store that keeps content under the digest also keys it by the org the
     request acts in, as the identity tuple of every row does."""
     if auth is None:
         return principal_set_digest(org="", subject="", acting_party="", audience="", reach=())
+    bound = reach.current()
     return principal_set_digest(
         org=auth.org,
         subject=auth.subject,
@@ -99,8 +112,10 @@ def principal_of(auth: AuthInfo | None) -> str:
             creator=auth.creator,
             impersonated_by=auth.impersonated_by,
             agent_principal=auth.agent_principal,
+            act=auth.act,
+            delegation_id=auth.delegation_id,
         ),
-        audience="",
+        audience=bound.audience.wire() if bound is not None else "",
         reach=auth.ns_roles or [(ns, "") for ns in auth.namespaces],
         read_claims=_tagged(
             # what every check counts: a platform_admin the principal does not wield itself
@@ -109,6 +124,7 @@ def principal_of(auth: AuthInfo | None) -> str:
             # an org admin reaches past its claim only on a token its principal uses itself
             principal_own=auth.principal_own,
             reader=reader_subject(auth),
+            reads_as_bot=auth.reads_as_bot,
             answer_mirrors=_answer_mirrors(auth),
             read_scope=auth.read_scope,
             read_user_id=auth.read_user_id,
@@ -146,15 +162,15 @@ def set_current_auth(auth: AuthInfo | None) -> None:
     set_quota_key(quota_key_for(auth))
 
 
-# The fan-outs the current principal resolved (`server.auth.fanout`), by org, cap
-# and kinds, kept for the rest of its request: MCP resolves one to address an
-# unaddressed search, and the search's plan and sections read it again beside the
-# knowledge fan-out.
+# The fan-outs the current principal resolved (`server.auth.fanout`), by org, cap,
+# kinds and the audience that narrows the request (None for the caller alone), kept
+# for the rest of its request: MCP resolves one to address an unaddressed search, and
+# the search's plan and sections read it again beside the knowledge fan-out.
 # Each read sets a new mapping, so a task's reads stay its own. Binding a
 # principal clears it.
-fanout_memo: ContextVar[Mapping[tuple[str, int, str | None], Fanout] | None] = ContextVar(
-    "loom_fanout", default=None
-)
+fanout_memo: ContextVar[
+    Mapping[tuple[str, int, str | None, reach.Audience | None], Fanout] | None
+] = ContextVar("loom_fanout", default=None)
 
 # A delegated token's creator grants, (org, namespace, creator) -> role, read
 # once per request by `authz._check_delegated`. Binding a principal resets it.
@@ -185,7 +201,11 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
 
     Every candidate then stays only where the gate lets the token read it
     (`authz.CachedGate`), so the list never names what a read would refuse:
-    a claim capped at a revoked grant (`authz.claim_cap`) drops out there.
+    a claim capped at a revoked grant (`authz.claim_cap`) drops out there. Each
+    repository branch that takes a readable candidate's readers
+    (`directory().inheriting_branches`) joins the list where the gate lets the token
+    read it too: the scoped and delegated lists keep it after its trunk, and the flat
+    list stays sorted.
 
     `subject` lets dev mode pass an explicit identity when no JWT is present.
     """
@@ -209,11 +229,13 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
         # Delegated token: its claim, cut down to the creator's live grants.
         if auth.creator:
             delegated = await _delegated_namespaces(auth, org, gate)
-            return await _gate_readable(auth, org, delegated, gate)
+            readable = await _gate_readable(auth, org, delegated, gate)
+            return await _with_branches(auth, org, readable, gate)
         # Scoped token: the ordered namespace claim is authoritative. Preserve
         # order (= read priority); do not union other grants (= subset restrict).
         if auth.has_ns_roles():
-            return await _gate_readable(auth, org, named_claims(auth, org), gate)
+            named = await _gate_readable(auth, org, named_claims(auth, org), gate)
+            return await _with_branches(auth, org, named, gate)
 
     jwt_namespaces: set[str] = set()
     resolved_subject: str | None = None
@@ -245,7 +267,8 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
         # No gate runs to refuse a mirror or a code store here, so its name is left out by hand.
         return sorted(ns for ns in candidates if not is_reserved_name(ns))
     others = sorted(ns for ns in candidates if not sharing.is_collection(ns))
-    return [*await _gate_readable(auth, org, others, gate), *shared]
+    readable = await _gate_readable(auth, org, others, gate)
+    return [*sorted(await _with_branches(auth, org, readable, gate)), *shared]
 
 
 def named_claims(auth: AuthInfo, org: str) -> list[str]:
@@ -269,6 +292,24 @@ async def _gate_readable(
 
     gate = gate or CachedGate(auth, org)
     return [ns for ns in namespaces if await gate.admits(ns, Role.VIEWER)]
+
+
+async def _with_branches(
+    auth: AuthInfo, org: str, readable: list[str], gate: CachedGate | None
+) -> list[str]:
+    """`readable`, each followed by the branches that take its readers and are not in it
+    already, where the gate lets `auth` read them."""
+    branches = directory().inheriting_branches(org, readable)
+    if not branches:
+        return readable
+    out: list[str] = []
+    seen = set(readable)
+    for ns in readable:
+        out.append(ns)
+        found = [b for b in branches.get(ns, ()) if b not in seen]
+        seen.update(found)
+        out += await _gate_readable(auth, org, found, gate)
+    return out
 
 
 async def _mapped_grants(org: str, subject: str, gate: CachedGate | None) -> set[str]:
@@ -428,6 +469,11 @@ def _not_reserved_sql(column: str) -> str:
     return f" AND {not_reserved_sql(column)}"
 
 
+def _audience_sql(column: str, allowed: Sequence[str]) -> tuple[str, dict[str, list[str]]]:
+    term, bound = one_of(column, allowed, "aud_ns")
+    return f" AND {term}", bound
+
+
 def _hidden_sql(column: str, hidden: Sequence[str]) -> tuple[str, dict[str, list[str]]]:
     term, bound = none_of(column, hidden, "ns_hidden")
     return f" AND {term}", bound
@@ -475,6 +521,8 @@ class OrgScopeFilter:
     namespaces a member's scope lists, exactly those its filter admits, None for a
     scope that admits the org but for its exclusions. ``hidden`` are the namespaces an
     org-wide scope leaves out by name, the list its ``ns_hidden`` parameters bind.
+    ``audience`` are the namespaces the request's narrowed audience reads, the list an
+    org-wide scope's ``aud_ns`` parameters bind; None under no audience.
     """
 
     accessible: bool
@@ -482,6 +530,7 @@ class OrgScopeFilter:
     params: dict[str, list[str]]
     names: tuple[str, ...] | None = None
     hidden: tuple[str, ...] = ()
+    audience: tuple[str, ...] | None = None
 
     def pg_terms(self, bind: Callable[[Any], str]) -> list[str]:
         """The same scope as Postgres terms over `namespace`, for a read of rows Postgres
@@ -509,6 +558,9 @@ class OrgScopeFilter:
             if self.hidden:
                 where += _hidden_sql("namespace", self.hidden)[0]
                 terms.append(f"NOT (namespace = ANY({bind(list(self.hidden))}::text[]))")
+            if self.audience is not None:
+                where += _audience_sql("namespace", self.audience)[0]
+                terms.append(f"namespace = ANY({bind(list(self.audience))}::text[])")
         if where != self.where:
             raise ValueError("pg_terms: the org scope's filter holds a term it does not render")
         return terms
@@ -636,7 +688,8 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
         term, bound = _hidden_sql(column, hidden)
         where += term
         params.update(bound)
-    return OrgScopeFilter(accessible=True, where=where, params=params, hidden=tuple(hidden))
+    scope = OrgScopeFilter(accessible=True, where=where, params=params, hidden=tuple(hidden))
+    return await _for_audience(org, scope, column)
 
 
 def flat_star_claim(auth: AuthInfo) -> bool:
@@ -696,12 +749,16 @@ async def resolve_org_scope(org: str, *, column: str = "namespace") -> OrgScopeF
     Single source of truth for the privacy filter shared by the org-wide
     rollup ops — a bug here leaks one tenant's data to another. The
     exclusion (``ns_hidden``) and the inclusion (``ns_list``) bind different
-    param names, so equal lists never read as the same scope.
+    param names, so equal lists never read as the same scope. Under the request's
+    narrowed audience (`reach`) a member's list is the gate's, which keeps only what the
+    audience reads, and every other scope gains the audience's inclusion term
+    (``aud_ns``).
     """
     auth = current_auth()
     # Unscoped only where no context is bound; a bound one takes the role or member branch below.
     if auth is None:
-        return OrgScopeFilter(accessible=True, where=_not_reserved_sql(column), params={})
+        unscoped = OrgScopeFilter(accessible=True, where=_not_reserved_sql(column), params={})
+        return await _for_audience(org, unscoped, column)
     if reads_every_namespace(auth, org):
         return await every_namespace_scope(org, column=column)
     ns_list = await rollup_member_namespaces(org)
@@ -712,6 +769,27 @@ async def resolve_org_scope(org: str, *, column: str = "namespace") -> OrgScopeF
         where=_member_sql(column),
         params={"ns_list": ns_list},
         names=tuple(ns_list),
+    )
+
+
+async def _for_audience(org: str, scope: OrgScopeFilter, column: str) -> OrgScopeFilter:
+    """`scope`, an org-wide filter, with the request's narrowed audience's inclusion term,
+    noted as a cut no one listed; inaccessible when the audience reads nothing. `scope`
+    as it is under no audience."""
+    bound = reach.current()
+    if not scope.accessible or bound is None or not bound.narrowed:
+        return scope
+    allowed = sorted(await reach.audience_namespaces(org, bound.audience))
+    reach.note_unlisted()
+    if not allowed:
+        return OrgScopeFilter(accessible=False, where="", params={})
+    term, params = _audience_sql(column, allowed)
+    return OrgScopeFilter(
+        accessible=True,
+        where=scope.where + term,
+        params={**scope.params, **params},
+        hidden=scope.hidden,
+        audience=tuple(allowed),
     )
 
 

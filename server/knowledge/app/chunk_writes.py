@@ -27,6 +27,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
+from server.core import governance_journal
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
 from server.core.logging_config import log_value
@@ -216,7 +217,11 @@ async def reset_after_erasure(org: str, namespace: str) -> None:
     try:
         rows = await _state_without_index(org, namespace)
         if rows is not None and not index_domain.drop_to_come(rows, namespace):
-            await saga_steps.drop_chunk_vectors_without_index(org, namespace)
+            # The namespace has no index, so no search reads these partitions. An erasure
+            # the write raced recorded their removal; a caller that could not read the
+            # waiting erasures only presumes one.
+            with governance_journal.not_journalled("erasure.fence"):
+                await saga_steps.drop_chunk_vectors_without_index(org, namespace)
             if await _state_without_index(org, namespace) is not None:
                 return
         await index_state.request_reset(

@@ -35,9 +35,9 @@ from server.memory.domain.request_repo import (
 )
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
+from server.operations.toolsets import namespace_from_connection
 from server.transport.arg_check import SEARCH_NAMESPACE_DROPPED
 from server.transport.mcp_config import (
-    _LOOM_SEARCH_TOOL_NAME,
     _TRANSPORT_ERROR_ID,
     INVALID_REQUEST,
     TOOL_EXEC_FAILED,
@@ -86,8 +86,9 @@ def _not_accessible_result(
 ) -> dict[str, Any]:
     """A namespace the token may not read in `org`, the org the call acts in (a code or
     tracker index's refusal names it), refused to a call needing `role`. `assistant`: the
-    connection is the assistant toolset, which reaches neither loom_search nor loom_op, so
-    neither is suggested.
+    connection is the assistant toolset, which reaches no loom_op and whose loom_search
+    reads only the connection's default namespace, the first the token names and may read,
+    so neither is suggested.
     `away`: the call acts in an org other than the caller's, where no default fills an
     omitted namespace, so omitting it is not suggested.
     `unverified`: the check itself failed (a grant could not be read), so a collection's
@@ -305,9 +306,9 @@ async def _plane_namespace(
 async def _verify_bearer(request: Request) -> AuthInfo | None:
     """Verify the JWT on an MCP request.
 
-    The bearer comes from the ``Authorization: Bearer <jwt>`` header only. A
-    token in the URL is never read: request lines land in proxy and access
-    logs, so a URL credential would be written to disk in the clear.
+    The token comes from the ``Authorization`` header only, under the ``Bearer``
+    or ``DPoP`` scheme. A token in the URL is never read: request lines land in
+    proxy and access logs, so a URL credential would be written to disk in the clear.
 
     Returns AuthInfo on success, None when the request carries no
     credential. Raises TokenError on a malformed or invalid one (the caller
@@ -408,14 +409,19 @@ def _first_method_requiring_auth(payload: Any, mode: str) -> str | None:
     return None
 
 
-def _bearer_challenge(request: Request, *, invalid_token_reason: str | None) -> str:
+def _bearer_challenge(
+    request: Request, *, invalid_token_reason: str | None, needs_proof: bool = False
+) -> str:
     """RFC 6750 `WWW-Authenticate` value for an MCP 401.
 
     Always carries `realm="loom"`. A present-but-invalid token adds
     `error="invalid_token"` + `error_description` (RFC 6750 §3.1); a missing
     token adds no error code. With OAuth on, the `resource_metadata` pointer
     stays so a native connector can still discover the authorization server.
+    `needs_proof`: a token bound to a proof key was sent without a valid proof, so a
+    `DPoP` challenge (RFC 9449) follows the bearer one.
     """
+    from server.auth import dpop
     from server.settings import settings
 
     params = ['realm="loom"']
@@ -426,7 +432,8 @@ def _bearer_challenge(request: Request, *, invalid_token_reason: str | None) -> 
         desc = "".join(ch for ch in invalid_token_reason if ch.isprintable() and ch not in '"\\')
         params.append('error="invalid_token"')
         params.append(f'error_description="{desc}"')
-    return "Bearer " + ", ".join(params)
+    challenge = "Bearer " + ", ".join(params)
+    return f"{challenge}, {dpop.CHALLENGE}" if needs_proof else challenge
 
 
 def _reject_unauthenticated(
@@ -448,10 +455,14 @@ def _reject_unauthenticated(
 
     if refused is None:  # a refused token was counted by _token_refused
         _record_refusal(None, payload)
+    from server.auth.dpop import PROOF_REASONS
+
     reason = auth_refusal_reason(refused)
     response.status_code = 401
     response.headers["WWW-Authenticate"] = _bearer_challenge(
-        request, invalid_token_reason=None if refused is None else f"{reason}: {refused}"
+        request,
+        invalid_token_reason=None if refused is None else f"{reason}: {refused}",
+        needs_proof=reason in PROOF_REASONS,
     )
     detail = {"code": "AUTH_INVALID", "message": message, "reason": reason}
     return _err(_echo_request_id(payload), INVALID_REQUEST, message, classified(detail, 401))
@@ -481,6 +492,32 @@ def _not_on_mcp(response: Response, payload: Any, error: PermissionError) -> dic
         _echo_request_id(payload),
         INVALID_REQUEST,
         "an end-user token calls the HTTP API (/v1/<op>), not MCP",
+    )
+
+
+def _audience_header_refused(
+    request: Request, response: Response, payload: Any
+) -> dict[str, Any] | None:
+    """The 403 `audience_unsupported` for a request whose `X-Loom-Audience` names an
+    audience; None for one that sends none. One connection serves many turns, so a tool
+    call names its audience in its own `audience` argument: the header is refused, never
+    read as every turn's audience nor left out of an answer for the caller alone."""
+    from server.auth.bearer import audience_unsupported
+    from server.auth.reach import header_names_audience
+
+    if not header_names_audience(request.headers):
+        return None
+    refused = audience_unsupported(
+        "MCP takes an audience in a tool call's `audience` argument, not the "
+        "X-Loom-Audience header: send the request without the header"
+    )
+    _record_refusal(refused, payload)
+    response.status_code = 403
+    return _err(
+        _echo_request_id(payload),
+        INVALID_REQUEST,
+        refused.message,
+        classified(refused.to_detail(), 403),
     )
 
 
@@ -537,6 +574,7 @@ async def _screen_tool_call(
     `arguments` passes through: `_dispatch_request` answers it. `consumer`: the one the
     connection names, which a refusal row carries below a token's claim."""
     from server.transport import namespace_resolve as nr
+    from server.transport.mcp_op import TOOLS_BY_NAME
 
     # The resolution note and the dropped namespace are this call's: a batch runs its
     # entries in one task, so the previous entry's would otherwise reach this result.
@@ -549,12 +587,13 @@ async def _screen_tool_call(
     # A blank or "-" org or namespace names none, as the gates read it.
     req_org = present(args.get("org"))
     req_ns = present(args.get("namespace"))
-    # loom_search addresses the caller's home and reads its own memory
-    # namespaces (`server.auth.fanout`), so strip any namespace arg rather
-    # than reject the call, and let the handler run with defaults. The answer
-    # names it in `ignored_args`, so the caller knows it searched elsewhere.
+    # loom_search (`namespace_from_connection`) addresses the caller's home and reads its
+    # own memory namespaces (`server.auth.fanout`), so strip any namespace arg rather than
+    # reject the call, and let the handler run with defaults. The answer names it in
+    # `ignored_args`, so the caller knows it searched elsewhere.
     tool_name = params.get("name")
-    if tool_name == _LOOM_SEARCH_TOOL_NAME and req_ns:
+    op = TOOLS_BY_NAME.get(str(tool_name or ""))
+    if op is not None and namespace_from_connection(op.name) and req_ns:
         args.pop("namespace", None)
         req_ns = None
         SEARCH_NAMESPACE_DROPPED.set(True)
@@ -583,10 +622,8 @@ async def _screen_tool_call(
     if not req_ns:
         return None
     from server.transport.mcp_identity import acting_org
-    from server.transport.mcp_op import TOOLS_BY_NAME
 
-    op = TOOLS_BY_NAME.get(str(tool_name or ""))
-    if op is not None and bot_flags.refuses(auth) and op.name not in bot_flags.GRANT_OPS:
+    if op is not None and bot_flags.refuses_op(auth, op):
         # A grants-only bot's call outside the grant ops, which the op gate refuses
         # whatever it names: no namespace is read for it, so a namespace that exists is
         # answered as one that does not.

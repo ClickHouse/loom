@@ -840,6 +840,22 @@ async def test_a_refusal_above_a_read_says_why_only_where_the_caller_reads(
         assert authz.UNWIELDED_NOTE not in await _refusal(writer, refuse)
 
 
+async def _cut_by_the_audience(auth: AuthInfo) -> None:
+    """The gate's audience step on "team", which the caller reads and the request's
+    audience does not."""
+    from server.auth import reach as request_reach
+
+    async def reads_nothing(org: str, audience: request_reach.Audience) -> frozenset[str]:
+        return frozenset()
+
+    group = request_reach.Audience("group", name="g", sent="group:g")
+    with (
+        patch.object(request_reach, "_namespaces", reads_nothing),
+        request_reach.bound(request_reach.Reach(org=HOME, audience=group)),
+    ):
+        await authz._audience_step(auth, Role.VIEWER, HOME, "team")
+
+
 # Every refusal that can say why a held platform_admin does not count, each made where the
 # token is refused: those above a read on "shared", which a handler's check reads.
 NOTE_SITES: dict[str, Callable[[AuthInfo], Any]] = {
@@ -852,6 +868,10 @@ NOTE_SITES: dict[str, Callable[[AuthInfo], Any]] = {
     "gate, a namespace": lambda a: authz.check_authorized(a, Role.WRITER, HOME, "team"),
     "gate, a repository": lambda a: authz.check_authorized(a, Role.VIEWER, HOME, CLOSED),
     "restricted gate": lambda a: authz._check_restricted(a, Role.ADMIN, HOME, "personal"),
+    "trunk readers of a restricted branch": lambda a: repo_admin._require_inheritance_widening(
+        HOME, "personal"
+    ),
+    "gate, a namespace the audience does not read": _cut_by_the_audience,
     "restricted namespace update": lambda a: namespace_app.require_admin_of_existing(
         {"classification": "restricted"}, HOME, "personal", a.subject, visibility=None
     ),
@@ -902,10 +922,11 @@ async def test_every_refusal_asks_the_one_rule(
 # Each function that decides whether a refusal says why a held platform_admin does not
 # count, or calls a helper that does, and the NOTE_SITES entries that reach it.
 NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
-    "server/auth/authz.py:_check_authorized_claims": ("gate, a role no namespace binds",),
+    "server/auth/authz.py:_check_branch_claims": ("gate, a role no namespace binds",),
     "server/auth/authz.py:_check_provisioning": ("gate, another org",),
     "server/auth/authz.py:_check_restricted.refused": ("restricted gate",),
     "server/auth/authz.py:_claims_refusal": ("gate, a namespace", "gate, a repository"),
+    "server/auth/authz.py:_missing_words": ("gate, a namespace the audience does not read",),
     "server/auth/authz.py:_refusal": ("gate, another org", "gate, a role no namespace binds"),
     "server/auth/authz.py:_refused": ("gate, a namespace", "gate, a repository"),
     "server/auth/authz.py:require_platform_admin": (
@@ -916,12 +937,16 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
     "server/auth/authz.py:scope_refusal": ("coverage watch", "memory copy, the target"),
     "server/auth/authz.py:wielding_admits_read": ("memory verify", "owner report"),
     "server/auth/sharing.py:check": ("collection gate",),
+    "server/auth/sharing.py:missing": ("collection gate",),
     "server/auth/tenancy.py:refused_because": ("watch of another org",),
     "server/code/app/coverage_watch.py:_authorize": (
         "coverage watch",
         "coverage watch, the owner",
     ),
     "server/code/app/groups.py:authorize": ("repository group read",),
+    "server/code/app/repo_admin.py:_inheritance_widening_refusal": (
+        "trunk readers of a restricted branch",
+    ),
     "server/code/app/repo_admin.py:_require_git_proxy_admin": ("git proxy identity",),
     "server/code/app/repo_admin.py:_require_platform_admin": ("self-service repository rule",),
     "server/code/app/repo_groups.py:_require_admin": ("repository group edit",),

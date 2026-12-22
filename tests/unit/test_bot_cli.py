@@ -38,8 +38,10 @@ def _args(key: Path) -> argparse.Namespace:
         read_only=False,
         grants_only=None,
         acting_for="attribution",
+        require_audience=False,
         delegation="",
         redirect_uri=[],
+        reads_as=[],
         replace=False,
         clear_flags=False,
     )
@@ -243,6 +245,22 @@ def test_bot_list_words_a_bots_flags_after_its_proofs(monkeypatch, capsys) -> No
     assert granter.endswith(" key  grants only (max viewer)")
 
 
+def test_bot_list_names_a_bots_identity_labels_after_its_flags(monkeypatch, capsys) -> None:
+    from server.auth import machines
+
+    row = {"has_key": 1, "issuer": "", "agent_claim": "", "active": 1, "org": "acme"}
+    row |= {"ns_roles": [("triage", "viewer")], "platform_admin": 0, "max_access_token_s": 3600}
+
+    async def listed() -> list[dict[str, Any]]:
+        return [row | {"name": "desk", "read_only": 1, "reads_as": ["support-desk", "billing"]}]
+
+    monkeypatch.setattr(machines, "listed", listed)
+    assert bots._cmd_list(argparse.Namespace()) == 0
+    assert (
+        capsys.readouterr().out.rstrip().endswith(" key  read-only  labels: support-desk, billing")
+    )
+
+
 def test_the_cli_takes_the_flags_as_the_admin_route_does() -> None:
     parser = argparse.ArgumentParser()
     bots.register_bot_cli(parser.add_subparsers())
@@ -296,6 +314,38 @@ def test_a_flag_waits_for_every_replica(monkeypatch, saved, tmp_path, capsys) ->
     assert "bot_flags: pending" in said
     # An unflagged bot does not wait.
     assert bots._cmd_create(_args(tmp_path / "plain.pem")) == 0 and len(saved.writes) == 1
+
+
+@pytest.mark.usefixtures("enforced")
+@pytest.mark.parametrize("fleet", [False, True])
+def test_a_bot_that_requires_an_audience_waits_for_its_own_migration(
+    monkeypatch, saved, tmp_path, capsys, fleet: bool
+) -> None:
+    """Fails when `--require-audience` is saved while a replica that cannot refuse the
+    bot's reads without an audience serves, though every replica enforces the other flags,
+    or when it is saved without its label once they all can."""
+    from server.auth import bot_flags, machines
+
+    asked: list[int] = []
+
+    async def fleet_at(_ch: Any, migration: int) -> bool:
+        asked.append(migration)
+        return fleet
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    args = _args(tmp_path / "bot.pem")
+    args.require_audience = True
+    assert bots._cmd_create(args) == (0 if fleet else 2)
+    assert asked == [bot_flags.REQUIRE_AUDIENCE_MIGRATION]
+    if not fleet:
+        assert saved.writes == [] and not (tmp_path / "bot.pem").exists()
+        assert (
+            f"migration {bot_flags.REQUIRE_AUDIENCE_MIGRATION} or later" in capsys.readouterr().err
+        )
+        return
+    [row] = saved.writes
+    assert row["require_audience"] is True
+    assert "  flags: requires an audience" in capsys.readouterr().out.splitlines()
 
 
 @pytest.mark.usefixtures("enforced")
@@ -415,6 +465,24 @@ def test_a_delegating_bot_is_saved_with_its_redirect_uris(monkeypatch, tmp_path,
     assert bots._cmd_create(args) == 0
     assert saved[0]["delegation"] == "consented" and saved[0]["redirect_uris"] == [_CALLBACK]
     assert f"delegation: consented, back to {_CALLBACK}" in capsys.readouterr().out
+
+
+def test_a_bot_is_saved_with_the_labels_it_reads_as(monkeypatch, tmp_path, capsys) -> None:
+    saved: list[Any] = []
+
+    async def create_bot(bot: Any, *, by: str, replace: bool, clear_flags: bool) -> None:
+        saved.append(bot)
+
+    monkeypatch.setattr(account_admin, "create_bot", create_bot)
+    args = _args(tmp_path / "bot.pem")
+    args.reads_as = ["support-desk", "billing"]
+    assert bots._cmd_create(args) == 0
+    assert saved[0]["reads_as"] == ["support-desk", "billing"]
+    assert "labels: support-desk, billing" in capsys.readouterr().out
+    args = _args(tmp_path / "again.pem")
+    args.reads_as = ["Support"]
+    assert bots._cmd_create(args) == 2
+    assert "reads_as: lower-case letters" in capsys.readouterr().err
 
 
 def test_a_replace_of_a_delegating_bot_names_what_it_must_send_again(

@@ -6,17 +6,20 @@ token verifies as."""
 from __future__ import annotations
 
 import base64
+import contextlib
+from datetime import UTC, datetime
 from typing import Any
 
 import jwt as pyjwt
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from server.auth import bot_flags
+from server.auth import bot_flags, reach
 from server.auth.bearer import auth_unavailable, bearer_token, refused_acting_for
 from server.auth.context import reads_past_claims
 from server.auth.gateway import effective_auth
-from server.auth.jwt import AuthUnavailable, TokenError, authenticate_token
+from server.auth.jwt import AuthInfo, AuthUnavailable, TokenError, authenticate_token
+from server.core.datetimes import iso_utc_ms
 from server.observability.metrics import record_auth_refusal
 from server.settings import settings
 
@@ -113,10 +116,24 @@ async def whoami(request: Request) -> dict[str, object]:
     `bot_flags`: whether every replica enforces bot flags (`pending` or `enforced`),
     never the token's claim of that name. `flags`: for a bot's token (an `sa:`
     subject), the flags it carries, in the shape `bots.list` answers.
-    `acting_for_mode`: when the request acts for a subject, how: `strict` (it reads
-    only what that subject may read, within the caller's roles) or `attribution`.
+    `act` and `acting_for_mode`: who acts in the request and how, as the op endpoint
+    resolves the token and the header (`reach.resolve`): `""` and `own` for a caller
+    reading as itself; the bot (`sa:<bot>`) and `delegated` for a delegation token, which
+    reads as the person in `subject`; `impersonated_by` and `strict` (it reads only what
+    the subject may read, within the caller's roles) or `attribution` for a request that
+    acts for a subject.
     `ceiling`: for a bot's token, or one acting strictly, that carries namespace roles,
     those roles, which bound every call (`[{"namespace", "role"}]`).
+    `delegation_id`: on a delegation token, the consent it reads under;
+    `consent_expires_at`, when that consent ends (null for a token minted before the
+    claim existed), and within `auth_delegation_renew_notice_days` of it `renewal_link`,
+    a link for the person alone that extends it, signed from the token's claims with no
+    read.
+    `sender_constrained`: the token is bound to a proof key, so it is served only with
+    `Authorization: DPoP` and a proof of that key (`server.auth.dpop`).
+    `audience`: who a content read of this request would be answered for, as a content op
+    echoes it: the token's `aud_principal`, else the `X-Loom-Audience` header (a malformed
+    one answers 422 `audience_unresolved`), else null. It is never resolved here.
     When no token is present (auth_required=False dev mode), returns
     {"authenticated": false}.
 
@@ -147,6 +164,8 @@ async def whoami(request: Request) -> dict[str, object]:
         acting = effective_auth(info, request.headers.get("X-Loom-On-Behalf-Of") or "")
     except PermissionError as e:  # a subject no trusted caller may act for
         raise refused_acting_for(e) from e
+    # Who the request reads as, from the token and the header alone: no audience read.
+    read_as = await reach.resolve(acting, info.org, field=None, header=None, content=False)
 
     try:
         header = pyjwt.get_unverified_header(token)
@@ -177,12 +196,23 @@ async def whoami(request: Request) -> dict[str, object]:
         "iat": unverified_claims.get("iat"),
         "effective_subject": acting.subject,
         "impersonated_by": acting.impersonated_by,
+        # The principal behind the mode, a delegation's bot else the trusted caller: the
+        # reach's `bot` is a bot's name alone.
+        "act": acting.act or acting.impersonated_by,
+        "acting_for_mode": read_as.mode,
         "bot_flags": await bot_flags.state(),
+        "sender_constrained": bool(info.bound_key),
+        "audience": (
+            reach.parse_audience(
+                acting.aud_principal or request.headers.get(reach.AUDIENCE_HEADER) or ""
+            )
+        ).echo(),
     }
     if info.subject.startswith("sa:"):
         body["flags"] = bot_flags.flags_out(info.bot_flags, row=False)
-    if acting.impersonated_by:
-        body["acting_for_mode"] = info.bot_flags.acting_for
+    if read_as.mode == "delegated":  # the person's consent the bot reads under
+        body["delegation_id"] = info.delegation_id
+        body.update(_consent_expiry(info, unverified_claims.get("consent_exp")))
     if acting.ns_roles and (info.subject.startswith("sa:") or acting.ceiling_bound):
         body["ceiling"] = [{"namespace": ns, "role": role} for ns, role in acting.ns_roles]
     if info.ns_roles:
@@ -194,6 +224,27 @@ async def whoami(request: Request) -> dict[str, object]:
     if pinned or info.read_scope in ("own_user", "own_session"):
         body["read_scope"] = "own_session" if info.read_scope == "own_session" else "own_user"
         body["read_user_pinned"] = pinned
+    return body
+
+
+def _consent_expiry(info: AuthInfo, claim: object) -> dict[str, object]:
+    """A delegation token's `consent_expires_at` from its `consent_exp` claim, and within
+    the renewal notice its `renewal_link`: signing only, no read."""
+    from server.auth import consent
+
+    if isinstance(claim, bool) or not isinstance(claim, int):
+        return {"consent_expires_at": None}
+    expires_at = datetime.fromtimestamp(claim, UTC)
+    body: dict[str, object] = {"consent_expires_at": iso_utc_ms(expires_at)}
+    now = datetime.now(UTC)
+    if consent.renewal_due(expires_at, now):
+        bot = info.act.removeprefix("sa:")
+        # A link too long for a sign-in to carry is left out, as the exchange leaves it.
+        with contextlib.suppress(consent.LinkTooLong):
+            if url := consent.renewal_link(
+                info.org, bot, info.subject, info.delegation_id, now=now
+            ):
+                body["renewal_link"] = url
     return body
 
 

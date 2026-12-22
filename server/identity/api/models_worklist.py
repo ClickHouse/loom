@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.api.models_anchors import OpenDraftOut
 from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_trust import DecisionTrustOptional
@@ -17,10 +18,10 @@ from server.memory.domain.record_kinds import Kind
 from server.memory.domain.worklist import STALE_SECTION
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 
-class NamespaceWorklistInput(ReplyChars, PerItemInput):
+class NamespaceWorklistInput(ReplyResume, PerItemInput, AudienceInput):
     """List what waits for a person's decision in one namespace, by kind.
 
     An item names one memory row and carries no memory value; an entry names one waiting
@@ -251,7 +252,7 @@ class WorklistNotListed(BaseModel):
     code: str
 
 
-class NamespaceWorklistOutput(BaseModel):
+class NamespaceWorklistOutput(AudienceEcho):
     org: str
     namespace: str
     # When the reads started.

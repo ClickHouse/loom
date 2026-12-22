@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from server.auth.fanout import Fanout
 from server.core import errors
 from server.core.cursor_envelope import filters_digest
 from server.core.datetimes import parse_iso_dt
@@ -120,8 +121,8 @@ class _Corpus:
 def _paged(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> tuple[RecordingCH, Any]:
     """The handler over `rows` (`_Corpus`), reading the namespaces `n` and `m`."""
 
-    async def fan_out(*_a: Any, **_k: Any) -> tuple[list[str], list[str]]:
-        return ["n", "m"], []
+    async def fan_out(org: str, *_a: Any, **_k: Any) -> Fanout:
+        return Fanout(org=org, namespaces=("n", "m"), cap=8)
 
     async def named(org: str, namespace: str, names: list[str]) -> list[str]:
         return list(dict.fromkeys([namespace, *names]))
@@ -135,7 +136,7 @@ def _paged(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> tuple
     monkeypatch.setattr(search_app, "_default_client", lambda: ch)
     monkeypatch.setattr(ks, "get_embedder", _Embedder)
     monkeypatch.setattr(ks, "readable_namespaces", named)
-    monkeypatch.setattr(ks, "namespaces_to_search", fan_out)
+    monkeypatch.setattr(ks.fanout, "resolve_fanout", fan_out)
     monkeypatch.setattr(ks.gaps_app, "record_miss", lambda **_k: None)
     return ch, corpus
 
@@ -731,6 +732,7 @@ async def test_the_mirrored_pass_continues_after_the_position(
         org="o",
         discovery_sources={(MIRROR, SID): "ns"},
         discovery_reader=None,
+        discovery_keys=lambda: ["anyone"],
         failed=False,
         unread=False,
         check=check,
@@ -800,6 +802,7 @@ def _mirrored(
         left_out_sources={},
         searched_sources={(MIRROR, SID): "n"},
         discovery_reader=None,
+        discovery_keys=lambda: ["anyone"],
         failed=False,
         unread=False,
         check=check,

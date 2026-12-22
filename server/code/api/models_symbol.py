@@ -37,9 +37,10 @@ from server.code.api.models_grep import GrepText
 from server.code.api.models_repo_groups import CrossRepoBlock
 from server.code.domain.units import CodeUnit
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 EDIT_TEST_CONTEXT_LINES = 10
 # An edit-context batch reads at most this many names, files, git diffs and caller lessons
@@ -56,7 +57,7 @@ _EditName = Annotated[
 ]
 
 
-class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyChars, PerItemInput):
+class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemInput, AudienceInput):
     name: str = Field(
         default="",
         description="Name, path:symbol, path:line, or file with clues.",
@@ -108,7 +109,7 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyChars, PerItemInp
 # ============================================================
 
 
-class CodeSymbolInput(_NamedNamespace, ReplyChars, PerItemInput):
+class CodeSymbolInput(_NamedNamespace, ReplyResume, PerItemInput, AudienceInput):
     # bare, qualified, or partially qualified name — or `path:line` / `path:symbol`
     # ("src/Foo.cpp:123"), which resolves to the innermost function
     # containing that line: a grep hit or review comment becomes the whole
@@ -295,7 +296,7 @@ class CodeEditReadSource(BaseModel):
     sites: list[CodeEditReadSite]
 
 
-class CodeSymbolOutput(BaseModel):
+class CodeSymbolOutput(AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_empty_presence(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # presence / summary (and the other optional blocks) ride only when
@@ -441,7 +442,9 @@ class CodeSymbolOutput(BaseModel):
 # ============================================================
 
 
-class CodeCallersInput(_CodeIdentity, _PrPostImage, _ResultLessons, ReplyChars, PerItemInput):
+class CodeCallersInput(
+    _CodeIdentity, _PrPostImage, _ResultLessons, ReplyResume, PerItemInput, AudienceInput
+):
     # Bare, qualified or partly qualified name of the seed symbol, or `path:line` for the
     # innermost function containing that line.
     name: str = ""
@@ -571,7 +574,7 @@ class CodeCandidateSitesWire(BaseModel):
     note: str = ""
 
 
-class CodeCallersOutput(_LessonsOut):
+class CodeCallersOutput(_LessonsOut, AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_unrequested_candidates(
         self, handler: SerializerFunctionWrapHandler
@@ -688,7 +691,9 @@ class CodeCallersOutput(_LessonsOut):
 # ============================================================
 
 
-class CodeImpactInput(_CodeIdentity, _PrPostImage, _ResultLessons, ReplyChars, PerItemInput):
+class CodeImpactInput(
+    _CodeIdentity, _PrPostImage, _ResultLessons, ReplyResume, PerItemInput, AudienceInput
+):
     """Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast
     radius. Diff-shaped is the CI/pre-commit question — "I changed these
     files: what feels it, which tests reach it, and what usually changes
@@ -743,7 +748,7 @@ class CodeImpactInput(_CodeIdentity, _PrPostImage, _ResultLessons, ReplyChars, P
     repo_group: str = ""
 
 
-class CodeImpactOutput(_LessonsOut):
+class CodeImpactOutput(_LessonsOut, AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)

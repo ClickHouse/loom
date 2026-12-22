@@ -41,6 +41,8 @@ A unit file whose cases run this tree's code as real processes stays in `tests/u
   - settings fields: use the `settings_override` fixture or `monkeypatch.setattr(settings, ...)`;
   - the auth principal; the query tag, the cost accumulator and the saved provider keys (reset, not failed);
   - a worker pass that a sync test or fixture bound with `pass_context.begin`: clear it with `pass_context.clear()` in a `finally` or the fixture's teardown;
+  - a budget shape a sync test noted outside a coroutine (`decision_trust.row_trust` notes one when it is called, not when it is awaited): make the call inside a coroutine, as a handler does;
+  - the security mirrors and ClickHouse statement guards that `server.wiring.wire()`, which every in-process CLI command runs, registers in Postgres mode (reset, not failed);
   - environment variables, the working directory, `logging.disable` and non-daemon threads left running: use `monkeypatch`, and join what you start. The root logger (handlers, level and the CLI's logging latch) is reset after every test without failing it. `sys.path` is not checked, because bench modules insert their directory on first import;
   - pending tasks on the session loop;
   - the LLM and embedder singletons. A test double left in either cache fails the test, and the embedding cache is emptied after every test;
@@ -77,6 +79,7 @@ Each helper is narrow, typed and has its own test. A helper builds the input or 
 | `tests/unit/_memory_search_pkg.py`    | patching a name every module of `server/memory/app/search/` binds                                                                                                                                       |
 | `tests/unit/git_repo.py`              | `git(repo, ...)`: git in a repository the test made, no signing, no hooks                                                                                                                               |
 | `tests/unit/markdown_links.py`        | the links and GitHub heading anchors of a Markdown page                                                                                                                                                 |
+| `tests/unit/mcp_listing.py`           | `listed_tools(...)`: the tools `tools/list` sends a `?toolset=` connection, by name                                                                                                                     |
 | `tests/unit/workflow_expressions.py`  | `expression_value(...)`: a workflow's `${{ }}` expression worked out as Python, over the contexts the test supplies                                                                                     |
 | `tests/unit/code_edit_fakes.py`       | `EditRepo` and `run_edit_context(...)`: `code.edit_context` over made-up index rows                                                                                                                     |
 | `tests/unit/code_bundle_fakes.py`     | `World`, `FakeRepo` and `install(...)`: `code.read` with `prefix` over made-up index rows, mirror blobs and call sites                                                                                  |

@@ -21,7 +21,7 @@ from server.core.errors import ValidationError
 from server.core.logging_config import request_id_var
 from server.core.read_envelope import ReplyBudget
 from server.live.api.models import LiveCallEstimate, LiveCallIn, LiveCallResult, LiveQueryInput
-from server.live.app import broker, query, registrations
+from server.live.app import broker, engines, query, registrations
 from server.live.domain import jsonrows, outcomes
 from server.live.domain.model import (
     EngineAnswer,
@@ -29,9 +29,11 @@ from server.live.domain.model import (
     Leg,
     LegContext,
     LegFailure,
+    LegResult,
     LegStats,
     Param,
     Registration,
+    SourceRow,
     Spec,
 )
 from server.live.store import sources
@@ -39,7 +41,7 @@ from server.live.store import specs as spec_store
 from server.live.store.specs import ActiveOp
 from server.settings import settings
 from tests.fixtures.live.audit import audit_rows
-from tests.fixtures.live.clickhouse import ch_operation, clickhouse_registration
+from tests.fixtures.live.clickhouse import ch_operation, clickhouse_registration, source_row
 from tests.fixtures.live.registrations import ScriptedReach, reach
 
 OP = ch_operation(
@@ -120,10 +122,12 @@ def caller(monkeypatch: pytest.MonkeyPatch) -> ScriptedReach:
 
 @dataclass
 class Store:
-    """The registrations the store holds, each with `OP` approved, and the heads read."""
+    """The registrations the store holds, each with `OP` approved, the heads read, and the
+    stored rows a refusal's rewrite reads (none unless a test adds one)."""
 
     held: dict[tuple[str, str], Registration]
     read: list[tuple[str, str]] = field(default_factory=list)
+    rows: dict[tuple[str, str], SourceRow] = field(default_factory=dict)
 
 
 @pytest.fixture
@@ -142,7 +146,11 @@ def store(monkeypatch: pytest.MonkeyPatch, engine: TableEngine) -> Store:
     async def no_namespaces(org: str, *, limit: int, ch: Any = None) -> list[str]:
         return []
 
+    async def row(org: str, namespace: str, name: str, *, fresh: bool = False) -> Any:
+        return held.rows.get((namespace, name))
+
     monkeypatch.setattr(registrations, "head", head)
+    monkeypatch.setattr(registrations, "row", row)
     monkeypatch.setattr(registrations, "active_spec", active_spec)
     # No close matches unless a test lists namespaces.
     monkeypatch.setattr(sources, "ready_namespaces", no_namespaces)
@@ -585,9 +593,33 @@ async def test_an_upstream_error_answers_fixed_words(
     assert call.rows is None and out.request_id
 
 
-async def test_an_engine_this_build_does_not_run_is_registration_refused(
-    caller: ScriptedReach, store: Store
+async def test_an_unknown_identifier_names_the_schema_card_that_lists_it(
+    caller: ScriptedReach, store: Store, engine: TableEngine
 ) -> None:
+    """A name the target no longer knows, which a table held at the last check, points at
+    that table's schema card."""
+    store.rows[("team", "events")] = source_row(store.held[("team", "events")])
+    engine.failures["c0"] = LegFailure(
+        "unavailable",
+        "upstream_error",
+        detail={"class": "unknown_identifier", "identifier": "service"},
+    )
+    out = await query.handle_live_query(_input(_call()))
+    [call] = out.calls
+    assert call.rewrite == {
+        "class": "unknown_identifier",
+        "identifier": "service",
+        "card": "live-card:events:db.events",
+        "text": "service is not known to the source any more; the schema card "
+        "live-card:events:db.events lists db.events as of the last check.",
+    }
+
+
+async def test_an_engine_this_build_does_not_run_is_registration_refused(
+    caller: ScriptedReach, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A build that predates the engine, serving beside one that registered it.
+    monkeypatch.delitem(engines.ENGINES, "postgres")
     store.held[("team", "events")] = replace(store.held[("team", "events")], engine="postgres")
     out = await query.handle_live_query(_input(_call()))
     [call] = out.calls
@@ -624,6 +656,32 @@ async def test_a_source_whose_checks_are_pending_is_not_serving(
     assert (call.status, call.reason) == ("unavailable", "registration_refused")
     assert call.rewrite == {"text": outcomes.REGISTRATION_REFUSED.format(name="events")}
     assert engine.calls == []
+
+
+def test_an_unreadable_key_says_how_to_fix_it() -> None:
+    """An `obo` source whose sealed key cannot be read is fixed by a re-add, whose new key
+    its upstream pins."""
+    result = LegResult(
+        id="live:events",
+        namespace="team",
+        registration_id="src-events",
+        source_name="events",
+        engine="clickhouse",
+        operation_id="recent",
+        credential_mode="obo",
+        state="unavailable",
+        reason="credential",
+        rows=0,
+        bytes=0,
+        locators=(),
+    )
+    assert query._rewrite("events", result) == {
+        "text": (
+            "Live source events is not serving: its stored key could not be read. A "
+            "namespace admin removes the source and adds it again, which makes a new key, "
+            "then pins its new public key and its new audience upstream."
+        )
+    }
 
 
 @pytest.mark.parametrize(

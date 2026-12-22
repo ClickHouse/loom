@@ -122,10 +122,12 @@ def parse_remote(value: str) -> RemoteSpec:
     percent-encoded, and a percent-encoded ``/`` or ``:`` in the login of an SSH URL:
     git reads the host and the port of a remote by those characters, so the host and
     the port it is handed are the ones the entry names. Where the URL split takes the
-    value, those refusals are an ``AmbiguousHost`` and stand after every other one, so
-    each is raised for a remote whose scheme and host are taken; brackets around a
-    plain name the split refuses itself. Each refusal is a fixed text, which holds no
-    part of the value.
+    value, those refusals are an ``AmbiguousHost`` and stand after every other one but
+    the last, so each is raised for a remote whose scheme and host are taken; brackets
+    around a plain name the split refuses itself. The last refusal is of a remote that
+    reads as the name of an entry added by path (``_network_spec``), asked of a remote
+    every other rule takes. Each refusal is a fixed text, which holds no part of the
+    value.
     """
     raw = (value or "").strip().rstrip("/")
     if not raw or any(c in raw for c in ("\n", "\r", "\0")):
@@ -146,7 +148,7 @@ def parse_remote(value: str) -> RemoteSpec:
         if _holds(path, "[]"):
             raise AmbiguousHost(provider, host)
         repo = path if provider == "github" else f"{host}/{path}"
-        return RemoteSpec(repo, raw if raw.endswith(".git") else f"{raw}.git", provider, host)
+        return _network_spec(repo, raw if raw.endswith(".git") else f"{raw}.git", provider, host)
 
     # The split refuses a host in brackets that is no address, with a text that quotes
     # the value.
@@ -197,6 +199,19 @@ def parse_remote(value: str) -> RemoteSpec:
     if parsed.scheme == "ssh" and parsed.username:
         netloc = f"{parsed.username}@{netloc}"
     url = urlunsplit((parsed.scheme, netloc, f"/{path}.git", "", ""))
+    return _network_spec(repo, url, provider, host)
+
+
+def _network_spec(repo: str, url: str, provider: str, host: str) -> RemoteSpec:
+    """The spec of a remote reached over the network, or ValueError where it reads as an
+    entry added by path (`_PATH_REPO`): in its name, in its key (`repo_key`, which names
+    the mirror) or in the text its id is hashed from (`host_owner_name`). The name is
+    compared as written and as a key folds it, so another letter case, a percent-escape,
+    a port and a dot after the host are refused too. No remote this function takes then
+    gives an entry the name, the mirror or the id of one added by path."""
+    texts = (repo, repo_key(repo, ""), repo_key(repo, url), host_owner_name(url))
+    if any(_PATH_REPO.fullmatch(text) for text in texts):
+        raise ValueError(_READS_AS_PATH_ENTRY)
     return RemoteSpec(repo, url, provider, host)
 
 
@@ -389,16 +404,63 @@ def without_user_info(remote: str) -> str:
     scheme = _SCHEME.match(value)
     if scheme is None:
         return value
+    return value[: scheme.end()] + value[_user_info_end(value, scheme) :]
+
+
+def _user_info_end(value: str, scheme: re.Match[str]) -> int:
+    """Where the user info of the URL `value` ends, as `without_user_info` cuts it: the
+    end of `scheme` for a URL that holds none."""
     at = scheme.end()
     # Each cut starts where the last one ended: the value is never rebuilt.
     while cut := _USER.match(value, at) or _NO_PORT.match(value, at):
         at = cut.end()
-    return value[: scheme.end()] + value[at:]
+    return at
 
 
 # The prefixes `_SCHEME` skips, alone: the pattern matches at the start of every value,
 # the empty text where the value starts with none.
 _HELPERS = re.compile(_HELPER_PREFIX, re.IGNORECASE)
+# What git reads the host of a remote by: a `/` ends it and square brackets hold it.
+# git percent-decodes a URL once first, so each is matched written or percent-encoded.
+_HOST_MARK = re.compile(r"[/\[\]]|%(?:2[fF]|5[bBdD])")
+# The login the reduction drops from a URL after the user info the reader cuts
+# (`_parts`), in two groups, each the empty text where the URL holds none: a run with no
+# `/` up to an `@`, then, after the slashes that follow, the text up to the last `@`
+# before the next `/`.
+_DROPPED_LOGIN = re.compile(r"((?:[^@/]+@)?)/*((?:[^/]*@)?)")
+
+
+def host_in_login(remote: str) -> bool:
+    """Whether the text before the host of the git remote `remote` holds a `/` or a
+    square bracket, written or percent-encoded (`_HOST_MARK`). In a URL whose scheme,
+    after its remote-helper prefixes, is not `http` or `https` in any letter case, that
+    text is the user info `without_user_info` cuts and the login the reduction drops
+    after it (`_DROPPED_LOGIN`); in a value with no scheme, the text up to the last `@`
+    that stands before its first `/`. The Python SDK (`host_in_login` in
+    loom/_checkout.py) and the coding-agent plugins (`hostInLogin` in
+    lib/code-shunt.mjs) hold the same rule, and tests/fixtures/repo_reference_rows.json
+    holds the three to one section of remotes."""
+    value = strip_invisible(remote or "").strip()
+    scheme = _SCHEME.match(value)
+    if scheme is None:
+        return _HOST_MARK.search(value.partition("/")[0].rpartition("@")[0]) is not None
+    if scheme.group()[:-3].rpartition("::")[2].lower() in {"http", "https"}:
+        return False
+    end = _user_info_end(value, scheme)
+    dropped = _DROPPED_LOGIN.match(value, end)
+    assert dropped is not None  # every part of `_DROPPED_LOGIN` may be empty
+    # Each text ends with its `@`, so joined they hold no mark that none of them holds.
+    before = value[scheme.end() : end] + dropped.group(1) + dropped.group(2)
+    return _HOST_MARK.search(before) is not None
+
+
+def checkout_reference(remote: str) -> str:
+    """The remote of a checkout as a repository reference: '' for one `host_in_login`
+    holds for, which names no repository where a client reads it as the remote of a
+    checkout, else as `without_user_info` reads it."""
+    return "" if host_in_login(remote) else without_user_info(remote)
+
+
 # A `:` and an `@` after it with no `/`, `\` or `:` between them: `user:password@`.
 # `login@host:path` has its `:` after its `@`. The `:` in the class ends a search at the
 # next `:`, so the value is searched in one pass.
@@ -623,6 +685,101 @@ def entry_tag(git_remote: str, repo: str) -> str:
     of sha256 over its `entry_host_owner_name`, '' when it has none. It is the one
     derivation of an entry's id: tests/unit/test_code_remote_spec.py counts its callers."""
     return repo_tag(_entry_remote(git_remote, repo))
+
+
+# What no path Loom stores holds: a control character, and a surrogate, which stands in
+# a file name for a byte that is not UTF-8. A stored path reaches logs and the answer of
+# its add.
+_UNSTORED = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+_NOT_A_SERVER_PATH = (
+    "a path on the server is written as an absolute path, or as file:/// followed by one"
+)
+_NOT_A_FILE_URL = (
+    "a file URL names a path on the server as file:///<absolute path>: no host (localhost "
+    "included), no query, no fragment, and escapes that decode as UTF-8"
+)
+_DOT_SEGMENT = "a path on the server holds no `.` or `..` segment"
+# The name of a repository added by its path: `local/`, 10 hex of the path, a slug.
+_PATH_REPO = re.compile(r"local/[0-9a-f]{10}/[a-z0-9._-]+")
+# What `parse_remote` answers for a remote that reads as such a name.
+_READS_AS_PATH_ENTRY = (
+    "repository remote must not read as local/<10 hex>/<name>, the name of a repository "
+    "added by path"
+)
+# not a setting: the readable part of a name, which the hash before it already tells apart
+_PATH_SLUG_MAX = 100
+
+
+def written_as_path(value: str) -> bool:
+    """Whether `value` is written as a path on the machine (`_LOCAL_PATH`), read as
+    every reference is (`_address`): a `file` URL, a path that starts with `/`, `~/`,
+    `./` or `../`, a drive letter. A relative `dir/name` is none: it names a repository
+    on PUBLIC_HOST."""
+    return _LOCAL_PATH.match(_address(value)) is not None
+
+
+def storable_path(path: str) -> bool:
+    """Whether a path holds nothing a stored path may not (`_UNSTORED`)."""
+    return _UNSTORED.search(path) is None
+
+
+def server_path(value: str) -> str:
+    """The absolute path that `value` names on the server, or ValueError with why it
+    names none. Two spellings are taken: a path that starts with `/`, as written, and a
+    `file` URL with an empty authority and neither a query nor a fragment, whose path is
+    percent-decoded here. A repeated `/` at the start of either is dropped: the
+    platform keeps two there as a spelling of their own, and a path is compared with
+    the listed directories as text. Every authority is refused, `localhost` included, as
+    `require_local_file_url` refuses it: one rule for `file` URLs across the code index.
+    The path is what Loom then walks, stores, mounts and hands to git, never the URL,
+    so no program reads the URL a second way. A value over REFERENCE_CHARS_MAX
+    characters, and a path that is not absolute after decoding, that holds a control
+    character (`storable_path`) or that has a `.` or `..` segment, are refused: nothing
+    is read from the disk for them. A path is compared with the listed directories as
+    text, and a `..` is applied on the disk after the links before it: with one, the
+    text and the place could differ."""
+    if len(value) > REFERENCE_CHARS_MAX:
+        raise ValueError(f"a path on the server is at most {REFERENCE_CHARS_MAX} characters")
+    path = value.strip()
+    if path[:7].lower() == "file://":
+        rest = path[7:]
+        if not rest.startswith("/") or "?" in rest or "#" in rest:
+            raise ValueError(_NOT_A_FILE_URL)
+        try:
+            path = unquote(rest, errors="strict")
+        except UnicodeDecodeError:
+            raise ValueError(_NOT_A_FILE_URL) from None
+    if not path.startswith("/"):
+        raise ValueError(_NOT_A_SERVER_PATH)
+    if not storable_path(path):
+        raise ValueError("a path on the server holds no control character")
+    if any(part in (".", "..") for part in path.split("/")):
+        raise ValueError(_DOT_SEGMENT)
+    return "/" + path.lstrip("/")
+
+
+def path_repo_name(path: str) -> str:
+    """The `repo` of the entry added by the absolute path `path`, as the entry stores
+    it: `local/<10 hex of sha256 over the path>/<slug>`. Two paths whose last folders
+    are named alike get two names unless their digests agree in those ten digits; where
+    they do, the second is not added (`repo_admin._require_name_of_one_checkout`), so an
+    entry's name is one path. The slug is the path's last segment in lower case without
+    a `.git` suffix, each run of other characters than letters, digits, `.`, `_` and `-`
+    written as one `-`, `-` and `.` dropped at both ends, cut to `_PATH_SLUG_MAX`; where
+    that leaves no letter or digit (a name in another script, a path that ends in
+    `/.git`) the 10 hex stand in, so the name always gives an id (`entry_tag`) and a
+    namespace."""
+    digest = hashlib.sha256(path.encode()).hexdigest()[:10]
+    last = path.rstrip("/").rpartition("/")[2].lower().removesuffix(".git")
+    slug = re.sub(r"[^a-z0-9._-]+", "-", last).strip("-.")[:_PATH_SLUG_MAX].strip("-.")
+    return f"local/{digest}/{slug if re.search(r'[a-z0-9]', slug) else digest}"
+
+
+def is_path_repo(repo: str) -> bool:
+    """Whether `repo` is a name `path_repo_name` gives. `parse_remote` refuses a remote
+    that reads as one (`_network_spec`), so no remote it takes names an entry so; an
+    operator entry is named as the operator wrote it."""
+    return _PATH_REPO.fullmatch(repo) is not None
 
 
 def _unhosted(first: str) -> bool:

@@ -26,8 +26,9 @@ from server.code.domain.agent_use import (
 from server.code.domain.clients import CLIENT_IDS, ID_RE
 from server.code.domain.session_timeline import CompareBlock, TimelineStep, TouchedSet
 from server.core.naming import SENTINEL, named
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 __all__ = [
     "EMPTY_REASONS",
@@ -60,7 +61,7 @@ def client_filter(v: str) -> str:
     return v
 
 
-class CodeAgentUseInput(_KeepsNamedNamespace, ReplyChars, PerItemInput):
+class CodeAgentUseInput(_KeepsNamedNamespace, ReplyResume, PerItemInput, AudienceInput):
     """How coding agents used the code index, per repository, client and week.
 
     The scope is one repository (namespace, and branch for one of its branches), a
@@ -89,7 +90,7 @@ class CodeAgentUseInput(_KeepsNamedNamespace, ReplyChars, PerItemInput):
     _client = field_validator("client")(client_filter)
 
 
-class CodeAgentUseOutput(BaseModel):
+class CodeAgentUseOutput(AudienceEcho):
     summary: str = Field(description="One sentence on the report, or why it is empty.")
     scope: Literal["repository", "repo_group", "readable"] = Field(
         description="The form of the request's scope: one repository, a group, or all."
@@ -123,7 +124,7 @@ class CodeAgentUseOutput(BaseModel):
     method: str = Field(description="How the token estimate is computed.")
 
 
-class CodeAgentSessionsInput(_KeepsNamedNamespace, ReplyChars):
+class CodeAgentSessionsInput(_KeepsNamedNamespace, ReplyResume):
     """The coding-agent sessions of a scope the caller may see, latest activity first.
 
     The caller sees everyone's sessions on the namespaces it maintains, its own elsewhere.
@@ -186,7 +187,7 @@ class CodeAgentSessionsOutput(BaseModel):
     empty_reason: str = Field("", description="Why page 1 is empty; '' when it is not.")
 
 
-class CodeSessionTimelineInput(ReplyChars, PerItemInput):
+class CodeSessionTimelineInput(ReplyResume, PerItemInput, AudienceInput):
     """One coding-agent session's code calls and code hook decisions in order, across every
     code namespace you read: every session on a namespace you maintain, your own
     elsewhere. Name the session (session_id) or a run whose session it is (run_id)."""
@@ -247,7 +248,7 @@ class CodeSessionTimelineInput(ReplyChars, PerItemInput):
         return self
 
 
-class CodeSessionTimelineOutput(BaseModel):
+class CodeSessionTimelineOutput(AudienceEcho):
     session_id: str = Field(description="The session shown; '' when a run names none you see.")
     client: str = Field(description="The client of the session's last step.")
     actor: str = Field(description="Who ran the session: the principal of its last step.")

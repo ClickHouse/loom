@@ -1,0 +1,20 @@
+{"id": "time-01", "question": "What was written in {source} yesterday?", "expect": {"since": "today-1d", "until": "today", "sources": ["{source}"], "date": "created"}}
+{"id": "time-02", "question": "What changed in {source} today?", "expect": {"since": "today", "until": null, "sources": ["{source}"]}}
+{"id": "time-03", "question": "Summarise what was added to {source} last week.", "expect": {"since": "week-1w", "until": "week", "sources": ["{source}"], "date": "created"}}
+{"id": "time-04", "question": "What has changed in {source} since Monday?", "expect": {"since": "week", "until": null, "sources": ["{source}"]}}
+{"id": "time-05", "question": "Which pages in {source} were updated this week?", "expect": {"since": "week", "until": null, "sources": ["{source}"]}}
+{"id": "time-06", "question": "What was written in {source} last month?", "expect": {"since": "month-1m", "until": "month", "sources": ["{source}"], "date": "created"}}
+{"id": "time-07", "question": "What changed in {source} this month?", "expect": {"since": "month", "until": null, "sources": ["{source}"]}}
+{"id": "time-08", "question": "What was added to {source} in the past three days?", "expect": {"since": "today-3d", "until": null, "sources": ["{source}"], "date": "created"}}
+{"id": "time-09", "question": "List what was updated in {source} in the last 7 days.", "expect": {"since": "today-7d", "until": null, "sources": ["{source}"]}}
+{"id": "time-10", "question": "What was written in {source} in the past two weeks?", "expect": {"since": "today-2w", "until": null, "sources": ["{source}"], "date": "created"}}
+{"id": "time-11", "question": "What was decided yesterday?", "expect": {"since": "today-1d", "until": "today", "sources": []}}
+{"id": "time-12", "question": "What changed today across the documents?", "expect": {"since": "today", "until": null, "sources": []}}
+{"id": "time-13", "question": "What was written last week about the release?", "expect": {"since": "week-1w", "until": "week", "sources": [], "date": "created"}}
+{"id": "time-14", "question": "Which documents changed since Monday?", "expect": {"since": "week", "until": null, "sources": []}}
+{"id": "time-15", "question": "What was updated last month about onboarding?", "expect": {"since": "month-1m", "until": "month", "sources": []}}
+{"id": "time-16", "question": "What has been written this month about incidents?", "expect": {"since": "month", "until": null, "sources": [], "date": "created"}}
+{"id": "time-17", "question": "What changed in the last three days?", "expect": {"since": "today-3d", "until": null, "sources": []}}
+{"id": "time-18", "question": "What was written in the past week about pricing?", "expect": {"since": "today-1w", "until": null, "sources": [], "date": "created"}}
+{"id": "time-19", "question": "Which documents were updated in the last 14 days?", "expect": {"since": "today-2w", "until": null, "sources": []}}
+{"id": "time-20", "question": "What was written the week before last?", "expect": {"since": "week-2w", "until": "week-1w", "sources": [], "date": "created"}}

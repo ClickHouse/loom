@@ -26,10 +26,14 @@ from server.core.errors import AuthInsufficientError, GrantBusyError
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.naming import SSO_NAMESPACE_PREFIX
-from server.core.principals import account_address_refusal
+from server.core.principals import (
+    READS_AS_LABEL,
+    READS_AS_LABEL_RULE,
+    READS_AS_MAX_LABELS,
+    account_address_refusal,
+)
 from server.core.shielded import drain_waits_for, to_its_end
 from server.observability import audit
-from server.operations.base import Role
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -531,10 +535,12 @@ def bot_from(
     platform_admin: bool = False,
     read_only: bool = False,
     grants_only: bool = False,
-    grants_only_max_role: str = "viewer",
-    acting_for: str = "attribution",
-    delegation: str = "",
+    grants_only_max_role: bot_flags.MaxRole = "viewer",
+    acting_for: bot_flags.ActingFor = "attribution",
+    require_audience: bool = False,
+    delegation: bot_flags.Delegation = "",
     redirect_uris: list[str] | None = None,
+    reads_as: list[str] | None = None,
 ) -> machines.Machine:
     """A bot from what an operator gave; ValueError says what is wrong. With
     `agent_claim`, a trust whose agents each get their own subject and
@@ -543,10 +549,14 @@ def bot_from(
     `platform_admin`, every token carries that role, which spans every org: it
     names no namespace and tells no agents apart. The flags narrow the bot
     (server/auth/bot_flags.py): `read_only` holds every role at viewer, `grants_only`
-    manages persons' grants up to `grants_only_max_role` and reads nothing, and
-    `acting_for` `strict` reads for a person only what that person may read. With
+    manages persons' grants up to `grants_only_max_role` and reads nothing,
+    `acting_for` `strict` reads for a person only what that person may read, and
+    `require_audience` refuses a call that answers content and names no audience. With
     `delegation` `consented`, the bot asks people for consent to read as them
-    (server/auth/consent.py), and sends each back to one of its `redirect_uris`."""
+    (server/auth/consent.py), and sends each back to one of its `redirect_uris`. Its
+    `reads_as` labels are identity labels a namespace administrator maps, on a mirrored
+    source, to principals that source's lists name (server/knowledge/app/source_access.py).
+    """
     from server.auth.authz import GRANT_ROLES
 
     if not _BOT_NAME.fullmatch(name):
@@ -600,6 +610,7 @@ def bot_from(
         grants_only=grants_only,
         max_role=grants_only_max_role,
         acting_for=acting_for,
+        require_audience=require_audience,
     )
     jwks_uri = jwks_uri.strip()
     if jwks_uri and not (trust and jwks_uri.startswith("https://")):
@@ -643,15 +654,27 @@ def bot_from(
             bot_flags.BotFlags(
                 read_only=read_only,
                 grants_only=grants_only,
-                grants_only_max_role=(
-                    Role.WRITER if grants_only_max_role == "writer" else Role.VIEWER
-                ),
-                acting_for="strict" if acting_for == "strict" else "attribution",
-                delegation="consented" if delegation == "consented" else "",
+                grants_only_max_role=bot_flags.max_role_of(grants_only_max_role),
+                acting_for=acting_for,
+                require_audience=require_audience,
+                delegation=delegation,
                 redirect_uris=tuple(uris),
+                reads_as=tuple(_labels_checked(reads_as or [])),
             )
         ),
     }
+
+
+def _labels_checked(labels: list[str]) -> list[str]:
+    """The bot's identity labels as given, when each is one (`principals.READS_AS_LABEL`)
+    and named once, at most `principals.READS_AS_MAX_LABELS`; ValueError otherwise."""
+    if len(labels) > READS_AS_MAX_LABELS:
+        raise ValueError(f"reads_as: a bot declares at most {READS_AS_MAX_LABELS} labels")
+    if any(not READS_AS_LABEL.fullmatch(label) for label in labels):
+        raise ValueError(f"reads_as: {READS_AS_LABEL_RULE}")
+    if len(set(labels)) != len(labels):
+        raise ValueError("reads_as: each label is named once")
+    return list(labels)
 
 
 def _delegation_checked(
@@ -717,18 +740,27 @@ def _refuse_dropping_flags(existing: machines.Machine, bot: machines.Machine) ->
 
 
 def _check_flags(
-    *, platform_admin: bool, read_only: bool, grants_only: bool, max_role: str, acting_for: str
+    *,
+    platform_admin: bool,
+    read_only: bool,
+    grants_only: bool,
+    max_role: str,
+    acting_for: str,
+    require_audience: bool,
 ) -> None:
     """A bot narrowed one way: read-only or grants-only, and no narrowing flag beside
-    platform_admin, whose reach no flag of its tokens would bound."""
+    platform_admin, whose reach no flag of its tokens would bound. A platform-admin bot
+    takes no require-audience flag either, since the admin routes take no audience."""
     if max_role not in ("viewer", "writer") or acting_for not in ("attribution", "strict"):
         raise ValueError(
             "grants_only_max_role is viewer or writer, and acting_for attribution or strict"
         )
     if read_only and grants_only:
         raise ValueError("a bot is read-only or grants-only, not both")
-    if platform_admin and (read_only or grants_only or acting_for == "strict"):
-        raise ValueError("a platform-admin bot takes no read-only, grants-only or strict flag")
+    if platform_admin and (read_only or grants_only or acting_for == "strict" or require_audience):
+        raise ValueError(
+            "a platform-admin bot takes no read-only, grants-only, strict or require-audience flag"
+        )
     if max_role == "writer" and not grants_only:
         raise ValueError("a maximum role is a grants-only bot's (--grants-only writer)")
 
@@ -837,14 +869,25 @@ async def create_bot(
     says whether a refusal may name a trust of an org the create does not act in
     (`_shown`).
 
-    A narrowing flag is set only once every replica enforces it (`bot_flags.state`). A
+    A narrowing flag is set only once every replica enforces it (`bot_flags.state`, and
+    for `require_audience` every replica past `bot_flags.REQUIRE_AUDIENCE_MIGRATION`). A
     replace is the one way a flag or attribute changes: one that would leave unset a
     flag or attribute the saved bot carries is refused unless `clear_flags`, naming each
     as `loom bot create` takes it (`bot_flags.dropped`)."""
     from server.core.ch import get_client
 
     name = bot["name"]
-    if bot_flags.from_row(bot).narrowing() and await bot_flags.state() != "enforced":
+    flags = bot_flags.from_row(bot)
+    # Its own, later gate: an earlier replica refuses the bot's tokens 503. A fleet past
+    # it is past the other flags' gate too, so the flag does not wait on that one.
+    if flags.require_audience and not await machines.fleet_at(
+        get_client(), bot_flags.REQUIRE_AUDIENCE_MIGRATION
+    ):
+        raise ValueError(
+            "a bot that requires an audience waits until every replica in loom.instances "
+            f"runs migration {bot_flags.REQUIRE_AUDIENCE_MIGRATION} or later"
+        )
+    if flags.narrowing() - {"require_audience"} and await bot_flags.state() != "enforced":
         raise ValueError(
             "read-only, grants-only and strict bots wait until every replica in loom.instances "
             f"runs migration {bot_flags.BOT_FLAGS_MIGRATION} or later (ops.capabilities "

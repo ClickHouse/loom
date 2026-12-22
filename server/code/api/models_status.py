@@ -11,15 +11,16 @@ from pydantic import BaseModel, Field
 from server.code.api.models_common import _CodeIdentity
 from server.code.domain.event_coverage import EventCoverage
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 # ============================================================
 # code.index_status
 # ============================================================
 
 
-class CodeIndexStatusInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeIndexStatusInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     # A merge commit (7–40 hex) to check against every tier. The answer rides
     # `commit_coverage`: `ready` once the fast tier and every compiler tier with a
     # watermark have reached it. A reviewer polls this before analysing a merged PR.
@@ -148,7 +149,7 @@ class CodeTierHealth(BaseModel):
     lag_commits: int = -1
 
 
-class CodeIndexStatusOutput(BaseModel):
+class CodeIndexStatusOutput(AudienceEcho):
     # The repository identity. Non-GitHub remotes include their host.
     repo: str
     # The branch this entry indexes.
@@ -275,7 +276,7 @@ class CodeIndexStatusOutput(BaseModel):
 # ============================================================
 
 
-class CodeCoverageInput(_CodeIdentity, ReplyChars):
+class CodeCoverageInput(_CodeIdentity, ReplyResume):
     pass
 
 
@@ -380,7 +381,7 @@ class CodeCoverageOutput(BaseModel):
 # ============================================================
 
 
-class CodeIndexErrorsInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeIndexErrorsInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     # At most this many files, newest first (1..1000).
     limit: int = Field(default=100, ge=1, le=1000)
 
@@ -393,7 +394,7 @@ class CodeIndexErrorRow(BaseModel):
     at: str = ""
 
 
-class CodeIndexErrorsOutput(BaseModel):
+class CodeIndexErrorsOutput(AudienceEcho):
     # Files whose last ingest recorded an error, newest first.
     rows: list[CodeIndexErrorRow]
     # Every errored live file in the namespace, not only the rows returned.
@@ -405,7 +406,7 @@ class CodeIndexErrorsOutput(BaseModel):
 # ============================================================
 
 
-class CodeRecentCommitsInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeRecentCommitsInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     # At most this many commits, newest ingest first (1..100).
     limit: int = Field(default=20, ge=1, le=100)
 
@@ -419,6 +420,6 @@ class CodeRecentCommitRow(BaseModel):
     pr_number: int = 0  # when a context pack ties the merge to a PR
 
 
-class CodeRecentCommitsOutput(BaseModel):
+class CodeRecentCommitsOutput(AudienceEcho):
     # Commits the fast tier wrote files at, newest ingest first.
     rows: list[CodeRecentCommitRow]
