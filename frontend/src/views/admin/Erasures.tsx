@@ -56,6 +56,7 @@ import { holdLink } from "../../lib/legalHolds";
 import { FindByEmail } from "./FindByEmail";
 import { SpeakerErasure, type SpeakerStart } from "./SpeakerErasure";
 import { SpeakerSuppressions, WORDS_KEPT_OUT_ID } from "./SpeakerSuppressions";
+import { SourcePurges } from "./SourcePurges";
 import { useOpReason } from "../../lib/useOpReason";
 import { speakerCountsText, speakerScopeNamespaces, speakerScopeText } from "../../api/speakerErasure";
 import { actorText } from "./auditGroups";
@@ -264,6 +265,7 @@ export function ErasuresPanel() {
       )}
       {body}
       <SpeakerSuppressions onErasure={setDetails} />
+      <SourcePurges />
       {dialog && (
         <ScopeDialog
           mode={dialog}

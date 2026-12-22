@@ -25,6 +25,7 @@ OPERATIONS: list[Operation] = [
         maturity="experimental",
         idempotent=True,
         audit=True,
+        audit_subject=h.add_audit_subject,
     ),
     Operation(
         name="person.alias_remove",
@@ -36,6 +37,7 @@ OPERATIONS: list[Operation] = [
         maturity="experimental",
         idempotent=True,
         audit=True,
+        audit_subject=h.remove_audit_subject,
     ),
     # Any member of the org reaches the handler, which answers only the person's own
     # sign-in session. The ticket it answers starts a proof that writes the alias verified,

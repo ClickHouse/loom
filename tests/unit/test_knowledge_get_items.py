@@ -929,7 +929,7 @@ async def test_the_queued_receipts_hold_the_served_items_alone(
 
 
 def test_the_ledger_counts_the_items_and_the_deferred() -> None:
-    assert event_args.project_args({"items": [{"source_uri": "a"}] * 3})["items"] == "3"
+    assert event_args.project_args({"items": [{"source_uri": "a"}] * 3}, None)["items"] == "3"
     answer = {"items": [{"deferred": False}, {"deferred": True}, {"deferred": True}]}
     assert event_args.project_result(answer, op_name="knowledge.get")["out_deferred"] == "2"
     assert "out_deferred" not in event_args.project_result({"found": True}, op_name="knowledge.get")

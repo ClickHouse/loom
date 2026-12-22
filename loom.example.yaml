@@ -4365,6 +4365,11 @@ settings:
   # nothing left waits the worker's 900 s interval. [restart]
   # knowledge_source_governance_behind_interval_seconds: 30
 
+  # Seconds from learning that a rolling source's credential was revoked until its
+  # copies are purged; the floor covers one governance interval, one pass and the
+  # purge's deletes. [live]
+  # rolling_revocation_purge_s: 3600
+
   # Seconds the store check waits after a pass that left checking to do (a check or a
   # follow-mode sweep not finished); a pass with nothing left waits the worker's 300 s
   # interval. [restart]

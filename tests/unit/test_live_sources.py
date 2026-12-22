@@ -1202,6 +1202,25 @@ async def test_a_card_a_released_hold_kept_goes_with_the_next_remove(
     assert stored == {"live-card:other:db.t"}
     last = await handlers.handle_remove(_remove(apply=True))
     assert last.summary == "No live source named events in team; nothing was removed."
+    # The audit row of the remove that retired the card tells it from the one that found
+    # nothing, and a dry run from an applied remove.
+    found_nothing = {
+        "org": "acme",
+        "namespace": "team",
+        "name": "events",
+        "removed": False,
+        "dry_run": False,
+        "operations": 0,
+        "cards_retired": 0,
+        "cards_kept": 0,
+    }
+    for answer, row in (
+        (last, found_nothing),
+        (again, found_nothing | {"cards_retired": 1}),
+        (dry, found_nothing | {"cards_retired": 1, "dry_run": True}),
+    ):
+        asked = _remove(apply=not answer.dry_run)
+        assert handlers.remove_audit_subject(asked, answer.model_dump(mode="json")) == row
 
 
 async def test_add_and_rotate_schedule_a_cards_run(store: Store) -> None:

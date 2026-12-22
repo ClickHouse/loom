@@ -157,6 +157,7 @@ from server.knowledge.app import (
     leak_probe,
     mirrors,
     private_sync,
+    revocation_purge,
     screening,
     source_claims,
     source_controls,
@@ -1558,14 +1559,18 @@ async def _retire_uris(turn: Turn, uris: Sequence[str]) -> int:
 
 
 async def _queue_revoked(turn: Turn) -> int:
-    """Queue the retirement of the copies of a source whose access was revoked, and
-    answer how many it holds. Queued before the state says `revoked` and before the
-    copies go, so whatever the commit leaves, and an upload still in flight, is the
-    retirement worker's. The turn is proved again first: a lost claim queues nothing.
+    """Queue the retirement of the copies of a source whose access was revoked, and for a
+    rolling source their purge, and answer how many it holds. Queued before the state
+    says `revoked` and before the copies go, so whatever the commit leaves, and an upload
+    still in flight, is the retirement worker's. The turn is proved again first: a lost
+    claim queues nothing.
     The caller holds the sources lease."""
     src = turn.src
     await _still_current(turn)
     await source_ops._queue_retirement(src, reason=retirement_queue.REVOKED)
+    # A rolling source's copies are purged for good within the bound, the retirement
+    # below hiding them first.
+    await revocation_purge.queue(src, cause="access_revoked", learned_at=utc_now())
     if not turn.home:
         return 0
     return await source_retirements.copies_left(_retirement(turn, retirement_queue.REVOKED))

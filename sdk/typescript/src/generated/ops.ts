@@ -10514,6 +10514,7 @@ export interface WaitingErasure {
 export interface HoldConflicts {
   past_retention?: number;
   rule_matched?: number;
+  revocation_purge?: number;
 }
 
 export interface HeldDocument {
@@ -10568,6 +10569,7 @@ export interface KnowledgeLegalHoldPlaceOutput {
   audience?: string | null;
   hold: Hold;
   placed: boolean;
+  warnings?: string[];
 }
 
 export interface KnowledgeLegalHoldReleaseInput {
@@ -10633,6 +10635,7 @@ export interface KnowledgeLegalHoldUpdateOutput {
   hold: Hold;
   would_run: WouldRun;
   changed: boolean;
+  warnings?: string[];
 }
 
 export interface KnowledgeListInput {
@@ -12188,6 +12191,8 @@ export interface KnowledgeSourceSync {
   page_token_expired?: number | null;
   /** Recording source read by scope: users the store answered not found for since the current full listing began; not asked again until the next one, and their copie */
   users_not_found?: number | null;
+  /** The purge that a revocation of the source's credential started while the source was rolling; null when none was started. */
+  revocation?: KnowledgeSourceRevocation | null;
   documents_seen?: number;
   changed?: number;
   removed?: number;
@@ -12256,6 +12261,25 @@ export interface KnowledgeSourceSyncFields {
   redactions?: Record<string, number>;
   /** Documents not sent: their record does not have the shape the profile needs, so none of it left the worker. */
   refused?: number;
+}
+
+export interface KnowledgeSourceRevocation {
+  /** pending: the copies are being purged; done: every copy is purged or deferred by a legal hold; not_rolling: the source was not rolling when the purge ran, so its */
+  state: "pending" | "done" | "not_rolling" | "cancelled";
+  /** When Loom learned of the revocation, ISO UTC. */
+  learned_at: string;
+  /** When every copy is to be purged: `learned_at` plus LOOM_ROLLING_REVOCATION_PURGE_S as it was then, ISO UTC. */
+  due_by: string;
+  /** When the purge finished, ISO UTC; '' before. */
+  done_at?: string;
+  /** Copies removed: purged and deferred, once the purge is done; 0 before, and for a source whose copies are in a mirror to anyone but an admin of the namespace. */
+  removed?: number;
+  /** Copies purged for good, once the purge is done; 0 before, and for a source whose copies are in a mirror to anyone but an admin of the namespace. */
+  purged?: number;
+  /** Copies a legal hold keeps, each purged once its holds are released, once the purge is done; 0 before, and for a source whose copies are in a mirror to anyone bu */
+  deferred?: number;
+  /** The legal holds that defer copies ("H-7"), to an admin of the namespace; null for anyone else. */
+  hold_ids?: string[] | null;
 }
 
 export interface KnowledgeSourceRepositoryState {
@@ -12714,6 +12738,12 @@ export interface KnowledgeSourceCopyCounts {
   withheld_sources?: number;
 }
 
+export interface KnowledgeSourceRevoked {
+  /** The source's name. */
+  name: string;
+  revocation: KnowledgeSourceRevocation;
+}
+
 export interface KnowledgeSourceListOutput {
   audience?: string | null;
   sources?: KnowledgeSourceEntry[];
@@ -12723,6 +12753,8 @@ export interface KnowledgeSourceListOutput {
   accepts_sources?: boolean;
   self_service?: boolean;
   slack_private_channels?: boolean;
+  /** The sources `sources` no longer lists whose copies are being purged after a revocation of their credential, such as a connected source whose account was disconn */
+  revoked_sources?: KnowledgeSourceRevoked[];
 }
 
 export interface KnowledgeSourceListOrgInput {

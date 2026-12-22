@@ -9625,7 +9625,7 @@ in ClickHouse as before.
      lists it nowhere, so a client that N-1 listed keeps reading documents when N serves
      its call. N-1 answers a call to `loom_fetch` as any unknown tool, so a client listed
      by N gets that refusal from an N-1 replica until every replica runs N. A later
-     release removes the former name (rule 661). The SDK tool helpers' own parked-text
+     release removes the former name (rule 663). The SDK tool helpers' own parked-text
      tool, which reads `context.fetch`, is `loom_read_parked` in the Python, TypeScript
      and Rust SDKs; it has no server side. A rollback leaves nothing behind.
 
@@ -15024,7 +15024,56 @@ in ClickHouse as before.
      mixed-version gate checks N-1's answers by field and by header, N's refusal and
      `audience: pending` while N-1 serves.
 
-661. **`context` lists `loom_query`, live hits a reply budget cut continue through a live
+661. **A tracker source's app client credentials** (`348_linear_app_credential_gate.sql`,
+     no statement; `LINEAR_APP_CREDENTIAL_MIGRATION`). N-1 reads every `linear` credential
+     as an API key, so it would send a JSON object of `client_id` and `client_secret` to
+     the tracker as one. N's `knowledge.source.add` and `knowledge.source.rotate` store
+     such a credential only once `machines.fleet_at` says every live process runs the gate
+     migration (503 `OVERLOADED`, `retry_after_s` 30 until then; a dry run stores nothing
+     and is answered), so no N-1 process is live when the first one is stored. An update
+     sends no credential, and the minted token lives in each process's memory alone, so
+     nothing else changes shape. Rolled back to N-1 with such a credential stored, N-1
+     reads it as an API key: it refuses one that holds a space before any request and
+     sends any other to the tracker's API, which refuses it, so the source's turns end
+     `credential_invalid`, writing and retiring nothing, until N runs again; rotate such a
+     source to an API key before a rollback to keep it read.
+     `tests/unit/test_linear_app_credential_gate.py` checks the gate; the mixed-version
+     gate does not check this rule.
+
+662. **The ledger's digest of a call leaves its credential out** (no migration, no
+     statement; the stored form is `args['_sha256']` of a `loom.agent_events` row): N
+     builds the `args` map of a call without the input fields its op marks as carrying a
+     credential, at any depth, without every argument that an op which takes a credential
+     does not declare, and without an undeclared argument whose name marks a credential
+     (`event_args.read_args`). The identity keys are columns of the row and never part of
+     the map. A key the transports read or the mark of a restricted namespace stays,
+     whether the op declares it or not, only with a value the server reads there: text, a
+     number, a switch or nothing, and the mark as the server writes it. An object or a
+     list under such a key is left out. The row of a `policy.check` call reads the
+     arguments of the call it judges the same way, an identity key of that call under the
+     same rule, without those keys and the identity keys where the judged op does not
+     declare them, and leaves the arguments out when `operation` names no op, an op whose
+     row keeps no argument or `policy.check` itself, and when they are no object. The map
+     of that row keeps no other argument that `policy.check` does not declare, nor an
+     `operation` that names no op: a judged call sent under another name than `args`, or
+     as the value of `operation`, lands there. N-1 digests the whole body, so its digest
+     of a call N leaves something out of is another value; for every other call both
+     builds store the same digest. Each build writes its own rows and no build rewrites
+     one, so a row N-1 wrote keeps its digest for as long as the ledger keeps the row:
+     the days of its namespace's `retention_days`, else of its org's default
+     (`org.set_retention`), else of `LOOM_RETENTION_AGENT_EVENTS_DAYS`, and forever with
+     none of the three. One reader compares these digests: a history rule whose leaf
+     names `_sha256` in `args_equal`, on the gate and in `policy.check`. On N two calls
+     that differ only in an argument the map leaves out are one call to such a leaf: a
+     `knowledge.source.rotate` sent again with a corrected credential inside the leaf's
+     window matches a rule that forbids an exact repeat. For a call N leaves something
+     out of, such a leaf matches only the rows of the build that judges the call, until
+     every replica runs N and the leaf's window has passed. Rolled back, N-1 reads the
+     rows N wrote for such a call as rows of another call.
+     `tests/unit/test_ledger_credential_args.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+663. **`context` lists `loom_query`, live hits a reply budget cut continue through a live
      handle, and `loom_knowledge_get` is no tool name** (no migration; rows of
      `loom.live_handles`; wire change on `search.query` and `knowledge.search`). N lists
      `loom_query` third on `?toolset=context`, where N-1 lists the other three tools, and
@@ -15089,7 +15138,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   lists the same or the three without `loom_query`, in that order; it answers a call to
   the former fetch name `loom_knowledge_get` as an unknown tool, and a base build serves
   `loom_fetch`, or `loom_knowledge_get` where it does not list `loom_fetch`
-  (`context_listing_across`, rule 661);
+  (`context_listing_across`, rule 663);
 - this build answers `search.query` with a `catalog` section and a base build without
   the section answers it without one, and each answers the `catalog://` address of a
   card the namespace does not hold as `found: false` (`catalog_section_across`, rule 612);

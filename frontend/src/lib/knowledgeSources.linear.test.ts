@@ -1,13 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  CLEARED_CREDENTIAL,
   emptySourceForm,
   LINEAR_DATA_SETS,
   LINEAR_DEFAULT_INCLUDE,
+  linearApp,
   linearItems,
   linearTeams,
+  rotateCredentialLabel,
   sourceAddBody,
+  sourceCredential,
   sourceFormFingerprint,
   sourceFormProblems,
+  sourceFormTouched,
   teamLine,
   teamRefs,
   toggleLinearInclude,
@@ -143,5 +148,50 @@ describe("a tracker source's held items in the edit dialog", () => {
     ]);
     expect(trackerSetChanges(items, sets, [2], true)[1]).toEqual({ ...customers, include: ["issues", "projects"] });
     expect(trackerSetChanges(items, { 0: [...LINEAR_DEFAULT_INCLUDE] }, [], false)).toEqual([]);
+  });
+});
+
+describe("a tracker source's app client credentials", () => {
+  const app = (over: Partial<SourceForm> = {}) =>
+    trackerForm({
+      credential: "",
+      linearCredential: "app",
+      clientId: " app-id ",
+      clientSecret: "app-secret\n",
+      ...over,
+    });
+
+  it("sends the two fields as the JSON credential the server reads", () => {
+    expect(sourceCredential(app())).toBe('{"client_id":"app-id","client_secret":"app-secret"}');
+    expect(sourceAddBody("acme", "eng", app(), true)).toMatchObject({
+      credential: '{"client_id":"app-id","client_secret":"app-secret"}',
+    });
+    // The API key choice sends the key as typed, trimmed.
+    expect(sourceCredential(trackerForm({ credential: " lin_api_example_key\n" }))).toBe("lin_api_example_key");
+  });
+
+  it("takes the app's fields only on a shared tracker source", () => {
+    expect(linearApp(app())).toBe(true);
+    expect(linearApp(app({ credentialMode: "connected" }))).toBe(false);
+    expect(linearApp(app({ kind: "notion" }))).toBe(false);
+    expect(sourceCredential(app({ kind: "notion", credential: "secret_token" }))).toBe("secret_token");
+  });
+
+  it("asks for both fields and no API key", () => {
+    expect(sourceFormProblems(app())).toEqual([]);
+    for (const missing of [{ clientId: " " }, { clientSecret: "" }]) {
+      expect(sourceFormProblems(app(missing))).toEqual(["Paste the app's client ID and client secret."]);
+    }
+  });
+
+  it("checks again when a field changes, and is cleared with the credential", () => {
+    expect(sourceFormFingerprint(app())).not.toBe(sourceFormFingerprint(app({ clientSecret: "other" })));
+    expect(sourceFormTouched({ ...emptySourceForm(), clientId: "app-id" })).toBe(true);
+    expect({ ...app(), ...CLEARED_CREDENTIAL }).toMatchObject({ credential: "", clientId: "", clientSecret: "" });
+  });
+
+  it("names both forms on the rotate form", () => {
+    expect(rotateCredentialLabel("linear")).toContain('{"client_id", "client_secret"}');
+    expect(rotateCredentialLabel("notion")).toBe("Integration token (stored encrypted, never shown again)");
   });
 });
