@@ -165,7 +165,7 @@ Authentication, tokens and identity providers.
 | `LOOM_OAUTH_DEVICE_STARTS_PER_WINDOW` | `int` | `500000` | live | Under the Postgres authority, the device sign-ins (`loom login`) the deployment starts per 15 minutes: the only sign-in state written before anyone has authenticated. Past it a new device sign-in answers 429 (slow_down) and /v1/health reports `oauth_signin_state_full`; codes, sessions and browser sign-ins are never refused by it. ClickHouse-only bounds its sign-in state by the KeeperMap's key limit instead. |
 | `LOOM_OAUTH_REGISTRATIONS_PER_WINDOW` | `int` | `10000` | live | Under the Postgres authority, the OAuth client registrations (/oauth/register) the deployment admits per 15 minutes, beside the 60 per address. Past it a registration answers 429 and /v1/health reports `auth_attempts_full`; ClickHouse-only has no such bound. |
 | `LOOM_OAUTH_UNUSED_CLIENT_SECONDS` | `int` | `86400` | live | Under the Postgres authority, seconds a registered OAuth client is kept while no sign-in has used it; one a sign-in used is kept 90 days after its registration. |
-| `LOOM_WORKLOAD_EXCHANGES_PER_TRUST` | `int` | `50000` |  | Workload-token exchanges (RFC 8693) one trust may make in 10 minutes, deployment-wide; past it /oauth/token answers 429 until older ones age out. |
+| `LOOM_WORKLOAD_EXCHANGES_PER_TRUST` | `int` | `50000` |  | Token exchanges (RFC 8693) one trust may make in 10 minutes, deployment-wide: a workload's, and a delegating bot's for every person it reads as; past it /oauth/token answers 429 until older ones age out. |
 | `LOOM_WORKLOAD_EXCHANGES_PER_AGENT` | `int` | `300` |  | Workload-token exchanges one agent of a trust (a token with an agent claim) may make in 10 minutes, so one agent's loop cannot spend the trust's. A trust without agents has only `workload_exchanges_per_trust`. |
 | `LOOM_SELF_SIGNUP` | `'off' \| 'open'` | `'off'` |  | Browser self-signup: "off" (endpoint 404s) or "open" (/v1/auth/self-signup mints JWTs scoped to the requested namespace). A non-loopback bind refuses "open" unless identity_provider is "trust-network", allow_insecure is set, or oauth_login_provider is "oidc" (which closes sign-up). |
 | `LOOM_SELF_SIGNUP_ORG` | `str` | `'dev'` |  | Default org for self-signed tokens. |
@@ -204,9 +204,10 @@ Authentication, tokens and identity providers.
 | `LOOM_POLICY_MAX_WINDOW_SECONDS` | `int` | `86400` |  | Cap on any rule's look-back window, in seconds. |
 | `LOOM_POLICY_CACHE_TTL_SECONDS` | `int` | `30` |  | Per-(org, namespace) rule cache TTL, seconds; other replicas see a rule change within it. |
 | `LOOM_POLICY_NAMESPACE_ROWS_TTL_SECONDS` | `int` | `300` | live | Seconds before a process recounts a namespace's live rows (a breadth fraction's denominator); the old count is served up to twice this while the recount runs. |
-| `LOOM_AUTH_DELEGATION_ENABLED` | `bool` | `False` | live | Lets bots registered with delegation consented ask people for consent to read as them, and records each approval. No endpoint exchanges an approval's code for a token, so a bot reads with its own roles. Off: no consent link is issued and no approval is recorded. |
+| `LOOM_AUTH_DELEGATION_ENABLED` | `bool` | `False` | live | Lets bots registered with delegation consented ask people for consent to read as them, records each approval and issues the tokens it allows. Off: no consent link is issued, no approval is recorded, no delegation token is issued and every one already issued is refused. Turn it on once every replica runs a build that serves the authorization page. |
 | `LOOM_AUTH_DELEGATION_MAX_DAYS` | `int` | `90` | live | Days a consent lasts from its approval. |
 | `LOOM_AUTH_DELEGATION_LINK_TTL_S` | `int` | `600` | live | Seconds a consent link can be opened; a stale link records nothing. |
+| `LOOM_AUTH_DELEGATION_TOKEN_TTL_S` | `int` | `300` | live | Seconds a delegation access token lives; the bot exchanges again for the next one. |
 
 ### Timeouts, budgets and caches
 

@@ -13938,6 +13938,25 @@ in ClickHouse as before.
      `tests/unit/test_mcp_person_fields.py` check N's refusals; the mixed-version gate
      does not check this rule.
 
+624. **A bot exchanges a person's consent for tokens that read as them once every process
+     checks them** (`336_delegation_gate.sql`, no statement; `consent.DELEGATION_MIGRATION`).
+     N mints delegation tokens: `sub` and `creator` the person, `act` the bot,
+     `delegation_id` and the token's parent the consent, and `ceiling_bound`. N-1 knows no
+     `act`: it would serve such a token as the person's own child token, without the bot's
+     and the person's checks on every request. So N answers a bot's code redemption and
+     token exchange at `/oauth/token` with 503 `temporarily_unavailable` and
+     `Retry-After: 30`, before it reads the bot's key proof, until `machines.fleet_at` says
+     every live process runs migration 336; then, with `auth_delegation_enabled` off, with
+     `unauthorized_client`. N-1 answers both as its own grants and refuses them: the code is
+     in none of its stores and a refresh grant is no workload token. A refresh grant is a
+     signed artifact with no row, and the consent row decides each exchange, so a rollback
+     strands nothing: it first turns `auth_delegation_enabled` off and waits 15 minutes,
+     the longest a delegation token lives whatever `auth_delegation_token_ttl_s` says
+     (`consent.TOKEN_TTL_MAX_S`), as `docs/operations/upgrades.md` says, since N refuses
+     every delegation token while the setting is off. `tests/unit/test_consent_exchange.py`
+     checks the gate; the mixed-version gate checks the 503 while N-1 serves and the answer
+     once it stops.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -14054,6 +14073,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   base build stops, this build stores its writer's kind and the class, and the base
   build, started again, reads that text (`provenance_waits_for_the_fleet`, rule 613;
   skipped where the base build has the migration);
+- while a base build without the delegation gate serves, this build answers a bot's
+  delegation code redemption and token exchange with a 503 `temporarily_unavailable` and
+  a 30-second retry, and once the base build stops answers both `unauthorized_client`, as
+  delegation is off (`delegation_waits_for_the_fleet`, rule 624; skipped where the base
+  build has the gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

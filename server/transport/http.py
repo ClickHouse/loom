@@ -79,6 +79,7 @@ from server.observability.consumer import (
     set_current_consumer,
 )
 from server.observability.ledger import (
+    acting_party,
     current_trace_id,
     emit_agent_event,
     required_call_exit,
@@ -177,10 +178,14 @@ async def _extract_auth(request: Request) -> AuthInfo | None:
     (`server.auth.unmapped_person`) once the identity is known, a 422 for a value a
     trusted caller may send but malformed.
     """
-    # Counts its own refusals; an end-user token and a grants-only bot are served here,
-    # each judged per op by the gate.
+    # Counts its own refusals; an end-user token, a grants-only bot and a delegation token
+    # are served here, each judged per op by the gate.
     auth = await verify_bearer_header(
-        request.headers.get("Authorization"), acts_for_end_users=True, surface="op", op_gate=True
+        request.headers.get("Authorization"),
+        acts_for_end_users=True,
+        surface="op",
+        op_gate=True,
+        serves_delegation=True,
     )
     if auth is None and settings.auth_actually_required():
         raise missing_bearer(surface="op")
@@ -1116,7 +1121,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
                     ledger_arguments(op.name, raw_body, failed=True),
                     op.input_model.model_fields,
                 ),
-                impersonated_by=(auth.impersonated_by or "") if auth is not None else "",
+                impersonated_by=acting_party(auth),
                 **sli_columns(op.name, "http"),
             ):
                 return await _handled_within_budget(op, response, call, payload, replay)
@@ -1217,8 +1222,6 @@ def _emit_event(
     memory_key = filed.get("memory_key", "")
     from server.auth.context import current_auth as _current_auth
 
-    auth = _current_auth()
-    impersonated_by = auth.impersonated_by or "" if auth is not None else ""
     emit_agent_event(
         op_name=op.name,
         identity=identity,
@@ -1227,7 +1230,7 @@ def _emit_event(
         success=success,
         error_code=error_code,
         memory_key=memory_key,
-        impersonated_by=impersonated_by,
+        impersonated_by=acting_party(_current_auth()),
         raw_args=filed,
         result=result,
         error=error,

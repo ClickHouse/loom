@@ -789,16 +789,16 @@ answers 503 with `reason: not_recorded`, and `outcome_unknown: true` once the co
 write was sent; a code that cannot be signed once the consent is recorded gets a page that
 says the approval was recorded but the bot was not told, and `delegation.grant` answers 503
 with `reason: bot_not_told`. Neither is retryable. A Deny whose store fails gets a page that
-says the bot was not told. No endpoint exchanges the code for a token: Loom records the
-consent, and the bot reads with its own roles.
+says the bot was not told.
 
 The page shows only what the person reads themself, through their own grants and their
 sign-in's claims: a namespace of the bot's the person cannot read, a restricted one or a
 collection among them, is left out with no name or count, and each role shown is the lower
 of the bot's and the person's. An org admin's or platform admin's reach past their grants
 counts for nothing here. Approve records each namespace shown that the bot still holds a
-role on, at the role shown, and records nothing when it holds none of them any more. The
-consent is a record of what the person approved: the bot still reads with its own roles. A
+role on, at the role shown, and records nothing when it holds none of them any more. A
+token the bot gets under the consent reads each namespace at the lower of the role shown
+and the bot's role then. A
 person other than the one the link was made for, or of another org, gets a refusal page
 and nothing is recorded; `loom.auth.delegation{outcome="hint_mismatch"}` counts them. A
 person whose sign-in Loom has revoked, outright or by a cutoff after the sign-in, gets a
@@ -829,6 +829,13 @@ earlier version is served as the consent again. A consent narrowed since, whose 
 version no longer names the namespace, stays as that version, and only its older versions
 that name it are deleted. An expired consent is revoked too while a token minted under it
 may still live.
+
+The bot redeems the code at `/oauth/token` with a proof of its key for a token that reads
+as the person and a refresh grant, then exchanges the grant for a token every few minutes
+([tokens that read as the person](../guides/tokens-and-grants.md#tokens-that-read-as-the-person)).
+The redemption and the exchange wait until every replica runs migration 336 (503
+`temporarily_unavailable`, `Retry-After: 30`). Disabling the bot, deactivating the person or
+revoking the consent ends its tokens on every replica within the revocation poll.
 
 ## Sessions and logout
 
@@ -864,7 +871,7 @@ may still live.
   `auth.jit_provisioned`, `auth.org_owner_claimed`, `auth.org_owner_ungrant_failed`, `auth.sso_linked`, `auth.sso_unlinked`, `auth.sso_link_declined`, `auth.password_set`, `auth.agent_claimed`, `auth.machine_created`, `auth.machine_moved`, `auth.machine_token`, `auth.machine_disabled`, `auth.agent_provisioned`, `auth.platform_admin_minted`,
   `auth.session_revoked`, `auth.scim_deactivated`, `auth.scim_reactivated`,
   `auth.scim_deleted`, `auth.scim_collateral`, `auth.delegation_granted`,
-  `auth.delegation_revoked`.
+  `auth.delegation_token`, `auth.delegation_revoked`.
 
 ## Deprovisioning with SCIM
 

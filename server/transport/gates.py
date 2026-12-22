@@ -1030,7 +1030,8 @@ def rate_limit(
             target.named_namespace,
             op.name,
             org=org,
-            actor=(auth.subject if auth is not None and auth.subject else None),
+            # A delegation token's calls draw its bot's bucket, whoever it reads as.
+            actor=(auth.act or auth.subject or None) if auth is not None else None,
             traffic_class=traffic,
             org_tier=not org_charged(),
             group=_trust_group(auth),
