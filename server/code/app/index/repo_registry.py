@@ -21,6 +21,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -43,6 +44,7 @@ from server.core.diagnostics import public_diagnostics
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.secrets_at_rest import seal, unseal
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 
@@ -244,7 +246,9 @@ async def refresh_db_repos(*, force: bool = False, ch: Any | None = None) -> lis
 
 
 # The rows `_indexer_of` read as external, each logged once per process.
-_unknown_indexer_logged: set[tuple[str, str, str]] = set()
+_unknown_indexer_logged: TtlCache[tuple[str, str, str], bool] = TtlCache(
+    math.inf, name="code.unknown_indexer_logged", maxsize=10_000
+)
 
 
 def _indexer_of(r: dict[str, Any]) -> str:
@@ -257,7 +261,7 @@ def _indexer_of(r: dict[str, Any]) -> str:
     key = (str(r.get("org")), str(r.get("namespace")), indexer)
     # Where diagnostics are not public the line is dropped, and logged at a later read.
     if key not in _unknown_indexer_logged and public_diagnostics():
-        _unknown_indexer_logged.add(key)
+        _unknown_indexer_logged.put(key, True)
         logger.warning(
             "code repo %s/%s read as external: its registry row's indexer %s is not local|external",
             *map(log_value, key),
