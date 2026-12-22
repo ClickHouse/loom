@@ -1,4 +1,4 @@
--- The Postgres head's half of schemas/migrations/344_audience_gate.sql: a live grant row
+-- The Postgres head's half of schemas/migrations/345_audience_gate.sql: a live grant row
 -- stored under the spelling `public` is the grant of an older account whose login handle
 -- is `public`. It is revoked here, as grants.revoke revokes a row, so it opens nothing once
 -- `public` is read as the public principal.

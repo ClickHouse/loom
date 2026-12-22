@@ -737,7 +737,7 @@ Under the Postgres memory authority, run the same two statements in Postgres, wi
 From this release `public` is the public principal, which every caller holds, and a
 content read may name the audience of its answer
 ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)).
-Migration 344 gives every live grant row stored under `public` a revoked version, as
+Migration 345 gives every live grant row stored under `public` a revoked version, as
 `grants.revoke` does, and under the Postgres memory authority Postgres migration 149
 revokes the same rows on its head: such a row was the grant of an older account whose
 login handle is `public`, and would otherwise open its collection to every caller. Run
