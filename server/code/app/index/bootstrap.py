@@ -993,8 +993,8 @@ async def enter_embedding(repo: Any, org: str, ns: str, *, configured: bool = Fa
     clones and builds a registry entry itself and owns its `cloning` stage. An `indexing`
     stage, which only the worker's first index writes, is moved on too: the watermark
     ends that index, and a slice a worker pass planned before the watermark landed can
-    still write it afterwards, where no later pass moves it. Written BEFORE the first
-    watermark, so a run that ends after the watermark leaves a stage
+    still write it afterwards. Written BEFORE the watermark, so a run that ends after
+    the watermark leaves a stage
     `maybe_finish_embedding` finishes for a registry entry, and a rerun of the full
     backfill settles for a configured one; a `queued` entry with a watermark and no such
     write is what an older build's `--limit` sample leaves, and no pass may certify it.
@@ -1021,10 +1021,12 @@ async def settle_embedding_stage(repo: Any, org: str, ns: str) -> str:
 async def maybe_finish_embedding(cfg: Any, repo: Any) -> str:
     """Called by the ingest pass for a self-service entry whose first index is
     built: while the stage is `embedding`, re-read the coverage and either
-    move to `ready` or refresh the percentage the card shows. Returns the stage
-    after the call ("" when the entry is not in that stage)."""
+    move to `ready` or refresh the percentage the card shows. An `indexing` stage
+    is settled the same way: a first-index slice a pass planned before the watermark
+    landed wrote it, and no first-index slice runs beside a watermark again. Returns
+    the stage after the call ("" when the entry is in neither stage)."""
     stage = await repo.get_state(cfg.org, cfg.namespace, STAGE_KEY)
-    if stage != "embedding":
+    if stage not in ("embedding", "indexing"):
         return ""
     new_stage = await _write_embed_stage(repo, cfg.org, cfg.namespace)
     if new_stage == "ready":

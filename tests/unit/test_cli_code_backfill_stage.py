@@ -1,10 +1,12 @@
-"""A backfill that writes the first watermark moves a `queued` entry on.
+"""A full backfill moves a `queued` entry, and a worker's `indexing` one, on.
 
 `code.repo.add` sets the stage `queued` and the worker's first-build slices move it. A
 namespace a backfill indexed first has a watermark, so no slice runs and
 `maybe_finish_embedding` ignores `queued`: the backfill writes the stage itself, by the
-rule the slices end on. A configured entry in `cloning` has the same history and takes the
-same rule; an entry in any other stage keeps the stage its writer set.
+rule the slices end on. The backfill's watermark ends a worker's first index too, so its
+`indexing` stage moves on the same way. A configured entry in `cloning` has the same
+history and takes the same rule; an entry in any other stage keeps the stage its writer
+set.
 """
 
 from __future__ import annotations
@@ -163,17 +165,18 @@ def test_a_limited_first_backfill_writes_no_watermark_and_leaves_queued(
     assert store.state[STAGE_KEY] == "queued"
 
 
+@pytest.mark.parametrize("stage", ["queued", "indexing"])
 def test_a_limited_backfill_of_an_indexed_entry_keeps_its_stage(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, stage: str
 ) -> None:
     store, _plan = _harness(monkeypatch, tmp_path, ["a.py", "b.py"])
     _sample_of_two_files(monkeypatch)
     store.state["git_head"] = "e" * 40
-    store.state[STAGE_KEY] = "queued"
+    store.state[STAGE_KEY] = stage
     _coverage(store, embeddable=0, embedded=0)
     assert _backfill(limit=1) == 0
     assert store.state["git_head"] == "f" * 40
-    assert store.state[STAGE_KEY] == "queued"
+    assert store.state[STAGE_KEY] == stage
 
 
 def test_the_coverage_is_read_with_sequential_consistency(

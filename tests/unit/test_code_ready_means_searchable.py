@@ -635,6 +635,15 @@ def test_the_ingest_pass_moves_embedding_to_ready_when_covered() -> None:
     assert len(repo.stages) == n
 
 
+def test_the_ingest_pass_settles_an_indexing_stage_a_slice_left_beside_the_watermark() -> None:
+    """A slice a pass planned before a backfill's watermark landed wrote `indexing` after
+    it; no slice runs beside a watermark again, so the pass settles it from the coverage."""
+    repo = _Repo(embeddable=100, embedded=100)
+    repo.state[bs.STAGE_KEY] = "indexing"
+    assert asyncio.run(bs.maybe_finish_embedding(_cfg(), repo)) == "ready"
+    assert repo.state[bs.STAGE_KEY] == "ready"
+
+
 def test_the_ingest_pass_leaves_a_queued_entry_alone() -> None:
     """With or without a watermark: the first build or a full backfill owns it."""
     repo = _Repo(embeddable=100, embedded=100)
