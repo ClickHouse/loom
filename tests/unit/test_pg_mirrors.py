@@ -816,7 +816,7 @@ async def test_the_backlog_counts_owed_and_parked_rows_of_one_table(table: _Deli
 # -- ClickHouse-only mode and the client's guard list ------------------------------------
 
 
-async def test_clickhouse_only_registers_no_statement_guard(
+async def test_wire_registers_the_statement_guard_and_mirrors_only_in_postgres_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server import wiring
