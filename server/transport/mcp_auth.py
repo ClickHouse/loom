@@ -35,9 +35,9 @@ from server.memory.domain.request_repo import (
 )
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
+from server.operations.toolsets import namespace_from_connection
 from server.transport.arg_check import SEARCH_NAMESPACE_DROPPED
 from server.transport.mcp_config import (
-    _LOOM_SEARCH_TOOL_NAME,
     _TRANSPORT_ERROR_ID,
     INVALID_REQUEST,
     TOOL_EXEC_FAILED,
@@ -86,8 +86,9 @@ def _not_accessible_result(
 ) -> dict[str, Any]:
     """A namespace the token may not read in `org`, the org the call acts in (a code or
     tracker index's refusal names it), refused to a call needing `role`. `assistant`: the
-    connection is the assistant toolset, which reaches neither loom_search nor loom_op, so
-    neither is suggested.
+    connection is the assistant toolset, which reaches no loom_op and whose loom_search
+    reads only the connection's default namespace, the first the token names and may read,
+    so neither is suggested.
     `away`: the call acts in an org other than the caller's, where no default fills an
     omitted namespace, so omitting it is not suggested.
     `unverified`: the check itself failed (a grant could not be read), so a collection's
@@ -547,6 +548,7 @@ async def _screen_tool_call(
     `arguments` passes through: `_dispatch_request` answers it. `consumer`: the one the
     connection names, which a refusal row carries below a token's claim."""
     from server.transport import namespace_resolve as nr
+    from server.transport.mcp_op import TOOLS_BY_NAME
 
     # The resolution note and the dropped namespace are this call's: a batch runs its
     # entries in one task, so the previous entry's would otherwise reach this result.
@@ -559,12 +561,13 @@ async def _screen_tool_call(
     # A blank or "-" org or namespace names none, as the gates read it.
     req_org = present(args.get("org"))
     req_ns = present(args.get("namespace"))
-    # loom_search addresses the caller's home and reads its own memory
-    # namespaces (`server.auth.fanout`), so strip any namespace arg rather
-    # than reject the call, and let the handler run with defaults. The answer
-    # names it in `ignored_args`, so the caller knows it searched elsewhere.
+    # loom_search (`namespace_from_connection`) addresses the caller's home and reads its
+    # own memory namespaces (`server.auth.fanout`), so strip any namespace arg rather than
+    # reject the call, and let the handler run with defaults. The answer names it in
+    # `ignored_args`, so the caller knows it searched elsewhere.
     tool_name = params.get("name")
-    if tool_name == _LOOM_SEARCH_TOOL_NAME and req_ns:
+    op = TOOLS_BY_NAME.get(str(tool_name or ""))
+    if op is not None and namespace_from_connection(op.name) and req_ns:
         args.pop("namespace", None)
         req_ns = None
         SEARCH_NAMESPACE_DROPPED.set(True)
@@ -593,9 +596,7 @@ async def _screen_tool_call(
     if not req_ns:
         return None
     from server.transport.mcp_identity import acting_org
-    from server.transport.mcp_op import TOOLS_BY_NAME
 
-    op = TOOLS_BY_NAME.get(str(tool_name or ""))
     if op is not None and bot_flags.refuses_op(auth, op):
         # A grants-only bot's call outside the grant ops, which the op gate refuses
         # whatever it names: no namespace is read for it, so a namespace that exists is

@@ -22,7 +22,14 @@ from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.errors import ValidationError
 from server.core.naming import NOT_RESERVED_PG
 from server.knowledge.domain.assigned_source import ASSIGNMENT
-from server.knowledge.domain.source_bindings import WORKER_ASSIGNMENT, WORKER_HISTORY
+from server.knowledge.domain.source_bindings import (
+    MERGED_KIND,
+    SERVED_OR_MIRRORED_SLACK_ROW,
+    SERVED_ROW,
+    WIRE_KIND,
+    WORKER_ASSIGNMENT,
+    WORKER_HISTORY,
+)
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS
 
 TABLE = "loom.knowledge_sources"
@@ -80,9 +87,6 @@ _UNVERIFIABLE = (
     "(owner_subject = '' OR connection_id = '00000000-0000-0000-0000-000000000000' "
     "OR connection_id !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')"
 )
-# A row's kind as `sources._source` reads it (`sources._KIND_SQL`): an older row holds it
-# in the legacy column alone.
-_KIND = "(CASE WHEN source_kind = '' THEN kind ELSE source_kind END)"
 # The version a write stamps, above the row's own: the Postgres clock in nanoseconds, as
 # ClickHouse's column DEFAULT stamps the servers' clocks.
 _NOW_NS = "(extract(epoch FROM clock_timestamp()) * 1000000000)::bigint"
@@ -124,9 +128,9 @@ async def rows(
 
 
 async def removed_of_kinds(kinds: Sequence[str]) -> list[dict[str, Any]]:
-    """Every inactive row of a kind in `kinds` (`_KIND`), by org, namespace and name: a
+    """Every inactive row of a kind in `kinds` (`MERGED_KIND`), by org, namespace and name: a
     name holds one row, its latest."""
-    return await rows(f"NOT active AND {_KIND} = ANY($1::text[])", _names(kinds))
+    return await rows(f"NOT active AND {MERGED_KIND} = ANY($1::text[])", _names(kinds))
 
 
 async def by_key(org: str, namespace: str, name: str, *, active: bool) -> dict[str, Any] | None:
@@ -177,7 +181,7 @@ async def selection_rows(
     if not spaces or not _held(org):
         return []
     where, args = "org = $1 AND namespace = ANY($2::text[]) AND active", [org, spaces]
-    for column, values in (("name", names), (_KIND, kinds)):
+    for column, values in (("name", names), (MERGED_KIND, kinds)):
         if values:
             args.append(_names(values))
             where += f" AND {column} = ANY(${len(args)}::text[])"
@@ -203,26 +207,61 @@ async def active_names_in(org: str, namespaces: Sequence[str]) -> list[str]:
     return [str(r["name"]) for r in found]
 
 
+# The org's active rows but for a reserved or an inactive namespace's, `k` the registry
+# (`sources._ORG_SOURCES`).
+_ORG_ROWS = (
+    f"FROM {TABLE} k WHERE org = $1 AND active AND {NOT_RESERVED_PG}"
+    " AND NOT EXISTS (SELECT 1 FROM loom.namespaces n"
+    " WHERE n.org = k.org AND n.namespace = k.namespace AND NOT n.active)"
+)
+
+
 async def org_page(
-    org: str, scope: pg.Scope, after: tuple[str, str], *, limit: int
+    org: str,
+    scope: pg.Scope,
+    after: tuple[str, str],
+    *,
+    limit: int,
+    kinds: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
     """The org's active rows past `after` by (namespace, name), `limit` at most, in the
-    namespaces `scope` admits, but for a mirror's or an inactive namespace's
-    (`sources.org_sources_page`)."""
+    namespaces `scope` admits, of `kinds` when given, but for a mirror's or an inactive
+    namespace's (`sources.org_sources_page`)."""
     if not _held(org, *after):
         return []
     args = pg.Args(org, *after)
     scoped = "".join(f" AND {term}" for term in scope.pg_terms(args))
+    if kinds:
+        scoped += f" AND {WIRE_KIND} = ANY({args(_names(kinds))}::text[])"
     limited = args(limit)
     found = await pg.fetch(
-        f"SELECT {_SELECT} FROM {TABLE} k WHERE org = $1 AND active AND {NOT_RESERVED_PG}"
-        " AND NOT EXISTS (SELECT 1 FROM loom.namespaces n"
-        " WHERE n.org = k.org AND n.namespace = k.namespace AND NOT n.active)"
-        f" AND (namespace, name) > ($2, $3){scoped}"
+        f"SELECT {_SELECT} {_ORG_ROWS} AND (namespace, name) > ($2, $3){scoped}"
         f" ORDER BY namespace, name LIMIT {limited}",
         *args.values,
     )
     return [_row(r) for r in found]
+
+
+async def org_totals(
+    org: str, consumer: str, scope: pg.Scope, *, passed: Sequence[str]
+) -> tuple[int, int]:
+    """`sources.org_sources_totals`: the rows `org_page` lists under `scope` on every page,
+    and those among them every reader of their namespace sees whose sync head's status is
+    not one of `passed`, in one statement; the scope's terms read the registry alone."""
+    if not _held(org):
+        return 0, 0
+    args = pg.Args(org, consumer, list(passed))
+    scoped = "".join(f" AND {term}" for term in scope.pg_terms(args))
+    found = await pg.fetchrow(
+        "SELECT count(*) AS sources,"
+        f" count(*) FILTER (WHERE s.served AND {_FAILING_HEAD}) AS failing"
+        " FROM (SELECT org, namespace, name, source_id::text AS source_id,"
+        f" ({SERVED_ROW}) AS served {_ORG_ROWS}{scoped}) s"
+        " LEFT JOIN loom.cursors c ON c.org = s.org AND c.consumer = $2"
+        " AND c.namespace = s.namespace AND c.scope = s.name AND c.source_id = s.source_id",
+        *args.values,
+    )
+    return int(found["sources"]), int(found["failing"])
 
 
 async def configs(org: str, namespace: str) -> list[str]:
@@ -696,16 +735,12 @@ def _served(scope: str, *, mirrored_slack: bool = False) -> str:
     """The org's sources every reader of their namespace sees, each with its sync head
     (`sources._SERVED_STATES`, `_WAITING_STATES`): the registry's filters, `scope` and
     the namespace heads, inside. `mirrored_slack` also admits a shared mirrored Slack
-    source."""
-    slack = (
-        f" OR (access = '{MIRRORED_ACCESS}' AND source_kind = 'slack')" if mirrored_slack else ""
-    )
+    source (`SERVED_OR_MIRRORED_SLACK_ROW`)."""
+    served = SERVED_OR_MIRRORED_SLACK_ROW if mirrored_slack else SERVED_ROW
     return f"""
 FROM (
     SELECT org, namespace, name, source_id::text AS source_id FROM {TABLE} k
-    WHERE org = $1 AND active AND (access = '{NAMESPACE_ACCESS}'{slack})
-      AND credential_mode = 'shared'
-      AND NOT {WORKER_HISTORY} AND {NOT_RESERVED_PG}
+    WHERE org = $1 AND active AND {served} AND {NOT_RESERVED_PG}
       AND NOT EXISTS (
           SELECT 1 FROM loom.namespaces n
           WHERE n.org = k.org AND n.namespace = k.namespace AND NOT n.active
@@ -715,12 +750,17 @@ JOIN loom.cursors c ON c.org = s.org AND c.consumer = $2 AND c.namespace = s.nam
     AND c.scope = s.name AND c.source_id = s.source_id"""
 
 
+# A sync head whose last turn failed, with the passing statuses bound as $3: the rule the
+# failing-sources list and the totals' failing count both read (`sources._FAILING_STATE`).
+_FAILING_HEAD = "c.status <> ALL($3::text[])"
+
+
 def _failing(scope: str) -> str:
     """The served sources whose last turn failed (`sources._failing_sources_sql`): the sync
     heads' status outside `_served`."""
     return f"""
 SELECT s.namespace, s.name, c.status, count(*) OVER () AS failing{_served(scope)}
-WHERE c.status <> ALL($3::text[])
+WHERE {_FAILING_HEAD}
 ORDER BY c.last_synced_at DESC NULLS LAST, s.namespace, s.name
 LIMIT $4
 """

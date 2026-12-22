@@ -943,6 +943,7 @@ def test_native_host_calls_loom_before_the_first_model_turn(monkeypatch):
                 "viewer",
                 [{"role": "user", "content": "our deployment policy"}],
                 state,
+                reader_digest="reader",
             )
         ]
 

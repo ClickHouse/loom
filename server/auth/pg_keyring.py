@@ -114,20 +114,6 @@ async def retire(kid: str, at: datetime, *, root_record: str) -> None:
     )
 
 
-async def root_record(kid: str) -> str:
-    """The record the row of `kid` holds ('' for none)."""
-    recorded = await pg.fetchval("SELECT sealed_key FROM loom.signing_keys WHERE kid = $1", kid)
-    return str(recorded or "")
-
-
-async def root_recorded(kid: str) -> tuple[str, datetime | None]:
-    """The record the row of `kid` holds and when it was written ('' and None for none)."""
-    row = await pg.fetchrow(
-        "SELECT sealed_key, created_at FROM loom.signing_keys WHERE kid = $1", kid
-    )
-    return ("", None) if row is None else (str(row["sealed_key"]), row["created_at"])
-
-
 # -- the copy at the upgrade's boot (`keyring.copy_step`) ----------------------------------
 
 

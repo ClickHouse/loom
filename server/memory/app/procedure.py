@@ -250,11 +250,27 @@ async def handle_procedure_match(input: ProcedureMatchInput) -> ProcedureMatchOu
     """Top-K procedures by situation similarity (and goal similarity when a
     goal is given), each with its full body. Called for an automatic surface
     (`_serve_line`), it leaves out a procedure its row keeps for another session, branch
-    or person, judged on the row read for its body."""
+    or person, judged on the row read for its body. A `page` serves the procedures a
+    reply budget cut from an earlier answer, with no search (`_procedures_page`)."""
     from server.memory.app import search as _search
     from server.memory.app.search.scoring import one_per_key, per_key_fetch
 
-    search_in = MemorySearchInput(
+    if input.page:
+        return await _procedures_page(input)
+    search_out = await _search.handle_memory_search(
+        _procedure_search(input, per_key_fetch(input.top_k))
+    )
+    hits = one_per_key(search_out.results, input.namespace, input.top_k)
+    goal_sims: dict[tuple[str, str], float] = {}
+    keys_by_ns = _keys_by_namespace(input, hits)
+    if input.goal and keys_by_ns:
+        goal_sims = await _goal_similarities(input.org, input.goal, keys_by_ns)
+    return await _matched(input, hits, goal_sims)
+
+
+def _procedure_search(input: ProcedureMatchInput, top_k: int) -> MemorySearchInput:
+    """The search for the procedures whose situation is nearest the input's."""
+    return MemorySearchInput(
         org=input.org,
         namespace=input.namespace,
         agent=input.agent,
@@ -262,7 +278,7 @@ async def handle_procedure_match(input: ProcedureMatchInput) -> ProcedureMatchOu
         query=input.situation,
         memory_type=PROCEDURAL_TYPE,
         tags=list(input.tags),
-        top_k=per_key_fetch(input.top_k),
+        top_k=top_k,
         namespace_scope=input.namespace_scope,
         search_mode="semantic",
         recipe="fast",
@@ -272,22 +288,69 @@ async def handle_procedure_match(input: ProcedureMatchInput) -> ProcedureMatchOu
         # alone — the key axis carries the name and is scored by the goal.
         key_axis=False if input.goal else None,
     )
-    search_out = await _search.handle_memory_search(search_in)
-    hits = one_per_key(search_out.results, input.namespace, input.top_k)
 
-    u_weight = float(input.utility_weight or 0.0)
 
+def _keys_by_namespace(input: ProcedureMatchInput, hits: list[Any]) -> dict[str, list[str]]:
     keys_by_ns: dict[str, list[str]] = {}
     for hit in hits:
         keys_by_ns.setdefault(hit.namespace or input.namespace, []).append(hit.memory_key)
+    return keys_by_ns
 
-    goal_sims: dict[tuple[str, str], float] = {}
-    if input.goal and keys_by_ns:
-        goal_sims = await _goal_similarities(input.org, input.goal, keys_by_ns)
 
-    rows_by_key = _on_line(await _procedure_rows(input, keys_by_ns), input._serve_line)
+async def _procedures_page(input: ProcedureMatchInput) -> ProcedureMatchOutput:
+    """The procedures of the page `input.page` names, which a reply budget's cut parked:
+    each parked hit the caller reads now (`search_pages.read_op_page`) matched again from
+    its procedure's row read by key, with the goal similarity the cut parked beside it,
+    and no search. An unknown or expired page answers none, and says so in `degraded`."""
+    from server.memory.app import search_pages
+
+    page = await search_pages.read_op_page(
+        "procedure.match",
+        input.org,
+        input.namespace,
+        input.page,
+        _procedure_search(input, input.top_k),
+    )
+    if page is None:
+        search_pages.note_page_expired("procedure.match")
+        return ProcedureMatchOutput(matches=[])
+    goal_sims = {
+        (str(ns), str(key)): float(sim) for ns, key, sim in page.page.get(GOAL_SIMILARITY) or []
+    }
+    out = await _matched(input, page.hits, goal_sims)
+    out._page_notes = page.notes
+    return out
+
+
+# The page key under which a cut of a match with a goal parks each left-out procedure's
+# goal similarity, `[namespace, memory_key, similarity]`: a page reads the procedure again
+# by key but embeds no goal.
+GOAL_SIMILARITY = "goal_similarity"
+
+
+def parked_goal_similarity(result: Any, kept: int) -> dict[str, Any]:
+    """The goal similarity of each match a cut of `result` leaves out after the first
+    `kept`, as a page keeps it (`GOAL_SIMILARITY`); nothing for a match with no goal."""
+    sims = [
+        [m.namespace, m.memory_key, m.goal_similarity]
+        for m in result.matches[kept:]
+        if m.goal_similarity is not None
+    ]
+    return {GOAL_SIMILARITY: sims} if sims else {}
+
+
+async def _matched(
+    input: ProcedureMatchInput, hits: list[Any], goal_sims: dict[tuple[str, str], float]
+) -> ProcedureMatchOutput:
+    """The matches of the search `hits`, each built from its procedure's row read by key,
+    by status tier and then fused score, with the hit each was read from (`_hits`)."""
+    u_weight = float(input.utility_weight or 0.0)
+    rows_by_key = _on_line(
+        await _procedure_rows(input, _keys_by_namespace(input, hits)), input._serve_line
+    )
 
     matches: list[_ProcedureMatch] = []
+    matched: list[Any] = []
     guidance_rows: list[dict[str, Any]] = []
     for hit in hits:
         row = rows_by_key.get((hit.namespace or input.namespace, hit.memory_key))
@@ -338,6 +401,7 @@ async def handle_procedure_match(input: ProcedureMatchInput) -> ProcedureMatchOu
             if isinstance(by_agent_raw, dict)
             else {}
         )
+        matched.append(hit)
         matches.append(
             _ProcedureMatch(
                 name=str(value.get("name", hit.memory_key.replace(_PROCEDURE_KEY_PREFIX, ""))),
@@ -385,14 +449,19 @@ async def handle_procedure_match(input: ProcedureMatchInput) -> ProcedureMatchOu
     # weighted ledger utility; equals similarity when no goal and no
     # recent_tools were given and the utility weight is 0); candidates
     # after everything else.
-    matches.sort(key=lambda m: (_STATUS_RANK.get(m.status, 1), -m.score))
-    _top = matches[0] if matches else None
-    return ProcedureMatchOutput(
-        matches=matches,
-        matched=len(matches),
+    ranked = sorted(
+        zip(matches, matched, strict=True),
+        key=lambda pair: (_STATUS_RANK.get(pair[0].status, 1), -pair[0].score),
+    )
+    _top = ranked[0][0] if ranked else None
+    out = ProcedureMatchOutput(
+        matches=[match for match, _ in ranked],
+        matched=len(ranked),
         procedure_key=str(_top.memory_key) if _top else "",
         score=float(_top.score) if _top else 0.0,
     )
+    out._hits = [hit for _, hit in ranked]
+    return out
 
 
 def _procedure_owner(m: _ProcedureMatch) -> str:

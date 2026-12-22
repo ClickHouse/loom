@@ -102,10 +102,10 @@ class DelegationListInput(ReplyResume):
     limit: int = Field(
         default=50, ge=1, le=200, description="Consents per page; 50 by default, at most 200."
     )
-    # The urlsafe base64 of the last row's key: a bot's name, a person's subject, an id.
-    cursor: str = Field(
-        default="", max_length=4096, description="The `next_cursor` of the previous page."
-    )
+    # The urlsafe base64 of the last row's key: a bot's name, a person's subject, an id. No
+    # length bound of its own: no rule bounds a subject, and the request body's cap bounds
+    # the cursor as it does every field.
+    cursor: str = Field(default="", description="The `next_cursor` of the previous page.")
 
 
 class DelegationRow(BaseModel):

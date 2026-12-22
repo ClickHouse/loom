@@ -149,15 +149,15 @@ async def test_a_reseal_marks_the_org_and_a_read_then_opens_its_token(
     from server.cli import secrets
     from server.core.sealed_columns import STORED_PG
 
-    old, new = "the-root-secret-before-the-rotation", "the-root-secret-after-the-rotation"
+    old, new = "the-sealing-root-before-the-rotation", "the-sealing-root-after-the-rotation"
     resealed, kept = unique_org("repos-resealed"), unique_org("repos-opens")
     unmarked = unique_org("repos-unmarked")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
-    monkeypatch.setattr(settings, "jwt_secret", old)
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret", old)
     token = repo_registry.encrypt_token("ghp_before")
     await pg_code_repos.put(_entry(resealed, "code-a", github_token_enc=token))
     await pg_code_repos.put(_entry(unmarked, "code-c", github_token_enc=token))
-    monkeypatch.setattr(settings, "jwt_secret", new)
+    monkeypatch.setattr(settings, "sealing_secret", new)
     token = repo_registry.encrypt_token("ghp_after")
     await pg_code_repos.put(_entry(kept, "code-b", github_token_enc=token))
     assert await repo_registry.read_registry()
@@ -173,13 +173,13 @@ async def test_a_reseal_marks_the_org_and_a_read_then_opens_its_token(
         await conn.close()
     before = await _changes(dsn)
 
-    monkeypatch.setattr(settings, "jwt_secret_previous", old)  # the reseal's own environment
+    monkeypatch.setattr(settings, "sealing_secret_previous", old)  # the reseal's own environment
     e = next(c for c in STORED_PG if c.table == pg_code_repos.TABLE)
     registry = (e.table, e.key, e.column, e.path, e.purpose, e.where)
     assert await secrets._reseal_pg_table(*registry, dry_run=True) == (2, [])
     assert await _changes(dsn) == before
     assert await secrets._reseal_pg_table(*registry, dry_run=False) == (2, [])
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
 
     after = await _changes(dsn)
     assert min(after[resealed], after[unmarked]) > max(before.values())

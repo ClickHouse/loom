@@ -41,16 +41,13 @@ dependencies = [
   # OpenTelemetry: ship spans + logs to HyperDX / ClickStack's OTLP
   # collector. ClickStack is the OTel consumer in the Loom stack
   # (docs/features/integrations/clickstack.md); this wires the producer side.
-  "opentelemetry-api>=1.45.2",
-  "opentelemetry-sdk>=1.45.2",
+  "opentelemetry-api>=1.46.1",
+  "opentelemetry-sdk>=1.46.1",
   "opentelemetry-exporter-otlp-proto-http>=1.27",
   "opentelemetry-instrumentation-fastapi>=0.48b0",
   "opentelemetry-instrumentation-httpx>=0.48b0",
-  # Logs API + the SDK's logging.Handler bridge that auto-attaches
-  # trace_id/span_id from the active span. Logs land alongside traces
-  # in HyperDX, correlated by trace_id so a single click jumps from
-  # one to the other.
-  "opentelemetry-instrumentation-logging>=0.48b0",
+  # LoggingHandler attaches the active span's trace and span IDs to each log.
+  "opentelemetry-instrumentation-logging>=0.67b1",
   # Password hashing for email+password sign-in. argon2id is the
   # modern OWASP-preferred KDF; argon2-cffi is the canonical Python
   # binding. Used by server.auth.passwords (hash / verify / rehash).
@@ -82,7 +79,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Bounded in-process HTTP schema checks; not installed by the runtime or ordinary unit jobs.
-contract = ["schemathesis==4.35.3"]
+contract = ["schemathesis==4.36.1"]
 # Lemmagen3 English lemmatizer — covers irregular morphology Snowball misses
 # (went/go, mice/mouse, children/child). Matches ClickHouse's
 # lemmatize('en', ...) byte-for-byte: deploy/lemmagen3/en.bin, which ClickHouse
@@ -150,7 +147,7 @@ transcriber = [
   "httpx>=0.28,<0.29",     # the openai_compatible backend's one client, in the service process
   "numpy>=2.5,<3",
   "onnx-asr>=0.13,<0.14",  # the transducer runtime; its feature extraction is part of what a profile runs
-  "onnxruntime==1.30.0",
+  "onnxruntime==1.32.0",
   "sherpa-onnx>=2.0.4,<3", # the offline speaker diarizer
 ]
 # `loom export-analytics` uploads to S3 under an assumed role, and

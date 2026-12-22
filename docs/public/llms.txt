@@ -1,6 +1,6 @@
 # ClickHouse Loom
 
-> ClickHouse Loom is memory for coding agents, linked to your code. It is an open-source (Apache-2.0), self-hosted server that a team's coding agents share.
+> ClickHouse Loom is the context plane for coding agents: shared memory, indexed code, docs and run history on one self-hosted server. A lesson follows the code it names and is flagged when that code changes. It is an open-source (Apache-2.0) server that a team's coding agents share.
 
 > **This is not an officially supported ClickHouse product.** [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
 
@@ -14,7 +14,7 @@ The full documentation text is [llms-full.txt](https://loom.clickhouse.com/docs/
 
 ## Use cases
 
-- [Memory linked to code](https://loom.clickhouse.com/docs/use-cases/memory-linked-to-code): stale-memory detection after code changes. A read reports `fresh`, `moved`, `changed`, `unresolved` or `missing`. `code_change_policy` is `retire_removed` (the default), `flag` or `revise`. `namespace.validate` lists them as `code_links_stale`.
+- [Memory linked to code](https://loom.clickhouse.com/docs/use-cases/memory-linked-to-code): Detect stale memories after code changes: link states `fresh`, `moved`, `changed`, `unresolved`, `missing`; policies `retire_removed` (default), `flag`, `revise`; `namespace.validate` `code_links_stale` audit.
 - [Code index and call graphs](https://loom.clickhouse.com/docs/use-cases/code-intelligence). [Versus code index and code graph tools](https://loom.clickhouse.com/docs/guides/best-code-index-for-coding-agents).
 - [Internal docs search linked to code](https://loom.clickhouse.com/docs/use-cases/document-search): cited passages, including documents beside the repository.
 - [Recording engineering decisions](https://loom.clickhouse.com/docs/use-cases/decisions): what was chosen, why, and whether it worked. The decision operations are experimental.
@@ -22,7 +22,7 @@ The full documentation text is [llms-full.txt](https://loom.clickhouse.com/docs/
 - [Several agents on one codebase](https://loom.clickhouse.com/docs/guides/best-memory-for-multiple-agents).
 - [Agent session and run history linked to pull requests](https://loom.clickhouse.com/docs/use-cases/runs-and-pr-history).
 - [Team namespaces](https://loom.clickhouse.com/docs/use-cases/team-namespaces): a token per person or agent.
-- [Self-hosted on ClickHouse](https://loom.clickhouse.com/docs/use-cases/self-hosted-clickhouse): Docker, Kubernetes Helm, ClickHouse OSS or ClickHouse Cloud, chDB embedded Keeper, team namespaces, SSO, a local CPU embedder, and SQL audit.
+- [Self-hosted on ClickHouse](https://loom.clickhouse.com/docs/use-cases/self-hosted-clickhouse): Self-hosted memory server for a team of coding agents (Docker, Kubernetes Helm, ClickHouse OSS, ClickHouse Cloud, or chDB embedded Keeper; team namespaces, SSO, local CPU embedder, SQL audit).
 - [Local memory server with no Docker](https://loom.clickhouse.com/docs/use-cases/loom-lite): one process with chDB embedded Keeper (`loom lite`, `clickhouse-loom-lite`).
 
 ## Install

@@ -108,6 +108,13 @@ class AssistantSettings(BaseModel):
     # Seconds a completed answer's turn key keeps refusing a repeat of its question, at
     # most the idempotency store's 24 h row lifetime, so its marker expires with the row.
     assistant_turn_key_window_s: Annotated[int, LIVE] = Field(default=3600, ge=60, le=86400)
+    # Characters of the source catalogue in a corpus answer's system block; past it, item
+    # descriptions, then item names, then counts and dates are left out, and a line says so.
+    assistant_catalog_chars: Annotated[int, LIVE] = Field(default=12000, ge=1000, le=64000)
+    # Characters of the namespace guide in a corpus answer's system block, its heading and
+    # fence included, cut at a line break with a note when longer; 0, or a bound too small
+    # to hold the heading and the fence, leaves the guide out.
+    assistant_guide_chars: Annotated[int, LIVE] = Field(default=8000, ge=0, le=32000)
     # The online answer judge's input token budget, which its fingerprint names
     # (`answer_judge.fingerprint_in_force`).
     answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(
@@ -490,20 +497,32 @@ class AuthSettings(BaseModel):
             )
         return self
 
-    # The root secret, and the one secret a deployment carries: it signs tokens
-    # as kid `default` and seals every stored credential and every signing key
-    # in loom.signing_keys (`loom signing-key rotate` adds those). Required when
-    # auth is on. The default is the checked-in DEV secret anyone can mint
-    # with: a deployment with auth on refuses to start with it, except the
-    # `make dev` stack (`loom doctor` warns everywhere else). A non-loopback bind
-    # refuses an HMAC secret under 32 bytes or an RSA key under 2048 bits.
+    # The signing root: it signs tokens as kid `default` and seals the cookies and
+    # cursors a caller hands back; it opens no stored credential (LOOM_SEALING_SECRET
+    # seals those). Required when auth is on. The default is the checked-in DEV
+    # secret anyone can mint with: a deployment with auth on refuses to start with
+    # it, except the `make dev` stack (`loom doctor` warns everywhere else). A
+    # non-loopback bind refuses an HMAC secret under 32 bytes or an RSA key under
+    # 2048 bits.
     jwt_secret: str = DEV_JWT_SECRET
-    # The root secret LOOM_JWT_SECRET replaced, while a rotation is under way:
-    # credentials and signing keys sealed under it still open (tokens it signed
-    # as kid `default` do not verify: a leaked root mints nothing). `loom
-    # secrets reseal` rewrites the stored ones under the new root; then remove
-    # this. "" = none.
-    jwt_secret_previous: str = ""
+    # The sealing root: every stored credential, signing key and the audit key is
+    # sealed under it, so a leaked signing root opens nothing stored. At least 32
+    # bytes and, with auth on, different from LOOM_JWT_SECRET. Required, or
+    # LOOM_SEALING_KMS_KEY, when auth is on: readiness refuses otherwise. "" = none,
+    # and with auth off nothing sealed can be stored: credentials, model settings, the
+    # spans a document's screening holds and the insights analyst's secrets.
+    sealing_secret: str = ""
+    # The sealing root LOOM_SEALING_SECRET replaced, while `loom secrets reseal`
+    # moves values off it; then remove it. It opens values and seals none, so the
+    # next root rolls out here first, beside the current one. "" = none.
+    sealing_secret_previous: str = ""
+    # The sealing root wrapped by an external key manager; LOOM_SEALING_KMS_COMMAND
+    # unwraps it at start. "" = none.
+    sealing_kms_key: str = ""
+    # JSON array: the argv that unwraps LOOM_SEALING_KMS_KEY, which it reads on
+    # stdin, writing the root to stdout and exiting 0. Run once per process, then
+    # on a backoff after a failure. "" = none.
+    sealing_kms_command: Annotated[str, JsonArray] = ""
     # Seconds between re-reads of loom.signing_keys in every process (at least
     # 1); `loom signing-key rotate` waits out two of the slowest process's.
     jwt_keyring_refresh_seconds: float = Field(default=30.0, ge=1.0)
@@ -3244,6 +3263,9 @@ class KnowledgeSettings(BaseModel):
     knowledge_fetch_max_items: Annotated[int, LIVE] = Field(
         default=20, ge=1, le=FETCH_ITEMS_CEILING
     )
+    # The most documents, 1 to 50, one knowledge.get with `fresh` reads from their sources;
+    # a call naming more is refused with 422 `limit_exceeded`, which names this setting.
+    knowledge_fetch_fresh_max_items: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
     # The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived
     # source's or namespace's hit score by; a namespace's archived_down_rank_factor
     # overrides it for its hits.
@@ -10364,11 +10386,15 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # served beside the text. Fifteen such runs measured p99 30-39 ms, the map read's own
     # p99 6-8 ms; a replicated store adds the same round trip. Any other document's read
     # keeps the op's budget, `include_turns` or not.
-    # "items": a call of several documents (`items`): a viewer check of each item's
-    # namespace past the call's, then the documents, each read as a read of one is, both
-    # 8 at a time. At the setting's highest 200 items that is 25 rounds of reads at up to
-    # 60 ms each, after the checks. Not measured.
-    "knowledge.get": {"discussion": 50, "turns": 60, "items": 1600},
+    # "items": a call of several documents (`items`) without `fresh`: a viewer check of
+    # each item's namespace past the call's, then the documents, each read as a read of
+    # one is, both 8 at a time. At the setting's highest 200 items that is 25 rounds of
+    # reads at up to 60 ms each, after the checks. Not measured.
+    # "fresh": a read with `fresh`, of one document or of several, that re-read each
+    # document it served from its source: the reads, then one upstream read of each
+    # document served, side by side, each stopped at the default
+    # `knowledge_live_search_timeout_s` (5 s). Not measured.
+    "knowledge.get": {"discussion": 50, "turns": 60, "items": 1600, "fresh": 5100},
     # "directory": a folder (`delimiter`): one aggregation over the keys under the prefix,
     # then up to 500 keyed rows and their chunk counts. Not measured.
     # "deleted": a page of deleted documents (`deleted_only`): the page, its removal

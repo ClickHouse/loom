@@ -1768,6 +1768,80 @@ def test_the_gate_runs_the_runbooks_rollback_check() -> None:
     assert f"```sql\n{mixed_version.UID_ROLLBACK_CHECK}\n```" in page
 
 
+@pytest.mark.parametrize(
+    ("base_root", "failures"),
+    [
+        (mixed_version.SEALING_SECRET, 0),
+        # N-1 seals under a root N does not hold: neither build opens the other's value.
+        ("mixed-version-gate-other-root-" + "2" * 32, 2),
+    ],
+)
+def test_values_open_across_the_builds_and_a_root_s_first_roll(
+    monkeypatch: pytest.MonkeyPatch, base_root: str, failures: int
+) -> None:
+    """Fails when a value one build seals does not open on the other. Each step runs here
+    on this build's sealing code, each build holding the sealing root its environment
+    gives, then the roots the step names."""
+    from server.core import secrets_at_rest
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "jwt_secret", mixed_version.JWT_SECRET)
+    monkeypatch.setattr(settings, "sealing_kms_key", "")
+
+    def sealing(build: str, roots: dict[str, str], step: str, value: str) -> str:
+        own = mixed_version.SEALING_SECRET if build == "N" else base_root
+        env = {"LOOM_SEALING_SECRET": own, "LOOM_SEALING_SECRET_PREVIOUS": "", **roots}
+        monkeypatch.setattr(settings, "sealing_secret", env["LOOM_SEALING_SECRET"])
+        monkeypatch.setattr(
+            settings, "sealing_secret_previous", env["LOOM_SEALING_SECRET_PREVIOUS"]
+        )
+        purpose = "qa_sources.password"
+        if step == "seal":
+            return secrets_at_rest.seal(purpose, value)
+        if step == "open":
+            return secrets_at_rest.unseal(purpose, value, warn=False)
+        return secrets_at_rest.sealed_root(purpose, value)
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.failures = []
+    scenario.sealing = sealing  # type: ignore[method-assign]
+    try:
+        scenario.sealed_values_across()
+    finally:
+        secrets_at_rest._reset_for_tests()
+    assert len(scenario.failures) == failures, scenario.failures
+
+
+def test_a_sealing_step_runs_as_a_process_of_the_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The steps run in a process of the build's tree, with its environment and the roots
+    given: a value this build sealed under the sealing root opens there to its text, and
+    names the previous root where the roots hold it only as that."""
+    import os
+
+    from server.core import secrets_at_rest
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "jwt_secret", mixed_version.JWT_SECRET)
+    monkeypatch.setattr(settings, "sealing_secret", mixed_version.SEALING_SECRET)
+    monkeypatch.setattr(settings, "sealing_kms_key", "")
+    secrets_at_rest._reset_for_tests()
+    sealed = secrets_at_rest.seal("qa_sources.password", "the text")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("LOOM_")}
+    env.update(
+        PYTHONPATH=str(mixed_version.ROOT),
+        LOOM_JWT_SECRET=mixed_version.JWT_SECRET,
+        LOOM_SEALING_SECRET=mixed_version.SEALING_SECRET,
+    )
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N": SimpleNamespace(tree=mixed_version.ROOT, env=lambda: env)}  # type: ignore[dict-item]
+    assert scenario.sealing("N", {}, "open", sealed) == "the text"
+    previous = {
+        "LOOM_SEALING_SECRET": "",
+        "LOOM_SEALING_SECRET_PREVIOUS": mixed_version.SEALING_SECRET,
+    }
+    assert scenario.sealing("N", previous, "root", sealed) == "sealing_previous"
+
+
 def test_each_build_promotes_a_fact_the_other_s_shared_copy_does_not_refuse(tmp_path) -> None:
     """A promote refuses a text that the builds' conflict threshold judges close to a
     shared copy under another key, as it judges the two facts of `memories_read_across`:

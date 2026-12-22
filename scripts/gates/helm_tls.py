@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from scripts.gates.helm_metadata_egress import EVERYTHING, REQUIRED, loom_pods, render, sets
+from scripts.gates.helm_metadata_egress import EVERYTHING, loom_pods, render, required, sets
 
 CHART = Path(__file__).resolve().parents[2] / "deploy" / "helm" / "loom"
 EKS = ("-f", str(CHART / "values-eks.yaml"))
@@ -96,7 +96,7 @@ def check_plain(docs: list[dict[str, Any]], what: str) -> None:
 
 
 def refused(want: str, *args: str) -> None:
-    cmd = ["helm", "template", "loom", str(CHART), *EKS, *sets(*REQUIRED)]
+    cmd = ["helm", "template", "loom", str(CHART), *EKS, *required(*EKS)]
     done = subprocess.run([*cmd, *args], capture_output=True, text=True)
     assert done.returncode != 0, f"the chart accepted {args}"
     assert want in done.stderr, f"unexpected refusal for {args}: {done.stderr}"

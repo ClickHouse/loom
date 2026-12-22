@@ -273,6 +273,25 @@ def test_the_json_reservation_covers_the_parse_and_the_model(
     assert peak <= admission.json_reservation(body), (name, peak, len(body))
 
 
+def test_json_inside_a_string_of_the_body_is_reserved_on_top_of_it() -> None:
+    """A cursor's base64 holds no value the body's count sees: the JSON it decodes to is
+    reserved on top of the body's reservation, 413 past the unreserved pool, and given back
+    with the request."""
+    body = b'{"cursor": "' + b"A" * 4_000 + b'"}'
+    inner = b"[" + b"[]," * 1_000 + b"[]]"
+    with admission.admitted(admission.Admission()):
+        admission.reserve_json(body)
+        held = _in_use("body_bytes")
+        assert held == admission.json_reservation(body)
+        admission.reserve_inner_json(inner)
+        assert _in_use("body_bytes") == held + admission.json_reservation(inner)
+        past = b"[" + b"[]," * 30_000 + b"[]]"  # about 19 MB reserved, past the 4 MiB pool
+        assert admission.json_reservation(past) > admission.unreserved("body_bytes")
+        with pytest.raises(admission.PayloadTooLargeError):
+            admission.reserve_inner_json(past)
+    assert _in_use("body_bytes") == 0
+
+
 async def test_a_body_larger_than_the_whole_pool_gets_413_and_runs_nothing() -> None:
     gate = _Gate()
     body = b"[" + b"{}," * 30_000 + b"{}]"  # 90 KB of wire, about 5 MB once parsed

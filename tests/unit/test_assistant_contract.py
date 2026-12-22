@@ -342,9 +342,8 @@ def test_the_route_reads_each_request_name(client: Any, monkeypatch: pytest.Monk
         "X-Loom-On-Behalf-Of": (row["subject"], row["impersonated_by"]) == ("bob", "alice"),
         "X-Request-Id": streamed.headers["X-Request-Id"] == row["request_id"] == "req-contract-1",
         "messages": QUESTION in json.dumps(asked[0].requests[0]),
-        "loom": [m for m in asked[0].requests[0] if m["role"] == "user"][-1]["content"].endswith(
-            "Write about 400 characters."
-        ),
+        "loom": "\n\nWrite about 400 characters.\n\nCurrent time: "
+        in [m for m in asked[0].requests[0] if m["role"] == "user"][-1]["content"],
         "stream": streamed.headers["content-type"].startswith("text/event-stream")
         and whole.json()["object"] == "chat.completion",
     }

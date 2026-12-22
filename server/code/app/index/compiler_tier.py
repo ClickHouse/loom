@@ -52,7 +52,7 @@ from server.code.app.index.scip_delta import DELTA_VERSIONS
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
 from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, watermark_key_for
-from server.code.domain.index.repos import checkout_for, externally_indexed
+from server.code.domain.index.repos import checkout_for, externally_indexed, token_refusal
 from server.code.domain.index.tier_health import REFUSAL_HELD
 from server.code.store.index import pg_scip_jobs
 from server.code.store.index.base import FileRowsHeld
@@ -201,7 +201,8 @@ async def run_tier[R: TierResult](
             if (
                 skip := "being erased"
                 if erased
-                else unsandboxed_skip(cfg, worker, runs_repo_code=runs_repo_code)
+                else token_refusal(cfg)
+                or unsandboxed_skip(cfg, worker, runs_repo_code=runs_repo_code)
             ):
                 result.skipped.append(f"{cfg.namespace}: {skip}")
                 continue
@@ -843,7 +844,7 @@ async def read_watermark(repo: CodeRepo, cfg: RepoConfig, watermark: str) -> Wat
     a batch that publishes while the pass builds writes past that, so it keeps the
     watermark and the next pass builds from the batch's (the previous build's batch takes
     the move's version when ClickHouse's clock is not past the row: rolling-upgrades rule
-    653). The pass's claim, at its first apply or its first read of the marks, finds that
+    660). The pass's claim, at its first apply or its first read of the marks, finds that
     batch's row, and the pass applies, marks and moves nothing (`entry_lock.built_from`,
     `claim_tier_rows`)."""
     from server.core.ch import own_write_reads
@@ -916,7 +917,7 @@ async def restamp_current(
     when the read starts (`_landed_by`), and leaves the stamp to a later pass until then:
     the previous build's apply worker records its batch applied before it moves the
     watermark, so the batch holds no restamp, and its move takes that version when
-    ClickHouse's clock is not past the row (rolling-upgrades rule 653)."""
+    ClickHouse's clock is not past the row (rolling-upgrades rule 660)."""
     from server.core.ch import own_write_reads
 
     org, ns = cfg.org, cfg.namespace

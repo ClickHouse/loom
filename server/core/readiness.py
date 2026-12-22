@@ -12,12 +12,15 @@ longer than `readiness_check_timeout_s` fails.
 
 A startup gate (`startup=True`) is evaluated on probes, under its TTL, until it
 first passes; from then on this process answers it as passed and never runs it
-again. Only the ClickHouse ping and the migrations check are startup gates:
-ClickHouse is one store every replica shares, so a check that read it on every
-probe would take every replica out of rotation at once during an outage, when
-each request can instead answer its own retryable 503. Gate state is per
-process, and the lifespan runs the gates once before the first probe
-(`run_startup_gates`).
+again. Only the ClickHouse ping, the migrations check and the sealing root's
+configuration check are startup gates. ClickHouse is one store every replica
+shares, so a check that read it on every probe would take every replica out of
+rotation at once during an outage, when each request can instead answer its own
+retryable 503. The sealing settings readiness refuses do not change without a
+restart, so the gate never needs to run again once it passed; a root the key
+manager unwraps later and that clashes with a signing root is Health's
+`sealing_root` problem. Gate state is per process, and the lifespan runs the
+gates once before the first probe (`run_startup_gates`).
 
 Draining is part of readiness: on SIGTERM the process answers 503 here while
 it keeps serving for `LOOM_SHUTDOWN_READY_DELAY_S`, so the load balancer

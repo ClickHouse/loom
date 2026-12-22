@@ -20,6 +20,7 @@ from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, Field
 
+from server.core.fresh import Fresh, FreshUnavailableReason
 from server.core.read_envelope import NextCall
 
 # An admin's grade of how far readers may rely on a source.
@@ -118,6 +119,11 @@ class FetchEvidence(BaseModel):
     complete: bool | None = None
     # `complete` when `complete` is true, else `partial`.
     evidence: Literal["complete", "partial"] | None = None
+    # With `fresh`: what the copy's source holds now, never stored, and never its text: a
+    # document's text is served only as its write's screen stored it.
+    fresh: Fresh | None = None
+    # With `fresh`: why the source was not read, the copy being served as stored.
+    fresh_unavailable: FreshUnavailableReason | None = None
 
 
 def as_partial(page: Mapping[str, Any]) -> dict[str, Any]:

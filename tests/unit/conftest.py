@@ -55,6 +55,9 @@ for _name in [
 ]:
     os.environ.pop(_name, None)
 os.environ["LOOM_ENV_FILE"] = ""
+# Stored credentials are sealed under the sealing root alone: every test holds one, apart
+# from the signing root, and a test of none sets it empty.
+os.environ["LOOM_SEALING_SECRET"] = "unit-test-sealing-root-" + "0" * 16
 
 from server.auth.context import current_auth_var  # noqa: E402
 from server.code.app import common as code_common  # noqa: E402

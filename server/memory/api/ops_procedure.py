@@ -57,10 +57,11 @@ procedure_match = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
-    # Cut where the reply is largest, with no continuation: a call ranks its procedures
-    # through a memory search, which may rerank them with the namespace's reranker model,
-    # as a replay would again.
-    reply_shape=ReplyShape(kind="items", narrow=("top_k",)),
+    # A call ranks its procedures through a memory search, which may rerank them with the
+    # namespace's reranker model, so a cut never replays it: the transport parks the hits
+    # of the matches it leaves out as a page its `page` reads by key
+    # (`search_pages.hit_list_parker`).
+    reply_shape=ReplyShape(kind="items", paths=("matches",), narrow=("top_k",)),
 )
 
 procedure_list = Operation(

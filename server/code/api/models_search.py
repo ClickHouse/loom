@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 from pydantic import (
     BaseModel,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     field_validator,
     model_serializer,
@@ -372,6 +373,9 @@ class CodeSearchOutput(_LessonsOut):
     # Explanation of unavailable or timed-out retrieval and deadline cuts; empty
     # (and off the wire) when no such limitation was observed.
     partial_reason: str = ""
+    # The ranked pool the results were served from (`search_cursor.ServedPool`), where a
+    # reply budget's cut continues; None for an answer served from no pool.
+    _pool: Any = PrivateAttr(default=None)
 
 
 # ============================================================

@@ -8,17 +8,20 @@ Each kind has one probe function, over the items its caller checks (`sample` pic
 them). It answers a `Probe` or raises `SourceUnreachable` / `CredentialRefused`; the
 credential is held only for the call. A tracker project named by its short id is
 resolved to its UUID first (`resolve`). A slack probe reads no message: it checks the
-token's scopes and each channel's state, which it answers rather than raising.
+token's scopes and each channel's state, which it answers rather than raising. A github
+probe refuses an installation that could write, and answers which repositories are
+private, which a person attests before they are read.
 """
 
 from __future__ import annotations
 
 import asyncio
+import math
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from server.clients import upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
@@ -34,15 +37,27 @@ from server.knowledge.domain.sources import (
 )
 from server.settings import settings
 
+if TYPE_CHECKING:
+    from server.clients.github_issues import Installation, InstalledRepo
+
 # Titles a probe returns, at most.
 SAMPLE_TITLES = 5
-# Concurrent conversations.info calls of one slack probe, and user lookups of a recording
-# probe.
+# Concurrent item checks of one probe: a slack probe's conversations.info calls, a github
+# probe's lookups of repositories; and user lookups of a recording probe.
 _PROBE_AT_ONCE = 8  # not a setting: a bound on one probe's requests at once
 # The users a recording probe looks up, the first named.
 PROBE_USERS = 20  # not a setting: three rounds of lookups within the probe's time bound
 # The documents a probe counts, at most.
 PROBE_DOCUMENTS = 1000  # not a setting: the probe's listing bound
+# The pages of a GitHub installation's list of repositories one probe reads, each after the
+# one before at the documented rate; the repositories they do not name are looked up
+# together instead.
+_PROBE_REPOSITORY_PAGES = 3  # not a setting: a bound on one probe's requests in a row
+# A github probe's config key: the private repositories a person attested, GitHub's ids a
+# stored attestation covers, or True where the call attests every one it holds. Its
+# sample is read from the first repository that is public or attested, as a turn reads
+# them, so it shows no title of a private repository no attestation covers.
+GITHUB_ATTESTED = "attested"
 # The optional scopes a slack token needs to name members and match them by email.
 _PARTICIPANT_SCOPES = ("users:read", "users:read.email")
 
@@ -85,6 +100,11 @@ class Probe:
     # Recording read by scope: the index in `config.users` of the first person looked up
     # whom the store does not know; None when it knows each (`unknown_user_refusal`).
     unknown_user: int | None = None
+    # GitHub: each repository item checked, in item order: `repository` (owner/name),
+    # GitHub's `id`, whether it is `private` and whether it is the installation's
+    # (`installed`: named by the pages of the installation's list the probe read, or
+    # private; a public one the list does not name is read too).
+    repositories: list[dict[str, Any]] = field(default_factory=list)
 
 
 class SourceUnreachable(Exception):
@@ -129,8 +149,12 @@ class CredentialRefused(Exception):
 def sample(items: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
     """The items a probe checks: all of them, or the SAMPLE_ITEMS added last. Every
     channel item of a slack source (at most 50): whether each may be read at all is the
-    probe's answer; its follow item's channels are checked by each sync turn."""
-    return channel_items(items) if kind == "slack" else items[-SAMPLE_ITEMS:]
+    probe's answer; its follow item's channels are checked by each sync turn. Every
+    repository of a github source: which of them are private is what a person attests,
+    and a repository the installation lists costs no request."""
+    if kind == "slack":
+        return channel_items(items)
+    return items if kind == "github" else items[-SAMPLE_ITEMS:]
 
 
 async def _check_gdrive_item(
@@ -444,6 +468,129 @@ def unknown_user_refusal(found: Probe) -> BadConfigError | None:
     )
 
 
+async def _probe_github(
+    items: list[dict[str, Any]], config: dict[str, Any], credential: Credential
+) -> Probe:
+    """Mint the installation's token, refusing one that holds more than reads of issues and
+    metadata, check each item is one the installation reads, and sample the first item a
+    turn reads (`GITHUB_ATTESTED`): a page of its SAMPLE_TITLES issues and pull requests
+    changed last, the pull requests left out. The installation's list is read as far as it
+    names the items, a few pages at most; each repository it does not name is looked up:
+    one GitHub answers the token is read, and a private one is the installation's, since
+    the token reads no other."""
+    from server.clients import github_issues
+    from server.knowledge.app import source_sync_github
+
+    try:
+        app = source_sync_github.application(credential if isinstance(credential, str) else "")
+    except ValueError as e:
+        raise CredentialRefused(str(e), detail={"reason": "credential_form"}) from None
+    keys = item_ids(items, "repository")
+    attested: bool | Collection[int] = config.get(GITHUB_ATTESTED) or ()
+    gate = asyncio.Semaphore(_PROBE_AT_ONCE)
+
+    async def look_up(key: str) -> InstalledRepo | None:
+        async with gate:
+            return await _github_repository(inst, key)
+
+    try:
+        inst = await github_issues.installation(app)
+        listed, _complete = await github_issues.installed_repositories(
+            inst, keys, pages=_PROBE_REPOSITORY_PAGES
+        )
+        by_name = {r.full_name: r for r in listed}
+        missed = [k for k in keys if k not in by_name]
+        # The lookups and the sample go out together, as one request's checks, so the probe
+        # answers within its bound however many repositories the list did not name; the
+        # source's later calls wait until the rate has paid them back.
+        with upstream_draw.step(batch=len(missed) + 1):
+            async with asyncio.TaskGroup() as group:
+                lookups = {k: group.create_task(look_up(k)) for k in missed}
+            found = {k: by_name.get(k) or lookups[k].result() for k in keys}
+            repos = {k: r for k, r in found.items() if r is not None}
+            if unreadable := [k for k in keys if k not in repos]:
+                raise SourceUnreachable(
+                    "repositories not readable with this installation: " + ", ".join(unreadable),
+                    detail={"reason": "repository_unreadable", "repositories": unreadable},
+                )
+            read = next((k for k, r in repos.items() if _turn_reads(r, attested)), None)
+            page = (
+                await github_issues.issue_page(
+                    inst, read, since="", newest_first=True, per_page=SAMPLE_TITLES
+                )
+                if read is not None
+                else None
+            )
+    except ExceptionGroup as failed:
+        raise _github_refusal(failed.exceptions[0]) from None
+    except github_issues.VendorError as e:
+        raise _github_refusal(e) from None
+    issues = page.issues if page is not None else []
+    return Probe(
+        documents=len(issues),
+        sample=[f"#{i['number']} {i.get('title') or ''}" for i in issues[:SAMPLE_TITLES]],
+        more=bool(page and page.next_url),
+        repositories=[
+            {
+                "repository": k,
+                "id": r.repo_id,
+                "private": r.private,
+                "installed": k in by_name or r.private,
+            }
+            for k, r in repos.items()
+        ],
+    )
+
+
+def _turn_reads(repo: InstalledRepo, attested: bool | Collection[int]) -> bool:
+    """Whether a turn reads the repository: a public one, or a private one `attested`
+    covers (`GITHUB_ATTESTED`)."""
+    if not repo.private:
+        return True
+    return attested if isinstance(attested, bool) else repo.repo_id in attested
+
+
+async def _github_repository(inst: Installation, key: str) -> InstalledRepo | None:
+    """The repository as the installation's token sees it; None when GitHub refuses it or
+    names it moved, as it answers one the token cannot read or one renamed since the item
+    named it. A rate limit, a refused token and a failure to answer raise."""
+    from server.clients import github_issues
+
+    try:
+        return await github_issues.repository(inst, key)
+    except (github_issues.RateLimited, github_issues.CredentialRefused):
+        raise
+    except github_issues.VendorError as e:
+        if isinstance(e, github_issues.Redirected) or e.refused:
+            return None
+        raise
+
+
+def _github_refusal(e: Exception) -> Exception:
+    """A GitHub client error as a probe refusal; an installation holding more than reads
+    of issues and metadata, or lacking one of them, names every permission at fault."""
+    from server.clients import github_issues
+
+    if isinstance(e, github_issues.PermissionRefused | github_issues.MissingPermission):
+        names = list(e.names)
+        return CredentialRefused(
+            "the installation must hold read-only access to issues and metadata, and "
+            "nothing more: " + ", ".join(names),
+            detail={"reason": "permission_refused", "permissions": names},
+        )
+    if isinstance(e, github_issues.RateLimited):
+        wait = max(1, math.ceil(e.retry_after_s))
+        return SourceUnreachable(
+            f"GitHub limited the requests; retry in {wait} s",
+            detail={"reason": "rate_limited", "retry_after_s": wait},
+        )
+    if isinstance(e, github_issues.CredentialRefused):
+        return CredentialRefused(str(e), detail={"reason": "refused"})
+    if isinstance(e, github_issues.VendorError):
+        return SourceUnreachable(str(e))
+    return e
+
+
 def _slack_refusal(e: Exception) -> Exception:
     """A Slack client error as a probe refusal, with what a client words it by."""
     from server.clients import slack
@@ -545,6 +692,7 @@ PROBES: dict[
     str, Callable[[list[dict[str, Any]], dict[str, Any], Credential], Awaitable[Probe]]
 ] = {
     "gdrive": _probe_gdrive,
+    "github": _probe_github,
     "linear": _probe_linear,
     "notion": _probe_notion,
     "recording": _probe_recording,
@@ -562,10 +710,10 @@ async def probe(
     limit_s: float | None = None,
 ) -> Probe:
     """The kind's probe of `items`, with the options `config` holds (`include`, a
-    recording's provider and ids), bounded as a whole, its waits for the upstream budget
-    included, by `limit_s`, else LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S. SourceTimedOut
-    past it. `private`: a slack source of private channels (`_probe_slack`); no other kind
-    takes it."""
+    recording's provider and ids, a github source's `GITHUB_ATTESTED`), bounded as a whole,
+    its waits for the upstream budget included, by `limit_s`, else
+    LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S. SourceTimedOut past it. `private`: a slack source
+    of private channels (`_probe_slack`); no other kind takes it."""
     if private and kind != "slack":
         raise ValueError(f"a {kind} source has no private channels to probe")
     limit = float(settings.knowledge_source_probe_timeout_s if limit_s is None else limit_s)
