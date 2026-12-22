@@ -115,8 +115,8 @@ UNPROJECTED: dict[str, str] = {
     "TaskHistoryInput": (
         "at most the oldest 1000 events of one task in seq order, with no cursor, each note"
         " of at most 8000 characters and a reason of about 2000; an accepted event's patch"
-        " carries its constraints, which have no cap, and an edit or finish only the keys"
-        " of its brief or outcome"
+        " carries its constraints, which have no cap, and an edit or finish the keys of"
+        " its brief or outcome, never their values"
     ),
     "UserCorrectionsListInput": (
         "at most 200 events of short fields, the longest an excerpt of at most 400 characters"
