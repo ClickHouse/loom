@@ -146,7 +146,13 @@ has an entry in `governance_journal.REMOVAL_PATHS`:
 A replace or housekeeping path runs inside `not_journalled(path)`, around its delete calls
 or the worker pass that makes them, and an erasure saga's steps run inside
 `journalled_by("erasure.request")`, as do the runners and the index rebuild that finish an
-erasure's documents once their legal hold is released (`hold_waits.run_released`). `tests/unit/test_governance_removal_paths.py` finds
+erasure's documents once their legal hold is released (`hold_waits.run_released`). The
+check a `memory.delete_version` owes after its tombstone runs inside
+`journalled_by("memory.delete_version")` when a retry or the `delete_version_check` worker
+runs it, outside the delete's own removal: the tombstone it writes again, the copy it
+writes back above the tombstone, what it retires and its done row are then quorum writes
+on the path of the record the delete's first call wrote.
+`tests/unit/test_governance_removal_paths.py` finds
 each function that deletes from a content table: through its own statements, the string
 constants it names (its module's or imported ones, f-strings and tuples of table names
 included), or a delete helper it calls with the table, as `redaction.delete_by_key`

@@ -671,6 +671,86 @@ async def test_an_owed_check_deletes_a_procedures_runs_inside_its_deletes_journa
         await memory_repo.delete_procedure_runs_by_key("org", "ns", "key")
 
 
+@pytest.mark.parametrize(
+    ("route", "left", "writes"),
+    [
+        ("worker", "no tombstone", ["tombstone", "done"]),
+        ("worker", "a write below the tombstone", ["copy-back", "done"]),
+        ("retry", "a write below the tombstone", ["copy-back", "done"]),
+    ],
+)
+async def test_an_owed_check_writes_inside_its_deletes_journal_path(
+    monkeypatch: pytest.MonkeyPatch, route: str, left: str, writes: list[str]
+) -> None:
+    """The worker and a retry run a check whose delete recorded its removal in its first
+    call: the tombstone the check writes again when the delete's own never landed, the
+    copy it writes back above the tombstone for a write that landed below it, and the
+    check's done row go inside that removal's path, as quorum writes, as they do when the
+    first call runs the check."""
+    RecordingCH(strict=False).install(monkeypatch, "server.memory.app.handlers")
+    sent: list[tuple[str, frozenset[str], bool]] = []
+    trace = handlers.delete_version_trace(10)
+    tombstone = _head().model_copy(
+        update={"version": 20, "tombstoned_at": datetime(2026, 1, 2), "source_trace": trace}
+    )
+    history = [_head()] if left == "no tombstone" else [_head(), _head("second", 15), tombstone]
+
+    def seen(what: str) -> None:
+        sent.append((what, governance_journal.scope_tables(), ch_core.quorum_writes_var.get()))
+
+    async def versions(
+        org: str, namespace: str, pairs: list[tuple[str, int]], **_: Any
+    ) -> list[rows.MemoryRow]:
+        return [r for r in history if (r.memory_key, r.version) in pairs]
+
+    async def above(*_: Any, **__: Any) -> tuple[list[int], list[int]]:
+        return [], ([] if left == "no tombstone" else [15])
+
+    async def head(*_: Any, **kw: Any) -> rows.MemoryRow | None:
+        # The retry's own read finds no live head; the recovery's finds the removed row.
+        return _head() if kw.get("include_tombstoned") else None
+
+    async def tombstoned(written: list[dict[str, Any]], *_: Any, **__: Any) -> int:
+        seen("tombstone")
+        history.append(tombstone.model_copy(update={"version": written[0]["version"]}))
+        return 0
+
+    async def copied(*_: Any, **__: Any) -> None:
+        seen("copy-back")
+
+    async def recorded(check: dict[str, Any], *, done: bool, **_: Any) -> None:
+        seen("done" if done else "owed")
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    async def owed(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return [_check()]
+
+    async def open_check(*_: Any, **__: Any) -> dict[str, Any]:
+        return {**_check(), "done": 0}
+
+    monkeypatch.setattr(memory_repo, "fetch_version_rows", versions)
+    monkeypatch.setattr(memory_repo, "get_by_key", head)
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", tombstoned)
+    monkeypatch.setattr(memory_repo, "record_delete_check", recorded)
+    monkeypatch.setattr(handlers, "_after_checked", above)
+    monkeypatch.setattr(handlers, "insert_memory_versions", copied)
+    monkeypatch.setattr(handlers, "hear_new_rows", nothing)
+    monkeypatch.setattr(handlers.webhooks, "announce", nothing)
+    monkeypatch.setattr(key_write_lock.key_write_locks, "hold", lambda *_: contextlib.nullcontext())
+    if route == "worker":
+        monkeypatch.setattr(memory_repo, "pending_delete_checks", owed)
+        assert await delete_version_check.run_pass() == 1
+    else:
+        monkeypatch.setattr(memory_repo, "find_delete_check", open_check)
+        answer = await handlers.handle_memory_delete_version(_delete())
+        assert answer == MemoryDeleteVersionOutput(tombstoned=False, reason="version_changed")
+
+    path = governance_journal.REMOVAL_PATHS["memory.delete_version"]
+    assert sent == [(what, path.tables, True) for what in writes]
+
+
 # -------------------------------------------------------------------- the retention
 
 
