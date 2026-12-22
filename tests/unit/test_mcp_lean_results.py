@@ -1174,6 +1174,38 @@ def test_a_catalogue_hit_read_by_its_address_drops_the_default_read() -> None:
     assert mcp_tools._catalog_hit_line(hit).endswith(f"[source: alice/chat] (slack, current) {uri}")
 
 
+def test_an_operation_hits_text_line_names_it_once_and_ends_with_the_call() -> None:
+    """Fails when an operation hit's text line repeats its namespace before its address,
+    which already holds it, or ends with its live source's card address rather than the
+    operation its `next` calls through `live.query`, which a lean answer keeps."""
+    call = {
+        "op": "live.query",
+        "arguments": {"calls": [{"op": "alice/events/recent", "params": {"limit": 5}}]},
+    }
+    hit = {
+        "type": "operation",
+        "name": "alice/events/recent",
+        "namespace": "alice",
+        "kind": "query",
+        "description": "Recent events.",
+        "mode": "live",
+        "state": "current",
+        "source_uri": "catalog://alice/registration/events",
+        "ref": "card:" + "b" * 24,
+        "matched_by": ["meaning"],
+        "probe_state": "ok",
+        "evidence": "discovery",
+        "next": call,
+    }
+    payload = {**copy.deepcopy(PAYLOAD), "catalog": {"results": [hit]}}
+    [lean_hit] = lean_search_result(payload, {}, "alice")["catalog"]["results"]
+    assert lean_hit["next"] == call
+    assert mcp_tools._catalog_hit_line(lean_hit) == (
+        "  - [operation: alice/events/recent] (query, live, current) Recent events. "
+        "alice/events/recent"
+    )
+
+
 def test_a_search_records_how_many_catalogue_hits_it_served() -> None:
     """Fails when the op ledger's `out_catalog_hits` is not the number of catalogue hits
     a `search.query` answer served, or is recorded for an answer with no catalogue

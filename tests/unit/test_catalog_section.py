@@ -910,6 +910,37 @@ async def test_a_provider_builds_only_the_cards_its_ranked_lines_name(
     assert asked == [["events"]]
 
 
+class _Ops(_Live):
+    """`_Live`, whose `events` card lists the one operation `recent`: an operation of the
+    source it does not list, such as `purge`, is one the reader's role or subject is not
+    admitted to."""
+
+    async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+        call = NextCall(op="live.query", arguments={"calls": [{"op": f"{NS}/events/recent"}]})
+        recent = LiveOperationView(
+            id="recent",
+            address=f"{NS}/events/recent",
+            kind="query",
+            title="Recent events.",
+            example=call,
+        )
+        live = LiveCardView(
+            source_name="events", engine="clickhouse", active_spec="d", operations=[recent]
+        )
+        found = await super().cards(org, namespaces, names=names)
+        return [c.model_copy(update={"live": live}) if c.name == "events" else c for c in found]
+
+
+EVENTS = {"card_type": "registration", "card_key": "events", "name": "events"}
+RECENT = {
+    "card_type": "operation",
+    "card_key": "events/recent",
+    "name": "recent",
+    "item_key": "recent",
+}
+PURGE = {"card_type": "operation", "card_key": "events/purge", "name": "purge", "item_key": "purge"}
+
+
 async def test_an_operations_hit_calls_it_and_no_exclude_of_a_card_leaves_it_out(
     world: _World, index: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -919,22 +950,6 @@ async def test_an_operations_hit_calls_it_and_no_exclude_of_a_card_leaves_it_out
     operation's hit out, or keeps the source's, or when an `exclude` of the operation's
     ref keeps it."""
 
-    class _Ops(_Live):
-        async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
-            call = NextCall(op="live.query", arguments={"calls": [{"op": f"{NS}/events/recent"}]})
-            recent = LiveOperationView(
-                id="recent",
-                address=f"{NS}/events/recent",
-                kind="query",
-                title="Recent events.",
-                example=call,
-            )
-            live = LiveCardView(
-                source_name="events", engine="clickhouse", active_spec="d", operations=[recent]
-            )
-            found = await super().cards(org, namespaces, names=names)
-            return [c.model_copy(update={"live": live}) if c.name == "events" else c for c in found]
-
     async def embedded(*_args: Any) -> list[float]:
         return [1.0, 0.0]
 
@@ -943,26 +958,9 @@ async def test_an_operations_hit_calls_it_and_no_exclude_of_a_card_leaves_it_out
     index.on(
         "similarity",
         _rows(
-            {
-                "card_type": "registration",
-                "card_key": "events",
-                "name": "events",
-                "similarity": 0.9,
-            },
-            {
-                "card_type": "operation",
-                "card_key": "events/recent",
-                "name": "recent",
-                "item_key": "recent",
-                "similarity": 0.8,
-            },
-            {  # an operation the reader's role or subject is not admitted to
-                "card_type": "operation",
-                "card_key": "events/purge",
-                "name": "purge",
-                "item_key": "purge",
-                "similarity": 0.7,
-            },
+            EVENTS | {"similarity": 0.9},
+            RECENT | {"similarity": 0.8},
+            PURGE | {"similarity": 0.7},  # not listed on the reader's card
         ),
     )
     hits, _ = await catalog_section.search(ORG, [NS], "recent events", top_k=5)
@@ -1131,6 +1129,33 @@ async def test_the_callers_reads_lift_a_shown_card_from_past_top_k(
     assert reads.tags == ["search.query search.catalog.usage"]
 
 
+@pytest.mark.usefixtures("world", "embedded")
+async def test_the_reads_of_a_live_sources_card_lift_its_registration_and_operation_hits(
+    index: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a live source's hit, or one of its operations' hits, asks for its reads
+    under another key than its live source's typed card (`registration:<name>`), the key
+    a `knowledge.get` of that card leaves, or when those reads do not lift both hits."""
+    catalog.register_provider(_Ops())
+    rows = (
+        {"card_type": "source", "card_key": "chat", "name": "chat", "similarity": 0.9},
+        EVENTS | {"similarity": 0.85},
+        RECENT | {"similarity": 0.8},
+    )
+    index.on("similarity", _rows(*({**row, "exact": False} for row in rows)))
+    reads = _Reads({(NS, "registration:events"): 3})
+    _usage(monkeypatch, reads, 0.06)
+    hits, _ = await catalog_section.search(ORG, [NS], "recent events", top_k=5)
+    assert reads.asked == [
+        [(NS, "source:chat"), (NS, "registration:events"), (NS, "registration:events")]
+    ]
+    assert [(h.type, h.name) for h in hits] == [
+        ("registration", "events"),
+        ("operation", f"{NS}/events/recent"),
+        ("source", "chat"),
+    ]
+
+
 @pytest.mark.usefixtures("embedded")
 async def test_a_card_the_query_names_leaves_the_prior_its_first_twenty_cards(
     world: _World, index: RecordingCH, monkeypatch: pytest.MonkeyPatch
@@ -1283,3 +1308,26 @@ async def test_a_shown_card_is_noted_and_its_parked_ref_serves_it_again(
     assert hit.matched_by == ["words", "meaning"]
     served, failed = await catalog_section.serve_parked(ORG, {"finance"}, [(0, stored)])
     assert (served, failed) == ([], 1)
+
+
+@pytest.mark.usefixtures("world", "embedded")
+async def test_a_parked_operation_hit_is_served_again_and_one_outside_the_audience_fails(
+    index: RecordingCH,
+) -> None:
+    """Fails when an operation's hit is not noted as its line in a bound ref book, when
+    its parked ref does not serve the same hit from its live source's card, or when the
+    parked ref of an operation that card does not list, one outside the reader's audience,
+    is served rather than counted as failed."""
+    from server.memory.app.loom_search import parked
+
+    catalog.register_provider(_Ops())
+    index.on("similarity", _rows(RECENT | {"similarity": 0.8, "exact": False}))
+    with parked.ref_book() as book:
+        [hit], _ = await catalog_section.search(ORG, [NS], "recent events", top_k=5)
+    ref = book.notes[("catalog", hit.ref)]
+    assert ref == parked.catalog_ref(NS, "operation", "events/recent", "recent")
+    stored = {**ref, "matched_by": hit.matched_by}
+    purge = parked.catalog_ref(NS, "operation", "events/purge", "purge")
+    served, failed = await catalog_section.serve_parked(ORG, {NS}, [(0, stored), (1, purge)])
+    assert served == [(0, hit.model_dump())] and failed == 1
+    assert hit.type == "operation" and hit.next is not None and hit.next.op == "live.query"

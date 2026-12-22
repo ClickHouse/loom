@@ -1556,18 +1556,35 @@ def _fence_note(
 
 CATALOG_HEADER = (
     "Catalogue cards (where to look, not answers; a card is read by knowledge.get of its "
-    "`source_uri`, the address that ends its line, and its `namespace`):"
+    "`source_uri`, the address that ends its line, and its `namespace`; an operation is "
+    "run by live.query of the operation that ends its line, as its `next` spells it):"
 )
+
+
+def _called_op(h: dict[str, Any]) -> str:
+    """The operation an operation hit's `next` calls through `live.query`; '' when it
+    names none."""
+    call = h.get("next")
+    arguments = call.get("arguments") if isinstance(call, dict) else None
+    calls = arguments.get("calls") if isinstance(arguments, dict) else None
+    first = calls[0] if isinstance(calls, list) and calls else None
+    op = first.get("op") if isinstance(first, dict) else None
+    return op if isinstance(op, str) else ""
 
 
 def _catalog_hit_line(h: dict[str, Any]) -> str:
     """One catalogue hit of `loom_search`'s text: its type, namespace and name, how its
-    source is read, its description, then the card's address."""
+    source is read, its description, then the card's address. An operation's name is its
+    address, which holds its namespace, and its line ends with the operation its `next`
+    calls."""
     facts = ", ".join(str(f) for f in (h.get("kind"), h.get("mode"), h.get("state")) if f)
     said = f" {h['description']}" if h.get("description") else ""
-    uri = h.get("source_uri") or ""
-    head = f"[{h.get('type')}: {h.get('namespace')}/{h.get('name')}]"
-    return f"  - {head} ({facts}){said} {uri}".rstrip()
+    if h.get("type") == "operation":
+        head, end = f"[operation: {h.get('name')}]", _called_op(h)
+    else:
+        head = f"[{h.get('type')}: {h.get('namespace')}/{h.get('name')}]"
+        end = h.get("source_uri") or ""
+    return f"  - {head} ({facts}){said} {end}".rstrip()
 
 
 def _catalog_lines(payload: dict[str, Any], top_k: int) -> list[str]:
