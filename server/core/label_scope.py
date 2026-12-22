@@ -21,12 +21,12 @@ without one, as in the CLI and unit tests, a scope is the plain namespace filter
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
-from server.core import naming, readiness
+from server.core import ch_params, naming, readiness
 
 # The migration that adds the columns and the label state tables
 # (schemas/migrations/350_label_state.sql). A default label is written only once every live
@@ -360,6 +360,19 @@ def key_sql(
     shadows = [shadow for shadow, _ in _readable_shadows(scope, scope.targets)]
     params[f"{prefix}_n"] = [*scope.targets, *shadows]
     return f"{col} IN {{{prefix}_n:Array(String)}}"
+
+
+def pieces(targets: Iterable[str]) -> Iterator[list[str]]:
+    """`targets`, sorted and once each, in pieces whose scope binds each of its lists in
+    one ClickHouse form field (`ch_params`). `key_sql` binds a target beside its shadow,
+    which the scope may read, so a target counts for both. A read over more targets than
+    one piece runs once per piece, under that piece's scope."""
+    return ch_params.chunks_multi(sorted(set(targets)), widths=_key_width)
+
+
+def _key_width(target: str) -> tuple[int]:
+    """What `target` and its shadow add to `key_sql`'s list."""
+    return (ch_params.rendered_width(target) + ch_params.rendered_width(naming.shadow_of(target)),)
 
 
 def pg_namespaces(

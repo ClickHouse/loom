@@ -426,9 +426,9 @@ async def _pr_decisions(trunk: tuple[Any, str, Mapping[str, Any]]) -> CodeRepoPr
 
 async def _count_undecided(rows: list[CodeRepoSummary]) -> None:
     """The undecided decisions read back from merged PRs, counted once for every trunk
-    whose switches the rows carry: one statement per org, under the request's label scope
-    of that org's trunks, a few orgs at a time. A count that cannot be read stays None,
-    noted: the switches still show."""
+    whose switches the rows carry: one read per org, under the request's label scope of
+    that org's trunks (a statement per piece of them a form field carries), a few orgs at
+    a time. A count that cannot be read stays None, noted: the switches still show."""
     shown = [(r.org, r.pr_decisions) for r in rows if r.pr_decisions is not None]
     if not shown:
         return

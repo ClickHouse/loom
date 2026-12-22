@@ -16,8 +16,9 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope
+from server.core import ch_params, label_scope
 from server.core.label_scope import LabelScope
+from server.core.naming import is_shadow, shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app.retrieval.label import labelled
 from server.memory.domain.search_sql import _build_where
@@ -293,3 +294,34 @@ async def test_the_repository_review_count_tests_the_removals_after_the_merge(
     assert hiding == [(ORG, ("docs", NS))]
     prewhere, where = statement.sql.split("WHERE", 2)[1:]
     assert "reach_removed" not in prewhere and "hasAny(reach_removed" in where
+
+
+async def test_the_repository_review_count_binds_many_trunks_a_field_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an org's trunks are bound whole: ClickHouse refuses a field longer than
+    its limit, and the listing would show no count for any repository of the org. Each
+    trunk's shadow is readable, so the names list binds two names a trunk."""
+    from server.memory.store import code_plane_reads as reads
+
+    asked: list[tuple[str, ...]] = []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        assert targets is not None
+        asked.append(targets)
+        return LabelScope(targets=targets, shadows={shadow_of(t): (7,) for t in targets})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    trunks = [f"code-{'x' * 100}-{i:04d}" for i in range(800)]
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"namespace": ns, "n": 1} for ns in params["lk_n"] if not is_shadow(ns)]
+
+    ch = RecordingCH().on("GROUP BY namespace", answer)
+    counts = await reads.undecided_pr_decisions(ORG, trunks[::-1], ch=ch)
+    assert counts == dict.fromkeys(trunks, 1)
+    assert len(ch.calls) == len(asked) > 1
+    assert [t for piece in asked for t in piece] == trunks
+    for statement in ch.calls:
+        lists = [v for v in statement.params.values() if isinstance(v, list)]
+        assert all(ch_params.fits(v) for v in lists), statement.params.keys()

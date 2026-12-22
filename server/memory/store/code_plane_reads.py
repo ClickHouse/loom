@@ -209,19 +209,24 @@ async def undecided_pr_decisions(
     `-`, the whole sort-key prefix) tagged `PR_SOURCE_TAG`, in the statuses `memory.list`
     serves, so that list of the tag's undecided rows shows every row counted. Reads no
     row text. The names prune before the merge, and the request's namespace condition
-    judges each key's merged row."""
-    params: dict[str, Any] = {"org": org, "agent": EXTRACTOR_AGENT, "tag": PR_SOURCE_TAG}
-    label = await label_scope.scope(org, namespaces)
-    rows = await (ch or _default_client()).query_all(
-        f"""
-        SELECT namespace, count() AS n FROM loom.memory FINAL
-        PREWHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
-          AND agent = {{agent:String}} AND user_id = '-' AND session_id = '-'
-        WHERE {label_scope.namespaces_sql(label, params)}
-          AND memory_type = 'decision' AND has(tags, {{tag:String}}) AND {UNDECIDED_SQL}
-          AND tombstoned_at IS NULL AND {served_status_sql()}
-        GROUP BY namespace
-        """,
-        params,
-    )
-    return {str(r["namespace"]): int(r["n"]) for r in rows}
+    judges each key's merged row: one statement per piece of the names that a form field
+    carries (`label_scope.pieces`), under that piece's scope."""
+    ch = ch or _default_client()
+    counts: dict[str, int] = {}
+    for piece in label_scope.pieces(namespaces):
+        params: dict[str, Any] = {"org": org, "agent": EXTRACTOR_AGENT, "tag": PR_SOURCE_TAG}
+        label = await label_scope.scope(org, piece)
+        rows = await ch.query_all(
+            f"""
+            SELECT namespace, count() AS n FROM loom.memory FINAL
+            PREWHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
+              AND agent = {{agent:String}} AND user_id = '-' AND session_id = '-'
+            WHERE {label_scope.namespaces_sql(label, params)}
+              AND memory_type = 'decision' AND has(tags, {{tag:String}}) AND {UNDECIDED_SQL}
+              AND tombstoned_at IS NULL AND {served_status_sql()}
+            GROUP BY namespace
+            """,
+            params,
+        )
+        counts.update((str(r["namespace"]), int(r["n"])) for r in rows)
+    return counts

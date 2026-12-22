@@ -238,13 +238,14 @@ async def test_one_listing_under_three_read_scopes_keeps_three_counts(
 
 
 @pytest.mark.asyncio
-async def test_one_listing_under_two_label_scopes_keeps_two_counts(
+async def test_each_label_scope_of_a_listing_keeps_its_own_counts(
     counts: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a reader gets the counts another reader of the same namespace and
     filters read under another label scope: a grant change leaves the namespace version
     as it was, so a total counting rows hidden from the second reader would say they
-    exist. Two scopes that render the same condition share one entry."""
+    exist. Five scopes, the last two one scope built in another order (one `cache_key`):
+    four entries, each from its own pair of count reads."""
     hidden: dict[str, tuple[str, ...]] = {}
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
