@@ -1307,9 +1307,10 @@ the square of the input.
   configuration refreshes, and loads the target model again for it: on a 32-CPU Arm
   machine, at 4 threads or 32, 2 to 2.7 s where its process loaded the model before (up
   to 5.4 s right after a cold load), and 3.1 to 5.4 s at the process's first step (16 to
-  19 s from a cold page cache). That is
-  5 to 6 s a page beyond those times, up to a quarter more for a table of short texts,
-  one to a row.
+  19 s from a cold page cache). With the wait, a page takes 5 to 6 s beyond its texts'
+  embedding time, which makes a rebuild of a table of short texts, one to a row, up to a
+  quarter longer; a process's first page and the page after a cold load take up to 8.4 s
+  more, and a first page from a cold page cache 19 to 22 s more.
   Until it ends, data-plane requests get a retryable maintenance response
   ([provider reconfiguration](../architecture/provider-reconfiguration.md)), so switch a
   large store when it can wait.
