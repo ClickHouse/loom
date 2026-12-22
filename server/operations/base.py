@@ -207,8 +207,8 @@ class Operation:
     # must not outlive what it names in `loom.idempotency`, which is filed under the org the
     # call acted in (a bundle's part, a transfer of another org's rows), and for one that
     # carries a credential, a challenge, a live claim, a read under the caller's access
-    # now or a status that asks for a retry (`overloaded`). A read-only op stores no answer
-    # whatever it declares.
+    # now, the role an invitation's accepter holds now or a status that asks for a retry
+    # (`overloaded`). A read-only op stores no answer whatever it declares.
     replays: bool = True
     # The per-attempt timeout, in seconds, the TypeScript and Python SDKs give this op while
     # its caller set none; 0 leaves their own default (60 s). Set it to the longest the

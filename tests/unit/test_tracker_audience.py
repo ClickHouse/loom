@@ -293,8 +293,9 @@ async def test_a_write_that_sets_no_password_carries_the_stored_one_as_it_is(
     _cfg, present, monkeypatch, opens
 ) -> None:
     """An audience or a mapping change writes the sealed password its row held, byte for
-    byte, under a root secret that does not open it too: the root that sealed it then
-    opens it again."""
+    byte. Under a root secret that does not open it the audience change still carries it,
+    so the root that sealed it opens it again, and the mapping change, which would sign in
+    to the source with it, is refused and writes nothing."""
     ch = _cfg
     await handle_tracker_source_add(_add_input())
     added = dict(ch.inserted["loom.qa_sources"][-1])
@@ -304,15 +305,20 @@ async def test_a_write_that_sets_no_password_carries_the_stored_one_as_it_is(
         monkeypatch.setattr(settings, "jwt_secret_previous", "")
         monkeypatch.setattr(settings, "jwt_secret", "a-root-that-sealed-nothing")
     await _set(PRIVATE, {"containers": ["acme/a"]})
-    await handle_tracker_source_set_mapping(
-        TrackerSourceSetMappingInput(org=ORG, name=SOURCE, mapping=None)
-    )
-    _, audience, mapping = ch.inserted["loom.qa_sources"]
+    remap = TrackerSourceSetMappingInput(org=ORG, name=SOURCE, mapping=None)
+    if opens:
+        await handle_tracker_source_set_mapping(remap)
+    else:
+        with pytest.raises(ValidationError) as ei:
+            await handle_tracker_source_set_mapping(remap)
+        assert ei.value.to_detail()["code"] == "CREDENTIAL_REFUSED"
+    _, audience, *mappings = ch.inserted["loom.qa_sources"]
+    assert len(mappings) == (1 if opens else 0)
     assert _stored(ch)[PRIVATE]["audience"] == {"containers": ["acme/a"], "values": []}
     stamps = {"version", "updated_at"}
     for written, before, moved in (
         (audience, added, stamps | {"namespaces_json"}),
-        (mapping, audience, stamps),
+        *((mapping, audience, stamps) for mapping in mappings),
     ):
         assert written["password_enc"] == added["password_enc"]
         assert written["version"] > before["version"]

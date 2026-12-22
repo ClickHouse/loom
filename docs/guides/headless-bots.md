@@ -542,7 +542,59 @@ per step; hand a finished run's transcript to `memory.set_from_messages`; and re
 run relied on with `run.complete(memories_used=[...])`.
 [Agent integration](agent-integration.md#3-decide-what-to-write) covers each choice.
 
-## 5. When the bot is quiet
+## 5. Read mirrored documents
+
+A mirrored source's copies are read by the people each copy's access list names. A bot
+reads as nobody by default, so it sees only the copies shared with anyone. Two ways let it
+read more:
+
+- **As a person who consented.** A bot registered with `--delegation consented` reads as
+  each person who approves it, exactly what that person may read
+  ([bots that read as a person](../architecture/delegation.md)). Use this for a bot that
+  works for one person at a time; mapping a person's email below is a poor substitute.
+- **As a service user or a group, through a mapping.** For a bot that serves a team, an
+  operator declares an identity label on the bot and a namespace admin maps it on a
+  source:
+
+  ```bash
+  # The operator, once: a replace names every flag the bot keeps and ends its tokens.
+  loom bot create --name triage-bot --org acme --namespace-role support=viewer \
+    --public-key bot.pub --reads-as support-desk --replace
+
+  # A namespace admin of `support`, on their own sign-in:
+  loom call knowledge.source.update org=acme namespace=support name=drive \
+    reads_as:='{"support-desk": ["group:support-team@example.com", "user:desk@example.com"]}'
+  ```
+
+  The answer names, in `labels_without_bot`, each label no active bot of the org
+  declares, so a typo shows at once; the mapping is stored either way. Send `reads_as`
+  alone, and `{}` to clear it. `knowledge.source.inspect` shows the mapping to the
+  namespace's admins.
+
+The bot's own token then reads a copy of that source whose list names a mapped email or
+a mapped group, within the bot's roles: a namespace it holds no role on is never read. A
+mapped group admits while the source's last read of the group is within
+`LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, whoever its members are; a group removed
+upstream admits nothing once the source reads it again. A source assigned to a worker
+subject reads no group, so map its service users. Each source maps on its own: a mapping
+on one source reads nothing of another. The bot's agents, its delegation tokens and a
+bot acting for a person read through no mapping
+([who may read](../architecture/document-sources.md#who-may-read)).
+
+The assistant's answer to a question the bot asks on its own token (`assistant.ask`)
+reads the same copies when two things hold:
+
+- The ask sends `X-Loom-Session-Protection: v1`
+  ([the session rule](../architecture/document-sources.md#the-session-rule)), as a
+  Python client built with `declare_session_protection=True` does
+  ([session protection](../reference/python-sdk.md#session-protection)). Without it the
+  answer cites no mirrored copy.
+- The bot holds a direct grant on the namespace (`grants.create` with
+  `subject: "sa:<name>"`). The answer's token is delegated within the grants its caller
+  holds, and the bot's registered roles are not a grant, so without one the ask is
+  refused 403.
+
+## 6. When the bot is quiet
 
 Run `loom doctor --client` on the bot's machine. It reports each of the usual causes on its
 own line:
