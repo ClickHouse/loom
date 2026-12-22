@@ -20,6 +20,12 @@ at: where a moved row went.
 `decision_changes_since` and `decision_lapses_since` read a namespace's decision keys
 whose rows or records took a version, or whose live rows lapsed, since a cursor: a check
 costs the namespace's change rate, whatever number of its keys a caller watches.
+
+The namespace condition comes from `label_scope`: each version the ladder, the states and
+the change reads judge is judged by its own label columns (the whole condition), as
+`memory.history` judges it, so a version the request may not read is absent; a read that
+only names identities or keys, or says whether the namespace may hold a kind row, reads
+the namespace by its names alone.
 """
 
 from __future__ import annotations
@@ -30,10 +36,11 @@ from datetime import datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.background import gather_or_cancel
 from server.core.ch_params import chunks_multi, rendered_width
 from server.core.datetimes import as_aware_utc, to_naive_utc_second
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain import code_change
@@ -71,7 +78,7 @@ _MICROSECOND = timedelta(microseconds=1)
 _HOLDERS = """(agent, user_id, session_id, memory_key) IN (
               SELECT agent, user_id, session_id, memory_key
               FROM loom.memory_versions
-              WHERE org = {org:String} AND namespace = {ns:String}
+              WHERE org = {org:String} AND /*key*/
                 AND memory_key IN {keys:Array(String)}/*scope*/
           )/*scope*/"""
 
@@ -92,10 +99,11 @@ _LADDER_VERSIONS_SQL = (
                             position(source_trace, {marker:String}) + length({marker:String})),
                   '') AS moved
         FROM loom.memory_versions FINAL
-        PREWHERE org = {org:String} AND namespace = {ns:String}
+        PREWHERE org = {org:String} AND /*key*/
           AND """
     + _HOLDERS
     + """
+        WHERE /*names*/
         ORDER BY memory_key, version DESC
         LIMIT {per:UInt32} BY agent, user_id, session_id, memory_key
         """
@@ -111,11 +119,12 @@ _VERSION_STATES_SQL = (
         SELECT toString(memory_id) AS memory_id, version,
                {state_sql()} AS kind_state, {cause_sql()} AS state_cause
         FROM loom.memory_versions FINAL
-        PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+        PREWHERE org = {{org:String}} AND /*key*/
           AND memory_type IN {{kinds:Array(String)}}
           AND """
     + _HOLDERS
     + """
+        WHERE /*names*/
         ORDER BY memory_key, version DESC
         LIMIT {per:UInt32} BY agent, user_id, session_id, memory_key
         """
@@ -176,14 +185,13 @@ async def ladder_versions(
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "keys": sorted(set(keys)),
         "per": LADDER_VERSIONS + 1,
         "amend": AMEND_TRACE,
         "marker": MOVE_MARK,
         "aside": SET_ASIDE_TRACE,
     }
-    sql = _LADDER_VERSIONS_SQL.replace(_SCOPE, scope_and(scope, params))
+    sql = await _labelled(_LADDER_VERSIONS_SQL, scope, params, org=org, namespace=namespace)
     listed: dict[KeyId, int] = {}
     cut: set[KeyId] = set()
     # A decision is set aside anew only on a version carrying `memory.set_aside`'s trace
@@ -227,12 +235,11 @@ async def version_states(
         return {}
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "keys": sorted(set(keys)),
         "kinds": sorted(KIND_TYPES),
         "per": LADDER_VERSIONS,
     }
-    sql = _VERSION_STATES_SQL.replace(_SCOPE, scope_and(scope, params))
+    sql = await _labelled(_VERSION_STATES_SQL, scope, params, org=org, namespace=namespace)
     rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")
     return {
         (str(r["memory_id"]), int(r["version"])): VersionState(
@@ -266,12 +273,12 @@ async def pg_head_versions(
 # reads no granule. Any version counts, which can only add a state leg that finds nothing.
 _HOLDS_STATE_ROWS_SQL = """
         SELECT 1 AS held FROM loom.memory
-        WHERE org = {org:String} AND namespace = {ns:String}
+        WHERE org = {org:String} AND /*key*/
           AND memory_type IN {ndk:Array(String)}/*scope*/
         LIMIT 1
         UNION ALL
         SELECT 1 AS held FROM loom.memory
-        WHERE org = {org:String} AND namespace = {ns:String}
+        WHERE org = {org:String} AND /*key*/
           AND memory_type = 'decision' AND hasAny(tags, {aside:Array(String)})/*scope*/
         LIMIT 1
         """
@@ -282,12 +289,12 @@ _HOLDS_STATE_ROWS_SQL = """
 # still found, and one restored since is not.
 _STATE_HOLDERS = """(agent, user_id, session_id, memory_key) IN (
                   SELECT agent, user_id, session_id, memory_key FROM loom.memory
-                  WHERE org = {org:String} AND namespace = {ns:String}
+                  WHERE org = {org:String} AND /*key*/
                     AND memory_key IN {keys:Array(String)}
                     AND memory_type IN {ndk:Array(String)}/*scope*/
                   UNION ALL
                   SELECT agent, user_id, session_id, memory_key FROM loom.memory
-                  WHERE org = {org:String} AND namespace = {ns:String}
+                  WHERE org = {org:String} AND /*key*/
                     AND memory_key IN {keys:Array(String)}
                     AND memory_type = 'decision' AND hasAny(tags, {aside:Array(String)})/*scope*/
               )/*scope*/"""
@@ -317,10 +324,11 @@ _CLAIM_CHANGES_SQL = (
                              isNull(tombstoned_at), ifNull(expires_at, toDateTime(0)),
                              ifNull(valid_to, toDateTime(0)), on_expire) AS state
                 FROM loom.memory_versions FINAL
-                PREWHERE org = {org:String} AND namespace = {ns:String}
+                PREWHERE org = {org:String} AND /*key*/
                   AND """
     + _HOLDERS
     + """
+                WHERE /*names*/
                 ORDER BY memory_key, version DESC
                 LIMIT {per:UInt32} BY agent, user_id, session_id, memory_key
             )
@@ -365,11 +373,12 @@ _STATE_CHANGES_SQL = (
     + state_sql()
     + """ AS kind_state
                     FROM loom.memory_versions FINAL
-                    PREWHERE org = {org:String} AND namespace = {ns:String}
+                    PREWHERE org = {org:String} AND /*key*/
                       AND memory_type IN {kinds:Array(String)}
                       AND """
     + _STATE_HOLDERS
     + """
+                    WHERE /*names*/
                     ORDER BY memory_key, version DESC
                     LIMIT {per:UInt32} BY agent, user_id, session_id, memory_key
                 )
@@ -389,18 +398,29 @@ _NEWEST_FIRST = """
         """
 
 
-def _changed_sql(states: bool) -> str:
-    """The claim changes alone, or with the state changes beside them, newest first."""
-    if not states:
-        return _CLAIM_CHANGES_SQL + _NEWEST_FIRST
-    return (
-        "SELECT memory_key, max(newest) AS newest FROM ("
-        + _CLAIM_CHANGES_SQL
-        + " UNION ALL "
-        + _STATE_CHANGES_SQL
-        + ") GROUP BY memory_key"
-        + _NEWEST_FIRST
-    )
+async def _labelled(
+    sql: str, scope: ReadFilters, params: dict[str, Any], *, org: str, namespace: str
+) -> str:
+    """`sql` with the caller's read scope at `/*scope*/` and the namespace's label
+    condition at its places (`label_scope.fill`)."""
+    sql = sql.replace(_SCOPE, scope_and(scope, params))
+    return await label_scope.filled(sql, params, org=org, targets=[namespace])
+
+
+def _changed_sql(states: bool, label: LabelScope, params: dict[str, Any]) -> str:
+    """The claim changes alone, or with the state changes beside them, newest first,
+    under `label`."""
+    sql = _CLAIM_CHANGES_SQL + _NEWEST_FIRST
+    if states:
+        sql = (
+            "SELECT memory_key, max(newest) AS newest FROM ("
+            + _CLAIM_CHANGES_SQL
+            + " UNION ALL "
+            + _STATE_CHANGES_SQL
+            + ") GROUP BY memory_key"
+            + _NEWEST_FIRST
+        )
+    return label_scope.fill(sql, label, params)
 
 
 async def holds_state_rows(
@@ -411,11 +431,10 @@ async def holds_state_rows(
     `changed_upstreams` needs no state leg."""
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "ndk": sorted(NON_DECISION_KINDS),
         "aside": list(SET_ASIDE_TAGS),
     }
-    sql = _HOLDS_STATE_ROWS_SQL.replace(_SCOPE, scope_and(scope, params))
+    sql = await _labelled(_HOLDS_STATE_ROWS_SQL, scope, params, org=org, namespace=namespace)
     return bool(await (ch or _default_client()).query_all(sql, params))
 
 
@@ -438,12 +457,7 @@ async def changed_upstreams(
     dependent stood behind is listed, unless `limit` cuts it, or it is a decision restored
     since it was set aside: it holds no `set-aside:` tag for `_STATE_HOLDERS` to find, so
     the `reinstated` notes of rows resting on it show on reads only."""
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "per": LADDER_VERSIONS + 1,
-        "limit": int(limit),
-    }
+    params: dict[str, Any] = {"org": org, "per": LADDER_VERSIONS + 1, "limit": int(limit)}
     columns: tuple[str, ...] = ("keys", "sinces")
     rows_in: list[tuple[Any, ...]] = sorted(since.items())
     if states:
@@ -460,7 +474,8 @@ async def changed_upstreams(
         ]
     if not rows_in:
         return []
-    sql = _changed_sql(states).replace(_SCOPE, scope_and(scope, params))
+    label = await label_scope.scope(org, [namespace])
+    sql = _changed_sql(states, label, params).replace(_SCOPE, scope_and(scope, params))
     found: list[tuple[str, datetime]] = []
     for part in chunks_multi(rows_in, widths=lambda r: tuple(map(rendered_width, r))):
         arrays = (list(col) for col in zip(*part, strict=True))
@@ -476,7 +491,7 @@ async def changed_upstreams(
 _ID_KEYS_SQL = """
         SELECT DISTINCT toString(memory_id) AS id, memory_key
         FROM loom.memory
-        WHERE org = {org:String} AND namespace = {ns:String}
+        WHERE org = {org:String} AND /*key*/
           AND memory_id IN {ids:Array(UUID)}/*scope*/
         """
 
@@ -494,8 +509,8 @@ async def keys_of_ids(
     wanted = sorted({str(UUID(i)) for i in ids})
     if not wanted:
         return {}
-    params: dict[str, Any] = {"org": org, "ns": namespace, "ids": wanted}
-    sql = _ID_KEYS_SQL.replace(_SCOPE, scope_and(scope, params))
+    params: dict[str, Any] = {"org": org, "ids": wanted}
+    sql = await _labelled(_ID_KEYS_SQL, scope, params, org=org, namespace=namespace)
     rows = await query_all_sliced(ch or _default_client(), sql, params, "ids")
     return {str(r["id"]): str(r["memory_key"]) for r in rows}
 
@@ -510,7 +525,7 @@ async def keys_of_ids(
 _DECISION_ROW_CHANGES_SQL = """
         SELECT memory_key, max(version) AS newest
         FROM loom.memory_versions
-        PREWHERE org = {org:String} AND namespace = {ns:String}
+        PREWHERE org = {org:String} AND /*key*/
           AND version >= {since:UInt64} AND version < {until:UInt64}
         WHERE startsWith(memory_key, {prefix:String})
         GROUP BY memory_key
@@ -524,7 +539,7 @@ _DECISION_ROW_CHANGES_SQL = """
 _DECISION_RECORD_CHANGES_SQL = """
         SELECT memory_key, max(version) AS newest
         FROM loom.memory_record_versions
-        PREWHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String}
+        PREWHERE org = {org:String} AND /*key*/ AND schema_name = {schema:String}
           AND version >= {since:UInt64} AND version < {until:UInt64}
         GROUP BY memory_key
         HAVING (newest, memory_key) > ({since:UInt64}, {after:String})
@@ -554,7 +569,7 @@ _DECISION_LAPSES_SQL = f"""
         FROM (
             SELECT memory_key, arrayJoin([{_LAPSING_EXPIRY}, valid_to, invalid_at]) AS t
             FROM loom.memory
-            PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+            PREWHERE org = {{org:String}} AND /*key*/
               AND memory_type = {{schema:String}}
               AND ((expires_at >= {{at:DateTime}} AND expires_at < {{until:DateTime}})
                    OR (valid_to >= {{at:DateTime}} AND valid_to < {{until:DateTime}})
@@ -575,7 +590,7 @@ _DECISION_LAPSE_AHEAD_SQL = f"""
                minIf(valid_to, valid_to >= {{until:DateTime}}) AS v,
                minIf(invalid_at, invalid_at >= {{until:DateTime}}) AS i
         FROM loom.memory
-        PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+        PREWHERE org = {{org:String}} AND /*key*/
           AND memory_type = {{schema:String}}
         WHERE {_LIVE_ROW}
         """
@@ -600,15 +615,17 @@ async def decision_changes_since(
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "since": cursor.version,
         "after": cursor.key,
         "until": until,
         "limit": limit,
     }
+    label = await label_scope.scope(org, [namespace])
+    rows_sql = label_scope.fill(_DECISION_ROW_CHANGES_SQL, label, params)
+    records_sql = label_scope.fill(_DECISION_RECORD_CHANGES_SQL, label, params)
     reads = await gather_or_cancel(
-        ch.query_all(_DECISION_ROW_CHANGES_SQL, params | {"prefix": f"{SCHEMA_NAME}:"}),
-        ch.query_all(_DECISION_RECORD_CHANGES_SQL, params | {"schema": SCHEMA_NAME}),
+        ch.query_all(rows_sql, params | {"prefix": f"{SCHEMA_NAME}:"}),
+        ch.query_all(records_sql, params | {"schema": SCHEMA_NAME}),
     )
     return merge_change_reads(
         [
@@ -638,16 +655,18 @@ async def decision_lapses_since(
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "schema": SCHEMA_NAME,
         "at": to_naive_utc_second(cursor.at),
         "after": cursor.key,
         "until": to_naive_utc_second(until),
         "limit": limit,
     }
+    label = await label_scope.scope(org, [namespace])
+    lapses_sql = label_scope.fill(_DECISION_LAPSES_SQL, label, params)
+    ahead_sql = label_scope.fill(_DECISION_LAPSE_AHEAD_SQL, label, params)
     rows, ahead = await gather_or_cancel(
-        ch.query_all(_DECISION_LAPSES_SQL, params),
-        ch.query_all(_DECISION_LAPSE_AHEAD_SQL, params),
+        ch.query_all(lapses_sql, params),
+        ch.query_all(ahead_sql, params),
     )
     keys = [(str(r["memory_key"]), r["first"]) for r in rows]
     if len(rows) >= limit:

@@ -1194,7 +1194,7 @@ async def _records_by_ids(
     # the history, so a hidden version is absent from it. The field rows are looked up for
     # the served records alone, by the namespace's names.
     params: dict[str, Any] = {"org": org, "ids": record_ids}
-    names, keyed = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
     rec_rows = await get_client().query_all(
         f"""
         SELECT toString(record_id) AS rid, memory_key,
@@ -1213,7 +1213,7 @@ async def _records_by_ids(
         SELECT toString(record_id) AS rid, field_name, value_state
         FROM loom.memory_record_fields {final}
         WHERE org = {{org:String}}
-          AND {keyed}
+          AND {key}
           AND record_id IN {{ids:Array(UUID)}}
           AND tombstoned_at IS NULL
         """,
@@ -1229,27 +1229,27 @@ async def _records_by_ids(
 # The records with no key among ids no head holds: one version each, which nothing
 # supersedes or folds and an erasure deletes, so no FINAL; the sort-key prefix (org,
 # namespace, schema_name, '') bounds the read.
-# `{keyed}` names the namespace alone before each record's newest row is taken, and
-# `{names}`, the whole label condition, applies to that row.
+# `/*key*/` names the namespace alone before each record's newest row is taken, and
+# `/*names*/`, the whole label condition, applies to that row (`label_scope.fill`).
 _ANONYMOUS_RECORDS = """
 SELECT rid, memory_key, mid, record_json, status, valid_at, valid_to, updated_at
 FROM (
     SELECT toString(record_id) AS rid, memory_key, toString(memory_id) AS mid, record_json,
            status, valid_at, valid_to, updated_at, namespace, reach_removed, label_set_id
     FROM loom.memory_records
-    WHERE org = {{org:String}} AND {keyed} AND schema_name = {{schema:String}}
-      AND memory_key = '' AND record_id IN {{ids:Array(UUID)}}
+    WHERE org = {org:String} AND /*key*/ AND schema_name = {schema:String}
+      AND memory_key = '' AND record_id IN {ids:Array(UUID)}
       AND status = 'active' AND tombstoned_at IS NULL
     ORDER BY updated_at DESC
     LIMIT 1 BY record_id
 )
-WHERE {names}
+WHERE /*names*/
 ORDER BY updated_at DESC"""
 _ANONYMOUS_FIELD_STATES = """
 SELECT toString(record_id) AS rid, field_name, value_state
 FROM loom.memory_record_fields
-WHERE org = {{org:String}} AND {keyed} AND schema_name = {{schema:String}}
-  AND record_id IN {{ids:Array(UUID)}} AND tombstoned_at IS NULL
+WHERE org = {org:String} AND /*key*/ AND schema_name = {schema:String}
+  AND record_id IN {ids:Array(UUID)} AND tombstoned_at IS NULL
 LIMIT 1 BY record_id, field_name"""
 
 
@@ -1267,13 +1267,13 @@ async def _heads_by_ids(
     rows: list[dict[str, Any]] = [{**h, "status": "active"} for h in heads]
     if missing and schema_name:
         params: dict[str, Any] = {"org": org, "schema": schema_name, "ids": missing}
-        names, keyed = await label_scope.terms(params, org=org, targets=[namespace])
+        label = await label_scope.scope(org, [namespace])
         anonymous = await get_client().query_all(
-            _ANONYMOUS_RECORDS.format(names=names, keyed=keyed), params=params
+            label_scope.fill(_ANONYMOUS_RECORDS, label, params), params=params
         )
         if anonymous:
             params["ids"] = [str(r["rid"]) for r in anonymous]
-            states_sql = _ANONYMOUS_FIELD_STATES.format(keyed=keyed)
+            states_sql = label_scope.fill(_ANONYMOUS_FIELD_STATES, label, params)
             for f in await get_client().query_all(states_sql, params=params):
                 states.setdefault(str(f["rid"]), {})[str(f["field_name"])] = str(f["value_state"])
             rows = sorted([*rows, *anonymous], key=lambda r: r["updated_at"], reverse=True)

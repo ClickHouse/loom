@@ -39,6 +39,8 @@ _NAMED = re.compile(r"^loom\.(\w+)$")
 _FIELD = re.compile(r"\{(\w+)\}")
 # A namespace term of the read's own, beside the helper's condition.
 OWN_TERM = re.compile(r"\bnamespace\s*(?:=|IN)\s*\{", re.IGNORECASE)
+# The table a `FROM` or `JOIN` reads, when it names one (not a subquery or a name).
+_SOURCE = re.compile(r"\b(?:FROM|JOIN)\s+(?:loom\.(\w+))?", re.IGNORECASE)
 # The calls that apply the condition; not `key_sql`, which filters by the names alone, nor
 # `scope`, which only computes the condition.
 _CONDITIONS = frozenset(
@@ -46,6 +48,8 @@ _CONDITIONS = frozenset(
         "where",
         "where_pg",
         "terms",
+        "fill",
+        "filled",
         "namespaces_sql",
         "pg_namespaces",
         "admits",
@@ -103,9 +107,14 @@ def _text(node: ast.AST) -> str | None:
             for part in node.values
         )
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left, right = _text(node.left), _text(node.right)
+        left, right = _part(node.left), _part(node.right)
         return None if left is None or right is None else left + right
     return None
+
+
+def _part(node: ast.AST) -> str | None:
+    """`_text` of one side of a concatenation, a name standing for what it names."""
+    return "{" + node.id + "}" if isinstance(node, ast.Name) else _text(node)
 
 
 def _strings(node: ast.AST) -> Iterator[str]:
@@ -294,10 +303,35 @@ def analyse(modules: Iterable[Module], builders: Collection[str] = ()) -> dict[s
 
 
 def own_term(fn: Function, module: Module) -> bool:
-    """Whether a guarded function keeps a namespace term of its own on its tables."""
+    """Whether a guarded function keeps a namespace term of its own on its tables: in its
+    own strings, or in a module constant it names or that one of those names, however
+    deep."""
     texts = list(fn.texts)
-    texts += [module.constants[n] for n in fn.names if n in module.constants]
-    return fn.own_term or any(OWN_TERM.search(t) for t in texts)
+    todo = [n for n in fn.names if n in module.constants]
+    todo += [n for t in fn.texts for n in _FIELD.findall(t) if n in module.constants]
+    seen: set[str] = set()
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        text = module.constants[name]
+        texts.append(text)
+        todo += [n for n in _FIELD.findall(text) if n in module.constants]
+    return fn.own_term or any(_holds_term(t) for t in texts)
+
+
+def _holds_term(text: str) -> bool:
+    """Whether `text` holds a namespace term on a labelled read: a term counts unless the
+    nearest `FROM` or `JOIN` before it names a table without labels (a directory row read
+    beside the labelled ones) and the term names no alias."""
+    sources = [(m.start(), m[1]) for m in _SOURCE.finditer(text)]
+    for term in OWN_TERM.finditer(text):
+        before = [table for at, table in sources if at < term.start()]
+        unlabelled = bool(before) and before[-1] is not None and before[-1] not in TABLES
+        if text[term.start() - 1 : term.start()] == "." or not unlabelled:
+            return True
+    return False
 
 
 # A module that can read a table, name one, or guard a read: the others are not parsed.

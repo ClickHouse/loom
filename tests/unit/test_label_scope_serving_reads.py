@@ -109,22 +109,54 @@ async def test_a_brief_save_reads_the_newest_version_whatever_the_reader_sees(
     assert hiding == [(ORG, (NS,))]
 
 
-async def test_a_skill_listing_takes_the_condition_and_a_save_reads_every_act(
+def _act(name: str, seq: int, act: str, revision: int, *, hidden: bool = False) -> dict[str, Any]:
+    return {
+        "namespace": NS,
+        "name": name,
+        "seq": seq,
+        "act": act,
+        "revision": revision,
+        "content_sha256": f"h{revision}",
+        "reach_removed": [ENTRY] if hidden else [],
+        "label_set_id": 0,
+    }
+
+
+async def test_a_skill_an_act_of_which_is_hidden_reads_as_missing(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """Fails when a folded skill read tests the removals in its statement, or folds the
+    acts left after a hidden one: a hidden `delete` would bring back the revision it
+    voided, and a hidden newest `publish` the revision it replaced."""
+    acts = [
+        *(_act("voided", 1, "save", 1), _act("voided", 2, "publish", 1)),
+        _act("voided", 3, "delete", 1, hidden=True),
+        *(_act("replaced", 1, "save", 1), _act("replaced", 2, "publish", 1)),
+        *(_act("replaced", 3, "save", 2), _act("replaced", 4, "publish", 2, hidden=True)),
+        *(_act("plain", 1, "save", 1), _act("plain", 2, "publish", 1)),
+    ]
+    ch = RecordingCH().on("FROM loom.skills", acts)
+    listed = await skills.namespace_acts(ORG, [NS], ch=ch)
+    assert {r["name"] for r in listed} == {"plain"}
+    (statement,) = ch.calls
+    assert NAMES in statement.sql and "hasAny" not in statement.sql
+    one = RecordingCH().on("FROM loom.skills", [r for r in acts if r["name"] == "replaced"])
+    assert await skills.skill_acts(ORG, NS, "replaced", ch=one) == []
+    assert hiding == [(ORG, (NS,)), (ORG, (NS,))]
+
+
+async def test_a_skill_save_reads_every_act(
     hiding: list[tuple[str, tuple[str, ...]]],
 ) -> None:
     """Fails when a save numbers its act from the acts the caller may see: a hidden act
     would take the same number."""
     ch = RecordingCH(strict=False)
-    await skills.namespace_acts(ORG, [NS], ch=ch)
-    assert hiding == [(ORG, (NS,))]
     await skills.held_namespace_acts(ORG, NS, ch=ch)
     await skills.held_skill_acts(ORG, NS, "deploy", ch=ch)
-    listed, *held = ch.calls
-    assert TESTS in listed.sql
-    for statement in held:
+    for statement in ch.calls:
         assert "namespace = {ns:String}" in statement.sql
         assert "reach_removed" not in statement.sql
-    assert hiding == [(ORG, (NS,))]
+    assert hiding == []
 
 
 async def test_a_report_get_answers_a_hidden_report_as_missing(

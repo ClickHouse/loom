@@ -21,6 +21,7 @@ from dataclasses import replace
 from typing import Any
 
 from server.auth.context import OrgScopeFilter
+from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.core.naming import not_reserved_sql
 from server.core.tag_sql import TagFilter
@@ -3166,7 +3167,7 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
         )
     pairs = [("k1", "a" * 64), ("k2", "b" * 64)]
     await receipt_reads.readers_by_key(ORG, NS, pairs, since=_DT, ch=ch)
-    await rows_at_keys(ORG, "n2", ["k1", "k2"], ch=ch)
+    await rows_at_keys(ORG, "n2", ["k1", "k2"], label=LabelScope(targets=("n2",)), ch=ch)
     source_id = "00000000-0000-4000-8000-000000000001"
     await store.copies(ORG, "n2", "runbooks", NS, [source_id], listed=100, ch=ch)
 

@@ -158,10 +158,10 @@ async def blocks(
 
 
 async def _newest(
-    where: str, args: list[Any], scope: ReadFilters, limit: int
+    where: str, args: list[Any], scope: ReadFilters, limit: int, *, org: str, namespace: str
 ) -> list[dict[str, Any]]:
-    """Blocks matching `where` (`args` opening with the org and the namespace), newest
-    first, inside the read scope `scope`, those the request's label scope admits."""
+    """Blocks matching `where`, newest first, inside the read scope `scope`, those the
+    request's label scope of `namespace` admits."""
     where += pg_scope_and(scope, args)
     if pg.unstorable(args):
         return []  # no row holds what Postgres cannot store
@@ -171,7 +171,7 @@ async def _newest(
         f"WHERE {where} ORDER BY updated_at DESC, block_key LIMIT ${len(args)}",
         *args,
     )
-    return await _admitted(str(args[0]), str(args[1]), rows)
+    return await _admitted(org, namespace, rows)
 
 
 async def run_blocks(
@@ -179,7 +179,9 @@ async def run_blocks(
 ) -> list[dict[str, Any]]:
     """The run's blocks (`working_memory_by_run`), newest first."""
     where = "org = $1 AND namespace = $2 AND run_id = $3 AND run_id <> '-'"
-    return await _newest(where, [org, namespace, run_id], scope, limit)
+    return await _newest(
+        where, [org, namespace, run_id], scope, limit, org=org, namespace=namespace
+    )
 
 
 async def session_blocks(
@@ -202,7 +204,7 @@ async def session_blocks(
     if agent:
         args.append(agent)
         where += f" AND agent = ${len(args)}"
-    return await _newest(where, args, scope, limit)
+    return await _newest(where, args, scope, limit, org=org, namespace=namespace)
 
 
 # The copy's insert. Each block's label lists ride as one jsonb array per block: an array of

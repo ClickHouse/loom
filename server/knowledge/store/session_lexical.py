@@ -193,10 +193,10 @@ def where(
     if table is CONVERSATIONS:
         label = _label(f)
         names = label_scope.namespaces_sql(label, params)
-        keyed = label_scope.key_sql(label, params)
+        key = label_scope.key_sql(label, params)
     else:
         params["nss"] = list(f.namespaces)
-        names, keyed = "namespace IN {nss:Array(String)}", ""
+        names, key = "namespace IN {nss:Array(String)}", ""
     terms = [
         "org = {org:String}",
         names,
@@ -237,7 +237,7 @@ def where(
     # Under the Postgres authority a turn's user and saved state are its key's latest
     # version in the projection (`turn_saves`), read by the user's claims or the
     # namespaces' saves.
-    states = f"org = {{org:String}} AND {keyed}" if table is CONVERSATIONS and pg.enabled() else ""
+    states = f"org = {{org:String}} AND {key}" if table is CONVERSATIONS and pg.enabled() else ""
     for column, value in equalities.items():
         if value is not None:
             params[f"eq_{column}"] = value
@@ -513,7 +513,7 @@ def _conversation_turns(sessions: str, carried: str, names: str) -> str:
         FROM (
             SELECT namespace, thread_id, msg_id, cityHash64(content) AS h,
                    any(toString(role)) AS said, min(ts) AS first_ts,
-                   anyIf(content, {carried}) AS turn_text,
+                   anyIf(content, {carried} AND {names}) AS turn_text,
                    groupUniqArrayIf(writer, {carried} AND {live}) AS writers,
                    countIf({live}) > 0 AS live
             FROM loom.conversations
@@ -598,10 +598,10 @@ async def conversation_turn_numbers(
     ch = ch or _default_client()
     pairs = sorted({(ns, sid) for ns, sid, _ in keys})
     params: dict[str, Any] = {"org": org, "pairs": pairs, "keys": sorted(set(keys))}
-    names, keyed = await label_scope.terms(params, org=org, targets={ns for ns, _ in pairs})
+    names, key = await label_scope.terms(params, org=org, targets={ns for ns, _ in pairs})
     on_page = "(namespace, thread_id, msg_id) IN {keys:Array(Tuple(String, String, String))}"
     turns = _conversation_turns(
-        f"{keyed} AND (namespace, thread_id) IN {{pairs:Array(Tuple(String, String))}}",
+        f"{key} AND (namespace, thread_id) IN {{pairs:Array(Tuple(String, String))}}",
         on_page,
         names,
     )
@@ -651,17 +651,17 @@ async def session_source(
     read applies the whole label condition."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "sid": session_id}
-    keyed = label_scope.key_sql(await label_scope.scope(org, namespaces), params)
+    key = label_scope.key_sql(await label_scope.scope(org, namespaces), params)
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT namespace, 'conversation' AS source
         FROM loom.conversations
-        WHERE org = {{org:String}} AND {keyed}
+        WHERE org = {{org:String}} AND {key}
           AND thread_id = {{sid:String}}
         UNION ALL
         SELECT DISTINCT namespace, 'evidence' AS source
         FROM loom.memory_evidence
-        WHERE org = {{org:String}} AND {keyed}
+        WHERE org = {{org:String}} AND {key}
           AND session_id = {{sid:String}}
           AND source_type = 'message' AND role IN ('user', 'assistant')
         """,
@@ -705,8 +705,8 @@ async def conversation_window(
     text: the turns are picked by number after the numbering, and only those are sent."""
     ch = ch or _default_client()
     params = _window_params(org, session_id, numbers, writers)
-    names, keyed = await label_scope.terms(params, org=org, targets=[namespace])
-    turns = _conversation_turns(f"{keyed} AND thread_id = {{sid:String}}", "true", names)
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    turns = _conversation_turns(f"{key} AND thread_id = {{sid:String}}", "true", names)
     mine = "" if writers is None else "AND hasAny(writers, {writer_list:Array(String)})"
     return await ch.query_all(
         f"""

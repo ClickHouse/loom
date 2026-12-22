@@ -74,13 +74,12 @@ _IDENT_JOIN = (
 # `memory_key IN` is a secondary-key filter inside the namespace. Every check that reads
 # loom.memory or loom.memory_embeddings carries it.
 _KEYS = "(empty({keys:Array(String)}) OR memory_key IN {keys:Array(String)})"
-# Where a check names its namespaces: the whole label condition of the request (`_LABEL`)
-# where versions are resolved, the names alone (`_LABEL_KEYS`) before an argMax that tests
-# the condition in its HAVING. `_validate` renders both into each statement.
-_LABEL = "{label}"
-_LABEL_KEYS = "{label_keys}"
+# Where a check names its namespaces: the whole label condition of the request
+# (`/*names*/`) where versions are resolved, the names alone (`/*key*/`) before an argMax
+# that tests the condition in its HAVING. `_validate` fills both into each statement
+# (`label_scope.fill`).
 _LIVE = (
-    f"FROM loom.memory FINAL WHERE org = {{org:String}} AND {_LABEL} "
+    f"FROM loom.memory FINAL WHERE org = {{org:String}} AND /*names*/ "
     f"AND tombstoned_at IS NULL AND {_KEYS}"
 )
 
@@ -109,7 +108,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         FROM (SELECT {_IDENT}, memory_id, arraySort(entities) AS ents {_LIVE}) AS a
         INNER JOIN (SELECT {_IDENT}, arraySort(entities) AS ents
                     FROM loom.memory_embeddings FINAL
-                    WHERE org = {{org:String}} AND {_LABEL}
+                    WHERE org = {{org:String}} AND /*names*/
                       AND tombstoned_at IS NULL AND {_KEYS}) AS b
           ON {_IDENT_JOIN}
         WHERE a.ents != b.ents
@@ -130,17 +129,17 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
             SELECT {_IDENT}, argMax(status, version) AS ms,
                    argMax(memory_id, version) AS mid, {label_scope.NEWEST_LABEL}
             FROM loom.memory
-            WHERE org = {{org:String}} AND {_LABEL_KEYS} AND tombstoned_at IS NULL
+            WHERE org = {{org:String}} AND /*key*/ AND tombstoned_at IS NULL
               AND {_KEYS}
             GROUP BY {_IDENT}
-            HAVING {_LABEL}),
+            HAVING /*names*/),
         e AS (
             SELECT {_IDENT}, argMax(status, version) AS es, {label_scope.NEWEST_LABEL}
             FROM loom.memory_embeddings
-            WHERE org = {{org:String}} AND {_LABEL_KEYS} AND tombstoned_at IS NULL
+            WHERE org = {{org:String}} AND /*key*/ AND tombstoned_at IS NULL
               AND {_KEYS}
             GROUP BY {_IDENT}
-            HAVING {_LABEL})
+            HAVING /*names*/)
         SELECT count() OVER () AS total, m.memory_key AS memory_key,
                toString(m.mid) AS memory_id, m.session_id AS session_id, m.ms AS memory_status,
                e.es AS embedding_status
@@ -159,7 +158,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         SELECT count() OVER () AS total, a.memory_key AS memory_key,
                a.created_at AS created_at
         FROM (SELECT {_IDENT}, created_at FROM loom.memory_embeddings FINAL
-              WHERE org = {{org:String}} AND {_LABEL}
+              WHERE org = {{org:String}} AND /*names*/
                 AND tombstoned_at IS NULL AND embedding_dim > 0 AND {_KEYS}) AS a
         LEFT ANTI JOIN (SELECT {_IDENT} {_LIVE}) AS b
           ON {_IDENT_JOIN}
@@ -181,7 +180,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
               AND sensitivity != 'high'
               AND created_at < now() - INTERVAL {{grace:UInt32}} SECOND) AS a
         LEFT ANTI JOIN (SELECT {_IDENT} FROM loom.memory_embeddings FINAL
-                        WHERE org = {{org:String}} AND {_LABEL}
+                        WHERE org = {{org:String}} AND /*names*/
                           AND tombstoned_at IS NULL AND embedding_dim > 0 AND {_KEYS}) AS b
           ON {_IDENT_JOIN}
         ORDER BY age_seconds DESC
@@ -748,10 +747,10 @@ async def _validate(input: NamespaceValidateInput, rules: RuleLog) -> NamespaceV
         )
 
     # The checks over the memory tables read what the request's label scope admits.
-    names, keyed = await label_scope.terms(params, org=input.org, targets=[input.namespace])
+    label = await label_scope.scope(input.org, [input.namespace])
     # CH client is per-call; checks run sequentially like namespace.summary.
     for name, (severity, detail, sql) in _CHECKS.items():
-        sql = sql.replace(_LABEL_KEYS, keyed).replace(_LABEL, names)
+        sql = label_scope.fill(sql, label, params)
         await run(name, severity, detail, functools.partial(ch.query_all, sql, params=params))
     await run("code_links_stale", *_CODE_LINKS_STALE, functools.partial(_code_links_stale, params))
     # Named in `skipped`, not counted as zero, where no ref can mark: a report of nothing

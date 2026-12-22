@@ -263,6 +263,8 @@ async def locate_pending(
 # after it was located) answers the present time, so every run so far is set aside: a
 # run that started after that version's write may have relied on its text. No value
 # column and no FINAL: a version an unmerged part repeats moves no minimum and no maximum.
+# The rows are ones the listing already located under the label condition, and the floor
+# is a fact of each one's whole history: the versions are read by the namespace's names.
 _TEXT_FLOORS_SQL = """
     WITH {idents:Array(Tuple(String, String, String, String, String))} AS idents
     SELECT memory_key,
@@ -279,7 +281,7 @@ _TEXT_FLOORS_SQL = """
                    (agent, user_id, session_id, memory_key,
                     toStringCutToZero(content_sha256)) IN idents AS current
             FROM loom.memory_versions
-            WHERE org = {org:String} AND namespace = {ns:String}
+            WHERE org = {org:String} AND /*key*/
               AND (agent, user_id, session_id, memory_key)
                   IN arrayMap(i -> (i.1, i.2, i.3, i.4), idents)
         )
@@ -301,9 +303,9 @@ async def text_floors(
     the present time: no run so far is known to have relied on its text. The identities
     are bound a slice at a time, each in one slice, which answers its whole history;
     none, no statement."""
-    rows = await query_all_sliced(
-        ch, _TEXT_FLOORS_SQL, {"org": org, "ns": namespace, "idents": identities}, "idents"
-    )
+    params: dict[str, Any] = {"org": org, "idents": identities}
+    sql = await label_scope.filled(_TEXT_FLOORS_SQL, params, org=org, targets=[namespace])
+    rows = await query_all_sliced(ch, sql, params, "idents")
     return [(str(r["memory_key"]), int(r["floor"])) for r in rows]
 
 

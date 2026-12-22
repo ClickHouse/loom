@@ -268,10 +268,10 @@ class ProfileReads:
     async def credited_keys(self) -> dict[str, int]:
         """The keys the agent's runs said they relied on (`agent_runs.memories_used`):
         how many, how many chunk ids, how many no live row answers."""
-        names, keyed = await label_scope.terms(self.params, org=self.org, targets=[self.namespace])
+        names, key = await label_scope.terms(self.params, org=self.org, targets=[self.namespace])
         r = await self._one(
             f"""
-            WITH credited AS ({_credited_keys(keyed)})
+            WITH credited AS ({_credited_keys(key)})
             SELECT count() AS credited_keys,
                    countIf(startsWith(k, 'chunk:')) AS credited_chunk_keys,
                    countIf(NOT startsWith(k, 'chunk:') AND k NOT IN (
@@ -414,8 +414,10 @@ class ProfileReads:
 
     async def live_documents(self) -> int:
         names = await label_scope.where(self.params, org=self.org, targets=[self.namespace])
+        # FINAL: the condition applies to each document's newest version, so a hidden one
+        # never lets an older version count.
         r = await self._one(
-            "SELECT count() AS n FROM loom.documents "
+            "SELECT count() AS n FROM loom.documents FINAL "
             f"WHERE org = {{org:String}} AND {names} AND superseded_at IS NULL"
         )
         return int(r.get("n") or 0)
@@ -640,7 +642,7 @@ async def indexed_writes(
     }
     # The vectors take the whole condition after FINAL; the memory rows read for when each
     # key was first created are every version of it, by the names alone.
-    names, keyed = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
     (row,) = await ch.query_all(
         f"""
         SELECT uniqExact(user_id, session_id, memory_key) AS n
@@ -649,7 +651,7 @@ async def indexed_writes(
           AND tombstoned_at IS NULL
           AND (user_id, session_id, memory_key) IN (
               SELECT user_id, session_id, memory_key FROM loom.memory
-              WHERE org = {{org:String}} AND {keyed} AND agent = {{agent:String}}
+              WHERE org = {{org:String}} AND {key} AND agent = {{agent:String}}
                 AND created_at >= now() - INTERVAL {{win:UInt32}} SECOND
           )
           AND embedding_model = {{model:String}} AND embedding_dim > 0
@@ -680,18 +682,18 @@ async def reported_keys(
         "win": int(window_seconds),
         "inspectors": list(INSPECTOR_CONSUMERS),
     }
-    names, keyed = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
     (row,) = await ch.query_all(
         f"""
         SELECT uniqExact(k) AS n FROM (
-            SELECT k FROM ({_credited_keys(keyed)}) WHERE NOT startsWith(k, 'chunk:')
+            SELECT k FROM ({_credited_keys(key)}) WHERE NOT startsWith(k, 'chunk:')
             UNION ALL
             -- A memory key never changes across its versions, so any version answers; each
             -- is judged by its own label columns.
             SELECT memory_key AS k FROM loom.memory
             WHERE org = {{org:String}} AND {names} AND memory_id IN (
                 SELECT toUUIDOrZero(args['memory_id']) FROM {MASKED_EVENTS}
-                WHERE org = {{org:String}} AND {keyed} AND agent = {{agent:String}}
+                WHERE org = {{org:String}} AND {key} AND agent = {{agent:String}}
                   AND {_WIN} AND {_COUNTED_CALL}
                   AND success AND operation = 'memory.outcome'
                   AND args['out_recorded'] = 'true' AND args['outcome'] IN ('used', 'positive')

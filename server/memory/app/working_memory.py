@@ -84,9 +84,14 @@ def _identity_where(names: str, alias: str = "") -> str:
 
 
 def _params(input: Any) -> dict[str, Any]:
+    """`_scope_where`'s values."""
+    return {**_identity_params(input), "ns": input.namespace}
+
+
+def _identity_params(input: Any) -> dict[str, Any]:
+    """`_identity_where`'s values but the namespace's, which its `names` binds."""
     return {
         "org": input.org,
-        "ns": input.namespace,
         "agent": input.agent,
         "uid": input.user_id,
         "sid": input.session_id,
@@ -379,8 +384,7 @@ async def _render_rows(input: WorkingMemoryRenderInput) -> list[dict[str, Any]]:
         return await pg_working_memory.blocks(
             _row_identity(input), input.block_keys, int(input.limit)
         )
-    params = _params(input)
-    del params["ns"]
+    params = _identity_params(input)
     names = await label_scope.where(params, org=input.org, targets=[input.namespace])
     where = [_identity_where(names), "tombstoned_at IS NULL"]
     if input.block_keys:

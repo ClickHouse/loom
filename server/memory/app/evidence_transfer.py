@@ -140,7 +140,7 @@ async def handle_memory_export_evidence(
     params: dict[str, Any] = {"org": input.org, "lim": int(input.limit) + 1}
     # The chunks an export serves take the request's label condition (after FINAL); the
     # digests, which hold no label column, the namespace's names alone.
-    names, keyed = await label_scope.terms(params, org=input.org, targets=[input.namespace])
+    names, key = await label_scope.terms(params, org=input.org, targets=[input.namespace])
     where = ["org = {org:String}", "tombstoned_at IS NULL"]
     if named(input.session_id):
         where.append("session_id = {sid:String}")
@@ -153,7 +153,7 @@ async def handle_memory_export_evidence(
             ch,
             org=input.org,
             namespace=input.namespace,
-            where=" AND ".join([keyed, *where]),
+            where=" AND ".join([key, *where]),
             params=params,
             limit=input.limit,
             order="session",

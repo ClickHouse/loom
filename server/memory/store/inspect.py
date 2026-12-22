@@ -210,20 +210,24 @@ def excerpt(preview: str, cut: bool) -> str:
 async def version_counts(
     org: str, namespace: str, memory_ids: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, int]:
-    """memory_id -> the versions the history holds for it (a row not yet merged away
-    is counted once)."""
+    """memory_id -> the versions the history holds for it that the request may read, as
+    `memory.history` lists them (a row not yet merged away is counted once)."""
     if not memory_ids:
         return {}
-    rows = await (ch or _default_client()).query_all(
+    params: dict[str, Any] = {"org": org, "ids": list(memory_ids)}
+    sql = await label_scope.filled(
         """
         SELECT toString(memory_id) AS id, uniqExact(version) AS versions
         FROM loom.memory_versions
-        WHERE org = {org:String} AND namespace = {ns:String}
+        WHERE org = {org:String} AND /*names*/
           AND memory_id IN {ids:Array(UUID)}
         GROUP BY memory_id
         """,
-        params={"org": org, "ns": namespace, "ids": list(memory_ids)},
+        params,
+        org=org,
+        targets=[namespace],
     )
+    rows = await (ch or _default_client()).query_all(sql, params=params)
     return {str(r["id"]): int(r["versions"]) for r in rows}
 
 

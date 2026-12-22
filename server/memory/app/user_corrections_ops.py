@@ -22,6 +22,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import LoomServerError, wire_code
 from server.core.hashing import served_content_sha256
 from server.core.instances import every_live_replica_at
+from server.core.label_scope import LabelScope
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.memory.api.models_admin import UserCorrectionRate, UserCorrectionWeek
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput, MemoryUpdateInput
@@ -531,7 +532,9 @@ async def _write_team(
     dates = ", ".join(s.at.isoformat() for s in offer.sessions)
     value = f"{offer.instruction} (the user corrected this in {offer.n} sessions: {dates})"
     async with pg_validation.published_reads(input.org, [input.namespace]):
-        rows = await reads.rows_at_keys(input.org, input.namespace, [key])
+        rows = await reads.rows_at_keys(
+            input.org, input.namespace, [key], label=LabelScope(targets=(input.namespace,))
+        )
     held = [r for r in rows if r["tombstoned_at"] is None]
     if any(r["content_sha256"] != served_content_sha256(value) for r in held) or (
         held and held[0]["status"] not in _RETRIED

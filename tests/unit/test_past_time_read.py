@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.core.label_scope import LabelScope
 from server.core.past_time import Instants, bound_time, record_bound_ns
 from server.memory.app import past_time
 from server.memory.store.history import HistoryVersion
@@ -2192,6 +2193,7 @@ def test_the_reduction_binds_every_value_and_tests_filters_on_the_head_then() ->
         query,
         1_000,
         scope=WHOLE_NAMESPACE,
+        label=LabelScope(targets=("n's",)),
         after=("a'", "u'", "s'", "k'"),
         limit=11,
         since_s=1_700_000_000,

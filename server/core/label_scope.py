@@ -393,6 +393,29 @@ def _key_width(target: str) -> tuple[int]:
     return (ch_params.rendered_width(target) + ch_params.rendered_width(naming.shadow_of(target)),)
 
 
+# A place in a statement for `scope`'s condition (`fill`): `/*names*/` for the whole
+# condition and `/*key*/` for the names alone, each optionally over an alias (`/*names:m*/`).
+_PLACE: Final = re.compile(r"/\*(names|key)(?::(\w+))?\*/")
+
+
+def fill(sql: str, scope: LabelScope, params: dict[str, Any]) -> str:
+    """`sql` with `scope`'s condition in each of its places, every value bound in `params`:
+    the whole condition (`namespaces_sql`) at `/*names*/`, where versions are resolved (the
+    `WHERE` after `FINAL`, the outer level or `HAVING` of an `argMax` read, each row of an
+    append-only table), and the names alone (`key_sql`) at `/*key*/`, before that or on a
+    table that holds no label column. `/*names:m*/` and `/*key:m*/` render over the alias
+    `m`."""
+    rendered: dict[str, str] = {}
+
+    def term(place: re.Match[str]) -> str:
+        if place[0] not in rendered:
+            render = namespaces_sql if place[1] == "names" else key_sql
+            rendered[place[0]] = render(scope, params, alias=place[2] or "")
+        return rendered[place[0]]
+
+    return _PLACE.sub(term, sql)
+
+
 def pg_namespaces(
     scope: LabelScope,
     bind: Callable[[Any], str],
@@ -556,15 +579,23 @@ async def terms(
     column: str = "namespace",
     alias: str = "",
 ) -> tuple[str, str]:
-    """`namespaces_sql` and `key_sql` of the current request's `scope(org, targets)`: the
-    whole condition, for the labelled rows a statement reads, and the names alone, for a
-    table beside them that holds no label column (a ledger, a projection, a link table)
-    or a step before version resolution."""
+    """`names` and `key` of the current request's `scope(org, targets)`, as `fill` renders
+    them: the whole condition (`namespaces_sql`), for the labelled rows a statement reads
+    where versions are resolved, and the names alone (`key_sql`), for a step before version
+    resolution or a table beside them that holds no label column (a ledger, a projection,
+    a link table)."""
     current = await scope(org, targets)
     return (
         namespaces_sql(current, params, column=column, alias=alias),
         key_sql(current, params, column=column, alias=alias),
     )
+
+
+async def filled(
+    sql: str, params: dict[str, Any], *, org: str, targets: Iterable[str] | None
+) -> str:
+    """`fill` of the current request's `scope(org, targets)`."""
+    return fill(sql, await scope(org, targets), params)
 
 
 async def where_pg(

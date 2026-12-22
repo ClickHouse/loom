@@ -203,30 +203,27 @@ def _predicate_terms(input: Any, params: dict[str, Any]) -> list[_Term]:
     return terms
 
 
-# The namespace names alone (`key_sql`), which prune the history before a record's row
-# at the bound is chosen, and the whole label condition (`namespaces_sql`) on that row:
-# `_build_record_query_at` puts the request's own in their places.
-_LABEL_KEYS = "{label_keys}"
-_LABEL_NAMES = "{label_names}"
-_FIELD_KEYS = "{field_keys}"
+# The namespace names alone (`/*key*/`) prune the history before a record's row at the
+# bound is chosen, and the whole label condition (`/*names*/`) applies to that row:
+# `_build_record_query_at` fills in the request's own (`label_scope.fill`).
 
 # Each record of a schema as it stood at the record bound `k`: `s` is its newest row at
 # or below the bound. The columns go through a tuple because `argMax` skips a null
 # argument, which would take `valid_to` from an older row than `status`. A record
 # first written above the bound is not counted.
-_AS_OF_SOURCE = f"""
+_AS_OF_SOURCE = """
     SELECT namespace, memory_key, record_id,
            argMaxIf(tuple(memory_id, record_json, status, valid_at, valid_to, tombstoned_at,
                           created_at, version, user_id, reach_removed, label_set_id),
-                    version, version <= {{k:UInt64}}) AS s,
+                    version, version <= {k:UInt64}) AS s,
            argMax(cityHash64(record_json), version) AS latest_hash,
            min(version) AS first_version,
-           minIf(version, version > {{k:UInt64}}) AS next_version,
+           minIf(version, version > {k:UInt64}) AS next_version,
            argMax(tombstoned_at IS NOT NULL, version) AS retired_now
     FROM loom.memory_record_versions FINAL
-    WHERE org = {{org:String}} AND {_LABEL_KEYS} AND schema_name = {{schema:String}}
+    WHERE org = {org:String} AND /*key*/ AND schema_name = {schema:String}
     GROUP BY namespace, memory_key, record_id
-    HAVING first_version <= {{k:UInt64}}"""
+    HAVING first_version <= {k:UInt64}"""
 
 # The label condition applies to the row at the bound: a hidden one is absent.
 _AT_K = f"""
@@ -235,7 +232,7 @@ _AT_K = f"""
            s.7 AS created_at, s.8 AS version, s.9 AS user_id, s.10 AS reach_removed,
            s.11 AS label_set_id, latest_hash, first_version, next_version, retired_now
     FROM ({_AS_OF_SOURCE})
-    WHERE {_LABEL_NAMES}"""
+    WHERE /*names*/"""
 
 # The record that applied at the world time `as_of`, one a logical key: among the records
 # counted at the bound that had started by then, the one first written last. A record
@@ -261,10 +258,10 @@ _SERVED_AS_OF = (
 # latest, which hold the served row's values while its JSON is the record's latest. A
 # record whose JSON a rewrite changed after the bound is judged by the JSON it served
 # (`_json_terms`): the field rows it had then are gone.
-_FIELDS_PASS = f"""r.record_id IN (
+_FIELDS_PASS = """r.record_id IN (
         SELECT f.record_id FROM loom.memory_record_fields AS f FINAL
-        WHERE f.org = {{org:String}} AND {_FIELD_KEYS}
-          AND f.schema_name = {{schema:String}}
+        WHERE f.org = {org:String} AND /*key:f*/
+          AND f.schema_name = {schema:String}
         GROUP BY f.record_id
         HAVING """
 
@@ -311,12 +308,7 @@ def _build_record_query_at(
         "ORDER BY r.version DESC, r.record_id "
         "LIMIT {lim:UInt32}"
     )
-    sql = (
-        sql.replace(_LABEL_KEYS, label_scope.key_sql(label, params))
-        .replace(_FIELD_KEYS, label_scope.key_sql(label, params, alias="f"))
-        .replace(_LABEL_NAMES, label_scope.namespaces_sql(label, params))
-    )
-    return sql, params
+    return label_scope.fill(sql, label, params), params
 
 
 async def record_history_start(

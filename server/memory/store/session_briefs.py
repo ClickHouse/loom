@@ -447,9 +447,9 @@ def _listing_sql(
     *,
     namespace: str,
     names: str,
-    keyed: str,
+    key: str,
 ) -> str:
-    """Phase 1 of the list: the newest version of each brief, small columns only. `keyed`,
+    """Phase 1 of the list: the newest version of each brief, small columns only. `key`,
     the namespace names alone, prunes the inner read; `names`, the whole label condition
     over `h`, applies to each brief's newest version. The joined revisions and marks hold
     no label column: they read `namespace` by its name."""
@@ -476,7 +476,7 @@ def _listing_sql(
                    goal, author, actor, brief_chars, created_at, updated_at,
                    tombstoned_at, namespace, reach_removed, label_set_id{sessions}
             FROM {TABLE}
-            WHERE org = {{org:String}} AND {keyed} {ranges}
+            WHERE org = {{org:String}} AND {key} {ranges}
             ORDER BY brief_key, version DESC
             LIMIT 1 BY namespace, brief_key
         ) AS h{joins}
@@ -501,7 +501,7 @@ async def listing(
         params,
         namespace=namespace,
         names=label_scope.namespaces_sql(label, params, alias="h"),
-        keyed=label_scope.key_sql(label, params),
+        key=label_scope.key_sql(label, params),
     )
     with own_write_reads():
         rows = await ch.query_all(sql, params=params)

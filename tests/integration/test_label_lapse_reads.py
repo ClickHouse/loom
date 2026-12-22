@@ -12,12 +12,16 @@ entry, read the plain namespace filter; no reader holds an entry that names an e
 namespace, and an org whose removal entries cannot all be read hides every row that
 carries one, from every reader (docs/architecture/labels.md). A document set of
 `insights.query` holds the document for the reader who holds the removed namespace alone.
+The reads of a conversation turn, a record, a session brief, a skill, a report, a
+working-memory block and a namespace snapshot leave such a row out too, and their
+statements over the labelled table test `reach_removed`.
 
 Seeds the label columns and the removal entries straight to the store: no op writes them
 yet. A server process adopts the entries within one grant cache TTL. Skips without
 LOOM_BASE_URL and LOOM_CH_HOST. The ClickHouse cases skip under the Postgres authority,
-whose heads their seed does not reach; the Postgres case seeds the head in
-`loom.memory_current` and runs only under that authority.
+whose heads their seed does not reach; the Postgres cases seed the memory head in
+`loom.memory_current` and the block in `loom.working_memory`, and run only under that
+authority.
 """
 
 from __future__ import annotations
@@ -27,6 +31,8 @@ import os
 import re
 import time
 import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 import asyncpg
@@ -36,6 +42,7 @@ import pytest
 from tests.integration._eventually import wait_until
 from tests.integration._op_timing import Statement, statements_by_call
 from tests.integration._resources import past_rate_limit_sync, unique_org
+from tests.integration._skills import folder
 from tests.integration.test_copy_rules_stored import ok, post
 
 # One grant cache TTL (`grant_cache_ttl_seconds`) and a read.
@@ -819,6 +826,11 @@ _PG_ENTRY = (
     " jsonb_build_array($4::text)) WHERE org = $1 AND namespace = $2 AND memory_key = $3"
 )
 
+_PG_BLOCK = (
+    "UPDATE loom.working_memory SET reach_removed = ARRAY[$3::text]"
+    " WHERE org = $1 AND namespace = $2"
+)
+
 
 async def _pg(dsn: str, *statements: tuple[str, tuple[Any, ...]]) -> None:
     """Run each (statement, arguments) on the authority's Postgres, in order."""
@@ -828,6 +840,257 @@ async def _pg(dsn: str, *statements: tuple[str, tuple[Any, ...]]) -> None:
             await conn.execute(sql, *args)
     finally:
         await conn.close()
+
+
+_THREAD = "plan-review"
+_BRIEF = "work/plan"
+_SKILL = "plan-goals"
+_SCHEMA = {
+    "name": "plan_owner",
+    "fields": [{"name": "owner", "type": "string", "required": True}],
+    "created_by": "label-lapse-test",
+}
+
+
+def _versioned(table: str) -> Callable[[Any, str, str, str], None]:
+    """A seed of a newer version of each of the namespace's rows of `table`, carrying the
+    entry."""
+
+    def seed(ch_client: Any, org: str, target: str, entry: str) -> None:
+        ch_client.command(
+            f"INSERT INTO {table} SELECT * REPLACE (version + 1 AS version,"
+            f" [{{entry:String}}] AS reach_removed) FROM {table} FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String}",
+            parameters={"org": org, "ns": target, "entry": entry},
+        )
+
+    return seed
+
+
+def _rewritten(table: str) -> Callable[[Any, str, str, str], None]:
+    """A seed of the entry on each of the namespace's rows of the append-only `table`."""
+
+    def seed(ch_client: Any, org: str, target: str, entry: str) -> None:
+        ch_client.command(
+            f"ALTER TABLE {table} UPDATE reach_removed = [{{entry:String}}]"
+            " WHERE org = {org:String} AND namespace = {ns:String} SETTINGS mutations_sync = 2",
+            parameters={"org": org, "ns": target, "entry": entry},
+        )
+
+    return seed
+
+
+def _write_record(base: str, token: str, org: str, target: str) -> None:
+    ok(base, token, "memory_schema.register", {"org": org, "namespace": target, **_SCHEMA})
+    ok(
+        base,
+        token,
+        "memory.record.write",
+        {
+            "org": org,
+            "namespace": target,
+            "agent": "bot",
+            "user_id": "u1",
+            "schema_name": _SCHEMA["name"],
+            "memory_key": _KEY,
+            "fields": {"owner": {"value": "ana"}},
+        },
+    )
+
+
+@dataclass(frozen=True)
+class _Plane:
+    """One labelled table: a write of its row, a seed of the entry on that row, and the read
+    op that serves it. `tested` says a statement of the read tests the removals; a read
+    that names the rows by the names alone applies the condition to the rows it fetched."""
+
+    table: str
+    write: Callable[[str, str, str, str], object]  # (base, token, org, namespace)
+    seed: Callable[[Any, str, str, str], None]  # (ch_client, org, namespace, entry)
+    op: str
+    body: dict[str, Any]  # the read's fields beside `org` and `namespace`
+    served: Callable[[dict[str, Any]], bool]
+    role: str = "viewer"
+    tested: bool = True
+
+
+_PLANES = {
+    "conversation": _Plane(
+        "loom.conversations",
+        lambda base, token, org, ns: ok(
+            base,
+            token,
+            "conversation.append",
+            {
+                "org": org,
+                "namespace": ns,
+                "agent": "bot",
+                "thread_id": _THREAD,
+                "role": "user",
+                "content": _TEXT,
+            },
+        ),
+        _rewritten("loom.conversations"),
+        "conversation.get",
+        {"agent": "bot", "thread_id": _THREAD, "include_messages": True},
+        lambda out: any(m["content"] == _TEXT for m in out.get("messages", [])),
+    ),
+    "record": _Plane(
+        "loom.memory_records",
+        _write_record,
+        _versioned("loom.memory_records"),
+        "memory.record.query",
+        {"schema_name": _SCHEMA["name"]},
+        lambda out: bool(out["rows"]),
+    ),
+    "brief": _Plane(
+        "loom.session_briefs",
+        lambda base, token, org, ns: ok(
+            base,
+            token,
+            "session.brief_save",
+            {
+                "org": org,
+                "namespace": ns,
+                "agent": "bot",
+                "brief_key": _BRIEF,
+                "trigger": "manual",
+                "sections": {"goal": _TEXT},
+            },
+        ),
+        _versioned("loom.session_briefs"),
+        "session.brief_list",
+        {"agent": "bot", "state": "any"},
+        lambda out: any(b["brief_key"] == _BRIEF for b in out["briefs"]),
+    ),
+    "skill": _Plane(
+        "loom.skills",
+        lambda base, token, org, ns: ok(
+            base,
+            token,
+            "skill.save",
+            {"org": org, "namespace": ns, "files": folder(_SKILL, description=_TEXT)},
+        ),
+        _rewritten("loom.skills"),
+        "skill.list",
+        {"namespace_scope": "this", "kind": "team", "state": "all"},
+        lambda out: any(s["name"] == _SKILL for s in out["skills"]),
+        # The acts are read by the names alone: a skill one act of which is hidden is
+        # left out whole.
+        tested=False,
+    ),
+    "report": _Plane(
+        "loom.knowledge_reports",
+        lambda base, token, org, ns: ok(
+            base,
+            token,
+            "knowledge.reports.submit",
+            {
+                "org": org,
+                "namespace": ns,
+                "agent": "bot",
+                "kind": "missing",
+                "problem": "The quarterly plan names no owner.",
+            },
+        ),
+        _versioned("loom.knowledge_reports"),
+        "knowledge.reports.list",
+        {},
+        lambda out: bool(out["reports"]),
+    ),
+    "working_memory": _Plane(
+        "loom.working_memory",
+        lambda base, token, org, ns: ok(
+            base,
+            token,
+            "working_memory.set",
+            {"org": org, "namespace": ns, "agent": "bot", "content": _TEXT},
+        ),
+        _versioned("loom.working_memory"),
+        "working_memory.render",
+        {"agent": "bot"},
+        lambda out: out["block_count"] > 0,
+    ),
+    "snapshot": _Plane(
+        "loom.memory",
+        lambda base, token, org, ns: _set(base, token, org, ns, _KEY),
+        _versioned("loom.memory"),
+        "namespace.snapshot",
+        {},
+        lambda out: any(m["memory_key"] == _KEY for m in out["memories"]),
+        role="admin",
+    ),
+}
+
+
+def _carried(
+    ch_client: Any, calls: dict[str, httpx.Response], tables: frozenset[str]
+) -> dict[str, list[bool]]:
+    """Per op, whether each of its statements over `tables` tests the removals."""
+    out: dict[str, list[bool]] = {}
+    for op, r in calls.items():
+        rid = r.headers["X-Request-Id"]
+        stmts = statements_by_call(ch_client, op, [rid])[rid]
+        out[op] = [_removals_tested(s) for s in stmts if s.kind == "Select" and tables & s.tables]
+    return out
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("plane", sorted(_PLANES))
+def test_a_lapsed_removal_hides_the_row_of_each_labelled_table(
+    plane: str, control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """The read leaves the row out for a reader who does not hold the removed namespace, and
+    one of its statements over the table tests the removals (`tested`); a reader who holds
+    it reads the row under the plain filter."""
+    _skip_under_postgres(control_plane_url)
+    p = _PLANES[plane]
+    org, tag = unique_org(f"label-lapse-{plane}"), uuid.uuid4().hex[:6]
+    target, removed = f"t-{tag}", f"r-{tag}"
+    p.write(
+        control_plane_url,
+        mint_test_token(org=org, namespaces=[target], roles=["admin"]),
+        org,
+        target,
+    )
+    lacking = mint_test_token(org=org, namespaces=[target], roles=[p.role])
+    holding = mint_test_token(org=org, namespaces=[target, removed], roles=[p.role])
+
+    def read(token: str) -> dict[str, httpx.Response]:
+        r = post(control_plane_url, token, p.op, {"org": org, "namespace": target, **p.body})
+        assert r.status_code == 200, r.text[:300]
+        return {p.op: r}
+
+    def served(token: str) -> bool:
+        return p.served(read(token)[p.op].json())
+
+    wait_until(lambda: served(lacking), max_wait=30.0, description=f"the {plane} row served")
+    p.seed(ch_client, org, target, _ENTRY.format(removed=removed))
+    _removals(ch_client, org, target, removed)
+    wait_until(
+        lambda: not served(lacking), max_wait=_ADOPTED_S, description=f"the lapsed {plane} hidden"
+    )
+    carried = _carried(ch_client, read(lacking), frozenset({p.table}))[p.op]
+    assert any(carried) is p.tested, (plane, carried)
+
+    calls = read(holding)
+    assert p.served(calls[p.op].json()), plane
+    carried = _carried(ch_client, calls, frozenset({p.table}))[p.op]
+    assert not any(carried), (plane, carried)
+
+
+def _postgres_dsn(base: str) -> str:
+    """The Postgres a case seeds the authority's rows in; skips under the ClickHouse
+    authority, or with no LOOM_PG_DSN."""
+    with httpx.Client(base_url=base, timeout=30.0) as c:
+        health = c.get("/v1/health")
+    assert health.status_code == 200, health.text
+    if health.json()["storage_authority"] != "postgres":
+        pytest.skip("the authority's heads are Postgres rows only under that authority")
+    dsn = os.environ.get("LOOM_PG_DSN")
+    if not dsn:
+        pytest.skip("LOOM_PG_DSN names no Postgres to seed the head in")
+    return dsn
 
 
 @pytest.mark.slow
@@ -840,14 +1103,7 @@ def test_a_lapsed_removal_hides_the_authoritys_head_from_its_keyed_and_id_reads(
     the entry. A reader who holds the removed namespace reads the head, and so does a
     reader of an org with no removal entry. An unread summary hides the head from the
     reader who holds the entry too."""
-    with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
-        health = c.get("/v1/health")
-    assert health.status_code == 200, health.text
-    if health.json()["storage_authority"] != "postgres":
-        pytest.skip("the authority's heads are Postgres rows only under that authority")
-    dsn = os.environ.get("LOOM_PG_DSN")
-    if not dsn:
-        pytest.skip("LOOM_PG_DSN names no Postgres to seed the head in")
+    dsn = _postgres_dsn(control_plane_url)
     org, tag = unique_org("label-lapse-pg"), uuid.uuid4().hex[:6]
     target, removed = f"t-{tag}", f"r-{tag}"
     other, erased = f"o-{tag}", f"e-{tag}"
@@ -904,3 +1160,29 @@ def test_a_lapsed_removal_hides_the_authoritys_head_from_its_keyed_and_id_reads(
         description="the summary unread",
     )
     assert _finds(_keyed_calls(control_plane_url, holding, org, target, ids[_KEY])) == set()
+
+
+@pytest.mark.slow
+def test_a_lapsed_removal_hides_the_authoritys_working_memory_block(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Under the Postgres authority a block holds the label columns as columns, and a get
+    applies the condition to the block it fetched: a block that carries a lapsed entry
+    reads as missing to a reader who does not hold the removed namespace."""
+    dsn = _postgres_dsn(control_plane_url)
+    org, tag = unique_org("label-lapse-block"), uuid.uuid4().hex[:6]
+    target, removed = f"t-{tag}", f"r-{tag}"
+    at = {"org": org, "namespace": target, "agent": "bot"}
+    writer = mint_test_token(org=org, namespaces=[target], roles=["writer"])
+    ok(control_plane_url, writer, "working_memory.set", {**at, "content": _TEXT})
+    lacking = mint_test_token(org=org, namespaces=[target], roles=["viewer"])
+    holding = mint_test_token(org=org, namespaces=[target, removed], roles=["viewer"])
+    assert _found(post(control_plane_url, lacking, "working_memory.get", at))
+    entry = _ENTRY.format(removed=removed)
+    asyncio.run(_pg(dsn, (_PG_REMOVAL, (org, target, removed)), (_PG_BLOCK, (org, target, entry))))
+
+    def hidden() -> bool:
+        return not _found(post(control_plane_url, lacking, "working_memory.get", at))
+
+    wait_until(hidden, max_wait=_ADOPTED_S, description="the lapsed block hidden")
+    assert _found(post(control_plane_url, holding, "working_memory.get", at))

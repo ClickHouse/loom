@@ -29,12 +29,12 @@ _IDENTITY = "agent, user_id, session_id, memory_key"
 class _Label:
     """The namespace's terms under the request's label scope: `live` and `held` read
     `loom.memory` rows under the whole condition; `stated`, `typed`, `stating` and
-    `keyed` name the namespace alone, for the entity graph's tables and the categories
+    `key` name the namespace alone, for the entity graph's tables and the categories
     beside them, which hold no label column."""
 
     live: str
     held: str
-    keyed: str
+    key: str
     stated: str
     typed: str
     stating: str
@@ -50,19 +50,19 @@ class _Label:
 
 async def _label(params: dict[str, Any], org: str, namespace: str) -> _Label:
     """`_Label` of the request's scope over `namespace`, its values bound in `params`."""
-    names, keyed = await label_scope.terms(params, org=org, targets=[namespace])
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
     return _Label(
         live=f"FROM loom.memory FINAL WHERE org = {{org:String}} AND {names} "
         "AND tombstoned_at IS NULL",
         held="(memory_id, content_sha256) IN (SELECT memory_id, content_sha256 FROM loom.memory "
         f"FINAL WHERE org = {{org:String}} AND {names}",
-        keyed=keyed,
+        key=key,
         stated="SELECT memory_id FROM loom.entity_triple_rows WHERE org = {org:String} "
-        f"AND {keyed} AND NOT inferred",
+        f"AND {key} AND NOT inferred",
         typed="SELECT memory_id FROM loom.entity_type_rows WHERE org = {org:String} "
-        f"AND {keyed} AND entity_type IN {{types:Array(String)}}",
+        f"AND {key} AND entity_type IN {{types:Array(String)}}",
         stating="SELECT memory_id FROM loom.entity_triple_rows WHERE org = {org:String} "
-        f"AND {keyed} AND (subject IN {{ents:Array(String)}} "
+        f"AND {key} AND (subject IN {{ents:Array(String)}} "
         "OR object IN {ents:Array(String)})",
     )
 
@@ -285,7 +285,7 @@ async def tagged_in_other_categories(
               AND has(tags, {{tag:String}}){scope_and(scope, params)}) AS m
         WHERE m.memory_key IN (
             SELECT memory_key FROM loom.memory_categories FINAL
-            WHERE org = {{org:String}} AND {label.keyed} AND tombstoned_at IS NULL)
+            WHERE org = {{org:String}} AND {label.key} AND tombstoned_at IS NULL)
         """,
         params=params,
     )
@@ -323,7 +323,7 @@ async def relation_verbs(
                uniqExact(subject, object) AS triples,
                groupUniqArray({{per:UInt32}})(memory_id) AS sample_ids
         FROM loom.entity_triple_rows
-        WHERE org = {{org:String}} AND {label.keyed} AND NOT inferred
+        WHERE org = {{org:String}} AND {label.key} AND NOT inferred
           AND {label.held_value(label.stated, GRAPH_HOLDER_SQL, scope_and(scope, params))}
         GROUP BY relation
         HAVING memories >= {{min:UInt32}} AND triples >= {{min:UInt32}}
@@ -393,11 +393,11 @@ async def untyped_entities(
         SELECT entity, uniqExact(memory_id) AS d FROM (
             SELECT arrayJoin([subject, object]) AS entity, memory_id
             FROM loom.entity_triple_rows
-            WHERE org = {{org:String}} AND {label.keyed} AND NOT inferred
+            WHERE org = {{org:String}} AND {label.key} AND NOT inferred
               AND {label.held_value(label.stated, GRAPH_HOLDER_SQL, held)})
         WHERE entity NOT IN (
             SELECT entity FROM loom.entity_type_rows
-            WHERE org = {{org:String}} AND {label.keyed}
+            WHERE org = {{org:String}} AND {label.key}
               AND entity_type IN {{types:Array(String)}}
               AND {label.held_value(label.typed, TYPE_HOLDER_SQL, held)})
         GROUP BY entity ORDER BY d DESC, entity LIMIT {{lim:UInt32}}
@@ -434,7 +434,7 @@ async def relation_profiles(
             SELECT arrayJoin([(subject, 'subject', object), (object, 'object', subject)]) AS side,
                    relation, memory_id
             FROM loom.entity_triple_rows
-            WHERE org = {{org:String}} AND {label.keyed} AND NOT inferred
+            WHERE org = {{org:String}} AND {label.key} AND NOT inferred
               AND (subject IN {{ents:Array(String)}} OR object IN {{ents:Array(String)}})
               AND match(relation, {{pattern:String}})
               AND {label.held_value(label.stating, GRAPH_HOLDER_SQL, scope_and(scope, params))})
