@@ -195,8 +195,9 @@ The import skips edges that are
 already live, and counts and skips a self link (both ends one key), which `memory.link`
 refuses (422 `SELF_LINK`). Concepts that land on the same row (with `--agent`, one key
 exported for several writers) are written once: the most recently updated wins.
-Re-sending an identical row would count as a reinforcement, so once a run has failed
-nothing, importing the same bundle again sends no concept or edge, except:
+Re-sending an identical row would count as a reinforcement, which is why the import skips
+a concept the target already holds as the write would send it. A concept that a run sends
+and the target still does not hold that way is sent again on the next. Among them:
 
 - a concept with `sources:`, which is written on every run because the reads the import
   makes do not return its source;
@@ -207,9 +208,9 @@ nothing, importing the same bundle again sends no concept or edge, except:
 - a concept the target stores as a proposal, which is sent again on every run until an
   administrator accepts it (counted as stored as a proposal).
 
-The last line counts the target rows written, unchanged, merged and failed, and the
-concepts refused by a previous deletion. A concept the target refuses because a
-[required regression
+The last line counts the target rows written, stored as proposals, unchanged, merged and
+failed, and the concepts refused by a previous deletion. A concept the target refuses
+because a [required regression
 suite](../../architecture/regression-suites.md#a-batch-write) covers its key prints its
 path, the suite and the content hash to record results under; it is counted as failed,
 and the last line adds how many were "refused by a required suite".

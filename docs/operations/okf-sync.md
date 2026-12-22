@@ -28,6 +28,8 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   run, because the reads the import makes do not return the source it links to. So is a
   concept the target merges into another key's row: each run sends it again and reinforces
   that row, and the last line counts it as merged.
+  [Import](../features/integrations/okf.md#import) lists the other concepts a run sends
+  again.
 - **One `memory.set` per new or changed concept**, through the conflict, blacklist and
   audit checks of any other write, with the token as its actor. A row the source marked
   `derived` or `external` keeps that class; every other row is stored as `imported`,
@@ -136,8 +138,11 @@ the removed value. Review the prune preview before applying it.
 A run that finds nothing to change sends only reads. Each key read of a `sensitivity: high`
 row is audited (`memory.sensitive_read`), so with high rows under the import's identity a
 quiet run still adds one audit row per high row on each side that reads it by key. A
-concept refused by a previous deletion also sends its `memory.set` on every run, and the
-public Loom embeds a searchable text before it refuses it. For a namespace of N rows:
+concept that a run sends and the public Loom still does not hold as the bundle states it
+costs one `memory.set` on every run
+([Import](../features/integrations/okf.md#import) lists them), and the public Loom embeds
+a searchable text before it refuses one for a previous deletion. For a namespace of N
+rows:
 
 | Side                 | Requests                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
