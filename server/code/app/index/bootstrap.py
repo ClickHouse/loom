@@ -314,8 +314,11 @@ async def staged_clone(cfg: Any, repo: Any) -> str:
     indexed = bool(str(await repo.get_state(cfg.org, cfg.namespace, "git_head") or ""))
     remote = job_remote(cfg.git_remote)
     # A path on this host names no network remote, and its access looks at the disk
-    # (`gitrepo.job_access`): the check is asked of a network remote alone.
-    if not is_local_remote(remote) and (refused := unread_remote_refusal(remote_access(remote))):
+    # (`gitrepo.job_access`): the check is asked of a network remote alone, which is
+    # the remote of no entry added by path.
+    if not is_local_remote(remote) and (
+        refused := unread_remote_refusal(remote_access(remote, by_path=False))
+    ):
         if not indexed:
             await set_stage(repo, cfg.org, cfg.namespace, "error", reason=refused)
         return refused  # logged by the mirror job
