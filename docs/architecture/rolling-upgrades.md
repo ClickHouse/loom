@@ -15611,7 +15611,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   org admin's group consent with a 503 `rollout_incomplete` and a 30-second retry, and a
   bot's person-assertion exchange with a 503 `temporarily_unavailable` and a 30-second
   retry; once the base build stops, this build sets the group consent and issues a member
-  of the group a token that names the group (`group_consent_across`, rule 669; skipped
+  of the group a token that names the group (`group_consent_across`, rule 670; skipped
   where the base build has the migration);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build

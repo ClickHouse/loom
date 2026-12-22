@@ -462,10 +462,12 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "delegation.admin_consent.revoke": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "delegation.admin_consent.set": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "delegation.consent_link": ("sdk_method",),
