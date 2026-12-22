@@ -412,15 +412,14 @@ def _names_writer(hit: dict[str, Any], home: str, st: _Stage) -> bool:
     return bool(_event(hit).get("writer")) or (_is_team(hit, home) and bool(st.printed))
 
 
-def _body(
-    hit: dict[str, Any], st: _Stage, *, decision: bool, whole: bool = True, fence: bool = False
-) -> str:
+def _body(hit: dict[str, Any], st: _Stage, *, decision: bool, whole: bool, fence: bool) -> str:
     """The row's label and its served text (`served_label.text` of the decoded value) on
     one line, the text capped unless the row prints whole (`whole` lets a decision or
     constraint do so), a fix record's capped line behind its lead (`_fix_lead`); a
     decision's source follows it whole, so the citation still resolves through
     knowledge.get. The label is added after the cut, so no cut takes it. With `fence`, the
-    text of a row copied from outside Loom is fenced on the line (`_fenced_on_line`)."""
+    text of a row copied from outside Loom is fenced on the line after the lead
+    (`_fenced_on_line`)."""
     mtype = str(hit.get("memory_type") or "")
     value = served_label.text(value_text(hit), st.stage, mtype, json_text=False)
     lead = ""
@@ -447,17 +446,17 @@ def _copied(hit: Mapping[str, Any]) -> bool:
 def _fenced_on_line(text: str, lead: str) -> str:
     """A copied row's line text with its value fenced as data, its links written as text
     (`prompt_fence.fence_data`), and the markers kept on the line, as the MCP text fences
-    a copied hit on its line. A fix record's `lead`, as the line spells it, stays before
-    the fence: Loom wrote it. The nonce is drawn from the fenced text under the fence
-    secret (`prompt_fence.new_nonce`): the row prints the same line in every block, which
-    a reader that leaves out a line it was given compares, and its writer cannot know the
-    closing marker."""
-    head = lead if lead and text.startswith(lead) else ""
-    body = text[len(head) :].strip()
+    a copied hit on its line. `text` opens with `lead`, a fix record's lead as the line
+    spells it ('' for none), which stays before the fence: Loom wrote it, and the cut at
+    `_LINE_CHARS` never reaches into it (`_FIX_LEAD_CHARS`). The nonce is drawn from the
+    fenced text under the fence secret (`prompt_fence.new_nonce`): the row prints the same
+    line in every block, which a reader that leaves out a line it was given compares, and
+    its writer cannot know the closing marker."""
+    body = text[len(lead) :].strip()
     if not body:
         return text
     fenced = prompt_fence.fence_data("content", body, prompt_fence.new_nonce(body))
-    return " ".join(part for part in (head, fenced.replace("\n", " ")) if part)
+    return " ".join(part for part in (lead, fenced.replace("\n", " ")) if part)
 
 
 def _shown_state(hit: dict[str, Any]) -> str:
@@ -498,7 +497,7 @@ def _marker(hit: dict[str, Any], *, show_decision: bool) -> str:
 
 
 def _team_line(
-    hit: dict[str, Any], now: datetime, st: _Stage, *, decision: bool, fence: bool = False
+    hit: dict[str, Any], now: datetime, st: _Stage, *, decision: bool, fence: bool
 ) -> str:
     """`- Team rule (by alice, 3 days ago) [constraint]: … [id: key]`
     — who wrote it and when, so a wrong rule is attributable and removable;
@@ -616,7 +615,7 @@ def _row_line(
     st: _Stage,
     *,
     whole: bool = True,
-    fence: bool = False,
+    fence: bool,
 ) -> str:
     """A row's line in the block; `fence` fences a copied row's text (`_body`)."""
     decision = _is_decision(h)
@@ -653,7 +652,7 @@ def listing_line(hit: dict[str, Any]) -> str:
     or constraint, and a copied row's text not fenced: for a listing over several files
     that keeps its own budget."""
     home = str(hit.get("namespace") or "")
-    return _row_line(hit, naive_utc_now(), home, _stage_of(hit), whole=False)
+    return _row_line(hit, naive_utc_now(), home, _stage_of(hit), whole=False, fence=False)
 
 
 class _RowMark(NamedTuple):
@@ -798,7 +797,6 @@ def render_block(
     home: str = "",
     now: datetime | None = None,
     shown: list[dict[str, Any]] | None = None,
-    fence: bool = False,
 ) -> tuple[str, int, bool]:
     """Prompt-ready block. Returns (text, tokens, truncated); `shown`, when given, gets
     each hit whose row the block prints, with that row as its `line`.
@@ -820,10 +818,13 @@ def render_block(
     When a printed row shows a code state (`_shown_state`: any but `fresh`), what was
     compared (`code_change.compared`) follows the header, and when a printed row carries a
     label, the label legend (`served_label.legend`) follows that; the row that first needs
-    either, or needs more of it, pays for it from its own budget or ceiling. With `fence`,
-    the text of a row copied from outside Loom (`_copied`) is fenced as data on its line
-    (`_fenced_on_line`), and the line that says what the markers mean follows the rows,
-    before the closing lines, paid for as the lines after the header are.
+    either, or needs more of it, pays for it from its own budget or ceiling. The text of a
+    row copied from outside Loom (`_copied`) is fenced as data on its line
+    (`_fenced_on_line`), on every transport, since the coding plugins' file hook prints the
+    block as served over HTTP, where nothing else fences it. The line that says what the
+    markers mean follows the rows, before the closing lines, paid for as the lines after
+    the header are: from the budget or the ceiling of the row that first brings a fence,
+    and outside both for a taken-up row.
     The rows of the namespaces the caller took up (`taken_up`) are laid out apart: the
     other rows keep every line, and every closing line, they have without them. Each
     prints on one capped line after the others' and before the closing lines, outside
@@ -835,18 +836,16 @@ def render_block(
     now, printed = now or naive_utc_now(), [] if shown is None else shown
     hits = _tied(hits)
     others = [h for h in hits if not h.get("taken_up")]
-    lines, left_out, whole_left, opening = _laid_out(
-        path, others, token_budget, home, now, printed, fence=fence
-    )
+    lines, left_out, whole_left, opening = _laid_out(path, others, token_budget, home, now, printed)
     taken = []
     for h in hits:
         if h.get("taken_up"):
             st = _stage_of(h)
-            taken.append(_team_line(h, now, st, decision=_is_decision(h), fence=fence))
+            taken.append(_team_line(h, now, st, decision=_is_decision(h), fence=True))
             printed.append(h | {"line": taken[-1]})
             # Outside the budget and the sentence on what was compared, but its label and
             # its fence are explained as any other's; its head names its writer.
-            opening = opening.with_row(_RowMark("", st.printed, True, fence and _copied(h)))
+            opening = opening.with_row(_RowMark("", st.printed, True, _copied(h)))
     footer = _removal_footer(hits, home)
     text = _block_text(path, lines, taken, left_out, whole_left, opening, footer, home)
     # Truncated when a row is left out: one from elsewhere is counted on no line of the text.
@@ -860,14 +859,12 @@ def _laid_out(
     home: str,
     now: datetime,
     printed: list[dict[str, Any]],
-    *,
-    fence: bool,
 ) -> tuple[list[str], int, list[dict[str, Any]], _Opening]:
     """(lines, left out, whole left, opening): the rows of `hits` that `render_block`
     prints, each added to `printed` with its line; how many its "… more" line counts; the
     decisions and constraints left out at the ceiling; and the lines the printed rows need
     (`_Opening`). The removal footer whose room is kept is the one these rows alone
-    have. `fence` as for `render_block`."""
+    have."""
     budget_chars = token_budget * CHARS_PER_TOKEN
     whole_chars = settings.memory_for_file_whole_tokens * CHARS_PER_TOKEN
     # `first` rows are before the caller's rows from elsewhere: what is reserved and
@@ -879,11 +876,11 @@ def _laid_out(
     used = len(_header(path, first)) + (len(footer) + 1 if footer else 0)
     stages = [_stage_of(h) for h in hits]
     rows = [
-        _row_line(h, now, home, stages[i], whole=i < first, fence=fence) for i, h in enumerate(hits)
+        _row_line(h, now, home, stages[i], whole=i < first, fence=True) for i, h in enumerate(hits)
     ]
     budgeted = [i >= first or not _is_whole(h) for i, h in enumerate(hits)]
     marks = [
-        _RowMark(_shown_state(h), st.printed, _names_writer(h, home, st), fence and _copied(h))
+        _RowMark(_shown_state(h), st.printed, _names_writer(h, home, st), _copied(h))
         for h, st in zip(hits, stages, strict=True)
     ]
     # No "… more" line can appear when every budgeted row fits, with the lines they need
@@ -1760,10 +1757,8 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
         to_render.append(row | {"taken_up": True} if r.get("taken_up") else _as_printed(row))
 
     shown: list[dict[str, Any]] = []
-    # Fenced on every transport: the coding plugins' file hook prints `rendered` as served,
-    # over HTTP, where nothing else fences it.
     rendered, tokens, truncated = render_block(
-        path, to_render, input.token_budget, home=input.namespace, shown=shown, fence=True
+        path, to_render, input.token_budget, home=input.namespace, shown=shown
     )
     docs = docs or covering.HookDocuments()
     if docs.rendered:
