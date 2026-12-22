@@ -322,9 +322,10 @@ while a namespace the app answers from is open neither to everyone nor to the pu
 (Loom sends it only to a trusted caller, and an older Loom not at all), and with
 `unchecked` when Loom does not answer.
 
-The app's own token is renewed 960 seconds before it ends. Loom refuses an answer whose
-token ends sooner than an answer may run, so renewing later would leave the token's
-last minutes refusing every question.
+The app's own token is renewed `readiness.token_min_left_s` plus 60 seconds before it
+ends (960 seconds at the defaults). Loom refuses an answer whose token ends sooner than
+an answer may run, so renewing later would leave the token's last minutes refusing every
+question.
 
 ## Limits
 
@@ -588,7 +589,12 @@ not be read fails under its own name. The checks and their fixes are listed in
 relies on and a static config cannot show: the event connection, Loom's health, the
 store, the token's validity, roles, namespaces and remaining life, Loom's trust in the
 app and how it acts for a person, the platform scopes, the fields of Loom's contract
-the app sends or reads, and the embedded store's owner.
+the app sends or reads, and the embedded store's owner. The checks that read what Loom
+answers only a trusted caller (how it acts for a person, the ceiling's access) pass until
+Loom trusts the app, so an untrusted app fails `not_trusted_caller` alone. The adapter
+counts how long its event connection has been down, from the start of `events()` or
+from the close of an open connection, so a replica that has not opened it yet, such as
+one waiting for the embedded store, is not down.
 
 `State.ready` is false while any check fails, and `Readiness.current` adds
 `readiness_stale` once the last pass is older than two intervals. The not-ready gate in
@@ -599,10 +605,11 @@ still stored and acknowledged, and their turns are refused with the unavailable
 sentence.
 
 Each pass sets the readiness gauges, reporting every check as 0 or 1 so a cleared check
-reads 0, logs `readiness_changed` when the failing checks change, and replaces
-`readiness.status_file` with `{ready, checked_at, interval_s, failures}`. The chart's
-probes read that file with the standard library alone. The file and the logs hold check
-names, never a token, an email or a person's id.
+reads 0, logs `readiness_changed` when the failing checks or what they point at change,
+and replaces `readiness.status_file` with `{ready, checked_at, interval_s, failures}`.
+The chart's probes read that file with the standard library alone. The file holds check
+names; the log adds what each points at, a scope, a namespace, a field or a reason. None
+holds a token, an email or a person's id.
 
 `serve` first runs `app.live_checks`, then opens the store. On the embedded store a
 replica takes an exclusive lock on `<store file>.owner`, held for the process's life; a

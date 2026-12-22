@@ -1702,8 +1702,9 @@ label, or no replica of the release exported its readiness for 10 minutes (`chec
 but every question it picks gets the unavailable sentence and none reaches Loom.
 
 First step: the [readiness table](chat-app.md#readiness) gives each check's cause and its
-fix. The replica's `readiness_changed` log line and its status file
-(`/run/chat-app/ready.json` under the chart) name every failing check, and each question
+fix. The replica's `readiness_changed` log line names every failing check with what it
+points at, such as `namespace_unreachable:policies`, its status file
+(`/run/chat-app/ready.json` under the chart) holds the check names, and each question
 refused meanwhile logs a `not_ready_refusal` error line with its request id.
 
 - `no_telemetry`: no replica runs, or none reaches the collector. Check the Deployment's

@@ -105,6 +105,17 @@ def test_a_wrong_value_is_refused_by_its_code_and_path(
             "invalid_value",
             "identity.automations.0",
         ),
+        # The canary must be no one the app answers.
+        (
+            {"email_domains": ["example.com"], "canary_subject": "canary@example.com"},
+            "canary_is_person",
+            "identity.canary_subject",
+        ),
+        (
+            {"email_domains": [".example.com"], "canary_subject": "canary@ops.example.com"},
+            "canary_is_person",
+            "identity.canary_subject",
+        ),
     ],
 )
 def test_the_identity_section_is_refused_by_its_code_and_path(
@@ -159,6 +170,32 @@ def test_a_limit_out_of_its_bounds_is_refused(
 ) -> None:
     error = refused(tmp_path, {**valid(files), **change})
     assert (error.code, error.path) == (code, path)
+
+
+def test_a_canary_outside_the_domains_loads(tmp_path: Path, files: dict[str, str]) -> None:
+    data = {
+        **valid(files),
+        "identity": {"email_domains": [".example.com"], "canary_subject": "canary@example.org"},
+    }
+    assert load(write(tmp_path, data)).identity.canary_subject == "canary@example.org"
+
+
+@pytest.mark.parametrize(
+    "endpoint", ["ftp://collector.example.com", "http://", "collector.example.com:4318"]
+)
+def test_an_otlp_endpoint_that_is_no_http_url_is_refused(
+    tmp_path: Path, files: dict[str, str], endpoint: str
+) -> None:
+    error = refused(tmp_path, {**valid(files), "telemetry": {"otlp_endpoint": endpoint}})
+    assert (error.code, error.path) == ("invalid_value", "telemetry.otlp_endpoint")
+
+
+def test_an_otlp_endpoint_loads_without_its_trailing_slash(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    data = {**valid(files), "telemetry": {"otlp_endpoint": "https://collector.example.com:4318/"}}
+    endpoint = load(write(tmp_path, data)).telemetry.otlp_endpoint
+    assert endpoint == "https://collector.example.com:4318"
 
 
 @pytest.mark.parametrize(

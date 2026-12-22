@@ -1,6 +1,7 @@
 """Readiness: each check fails under its own name and clears on the next pass once fixed;
-the gauges report every check each pass; the status file and the logs carry check
-names only; a second replica on an embedded file waits without an event connection."""
+the gauges report every check each pass; the status file carries check names, and the
+log what each points at; a second replica on an embedded file waits without an event
+connection, and answers once it holds the file."""
 
 from __future__ import annotations
 
@@ -137,6 +138,10 @@ def _health(w: World) -> None:
     w.loom.health_status = 503
 
 
+def _disconnected(w: World) -> None:
+    w.platform.down_s = readiness.DISCONNECTED_GRACE_S + 1
+
+
 def _store_down(w: World) -> None:
     async def ping() -> None:
         raise StoreUnavailable("connection_refused")
@@ -157,6 +162,10 @@ def _old_ask(w: World) -> None:
     }
 
 
+def _no_ask(w: World) -> None:
+    w.loom.capabilities = {"audit_reads_required": "off", "ops": []}
+
+
 def _audited(w: World) -> None:
     w.loom.capabilities = {**w.loom.capabilities, "audit_reads_required": "bots"}
 
@@ -169,6 +178,7 @@ class Case:
 
 
 CASES = {
+    "disconnected": Case("platform_disconnected", _disconnected),
     "health": Case("loom_not_ready", _health),
     "store": Case("store_unreachable", _store_down),
     "unauthenticated": Case("token_invalid", _who(authenticated=False)),
@@ -185,6 +195,7 @@ CASES = {
     "expiring": Case("token_expiring", _who(exp=int(time.time()) + 800)),
     "scope": Case("missing_scope:reactions:write", _scope),
     "ask_fields": Case("contract_too_old", _old_ask),
+    "no_ask": Case("contract_too_old", _no_ask),
     "no_ceiling_access": Case("contract_too_old", _who(ceiling_access=ABSENT)),
     "no_acting_for_mode": Case("contract_too_old", _who(acting_for_mode=ABSENT)),
     "no_own_grant": Case("contract_too_old", _who(holds_own_grant=ABSENT)),
@@ -202,7 +213,7 @@ def _fix(w: World) -> None:
     }
     w.loom.health_status = 200
     w.platform.scopes = w.platform.granted = frozenset()
-    w.platform.online = True
+    w.platform.down_s = 0.0
     for undo in w.undo:
         undo()
     w.undo.clear()
@@ -241,6 +252,9 @@ async def test_a_replica_with_every_check_passing_is_ready(
     canary = [a for a in asked if a["X-Loom-On-Behalf-Of"]]
     assert [a["X-Loom-On-Behalf-Of"] for a in canary] == ["canary@chat-app.invalid"]
     assert [a["ceiling_access"] for a in asked if a not in canary] == ["true"]
+    # The catalogue is read from `assistant.ask`, cut to a few ops.
+    [listed] = world.loom.capabilities_asked
+    assert (listed["cursor"], listed["reply_chars"]) == ("assistant.as", 16_000)
 
 
 @pytest.mark.parametrize("case", CASES.values(), ids=CASES.keys())
@@ -274,7 +288,34 @@ async def test_each_check_fails_by_name_and_clears_once_fixed(
         ("warning", False),
         ("info", True),
     ]
-    assert changes[1]["failures"] == names
+    assert changes[1]["failures"] == [f.described for f in failed.failures]
+
+
+@pytest.mark.parametrize(
+    ("breaks", "logged_name"),
+    [
+        (_who(namespaces=[]), "namespace_unreachable:handbook"),
+        (_old_ask, "contract_too_old:turn_key"),
+        (
+            _who(namespaces=["handbook", "payroll"], ns_roles={"handbook": "viewer"}),
+            "ceiling_not_answer_set:payroll",
+        ),
+    ],
+)
+async def test_the_log_names_what_a_failure_points_at(
+    make_readiness: Callable[..., Readiness],
+    world: World,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    breaks: Callable[[World], None],
+    logged_name: str,
+) -> None:
+    breaks(world)
+    await make_readiness().check_once()
+    [changed] = [line for line in logged(capsys) if line["event"] == "readiness_changed"]
+    assert changed["failures"] == [logged_name]
+    status = json.loads((tmp_path / "ready.json").read_text())
+    assert status["failures"] == [logged_name.partition(":")[0]]
 
 
 async def test_a_refused_token_fails_token_invalid(
@@ -311,24 +352,29 @@ async def test_an_untrusted_app_fails_only_as_untrusted(
         "holds_own_grant": ABSENT,
     }
     failed = await check.check_once()
-    names = [f.name for f in failed.failures]
-    assert "not_trusted_caller" in names and "contract_too_old" not in names
+    assert [f.name for f in failed.failures] == ["not_trusted_caller"]
+
+
+async def test_an_untrusted_app_under_unmapped_service_fails_only_as_untrusted(
+    make_readiness: Callable[..., Readiness], world: World
+) -> None:
+    check = make_readiness({"unmapped": "service"})
+    world.loom.who = {"impersonated_by": "", "ceiling_access": ABSENT}
+    failed = await check.check_once()
+    assert [f.name for f in failed.failures] == ["not_trusted_caller"]
 
 
 async def test_the_event_connection_may_drop_for_a_moment(
     make_readiness: Callable[..., Readiness], world: World
 ) -> None:
+    # The adapter counts the time down; a pass reads it.
     check = make_readiness()
-    world.platform.online = False
+    world.platform.down_s = readiness.DISCONNECTED_GRACE_S
     assert (await check.check_once()).ready
-    world.clock.now += readiness.DISCONNECTED_GRACE_S + 1
+    world.platform.down_s += 1
     failed = await check.check_once()
     assert [f.name for f in failed.failures] == ["platform_disconnected"]
-    world.platform.online = True
-    world.clock.now += 1
-    assert (await check.check_once()).ready
-    world.platform.online = False
-    world.clock.now += 1
+    world.platform.down_s = 0.0
     assert (await check.check_once()).ready
 
 
@@ -437,6 +483,8 @@ async def test_a_second_replica_on_the_embedded_file_waits_without_events(
         await world.store.close()
         await eventually(lambda: len(platform.acks) == 1)
         await eventually(lambda: failures() == [])
+        # The pass after the takeover passed, so the question is answered, not refused.
+        await eventually(lambda: [p.payload.entry for p in platform.posts] == ["answer"])
     finally:
         serving.cancel()
         await asyncio.gather(serving, return_exceptions=True)

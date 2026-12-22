@@ -14,7 +14,7 @@ groups:
           job: __JOB__
         annotations:
           summary: "The chat app holds dead turns"
-          description: "{{ $value }} turns failed their maximum attempts. chat-app replay <turn> re-queues one."
+          description: "Turns that failed their maximum attempts: {{ $value }}. chat-app replay <turn> re-queues one."
           runbook_url: __RUNBOOK_URL__#loomchatappdeadletters
       # A readiness check fails on some replica, or no replica exported for 10 minutes:
       # questions get the unavailable sentence. Every check reports 0 or 1 each pass, so

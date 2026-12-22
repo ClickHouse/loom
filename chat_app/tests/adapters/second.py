@@ -61,8 +61,8 @@ class SecondPlatform:
     async def granted_scopes(self) -> frozenset[str]:
         return frozenset()
 
-    def connected(self) -> bool:
-        return True
+    def down_for(self) -> float:
+        return 0.0
 
     def emit(self, event: PlatformEvent) -> None:
         self._queue.put_nowait(event)

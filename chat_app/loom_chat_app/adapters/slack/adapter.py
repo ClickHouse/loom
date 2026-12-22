@@ -84,8 +84,8 @@ class SlackAdapter:
         self._people: TtlCache[str, Person] = TtlCache(PERSON_TTL_S, PEOPLE_MAX, clock=_now)
         self._own: tuple[str, str] | None = None  # the app's bot id and organisation
 
-    def connected(self) -> bool:
-        return self._events.connected
+    def down_for(self) -> float:
+        return self._events.down_for()
 
     def scopes_used(self) -> frozenset[str]:
         return scopes.needed_scopes()

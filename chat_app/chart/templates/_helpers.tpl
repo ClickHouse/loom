@@ -56,16 +56,12 @@ serves one replica, so embedded refuses more. */}}
 {{- end -}}
 
 {{/* The app's config file: `config`, with the paths of the chart's mounts and the
-telemetry the chart decides. */}}
+telemetry export the chart decides. */}}
 {{- define "loom-chat-app.config" -}}
 {{- $cfg := deepCopy (.Values.config | default dict) -}}
-{{- range list "loom.key_file" "loom.token_file" "platform.credential_files" "store.dsn_file" "store.embedded_file" "readiness.status_file" "telemetry" -}}
+{{- range list "loom.key_file" "loom.token_file" "platform.credential_files" "store.dsn_file" "store.embedded_file" "readiness.status_file" "telemetry.service_name" "telemetry.otlp_endpoint" -}}
 {{- $parts := splitList "." . -}}
-{{- $section := index $parts 0 -}}
-{{- if and (eq (len $parts) 1) (hasKey $cfg $section) -}}
-{{- fail (printf "config.%s is set by the chart from its values" $section) -}}
-{{- end -}}
-{{- if and (gt (len $parts) 1) (hasKey (get $cfg $section | default dict) (index $parts 1)) -}}
+{{- if hasKey (get $cfg (index $parts 0) | default dict) (index $parts 1) -}}
 {{- fail (printf "config.%s is set by the chart from its values" .) -}}
 {{- end -}}
 {{- end -}}
@@ -90,7 +86,9 @@ telemetry the chart decides. */}}
 {{- end -}}
 {{- $readiness := get $cfg "readiness" | default dict -}}
 {{- $_ := set $readiness "status_file" "/run/chat-app/ready.json" -}}
-{{- $telemetry := dict "service_name" (include "loom-chat-app.fullname" .) "otlp_endpoint" .Values.telemetry.otlpEndpoint -}}
+{{- $telemetry := get $cfg "telemetry" | default dict -}}
+{{- $_ := set $telemetry "service_name" (include "loom-chat-app.fullname" .) -}}
+{{- $_ := set $telemetry "otlp_endpoint" .Values.telemetry.otlpEndpoint -}}
 {{- range $section, $value := dict "loom" $loom "platform" $platform "store" $store "readiness" $readiness "telemetry" $telemetry -}}
 {{- $_ := set $cfg $section $value -}}
 {{- end -}}

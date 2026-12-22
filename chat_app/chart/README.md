@@ -49,9 +49,10 @@ The install steps, from registering the app's bot in Loom, are in
 
 The chart sets these config keys from the values and the mounts, and refuses a `config`
 that sets one: `loom.key_file` or `loom.token_file`, `platform.credential_files`,
-`store.dsn_file` or `store.embedded_file`, `readiness.status_file` and `telemetry`, whose
-`service_name` is the release's full name. Each refusal, as in `values.schema.json`, is
-also made by the templates, so `--skip-schema-validation` does not skip it.
+`store.dsn_file` or `store.embedded_file`, `readiness.status_file`,
+`telemetry.service_name`, the release's full name, and `telemetry.otlp_endpoint`, from
+`telemetry.otlpEndpoint`. Each refusal, as in `values.schema.json`, is also made by the
+templates, so `--skip-schema-validation` does not skip it.
 
 ## Probes
 

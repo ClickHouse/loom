@@ -1,8 +1,8 @@
 """A chat platform held in memory: conversations, messages, people, posts with their
 payload and metadata, private posts, marks, acks, an event queue, the scopes the app uses
-and is granted, and whether its connection is up. Tests drive it through `emit`,
-`conversations`, `messages`, `people`, the `*_error` fields, `scopes`, `granted`,
-`online`, `posts`, `marks` and `lookups`."""
+and is granted, and how long its connection has been down. Tests drive it through
+`emit`, `conversations`, `messages`, `people`, the `*_error` fields, `scopes`, `granted`,
+`down_s`, `posts`, `marks` and `lookups`."""
 
 from __future__ import annotations
 
@@ -74,7 +74,7 @@ class MemoryPlatform:
     lookups: Counter[str] = field(default_factory=Counter)  # calls by method
     scopes: frozenset[str] = frozenset()  # what the app uses
     granted: frozenset[str] = frozenset()
-    online: bool = True  # the event connection is open
+    down_s: float = 0.0  # what `down_for` answers
     _queue: asyncio.Queue[PlatformEvent] = field(default_factory=asyncio.Queue)
 
     def scopes_used(self) -> frozenset[str]:
@@ -83,8 +83,8 @@ class MemoryPlatform:
     async def granted_scopes(self) -> frozenset[str]:
         return self.granted
 
-    def connected(self) -> bool:
-        return self.online
+    def down_for(self) -> float:
+        return self.down_s
 
     def emit(self, event: PlatformEvent) -> None:
         self._queue.put_nowait(event)

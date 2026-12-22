@@ -12,6 +12,9 @@ config:
     adapter: slack
   identity:
     email_domains: [example.com]
+  # Merged with the telemetry export the chart sets.
+  telemetry:
+    export_interval_s: 30
 secrets:
   loomToken: { name: chat-app-loom-token, key: token }
   platform: { name: chat-app-platform }

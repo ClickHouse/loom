@@ -47,6 +47,9 @@ def test_the_chart_renders_the_config_the_app_loads(tmp_path: Path) -> None:
         cfg = ChatAppConfig.model_validate(yaml.safe_load(text))
         assert str(cfg.readiness.status_file) == "/run/chat-app/ready.json"
         assert cfg.telemetry.service_name == "loom-chat-app"
+        # The rest of the telemetry section is the values' own.
+        given = yaml.safe_load(values.read_text())["config"].get("telemetry", {})
+        assert cfg.telemetry.export_interval_s == given.get("export_interval_s", 60)
 
 
 def test_the_smoke_config_loads_with_its_secret_files(tmp_path: Path) -> None:

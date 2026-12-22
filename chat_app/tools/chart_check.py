@@ -36,6 +36,11 @@ REFUSALS = (
     ),
     (POSTGRES, ("secrets.loomKey.name=chat-app-key",), "exactly one of secrets.loomKey.name"),
     (EMBEDDED, ("alerts.prometheusRule.enabled=true",), "alerts need telemetry.otlpEndpoint"),
+    (
+        EMBEDDED,
+        ("config.telemetry.service_name=chat",),
+        "config.telemetry.service_name is set by the chart",
+    ),
     (EMBEDDED, ("image=registry.example/loom/chat-app:1.0",), "must be an @sha256: reference"),
     (EMBEDDED, ("network.dns.nameservers=null",), "needs at least one DNS nameserver"),
 )

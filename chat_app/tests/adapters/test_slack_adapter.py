@@ -547,4 +547,47 @@ async def test_the_connection_yields_direct_messages_and_acks_the_rest_at_once(
     ]
     assert urls == ["wss://socket.example.com/1"]
     assert api.requests[0].headers["Authorization"] == "Bearer app-token"
-    assert not connection.connected
+
+
+async def test_the_connection_is_down_from_the_start_and_from_each_close_until_hello(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 100.0
+    down: list[float] = []  # down_for as each connection opens
+
+    def opening(request: httpx.Request) -> httpx.Response:
+        nonlocal now
+        now += 5  # each connection takes 5 seconds to open
+        down.append(connection.down_for())
+        return ok(url="wss://socket.example.com/1")
+
+    # Each connection says hello, sends one event and closes.
+    socket = Socket(
+        [{"type": "hello"}, {"type": "events_api", "envelope_id": "env-1", "payload": DM}]
+    )
+    monkeypatch.setattr(events.websockets, "connect", lambda url, **kw: socket)
+    monkeypatch.setattr(events, "RECONNECT_MAX_S", 0.01)
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(Api(**{"apps.connections.open": opening}))
+    )
+    connection = events.SocketEvents(
+        WebApi("bot-token", "app-token", client=client), clock=lambda: now
+    )
+    assert connection.down_for() == 0  # not opened yet: not down
+    stream = connection.events()
+    await anext(stream)
+    assert (down, connection.down_for()) == ([5.0], 0.0)
+    now = 200.0
+    await anext(stream)  # the first connection closed at 200, and the next said hello
+    assert (down, connection.down_for()) == ([5.0, 5.0], 0.0)
+    await stream.aclose()
+
+
+async def test_the_granted_scopes_are_the_bot_token_s_listed_by_auth_test() -> None:
+    scopes = "chat:write, reactions:write,users:read"
+    listed = httpx.Response(200, json={"ok": True}, headers={"x-oauth-scopes": scopes})
+    api = Api(**{"auth.test": [listed, ok()]})
+    platform = adapter(api)
+    assert await platform.granted_scopes() == {"chat:write", "reactions:write", "users:read"}
+    assert await platform.granted_scopes() == frozenset()  # no header: nothing granted
+    assert api.requests[0].headers["Authorization"] == "Bearer bot-token"

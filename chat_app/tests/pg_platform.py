@@ -64,8 +64,8 @@ class PgPlatform:
     async def granted_scopes(self) -> frozenset[str]:
         return frozenset()
 
-    def connected(self) -> bool:
-        return True
+    def down_for(self) -> float:
+        return 0.0
 
     async def events(self) -> AsyncIterator[PlatformEvent]:
         await asyncio.Future()  # never: no event arrives

@@ -13,7 +13,8 @@ replicas: null
 # The chat app's config file (chat_app/README.md), rendered into a ConfigMap. The chart
 # sets the paths of its mounts (loom.key_file or loom.token_file,
 # platform.credential_files, store.dsn_file or store.embedded_file,
-# readiness.status_file) and telemetry; a config that sets one of them is refused.
+# readiness.status_file) and telemetry.service_name and telemetry.otlp_endpoint; a config
+# that sets one of them is refused.
 config: {}
 secrets:
   # The Loom credential: a bot's private key (with config.loom.client_id), or a token

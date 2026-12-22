@@ -107,9 +107,25 @@ The [chart](../../chat_app/chart/README.md) in `chat_app/chart` runs the image
    helm install loom-chat-app chat_app/chart -n chat -f values.yaml
    ```
 
-   `values.yaml` sets the image, `config` (the app's config file, with
-   `loom.client_id: chat-app`), the Secrets' names and the egress: the resolvers, HTTPS
-   to the platform's API and to Loom, and in Postgres mode the database.
+   `values.yaml` sets the image, `config` (the app's config file), the Secrets' names
+   and the egress: the resolvers, HTTPS to the platform's API and to Loom, and in
+   Postgres mode the database. `config` names the bot and the namespaces it was
+   registered on, the home namespace first:
+
+   ```yaml
+   config:
+     loom:
+       url: https://loom.example.com
+       org: acme
+       namespace: handbook
+       namespaces: [policies]
+       client_id: chat-app
+     platform:
+       adapter: slack
+     identity:
+       email_domains: [example.com]
+   ```
+
    `chat_app/chart/examples/` holds one values file per store mode.
 
 5. As a platform admin, open the dashboard's Users → Bots: the bot shows each namespace
@@ -206,28 +222,31 @@ check fails, or the last pass is over two intervals old, the replica is not read
 question it picks gets "The assistant is unavailable right now; try again in a minute."
 with its request id, settles with the first failing check as its reason, and logs a
 `not_ready_refusal` error line naming the checks. Events are still stored and
-acknowledged, and are answered once the checks pass. A change logs `readiness_changed`
-with the failing checks, the status file (`readiness.status_file`) holds them for the
-probes, and `loom_chat_app_not_ready{check}` reads 1 for each.
+acknowledged, but their questions are refused the same way and not answered later: the
+asker asks again once the replica is ready. A change logs `readiness_changed` with the
+failing checks, each followed after a colon by what it points at where there is one (the
+namespace, the field or the reason, as in `namespace_unreachable:policies`). The status
+file (`readiness.status_file`) holds the check names for the probes, and
+`loom_chat_app_not_ready{check}` reads 1 for each.
 
-| Check                          | Fails when                                                                                    | Fix                                                                                      |
-| ------------------------------ | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `platform_disconnected`        | the platform's event connection has been down for over 10 seconds                             | the app-level token; the egress to the platform                                          |
-| `loom_not_ready`               | Loom's `/v1/health/ready` does not answer 200                                                 | Loom itself; the egress to Loom                                                          |
-| `store_unreachable`            | the store does not answer a query                                                             | the database, its DSN file and the egress to it; in embedded mode, the claim             |
-| `token_invalid`                | Loom refuses the app's token                                                                  | the key or the token file; a disabled or replaced bot                                    |
-| `token_not_viewer`             | the token holds a role other than `viewer`                                                    | register the bot with `viewer` on each namespace                                         |
-| `namespace_unreachable`        | the token does not reach `loom.namespace` or a namespace of `loom.namespaces`                 | add the namespace to the bot, or remove it from the config                               |
-| `not_trusted_caller`           | Loom ignores the app's acting-for header                                                      | add `sa:<client_id>` to `LOOM_TRUSTED_CALLERS`                                           |
-| `acting_for_not_strict`        | Loom acts for a person by attribution, and a namespace answers read is not open to everyone   | replace the bot with `--acting-for strict`                                               |
-| `required_grant_unsatisfiable` | under `identity.required_grant`, no person or group holds a grant on a namespace answers read | grant people on a namespace, or turn `required_grant` off                                |
-| `ceiling_not_answer_set`       | under `identity.required_grant`, the token reaches a namespace answers do not read            | remove the namespace from the bot, or add it to `loom.namespaces`                        |
-| `token_expiring`               | the token in hand ends within `readiness.token_min_left_s` (900 seconds by default)           | the process renewing the token file; with a key, the bot's key and Loom's token endpoint |
-| `missing_scope:<scope>`        | the platform app was not granted a scope the adapter uses                                     | install the app again from the current manifest                                          |
-| `contract_too_old`             | Loom does not serve a field the app sends or reads                                            | upgrade Loom; during its rolling upgrade the check may come and go                       |
-| `embedded_store_taken`         | another process holds the embedded store's file                                               | stop the other replica: the embedded store serves one                                    |
-| `unmapped_service_refused`     | under `identity.unmapped: service`, Loom's answers say the app cannot serve it safely         | as for the same refusal at start ([whom it answers](#whom-it-answers))                   |
-| `readiness_stale`              | no pass completed within two intervals                                                        | the replica's `readiness_error` log lines                                                |
+| Check                          | Fails when                                                                                                    | Fix                                                                                      |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `platform_disconnected`        | at a pass, the platform's event connection has been down for over 10 seconds                                  | the app-level token; the egress to the platform                                          |
+| `loom_not_ready`               | Loom's `/v1/health/ready` does not answer 200                                                                 | Loom itself; the egress to Loom                                                          |
+| `store_unreachable`            | the store does not answer a query                                                                             | the database, its DSN file and the egress to it; in embedded mode, the claim             |
+| `token_invalid`                | Loom refuses the app's token                                                                                  | the key or the token file; a disabled or replaced bot                                    |
+| `token_not_viewer`             | the token holds a role other than `viewer`                                                                    | register the bot with `viewer` on each namespace                                         |
+| `namespace_unreachable`        | the token does not reach `loom.namespace` or a namespace of `loom.namespaces`                                 | add the namespace the log line names to the bot, or remove it from the config            |
+| `not_trusted_caller`           | Loom ignores the app's acting-for header                                                                      | add `sa:<client_id>` to `LOOM_TRUSTED_CALLERS`                                           |
+| `acting_for_not_strict`        | Loom acts for a person by attribution, and a namespace answers read is not open to everyone                   | replace the bot with `--acting-for strict`                                               |
+| `required_grant_unsatisfiable` | under `identity.required_grant`, no person or group holds a grant on a namespace answers read                 | grant people on a namespace, or turn `required_grant` off                                |
+| `ceiling_not_answer_set`       | under `identity.required_grant`, the token reaches a namespace answers do not read                            | remove the namespace the log line names from the bot, or add it to `loom.namespaces`     |
+| `token_expiring`               | the token in hand ends within `readiness.token_min_left_s` (900 seconds by default)                           | the process renewing the token file; with a key, the bot's key and Loom's token endpoint |
+| `missing_scope:<scope>`        | the platform app was not granted a scope the adapter uses                                                     | install the app again from the current manifest                                          |
+| `contract_too_old`             | Loom does not serve a field the app sends or reads, which the log line names                                  | upgrade Loom; during its rolling upgrade the check may come and go                       |
+| `embedded_store_taken`         | another process holds the embedded store's file                                                               | stop the other replica: the embedded store serves one                                    |
+| `unmapped_service_refused`     | under `identity.unmapped: service`, Loom's answers say the app cannot serve it safely; the log line names why | as for the same refusal at start ([whom it answers](#whom-it-answers))                   |
+| `readiness_stale`              | no pass completed within two intervals                                                                        | the replica's `readiness_error` log lines                                                |
 
 With a bot key the app renews its token before `token_min_left_s`, so `token_expiring`
 fails only while renewal keeps failing. With `loom.token_file`, the app also logs a
