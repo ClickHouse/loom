@@ -1498,14 +1498,14 @@ async def handle_knowledge_source_list(
         assigned, assignment = _assignment(s, detail)
         registration = await _worker_registration(s, viewer, states.get(s.name))
         excluded = _exclusions(s, lists.get(s.name))
-        slack = (
+        # A slack or tracker source answers the items its viewer is shown.
+        shown = (
             await slack_sources.listed(s, states.get(s.name), titles, views.get(s.name))
+            | await tracker_sources.listed(s, states.get(s.name))
             if details
             else {}
         )
-        teams = await tracker_sources.listed(s, states.get(s.name)) if details else {}
-        # A slack source answers the items its viewer is shown.
-        items = slack.pop("items", s.items) if details else []
+        items = shown.pop("items", s.items) if details else []
         entries.append(
             KnowledgeSourceEntry(
                 name=s.name,
@@ -1538,8 +1538,7 @@ async def handle_knowledge_source_list(
                 card=cards.summaries.get(s.name),
                 contract=contracts.get(s.name),
                 **_participants(detail),
-                **slack,
-                **teams,
+                **shown,
             )
         )
     rates = await _list_rates(input.org, rated, viewer)
@@ -1748,16 +1747,16 @@ async def handle_knowledge_source_inspect(
         excluded = _exclusions(src, lists.get(src.name))
         read = details or domain.is_worker_source(src)  # whether `states` was read above
         views = await _governance(src.org, src.namespace, [src], states if read else None)
-        slack = (
+        # A slack or tracker source answers the items its viewer is shown.
+        shown = (
             await slack_sources.listed(
                 src, states.get(src.name), {}, views.get(src.name), whole=True
             )
+            | await tracker_sources.listed(src, states.get(src.name))
             if details
             else {}
         )
-        teams = await tracker_sources.listed(src, states.get(src.name)) if details else {}
-        # A slack source answers the items its viewer is shown.
-        items = slack.pop("items", src.items) if details else []
+        items = shown.pop("items", src.items) if details else []
         cards = await catalog_admin.cards_of(
             [src], op="knowledge.source.inspect", admin=lambda: viewer.admin(src), items=True
         )
@@ -1803,8 +1802,7 @@ async def handle_knowledge_source_inspect(
             card=cards.summaries.get(src.name),
             contract=contracts.get(src.name),
             **_participants(detail),
-            **slack,
-            **teams,
+            **shown,
         )
         if output.sync.copies_withheld is not None:
             output.sync.copies_withheld = await store.count_assigned_copies(

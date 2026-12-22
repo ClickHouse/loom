@@ -70,8 +70,8 @@ GDRIVE_FORMATS = frozenset({"sheets", "xlsx", "md", "txt", "csv", "html"})
 # A folder id goes into the store's query string, so only its own alphabet passes.
 _FOLDER_ID_RE = re.compile(r"[A-Za-z0-9_-]{10,128}")
 MAX_FOLDERS = 20  # not a setting: the add op's wire contract (1 to 20 folders)
-# A tracker project id is a UUID; it travels as a GraphQL variable.
-_PROJECT_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# A tracker project's or team's id is a UUID, lower-cased; it travels as a GraphQL variable.
+TRACKER_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 MAX_PROJECTS = 20  # not a setting: the add op's wire contract (1 to 20 projects)
 MAX_TEAMS = 100  # not a setting: the add and update ops' wire contract
 MAX_WORKSPACES = 1  # not a setting: the add and update ops' wire contract
@@ -585,7 +585,7 @@ def _linear_config(config: dict[str, Any]) -> dict[str, Any]:
         # Lower-cased: a document's project is compared with these ids as the API
         # reports them.
         value = project.strip().lower() if isinstance(project, str) else project
-        if not isinstance(value, str) or not _PROJECT_ID_RE.fullmatch(value):
+        if not isinstance(value, str) or not TRACKER_ID_RE.fullmatch(value):
             raise BadConfigError(
                 f"config.project_ids: {shown(project)} is not a project id (a UUID)"
             )
@@ -799,7 +799,7 @@ def _project_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
         return {"type": "project", "slug_id": value}
     project = raw["id"]
     value = project.strip().lower() if isinstance(project, str) else ""
-    if not _PROJECT_ID_RE.fullmatch(value):
+    if not TRACKER_ID_RE.fullmatch(value):
         raise BadConfigError(f"{where}.id: {shown(project)} is not a project id (a UUID)")
     return {"type": "project", "id": value}
 
@@ -819,7 +819,7 @@ def _team_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
         return {"type": "team", "key": value} | _include_field(raw, where)
     team = raw["id"]
     value = team.strip().lower() if isinstance(team, str) else ""
-    if not _PROJECT_ID_RE.fullmatch(value):
+    if not TRACKER_ID_RE.fullmatch(value):
         raise BadConfigError(f"{where}.id: {shown(team)} is not a team id (a UUID)")
     return {"type": "team", "id": value} | _include_field(raw, where)
 
@@ -1969,6 +1969,10 @@ __all__ = [
     "LIMIT_GROUPS_NOT_EXPANDED",
     "LIMIT_LINK_SHARES_NOT_READ",
     "LIMIT_SELECTED_GROUPS_ONLY",
+    "LINEAR_DATA_SETS",
+    "LINEAR_DEFAULT_INCLUDE",
+    "LINEAR_ISSUES_MIGRATION",
+    "LINEAR_ITEM_BOUNDS",
     "MAX_DEPTH",
     "MAX_DOCUMENTS_MIGRATION",
     "MAX_FOLDERS",
@@ -1976,16 +1980,12 @@ __all__ = [
     "MAX_IGNORE_CHARS",
     "MAX_IGNORE_ENTRIES",
     "MAX_ITEMS",
-    "LINEAR_DATA_SETS",
-    "LINEAR_DEFAULT_INCLUDE",
-    "LINEAR_ISSUES_MIGRATION",
-    "LINEAR_ITEM_BOUNDS",
     "MAX_PAGE_STORE_IDS",
     "MAX_PROJECTS",
-    "MAX_TEAMS",
-    "MAX_WORKSPACES",
     "MAX_SLACK_CHANNELS",
+    "MAX_TEAMS",
     "MAX_WALK_FOLDERS",
+    "MAX_WORKSPACES",
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
     "PASSED_STATUSES",
@@ -2016,6 +2016,7 @@ __all__ = [
     "SYNC_STATE_CONSUMER",
     "SYNC_STATE_COPY",
     "SYNC_WORKER_ACTOR",
+    "TRACKER_ID_RE",
     "UPSTREAM_DISABLED",
     "UPSTREAM_DISABLED_MIGRATION",
     "AccessRefused",
@@ -2045,9 +2046,9 @@ __all__ = [
     "include_mime_types",
     "is_assigned",
     "is_worker_source",
-    "item_ids",
     "item_bounds",
     "item_data_sets",
+    "item_ids",
     "item_key",
     "items_from_config",
     "json_object",
@@ -2068,8 +2069,8 @@ __all__ = [
     "parse_reads_as",
     "private_access",
     "private_slack",
-    "reads_issues",
     "prompt_not_before",
+    "reads_issues",
     "repositories_shown",
     "revoked_clock_cleared",
     "revoked_purge_at",

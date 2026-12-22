@@ -131,9 +131,10 @@ query Teams($filter: TeamFilter, $first: Int!, $after: String) {
 }
 """
 
+# Teams by key, archived ones too, as `_TEAMS` reads them by id.
 _TEAMS_BY_KEY = """
 query TeamsByKey($keys: [String!]!, $first: Int!) {
-  teams(first: $first, filter: { key: { in: $keys } }) {
+  teams(first: $first, includeArchived: true, filter: { key: { in: $keys } }) {
     nodes { id key name visibility }
   }
 }
@@ -700,8 +701,8 @@ async def teams(api_key: Credential, ids: Sequence[str] | None) -> list[dict[str
 
 
 async def teams_by_key(api_key: Credential, keys: Sequence[str]) -> dict[str, list[dict[str, Any]]]:
-    """{key: the teams the key sees under it} for each of `keys` (at most PAGE_SIZE); a key
-    no team holds is left out."""
+    """{key: the teams the key sees under it, archived ones too} for each of `keys` (at most
+    PAGE_SIZE); a key no team holds is left out."""
     if len(keys) > PAGE_SIZE:
         raise ValueError(f"at most {PAGE_SIZE} team keys in one lookup")
     data = await graphql(

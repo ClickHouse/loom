@@ -4463,7 +4463,9 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   to a team the source does not read, is retired at the next full listing; an archived
   one stays.
 - **Private teams.** A team that is not public is withheld: its issues are not read, and
-  what was read while it was public is removed, a held copy once the hold is released.
+  what was read through it while it was public is removed, a held copy once the hold is
+  released: its issues, and the projects, updates, documents and customer requests no
+  public team of the source reaches.
   The source's details list each team with its status; a private team is shown to a
   platform admin, and by its name and withheld count to a namespace admin.
 - **Syncs.** Each turn reads what changed, newest first, and a cut turn resumes where it

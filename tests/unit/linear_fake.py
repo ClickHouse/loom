@@ -154,7 +154,12 @@ class FakeTracker:
             teams = [t for i, t in self.teams.items() if ids is None or i in ids]
             return self._page("teams", teams, variables)
         if op == "TeamsByKey":
-            teams = [t for t in self.teams.values() if t["key"] in variables["keys"]]
+            archived = "includeArchived: true" in body["query"]
+            teams = [
+                t
+                for t in self.teams.values()
+                if t["key"] in variables["keys"] and (archived or not t["archivedAt"])
+            ]
             return self._data({"teams": {"nodes": teams}})
         if op == "IssueStream":
             issues = [

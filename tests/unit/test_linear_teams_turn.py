@@ -726,3 +726,104 @@ def test_a_held_copy_of_a_removed_team_stays_until_its_hold_is_released(
     held[0] = held_set_of([])
     assert _sync().removed == 1
     assert set(world.docs) == {_uri(1)}
+
+
+@pytest.mark.parametrize("stop", ["rate_limited", "pass_bound", "credential"])
+def test_a_declassified_namespace_s_customer_requests_go_on_a_turn_that_stops_early(
+    world: _World,
+    tracker: FakeTracker,
+    removals: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    stop: str,
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.node("customer_requests", 1, updated=10, customer={"name": "Acme"})
+    world.sources = [_teams_source(_team(eng, include=["issues", "customer_requests"]))]
+    answer: list[bool | None] = [True]
+    _restricted_as(monkeypatch, answer)
+    _sync()
+    uri = kind.address(ORG_ID, "customer-request", uid(8001))
+    assert uri in world.docs
+    answer[0] = False
+    if stop == "rate_limited":
+        tracker.answers["Teams"] = _limited()
+    elif stop == "pass_bound":
+        cut = [False]
+        monkeypatch.setattr(PassBudget, "exhausted", lambda self: cut[0])
+
+        def teams(request: httpx.Request) -> httpx.Response:
+            cut[0] = True  # the pass runs out before the first stream
+            return tracker.default(request)
+
+        tracker.answers["Teams"] = teams
+    else:
+        world.sources = [dataclasses.replace(world.sources[0], credential_enc="")]
+    tracker.requests.clear()
+    _sync()
+    assert uri not in world.docs
+    (call,) = removals
+    assert call["uris"] == [uri] and call["cause"] == "channel_change"
+    assert tracker.ops("SetStream") == []
+    # The set's stream starts over should the namespace be restricted again.
+    assert _detail(world)[kind.SETS_STATE]["customer_requests"] == {}
+
+
+def test_a_team_turned_private_has_what_only_it_reached_removed_for_privacy(
+    world: _World, tracker: FakeTracker, removals: list[dict[str, Any]]
+) -> None:
+    eng, ops = tracker.team(1, "ENG"), tracker.team(2, "OPS")
+    shared = tracker.node("projects", 1, updated=10, teams=[eng, ops])
+    own = tracker.node("projects", 2, updated=11, teams=[ops])
+    world.sources = [
+        _teams_source(_team(eng, include=["projects"]), _team(ops, include=["projects"]))
+    ]
+    _sync()
+    shared_uri, own_uri = (kind.address(ORG_ID, "project", i) for i in (shared, own))
+    assert {shared_uri, own_uri} <= set(world.docs)
+    tracker.teams[ops]["visibility"] = "private"
+    result = _sync()
+    # Before any full listing: the project only the private team reached goes for privacy.
+    assert own_uri not in world.docs and shared_uri in world.docs
+    (call,) = removals
+    assert call["uris"] == [own_uri] and call["cause"] == "channel_change"
+    assert call["decided"].mechanism == "scope_change" and result.removed == 1
+    assert "rescope" not in _teams(world)[ops]
+    # Looked up once: the next turn asks nothing by id.
+    tracker.requests.clear()
+    _sync()
+    assert not [v for v in tracker.ops("SetStream") if "id" in v["filter"]]
+    assert len(removals) == 1
+
+
+def test_a_private_team_s_copies_go_a_slice_a_turn_the_held_ones_last(
+    world: _World,
+    tracker: FakeTracker,
+    removals: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(source_sync_linear_teams, "TEAM_REMOVALS_PER_TURN", 2)
+    eng = tracker.team(1, "ENG")
+    for n in range(1, 6):
+        tracker.issue(n, eng, updated=10 + n)
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+
+    async def _held_set(org: str, ns: str) -> HeldSet:
+        return HeldSet({}, {_uri(1): (1,)}, {})
+
+    monkeypatch.setattr(legal_holds, "held_set", _held_set)
+    asked: list[list[str]] = []
+    heads = document_state.head_facts
+
+    async def _heads(org: str, ns: str, uris: Any) -> dict[str, HeadFacts]:
+        asked.append(list(uris))
+        return await heads(org, ns, uris)
+
+    monkeypatch.setattr(document_state, "head_facts", _heads)
+    tracker.teams[eng]["visibility"] = "private"
+    for _ in range(3):
+        _sync()
+    assert [c["uris"] for c in removals] == [[_uri(2), _uri(3)], [_uri(4), _uri(5)], [_uri(1)]]
+    # Heads are read for a slice twice the turn's removals, never the whole team.
+    assert [_uri(2), _uri(3), _uri(4), _uri(5)] in asked
+    assert all(len(a) <= 4 for a in asked)

@@ -59,7 +59,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import re
 import shlex
 import sys
 import unicodedata
@@ -1186,6 +1185,8 @@ def _typed_items(values: list[str], flag: str = "--item") -> list[dict[str, Any]
     with no value), or None (with the reason printed) for one that is not one. A value
     that starts with `{` is JSON, which argparse read as an abbreviation of `{flag}-json`
     before this flag existed."""
+    from server.knowledge.domain.sources import TRACKER_ID_RE
+
     out = []
     for value in values:
         if value.lstrip().startswith("{"):
@@ -1195,14 +1196,13 @@ def _typed_items(values: list[str], flag: str = "--item") -> list[dict[str, Any]
         if not kind:
             print(f"{flag}: expected TYPE[:VALUE], got {value[:80]!r}", file=sys.stderr)
             return None
-        if kind == "team" and ident and not _UUID.fullmatch(ident.lower()):
+        if kind == "team" and ident and not TRACKER_ID_RE.fullmatch(ident.lower()):
             out.append({"type": kind, "key": ident})  # the server resolves a key to its id
         else:
             out.append({"type": kind, "id": ident} if ident else {"type": kind})
     return out
 
 
-_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _TRACKER_ITEMS = ("team", "workspace")
 
 

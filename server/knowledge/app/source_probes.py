@@ -327,9 +327,8 @@ async def _probe_linear(
 
 
 async def _probe_linear_teams(items: list[dict[str, Any]], credential: Credential) -> Probe:
-    """Every team item must be one the key sees; one page of issues is read of each public
-    team named (or one of the workspace's public teams), and private teams are counted,
-    never sampled."""
+    """Every team item must be one the key sees; one page of issues is read over the public
+    teams named (or the workspace's), and private teams are counted, never sampled."""
     from server.clients import linear
     from server.knowledge.domain.kinds import linear as tracker
 
@@ -343,17 +342,14 @@ async def _probe_linear_teams(items: list[dict[str, Any]], credential: Credentia
     if lost := [i for i in ids if i not in teams]:
         raise SourceUnreachable(f"team {lost[0]}: not visible to the credential", lost[0])
     public = [i for i, t in teams.items() if not tracker.team_private(t.get("visibility"))]
-    scopes = [public] if workspace and public else [[i] for i in public]
-    try:
-        async with asyncio.TaskGroup() as group:
-            pages = [
-                group.create_task(linear.issue_page(credential, tracker.issue_filter(scope)))
-                for scope in scopes
-            ]
-    except ExceptionGroup as failed:
-        raise _tracker_refusal(failed.exceptions[0]) from None
-    found = [node for page in pages for node in page.result()[0]]
-    found.sort(key=lambda node: str(node.get("updatedAt") or ""), reverse=True)
+    found: list[dict[str, Any]] = []
+    more = ""
+    if public:
+        try:
+            # Newest change first: the page's first titles are the sample.
+            found, more = await linear.issue_page(credential, tracker.issue_filter(public))
+        except linear.LinearError as e:
+            raise _tracker_refusal(e) from None
     titles = [
         f"{node.get('identifier') or ''} {node.get('title') or ''}".strip()
         for node in found[:SAMPLE_TITLES]
@@ -361,7 +357,7 @@ async def _probe_linear_teams(items: list[dict[str, Any]], credential: Credentia
     return Probe(
         documents=len(found),
         sample=titles,
-        more=any(page.result()[1] for page in pages),
+        more=bool(more),
         items=items,
         withheld=len(teams) - len(public),
     )

@@ -196,3 +196,35 @@ def test_a_check_counts_the_private_teams_it_withholds(
     body = KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="tracker")
     out = asyncio.run(app.handle_knowledge_source_check(body))
     assert out.summary.endswith(f"; {words} withheld"), out.summary
+
+
+def test_a_team_sent_again_by_key_replaces_its_held_item(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng = tracker.team(1, "ENG")
+    world.fleet["runs"] = LINEAR_ISSUES_MIGRATION
+    asyncio.run(app.handle_knowledge_source_add(_add({"type": "team", "id": eng})))
+    sent = {"type": "team", "key": "ENG", "include": ["issues", "documents"]}
+    out = asyncio.run(app.handle_knowledge_source_update(_update(add_items=[sent])))
+    # One item, resolved to its id: the held form is answered as replaced, not kept beside.
+    narrowed = [{"type": "team", "id": eng, "include": ["issues", "documents"]}]
+    assert world.store.rows[(ORG, NS, "tracker")].items == out.added == narrowed
+    assert out.removed == [{"type": "team", "id": eng}]
+    # Sent with no `include`, it reads the default data sets again.
+    asyncio.run(
+        app.handle_knowledge_source_update(_update(add_items=[{"type": "team", "id": eng}]))
+    )
+    assert world.store.rows[(ORG, NS, "tracker")].items == [{"type": "team", "id": eng}]
+
+
+def test_a_workspace_sent_again_with_other_data_sets_replaces_the_held_one(
+    world: _World, tracker: FakeTracker
+) -> None:
+    tracker.team(1, "ENG")
+    world.fleet["runs"] = LINEAR_ISSUES_MIGRATION
+    asyncio.run(app.handle_knowledge_source_add(_add({"type": "workspace"})))
+    sent = {"type": "workspace", "include": ["issues"]}
+    out = asyncio.run(app.handle_knowledge_source_update(_update(add_items=[sent])))
+    # One workspace, not a second one refused at the bound.
+    assert world.store.rows[(ORG, NS, "tracker")].items == out.added == [sent]
+    assert out.removed == [{"type": "workspace"}]

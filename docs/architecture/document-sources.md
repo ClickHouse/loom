@@ -4313,10 +4313,11 @@ projects only. The turn is `source_sync_linear_teams`.
 - **Customer requests** carry what a customer asked for, so they are read only on a
   restricted namespace: an add or update that names them elsewhere is refused
   `BAD_CONFIG` with reason `namespace_not_restricted`, and one whose namespace
-  classification cannot be read answers 503. A turn reads the classification again: once
-  the namespace is no longer restricted it reads no customer request and hands their
-  copies to the privacy removal, and a turn that cannot read it reads none and keeps
-  what it holds.
+  classification cannot be read answers 503. A turn reads the classification again
+  before it asks the tracker anything: once the namespace is no longer restricted it
+  reads no customer request and hands their copies to the privacy removal, even when
+  the tracker or the pass's bound ends the turn early, and a turn that cannot read it
+  reads none and keeps what it holds.
 - **Documents.** Each issue is one `issue_thread` document at
   `linear://<organization>/issue/<id>`, titled `<identifier> <title>`, linked to its
   page, with its comments as turns (`kinds.issues.compose_issue`), each author a
@@ -4359,8 +4360,12 @@ projects only. The turn is `source_sync_linear_teams`.
   after its copy, is fetched again.
 - **Private teams.** A team whose visibility is anything but public is withheld: its
   issues are never read, and the copies it held while it was public go to the privacy
-  removal (cause `channel_change`), 500 a turn, a held one deferred until the release leg
-  removes it (`tracker_release`). A team the credential no longer lists is
+  removal (cause `channel_change`), 500 a turn, unheld ones first, a held one deferred
+  until the release leg removes it (`tracker_release`). The turn it turns private, each
+  copy of the other data sets its item names is looked up by id within the public teams
+  that still read the set, and one none of them reaches goes to the privacy removal the
+  same way, so a project only the team reached leaves search with its issues, not at the
+  next full listing. A team the credential no longer lists is
   `not_visible`: at a full listing each of its copies is looked up, and one found gone
   is retired as above. A team or data set the source no longer reads has its copies
   retired with a restorable removal record, unless a hold covers them.
@@ -4370,9 +4375,11 @@ projects only. The turn is `source_sync_linear_teams`.
   streams' stamps and cursors. `list` and `inspect` answer `teams` (at most 500, in name
   order) and `teams_total`: a public team to every caller shown the source's items, a
   private one in full to a platform admin, by its name and withheld count to an
-  administrator of the namespace, and to no one else. A turn logs counts only.
+  administrator of the namespace, and to no one else, whose `items` leave out its team
+  item too. A turn logs counts only.
 - **The probe.** An add or check refuses a team the credential does not see, samples
-  the public teams' issues, and answers how many private teams it withholds.
+  one page of issues over the public teams, and answers how many private teams it
+  withholds.
 - **Push.** The tracker's issue and comment deliveries, which a project source ignores,
   request a sync of a source of teams.
 - **The fleet gate.** Team and workspace items, and an item with `include`, need

@@ -45,6 +45,15 @@ def test_a_probe_samples_the_public_teams_and_counts_the_private_ones(
     assert [v["filter"] for v in tracker.ops("IssueStream")] == [{"team": {"id": {"in": [eng]}}}]
 
 
+def test_a_probe_of_many_teams_reads_one_page_over_them_all(tracker: FakeTracker) -> None:
+    teams = [tracker.team(n, f"T{n}") for n in range(1, 6)]
+    for n, team in enumerate(teams, 1):
+        tracker.issue(n, team, updated=10 + n)
+    probe = _probe([{"type": "team", "id": t} for t in teams])
+    assert probe.documents == 5 and probe.sample[0] == "T5-5 Issue 5"
+    assert [v["filter"] for v in tracker.ops("IssueStream")] == [{"team": {"id": {"in": teams}}}]
+
+
 def test_a_workspace_probe_reads_one_page_of_its_public_teams(tracker: FakeTracker) -> None:
     eng, ops = tracker.team(1, "ENG"), tracker.team(2, "OPS")
     tracker.team(3, "SEC", visibility="private")
@@ -65,6 +74,11 @@ def test_a_team_key_resolves_to_its_id_keeping_its_data_sets(tracker: FakeTracke
     eng = tracker.team(1, "ENG")
     items = [{"type": "team", "key": "ENG", "include": ["issues"]}, {"type": "workspace"}]
     assert _resolve(items) == [{"type": "team", "id": eng, "include": ["issues"]}, items[1]]
+
+
+def test_an_archived_team_resolves_by_its_key_as_by_its_id(tracker: FakeTracker) -> None:
+    old = tracker.team(1, "OLD", archived=True)
+    assert _resolve([{"type": "team", "key": "OLD"}]) == [{"type": "team", "id": old}]
 
 
 def test_a_team_key_no_team_holds_is_refused(tracker: FakeTracker) -> None:

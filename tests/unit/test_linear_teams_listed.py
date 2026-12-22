@@ -1,17 +1,18 @@
 """What `knowledge.source.list` and `.inspect` show of a tracker source's teams
 (`server.knowledge.app.tracker_sources`): a public team to every caller, a private team in
 full to a platform admin, by name and withheld count to a namespace admin, to no one
-else."""
+else, whose items leave out the private team's item too."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from typing import Any
 
 import pytest
 
-from server.knowledge.app import tracker_sources
+from server.knowledge.app import source_controls, tracker_sources
 from server.knowledge.domain.kinds.linear import TEAM_OK, TEAM_PRIVATE, TEAMS_STATE
 from server.knowledge.domain.sources import KnowledgeSource
 
@@ -34,13 +35,13 @@ STATE = {"detail": json.dumps({TEAMS_STATE: TEAMS})}
 def _listed(
     monkeypatch: pytest.MonkeyPatch, *, platform: bool, admin: bool, src: KnowledgeSource = SRC
 ) -> dict[str, Any]:
-    monkeypatch.setattr(tracker_sources.authz, "is_platform_admin", lambda auth: platform)
+    monkeypatch.setattr(source_controls.authz, "is_platform_admin", lambda auth: platform)
 
     async def is_admin(org: str, namespace: str) -> bool:
         return admin
 
-    monkeypatch.setattr(tracker_sources.source_controls, "is_admin", is_admin)
-    monkeypatch.setattr(tracker_sources, "current_auth", lambda: None)
+    monkeypatch.setattr(source_controls, "is_admin", is_admin)
+    monkeypatch.setattr(source_controls, "current_auth", lambda: None)
     return asyncio.run(tracker_sources.listed(src, STATE))
 
 
@@ -67,3 +68,23 @@ def test_another_caller_sees_only_the_public_teams(monkeypatch: pytest.MonkeyPat
 def test_a_source_of_projects_answers_no_teams(monkeypatch: pytest.MonkeyPatch) -> None:
     projects = KnowledgeSource("acme", "eng", "tracker", "linear", "id-1", items=[{"id": "p1"}])
     assert _listed(monkeypatch, platform=True, admin=True, src=projects) == {}
+
+
+TEAM_ITEMS = [{"type": "team", "id": "t-ops"}, {"type": "team", "id": "t-sec"}]
+
+
+@pytest.mark.parametrize(("platform", "admin"), [(True, False), (False, True)])
+def test_an_admin_is_answered_every_team_item(
+    monkeypatch: pytest.MonkeyPatch, platform: bool, admin: bool
+) -> None:
+    src = dataclasses.replace(SRC, items=TEAM_ITEMS)
+    assert _listed(monkeypatch, platform=platform, admin=admin, src=src)["items"] == TEAM_ITEMS
+
+
+def test_another_caller_is_answered_no_item_of_a_private_team(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    src = dataclasses.replace(SRC, items=TEAM_ITEMS)
+    out = _listed(monkeypatch, platform=False, admin=False, src=src)
+    # No item names the private team, so none says it exists.
+    assert out["items"] == [{"type": "team", "id": "t-ops"}]
