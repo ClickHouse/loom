@@ -422,14 +422,9 @@ async def listing(
         "v_col_readable": sorted(readable or ()),
         "limit": limit + 1,
     }
-    # Each element of the key the page starts past is bound by `ch_params.text`, which
-    # splits one longer than a form field over several parameters, so a key of any length,
-    # a cursor's or a stored subject's, bounds the page instead of failing the statement.
-    past: list[str] = []
-    for name, value in zip(("c_bot", "c_person", "c_id"), after, strict=True):
-        term, bound = ch_params.text(value, name)
-        past.append(term)
-        params |= bound
+    # A key element of any length bounds the page, split over parameters that fit.
+    past, bound = ch_params.text_tuple(after, "c")
+    params |= bound
     # FINAL moves no filter but the key's to PREWHERE: `revoked` and `expires_at` are read
     # off the merged version.
     with _unavailable("read the consents"), ch.query_tag("delegation.consent_listing"):
@@ -447,7 +442,7 @@ async def listing(
                                OR NOT startsWith(ns, {{v_col_prefix:String}})
                                OR has({{v_col_readable:Array(String)}}, ns)),
                         arrayMap(pair -> pair.1, ns_roles)))
-                  AND (bot_id, person_id, consent_id) > ({", ".join(past)})
+                  AND (bot_id, person_id, consent_id) > {past}
                 ORDER BY bot_id, person_id, consent_id
                 LIMIT {{limit:UInt32}}
                 """,

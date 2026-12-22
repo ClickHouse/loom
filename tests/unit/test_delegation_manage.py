@@ -34,8 +34,8 @@ from tests.unit.principals import acting_as
 CID = "a" * 32
 # The consent store's read, which the `world` fixture replaces.
 LISTING = consent.listing
-# A subject, which no rule bounds, four ClickHouse form fields long in characters past the
-# BMP (four UTF-8 bytes each).
+# A subject, which no rule bounds, of four `FIELD_BYTES` in characters past the BMP (four
+# UTF-8 bytes each).
 LONG_SUBJECT = "\U0001f5dd" * FIELD_BYTES
 
 
@@ -215,6 +215,28 @@ async def test_a_third_party_clients_session_of_the_person_lists_their_consents(
     assert [r.consent_id for r in out.delegations] == [CID]
 
 
+@pytest.mark.parametrize(
+    ("auth", "scope"),
+    [
+        (_person(org="other"), "own"),
+        (_person("sa:ci", is_service_account=True), "own"),
+        (_person(), "org"),  # no org admin
+    ],
+    ids=["own-other-org", "own-no-person", "org-no-admin"],
+)
+async def test_a_caller_refused_on_scope_never_has_its_cursor_parsed(
+    world: World, monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, scope: str
+) -> None:
+    """Fails when the cursor is reserved and parsed before the scope checks: a caller they
+    refuse answers 403 whatever its cursor, a malformed one too, and nothing parses it."""
+    parsed: list[bytes] = []
+    monkeypatch.setattr(admission, "parse_json", parsed.append)
+    malformed = base64.urlsafe_b64encode(b"[" * 100_000).decode()
+    with pytest.raises(AuthInsufficientError):
+        await _list(auth, scope=scope, cursor=malformed)
+    assert parsed == [] and world.listed == []
+
+
 async def test_the_own_scope_takes_no_filter_and_no_other_org(world: World) -> None:
     with pytest.raises(ValidationError):
         await _list(_person(), bot="helpdesk")
@@ -381,9 +403,9 @@ async def test_a_key_longer_than_a_form_field_bounds_the_next_page_in_parts(
     out = await _list(_person(), scope="org", cursor=h._cursor(c))
     assert out.delegations == []
     params = seen["params"]
-    parts = [name for name in params if name.startswith("c_person_")]
+    parts = [name for name in params if name.startswith("c1_")]
     assert len(parts) >= 4 and "".join(params[name] for name in parts) == c.person
     assert all(len(params[name].encode()) <= FIELD_BYTES for name in parts)
-    assert (params["c_bot"], params["c_id"]) == (c.bot, CID) and "c_person" not in params
+    assert (params["c0"], params["c2"]) == (c.bot, CID) and "c1" not in params
     terms = ", ".join(f"{{{name}:String}}" for name in parts)
-    assert f"> ({{c_bot:String}}, concat({terms}), {{c_id:String}})" in seen["sql"]
+    assert f"> tuple({{c0:String}}, concat({terms}), {{c2:String}})" in seen["sql"]

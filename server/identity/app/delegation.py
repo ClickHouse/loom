@@ -297,7 +297,6 @@ def _after(cursor: str) -> tuple[str, str, str]:
 async def handle_delegation_list(input: DelegationListInput) -> DelegationListOutput:
     auth = current_auth()
     _no_delegation_token(auth)
-    after = _after(input.cursor)
     persons: list[str] | None
     if input.scope == "own":
         if input.bot or input.person:
@@ -312,6 +311,8 @@ async def handle_delegation_list(input: DelegationListInput) -> DelegationListOu
         wanted = wanted.lower() if "@" in wanted else wanted
         persons = await _spellings(input.org, wanted) if wanted else None
     view = await _org_view(auth, input.org)
+    # Only a caller the checks above let in has its cursor reserved and parsed.
+    after = _after(input.cursor)
     consents, more = await consent.listing(
         input.org, persons=persons, bot=input.bot, view=view, after=after, limit=input.limit
     )
