@@ -431,14 +431,15 @@ type ArchiveCountsOut struct {
 
 // AssistantAskInput is the request to assistant.ask.
 type AssistantAskInput struct {
-	Audience       Optional[string]    `json:"audience,omitempty"`
-	Org            string              `json:"org"`
-	Namespace      string              `json:"namespace"`
-	Question       string              `json:"question"`
-	History        *[]AssistantMessage `json:"history,omitempty"`
-	AnswerChars    Optional[int64]     `json:"answer_chars,omitempty"`
-	TurnKey        Optional[string]    `json:"turn_key,omitempty"`
-	IncludePerItem json.RawMessage     `json:"include_per_item,omitempty"`
+	Audience           Optional[string]    `json:"audience,omitempty"`
+	Org                string              `json:"org"`
+	Namespace          string              `json:"namespace"`
+	Question           string              `json:"question"`
+	History            *[]AssistantMessage `json:"history,omitempty"`
+	AnswerChars        Optional[int64]     `json:"answer_chars,omitempty"`
+	TurnKey            Optional[string]    `json:"turn_key,omitempty"`
+	HistoryBudgetChars Optional[int64]     `json:"history_budget_chars,omitempty"`
+	IncludePerItem     json.RawMessage     `json:"include_per_item,omitempty"`
 }
 
 // AssistantAskOutput is the response from assistant.ask.
@@ -458,6 +459,7 @@ type AssistantAskOutput struct {
 	Coverage     Optional[Coverage]            `json:"coverage,omitempty"`
 	WrappedUp    *bool                         `json:"wrapped_up,omitempty"`
 	NotChecked   *[]AssistantNotChecked        `json:"not_checked,omitempty"`
+	HistoryUsed  *AssistantHistoryUsed         `json:"history_used,omitempty"`
 	Completion   Optional[AssistantCompletion] `json:"completion,omitempty"`
 }
 
@@ -505,10 +507,19 @@ type AssistantCompletion struct {
 	Outcome        string         `json:"outcome"`
 }
 
+// AssistantHistoryUsed is a model used by Loom operations.
+type AssistantHistoryUsed struct {
+	Read    *int64 `json:"read,omitempty"`
+	LeftOut *int64 `json:"left_out,omitempty"`
+	Cut     *int64 `json:"cut,omitempty"`
+}
+
 // AssistantMessage is a model used by Loom operations.
 type AssistantMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role    string           `json:"role"`
+	Content string           `json:"content"`
+	Name    *string          `json:"name,omitempty"`
+	Speaker Optional[string] `json:"speaker,omitempty"`
 }
 
 // AssistantNotChecked is a model used by Loom operations.
@@ -9552,8 +9563,9 @@ type Hold struct {
 
 // HoldConflicts is a model used by Loom operations.
 type HoldConflicts struct {
-	PastRetention *int64 `json:"past_retention,omitempty"`
-	RuleMatched   *int64 `json:"rule_matched,omitempty"`
+	PastRetention   *int64 `json:"past_retention,omitempty"`
+	RuleMatched     *int64 `json:"rule_matched,omitempty"`
+	RevocationPurge *int64 `json:"revocation_purge,omitempty"`
 }
 
 // HoldTargetInput is a model used by Loom operations.
@@ -11465,6 +11477,7 @@ type KnowledgeLegalHoldPlaceOutput struct {
 	Audience    Optional[string]   `json:"audience,omitempty"`
 	Hold        Hold               `json:"hold"`
 	Placed      bool               `json:"placed"`
+	Warnings    *[]string          `json:"warnings,omitempty"`
 }
 
 // KnowledgeLegalHoldReleaseInput is the request to knowledge.legal_hold.release.
@@ -11516,6 +11529,7 @@ type KnowledgeLegalHoldUpdateOutput struct {
 	Hold        Hold               `json:"hold"`
 	WouldRun    WouldRun           `json:"would_run"`
 	Changed     bool               `json:"changed"`
+	Warnings    *[]string          `json:"warnings,omitempty"`
 }
 
 // KnowledgeListEntry is a model used by Loom operations.
@@ -12695,6 +12709,7 @@ type KnowledgeSourceListOutput struct {
 	AcceptsSources       *bool                      `json:"accepts_sources,omitempty"`
 	SelfService          *bool                      `json:"self_service,omitempty"`
 	SlackPrivateChannels *bool                      `json:"slack_private_channels,omitempty"`
+	RevokedSources       *[]KnowledgeSourceRevoked  `json:"revoked_sources,omitempty"`
 }
 
 // KnowledgeSourceLiveDocument is a model used by Loom operations.
@@ -12860,6 +12875,24 @@ type KnowledgeSourceRepositoryState struct {
 	Documents    *int64  `json:"documents,omitempty"`
 }
 
+// KnowledgeSourceRevocation is a model used by Loom operations.
+type KnowledgeSourceRevocation struct {
+	State     string             `json:"state"`
+	LearnedAt string             `json:"learned_at"`
+	DueBy     string             `json:"due_by"`
+	DoneAt    *string            `json:"done_at,omitempty"`
+	Removed   *int64             `json:"removed,omitempty"`
+	Purged    *int64             `json:"purged,omitempty"`
+	Deferred  *int64             `json:"deferred,omitempty"`
+	HoldIds   Optional[[]string] `json:"hold_ids,omitempty"`
+}
+
+// KnowledgeSourceRevoked is a model used by Loom operations.
+type KnowledgeSourceRevoked struct {
+	Name       string                    `json:"name"`
+	Revocation KnowledgeSourceRevocation `json:"revocation"`
+}
+
 // KnowledgeSourceRotateInput is the request to knowledge.source.rotate.
 type KnowledgeSourceRotateInput struct {
 	Audience       Optional[string] `json:"audience,omitempty"`
@@ -12991,6 +13024,7 @@ type KnowledgeSourceSync struct {
 	WindowAdvancedAt              Optional[string]                    `json:"window_advanced_at,omitempty"`
 	PageTokenExpired              Optional[int64]                     `json:"page_token_expired,omitempty"`
 	UsersNotFound                 Optional[int64]                     `json:"users_not_found,omitempty"`
+	Revocation                    Optional[KnowledgeSourceRevocation] `json:"revocation,omitempty"`
 	DocumentsSeen                 *int64                              `json:"documents_seen,omitempty"`
 	Changed                       *int64                              `json:"changed,omitempty"`
 	Removed                       *int64                              `json:"removed,omitempty"`
@@ -14441,13 +14475,14 @@ type LiveRowHit struct {
 
 // LiveSearchHit is a model used by Loom operations.
 type LiveSearchHit struct {
-	ID          string  `json:"id"`
-	Title       string  `json:"title"`
-	URL         string  `json:"url"`
-	Provider    string  `json:"provider"`
-	Content     *string `json:"content,omitempty"`
-	Live        *bool   `json:"live,omitempty"`
-	SourceClass *string `json:"source_class,omitempty"`
+	ID          string                  `json:"id"`
+	Title       string                  `json:"title"`
+	URL         string                  `json:"url"`
+	Provider    string                  `json:"provider"`
+	Content     *string                 `json:"content,omitempty"`
+	Live        *bool                   `json:"live,omitempty"`
+	SourceClass *string                 `json:"source_class,omitempty"`
+	Source      Optional[LiveSourceRef] `json:"source,omitempty"`
 }
 
 // LiveSearchResults is a model used by Loom operations.

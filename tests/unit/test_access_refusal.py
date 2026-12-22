@@ -473,12 +473,12 @@ async def test_an_ordinary_name_the_token_cannot_read_keeps_its_way_in(
 
 
 @pytest.fixture
-def two_bots(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """`code.search`, `memory.search` and `ops.capabilities` on both transports for two
-    tokens of one bot with admin on `code-loom`: `granter` is grants-only, and `plain` is
-    refused by a stand-in for the role gate in the words it gives a namespace that does
-    not exist (`authz._unnamed_message`); and for `end_user`, an end user's token, pinned
-    to its own rows."""
+def callers(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """`code.search`, `memory.search` and `ops.capabilities` on both transports for three
+    tokens: two of one bot with admin on `code-loom`, `granter`, which is grants-only, and
+    `plain`, which a stand-in for the role gate refuses in the words it gives a namespace
+    that does not exist (`authz._unnamed_message`); and `end_user`, an end user's token,
+    pinned to its own rows."""
     import asyncio
 
     from fastapi import FastAPI
@@ -580,7 +580,7 @@ def two_bots(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     ],
 )
 def test_a_grants_only_bots_read_is_answered_as_a_namespace_that_does_not_exist(
-    two_bots: dict[str, Any], op: str, tool: str, body: dict[str, Any]
+    callers: dict[str, Any], op: str, tool: str, body: dict[str, Any]
 ) -> None:
     """Fails when a transport tells a grants-only bot's content read apart from the gate's
     refusal of a namespace that does not exist: over HTTP its body carries a reason, a
@@ -588,22 +588,22 @@ def test_a_grants_only_bots_read_is_answered_as_a_namespace_that_does_not_exist(
     and call, it answers a namespace it holds otherwise than a missing one. That the words
     are the real gate's for a missing name is checked against a server
     (tests/integration/test_bot_flags.py)."""
-    granter = two_bots["http"]("granter", op, body)
-    plain = two_bots["http"]("plain", op, body)
+    granter = callers["http"]("granter", op, body)
+    plain = callers["http"]("plain", op, body)
     assert granter.status_code == plain.status_code == 403
     assert granter.json() == plain.json()
     assert granter.json()["detail"].get("reason") != "grants_only"
     held, missing = (
-        json.dumps(two_bots["mcp"]("granter", tool, {**body, "namespace": ns})).replace(ns, "<ns>")
+        json.dumps(callers["mcp"]("granter", tool, {**body, "namespace": ns})).replace(ns, "<ns>")
         for ns in ("code-loom", "code-gone")
     )
     assert held == missing and '"isError": true' in held
     # The grants-only bot is refused before the role gate reads anything for it.
-    assert set(two_bots["reached"]) == {"plain"}
+    assert set(callers["reached"]) == {"plain"}
 
 
 def test_a_grants_only_bots_read_tells_nothing_of_the_audience_it_names(
-    two_bots: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    callers: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a grants-only bot's audience is looked up before the gate refuses its
     read: a group with no member, or one whose members cannot be read, then answers 422
@@ -631,19 +631,19 @@ def test_a_grants_only_bots_read_tells_nothing_of_the_audience_it_names(
     answers = {}
     for name, held in groups.items():
         state["groups"] = held
-        http = two_bots["http"]("granter", "code.search", body)
-        mcp = two_bots["mcp"]("granter", "loom_code_search", body)
+        http = callers["http"]("granter", "code.search", body)
+        mcp = callers["mcp"]("granter", "loom_code_search", body)
         answers[name] = (http.status_code, http.json(), mcp)
     assert answers["a member"] == answers["no member"] == answers["unreadable members"]
     status, _, mcp = answers["a member"]
     assert (status, mcp["structuredContent"]["code"]) == (403, "AUTH_INSUFFICIENT")
     assert looked_up == []
-    assert set(two_bots["reached"]) == set()
+    assert set(callers["reached"]) == set()
 
 
 @pytest.mark.parametrize("audience", ["group:g1", "user:x@corp.example"])
 def test_an_end_user_tokens_read_tells_nothing_of_the_audience_it_names(
-    two_bots: dict[str, Any], monkeypatch: pytest.MonkeyPatch, audience: str
+    callers: dict[str, Any], monkeypatch: pytest.MonkeyPatch, audience: str
 ) -> None:
     """Fails when an end-user token's audience is looked up before its read is refused:
     every audience narrows a token that reads as no person, and the read scope refuses a
@@ -676,8 +676,8 @@ def test_an_end_user_tokens_read_tells_nothing_of_the_audience_it_names(
     answers = {}
     for named in (True, False, RuntimeError("the directory cannot be read")):
         state["named"] = named
-        http = two_bots["http"]("end_user", "code.search", body)
-        mcp = two_bots["mcp"]("end_user", "loom_code_search", body)
+        http = callers["http"]("end_user", "code.search", body)
+        mcp = callers["mcp"]("end_user", "loom_code_search", body)
         answers[repr(named)] = (http.status_code, http.json(), mcp)
     assert len({json.dumps(a, sort_keys=True) for a in answers.values()}) == 1, answers
     status, said, mcp = answers["True"]
@@ -686,14 +686,14 @@ def test_an_end_user_tokens_read_tells_nothing_of_the_audience_it_names(
     assert looked_up == []
 
 
-def test_a_grants_only_bots_other_op_is_refused_with_its_reason(two_bots: dict[str, Any]) -> None:
-    r = two_bots["http"]("granter", "ops.capabilities", {})
+def test_a_grants_only_bots_other_op_is_refused_with_its_reason(callers: dict[str, Any]) -> None:
+    r = callers["http"]("granter", "ops.capabilities", {})
     assert r.status_code == 403
     assert r.json()["detail"] == {
         "code": "AUTH_INSUFFICIENT",
         "message": "ops.capabilities is not open to a grants-only bot",
         "reason": "grants_only",
     }
-    said = two_bots["mcp"]("granter", "loom_ops_capabilities", {})["structuredContent"]
+    said = callers["mcp"]("granter", "loom_ops_capabilities", {})["structuredContent"]
     assert (said["code"], said["reason"]) == ("AUTH_INSUFFICIENT", "grants_only")
-    assert two_bots["reached"] == []
+    assert callers["reached"] == []

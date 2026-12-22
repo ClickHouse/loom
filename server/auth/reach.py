@@ -31,6 +31,9 @@ Under a narrowed reach (an audience that is not the person read as, or any audie
 trusted caller acting for a person by attribution) a read also leaves out personal
 collections, rows of one user, mirrored documents and live reads of a connected account.
 
+A bot registered to require an audience (`require_audience`) reads content only under
+one: a content read that names none is refused before anything is read for it.
+
 Nothing outside a request binds a reach, so a worker never narrows.
 """
 
@@ -49,6 +52,7 @@ from typing import TYPE_CHECKING, Final, Literal
 from server.core.ch import query_tag
 from server.core.errors import (
     AudienceRequestError,
+    AudienceRequiredError,
     AuthInsufficientError,
     BackendUnavailableError,
     LoomServerError,
@@ -90,11 +94,23 @@ _QUERY_TAG: Final = "auth.audience"
 _UNRESOLVED = "audience must be group:<id>, everyone, public or user:<person>"
 _NO_GROUP = "no group of this org with that name has members"
 _NO_PERSON = "no person of this org with that name"
-# A pinned token's refusal under any audience but the caller as the token spells it.
+# The refusal of a bot that requires an audience and named none. It names the argument
+# first: MCP reads the argument alone.
+_REQUIRED = (
+    "this bot must name an audience on every call that answers content: send the audience "
+    "argument (over HTTP, the X-Loom-Audience header also works), or use a token bound to one"
+)
+# A pinned token's refusal: served only under `user:<the person it reads as>`, so the
+# way through names that audience to a token that reads as a person, and none to one
+# that reads as no person (`_reads_as_a_person`).
 _PINNED_REFUSED = (
     "an audience-scoped read serves shared rows only, and this token reads one user's rows: "
     "send it without an audience, or with user:<the person this token reads as>, spelled as "
     "the token carries it"
+)
+_PINNED_REFUSED_NO_PERSON = (
+    "an audience-scoped read serves shared rows only, and this token reads one user's rows "
+    "as no person: send it without an audience"
 )
 
 
@@ -215,10 +231,11 @@ def header_names_audience(headers: Mapping[str, str]) -> bool:
     return bool((headers.get(AUDIENCE_HEADER) or "").strip())
 
 
-def _person(auth: AuthInfo) -> str:
+def person_of(auth: AuthInfo) -> str:
     """The person the request reads as or for: the subject of a person's own token, of a
     delegation's, or the one a trusted bot acts for, whose token, a service account's or
-    not, is the bot's own; '' for a service account or a grant principal."""
+    not, is the bot's own; '' for a service account or a grant principal. A read receipt
+    names the same person where no reach is bound."""
     if auth.subject.startswith((SERVICE_ACCOUNT, *PRINCIPAL_PREFIXES)):
         return ""
     return auth.subject if auth.impersonated_by or not auth.is_service_account else ""
@@ -241,7 +258,7 @@ def for_token(auth: AuthInfo | None, org: str) -> Reach:
         org=org,
         mode=mode,
         bot=bot_of(auth),
-        person=_person(auth),
+        person=person_of(auth),
         delegation_id=auth.delegation_id,
         reader=reader_subject(auth),
     )
@@ -265,13 +282,16 @@ async def resolve(
     anything is read for the request:
     400 `audience_conflict` when the field and the header name different audiences, 403
     `audience_bound` when the token's `aud_principal` names another, 403
-    `audience_user_rows` for a pinned token's audience other than the caller by the
-    token's own spelling (`_names_the_caller`), decided with no lookup, so the answer
-    is the same whether whom it names exists, and 422
+    `audience_user_rows` for a pinned token under any audience but
+    `user:<the person it reads as>` by the token's own spelling (`_names_the_caller`), so
+    under every audience for one that reads as no person, decided with no lookup, so the
+    answer is the same whether whom it names exists, and 422
     `audience_unresolved` for an audience that names nothing, no group of the org with a
     member, no person of the org, or one whose membership cannot be read (the same words
     as the absent case of its kind, so a client never retries into a read). Each is
-    counted in `loom.read.audience`."""
+    counted in `loom.read.audience`. A bot registered to require an audience whose
+    request names none by field, header or claim is refused 400 `audience_required`
+    (`AudienceRequiredError`), which the caller counts in `loom.auth.refusals`."""
     base = for_token(auth, org)
     if not content:
         return base
@@ -300,22 +320,34 @@ async def resolve(
             )
         requested = claim
     if not requested.sent:
+        if auth is not None and auth.bot_flags.require_audience:
+            raise AudienceRequiredError(_REQUIRED, reason="audience_required", field="audience")
         return base
     if pinned and not _names_the_caller(base, requested):
-        raise _refused(AuthInsufficientError(_PINNED_REFUSED, reason="audience_user_rows"))
+        words = _PINNED_REFUSED if _reads_as_a_person(base) else _PINNED_REFUSED_NO_PERSON
+        raise _refused(AuthInsufficientError(words, reason="audience_user_rows"))
     return await _resolved(base, requested)
+
+
+def _reads_as_a_person(base: Reach) -> bool:
+    """Whether an audience can name the person `base` reads as: not for a reach that
+    reads as no person (a service account's token, a grant principal's, an end user's),
+    nor for a trusted bot acting by attribution, which reads under its own token's roles,
+    so every audience narrows it."""
+    return bool(base.person) and base.mode != "attribution"
 
 
 def _names_the_caller(base: Reach, audience: Audience) -> bool:
     """Whether `audience` names the person `base` reads as, by the spelling the token
     carries (`person`: its subject, or the subject it acts for), decided with no lookup.
-    No audience names a reach that reads as no person, or as a trusted bot acting by
-    attribution, which every audience narrows. Another spelling of the same person (an
-    address of a handle, or the reverse), which only the directory could tell, counts as
-    another person, so it is refused: fail closed."""
-    if audience.kind != "user" or base.mode == "attribution" or not base.person:
-        return False
-    return audience.name == base.person.strip().lower()
+    None does unless the reach reads as a person (`_reads_as_a_person`). Another spelling
+    of the same person (an address of a handle, or the reverse), which only the directory
+    could tell, counts as another person, so it is refused: fail closed."""
+    return (
+        audience.kind == "user"
+        and _reads_as_a_person(base)
+        and audience.name == base.person.lower()
+    )
 
 
 async def _resolved(base: Reach, audience: Audience) -> Reach:
@@ -559,6 +591,7 @@ __all__ = [
     "note_unlisted",
     "note_withheld",
     "parse_audience",
+    "person_of",
     "resolve",
     "sent_argument",
     "state",

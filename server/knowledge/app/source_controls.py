@@ -58,7 +58,7 @@ from server.knowledge.domain.legal_holds import (
     source_names_of,
     unreadable_message,
 )
-from server.knowledge.domain.removals import MECHANISM_OF_CAUSE
+from server.knowledge.domain.removals import MAX_CANDIDATES, MECHANISM_OF_CAUSE
 from server.knowledge.domain.source_controls import (
     ACTING_STATES,
     AUTHORED_KINDS,
@@ -121,7 +121,7 @@ log = logging.getLogger(__name__)
 # counts are lower bounds and `decisions_exact` false.
 # not a setting: it holds one preview to at most 30 statements
 DECISION_COUNT_MAX = 5_000
-CANDIDATE_PAGE = document_removals.MAX_CANDIDATES
+CANDIDATE_PAGE = MAX_CANDIDATES
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _STALE = "The documents changed since this preview. Review the new counts and confirm again."
 _SYNC_OFF = "Loom cannot ask Zoom while source syncing is off on this deployment; ask the operator."

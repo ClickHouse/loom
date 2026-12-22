@@ -9020,12 +9020,15 @@ class AssistantAskInput(TypedDict, total=False):
     history: NotRequired[list["AssistantMessage"]]
     answer_chars: NotRequired[Optional[int]]
     turn_key: NotRequired[Optional[str]]
+    history_budget_chars: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class AssistantMessage(TypedDict, total=False):
     role: Required[Literal["user", "assistant"]]
     content: Required[str]
+    name: NotRequired[str]
+    speaker: NotRequired[Optional[Literal["asker", "person", "bot", "assistant"]]]
 
 
 class AssistantAskBody(TypedDict, total=False):
@@ -9036,6 +9039,7 @@ class AssistantAskBody(TypedDict, total=False):
     history: NotRequired[list["AssistantMessage"]]
     answer_chars: NotRequired[Optional[int]]
     turn_key: NotRequired[Optional[str]]
+    history_budget_chars: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -9052,6 +9056,7 @@ class AssistantAskOutput(TypedDict, total=False):
     coverage: NotRequired[Optional["Coverage"]]
     wrapped_up: NotRequired[bool]
     not_checked: NotRequired[list["AssistantNotChecked"]]
+    history_used: NotRequired["AssistantHistoryUsed"]
     completion: NotRequired[Optional["AssistantCompletion"]]
 
 
@@ -9294,6 +9299,14 @@ class AssistantNotChecked(TypedDict, total=False):
 
     op: Required[str]
     label: Required[str]
+
+
+class AssistantHistoryUsed(TypedDict, total=False):
+    "What the answer did with the caller's earlier messages to fit its history budget."
+
+    read: NotRequired[int]
+    left_out: NotRequired[int]
+    cut: NotRequired[int]
 
 
 class AssistantCompletion(TypedDict, total=False):
@@ -23167,6 +23180,7 @@ class WaitingErasure(TypedDict, total=False):
 class HoldConflicts(TypedDict, total=False):
     past_retention: NotRequired[int]
     rule_matched: NotRequired[int]
+    revocation_purge: NotRequired[int]
 
 
 class HeldDocument(TypedDict, total=False):
@@ -23241,6 +23255,7 @@ class KnowledgeLegalHoldPlaceOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     hold: Required["Hold"]
     placed: Required[bool]
+    warnings: NotRequired[list[str]]
 
 
 class KnowledgeLegalHoldReleaseInput(TypedDict, total=False):
@@ -23337,6 +23352,7 @@ class KnowledgeLegalHoldUpdateOutput(TypedDict, total=False):
     hold: Required["Hold"]
     would_run: Required["WouldRun"]
     changed: Required[bool]
+    warnings: NotRequired[list[str]]
 
 
 class KnowledgeListInput(TypedDict, total=False):
@@ -24776,7 +24792,7 @@ class KnowledgeLiveResults(TypedDict, total=False):
 
 
 class KnowledgeLiveHit(TypedDict, total=False):
-    "One result a named source returned for this request; Loom stores none of it."
+    "One result a named source returned for this request; stored only if a budget cut drops it."
 
     id: Required[str]
     title: Required[str]
@@ -25389,6 +25405,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     window_advanced_at: NotRequired[Optional[str]]
     page_token_expired: NotRequired[Optional[int]]
     users_not_found: NotRequired[Optional[int]]
+    revocation: NotRequired[Optional["KnowledgeSourceRevocation"]]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
     removed: NotRequired[int]
@@ -25433,6 +25450,19 @@ class KnowledgeSourceSyncFields(TypedDict, total=False):
     dropped: NotRequired[int]
     redactions: NotRequired[dict[str, int]]
     refused: NotRequired[int]
+
+
+class KnowledgeSourceRevocation(TypedDict, total=False):
+    "The purge of a rolling source's copies after its credential was revoked"
+
+    state: Required[Literal["pending", "done", "not_rolling", "cancelled"]]
+    learned_at: Required[str]
+    due_by: Required[str]
+    done_at: NotRequired[str]
+    removed: NotRequired[int]
+    purged: NotRequired[int]
+    deferred: NotRequired[int]
+    hold_ids: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeSourceRepositoryState(TypedDict, total=False):
@@ -25681,6 +25711,7 @@ class KnowledgeSourceListOutput(TypedDict, total=False):
     accepts_sources: NotRequired[bool]
     self_service: NotRequired[bool]
     slack_private_channels: NotRequired[bool]
+    revoked_sources: NotRequired[list["KnowledgeSourceRevoked"]]
 
 
 class KnowledgeSourceEntry(TypedDict, total=False):
@@ -25757,6 +25788,13 @@ class KnowledgeSourceCopyCounts(TypedDict, total=False):
     expired_sources_week: NotRequired[int]
     silent_sources: NotRequired[int]
     withheld_sources: NotRequired[int]
+
+
+class KnowledgeSourceRevoked(TypedDict, total=False):
+    "A source the list no longer shows whose copies are being purged after a revocation"
+
+    name: Required[str]
+    revocation: Required["KnowledgeSourceRevocation"]
 
 
 class KnowledgeSourceListOrgInput(TypedDict, total=False):
@@ -41015,7 +41053,7 @@ class SearchQueryOutput(TypedDict, total=False):
 
 
 class LiveSearchResults(TypedDict, total=False):
-    "Connected-source hits and live-source rows returned only in this response."
+    "Connected-source hits and live-source rows; a cut's dropped hits stay in its live handle."
 
     live: NotRequired[Literal[True]]
     results: NotRequired[list["LiveSearchHit"]]
@@ -41035,6 +41073,7 @@ class LiveSearchHit(TypedDict, total=False):
     content: NotRequired[str]
     live: NotRequired[Literal[True]]
     source_class: NotRequired[Literal["external"]]
+    source: NotRequired[Optional["LiveSourceRef"]]
 
 
 class LiveRowHit(TypedDict, total=False):

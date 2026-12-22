@@ -39,7 +39,7 @@ function sse() {
 type Call = {
   url: string;
   init: RequestInit;
-  body: { stream: boolean; messages: { role: string; content: string }[] };
+  body: { stream: boolean; messages: { role: string; content: string; speaker?: string }[] };
 };
 let calls: Call[] = [];
 let answers: Array<() => Response | ReturnType<typeof sse>> = [];
@@ -148,8 +148,8 @@ describe("AssistantChat", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument());
     await ask("Since when?");
     expect(calls[1].body.messages).toEqual([
-      { role: "user", content: `${ON_PAGE}Who owns billing?` },
-      { role: "assistant", content: "Ada does." },
+      { role: "user", content: `${ON_PAGE}Who owns billing?`, speaker: "asker" },
+      { role: "assistant", content: "Ada does.", speaker: "assistant" },
       { role: "user", content: `${ON_PAGE}Since when?` },
     ]);
   });
@@ -402,8 +402,10 @@ describe("AssistantChat", () => {
     }));
     const messages = conversation(turns, "now");
     expect(messages).toHaveLength(51);
-    expect(messages[0]).toEqual({ role: "user", content: "q5" });
+    expect(messages[0]).toEqual({ role: "user", content: "q5", speaker: "asker" });
+    expect(messages[49]).toMatchObject({ role: "assistant", speaker: "assistant" });
     expect(messages[49].content).toHaveLength(20_000);
+    // The question carries no label: the server reads it as the asker's.
     expect(messages[50]).toEqual({ role: "user", content: "now" });
   });
 
@@ -1154,8 +1156,8 @@ describe("asking again", () => {
     // Ask again goes once the answer starts: the focus is in the question field, not lost.
     expect(screen.getByLabelText("Question")).toHaveFocus();
     expect(calls[2].body.messages).toEqual([
-      { role: "user", content: `${ON_PAGE}Who owns billing?` },
-      { role: "assistant", content: "Ada does." },
+      { role: "user", content: `${ON_PAGE}Who owns billing?`, speaker: "asker" },
+      { role: "assistant", content: "Ada does.", speaker: "assistant" },
       { role: "user", content: `${ON_PAGE}Since when?` },
     ]);
     await act(async () => {

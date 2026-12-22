@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import hashlib
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
@@ -41,6 +43,18 @@ class _Tokens:
         assert sql == org_scim_tokens._LIVE
         return self.rows.get((args[0], args[1]), False)
 
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[_Tokens]:
+        yield self
+
+    async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
+        assert sql == org_scim_tokens._REVOKE_ONE
+        key = (args[0], args[1])
+        held, live = key in self.rows, self.rows.get(key, False)
+        if live:
+            self.rows[key] = False
+        return {"revoked": int(live), "held": held}
+
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         assert sql == org_scim_tokens._LIVE_ORGS
         return [{"org": org} for org in sorted({o for (o, _), live in self.rows.items() if live})]
@@ -49,12 +63,8 @@ class _Tokens:
         if sql.startswith("INSERT INTO loom.org_scim_tokens"):
             self.rows[(args[0], args[1])] = True
             return "INSERT 0 1"
-        assert sql.startswith("UPDATE loom.org_scim_tokens SET revoked_at")
-        hit = [
-            key
-            for key, live in self.rows.items()
-            if live and key[0] == args[0] and args[1:] in ((), (key[1],))
-        ]
+        assert sql == org_scim_tokens._REVOKE_ALL
+        hit = [key for key, live in self.rows.items() if live and key[0] == args[0]]
         for key in hit:
             self.rows[key] = False
         return f"UPDATE {len(hit)}"
@@ -67,6 +77,7 @@ def tokens(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(pg, "fetch", table.fetch)
     monkeypatch.setattr(pg, "fetchval", table.fetchval)
     monkeypatch.setattr(pg, "execute_in_transaction", table.execute)
+    monkeypatch.setattr(pg, "transaction", table.transaction)
     monkeypatch.setattr(settings, "org_host_suffix", "loom.example")
     monkeypatch.setattr(settings, "public_base_url", "https://loom.example")
     monkeypatch.setattr(settings, "cell", "")
@@ -108,15 +119,38 @@ async def test_a_token_is_answered_once_stored_as_its_hash_and_revoked(tokens: _
     second = await org_scim.handle_issue(body)
     revoke = org_scim.handle_revoke
     one = OrgScimRevokeInput(org="acme", token_id=issued.token_id)
-    # The revoke's audit row names the id in clear, as the issue's does, so the two match.
+    # The audit row of the revoke that revoked the token names its id in clear, as the
+    # issue's does, so the two match. A repeat revokes none, and its row names the id too:
+    # the org holds the token as revoked, so a revoke sent again after a lost answer says
+    # which token the first send revoked.
     assert OPERATIONS_BY_NAME["org.scim.revoke"].audit_subject is org_scim.revoke_audit_subject
-    assert org_scim.revoke_audit_subject(one, {"revoked": 1}) == audited
-    assert (await revoke(one)).revoked == 1
-    assert (await revoke(one)).revoked == 0
+    for row in ({**audited, "revoked": 1}, {**audited, "revoked": 0}):
+        answer = (await revoke(one)).model_dump()
+        assert answer == {"revoked": row["revoked"]}
+        assert org_scim.revoke_audit_subject(one, answer) == row
+    # What the handler keeps for the row is on no wire: not in the input's dump, nor in
+    # what a log line prints of the input.
+    asked = OrgScimRevokeInput(org="acme", token_id=issued.token_id)
+    assert one.model_dump() == asked.model_dump() and repr(one) == repr(asked)
     assert tokens.rows[("acme", second.token_id)]
+    # An id the org holds no token under is null in the row: another org's token, and text
+    # of an id's shape that is no id of a token, which can be a token's body pasted there.
+    for other in (
+        OrgScimRevokeInput(org="beta", token_id=issued.token_id),
+        OrgScimRevokeInput(org="acme", token_id=second.token.removeprefix("lsco_")),
+    ):
+        answer = (await revoke(other)).model_dump()
+        assert org_scim.revoke_audit_subject(other, answer) == {
+            "org": other.org,
+            "token_id": None,
+            "revoked": 0,
+        }
     # Another org's revoke reaches none of this org's tokens; an empty id revokes them all.
     assert (await revoke(OrgScimRevokeInput(org="beta"))).revoked == 0
-    assert (await revoke(OrgScimRevokeInput(org="acme"))).revoked == 1
+    every = OrgScimRevokeInput(org="acme")
+    answer = (await revoke(every)).model_dump()
+    assert answer == {"revoked": 1}
+    assert org_scim.revoke_audit_subject(every, answer) == {**answer, "org": "acme", "token_id": ""}
     assert not any(tokens.rows.values())
 
 

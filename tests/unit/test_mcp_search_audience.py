@@ -5,7 +5,8 @@ again once the call's reach is bound; and MCP resolves the caller's fan-out to a
 the search before it binds that reach, so the search's plan and memory leg must not
 reuse that fan-out under the audience. A `loom_fetch` of items that names no namespace
 is addressed to one of its items' namespaces likewise. `loom.read.audience` counts a call
-over MCP as it counts the same call over HTTP: `served` only once its handler answered."""
+over MCP as it counts the same call over HTTP: `served` only once its reply was built or
+replayed."""
 
 from __future__ import annotations
 

@@ -125,6 +125,7 @@ from server.code.app.common import (
 )
 from server.core import fail_open, limiter_errors, per_item_scope, request_work
 from server.core.errors import (
+    AudienceRequiredError,
     AuthInsufficientError,
     BackendUnavailableError,
     IdentityIncompleteError,
@@ -488,14 +489,15 @@ async def audience(
     (HTTP's `X-Loom-Audience`; MCP reads the field alone) or its token's claim names, for
     an op that answers content; the caller alone for any other op, which names the field
     in `ignored_args`. A refusal is raised for the transport to answer and ledger, a
-    token's `audience_bound` counted in `loom.auth.refusals` too. A token that may not act
-    in the call's org, and a grants-only bot calling an op the gate refuses it whatever
-    the call names (`bot_flags.refuses_op`), read for themselves: `authorize` refuses
-    them next, and no group or person is looked up for them, so the answer never tells
-    whether one exists, or has a member. A token pinned to one user's rows, which
-    `read_scope` refuses under an audience that narrows the read, is refused
-    `audience_user_rows` before its audience is looked up, for the same reason, unless
-    the audience names the caller by the token's own spelling (`reach.resolve`); as
+    token's `audience_bound` and a bot's missing audience (`AudienceRequiredError`)
+    counted in `loom.auth.refusals` too. A token that may not act in the call's org, and
+    a grants-only bot calling an op the gate refuses it whatever the call names
+    (`bot_flags.refuses_op`), read for themselves: `authorize` refuses them next, and no
+    group or person is looked up for them, so the answer never tells whether one exists,
+    or has a member. A token pinned to one user's rows, which `read_scope` refuses under
+    an audience that narrows the read, is refused `audience_user_rows` before its
+    audience is looked up, for the same reason, unless the audience is
+    `user:<the person it reads as>` by the token's own spelling (`reach.resolve`); as
     `read_scope`'s, that refusal is not counted in `loom.auth.refusals`."""
     from server.auth.authz import may_act_in_org
     from server.identity.domain.read_scope import pinned_user
@@ -514,8 +516,8 @@ async def audience(
             content=returns_content(op) and not refused_anyway,
             pinned=bool(pinned_user(auth)),
         )
-    except AuthInsufficientError as e:
-        if e.extra.get("reason") == "audience_bound":
+    except (AuthInsufficientError, AudienceRequiredError) as e:
+        if e.extra.get("reason") != "audience_user_rows":
             record_auth_refusal(e, transport=transport, surface="op")
         raise
 

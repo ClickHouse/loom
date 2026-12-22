@@ -61,6 +61,8 @@ import {
   projectIds,
   removedForGoodMessage,
   retiredMessage,
+  revocationLine,
+  revokedSourceLines,
   rpsOf,
   rpsWords,
   sourceAddBody,
@@ -428,6 +430,42 @@ describe("syncBadge", () => {
     expect(refused(7)).toEqual([
       "7 documents not imported: the model gateway refused their embedding call for this namespace.",
     ]);
+  });
+
+  it("words a revocation purge while it runs, once it ended, and the holds that defer copies", () => {
+    const times = { learned_at: "2026-04-01T09:00:00+00:00", due_by: "2026-04-01T10:00:00+00:00" };
+    expect(revocationLine({ revocation: { ...times, state: "pending" } })).toBe(
+      "Purging after revocation, due Apr 1, 2026, 10:00 UTC",
+    );
+    const done = { ...times, state: "done" as const, done_at: "2026-04-01T09:40:00+00:00", purged: 12 };
+    expect(revocationLine({ revocation: done })).toBe("Purged Apr 1, 2026, 09:40 UTC");
+    expect(revocationLine({ revocation: { ...done, deferred: 1, hold_ids: ["H-3"] } })).toBe(
+      "Purged Apr 1, 2026, 09:40 UTC; 1 copy deferred by hold H-3",
+    );
+    // A caller who is not an admin is not told which holds.
+    expect(revocationLine({ revocation: { ...done, deferred: 2, hold_ids: null } })).toBe(
+      "Purged Apr 1, 2026, 09:40 UTC; 2 copies deferred by legal holds",
+    );
+    // A source that was not rolling, a cancelled purge, none started, an older server: nothing.
+    expect(revocationLine({ revocation: { ...times, state: "not_rolling" } })).toBe("");
+    expect(revocationLine({ revocation: { ...times, state: "cancelled" } })).toBe("");
+    expect(revocationLine({ revocation: null })).toBe("");
+    expect(revocationLine({})).toBe("");
+  });
+
+  it("names each source no longer listed whose copies a revocation purges", () => {
+    const revocation = {
+      state: "pending" as const,
+      learned_at: "2026-04-01T09:00:00+00:00",
+      due_by: "2026-04-01T10:00:00+00:00",
+    };
+    expect(revokedSourceLines([{ name: "drive-notes", revocation }])).toEqual([
+      "drive-notes: Purging after revocation, due Apr 1, 2026, 10:00 UTC",
+    ]);
+    // An entry with nothing to say, none, and an older server's answer: no line.
+    expect(revokedSourceLines([{ name: "old", revocation: { ...revocation, state: "not_rolling" } }])).toEqual([]);
+    expect(revokedSourceLines([])).toEqual([]);
+    expect(revokedSourceLines(undefined)).toEqual([]);
   });
 
   it("says an assigned source's copies were removed until a turn ends after it", () => {

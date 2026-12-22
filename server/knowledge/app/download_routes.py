@@ -25,7 +25,7 @@ from server.auth.jwt import AuthInfo
 from server.auth.single_user import bind_http_peer
 from server.core import per_item_scope, ratelimit, tenant_slots
 from server.core.ch import sequential_reads
-from server.core.errors import AuthInsufficientError
+from server.core.errors import AudienceRequiredError, AuthInsufficientError
 from server.identity.app.per_item_facts import request_facts
 from server.identity.app.restricted_access import note_restricted_access
 from server.identity.domain.read_scope import pinned_user
@@ -71,9 +71,11 @@ async def knowledge_download(
     one the caller cannot read, a document mirrored under one person's access as no
     document, and a served download echoes the audience in `X-Loom-Audience`. A
     document's end user records who wrote it, as on `knowledge.get`, and cuts nothing. A
-    token pinned to one user's rows, an end user's among them, is refused 403
-    `audience_user_rows` under any audience but the caller as the token spells it, as on
-    `knowledge.get`.
+    token pinned to one user's rows is served only under `user:<the person it reads as>`,
+    by the token's own spelling, and refused 403 `audience_user_rows` under any other, as
+    on `knowledge.get`; one that reads as no person (an end user's, a service account's
+    pinned with `--read-user-id`, a caller acting for a person by attribution) is refused
+    under every audience.
     """
     # The HTTP transport's rule: a present bearer is verified whether or not
     # the deployment requires one; a missing one is a 401 only when auth is on.
@@ -171,17 +173,19 @@ def _gate_refusals() -> Iterator[None]:
 
 async def _reach(request: Request, auth: AuthInfo | None, org: str) -> reach.Reach:
     """The download's reach: the audience the `X-Loom-Audience` header or the token's
-    claim names. A token pinned to one user's rows (an end user's) is refused
-    `audience_user_rows` under any audience but the caller as the token spells it, before
-    the audience is looked up, as on every content read (`reach.resolve`). An `audience_bound`
-    refusal is counted in `loom.auth.refusals`, as the op endpoint counts it."""
+    claim names. A token pinned to one user's rows is served only under
+    `user:<the person it reads as>`, by the token's own spelling, and one that reads as no
+    person under no audience, as on every content read: any other is refused
+    `audience_user_rows` before it is looked up (`reach.resolve`). An `audience_bound`
+    refusal, and a bot's missing audience (`audience_required`), are counted in
+    `loom.auth.refusals`, as the op endpoint counts them."""
     header = request.headers.get(reach.AUDIENCE_HEADER)
     try:
         return await reach.resolve(
             auth, org, field=None, header=header, content=True, pinned=bool(pinned_user(auth))
         )
-    except AuthInsufficientError as e:
-        if e.extra.get("reason") == "audience_bound":
+    except (AuthInsufficientError, AudienceRequiredError) as e:
+        if e.extra.get("reason") != "audience_user_rows":
             record_auth_refusal(e, transport="http")
         raise
 

@@ -15,7 +15,7 @@ from server.core.ch_writes import async_insert_settings, quorum_async_insert_set
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.naming import SENTINEL, named
 from server.core.repo_base import _CHClient
-from server.memory.domain.read_receipts import Item, Noted
+from server.memory.domain.read_receipts import DOCUMENT, LIST_ENTRY, SOURCE_COPY, Item, Noted
 from server.settings import settings
 
 TABLE = "loom.read_receipts"
@@ -49,12 +49,13 @@ class Reader:
     # The record time of a read that carried a time field, in epoch nanoseconds; 0 for
     # a read of today's state.
     as_of_ns: int = 0
-    # The bot principal behind the read, '' for none.
+    # The bot behind the read, by its bare name (`server.auth.agents.bot_of`); '' for none.
     bot: str = ""
-    # The person the read was made for: `unmapped:<id>` for an upstream user a trusted
-    # caller named (`server.auth.unmapped_person`), '' for none.
+    # The person the read was made for: the unmapped person a trusted caller named
+    # (`unmapped:<id>`), else the person the request's reach reads as or for; '' for none.
     person: str = ""
-    # The principals the answer reached (`user:<p>`, `group:<g>`, ...).
+    # The one principal the answer was addressed to (`Audience.wire`: `user:<handle>`,
+    # `group:<id>`, `everyone` or `public`); () when the caller read for itself.
     audience: tuple[str, ...] = ()
 
 
@@ -100,6 +101,61 @@ def build_rows(
         }
         for item, noted in served
     ]
+
+
+async def delete_for_source(
+    org: str, namespace: str, source_id: str, *, ch: _CHClient | None = None
+) -> None:
+    """Delete the receipts of both stores that name one source's items in `namespace`: a
+    lightweight delete on the namespace's key prefix, filtered by the source id's bloom
+    index, waited for on every replica, so a repeat deletes nothing more."""
+    from server.core.repo_base import _default_client
+
+    client = ch or _default_client()
+    for table in (TABLE, PRIVATE_TABLE):
+        await client.execute(
+            f"DELETE FROM {table} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+            " AND source_id = {source_id:String} SETTINGS lightweight_deletes_sync = 2",
+            {"org": org, "ns": namespace, "source_id": source_id},
+        )
+
+
+async def delete_for_addresses(
+    org: str,
+    namespace: str,
+    uris: Sequence[str],
+    *,
+    recalled_only: bool = False,
+    ch: _CHClient | None = None,
+) -> None:
+    """Delete the receipts of both stores in `namespace` whose item is a document at one
+    of `uris`, whatever source id they carry (a recalled document's carries none): a
+    recalled document's, a source's copy a fetch served and an entry `knowledge.list`
+    listed (a `memory.list` entry's key is a memory key); with `recalled_only`, a recalled
+    document's alone. A lightweight delete on the ordinary store's key and the private
+    store's address index, waited for on every replica, so a repeat deletes nothing
+    more."""
+    if not uris:
+        return
+    from server.core.repo_base import _default_client
+
+    params: dict[str, Any] = {"org": org, "ns": namespace, "uris": list(uris), "doc": DOCUMENT}
+    if recalled_only:
+        items = "kind = {doc:String}"
+    else:
+        items = (
+            "(kind IN ({doc:String}, {copy:String})"
+            " OR (kind = {listed:String} AND operation = {op:String}))"
+        )
+        params |= {"copy": SOURCE_COPY, "listed": LIST_ENTRY, "op": "knowledge.list"}
+    client = ch or _default_client()
+    for table in (TABLE, PRIVATE_TABLE):
+        await client.execute(
+            f"DELETE FROM {table} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+            f" AND item_key IN {{uris:Array(String)}} AND {items}"
+            " SETTINGS lightweight_deletes_sync = 2",
+            params,
+        )
 
 
 async def insert(
@@ -220,14 +276,16 @@ async def card_reads(
     *,
     kind: str,
     actor: str,
+    person: str,
+    bot: str,
     days: int,
     ch: _CHClient | None = None,
 ) -> dict[tuple[str, str], int]:
-    """How many receipts of `kind` naming `actor` each of `cards`, `(namespace, item_key)`,
-    has in `org` from the last `days` days; a card with none is left out. A receipt filed
-    for an end user, or one that names a person, an audience or a bot, is of a read made
-    for another party, and is not counted. Each card is one prefix of the sort key cut to
-    the window. No card, no statement."""
+    """How many receipts of `kind` naming `actor`, `person` and `bot` each of `cards`,
+    `(namespace, item_key)`, has in `org` from the last `days` days; a card with none is
+    left out. A receipt filed for an end user or an audience, or one that names another
+    person or bot, is of a read made for another party, and is not counted. Each card is
+    one prefix of the sort key cut to the window. No card, no statement."""
     from server.core.repo_base import _default_client
 
     pairs = list(dict.fromkeys((str(ns), str(key)) for ns, key in cards))
@@ -240,7 +298,7 @@ async def card_reads(
         WHERE org = {org:String} AND kind = {kind:String}
           AND (namespace, item_key) IN {cards:Array(Tuple(String, String))}
           AND actor = {actor:String} AND user_id = {no_user:String}
-          AND person = '' AND empty(audience) AND bot = ''
+          AND person = {person:String} AND bot = {bot:String} AND empty(audience)
           AND ts >= now() - toIntervalDay({days:UInt16})
         GROUP BY namespace, item_key
         LIMIT {n:UInt32}
@@ -250,6 +308,8 @@ async def card_reads(
             "kind": kind,
             "cards": pairs,
             "actor": actor,
+            "person": person,
+            "bot": bot,
             "no_user": SENTINEL,
             "days": days,
             "n": len(pairs),

@@ -137,6 +137,9 @@ type AssistantCitation = wire.AssistantCitation
 // AssistantCompletion is a model used by Loom operations.
 type AssistantCompletion = wire.AssistantCompletion
 
+// AssistantHistoryUsed is a model used by Loom operations.
+type AssistantHistoryUsed = wire.AssistantHistoryUsed
+
 // AssistantMessage is a model used by Loom operations.
 type AssistantMessage = wire.AssistantMessage
 
@@ -2893,6 +2896,12 @@ type KnowledgeSourceRepository = wire.KnowledgeSourceRepository
 
 // KnowledgeSourceRepositoryState is a model used by Loom operations.
 type KnowledgeSourceRepositoryState = wire.KnowledgeSourceRepositoryState
+
+// KnowledgeSourceRevocation is a model used by Loom operations.
+type KnowledgeSourceRevocation = wire.KnowledgeSourceRevocation
+
+// KnowledgeSourceRevoked is a model used by Loom operations.
+type KnowledgeSourceRevoked = wire.KnowledgeSourceRevoked
 
 // KnowledgeSourceRotateInput is the request to knowledge.source.rotate.
 type KnowledgeSourceRotateInput = wire.KnowledgeSourceRotateInput

@@ -210,7 +210,8 @@ async def test_a_failed_worker_erasure_still_stops_and_revokes_every_account(
     async def account_lease(*args: object) -> AsyncIterator[None]:
         yield
 
-    async def stop_locked(current: ConnectedAccount) -> ConnectedAccount:
+    async def stop_locked(current: ConnectedAccount, *, revoked: bool) -> ConnectedAccount:
+        assert revoked  # a principal's revocation revokes the account's grant
         done.append("stopped")
         return current
 

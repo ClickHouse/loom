@@ -1354,7 +1354,17 @@ written alone whose owner holds a `:`
 (`acme:team/api`) has no host before that `:`, so it reads as a host and a path, or as
 a host and a port: name such a repository by its `host/owner/name`, its `repo:<id>` or
 its code namespace. The host part is read after its last `@`, since a host
-holds none: `first.last@corp.example@host:owner/name` names `host/owner/name`. A
+holds none: `first.last@corp.example@host:owner/name` names `host/owner/name`. The
+remote of a checkout is read by one rule more, in the coding-agent plugins and in the
+`loom` commands that read a checkout. A remote whose text before its host holds a `/`,
+a `[` or a `]`, written or percent-encoded (`%2F`, `%5B`, `%5D`, with hex digits in
+either case), names no repository: git reads the host of a remote by those characters.
+That text is, in a URL whose scheme is not `http` or `https`, the user info cut from it
+and the login the reduction drops after it: a run with no `/` up to an `@`, then, after
+any `/` that follows, the text up to the last `@` before the next `/`. In a remote with
+no scheme it is the text up to the last `@` that stands before its first `/`
+(`ssh://ci%2Fteam@git.example/acme/api.git`, `[2001:db8::1]@git.example:acme/api.git`).
+In such a checkout, pass `--repo`, or write the remote without that text. A
 remote-helper prefix (`<helper>::`) is no part of the reduction, so
 `helper::https://host/owner/name.git` names `host/owner/name`. A host written in
 brackets is one part with the `:` it holds, so

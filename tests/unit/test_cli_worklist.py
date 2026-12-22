@@ -1356,6 +1356,42 @@ def test_upstream_changes_print_under_their_upstream_with_the_commands_that_sett
     ]
 
 
+def test_a_keep_call_prints_each_value_as_the_token_that_sends_it() -> None:
+    """Fails when a number or `false` of a keep call prints as `name=text`, which sends
+    the text, or a text that starts with `@` does, which `loom call` reads as a file: the
+    settle command, run as printed, would send other arguments than the call holds."""
+    keep = {
+        "namespace": "team",
+        "from_key": "@inbox/triage",
+        "to_key": "runbooks/deploy",
+        "relation": "depends_on",
+        "reaffirm": True,
+        # Fields of `memory.link` a keep call may hold, which the server leaves out of one.
+        "weight": 2,
+        "tombstone": False,
+    }
+    entry = {
+        "target_key": "@inbox/triage",
+        "agent": "sre-agent",
+        "upstream": {
+            "key": "runbooks/deploy",
+            "relation": "depends_on",
+            "change": "revised",
+            "keep_call": {"arguments": keep},
+        },
+    }
+    session = ["--org", "acme"]
+    [_, settle] = cli_worklist._member_lines(entry, ["loom"], "team", session)
+    printed = settle.removeprefix("      settle: ")
+    assert "'from_key:=\"@inbox/triage\"'" in printed
+    assert " weight:=2 " in printed and printed.endswith(" tombstone:=false")
+    parser = cli.build_parser("loom")
+    args, extra = parser.parse_known_args(shlex.split(printed)[1:])
+    cli._take_tokens(parser, args, extra)
+    assert (args.target, args.namespace, args.org) == ("memory.link", "team", "acme")
+    assert args.body == {k: v for k, v in keep.items() if k != "namespace"}
+
+
 def test_session_copies_at_one_key_print_as_different_lines(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
