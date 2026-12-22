@@ -1033,9 +1033,20 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     `chars` or `lines` asked, a page at a time past the reply budget (`_fit_page`); with
     `known_as_of` or `revision`, the namespace's own document as recorded then
     (`past_time.get_past`). A meeting or chat document answers its `discussion`, with a
-    page of turns when `include_turns`."""
-    from server.knowledge.app import past_time, source_access
+    page of turns when `include_turns`. The address of a catalogue card of the namespace
+    the reader is shown answers the card (`catalog_fetch`); any other is a document's."""
+    from server.knowledge.app import catalog_fetch, past_time, source_access
 
+    name = catalog_fetch.card_of(input)
+    # The card is read before its refused fields are checked: an address that names no
+    # card the reader is shown is a document's, which takes them.
+    card = await catalog_fetch.get(input, name) if name is not None else None
+    if card is not None:
+        catalog_fetch.check(input)
+        _check_lines(input, past=False)
+        _check_chars(input, past=False)
+        _fit_page(card, input)
+        return card
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
     past = input.known_as_of is not None or input.revision is not None

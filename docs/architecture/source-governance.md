@@ -662,6 +662,73 @@ probe outlives the pass. The pass counts the cards it probed as `cards_probed`, 
 gauge `loom.catalog.cards_probe_failing` counts the active sources whose newest probe
 flags their card ([telemetry](../features/observability/telemetry.md)).
 
+Beside the retags and the probes, an index lane refreshes the
+[catalogue index](../features/knowledge.md#catalogue-hits)
+(`catalog_section.refresh_index`) of each active namespace that holds an active source or
+a marker row in `loom.knowledge_catalog_index`, of an org that takes work, so the lines
+of a namespace whose last source was removed become tombstones too. An inactive namespace
+that holds a marker, such as one erased by a build that predates the index, is refreshed
+as retired: each of its lines becomes a tombstone, with no card read and nothing
+embedded, and the tombstones are purged 30 days later. A namespace is refreshed only
+when it is due (`catalog_leg.index_due`): it has no marker row, its last refresh did not
+finish, a source of it has a registry row written in or after the second its last
+refresh started, or its marker is an hour old (`INDEX_REVISIT_S`). A namespace not due
+is not refreshed and never marks the pass behind.
+
+These ops refresh their namespace at once, beside the op: `knowledge.source.add` (shared,
+crawl or connected), `knowledge.source.remove`, and a `knowledge.source.update` that
+changes a field an index line holds (`description`, `item_descriptions`) or the card's
+contract (`modes`, `lag_bounds`, `terms`). An update of `tags`, `item_tags` or
+`authority` changes no line and starts no refresh. Every other change waits for the lane
+until the namespace is next due: a `knowledge.source.worker_assign`, a
+`knowledge.source.worker_register`, the contract a done `knowledge.source.worker.commit`
+stores, a namespace's deactivation, and the item lists, modes and tiers a sync changes.
+That is the next pass when the change wrote the source's registry row, and an hour after
+the namespace's last refresh at most otherwise.
+
+The lane's cost per pass:
+
+- one read of the namespaces' markers, one row a namespace grouped by `org, namespace`.
+  It reads the `card_type` column of every row of the table, and the other columns it
+  names of every granule that holds a marker row: the key starts with `org, namespace`,
+  so no key prefix narrows it;
+- the active sources the pass already read;
+- one directory read of the due namespaces that hold a marker, which tells an inactive
+  one;
+- one refresh per due namespace: a `FINAL` read of the namespace's index rows, the
+  catalogue's reads of its cards (registry, shown cards, states and item rows) and the
+  embeds of its changed lines.
+
+A namespace not due costs only its part of the marker read. In steady state each
+namespace is due about once an hour, so n namespaces cost n refreshes an hour, four at a
+time; with a refresh of c seconds the lane keeps up while n × c stays under four times
+the lane's running time in an hour. Past that the due namespaces wait for later passes,
+oldest first, and the passes are marked behind.
+
+Four namespaces refresh at once, each under its index lease, in no retag slot. A refresh
+embeds the lines whose text, model or emitted width changed, inside the pass, in batches
+of 64; it starts no batch once 20 seconds have passed since it took its lease or past 95%
+of the pass's deadline, so a batch started before then can run past it. Each refresh
+writes the namespace's marker row (card type `refresh`, no line and no vector, written as
+removed so no search reads it) with the second it started, whether a line changed or not
+and whether its cards' read or its embedding finished or failed; the table's key keeps
+one marker a namespace, and a refresh that leaves a namespace no other row deletes its
+marker, when it has one. A refresh that raised, stopped embedding at its bound or left
+tombstones past their keep to purge names its marker `incomplete`, so the next pass takes
+the namespace again, behind those refreshed before it. The refresh that an op above
+starts waits up to the index lease's 60-second TTL for a refresh the lane is running, so
+the change is not lost behind that refresh's marker. The lane takes the due namespaces
+with no marker first, then the others by their marker's time, the oldest first and by
+name among equals, so a pass with time for four refreshes takes the four due namespaces
+refreshed longest ago, and n due namespaces are each refreshed within ceil(n / 4) such
+passes. The order is read from the index table, so the lane keeps nothing in the
+worker's cursor, which the release leg's walk uses. A namespace whose rows lost their
+marker, which only a failed marker write leaves, is found again through its active
+sources. Nothing is read or written until every live replica runs the index table's
+migration. A refresh that fails is noted on the pass and keeps the lines it had; it marks
+no owner's tags pending and does not mark the pass behind, and the other namespaces go
+on. A retag that raises stops this lane too.
+
 ### Attribution opt-out leg
 
 A namespace's attribution opt-out list
