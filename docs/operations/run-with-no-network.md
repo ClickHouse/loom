@@ -131,13 +131,16 @@ What each install starts with:
 
 - Loom Lite's defaults and the stack's `.env` already name the local model
   (`LOOM_EMBEDDING_MODEL=local`).
-- A server from source embeds with a fake embedder until that line is set
+- A server from source reads the same lines from a `.env` made from `.env.example`
+  (`LOOM_EMBEDDING_MODEL=local`, `LOOM_EMBEDDING_DIM=384`), and needs the
+  `local-embedder` extra for them; with no embedding model set at all it embeds with a
+  fake one
   ([what works without provider keys](../getting-started/models-and-keys.md#what-works-without-provider-keys)).
-  With it, leave `LOOM_EMBEDDING_DIM` unset or set it to 384: a width that is set is
-  kept, the `.env` made from `.env.example` sets 3072, and Health lists
-  `embedding_dim_mismatch` for a width that is not the model's. The width is fixed when
-  the tables are created, so set it before the first start; after a change of embedder
-  a namespace with rows needs `loom reembed` ([providers](deployment.md#providers)).
+  An existing `.env` keeps the embedder it names. To set `local` there, leave
+  `LOOM_EMBEDDING_DIM` unset or set it to 384: a width that is set is kept, and Health
+  lists `embedding_dim_mismatch` for a width that is not the model's. The width is fixed
+  when the tables are created, so set it before the first start; after a change of
+  embedder a namespace with rows needs `loom reembed` ([providers](deployment.md#providers)).
 - The Helm chart sets `LOOM_EMBEDDING_MODEL` and `LOOM_EMBEDDING_DIM` from
   `embedding.model` and `embedding.dim`, by default a hosted model
   (`text-embedding-3-large`, 3072). Under the four lines that embedder's calls are
