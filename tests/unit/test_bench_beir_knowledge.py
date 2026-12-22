@@ -254,7 +254,7 @@ def test_the_ingest_adds_only_what_the_namespace_lacks_in_tagged_batches(monkeyp
     assert sent[0][1]["entries"][0]["tags"] == [tag]
 
 
-def test_a_search_query_arm_scores_its_knowledge_section_without_knowledge_only_fields() -> None:
+def test_a_search_query_arm_scores_its_knowledge_section_at_the_op_defaults() -> None:
     """Fails when an arm through `search.query` that names no reranker sends one, or sends
     `collapse_sections`, which the harness leaves at that op's default; scores anything
     but its knowledge section; does not count the queries whose literal passes ran;

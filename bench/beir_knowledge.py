@@ -29,15 +29,15 @@ A search over a namespace that does not hold exactly this corpus, embedded with
 the server's current model, fails the run, and so does one that finds nothing.
 `--param KEY=VALUE` sets one ranking knob of `knowledge.search`, as
 `knowledge_retrieval.py` does, except `collapse_sections`, which the harness
-holds: false on `knowledge.search`, and `search.query`'s default on that op;
-filters, scope, depth and order are refused. `--setting NAME` records the value
-in force of a runtime setting in the report, as `knowledge_retrieval.py` does, for an
-arm set through `loom settings set`. An arm that names no reranker
-runs with `rerank="none"`, whatever the deployment default. A run records the
-server's embedding model and build and the corpus, queries and judgements it
-scored, and refuses a fake embedder; a hybrid or lexical arm whose lexical leg
-never fired, and an arm whose reranker did not run as it says
-(`check_reranked`), fail. `--op search.query` scores the knowledge section of
+holds: false on `knowledge.search`, whose hits it scores by document, and at its own
+default on `search.query`; filters, scope, depth and order are refused. `--setting
+NAME` records the value in force of a runtime setting in the report, as
+`knowledge_retrieval.py` does, for an arm set through `loom settings set`. An arm that
+names no reranker runs with `rerank="none"`, whatever the deployment default. A run
+records the server's embedding model and build and the corpus, queries and judgements
+it scored, and refuses a fake embedder; a hybrid or lexical arm whose lexical leg never
+fired, and an arm whose reranker did not run as it says (`check_reranked`), fail.
+`--op search.query` scores the knowledge section of
 `search.query` instead, as `knowledge_retrieval.py --op search.query` does: under the
 similarity floor, with that op's own defaults and its knobs only. An arm that names no
 reranker is reranked by the deployment default, which the report records in
@@ -301,11 +301,11 @@ def search(
 
 def arm_params(pairs: list[str], op: Op = "knowledge.search") -> dict:
     """`parse_params`, refusing `collapse_sections` too: the harness holds it, false on
-    `knowledge.search`, whose hits it scores by document, and that op's default on
+    `knowledge.search`, whose hits it scores by document, and at its own default on
     `search.query`."""
     params = parse_params(pairs, op)
     if "collapse_sections" in params:
-        held = "false" if op == "knowledge.search" else "the op's default"
+        held = "false" if op == "knowledge.search" else "its own default"
         raise SystemExit(f"--param collapse_sections is refused: the harness holds it at {held}")
     return params
 

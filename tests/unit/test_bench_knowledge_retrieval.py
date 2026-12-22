@@ -465,23 +465,55 @@ def test_a_search_query_arm_scores_the_knowledge_section_it_asks_for_alone() -> 
 @pytest.mark.parametrize(
     ("named", "reranked_by", "why"),
     [
+        ("builtin:openai", "builtin:openai", None),
+        ("none", "", None),
         ("builtin:openai", "", "the rerank arm did not run"),
         ("none", "builtin:openai", "names none"),
     ],
-    ids=["rerank-never-ran", "baseline-reranked"],
+    ids=["rerank-ran", "baseline", "rerank-never-ran", "baseline-reranked"],
 )
 def test_a_search_query_arm_that_names_a_reranker_is_held_to_it(
-    named: str, reranked_by: str, why: str
+    named: str, reranked_by: str, why: str | None
 ) -> None:
     """Fails when a `search.query` arm that names a reranker, or names none to turn the
-    default off, writes a report though its answers' knowledge sections say otherwise."""
+    default off, does not send it, or writes a report though its answers' knowledge
+    sections say otherwise, or writes none though they agree."""
     queries = [
         {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
     ]
     hit = {"source_uri": "a.md", "content": "y", "similarity": 0.5, "lexical_score": 1.0}
     answer = {"knowledge": {"results": [hit], "reranked_by": reranked_by}, "memory": {}}
-    with pytest.raises(SystemExit, match=why):
-        search(lambda path, body: answer, "o", "n", queries, {"rerank": named}, "search.query")
+    sent: list[dict] = []
+
+    def run() -> dict:
+        return search(
+            lambda path, body: sent.append(body) or answer,
+            "o",
+            "n",
+            queries,
+            {"rerank": named},
+            "search.query",
+        )
+
+    if why:
+        with pytest.raises(SystemExit, match=why):
+            run()
+        return
+    report = run()
+    assert sent[0]["rerank"] == named and report["params"] == {"rerank": named}
+    assert report["reranked"] == int(bool(reranked_by))
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+def test_an_arm_may_not_send_an_empty_reranker(op: str) -> None:
+    """Fails when an arm may send a `rerank` that names nothing: the server reads it as
+    its default, which an arm on `knowledge.search` never runs with, so the same arm would
+    mean `none` on one op and the default on the other, and a report would hold the arm to
+    a reranker it never named."""
+    for value in ("rerank=", 'rerank=""', "rerank=null"):
+        with pytest.raises(SystemExit, match="rerank is refused empty"):
+            parse_params([value], op)
+    assert parse_params(["rerank=none"], op) == {"rerank": "none"}
 
 
 @pytest.mark.parametrize(

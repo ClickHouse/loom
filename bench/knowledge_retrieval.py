@@ -260,7 +260,10 @@ QUERY_FIELDS = frozenset({*(SEARCH_FIELDS & set(SearchInput.model_fields)), "min
 
 def parse_params(pairs: list[str], op: Op = "knowledge.search") -> dict:
     """`KEY=VALUE` pairs as search fields; a key outside the knobs `op` takes
-    (SEARCH_FIELDS, or QUERY_FIELDS for `search.query`) is refused."""
+    (SEARCH_FIELDS, or QUERY_FIELDS for `search.query`) is refused, and so is a `rerank`
+    that names nothing: the server reads an empty one as its default, which an arm on
+    `knowledge.search` never runs with (`sent_params`), so on either op an arm names a
+    reranker or `none`, or leaves `rerank` out."""
     knobs = QUERY_FIELDS if op == "search.query" else SEARCH_FIELDS
     out = {}
     for pair in pairs:
@@ -277,6 +280,10 @@ def parse_params(pairs: list[str], op: Op = "knowledge.search") -> dict:
             out[key] = json.loads(raw)
         except json.JSONDecodeError:
             out[key] = raw
+    if "rerank" in out and not (isinstance(out["rerank"], str) and out["rerank"]):
+        raise SystemExit(
+            "--param rerank is refused empty: name a reranker or none, or leave it out"
+        )
     return out
 
 
