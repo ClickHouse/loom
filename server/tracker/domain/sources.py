@@ -118,7 +118,7 @@ class NamespaceEntry:
 @dataclass(frozen=True)
 class DbSource:
     """A self-service source: the entry an operator would have written, as a
-    `loom.qa_sources` row holds it (the password decrypted)."""
+    `loom.qa_sources` row holds it, with the password opened beside the sealed one."""
 
     org: str
     name: str
@@ -127,6 +127,7 @@ class DbSource:
     secure: bool
     database: str
     user: str
+    # Opened, for the reads; '' when the stored one does not open.
     password: str
     # namespace → {"repos": [...], "restricted": bool, "join_policy": "" | open | approval,
     #              "audience"?: {"containers": [...], "values": [...]}}
@@ -138,6 +139,9 @@ class DbSource:
     # When the source was registered; None until the first row is written.
     # Every later version row (rotate, set_mapping, retire) carries it.
     created_at: datetime | None = None
+    # The password as the row holds it, sealed; '' for a source no row was read for. A
+    # later version row carries it unopened.
+    password_enc: str = ""
 
 
 def registry_key(org: str, name: str) -> str:

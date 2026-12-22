@@ -4012,7 +4012,10 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   undecryptable; re-enter the credentials and re-mint tokens. A removed repository's
   `loom.code_repos` row keeps no token: `code.repo.remove` writes it empty. A removed
   tracker source's `loom.qa_sources` row keeps no password: `tracker.source.remove`
-  writes it empty.
+  writes it empty. A mapping or an audience change (`tracker.source.set_mapping`,
+  `tracker.source.set_audience`) writes the sealed password as the row held it, unopened:
+  one the root secret does not open stays in the row, and opens again under the secret
+  that sealed it.
 - **Ledger arguments.** `loom.agent_events` stores free-text arguments as
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`).
 - **Errors.** A 500 carries only the request id, never exception text.

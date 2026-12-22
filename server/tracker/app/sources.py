@@ -1022,7 +1022,7 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
         async def _store() -> None:
             nonlocal stored
             await _register_namespaces(input.org, back, taken_back)
-            await registry_sources.insert_source(src)
+            await registry_sources.insert_source(src, password=src.password)
             stored = True
 
         # To its end within the claims: a put-back is sent only once the take-backs ended,
@@ -1738,8 +1738,9 @@ async def handle_tracker_source_rotate(
     )
     # Only the credential changes: the new version row carries every other
     # column (the mapping above all) forward
-    rotated = dataclasses.replace(src, user=str(input.user), password=str(input.password))
-    await registry_sources.insert_source(rotated)
+    await registry_sources.insert_source(
+        dataclasses.replace(src, user=str(input.user)), password=str(input.password)
+    )
     await registry_sources.refresh_db_sources(force=True)
     await qa_intel.forget(key)
     contract_reports.remember(key, report)

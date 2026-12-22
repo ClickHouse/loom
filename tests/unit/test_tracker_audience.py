@@ -18,6 +18,7 @@ import server.tracker.app.sources as h
 import server.tracker.domain.sources as qs
 from server.auth.context import current_auth_var
 from server.core.errors import AuthInsufficientError, ValidationError
+from server.settings import settings
 from server.tracker.api.models import (
     TrackerSourceRotateInput,
     TrackerSourceSetAudienceInput,
@@ -34,7 +35,7 @@ from server.tracker.domain import contract as rc
 from server.tracker.domain.columns import INSTANCES
 from server.tracker.domain.scope import Audience, Reach
 from server.tracker.store.source import source_health
-from tests.unit.test_tracker_source_add import ORG, PRIV, _add_input, _auth, _cfg
+from tests.unit.test_tracker_source_add import KEY, ORG, PRIV, _add_input, _auth, _cfg
 from tests.unit.test_tracker_sources import _full_schema
 
 __all__ = ["_cfg"]  # the registry fakes of the source write tests
@@ -283,6 +284,43 @@ async def test_a_write_keeps_what_was_written_during_its_check(_cfg, present, mo
     stored = _stored(ch)
     assert stored[STANDARD]["repos"] == ["acme/a", "acme/b"]
     assert stored[PRIVATE]["audience"] == {"containers": ["acme/a"], "values": []}
+
+
+@pytest.mark.parametrize("opens", [True, False], ids=["root-opens-it", "root-does-not"])
+async def test_a_write_that_sets_no_password_carries_the_stored_one_as_it_is(
+    _cfg, present, monkeypatch, opens
+) -> None:
+    """An audience or a mapping change writes the sealed password its row held, byte for
+    byte, under a root secret that does not open it too: the root that sealed it then
+    opens it again."""
+    ch = _cfg
+    await handle_tracker_source_add(_add_input())
+    added = dict(ch.inserted["loom.qa_sources"][-1])
+    assert rs.decrypt_password(added["password_enc"]) == "s3cret"
+    sealed_under = settings.jwt_secret
+    if not opens:
+        monkeypatch.setattr(settings, "jwt_secret_previous", "")
+        monkeypatch.setattr(settings, "jwt_secret", "a-root-that-sealed-nothing")
+    await _set(PRIVATE, {"containers": ["acme/a"]})
+    await handle_tracker_source_set_mapping(
+        TrackerSourceSetMappingInput(org=ORG, name=SOURCE, mapping=None)
+    )
+    _, audience, mapping = ch.inserted["loom.qa_sources"]
+    assert _stored(ch)[PRIVATE]["audience"] == {"containers": ["acme/a"], "values": []}
+    stamps = {"version", "updated_at"}
+    for written, before, moved in (
+        (audience, added, stamps | {"namespaces_json"}),
+        (mapping, audience, stamps),
+    ):
+        assert written["password_enc"] == added["password_enc"]
+        assert written["version"] > before["version"]
+        assert {k: v for k, v in written.items() if k not in moved} == {
+            k: v for k, v in before.items() if k not in moved
+        }
+    assert qs.credentials_for(KEY) == ("loom_ro", "s3cret" if opens else "")
+    monkeypatch.setattr(settings, "jwt_secret", sealed_under)
+    await rs.refresh_db_sources(force=True)
+    assert qs.credentials_for(KEY) == ("loom_ro", "s3cret")
 
 
 async def test_rotate_and_set_mapping_carry_the_audience_forward(_cfg, present) -> None:
