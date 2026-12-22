@@ -61,6 +61,7 @@ EXPORT_KEYS: dict[Store, tuple[tuple[str, str], ...]] = {
 # on to the end of its block, by default max_block_size rows (about 65,000), and reads
 # whole granules: blocks of one granule, with no read-ahead, stop it within a granule or
 # two of its LIMIT in each part.
+# not a setting: the tables' granule, which their schema fixes
 GRANULE_ROWS = 8192
 
 # The step of `ts`, which holds whole seconds.
