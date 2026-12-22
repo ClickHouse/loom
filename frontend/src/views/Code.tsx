@@ -1433,6 +1433,7 @@ export function AddRepositoryDialog({
     setSearch("");
     setAdvanced(false);
     setName("");
+    setNameDone(false);
     setPrefixes("");
     setExclude("");
     setSkipGenerated(true);

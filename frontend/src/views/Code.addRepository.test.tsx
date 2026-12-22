@@ -867,13 +867,28 @@ describe("Add repository — a name for the index's namespace", () => {
     expect(nameField()).not.toBeInvalid();
     expect(screen.queryByText(NAME_RULE)).toBeNull();
     expect(addButton()).toBeDisabled();
+    expect(addCodeRepo).not.toHaveBeenCalled();
     // A name the server takes shows no rule, however the field is finished with.
     typeName("team-wid");
     finish();
     expect(nameField()).not.toBeInvalid();
     expect(screen.queryByText(NAME_RULE)).toBeNull();
     expect(addButton()).toBeEnabled();
-    expect(addCodeRepo).not.toHaveBeenCalled();
+  });
+
+  // Typed, as a person does it: the key that shows a refused name its rule is also the one
+  // that asks for the add.
+  it("sends the form at Enter in the field when the name is one the server takes", async () => {
+    // Leaving the Repository field asks the remote for its branches.
+    vi.mocked(remoteBranches).mockResolvedValue(REMOTE);
+    vi.mocked(addCodeRepo).mockResolvedValueOnce(added());
+    const user = userEvent.setup();
+    mount();
+    await fillRepo();
+    await user.click(screen.getByRole("button", { name: "Advanced" }));
+    await user.type(nameField(), "team-wid{Enter}");
+    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
+    expect(sentBody()).toMatchObject({ name: "team-wid" });
   });
 
   it("takes 56 characters, and a refused name that is corrected", async () => {
