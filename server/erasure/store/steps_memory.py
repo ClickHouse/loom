@@ -1827,9 +1827,9 @@ async def _scrub_rescan_entries(
     `code_link_keys.rescan_key` writes it and as it is, where a build that writes names as
     they are keeps its entries: the read is sent once for each spelling. An entry of
     another org under one of them keeps its `after`, by the org of the identity it holds.
-    A rewritten entry whose key names another scope rescans that scope from its start, and
-    the worker reads none whose key names no scope. An entry's key names a range, never a
-    memory."""
+    The worker rescans from its start the scope a rewritten entry's key names, which can
+    be another one's, and reads no entry whose key names none. An entry's key names a
+    range, never a memory."""
     prefixes = dict.fromkeys((rescan_key(org), f"{RESCAN_PREFIX}{org}/"))
     rows: list[dict[str, Any]] = []
     # The worker writes the entries under the lease this step holds, and a sequential read
