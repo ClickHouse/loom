@@ -14,7 +14,7 @@ import threading
 import time
 import types
 import weakref
-from collections.abc import Callable, Coroutine, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -507,7 +507,7 @@ async def test_a_wait_for_a_condition_fails_under_a_manual_loop_clock_too(
         await _until(lambda: False, within_s=0.05)
 
 
-async def _answer[T](call: Coroutine[Any, Any, T], within_s: float = 5.0) -> T:
+async def _answer[T](call: Awaitable[T], within_s: float = 5.0) -> T:
     """`call`'s answer or error, given up on after `within_s` of the wall clock (`_until`),
     where `asyncio.wait_for` would not end it: under a held loop clock no timer fires.
     `call` runs as a task, in a copy of the caller's context: a note it adds to the
@@ -526,24 +526,23 @@ async def test_an_answer_gives_up_on_a_call_left_waiting_and_passes_on_a_calls_e
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`_answer` under a held loop clock: a call that never ends fails by the wall clock
-    and is cancelled, and a call's own error is the caller's."""
+    and is cancelled, started or not when the bound fires, and a call's own error is the
+    caller's."""
     _clock_held(monkeypatch)
-    cancelled: list[bool] = []
 
     async def never() -> None:
-        try:
-            await asyncio.get_running_loop().create_future()
-        except asyncio.CancelledError:
-            cancelled.append(True)
-            raise
+        await asyncio.get_running_loop().create_future()
 
     async def refused() -> None:
         raise local_rerank.Busy("an alias")
 
+    call = asyncio.ensure_future(never())
+    answer = asyncio.ensure_future(_answer(call, within_s=0.05))
+    await _until(answer.done)  # an `_answer` whose bound never fires fails here
     with pytest.raises(TimeoutError):
-        await _answer(never(), within_s=0.05)
-    await asyncio.sleep(0)  # the cancellation reaches the call in the loop's next step
-    assert cancelled == [True]
+        answer.result()
+    await _until(call.done)  # the cancellation reaches the call in a later step of the loop
+    assert call.cancelled()
     with pytest.raises(local_rerank.Busy):
         await _answer(refused())
 
@@ -552,10 +551,11 @@ def _clock_held(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     """The loop's clock and the inference's (`_clock`) on one manual clock, which only the
     case moves: a head is fitted to the whole of the time the case states (`_Turns.fits`),
     whatever the machine takes between the call and the fit, and the inference runs all of
-    that head (`score`). It starts at 1000 s, where a loop time and a duration differ. No
-    loop timer fires while the clock stays, so a sleep, a `wait_for` or a slot wait's slice
-    does not end under it, and no test has a timeout of its own: a call that could be left
-    waiting is bounded on the wall clock (`_answer`, `_until`)."""
+    that head (`score`). The clock starts at 1000 s, where a loop time and a duration
+    differ. While it stays no loop timer due later fires, so a sleep, a `wait_for` or a
+    slot wait's slice of any length above 0 does not end under it, and no test has a
+    timeout of its own: a call that could be left waiting is bounded on the wall clock
+    (`_answer`, `_until`)."""
     clock = ManualClock(t=1000.0)
     monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
     monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
@@ -2875,8 +2875,8 @@ async def test_the_running_inference_should_end_after_its_head_not_after_every_p
 ) -> None:
     """A search counts from the end of the head the running inference scores: a holder
     whose rate fits two of its four 2 s pairs in 5 s should end in 4 s, so a one-pair search
-    of another org with 7 s fits after it and takes the seat, where all four would end at
-    8 s, past its deadline."""
+    of another org with 7 s fits after it and takes the seat, where all four would end
+    8 s away, past its deadline."""
     await _loaded()
     _clock_held(monkeypatch)
     alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
@@ -3716,8 +3716,8 @@ async def test_a_search_takes_no_seat_for_an_inference_its_fixed_cut_would_cut(
     """A fixed cut (`cut_deadline.cut_at`) bounds the inference a search would run after its
     wait, not only the wait: org a's inference should end in 2 s and a's waiter is seated; org b's
     search, a pair that takes 2 s with 30 s to its deadline, runs under a cut 2.8 s away.
-    Its wait would end 2.3 s away, after a's inference, but its own inference would end at
-    4 s, past the cut less CUT_RESERVE_S. It keeps its order as busy at once, and a's
+    Its wait would end 2.3 s away, after a's inference, but its own inference would end
+    4 s away, past the cut less CUT_RESERVE_S. It keeps its order as busy at once, and a's
     waiter keeps the seat and runs. The loop's clock is held, so a's inference and the cut
     count from one time."""
     await _loaded()
