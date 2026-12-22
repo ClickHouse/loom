@@ -3138,6 +3138,32 @@ def test_the_manifest_checks_read_a_package_json_past_its_byte_order_mark(tmp_pa
     assert _MOD.workspace_moved(tmp_path, base, changed)
 
 
+def test_the_manifest_checks_read_a_package_json_with_comments_and_a_trailing_comma(
+    tmp_path: Path,
+) -> None:
+    """`packages/b`'s `package.json`, beside its `tsconfig.json`, holds a comment and a
+    trailing comma, which the compiler and the rewrite read past
+    (`scip_ts_paths.manifest`): a window that bumps its version moves nothing, one that
+    retargets its `exports` moves an import of the package, and one that drops its name
+    drops the workspace member."""
+    _write(tmp_path, "package.json", json.dumps({"name": "root", "workspaces": ["packages/*"]}))
+    _write(tmp_path, "packages/b/tsconfig.json", json.dumps({"include": ["."]}))
+    path, changed = tmp_path / "packages/b/package.json", ["packages/b/package.json"]
+
+    def manifest(**fields: Any) -> None:
+        path.write_text("// the package\n" + json.dumps(fields, indent=2)[:-2] + ",\n}\n")
+
+    manifest(name="b", version="1.0.0", exports="./dist/a.js")
+    base = _commit(tmp_path, "base")
+    manifest(name="b", version="1.0.1", exports="./dist/a.js")
+    assert not _MOD.exports_moved(tmp_path, base, changed)
+    assert not _MOD.workspace_moved(tmp_path, base, changed)
+    manifest(name="b", version="1.0.0", exports="./dist/b.js")
+    assert _MOD.exports_moved(tmp_path, base, changed)
+    manifest(version="1.0.0", exports="./dist/a.js")
+    assert _MOD.workspace_moved(tmp_path, base, changed)
+
+
 @pytest.mark.parametrize(
     "field",
     [{"typings": "./src/two.ts"}, {"typesVersions": {"*": {"*": ["./src/two.ts"]}}}],
@@ -4516,6 +4542,34 @@ def test_a_hash_import_reads_a_package_json_after_its_byte_order_mark(
     _commit(tmp_path, "native")
     added = "packages/lib/src/index.native.ts"
     assert _run("has-config", tmp_path, added, "--base", base, "packages/lib").returncode == 0
+
+
+# a `package.json` the compiler reads as a config, past a comment and a trailing comma
+_JSONC_LIB = '{ // a comment\n  "name": "@x/lib", "imports": {"#feature": "./src/index.js"},\n}\n'
+
+
+@pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
+def test_a_hash_import_reads_a_package_json_with_comments_and_a_trailing_comma(
+    tmp_path: Path, rewrite: bool
+) -> None:
+    """`packages/lib`'s `package.json` holds a comment and a trailing comma, which the
+    compiler reads past as it reads a config (tsc 5.9.3), and maps `#feature` to
+    `./src/index.js`; its NodeNext config sets `[".native", ""]`. Adding
+    `src/index.native.ts` moves `src/use.ts`'s import of `#feature`, with the rewrite or
+    without it, which the config check counts."""
+    _write(tmp_path, "packages/lib/package.json", _JSONC_LIB)
+    options = {"module": "NodeNext", "moduleResolution": "NodeNext"}
+    config = {"compilerOptions": {**options, "moduleSuffixes": [".native", ""]}}
+    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/lib/src/index.ts", "export const f = 1;\n")
+    _write(tmp_path, "packages/lib/src/use.ts", 'import { f } from "#feature";\nexport { f };\n')
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "packages/lib/src/index.native.ts", "export const f = 2;\n")
+    _commit(tmp_path, "native")
+    paths = ["--workspace-paths"] if rewrite else []
+    added = "packages/lib/src/index.native.ts"
+    out = _run("has-config", tmp_path, added, "--base", base, *paths, "packages/lib")
+    assert out.returncode == 0, out.stderr
 
 
 @pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])

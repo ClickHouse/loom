@@ -125,12 +125,10 @@ def decoded(data: bytes) -> str:
 
 
 def manifest(data: bytes) -> Any:
-    """A `package.json`'s bytes as the rewrite reads them: JSON, decoded as the compiler
-    decodes the file (`decoded`); None where they hold no JSON."""
-    try:
-        return json.loads(decoded(data))
-    except (ValueError, RecursionError):
-        return None
+    """A `package.json`'s bytes as the rewrite reads them: decoded as the compiler decodes
+    the file (`decoded`), and read as it reads a config, past comments and trailing commas
+    (`_jsonc`); None where they hold no JSON."""
+    return _jsonc(decoded(data))
 
 
 def workspace_packages(root: Path) -> list[tuple[str, Path, dict]]:
@@ -377,10 +375,24 @@ def _config_text(path: Path) -> str:
 
 
 def _parse_tsconfig(text: str) -> dict[str, Any] | None:
+    cfg = _jsonc(text)
+    return cfg if isinstance(cfg, dict) else None
+
+
+def _jsonc(text: str) -> Any:
+    """The JSON value of `text` as the compiler reads a config or a `package.json`, past a
+    byte order mark, comments and trailing commas outside strings; None where it holds no
+    JSON. Text that is JSON as it stands is read as it is."""
     # TypeScript reads a file without its byte order mark, which json rejects
     text = text.removeprefix("\ufeff")
-    # tsconfig allows comments and trailing commas; strip them for json
-    # (outside string literals: `"@/*"` is a path pattern, not a comment)
+    try:
+        return json.loads(text)
+    except ValueError:
+        pass
+    except RecursionError:
+        return None
+    # strip comments and trailing commas for json, outside string literals: `"@/*"` is a
+    # path pattern, not a comment
     stripped = re.sub(
         r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/',
         lambda m: m.group(1) or "",
@@ -393,10 +405,9 @@ def _parse_tsconfig(text: str) -> dict[str, Any] | None:
         stripped,
     )
     try:
-        cfg = json.loads(stripped)
-    except ValueError:
+        return json.loads(stripped)
+    except (ValueError, RecursionError):
         return None
-    return cfg if isinstance(cfg, dict) else None
 
 
 def _extends_target(spec: str, from_dir: Path) -> Path | None:
