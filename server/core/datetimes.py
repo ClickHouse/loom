@@ -134,6 +134,11 @@ def to_naive_utc(dt: datetime | None) -> datetime | None:
     return dt.astimezone(UTC).replace(tzinfo=None) if dt.tzinfo else dt
 
 
+def to_aware_utc(dt: datetime) -> datetime:
+    """`dt` as aware UTC: a naive one read as UTC, an aware one converted."""
+    return dt.astimezone(UTC) if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
 def iso_utc_ms(value: Any) -> str:
     """A time as an answer carries it: ISO 8601 UTC to the millisecond with a trailing Z,
     an aware datetime converted and a naive one read as UTC; '' for None, and any other

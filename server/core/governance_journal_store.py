@@ -14,10 +14,11 @@ of a `SEALED_KEYS` key, at any depth, sealed under the data key of the append's 
 (`s1:<YYYY-MM>:<base64url(nonce, AES-256-GCM)>`); once that key is destroyed the value no
 longer opens, while the chain still verifies.
 
-Two stores hold it. On the document bucket, under `<root>governance-journal/`: `seq/<n>`
-objects of up to NOTES_PER_OBJECT consecutive notes, each written create-if-absent under
-compliance-mode object lock, then an `id/<record id>` marker per record and a
-`control/<seq>-<object>` marker per genesis, coverage and rotation record. On Postgres:
+Two stores hold it. On the document bucket, under its own root beside the originals'
+(`object_store.journal_root`): `seq/<n>` objects of up to NOTES_PER_OBJECT consecutive
+notes, each written create-if-absent under compliance-mode object lock, then an
+`id/<record id>` marker per record and a `control/<seq>-<object>` marker per genesis,
+coverage and rotation record. On Postgres:
 `loom.governance_journal`, appended under a lock on its head row, with triggers that refuse
 an update, a delete and a truncate. Either way a writer killed mid-append leaves no hole:
 the bucket's next object number is taken whole or not at all, and Postgres rolls back.
@@ -39,12 +40,13 @@ import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, Protocol
 
 from server.core import audit_keys, cell, object_store, pg
 from server.core import governance_journal as journal
+from server.core.datetimes import to_aware_utc
 from server.core.errors import BackendUnavailableError
 from server.core.secrets_at_rest import SealingUnavailable, seal, unseal
 from server.settings import settings
@@ -77,13 +79,17 @@ VERIFY_PAGE: Final = 1_000
 # the drainer's clock and the clock that stamps committed_at.
 ANCHOR_SLACK: Final = timedelta(hours=1)
 DATA_KEY_PURPOSE: Final = "governance_journal_data_key"
+# Where the bucket keeps the month data keys, outside the object lock.
+DATA_KEYS: Final = "keys/data/"
 SEALED_PREFIX: Final = "s1:"
 _TOKEN: Final = re.compile(r"s1:(\d{4}-\d{2}):([A-Za-z0-9_-]+={0,2})")
 _NONCE_BYTES: Final = 12
 _TIME_FORMAT: Final = "%Y-%m-%dT%H:%M:%S.%fZ"
-_SIG_PREFIX: Final = "\u2014 "
 # not a setting: parsed bucket objects one process keeps; objects never change
 _OBJECT_CACHE: Final = 64
+# not a setting: the first record numbers of bucket objects one process keeps, which a read
+# from a record bisects over
+_FIRST_CACHE: Final = 4_096
 # not a setting: how long a writer waits on an object number another write holds open
 _CONFLICT_TRIES: Final = 20
 _CONFLICT_WAIT_S: Final = 0.1
@@ -117,6 +123,8 @@ class Head:
     object: int  # bucket: the seq/ object holding the head record; postgres: seq
     record_hash: bytes  # SHA-256 of the head note's bytes
     appended_at: datetime
+    # The latest committed_at of any record the journal holds, the drainer's watermark: a
+    # straggler appended last has an earlier one than the records before it.
     committed_at: datetime | None
 
 
@@ -179,7 +187,7 @@ class Pending:
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> Pending:
         """An outbox row, as `governance_outbox.read_since` returns it."""
-        committed_at = _utc(row["committed_at"])
+        committed_at = to_aware_utc(row["committed_at"])
         record = {
             "record_id": str(row["record_id"]),
             "committed_at": format_time(committed_at),
@@ -217,7 +225,7 @@ def control(kind: str, record_id: str, committed_at: datetime, body: Mapping[str
         "session_id": "-",
         "body": dict(body),
     }
-    return Pending(record_id, _utc(committed_at), record)
+    return Pending(record_id, to_aware_utc(committed_at), record)
 
 
 def genesis_id() -> str:
@@ -230,6 +238,15 @@ def coverage_id(since: int) -> str:
 
 def rotation_id(kid: str) -> str:
     return str(uuid.uuid5(journal.OUTBOX_NS, "rotation:" + kid))
+
+
+@dataclass(frozen=True)
+class Appended:
+    """What one `append` wrote: the head after it, and the items it appended, in order. An
+    item the store held already, or another writer appended meanwhile, is not among them."""
+
+    head: Head | None
+    items: tuple[Pending, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -247,15 +264,11 @@ class Verification:
 
 def format_time(value: datetime) -> str:
     """RFC 3339 in UTC with microseconds: 2026-03-01T10:00:00.000000Z."""
-    return _utc(value).strftime(_TIME_FORMAT)
+    return to_aware_utc(value).strftime(_TIME_FORMAT)
 
 
 def parse_time(text: str) -> datetime:
     return datetime.strptime(text, _TIME_FORMAT).replace(tzinfo=UTC)
-
-
-def _utc(value: datetime) -> datetime:
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 def origin() -> str:
@@ -308,8 +321,8 @@ def parse_note(note: str) -> ParsedNote:
         raise ValueError("a field is out of range")
     signers = []
     for line in block[:-1].split("\n"):
-        name, _, encoded = line.removeprefix(_SIG_PREFIX).partition(" ")
-        if not line.startswith(_SIG_PREFIX) or not name:
+        name, _, encoded = line.removeprefix(audit_keys.SIG_PREFIX).partition(" ")
+        if not line.startswith(audit_keys.SIG_PREFIX) or not name:
             raise ValueError("a signature line does not parse")
         try:
             raw = base64.b64decode(encoded, validate=True)
@@ -357,17 +370,18 @@ def _stored(
         effect="widening" if rec.get("effect") == "widening" else "restrictive",
         org=str(rec.get("org", "")),
         namespace=str(rec.get("namespace", "")),
-        filed_on=_filed_on(rec.get("filed_on")),
+        filed_on=_FILED_ON.get(str(rec.get("filed_on")), "deployment"),
         committed_at=committed_at,
         appended_at=parsed.appended_at,
         body=parsed.record_json.encode(),
     )
 
 
-def _filed_on(value: Any) -> Literal["namespace", "org", "deployment"]:
-    if value == "namespace":
-        return "namespace"
-    return "org" if value == "org" else "deployment"
+# A record's filing scope as stored; any other value reads as the deployment's.
+_FILED_ON: Final[Mapping[str, Literal["namespace", "org", "deployment"]]] = {
+    "namespace": "namespace",
+    "org": "org",
+}
 
 
 def control_body(record: StoredRecord) -> dict[str, Any]:
@@ -505,7 +519,7 @@ class JournalStore(Protocol):
     async def holds(self, record_ids: Collection[str]) -> set[str]: ...
     async def append(
         self, items: Sequence[Pending], *, kids: Sequence[str] | None = None
-    ) -> Head | None: ...
+    ) -> Appended: ...
     async def repair(self) -> int: ...
     def read(self, first: int = 1, last: int | None = None) -> AsyncIterator[StoredRecord]: ...
     async def genesis(self) -> StoredRecord | None: ...
@@ -608,6 +622,22 @@ def reason(e: BaseException) -> str:
     return f"{configured() or 'store'} unreachable ({_error_name(e)})"
 
 
+@dataclass(frozen=True)
+class _Object:
+    """One parsed `seq/` object: its records, and the latest committed_at of any record
+    up to its last (its `committed-max` header line)."""
+
+    records: tuple[StoredRecord, ...]
+    committed_max: datetime
+
+
+def _bounded_put[K, V](cache: dict[K, V], key: K, value: V, bound: int) -> None:
+    """`cache[key] = value`, dropping the oldest entry first once `cache` holds `bound`."""
+    if key not in cache and len(cache) >= bound:
+        del cache[next(iter(cache))]
+    cache[key] = value
+
+
 class BucketStore:
     """The journal on the document bucket."""
 
@@ -621,8 +651,8 @@ class BucketStore:
         self._probed = False
         self._history: KeyHistory | None = None
         self._history_at = 0.0
-        self._objects: dict[int, list[StoredRecord]] = {}
-        self._first: dict[int, int] = {}
+        self._objects: dict[int, _Object] = {}  # at most _OBJECT_CACHE
+        self._first: dict[int, int] = {}  # object -> its first seq, at most _FIRST_CACHE
         self._kids: dict[int, str] = {}  # key hash -> kid, from the history
         self._last_absent: set[str] = set()
         self._seal_keys: dict[str, bytes] = {}
@@ -644,6 +674,16 @@ class BucketStore:
 
     async def _get(self, key: str) -> bytes | None:
         return await object_store.read(self._loc(key))
+
+    async def _get_tagged(self, key: str) -> tuple[bytes, str] | None:
+        return await object_store.read_tagged(self._loc(key))
+
+    async def _replace(self, key: str, data: bytes, tag: str) -> bool:
+        async with object_store.transfer() as lease:
+            if not await object_store.put_if_match(self._loc(key), data, tag, lease=lease):
+                return False
+        await object_store.delete_noncurrent(self._loc(key))
+        return True
 
     async def _list(self, prefix: str) -> list[str]:
         loc = self._loc(prefix)
@@ -671,33 +711,37 @@ class BucketStore:
             raise JournalUnavailable("the bucket does not refuse a second create-if-absent write")
         self._probed = True
 
-    async def _object(self, n: int) -> list[StoredRecord] | None:
-        """The records of object `n`, None when it does not exist."""
+    def _keep(self, n: int, obj: _Object) -> None:
+        _bounded_put(self._objects, n, obj, _OBJECT_CACHE)
+        if obj.records:
+            _bounded_put(self._first, n, obj.records[0].seq, _FIRST_CACHE)
+
+    async def _object(self, n: int) -> _Object | None:
+        """Object `n`, None when it does not exist."""
         if n in self._objects:
             return self._objects[n]
         data = await self._get(f"seq/{n:020d}")
         if data is None:
             return None
-        records = self._parse_object(n, data)
-        if len(self._objects) >= _OBJECT_CACHE:
-            self._objects.pop(next(iter(self._objects)))
-        self._objects[n] = records
-        if records:
-            self._first[n] = records[0].seq
-        return records
+        obj = self._parse_object(n, data)
+        self._keep(n, obj)
+        return obj
 
-    def _parse_object(self, n: int, data: bytes) -> list[StoredRecord]:
+    def _parse_object(self, n: int, data: bytes) -> _Object:
         text = data.decode("utf-8", "replace")
         header, _, rest = text.partition("\n\n")
-        first = header.removeprefix("first-seq ")
-        expected = self._first.get(n - 1, 0)
-        seq = int(first) if header.startswith("first-seq ") and first.isdigit() else expected
-        notes = split_notes(rest)
-        out = []
-        for i, note in enumerate(notes or [rest]):
+        fields = dict(line.partition(" ")[::2] for line in header.split("\n"))
+        first = fields.get("first-seq", "")
+        seq = int(first) if first.isdigit() else self._first.get(n - 1, 0)
+        records = []
+        for i, note in enumerate(split_notes(rest) or [rest]):
             record = _stored(note, seq=seq + i)
-            out.append(replace(record, key_id=self._kid_of(record)))
-        return out
+            records.append(replace(record, key_id=self._kid_of(record)))
+        try:
+            committed_max = parse_time(fields.get("committed-max", ""))
+        except ValueError:
+            committed_max = max(r.committed_at for r in records)
+        return _Object(tuple(records), committed_max)
 
     def _kid_of(self, record: StoredRecord) -> str:
         try:
@@ -724,22 +768,22 @@ class BucketStore:
                 lo = mid
             else:
                 hi = mid
-        records = await self._object(lo)
-        self._head = self._head_of(lo, records or [])
+        obj = await self._object(lo)
+        self._head = self._head_of(lo, obj)
         self._head_read = True
         return self._head
 
     @staticmethod
-    def _head_of(n: int, records: Sequence[StoredRecord]) -> Head:
-        if not records:
+    def _head_of(n: int, obj: _Object | None) -> Head:
+        if obj is None or not obj.records:
             raise JournalUnavailable(f"journal object {n} holds no record")
-        last = records[-1]
+        last = obj.records[-1]
         return Head(
             seq=last.seq,
             object=n,
             record_hash=hashlib.sha256(last.note).digest(),
             appended_at=last.appended_at,
-            committed_at=last.committed_at,
+            committed_at=obj.committed_max,
         )
 
     async def _many(self, keys: Sequence[str]) -> list[bool]:
@@ -748,10 +792,13 @@ class BucketStore:
             out += await asyncio.gather(*(self._exists(k) for k in keys[i : i + MARKER_BATCH]))
         return out
 
+    async def _held(self, ids: Sequence[str]) -> set[str]:
+        found = await self._many([f"id/{i}" for i in ids])
+        return {i for i, yes in zip(ids, found, strict=True) if yes}
+
     async def holds(self, record_ids: Collection[str]) -> set[str]:
         ids = list(dict.fromkeys(record_ids))
-        found = await self._many([f"id/{i}" for i in ids])
-        held = {i for i, yes in zip(ids, found, strict=True) if yes}
+        held = await self._held(ids)
         self._last_absent = set(ids) - held
         return held
 
@@ -770,14 +817,20 @@ class BucketStore:
 
     async def append(
         self, items: Sequence[Pending], *, kids: Sequence[str] | None = None
-    ) -> Head | None:
+    ) -> Appended:
         self._writable()
         head = await self.head()
-        unknown = [p.record_id for p in items if p.record_id not in self._last_absent]
-        held = await self.holds(unknown) if unknown else set()
+        # The ids the `holds` read just before found absent are not asked again; each is
+        # taken once, so a later append of the same ids asks.
+        unknown = list(
+            dict.fromkeys(p.record_id for p in items if p.record_id not in self._last_absent)
+        )
+        self._last_absent.difference_update(p.record_id for p in items)
+        held = await self._held(unknown) if unknown else set()
         pending = [
             p for p in dict((p.record_id, p) for p in items).values() if p.record_id not in held
         ]
+        done: list[Pending] = []
         refused = 0
         while pending:
             batch = pending[:NOTES_PER_OBJECT]
@@ -795,8 +848,13 @@ class BucketStore:
                 history=history,
                 data_key=await self.data_key_for_seal(appended_at.strftime("%Y-%m")),
             )
-            data = object_bytes(seq, [note for _, note, _ in notes])
+            latest = max(p.committed_at for p in batch)
+            if head is not None and head.committed_at is not None:
+                latest = max(latest, head.committed_at)
+            data = object_bytes(seq, latest, [note for _, note, _ in notes])
             if not await self._put(f"seq/{n:020d}", data, locked=True):
+                # Another writer's object, or this one's own whose answer was lost: either
+                # way it is read, its markers written, and its records dropped from here.
                 log.info("governance journal: object %d was written by another writer", n)
                 was = head
                 head, theirs = await self._advance(head)
@@ -808,26 +866,29 @@ class BucketStore:
                     await asyncio.sleep(_CONFLICT_WAIT_S)
                 continue
             refused = 0
-            records = self._parse_object(n, data)
-            self._objects[n], self._first[n] = records, seq
-            await self._mark(n, records)
-            head = self._head_of(n, records)
+            obj = self._parse_object(n, data)
+            self._keep(n, obj)
+            await self._mark(n, obj.records)
+            head = self._head_of(n, obj)
             self._head, self._head_read = head, True
-            if any(r.kind in ("genesis", "rotation") for r in records):
+            if any(r.kind in ("genesis", "rotation") for r in obj.records):
                 self._history = None
+            done += batch
             pending = pending[len(batch) :]
-        return head
+        return Appended(head, tuple(done))
 
     async def _advance(self, head: Head | None) -> tuple[Head | None, set[str]]:
-        """Read the objects after `head` that another writer wrote: the new head and the
-        record ids they hold."""
+        """Read the objects after `head` that another writer wrote, writing any marker they
+        lack (create-if-absent, so one already there is left): the new head and the record
+        ids they hold."""
         theirs: set[str] = set()
         n = (head.object if head else 0) + 1
-        while (records := await self._object(n)) is not None:
-            theirs |= {r.record_id for r in records}
-            if any(r.kind in ("genesis", "rotation") for r in records):
+        while (obj := await self._object(n)) is not None:
+            theirs |= {r.record_id for r in obj.records}
+            await self._mark(n, obj.records)
+            if any(r.kind in ("genesis", "rotation") for r in obj.records):
                 self._history = None
-            head = self._head_of(n, records)
+            head = self._head_of(n, obj)
             n += 1
         self._head, self._head_read = head, True
         return head, theirs
@@ -842,7 +903,8 @@ class BucketStore:
             return 0
         written = 0
         for n in range(head.object, max(head.object - 2, 0), -1):
-            records = await self._object(n) or []
+            obj = await self._object(n)
+            records = obj.records if obj else ()
             keys = [f"id/{r.record_id}" for r in records]
             keys += [f"control/{r.seq:020d}-{n:020d}" for r in records if r.kind in CONTROL_KINDS]
             if all(await self._many(keys)):
@@ -874,7 +936,8 @@ class BucketStore:
             return
         n = await self._object_of(max(first, 1), head)
         while n <= head.object:
-            for record in await self._object(n) or []:
+            obj = await self._object(n)
+            for record in obj.records if obj else ():
                 if record.seq > last:
                     return
                 if record.seq >= first:
@@ -882,8 +945,8 @@ class BucketStore:
             n += 1
 
     async def genesis(self) -> StoredRecord | None:
-        records = await self._object(1)
-        return records[0] if records else None
+        obj = await self._object(1)
+        return obj.records[0] if obj and obj.records else None
 
     async def _control(self) -> list[StoredRecord]:
         found: list[StoredRecord] = []
@@ -892,7 +955,8 @@ class BucketStore:
             if not (seq_text.isdigit() and obj_text.isdigit()):
                 continue
             seq, n = int(seq_text), int(obj_text)
-            found += [r for r in await self._object(n) or [] if r.seq == seq]
+            obj = await self._object(n)
+            found += [r for r in obj.records if r.seq == seq] if obj else []
         return found
 
     async def key_history(self) -> KeyHistory:
@@ -913,24 +977,41 @@ class BucketStore:
     async def data_key_for_seal(self, period: str) -> bytes:
         self._writable()
         if period not in self._seal_keys:
-            stored = await self._get(f"keys/data/{period}")
+            stored = await self._get(DATA_KEYS + period)
             if stored is None:
-                await self._put(f"keys/data/{period}", new_data_key().encode(), locked=False)
-                stored = await self._get(f"keys/data/{period}")
+                await self._put(DATA_KEYS + period, new_data_key().encode(), locked=False)
+                stored = await self._get(DATA_KEYS + period)
             if stored is None:
                 raise JournalUnavailable("a journal data key was written and is not there")
             self._seal_keys = {period: opened_data_key(stored.decode())}
         return self._seal_keys[period]
 
     async def existing_data_key(self, period: str) -> bytes | None:
-        stored = await self._get(f"keys/data/{period}")
+        stored = await self._get(DATA_KEYS + period)
         return None if stored is None else opened_data_key(stored.decode())
 
+    async def sealed_data_keys(self) -> list[tuple[str, str, str]]:
+        """(month, sealed key, version tag) of each month data key, for `loom secrets`."""
+        out = []
+        for key in sorted(await self._list(DATA_KEYS)):
+            found = await self._get_tagged(key)
+            if found is not None:
+                out.append((key.removeprefix(DATA_KEYS), found[0].decode(), found[1]))
+        return out
 
-def object_bytes(first_seq: int, notes: Sequence[str]) -> bytes:
-    """A bucket object: its first record's seq, a blank line, then the notes, each after
-    a blank line."""
-    return (f"first-seq {first_seq}\n\n" + "\n".join(notes)).encode()
+    async def reseal_data_key(self, period: str, sealed: str, tag: str) -> bool:
+        """Write the month's key as `sealed` (the same key sealed under another root) only
+        while it is still the version read (`tag`), and remove its earlier versions, which
+        hold it under the root being retired; False when it changed or went meanwhile."""
+        self._writable()
+        return await self._replace(DATA_KEYS + period, sealed.encode(), tag)
+
+
+def object_bytes(first_seq: int, committed_max: datetime, notes: Sequence[str]) -> bytes:
+    """A bucket object: its first record's seq and the latest committed_at of any record up
+    to its last, a blank line, then the notes, each after a blank line."""
+    header = f"first-seq {first_seq}\ncommitted-max {format_time(committed_max)}\n\n"
+    return (header + "\n".join(notes)).encode()
 
 
 def split_notes(text: str) -> list[str]:
@@ -945,7 +1026,7 @@ def split_notes(text: str) -> list[str]:
             return []
         i += 1
         signatures = []
-        while i < len(lines) and lines[i].startswith(_SIG_PREFIX):
+        while i < len(lines) and lines[i].startswith(audit_keys.SIG_PREFIX):
             signatures.append(lines[i])
             i += 1
         if not signatures or i >= len(lines) or lines[i] != "":
@@ -956,12 +1037,13 @@ def split_notes(text: str) -> list[str]:
 
 
 # The Postgres store's statements (schemas/pg_migrations/145_governance_journal.sql).
-PG_HEAD: Final = """
-SELECT h.seq, h.record_hash, h.appended_at, j.committed_at
-FROM loom.governance_journal_head h
-LEFT JOIN loom.governance_journal j ON j.seq = h.seq
-WHERE h.id = 1
-"""
+# The latest committed_at the journal holds, through the index governance_journal_committed.
+_PG_COMMITTED: Final = "(SELECT max(committed_at) FROM loom.governance_journal)"
+PG_HEAD: Final = (
+    f"SELECT seq, record_hash, appended_at, {_PG_COMMITTED} AS committed_at "
+    "FROM loom.governance_journal_head WHERE id = 1"
+)
+# The lock an append takes; its statements after it read what the previous holder committed.
 PG_HEAD_LOCK: Final = (
     "SELECT seq, record_hash, appended_at FROM loom.governance_journal_head WHERE id = 1 FOR UPDATE"
 )
@@ -974,7 +1056,7 @@ SELECT * FROM unnest($1::bigint[], $2::uuid[], $3::text[], $4::timestamptz[],
 """
 PG_MOVE_HEAD: Final = (
     "UPDATE loom.governance_journal_head SET seq = $1, record_hash = $2, appended_at = $3 "
-    "WHERE id = 1"
+    f"WHERE id = 1 RETURNING {_PG_COMMITTED}"
 )
 _PG_COLUMNS: Final = "seq, record_id, key_id, prev_hash, note"
 PG_READ: Final = (
@@ -993,9 +1075,32 @@ PG_KEY_INSERT: Final = (
 PG_KEY_READ: Final = "SELECT sealed_key FROM loom.governance_journal_keys WHERE period = $1"
 
 
+def _pg_head(row: Mapping[str, Any] | None) -> Head | None:
+    """The head row as a Head; None while the journal is empty (seq 0)."""
+    if row is None or int(row["seq"]) == 0:
+        return None
+    committed = row["committed_at"]
+    return Head(
+        seq=int(row["seq"]),
+        object=int(row["seq"]),
+        record_hash=bytes(row["record_hash"]),
+        appended_at=to_aware_utc(row["appended_at"]),
+        committed_at=None if committed is None else to_aware_utc(committed),
+    )
+
+
+# The SQLSTATE of a statement refused for the role's privileges: a journal table given to
+# another role without the grants the drain needs (`loom doctor` names them).
+_INSUFFICIENT_PRIVILEGE: Final = "42501"
+
+
 def _pg_failure(e: BaseException) -> JournalUnavailable | None:
     if isinstance(e, pg.PostgresUnavailableError | pg.PgSessionBusyError | OSError | TimeoutError):
         return JournalUnavailable(f"postgres unreachable ({_error_name(e)})")
+    if getattr(e, "sqlstate", "") == _INSUFFICIENT_PRIVILEGE:
+        return JournalUnavailable(
+            "postgres refused the server's role a journal table (insufficient privilege)"
+        )
     return None
 
 
@@ -1025,17 +1130,7 @@ class PostgresStore:
         await self._call("fetchval", "SELECT seq FROM loom.governance_journal_head WHERE id = 1")
 
     async def head(self) -> Head | None:
-        row = await self._call("fetchrow", PG_HEAD)
-        if row is None or int(row["seq"]) == 0:
-            return None
-        committed = row["committed_at"]
-        return Head(
-            seq=int(row["seq"]),
-            object=int(row["seq"]),
-            record_hash=bytes(row["record_hash"]),
-            appended_at=_utc(row["appended_at"]),
-            committed_at=None if committed is None else _utc(committed),
-        )
+        return _pg_head(await self._call("fetchrow", PG_HEAD))
 
     async def holds(self, record_ids: Collection[str]) -> set[str]:
         ids = list(dict.fromkeys(record_ids))
@@ -1046,11 +1141,11 @@ class PostgresStore:
 
     async def append(
         self, items: Sequence[Pending], *, kids: Sequence[str] | None = None
-    ) -> Head | None:
+    ) -> Appended:
         self._writable()
         unique = list(dict((p.record_id, p) for p in items).values())
         if not unique:
-            return await self.head()
+            return Appended(await self.head())
         history = await self.key_history()
         month = _now().strftime("%Y-%m")
         keys = {month: await self.data_key_for_seal(month)}
@@ -1064,9 +1159,9 @@ class PostgresStore:
                 }
                 todo = [p for p in unique if p.record_id not in held]
                 if not todo:
-                    return await self.head()
+                    return Appended(_pg_head(await conn.fetchrow(PG_HEAD)))
                 now = _now()
-                appended_at = max(now, _utc(row["appended_at"])) if seq0 else now
+                appended_at = max(now, to_aware_utc(row["appended_at"])) if seq0 else now
                 period = appended_at.strftime("%Y-%m")
                 if period not in keys:
                     keys[period] = await self.data_key_for_seal(period)
@@ -1094,12 +1189,13 @@ class PostgresStore:
                     [note for _, note, _ in notes],
                 )
                 last = seq0 + len(notes)
-                await conn.execute(PG_MOVE_HEAD, last, hashes[-1], appended_at)
+                latest = await conn.fetchval(PG_MOVE_HEAD, last, hashes[-1], appended_at)
         except Exception as e:
             if (failure := _pg_failure(e)) is not None:
                 raise failure from e
             raise
-        return Head(last, last, hashes[-1], appended_at, todo[-1].committed_at)
+        head = Head(last, last, hashes[-1], appended_at, to_aware_utc(latest))
+        return Appended(head, tuple(todo))
 
     async def repair(self) -> int:
         self._writable()
@@ -1162,12 +1258,8 @@ def configured() -> Literal["bucket", "postgres", ""]:
     return journal.store() or ""
 
 
-@dataclass
-class _Opened:
-    stores: dict[tuple[StoreKind, bool], JournalStore] = field(default_factory=dict)
-
-
-_OPENED = _Opened()
+# The stores this process opened, by kind and mode.
+_OPENED: dict[tuple[StoreKind, bool], JournalStore] = {}
 
 
 def open_store(kind: StoreKind | None = None, *, read_only: bool = False) -> JournalStore | None:
@@ -1177,18 +1269,29 @@ def open_store(kind: StoreKind | None = None, *, read_only: bool = False) -> Jou
     if not chosen:
         return None
     key = (chosen, read_only)
-    if key not in _OPENED.stores:
-        store: JournalStore = (
+    if key not in _OPENED:
+        _OPENED[key] = (
             BucketStore(read_only=read_only)
             if chosen == "bucket"
             else PostgresStore(read_only=read_only)
         )
-        _OPENED.stores[key] = store
-    return _OPENED.stores[key]
+    return _OPENED[key]
+
+
+async def signing_kid() -> str | None:
+    """The audit key the journal signs under now: the key that co-signs the record of the
+    next rotation, so its private part outlives the key's retirement until that record is
+    appended (`audit_keys.ensure`). None with no journal store or no genesis; raises what
+    the store's read raises."""
+    st = open_store(read_only=True)
+    if st is None:
+        return None
+    entries = (await st.key_history()).entries
+    return entries[-1].kid if entries else None
 
 
 def _reset_for_tests() -> None:
-    _OPENED.stores.clear()
+    _OPENED.clear()
 
 
 # -- verification --------------------------------------------------------------------------
@@ -1342,7 +1445,7 @@ async def anchor_seq(st: JournalStore, replay_start: datetime) -> int:
     head = await st.head()
     if head is None:
         return 1
-    bound = _utc(replay_start) - ANCHOR_SLACK
+    bound = to_aware_utc(replay_start) - ANCHOR_SLACK
     if await _appended(st, 1) > bound:
         return 1
     lo, hi = 1, head.seq

@@ -11,6 +11,7 @@ from typing import Any, Final
 
 from server.core import election_fence, pg
 from server.core.ch import CHClient, get_client
+from server.core.datetimes import to_aware_utc
 
 TABLE: Final = "loom.governance_outbox"
 COLUMNS: Final = (
@@ -101,11 +102,13 @@ WINDOW_COUNT_PG: Final = (
 WINDOW_IDS_CH: Final = (
     f"SELECT record_id, committed_at FROM {TABLE} "
     "WHERE committed_at >= {a:DateTime64(6)} AND committed_at < {b:DateTime64(6)} "
-    "ORDER BY committed_at, record_id"
+    "AND (committed_at, record_id) > ({after_t:DateTime64(6)}, {after_id:UUID}) "
+    "ORDER BY committed_at, record_id LIMIT {limit:UInt32}"
 )
 WINDOW_IDS_PG: Final = (
     f"SELECT record_id, committed_at FROM {TABLE} "
-    "WHERE committed_at >= $1 AND committed_at < $2 ORDER BY committed_at, record_id"
+    "WHERE committed_at >= $1 AND committed_at < $2 AND (committed_at, record_id) > ($3, $4::uuid) "
+    "ORDER BY committed_at, record_id LIMIT $5"
 )
 # The oldest day that holds a row: an active part's partition (`toDate(committed_at)`).
 OLDEST_DAY_CH: Final = (
@@ -169,20 +172,15 @@ FIRST_ID: Final = "00000000-0000-0000-0000-000000000000"
 _CH_FLOOR: Final = datetime(1970, 1, 1, tzinfo=UTC)
 
 
-def _utc(value: datetime) -> datetime:
-    """A time a store returned as an aware UTC datetime."""
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
-
-
 def _ch_time(value: datetime) -> datetime:
     """A time as ClickHouse takes a DateTime64 parameter: naive UTC, from _CH_FLOOR on."""
-    return max(_utc(value), _CH_FLOOR).replace(tzinfo=None)
+    return max(to_aware_utc(value), _CH_FLOOR).replace(tzinfo=None)
 
 
 def _row(raw: Mapping[str, Any]) -> dict[str, Any]:
     out = dict(raw)
     out["record_id"] = str(out["record_id"])
-    out["committed_at"] = _utc(out["committed_at"])
+    out["committed_at"] = to_aware_utc(out["committed_at"])
     return out
 
 
@@ -197,7 +195,9 @@ async def read_since(
     """Up to `limit` rows committed at or after `from_t` and after `after` (a committed_at
     and a record id), in (committed_at, record_id) order."""
     if in_pg:
-        rows = await pg.fetch(READ_SINCE_PG, _utc(from_t), _utc(after[0]), after[1], limit)
+        rows = await pg.fetch(
+            READ_SINCE_PG, to_aware_utc(from_t), to_aware_utc(after[0]), after[1], limit
+        )
     else:
         params = {
             "from_t": _ch_time(from_t),
@@ -220,15 +220,28 @@ async def window_count(a: datetime, b: datetime, *, in_pg: bool, ch: CHClient | 
 
 
 async def window_ids(
-    a: datetime, b: datetime, *, in_pg: bool, ch: CHClient | None = None
+    a: datetime,
+    b: datetime,
+    after: tuple[datetime, str],
+    limit: int,
+    *,
+    in_pg: bool,
+    ch: CHClient | None = None,
 ) -> list[tuple[str, datetime]]:
-    """(record id, committed_at) of every row committed in [a, b), in commit order."""
+    """Up to `limit` (record id, committed_at) of the rows committed in [a, b) after `after`
+    (a committed_at and a record id), in (committed_at, record_id) order."""
     if in_pg:
-        rows = await pg.fetch(WINDOW_IDS_PG, a, b)
+        rows = await pg.fetch(WINDOW_IDS_PG, a, b, to_aware_utc(after[0]), after[1], limit)
     else:
-        params = {"a": _ch_time(a), "b": _ch_time(b)}
+        params = {
+            "a": _ch_time(a),
+            "b": _ch_time(b),
+            "after_t": _ch_time(after[0]),
+            "after_id": after[1],
+            "limit": limit,
+        }
         rows = await (ch or get_client()).query_all(WINDOW_IDS_CH, params)
-    return [(str(r["record_id"]), _utc(r["committed_at"])) for r in rows]
+    return [(str(r["record_id"]), to_aware_utc(r["committed_at"])) for r in rows]
 
 
 async def rows_by_id(
@@ -238,7 +251,7 @@ async def rows_by_id(
     if not ids:
         return []
     if in_pg:
-        rows = await pg.fetch(ROWS_BY_ID_PG, _utc(a), _utc(b), ids)
+        rows = await pg.fetch(ROWS_BY_ID_PG, to_aware_utc(a), to_aware_utc(b), ids)
     else:
         params = {"a": _ch_time(a), "b": _ch_time(b), "ids": ids}
         rows = await (ch or get_client()).query_all(ROWS_BY_ID_CH, params)
@@ -249,7 +262,7 @@ async def oldest_day(*, in_pg: bool, ch: CHClient | None = None) -> date | None:
     """The oldest UTC day that holds a row, None for an empty outbox."""
     if in_pg:
         oldest = await pg.fetchval(OLDEST_DAY_PG)
-        return None if oldest is None else _utc(oldest).date()
+        return None if oldest is None else to_aware_utc(oldest).date()
     row = await (ch or get_client()).query_one(OLDEST_DAY_CH)
     day = str((row or {}).get("day") or "")
     return datetime.strptime(day, "%Y%m%d").date() if day.isdigit() and len(day) == 8 else None
@@ -267,7 +280,7 @@ async def day_ids(
     else:
         params = {"a": _ch_time(a), "b": _ch_time(b), "after": after, "limit": limit}
         rows = await (ch or get_client()).query_all(DAY_IDS_CH, params)
-    return [(str(r["record_id"]), _utc(r["committed_at"])) for r in rows]
+    return [(str(r["record_id"]), to_aware_utc(r["committed_at"])) for r in rows]
 
 
 async def drop_day(day: date, *, ch: CHClient | None = None) -> None:
@@ -292,15 +305,15 @@ async def undrained(
         row = await (ch or get_client()).query_one(UNDRAINED_CH, {"w": _ch_time(watermark)})
     n = int((row or {}).get("n") or 0)
     oldest = (row or {}).get("oldest")
-    return n, (_utc(oldest) if n and oldest is not None else None)
+    return n, (to_aware_utc(oldest) if n and oldest is not None else None)
 
 
 async def store_now(*, in_pg: bool, ch: CHClient | None = None) -> datetime:
     """The outbox store's clock, the one that stamps committed_at."""
     if in_pg:
-        return _utc(await pg.fetchval(NOW_PG))
+        return to_aware_utc(await pg.fetchval(NOW_PG))
     row = await (ch or get_client()).query_one(NOW_CH)
-    return _utc((row or {})["now"])
+    return to_aware_utc((row or {})["now"])
 
 
 async def replica_delay(*, ch: CHClient | None = None) -> float:

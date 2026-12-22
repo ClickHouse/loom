@@ -93,7 +93,8 @@ def test_a_note_is_five_lines_a_blank_line_and_the_signature_byte_for_byte(
         text.encode()
     )
     note = text + "\n" + f"\u2014 loom.audit {base64.b64encode(blob).decode()}\n"
-    assert st.objects[f"seq/{1:020d}"] == f"first-seq 1\n\n{note}".encode()
+    header = "first-seq 1\ncommitted-max 1970-01-01T00:00:00.000000Z\n\n"
+    assert st.objects[f"seq/{1:020d}"] == f"{header}{note}".encode()
     assert st.objects[f"id/{journal_store.genesis_id()}"] == b"1"
     assert f"control/{1:020d}-{1:020d}" in st.objects
 

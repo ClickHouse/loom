@@ -147,6 +147,7 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
     "governance_journal_drainer": frozenset(
         {
             "configured",
+            "audit_key_gone",
             "appended",
             "stragglers",
             "dropped_days",

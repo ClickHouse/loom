@@ -5,12 +5,13 @@ waiting past a minute. Read by readiness (not required: an outage keeps serving)
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final, Literal
 
 from server.core import governance_journal_store as journal_store
-from server.core import readiness
+from server.core import object_store, pg, readiness
 from server.settings import settings
 from server.workers import status, status_store
 
@@ -31,6 +32,10 @@ SHARED_DOMAIN: Final = (
 )
 NO_PASS: Final = f"{UNAVAILABLE}: no drainer pass in the last {STALE_S} s"
 UNREAD_PASS: Final = f"{NO_PASS} (the worker status store could not be read)"
+KEY_GONE: Final = (
+    f"{UNAVAILABLE}: the audit key the journal signs under has no private part, so the "
+    "record of its rotation cannot be co-signed"
+)
 POSTGRES_LIMITATION: Final = (
     "covers restores of ClickHouse only; a restore of this Postgres to an earlier point "
     "replays no journal"
@@ -48,12 +53,15 @@ REPAIRS: Final = {
     f"journal lease; see {ALERT_DOCS}",
     "waiting": "the drainer cannot append: check the store's reachability and object lock; "
     f"see {ALERT_DOCS}",
+    KEY_GONE: "restore the retired audit key's private part from a backup of loom.audit_keys "
+    f"taken before it was blanked, so the drainer can append its rotation; see {ALERT_DOCS}",
 }
 
 
 @dataclass(frozen=True)
 class JournalHealth:
     store: Literal["bucket", "postgres"] | None
+    reachable: bool  # the store answered: its setup can be read
     ok: bool
     reason: str  # '' when the recovery target is met and the journal drains
     repair: str  # what to do about `reason`, with the docs anchor; '' with no reason
@@ -150,6 +158,7 @@ async def health(*, ch: Any = None) -> JournalHealth:
     if not kind:
         return JournalHealth(
             store=None,
+            reachable=False,
             ok=False,
             reason=NO_STORE,
             repair=REPAIRS[NO_STORE],
@@ -159,9 +168,10 @@ async def health(*, ch: Any = None) -> JournalHealth:
     domain_reason = _domain_reason(domain)
     target: Literal["met", "not_met"] = "not_met" if domain_reason else "met"
 
-    def answer(ok: bool, reason: str, repair: str) -> JournalHealth:
+    def answer(ok: bool, reason: str, repair: str, *, reachable: bool = True) -> JournalHealth:
         return JournalHealth(
             store=kind or None,
+            reachable=reachable,
             ok=ok,
             reason=reason,
             repair=repair,
@@ -177,12 +187,14 @@ async def health(*, ch: Any = None) -> JournalHealth:
         if genesis is not None:
             base["current_kid"] = (await st.key_history()).current_kid()
     except Exception as e:  # noqa: BLE001 — an unreachable store is this check's answer
-        return answer(False, f"{UNAVAILABLE}: {journal_store.reason(e)}", REPAIRS["unreachable"])
+        reason = f"{UNAVAILABLE}: {journal_store.reason(e)}"
+        return answer(False, reason, REPAIRS["unreachable"], reachable=False)
     if genesis is not None:
         base["genesis_appended_at"] = genesis.appended_at
         base["coverage_start"] = genesis.coverage_start
     try:
-        finished, detail = await status_store.newest_pass(WORKER, ch=ch)
+        # The lease holder's passes: one that stood aside for the lease declares no counts.
+        finished, detail = await status_store.newest_pass(WORKER, counted="configured", ch=ch)
     except Exception:  # noqa: BLE001 — an unread status store fails closed
         return answer(False, UNREAD_PASS, REPAIRS["no_pass"])
     counts = status.stored_public_counts(WORKER, detail)
@@ -191,6 +203,8 @@ async def health(*, ch: Any = None) -> JournalHealth:
     base["lag_seconds"] = counts.get("lag_seconds")
     if finished is None or (datetime.now(UTC) - finished).total_seconds() > STALE_S:
         return answer(False, NO_PASS, REPAIRS["no_pass"])
+    if counts.get("audit_key_gone"):
+        return answer(False, KEY_GONE, REPAIRS[KEY_GONE])
     waited = counts.get("oldest_undrained_seconds") or 0
     if waited > STALE_S:
         reason = f"{UNAVAILABLE}: an outbox row has waited {waited} s"
@@ -210,9 +224,25 @@ PG_TRIGGERS: Final = (
     "SELECT tgname FROM pg_trigger "
     "WHERE tgrelid = 'loom.governance_journal'::regclass AND NOT tgisinternal"
 )
-PG_OWNER: Final = (
-    "SELECT tableowner = current_user AS owned FROM pg_tables "
-    "WHERE schemaname = 'loom' AND tablename = 'governance_journal'"
+# The privileges the server's role needs for the drain and `loom secrets reseal`: on the
+# journal, which another role may own, and on its head and key tables, which stay its own.
+PG_NEEDED: Final = (
+    ("loom.governance_journal", "SELECT"),
+    ("loom.governance_journal", "INSERT"),
+    ("loom.governance_journal_head", "SELECT"),
+    ("loom.governance_journal_head", "UPDATE"),
+    ("loom.governance_journal_keys", "SELECT"),
+    ("loom.governance_journal_keys", "INSERT"),
+    ("loom.governance_journal_keys", "UPDATE"),
+)
+# Whether the server's role owns the journal table, and holds each of PG_NEEDED.
+PG_PRIVILEGES: Final = (
+    "SELECT tableowner = current_user AS owned, "
+    + ", ".join(
+        f"has_table_privilege('{table}', '{privilege}') AS p{i}"
+        for i, (table, privilege) in enumerate(PG_NEEDED)
+    )
+    + " FROM pg_tables WHERE schemaname = 'loom' AND tablename = 'governance_journal'"
 )
 _TRIGGERS: Final = ("governance_journal_no_change", "governance_journal_no_truncate")
 
@@ -220,16 +250,14 @@ _TRIGGERS: Final = ("governance_journal_no_change", "governance_journal_no_trunc
 async def store_setup(kind: Literal["bucket", "postgres"]) -> list[tuple[str, str]]:
     """(FAIL, WARN or PASS, text) for each part of the store's setup: on a bucket, object
     lock with no default retention, the noncurrent-version lifecycle on the document
-    prefix and the create-if-absent refusal; on Postgres, both append-only triggers and a
-    table owner that is not the server's role."""
+    prefix and the create-if-absent refusal; on Postgres, both append-only triggers, a
+    table owner that is not the server's role, and the server role's privileges."""
     if kind == "postgres":
         return await _postgres_setup()
     return await _bucket_setup()
 
 
 async def _postgres_setup() -> list[tuple[str, str]]:
-    from server.core import pg
-
     found = {str(r["tgname"]) for r in await pg.fetch(PG_TRIGGERS)}
     missing = [t for t in _TRIGGERS if t not in found]
     lines = [
@@ -237,41 +265,48 @@ async def _postgres_setup() -> list[tuple[str, str]]:
         if missing
         else ("PASS", "append-only triggers present")
     ]
-    if await pg.fetchval(PG_OWNER):
+    row = await pg.fetchrow(PG_PRIVILEGES)
+    if row is None:
+        lines.append(
+            ("FAIL", f"loom.governance_journal is missing; run loom migrate; see {STORE_DOCS}")
+        )
+        return lines
+    lacking = [f"{p} on {t}" for i, (t, p) in enumerate(PG_NEEDED) if not row[f"p{i}"]]
+    if lacking:
+        lines.append(
+            (
+                "FAIL",
+                f"the server's role lacks {', '.join(lacking)}: grant it to the role; "
+                f"see {STORE_DOCS}",
+            )
+        )
+    elif row["owned"]:
         lines.append(
             (
                 "WARN",
                 "the server's role owns loom.governance_journal and could disable its "
-                f"triggers: give ownership to the migration role; see {STORE_DOCS}",
+                "triggers: give the table to another role and grant the server's role SELECT "
+                f"and INSERT on it; see {STORE_DOCS}",
             )
         )
+    else:
+        lines.append(("PASS", "loom.governance_journal is owned by another role"))
     lines.append(("PASS", POSTGRES_LIMITATION))
     return lines
 
 
 async def _bucket_setup() -> list[tuple[str, str]]:
-    import asyncio
-
-    from server.core import object_store
-
     bucket = settings.document_s3_bucket
     lines: list[tuple[str, str]] = []
-    lock = await asyncio.to_thread(object_store.object_lock, bucket)
-    if lock.get("ObjectLockEnabled") != "Enabled":
-        lines.append(("FAIL", f"object lock is not enabled on the bucket; see {STORE_DOCS}"))
-    elif lock.get("Rule"):
-        lines.append(
-            (
-                "FAIL",
-                "the bucket has a default retention rule, which would lock document "
-                f"originals; remove it; see {STORE_DOCS}",
-            )
-        )
-    else:
-        lines.append(("PASS", "object lock enabled, no default retention"))
+    try:
+        lines.append(_lock_line(await asyncio.to_thread(object_store.object_lock, bucket)))
+    except Exception as e:  # noqa: BLE001 — an unread configuration is its own line
+        lines.append(("FAIL", f"the bucket's object lock was not read ({type(e).__name__})"))
     rules = await asyncio.to_thread(object_store.bucket_rules, bucket, object_store.root_prefix())
     if rules.error:
         lines.append(("WARN", f"the bucket's lifecycle was not read ({rules.error})"))
+    elif not rules.versioned:
+        lines.append(("FAIL", f"versioning is not enabled on the bucket; see {STORE_DOCS}"))
     elif rules.days is None:
         lines.append(
             (
@@ -290,6 +325,22 @@ async def _bucket_setup() -> list[tuple[str, str]]:
         )
     st = journal_store.open_store("bucket")
     assert st is not None
-    await st.ping()  # the first ping of a process checks the create-if-absent refusal
-    lines.append(("PASS", "the bucket refuses a second create-if-absent write"))
+    try:
+        await st.ping()  # the first ping of a process checks the create-if-absent refusal
+    except Exception as e:  # noqa: BLE001 — the refusal's answer is this line
+        lines.append(("FAIL", f"{journal_store.reason(e)}; see {STORE_DOCS}"))
+    else:
+        lines.append(("PASS", "the bucket refuses a second create-if-absent write"))
     return lines
+
+
+def _lock_line(lock: dict[str, Any]) -> tuple[str, str]:
+    if lock.get("ObjectLockEnabled") != "Enabled":
+        return ("FAIL", f"object lock is not enabled on the bucket; see {STORE_DOCS}")
+    if lock.get("Rule"):
+        return (
+            "FAIL",
+            "the bucket has a default retention rule, which would lock document originals; "
+            f"remove it; see {STORE_DOCS}",
+        )
+    return ("PASS", "object lock enabled, no default retention")

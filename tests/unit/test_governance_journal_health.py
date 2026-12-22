@@ -33,12 +33,17 @@ class StatusRows:
         self.rows: list[dict[str, Any]] = []
         self.fail = False
 
-    def add(self, label: str, age_s: float, counts: dict[str, int] | None = None) -> None:
+    def add(
+        self, label: str, age_s: float, counts: dict[str, int] | None = None, **outcome: int
+    ) -> None:
+        """A pass's row; `counts` are the public counts it declared (a drainer pass of the
+        lease holder declares `configured`), `outcome` what else its detail holds."""
+        detail = {"configured": 1, **(counts or {})} if counts is not None else {}
         self.rows.append(
             {
                 "instance_label": label,
                 "pass_finished": datetime.now(UTC) - timedelta(seconds=age_s),
-                "detail": json.dumps(counts or {}),
+                "detail": json.dumps(detail | outcome),
             }
         )
 
@@ -51,6 +56,7 @@ class StatusRows:
             for r in self.rows
             if status_store.is_deployment_label(r["instance_label"])
             and params["worker"] == health_mod.WORKER
+            and (not params["counted"] or params["counted"] in json.loads(r["detail"]))
         ]
         if not mine:
             return {"finished": datetime(1970, 1, 1), "detail": ""}
@@ -117,14 +123,14 @@ def test_an_undeclared_or_shared_failure_domain_warns_with_its_reason(
     reason: str,
 ) -> None:
     monkeypatch.setattr(settings, "governance_journal_failure_domain", domain)
-    status.add("deploy:workers", 3)
+    status.add("deploy:workers", 3, {})
     h = _health()
     assert (h.ok, h.reason, h.recovery_target, h.status()) == (True, reason, "not_met", "warn")
     assert "governance_journal_failure_domain" in h.repair and ANCHOR.search(h.repair)
 
 
 def test_an_unreachable_store_fails(store: MemoryJournalStore, status: StatusRows) -> None:
-    status.add("deploy:workers", 3)
+    status.add("deploy:workers", 3, {})
     store.down = True
     h = _health()
     assert h.reason == (
@@ -137,11 +143,32 @@ def test_an_unreachable_store_fails(store: MemoryJournalStore, status: StatusRow
 def test_a_bench_servers_fresh_pass_never_keeps_a_stale_drainer_alive(
     store: MemoryJournalStore, status: StatusRows
 ) -> None:
-    status.add("bench:run-7", 1)
-    status.add("deploy:workers:green", 120)
+    status.add("bench:run-7", 1, {})
+    status.add("deploy:workers:green", 120, {})
     h = _health()
     assert h.reason == "governance_journal_unavailable: no drainer pass in the last 60 s"
     assert "LOOM_BACKGROUND_WORKERS" in h.repair and ANCHOR.search(h.repair)
+
+
+def test_a_pass_that_stood_aside_for_the_lease_never_keeps_a_stuck_holder_alive(
+    store: MemoryJournalStore, status: StatusRows
+) -> None:
+    """Fails when the check reads the newest pass of any process: a second process that
+    found the lease held passes every 5 s and declares no counts, while the holder is
+    stuck."""
+    status.add("deploy:workers:blue", 120, {"oldest_undrained_seconds": 0})
+    status.add("deploy:workers:green", 1, lease_held_elsewhere=1)
+    h = _health()
+    assert h.reason == "governance_journal_unavailable: no drainer pass in the last 60 s"
+
+
+def test_an_audit_key_with_no_private_part_names_its_cause(
+    store: MemoryJournalStore, status: StatusRows
+) -> None:
+    status.add("deploy:workers", 2, {"audit_key_gone": 1, "oldest_undrained_seconds": 30})
+    h = _health()
+    assert (h.ok, h.reason, h.status()) == (False, health_mod.KEY_GONE, "fail")
+    assert "loom.audit_keys" in h.repair and ANCHOR.search(h.repair)
 
 
 def test_an_unread_status_store_fails_closed(store: MemoryJournalStore, status: StatusRows) -> None:
@@ -164,7 +191,7 @@ def test_every_repair_names_a_setting_or_step_and_an_anchor() -> None:
         assert ANCHOR.search(repair), repair
         assert re.search(
             r"governance_journal_\w+|document_object_store|LOOM_\w+|object lock|"
-            r"credentials",
+            r"credentials|loom\.audit_keys",
             repair,
         ), repair
     pages = {
@@ -213,7 +240,8 @@ def test_doctor_closes_the_postgres_pool_of_its_own_loop(
         if raises:
             raise RuntimeError("store read failed")
         return health_mod.JournalHealth(
-            store="postgres", ok=True, reason="", repair="", failure_domain="zone-b",
+            store="postgres", reachable=True, ok=True, reason="", repair="",
+            failure_domain="zone-b",
             genesis_appended_at=None, coverage_start=None, current_kid=None, head_seq=None,
             oldest_undrained_seconds=None, lag_seconds=None, first_covered_point=None,
             recovery_target="met", limitation=health_mod.POSTGRES_LIMITATION,
@@ -240,3 +268,128 @@ def test_doctor_closes_the_postgres_pool_of_its_own_loop(
         assert grade == "PASS"
         assert "append-only triggers present" in detail
         assert health_mod.POSTGRES_LIMITATION in detail
+
+
+def _journal_health(**over: Any) -> health_mod.JournalHealth:
+    values: dict[str, Any] = {
+        "store": "postgres",
+        "reachable": True,
+        "ok": True,
+        "reason": "",
+        "repair": "",
+        "failure_domain": "zone-b",
+        "genesis_appended_at": None,
+        "coverage_start": None,
+        "current_kid": None,
+        "head_seq": None,
+        "oldest_undrained_seconds": None,
+        "lag_seconds": None,
+        "first_covered_point": None,
+        "recovery_target": "met",
+        "limitation": "",
+    }
+    return health_mod.JournalHealth(**(values | over))
+
+
+@pytest.mark.parametrize(
+    ("h", "setup", "grade", "expected"),
+    [
+        # Before the workers run, as before go-live: the setup is read all the same.
+        (
+            {"ok": False, "reason": health_mod.NO_PASS},
+            [("PASS", "append-only triggers present")],
+            "FAIL",
+            "append-only triggers present",
+        ),
+        (
+            {"ok": True},
+            RuntimeError("trigger read failed"),
+            "FAIL",
+            "the journal store's setup was not read (RuntimeError)",
+        ),
+        (
+            {"ok": False, "reachable": False, "reason": "governance_journal_unavailable: x"},
+            AssertionError("an unreachable store's setup is not read"),
+            "FAIL",
+            "governance_journal_unavailable: x",
+        ),
+    ],
+    ids=["no-drainer-pass", "setup-fails", "unreachable"],
+)
+def test_doctor_reads_the_setup_whenever_the_store_answered(
+    monkeypatch: pytest.MonkeyPatch,
+    h: dict[str, Any],
+    setup: Any,
+    grade: str,
+    expected: str,
+) -> None:
+    from server.cli import doctor
+
+    async def health(**_: Any) -> health_mod.JournalHealth:
+        return _journal_health(**h)
+
+    async def store_setup(_kind: str) -> list[tuple[str, str]]:
+        if isinstance(setup, Exception):
+            raise setup
+        return list(setup)
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(health_mod, "health", health)
+    monkeypatch.setattr(health_mod, "store_setup", store_setup)
+    monkeypatch.setattr(journal_store, "configured", lambda: "bucket")
+    monkeypatch.setattr(doctor, "connect_declared", nothing)
+    monkeypatch.setattr(doctor, "disconnect", nothing)
+    _, got, detail = doctor._doctor_governance_journal_check()
+    assert got == grade
+    assert expected in detail
+    assert h.get("reachable", True) or "setup" not in detail
+
+
+class SetupPg:
+    """`pg.fetch` and `pg.fetchrow` answering the doctor's trigger and privilege reads."""
+
+    def __init__(self, *, owned: bool, lacking: set[tuple[str, str]] = frozenset()) -> None:
+        self.owned, self.lacking = owned, lacking
+
+    async def fetch(self, sql: str, *_: Any) -> list[dict[str, Any]]:
+        assert sql == health_mod.PG_TRIGGERS
+        return [{"tgname": t} for t in health_mod._TRIGGERS]
+
+    async def fetchrow(self, sql: str, *_: Any) -> dict[str, Any]:
+        assert sql == health_mod.PG_PRIVILEGES
+        held = {f"p{i}": need not in self.lacking for i, need in enumerate(health_mod.PG_NEEDED)}
+        return {"owned": self.owned, **held}
+
+
+@pytest.mark.parametrize(
+    ("owned", "lacking", "grade", "text"),
+    [
+        (True, set(), "WARN", "the server's role owns loom.governance_journal"),
+        (
+            False,
+            {("loom.governance_journal", "INSERT")},
+            "FAIL",
+            "the server's role lacks INSERT on loom.governance_journal",
+        ),
+        (False, set(), "PASS", "loom.governance_journal is owned by another role"),
+    ],
+    ids=["owned", "given-away-without-grants", "given-away-with-grants"],
+)
+def test_postgres_setup_checks_the_owner_and_the_grants_the_drain_needs(
+    monkeypatch: pytest.MonkeyPatch,
+    owned: bool,
+    lacking: set[tuple[str, str]],
+    grade: str,
+    text: str,
+) -> None:
+    """Fails when the table given to another role, as the operations page says, is checked
+    without the grants: the drain's insert would then fail with no reason named."""
+    fake = SetupPg(owned=owned, lacking=lacking)
+    monkeypatch.setattr(pg, "fetch", fake.fetch)
+    monkeypatch.setattr(pg, "fetchrow", fake.fetchrow)
+    lines = asyncio.run(health_mod.store_setup("postgres"))
+    assert lines[0] == ("PASS", "append-only triggers present")
+    assert lines[1][0] == grade and lines[1][1].startswith(text), lines[1]
+    assert grade == "PASS" or ANCHOR.search(lines[1][1])

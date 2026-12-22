@@ -218,17 +218,18 @@ def _bulk_deadline(args: argparse.Namespace) -> contextlib.AbstractContextManage
 async def verify_journal(point: datetime) -> int | None:
     """Verify the governance journal before any step, when the deployment has one: its key
     history whole, then its records from the last one appended an hour before the point
-    less `margin()` through the head, so every record a reconcile may apply lies in the
+    less `pg.write_margin()` through the head, so every record a reconcile may apply lies in the
     verified range. The exit code when it does not verify (4) or cannot be read (2), else
     None."""
     from server.core import governance_journal_store as journal_store
+    from server.core import pg
     from server.core.errors import BackendUnavailableError
 
     st = journal_store.open_store(read_only=True)
     if st is None:
         return None
     try:
-        first = await journal_store.anchor_seq(st, point - margin())
+        first = await journal_store.anchor_seq(st, point - pg.write_margin())
         result = await journal_store.verify_range(st, first=first)
     except BackendUnavailableError as e:
         print(
@@ -250,18 +251,6 @@ async def verify_journal(point: datetime) -> int | None:
         return 4
     print(f"governance journal verified from record {result.first} to {result.last}")
     return None
-
-
-def margin() -> timedelta:
-    """How far before the point a write may have drawn its time and still committed or
-    landed after it: the longest lease a sender holds (a publication lane's or a writer's
-    that sends rows of its own, both `pg_publish_lease_seconds`, or the delivery worker's)
-    plus the bound on an insert sent under it."""
-    from server.core import pg
-    from server.settings import settings
-
-    lease = max(settings.pg_publish_lease_seconds, settings.pg_delivery_lease_seconds)
-    return timedelta(seconds=lease + pg.insert_bound_s())
 
 
 async def _refusal(restored: str, point: datetime, *, live: bool, ch: Any) -> str:
@@ -552,15 +541,16 @@ async def _reconcile(
 ) -> int:
     """The run past the steps of one store: a dry run with no `tally`, else the applied
     run, which counts into `tally` for its record (`_applied`)."""
+    from server.core import pg
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
     from server.memory.app import restore_reconcile
 
-    # Revisions and redactions from `margin()` before the point: one could draw its time
+    # Revisions and redactions from `pg.write_margin()` before the point: one could draw its time
     # before the point and commit after it, and running either again changes nothing
     # else. Erasures from the point alone: every step of one ran before its completion,
     # so one completed before the point is in the restored store, and running it again
     # would delete what the user wrote after it.
-    after = point - margin()
+    after = point - pg.write_margin()
     erasures, still_open, redactions = await _listed(store, point, after, steps)
     if store == "clickhouse":
         await _print_republication(after)

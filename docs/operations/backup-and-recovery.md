@@ -1203,9 +1203,10 @@ originals go to S3, else Postgres under the Postgres authority, else none), and
 the bucket, another cluster for Postgres. With no store, an empty failure domain or one
 named `clickhouse`, readiness and `loom doctor` report the recovery target as not met.
 
-On the document bucket the journal writes under `<LOOM_DOCUMENT_S3_PREFIX>governance-journal/`:
-`seq/` holds the notes, 64 to an object, `id/` one marker per record, `control/` one per
-genesis, coverage or key rotation note, and `keys/` the month data keys. The bucket needs:
+On the document bucket the journal writes beside the originals, under
+`<LOOM_DOCUMENT_S3_PREFIX>-governance-journal/`: `seq/` holds the notes, 64 to an object,
+`id/` one marker per record, `control/` one per genesis, coverage or key rotation note, and
+`keys/data/` the month data keys. The bucket needs:
 
 - object lock, enabled when the bucket is created, and versioning, which object lock
   turns on;
@@ -1213,28 +1214,41 @@ genesis, coverage or key rotation note, and `keys/` the month data keys. The buc
   Each object under `seq/`, `id/` and `control/` is written once, create-if-absent, under a
   compliance-mode retention of `governance_journal_object_lock_days` (400 by default; at
   least the longest backup retention);
-- a bucket policy that lets only the server's identity put or delete objects under
-  `seq/` and `id/`;
+- a bucket policy that lets only the server's identity put or delete objects under the
+  journal's prefix: `seq/`, `id/` and `control/`, whose lock a delete marker would hide,
+  and `keys/`, where any other writer could replace or destroy a month's data key;
 - the one-day noncurrent-version lifecycle on the document prefixes, with delete-marker
   replication on a replicated bucket ([above](#the-portable-dump));
 - `keys/` outside the lock: a month's data key seals the person fields of that month's
   records, so destroying the key leaves the notes whole and their person fields unreadable.
+  `loom secrets reseal` seals each key again under the current root, writing it only over
+  the version it read, and deletes its earlier versions.
 
 ```bash
 aws s3api create-bucket --bucket acme-loom-documents --object-lock-enabled-for-bucket
 ```
 
 In Postgres the journal is `loom.governance_journal`, with its head and the month data keys
-beside it. Triggers refuse every update, delete and truncate. Give the table to the
-migration role, not the server's: an owner can disable its triggers, and `loom doctor`
-warns while the server's role owns it. A Postgres store covers restores of ClickHouse only:
+beside it. Triggers refuse every update, delete and truncate. An owner can disable them, so
+give the journal table to a role the server does not run as, and grant the server's role
+what it needs on it:
+
+```sql
+ALTER TABLE loom.governance_journal OWNER TO loom_journal_owner;
+GRANT SELECT, INSERT ON loom.governance_journal TO loom_server;
+```
+
+The head and the month data keys stay the server role's. A later migration that changes
+the journal table runs as its owner. `loom doctor` warns while the server's role owns the
+table and fails while that role lacks a privilege it needs on any of the three tables. A Postgres store covers restores of ClickHouse only:
 a restore of that Postgres to an earlier point takes the journal back with it, and replays
 none of it.
 
 `loom doctor` prints a `governance_journal` line: the store, its genesis and coverage
 start, the declared failure domain, then the store's setup (object lock with no default
-retention, the lifecycle rule and the create-if-absent refusal on a bucket; both triggers
-and the table's owner in Postgres). `FAIL` when the store is unreachable or misset, `WARN`
+retention, versioning, the lifecycle rule and the create-if-absent refusal on a bucket;
+both triggers, the journal table's owner and the server role's privileges in Postgres),
+once the store answers. `FAIL` when the store is unreachable or misset, `WARN`
 when the recovery target is not met.
 
 `loom reconcile` verifies the journal before any step: the key history whole, then each

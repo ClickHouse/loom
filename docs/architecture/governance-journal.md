@@ -418,7 +418,8 @@ notes on the document bucket or in Postgres, outside ClickHouse's failure domain
 (`governance_journal_failure_domain` declares where; see [the store's
 setup](../operations/backup-and-recovery.md#governance-journal-store)).
 
-On the bucket, under `<prefix>governance-journal/`:
+On the bucket, beside the originals' root, under `<document_s3_prefix>-governance-journal/`,
+so no walk of the originals lists it:
 
 | Key                      | Holds                                                                                       |
 | ------------------------ | ------------------------------------------------------------------------------------------- |
@@ -429,16 +430,27 @@ On the bucket, under `<prefix>governance-journal/`:
 | `probe/<id>`             | a ping's write, deleted after it                                                            |
 
 Each object is written once with create-if-absent (`If-None-Match: *`), so two writers
-cannot both take object `n`: the loser reads the head again and appends after it. The
-first ping of a process checks that the bucket refuses a second create-if-absent write. A
-writer killed between the objects and the markers leaves markers missing; the drainer
-repairs the last two objects' markers when it takes the lease. The head is found by an
-exponential probe over object numbers and a bisection, then cached.
+cannot both take object `n`: the loser reads the head again and appends after it, writing
+the markers of each object it reads on the way, since their writer may have died before
+writing them. An object's header names its first seq and the latest `committed_at` of any
+record up to its last, which is the drainer's watermark. The first ping of a process checks
+that the bucket refuses a second create-if-absent write. A writer killed between the
+objects and the markers leaves markers missing; the drainer repairs the last two objects'
+markers when it takes the lease. The head is found by an exponential probe over object
+numbers and a bisection, then cached, as are the last objects read and the first seq of up
+to 4,096 objects.
+
+A month's data key is the one object written over in place: `loom secrets reseal` seals it
+again under the current root only while it is still the version read (`If-Match`), then
+deletes its earlier versions, and `--check-open` reads each.
 
 In Postgres, `loom.governance_journal` holds one row per note (`seq`, `record_id` unique,
 `kind`, `committed_at`, `appended_at`, `key_id`, the hashes and the note), appended in one
 transaction under a lock on `loom.governance_journal_head`; `loom.governance_journal_keys`
-holds the month data keys. Triggers refuse every update, delete and truncate. A Postgres
+holds the month data keys, which `loom secrets reseal` reseals with the other stored
+values. Triggers refuse every update, delete and truncate, and the server's role holds
+only `SELECT` and `INSERT` on the journal table once its ownership moves to another role
+([setup](../operations/backup-and-recovery.md#governance-journal-store)). A Postgres
 store covers ClickHouse restores only: a restore of that Postgres takes its journal back too.
 
 ## Notes and the chain
@@ -488,21 +500,37 @@ cluster lease `governance_journal_drain`, so one process appends at a time. A pa
    appends it;
 2. appends a rotation when the active audit key is new, and a coverage record for each
    governed-field migration every replica now runs;
-3. reads the outbox in `(committed_at, record_id)` order from its watermark, the head
-   record's `committed_at`, less a hold-back: the longest a write may draw its time before
-   it commits, or the outbox's most delayed replica. It appends each row the journal does
-   not hold, in batches of 500, up to 5,000 rows a page;
+3. reads the outbox in `(committed_at, record_id)` order from its watermark, the latest
+   `committed_at` of any record the journal holds, less a hold-back: the longest a write may
+   draw its time before it commits, or the outbox's most delayed replica. It appends each
+   row the journal does not hold, in batches of 500, a page at a time: 5,000 rows in
+   Postgres, 512 (the notes of one batch of marker writes) on the bucket;
 4. counts the rows of the window behind the hold-back and, when the count differs from what
-   it saw, appends the late rows (stragglers);
+   it saw, reads the window's ids a page at a time and appends the late rows (stragglers);
 5. checks the oldest outbox day that ended 8 days ago and lies behind the watermark, 2,000
    record ids a pass, appending any the journal lacks, and drops the day once the journal
    holds each: a whole ClickHouse partition, or one fenced Postgres delete.
 
+A pass reads no further page once 20 seconds have gone, and leaves steps 4 and 5 to a later
+pass while it is behind. It counts as appended only the records it wrote, never one a
+writer racing it wrote first.
+
+The genesis names the active audit key and the keys before it, never one made to sign from
+a later time: that key gets its rotation record when it becomes active. The records sign
+under the history's current key, and a rotation under the key it replaces too, so the
+hourly upkeep that blanks a retired key's private part after its grace
+(`audit_keys.ensure`) keeps the key the journal signs under, and keeps every key while the
+journal cannot be read. A pass refused for want of a private part reports
+`audit_key_gone`, and readiness names the repair.
+
 The watermark comes from the journal, never a local file, so any process can take the
 lease over. While the store is down, removals and governance changes are served, their
 rows wait in the outbox, and the watermark stays put, so no undrained row leaves. The pass
-reports the undrained rows and the oldest one's age; `LoomGovernanceJournalFailing` fires
-when that age passes 60 seconds ([alerts](../operations/alerts.md#loomgovernancejournalfailing)).
+reports the undrained rows and the oldest one's age: rows past the watermark once the
+process has read it from the journal, else rows committed since it first held the lease
+without it. A process reports no reading while another holds the lease or while the
+genesis waits for the fleet. `LoomGovernanceJournalFailing` fires when that age passes 60
+seconds ([alerts](../operations/alerts.md#loomgovernancejournalfailing)).
 
 ## Verification
 

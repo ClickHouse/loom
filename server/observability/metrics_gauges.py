@@ -2015,9 +2015,9 @@ def register_state_gauges(
 
 def _register_governance_journal_gauges(meter: Any) -> None:
     """The governance outbox's drain, as this process's drainer passes last left it: a
-    process that runs no drainer pass, or one with no journal store, reports none, so
-    `LoomGovernanceJournalFailing` has no series without a store. The refused outbox
-    writes are this process's own."""
+    process that holds no journal lease, waits for the genesis or has no journal store
+    reports no reading, so `LoomGovernanceJournalFailing` has no series without a store.
+    The straggler and refused-write counts are this process's own since it started."""
     from opentelemetry.metrics import Observation
 
     def _drained(name: str) -> Callable[[Any], Any]:
@@ -2025,9 +2025,15 @@ def _register_governance_journal_gauges(meter: Any) -> None:
             from server.workers import governance_journal_drainer as drainer
 
             state = drainer.state()
-            return [Observation(int(getattr(state, name)))] if state.configured else []
+            return [Observation(int(getattr(state, name)))] if state.measured else []
 
         return cb
+
+    def _stragglers_cb(_options: Any) -> Any:
+        from server.workers import governance_journal_drainer as drainer
+
+        state = drainer.state()
+        return [Observation(state.stragglers_total)] if state.configured else []
 
     def _failed_cb(_options: Any) -> Any:
         from server.core import governance_journal
@@ -2061,18 +2067,18 @@ def _register_governance_journal_gauges(meter: Any) -> None:
         "between its commit and its append",
         unit="s",
     )
-    meter.create_observable_gauge(
-        name="loom.governance.outbox_stragglers_total",
-        callbacks=[_drained("stragglers_total")],
+    meter.create_observable_counter(
+        name="loom.governance.outbox_stragglers",
+        callbacks=[_stragglers_cb],
         description="Outbox rows this process's drainer found behind its hold-back and "
-        "appended late (cumulative): a replica lagged past its measured delay",
+        "appended late, since it started: a replica lagged past its measured delay",
         unit="{row}",
     )
-    meter.create_observable_gauge(
+    meter.create_observable_counter(
         name="loom.governance.outbox_failed",
         callbacks=[_failed_cb],
-        description="Governance outbox writes this process saw refused, by effect "
-        "(cumulative); each refusal refused its change",
+        description="Governance outbox writes this process saw refused since it started, by "
+        "effect; each refusal refused its change",
         unit="{write}",
     )
 

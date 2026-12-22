@@ -151,6 +151,10 @@ def test_a_rotation_retires_the_earlier_key_and_its_grace_ends_in_place(store: P
     store.ahead = timedelta(seconds=2 * REFRESH_S + 1)
     assert _run(audit_keys.active()).kid == second
     store.ahead += timedelta(seconds=audit_keys._RETIRED_SIGN_GRACE_S)
+    # Kept while the governance journal still signs under it, or could not be read.
+    for keep in (None, [first]):
+        assert _run(audit_keys.ensure(keep=keep)) is None
+        assert rows[first]["sealed_private"]
     store.statements.clear()
     assert _run(audit_keys.ensure()) is None
     assert store.statements == [

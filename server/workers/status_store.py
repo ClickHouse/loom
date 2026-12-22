@@ -601,36 +601,34 @@ def _finished(value: Any) -> datetime | None:
     return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
-# The newest pass of one worker among the deployment's processes: no label, or one whose
-# first segment is DEPLOY_SEGMENT (`is_deployment_label`), with the detail it left.
+# The newest pass of one worker among the deployment's processes (no label, or one whose
+# first segment is DEPLOY_SEGMENT: `is_deployment_label`) that declared the count `counted`
+# ('' for any pass), with the detail it left.
 NEWEST_PASS_SQL = f"""
 SELECT max(pass_finished) AS finished, argMax(detail, pass_finished) AS detail
 FROM {TABLE}
 WHERE worker = {{worker:String}}
   AND (instance_label = '' OR splitByChar(':', instance_label)[1] = '{DEPLOY_SEGMENT}')
+  AND ({{counted:String}} = '' OR JSONHas(detail, {{counted:String}}))
 """
 
 
 async def newest_pass(
-    worker: str, *, ch: Any = None, timeout_s: float = 5.0
+    worker: str, *, counted: str = "", ch: Any = None, timeout_s: float = 5.0
 ) -> tuple[datetime | None, str]:
     """The newest `pass_finished` of `worker` among the deployment's processes, so an
     isolated or bench server sharing the tables never makes it look alive, and the detail
-    that pass left (its public counts); (None, '') when it has none. Raises what the read
-    raises, and TimeoutError after `timeout_s`, so a caller tells "never ran" from
-    "unread"."""
+    that pass left (its public counts); (None, '') when it has none. With `counted`, only a
+    pass that declared that count: a pass that stood aside for another process's lease
+    declares none. Raises what the read raises, and TimeoutError after `timeout_s`, so a
+    caller tells "never ran" from "unread"."""
     client = ch if ch is not None else _client()
     async with asyncio.timeout(timeout_s):
-        row = await client.query_one(NEWEST_PASS_SQL, {"worker": worker})
+        row = await client.query_one(NEWEST_PASS_SQL, {"worker": worker, "counted": counted})
     value = (row or {}).get("finished")
     if not isinstance(value, datetime) or value.year < 2000:
         return None, ""
     return (value if value.tzinfo else value.replace(tzinfo=UTC)), str(row.get("detail") or "")
-
-
-async def newest(worker: str, *, ch: Any = None, timeout_s: float = 5.0) -> datetime | None:
-    """`newest_pass`'s time alone."""
-    return (await newest_pass(worker, ch=ch, timeout_s=timeout_s))[0]
 
 
 async def read_resume_cursor(

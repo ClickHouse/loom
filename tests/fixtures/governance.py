@@ -1,7 +1,9 @@
 """In-memory stand-ins for the governance journal's stores and keys.
 
-- `AuditKeyRing`: Ed25519 audit keys by kid, signing notes in the signed-note format as
-  `audit_keys.sign_note` does, and answering `audit_keys.active` and `audit_keys.keys`.
+- `AuditKeyRing`: Ed25519 audit keys by kid, each activating a day after the one before,
+  signing notes in the signed-note format as `audit_keys.sign_note` does (AuditKeyGone for
+  a kid in `gone`, whose private part was blanked), and answering `audit_keys.active` and
+  `audit_keys.keys`.
 - `MemoryJournalStore`: the bucket store (`BucketStore`) over a dict, with the bucket's
   create-if-absent refusal and compliance lock: a second write of a key is refused, and a
   locked object cannot be deleted. Two stores over one `objects` dict are two writers.
@@ -15,10 +17,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import struct
 import uuid
 from collections.abc import AsyncIterator, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -40,13 +43,17 @@ class AuditKeyRing:
         self.private: dict[str, Ed25519PrivateKey] = {}
         self.keys: dict[str, AuditKey] = {}
         self.active_kid = ""
+        self.gone: set[str] = set()
 
     def add(self, kid: str, *, activate: bool = True) -> AuditKey:
+        """A new key; with `activate` False it is made but signs only later, as a rotation's
+        key does until its activation time."""
         private = Ed25519PrivateKey.generate()
         public = private.public_key().public_bytes(
             serialization.Encoding.Raw, serialization.PublicFormat.Raw
         )
-        key = AuditKey(kid, public, datetime(2026, 1, 1), None)
+        activate_at = datetime(2026, 1, 1) + timedelta(days=len(self.keys))
+        key = AuditKey(kid, public, activate_at, None)
         self.private[kid], self.keys[kid] = private, key
         if activate:
             self.active_kid = kid
@@ -59,6 +66,8 @@ class AuditKeyRing:
         assert body.endswith("\n")
         lines = []
         for kid in kids if kids is not None else [self.active_kid]:
+            if kid in self.gone:
+                raise audit_keys.AuditKeyGone(kid)
             key = self.keys[kid]
             sig = self.private[kid].sign(body.encode())
             blob = struct.pack(">I", audit_keys.key_hash(key.public_key)) + sig
@@ -125,6 +134,21 @@ class MemoryJournalStore(BucketStore):
         self._check("get", key)
         return self.objects.get(key)
 
+    async def _get_tagged(self, key: str) -> tuple[bytes, str] | None:
+        self._check("get", key)
+        data = self.objects.get(key)
+        return None if data is None else (data, hashlib.sha256(data).hexdigest())
+
+    async def _replace(self, key: str, data: bytes, tag: str) -> bool:
+        self._check("put", key)
+        if key in self.locked:
+            raise PermissionError(f"{key} is under object lock")
+        held = self.objects.get(key)
+        if held is None or hashlib.sha256(held).hexdigest() != tag:
+            return False
+        self.objects[key] = data
+        return True
+
     async def _list(self, prefix: str) -> list[str]:
         self._check("list", prefix)
         return sorted(k for k in self.objects if k.startswith(prefix))
@@ -162,6 +186,13 @@ class _Tx:
             return [dict(self.db.head)]
         return await self.db.fetch(sql, *args)
 
+    async def fetchval(self, sql: str, *args: Any) -> Any:
+        assert sql == journal_store.PG_MOVE_HEAD, sql
+        self.head = {"id": 1, "seq": args[0], "record_hash": args[1], "appended_at": args[2]}
+        # RETURNING reads the transaction's own rows with the committed ones.
+        rows = [*self.db.rows.values(), *self.rows.values()]
+        return max(r["committed_at"] for r in rows)
+
     async def execute(self, sql: str, *args: Any) -> None:
         if sql == journal_store.PG_INSERT:
             for seq, rid, kind, committed, appended, kid, prev, rhash, note in zip(
@@ -185,9 +216,6 @@ class _Tx:
             if self.db.fail_insert:
                 raise RuntimeError("killed inside the append")
             return
-        if sql == journal_store.PG_MOVE_HEAD:
-            self.head = {"id": 1, "seq": args[0], "record_hash": args[1], "appended_at": args[2]}
-            return
         raise AssertionError(sql)
 
 
@@ -209,6 +237,11 @@ class JournalPg:
         if self.down:
             raise OSError("connection refused")
 
+    def head_row(self) -> dict[str, Any]:
+        """The head row with the latest committed_at of the journal's rows."""
+        latest = max((r["committed_at"] for r in self.rows.values()), default=None)
+        return dict(self.head) | {"committed_at": latest}
+
     @contextlib.asynccontextmanager
     async def transaction(self) -> AsyncIterator[_Tx]:
         self._check()
@@ -223,10 +256,7 @@ class JournalPg:
         self._check()
         await asyncio.sleep(0)
         if sql == journal_store.PG_HEAD:
-            head = dict(self.head)
-            row = self.rows.get(head["seq"])
-            head["committed_at"] = row["committed_at"] if row else None
-            return [head]
+            return [self.head_row()]
         if sql == journal_store.PG_HELD:
             wanted = {str(i) for i in args[0]}
             return [

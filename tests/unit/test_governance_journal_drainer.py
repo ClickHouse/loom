@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from server.core import audit_keys, leases, replica_shape
+from server.core import audit_keys, leases, pg, replica_shape
 from server.core import governance_journal as journal
 from server.core import governance_journal_store as journal_store
 from server.core.governance_fields import OUTBOX_MIGRATION
@@ -64,9 +64,16 @@ class FakeOutbox:
         self.calls.append("window_count")
         return len(self._window(a, b))
 
-    async def window_ids(self, a: datetime, b: datetime, **_: Any) -> list[Any]:
+    async def window_ids(
+        self, a: datetime, b: datetime, after: Any, limit: int, **_: Any
+    ) -> list[Any]:
         self.calls.append("window_ids")
-        return [(r["record_id"], r["committed_at"]) for r in self._window(a, b)]
+        found = [
+            (r["record_id"], r["committed_at"])
+            for r in self._window(a, b)
+            if (r["committed_at"], r["record_id"]) > after
+        ]
+        return found[:limit]
 
     async def rows_by_id(self, a: datetime, b: datetime, ids: list[str], **_: Any) -> list[Any]:
         return [dict(r) for r in self._window(a, b) if r["record_id"] in ids]
@@ -159,7 +166,7 @@ def env(monkeypatch: pytest.MonkeyPatch, patched_fleet_at: Callable[..., Any]) -
     monkeypatch.setattr(journal_store, "open_store", lambda *a, **k: e.st)
     monkeypatch.setattr(journal, "outbox_store", lambda: "clickhouse")
     monkeypatch.setattr(drainer, "get_client", lambda: object())
-    monkeypatch.setattr("server.cli.restore.margin", lambda: HOLD)
+    monkeypatch.setattr(pg, "write_margin", lambda: HOLD)
     monkeypatch.setattr(pass_context, "public_counts", lambda **c: e.counts.update(c))
     drainer._reset_for_tests()
     yield e
@@ -366,7 +373,7 @@ def test_no_outbox_read_asks_for_sequential_consistency() -> None:
     async def go() -> None:
         await outbox.read_since(t, (t, outbox.FIRST_ID), 10, in_pg=False, ch=ch)
         await outbox.window_count(t, t + HOLD, in_pg=False, ch=ch)
-        await outbox.window_ids(t, t + HOLD, in_pg=False, ch=ch)
+        await outbox.window_ids(t, t + HOLD, (t, outbox.FIRST_ID), 10, in_pg=False, ch=ch)
         await outbox.rows_by_id(t, t + HOLD, [outbox.FIRST_ID], in_pg=False, ch=ch)
         await outbox.oldest_day(in_pg=False, ch=ch)
         await outbox.day_ids(t.date(), outbox.FIRST_ID, 10, in_pg=False, ch=ch)
@@ -377,3 +384,165 @@ def test_no_outbox_read_asks_for_sequential_consistency() -> None:
     asyncio.run(go())
     assert len(ch.sent) == 9
     assert not [s for s in ch.sent if "sequential_consistency" in s]
+
+
+def test_a_key_made_before_the_genesis_that_signs_later_gets_its_rotation(env: Env) -> None:
+    """Fails when the genesis names a key a rotation made that does not sign yet: once it
+    activates, the drainer finds it named and appends no rotation, and keeps signing under
+    the retired key until its private part is blanked."""
+    env.ring.add("ak-2", activate=False)
+    env.run()
+    genesis = journal_store.control_body(env.records()[0])
+    assert [k["kid"] for k in genesis["keys"]] == ["ak-1"]
+    env.ring.active_kid = "ak-2"
+    env.run()
+    env.run()
+    rotations = [r for r in env.records() if r.kind == "rotation"]
+    assert len(rotations) == 1
+    assert journal_store.control_body(rotations[0])["kid"] == "ak-2"
+    assert asyncio.run(env.st.key_history()).current_kid() == "ak-2"
+
+
+def test_an_audit_key_with_no_private_part_is_named_and_stops_no_later_pass(env: Env) -> None:
+    env.run()
+    env.ring.add("ak-2")
+    env.ring.gone.add("ak-1")  # blanked before the journal recorded the rotation
+    counts = env.run()
+    assert counts["audit_key_gone"] == 1
+    assert "ak-1" in drainer.state().store_error
+    env.ring.gone.clear()  # restored from a backup
+    counts = env.run()
+    assert counts.get("audit_key_gone", 0) == 0
+    assert [r.kind for r in env.records()].count("rotation") == 1
+
+
+def test_no_reading_while_the_genesis_waits_or_another_process_holds_the_lease(
+    env: Env, patched_fleet_at: Callable[..., Any]
+) -> None:
+    """Fails when the gauges report the age of the oldest outbox row while nothing may
+    drain yet, or keep this process's last readings once another holds the lease."""
+    env.box.add(datetime.now(UTC) - timedelta(days=3))
+    patched_fleet_at({OUTBOX_MIGRATION: False})
+    counts = env.run()
+    assert counts["oldest_undrained_seconds"] == 0 and not drainer.state().measured
+
+    patched_fleet_at({OUTBOX_MIGRATION: True})
+    env.run()
+    assert drainer.state().measured
+    env.held.add(drainer.LEASE)
+    env.run()
+    assert not drainer.state().measured
+
+
+def test_a_first_pass_on_a_store_that_is_down_measures_from_when_it_held_the_lease(
+    env: Env,
+) -> None:
+    """Fails when a process that never read the journal's watermark reports the age of the
+    outbox's oldest row, which a previous holder may have drained days ago."""
+    now = datetime.now(UTC)
+    env.box.add(now - timedelta(days=3))
+    env.st.down = True
+    counts = env.run()
+    assert counts["oldest_undrained_seconds"] == 0
+    env.box.add(now + timedelta(seconds=1))
+    counts = env.run()
+    assert counts["undrained"] == 1 and counts["oldest_undrained_seconds"] < 60
+
+
+def test_a_take_over_after_a_straggler_keeps_the_latest_watermark(env: Env) -> None:
+    """Fails when a take-over reads its watermark from the head record alone: a straggler
+    appended last would take it back past rows already journalled."""
+    now = datetime.now(UTC)
+    env.box.add(now - timedelta(seconds=40))
+    newest = env.box.add(now - timedelta(seconds=1))
+    env.run()
+    straggler = env.box.add(drainer.state().watermark - 3 * HOLD)
+    env.run()
+    assert env.records()[-1].record_id == straggler["record_id"]
+    drainer._reset_for_tests()
+    counts = env.run()
+    assert drainer.state().watermark == newest["committed_at"]
+    assert counts["undrained"] == 0 and counts["oldest_undrained_seconds"] == 0
+
+
+def test_rows_another_writer_appended_meanwhile_are_not_counted(env: Env) -> None:
+    """Fails when an append that found every row appended by another writer since its
+    `holds` read counts them, with their lag, as its own."""
+    now = datetime.now(UTC)
+    env.run()
+    rows = [env.box.add(now - timedelta(seconds=s)) for s in (3, 2)]
+    pending = [journal_store.Pending.from_row(r) for r in rows]
+    other = env.st.twin()
+
+    async def race() -> drainer._Out:
+        assert await env.st.holds([p.record_id for p in pending]) == set()
+        await other.head()
+        await other.append(pending)
+        out = drainer._Out()
+        assert await drainer._append(env.st, pending, out) == []
+        return out
+
+    out = asyncio.run(race())
+    assert (out.appended, out.lag_seconds) == (0, 0)
+    ids = [r.record_id for r in env.records(env.st.twin(read_only=True))]
+    assert ids.count(rows[0]["record_id"]) == 1
+
+
+def test_an_object_whose_answer_was_lost_gets_its_markers(env: Env) -> None:
+    """Fails when an append whose create-if-absent write landed but answered a failure
+    (the client retried, and the retry was refused) leaves its records unmarked: `holds`
+    then answers them absent, and the day check appends them a second time."""
+    now = datetime.now(UTC)
+    env.run()
+    old = env.box.add(now - timedelta(days=9))
+    put = env.st._put
+    lost = {"armed": True}
+
+    async def landed_then_refused(key: str, data: bytes, *, locked: bool) -> bool:
+        wrote = await put(key, data, locked=locked)
+        if key.startswith("seq/") and lost["armed"]:
+            lost["armed"] = False
+            return False
+        return wrote
+
+    env.st._put = landed_then_refused  # type: ignore[method-assign]
+    env.box.add(now - timedelta(seconds=1))
+    env.run()
+    assert f"id/{old['record_id']}" in env.st.objects
+    for _ in range(3):
+        env.run()
+    assert env.box.dropped == [old["committed_at"].date()]
+    assert env.journalled().count(old["record_id"]) == 1
+
+
+def test_a_pass_past_its_budget_leaves_the_straggler_and_day_checks(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime.now(UTC)
+    env.run()
+    monkeypatch.setattr(drainer, "BUCKET_PASS_ROWS", 2)
+    monkeypatch.setattr(drainer, "PASS_BUDGET_S", -1.0)
+    for s in (5, 4, 3, 2, 1):
+        env.box.add(now - timedelta(seconds=s))
+    env.box.calls.clear()
+    env.run()
+    assert env.box.calls.count("read_since") == 1
+    assert "window_count" not in env.box.calls
+    assert len(env.journalled()) == 2
+
+
+def test_the_straggler_window_is_read_page_by_page(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime.now(UTC)
+    env.box.add(now - timedelta(seconds=1))
+    env.run()
+    monkeypatch.setattr(drainer, "BUCKET_PASS_ROWS", 2)
+    late = [
+        env.box.add(drainer.state().watermark - 3 * HOLD - timedelta(seconds=s)) for s in range(5)
+    ]
+    env.box.calls.clear()
+    counts = env.run()
+    assert counts["stragglers"] == 5
+    assert env.box.calls.count("window_ids") == 3
+    assert all(env.journalled().count(r["record_id"]) == 1 for r in late)

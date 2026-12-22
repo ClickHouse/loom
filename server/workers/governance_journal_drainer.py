@@ -7,17 +7,19 @@ once, as signed notes (`server/core/governance_journal_store.py`):
    appends the genesis, whose coverage start is the outbox store's clock.
 2. A new audit key gets a rotation record signed by the old key and the new one; a
    governed field whose migration every replica now runs gets a coverage record.
-3. It reads the outbox from its watermark (the head record's committed_at) less a hold
-   back: the longest a write may draw its time before it commits, or the outbox's most
-   delayed replica. A row that shows up older than that (a straggler) is found by a count
-   of the window behind the hold.
+3. It reads the outbox from its watermark (the latest committed_at the journal holds) less
+   a hold back: the longest a write may draw its time before it commits, or the outbox's
+   most delayed replica. A row that shows up older than that (a straggler) is found by a
+   count of the window behind the hold.
 4. An outbox day leaves once it ended OUTBOX_KEEP ago, behind the watermark, and the
    journal holds each of its rows: a whole ClickHouse partition, or one fenced Postgres
    delete. A store outage freezes the watermark, so no undrained row ever leaves.
 
-Changes are served while the store is down: their rows wait in the outbox and the pass
-reports their number and the oldest one's age, which `LoomGovernanceJournalFailing` reads.
-The watermark comes from the journal, never a local file, so any process can take over.
+A pass stops reading new pages once PASS_BUDGET_S has gone, and then leaves the straggler
+and day checks to a later pass. Changes are served while the store is down: their rows wait
+in the outbox and the pass reports their number and the oldest one's age, which
+`LoomGovernanceJournalFailing` reads. The watermark comes from the journal, never a local
+file, so any process can take over.
 """
 
 from __future__ import annotations
@@ -31,7 +33,8 @@ from datetime import UTC, date, datetime, timedelta
 from datetime import time as clock
 from typing import Any, Final
 
-from server.core import audit_keys, leases
+from server.auth import machines
+from server.core import audit_keys, leases, pg, replica_shape
 from server.core import governance_journal as journal
 from server.core import governance_journal_store as journal_store
 from server.core.ch import get_client
@@ -39,6 +42,7 @@ from server.core.governance_fields import GOVERNED_FIELDS, OUTBOX_MIGRATION
 from server.core.governance_journal_store import JournalUnavailable, Pending
 from server.core.object_store import ObjectStoreError
 from server.core.store import governance_outbox as outbox
+from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import record_pass
 
@@ -47,10 +51,13 @@ log = logging.getLogger(__name__)
 WORKER: Final = "governance_journal_drainer"
 LEASE: Final = "governance_journal_drain"
 LEASE_TTL_S: Final = 30.0
-PASS_ROWS: Final = 5_000  # rows per page; a full page reads the next one
+PASS_ROWS: Final = 5_000  # rows per page on Postgres; a full page reads the next one
+# Rows per page on a bucket: as many objects as one marker batch of requests writes, so a
+# page's checks, objects and markers take seconds, not the pass's whole budget.
+BUCKET_PASS_ROWS: Final = journal_store.NOTES_PER_OBJECT * journal_store.MARKER_BATCH
 APPEND_BATCH: Final = 500  # records per append call (one Postgres transaction)
 DROP_CHECKS_PER_PASS: Final = 2_000  # record ids of the oldest droppable day checked a pass
-PASS_BUDGET_S: Final = 20.0  # a pass with pages left past this is marked behind
+PASS_BUDGET_S: Final = 20.0  # a pass with work left past this is marked behind
 # not a setting: how long an outbox day stays after it ended, so a restore of a recent
 # backup still finds every row it may have to journal again
 OUTBOX_KEEP: Final = timedelta(days=8)
@@ -67,6 +74,9 @@ class _State:
     held: bool = False  # held the lease on its previous pass
     head: journal_store.Head | None = None
     watermark: datetime = START
+    watermark_read: bool = False  # a take-over read the watermark from the journal
+    # While the watermark is unread: when this process first held the lease without it.
+    floor: datetime | None = None
     seen: dict[str, datetime] = field(default_factory=dict)  # record id -> committed_at
     current_kid: str | None = None
     known_kids: set[str] = field(default_factory=set)
@@ -75,8 +85,9 @@ class _State:
     replicated: bool = True  # whether the outbox may have a replica behind
     drop_after: str = outbox.FIRST_ID  # the oldest droppable day's id cursor
     drop_day: date | None = None
-    # For the gauges.
+    # For the gauges, which report only once `measured`.
     configured: bool = False
+    measured: bool = False
     store_error: str = ""
     undrained: int = 0
     oldest_undrained_seconds: int = 0
@@ -134,20 +145,16 @@ async def run_pass() -> None:
             async with leases.cluster_lease(LEASE, ttl_s=LEASE_TTL_S):
                 out = await _drain(st, ch)
         except leases.LeaseBusy:
-            _STATE.held = False
+            # Another process drains: its readings are the deployment's, never this one's.
+            _STATE.held = _STATE.watermark_read = _STATE.measured = False
+            _STATE.floor = None
             rec.outcome = {"lease_held_elsewhere": 1}
             return
+        except audit_keys.AuditKeyGone as e:
+            await _failed(e, ch, f"the audit key {e} has no private part to sign with", 1)
+            return
         except (JournalUnavailable, ObjectStoreError, audit_keys.AuditKeyUnavailable) as e:
-            _STATE.held = False
-            _STATE.store_error = journal_store.reason(e)
-            log.warning("governance journal store failed: %s", _STATE.store_error)
-            pass_context.note_failure(e, "governance journal store")
-            await _gauges_from_outbox(ch)
-            pass_context.public_counts(
-                configured=1,
-                undrained=_STATE.undrained,
-                oldest_undrained_seconds=_STATE.oldest_undrained_seconds,
-            )
+            await _failed(e, ch, journal_store.reason(e), 0)
             return
         except BaseException:
             _STATE.held = False
@@ -165,30 +172,50 @@ async def run_pass() -> None:
             pass_context.mark_behind()
 
 
+async def _failed(e: BaseException, ch: Any, why: str, key_gone: int) -> None:
+    """A pass the store or the audit key failed: named, and the outbox still measured."""
+    _STATE.held = False
+    _STATE.store_error = why
+    log.warning("governance journal store failed: %s", why)
+    pass_context.note_failure(e, "governance journal store")
+    await _gauges_from_outbox(ch)
+    pass_context.public_counts(
+        configured=1,
+        audit_key_gone=key_gone,
+        undrained=_STATE.undrained,
+        oldest_undrained_seconds=_STATE.oldest_undrained_seconds,
+    )
+
+
 def _in_pg() -> bool:
     return journal.outbox_store() == "postgres"
+
+
+def _page(st: journal_store.JournalStore) -> int:
+    return BUCKET_PASS_ROWS if st.kind == "bucket" else PASS_ROWS
+
+
+def _spent(started: float) -> bool:
+    return time.monotonic() - started > PASS_BUDGET_S
 
 
 async def _hold(ch: Any) -> timedelta:
     """How far behind the watermark a pass reads again: the longest a write may draw its
     time before it commits, or the outbox's most delayed replica."""
-    from server.cli.restore import margin
-
     delay = 0.0
     if not _in_pg() and _STATE.replicated:
         delay = await outbox.replica_delay(ch=ch)
-    return max(margin(), timedelta(seconds=delay))
+    return max(pg.write_margin(), timedelta(seconds=delay))
 
 
 async def _take_over(st: journal_store.JournalStore, ch: Any) -> None:
     """A pass that did not hold the lease on the previous one: the tail's markers
     repaired, then the head, the watermark and the shape read again."""
-    from server.core import replica_shape
-
     await st.repair()
     head = await st.head()
     _STATE.head = head
     _STATE.watermark = head.committed_at if head and head.committed_at else START
+    _STATE.watermark_read, _STATE.floor = True, None
     _STATE.seen.clear()
     _STATE.current_kid = None
     _STATE.known_kids = set()
@@ -211,14 +238,18 @@ async def _drain(st: journal_store.JournalStore, ch: Any) -> _Out:
         await _take_over(st, ch)
     _STATE.held = True
     if _STATE.head is None and not await _genesis(st, ch, out):
-        await _gauges_from_outbox(ch)
+        # Nothing drains before the genesis, which waits for the fleet: no reading.
+        _STATE.measured = False
+        _STATE.undrained = _STATE.oldest_undrained_seconds = 0
         return out
     await _rotation(st, out)
     await _coverage(st, ch, out)
     hold = await _hold(ch)
     await _new_rows(st, ch, out, hold, started)
-    await _stragglers(st, ch, out, hold)
-    await _drop(st, ch, out, hold)
+    if not out.behind:
+        await _stragglers(st, ch, out, hold, started)
+    if not out.behind:
+        await _drop(st, ch, out, hold)
     await _gauges_from_outbox(ch, straggler_s=out.oldest_straggler_s)
     return out
 
@@ -229,27 +260,32 @@ async def _append(
     out: _Out,
     *,
     kids: Sequence[str] | None = None,
-) -> None:
+) -> list[Pending]:
+    """Append `items`, APPEND_BATCH a call; those this process appended, the ones the
+    journal held already left out."""
+    appended: list[Pending] = []
     for i in range(0, len(items), APPEND_BATCH):
         batch = items[i : i + APPEND_BATCH]
-        head = await st.append(batch, kids=kids)
-        if head is None:
-            continue
-        _STATE.head = head
-        out.appended += len(batch)
-        oldest = min(p.committed_at for p in batch)
-        lag = int((head.appended_at - oldest).total_seconds())
-        out.lag_seconds = max(out.lag_seconds, lag)
-        _STATE.lag_seconds = out.lag_seconds
+        done = await st.append(batch, kids=kids)
+        if done.head is not None:
+            _STATE.head = done.head
         for p in batch:
             _STATE.seen[p.record_id] = p.committed_at
+        if done.head is None or not done.items:
+            continue
+        appended += done.items
+        oldest = min(p.committed_at for p in done.items)
+        lag = int((done.head.appended_at - oldest).total_seconds())
+        out.lag_seconds = max(out.lag_seconds, lag)
+        _STATE.lag_seconds = out.lag_seconds
+    out.appended += len(appended)
+    return appended
 
 
 async def _genesis(st: journal_store.JournalStore, ch: Any, out: _Out) -> bool:
     """Append the genesis once every live replica runs the outbox migration; whether
-    the journal has one now."""
-    from server.auth import machines
-
+    the journal has one now. It names the active key and every key before it, never one
+    a rotation made that signs only later: that key's rotation record introduces it."""
     if not await machines.fleet_at(ch, OUTBOX_MIGRATION):
         out.genesis_waiting = 1
         return False
@@ -259,7 +295,7 @@ async def _genesis(st: journal_store.JournalStore, ch: Any, out: _Out) -> bool:
         "coverage_start": journal_store.format_time(coverage_start),
         "outbox_migration": OUTBOX_MIGRATION,
         "store": st.kind,
-        "failure_domain": _failure_domain(),
+        "failure_domain": settings.governance_journal_failure_domain,
         "current_kid": active.kid,
         "keys": [
             {
@@ -270,6 +306,7 @@ async def _genesis(st: journal_store.JournalStore, ch: Any, out: _Out) -> bool:
                 else journal_store.format_time(k.retired_at),
             }
             for k in await audit_keys.keys()
+            if k.activate_at <= active.activate_at
         ],
         "previous_store": None,
     }
@@ -277,12 +314,6 @@ async def _genesis(st: journal_store.JournalStore, ch: Any, out: _Out) -> bool:
     await _append(st, [genesis], out)
     _STATE.head = await st.head()
     return _STATE.head is not None
-
-
-def _failure_domain() -> str:
-    from server.settings import settings
-
-    return settings.governance_journal_failure_domain
 
 
 async def _rotation(st: journal_store.JournalStore, out: _Out) -> None:
@@ -325,8 +356,6 @@ def coverage_steps(after: int) -> dict[int, list[list[str]]]:
 async def _coverage(st: journal_store.JournalStore, ch: Any, out: _Out) -> None:
     """A coverage record for each migration past the genesis' once every live replica
     runs it."""
-    from server.auth import machines
-
     if _STATE.genesis_migration is None:
         genesis = await st.genesis()
         body = journal_store.control_body(genesis) if genesis else {}
@@ -352,14 +381,15 @@ async def _coverage(st: journal_store.JournalStore, ch: Any, out: _Out) -> None:
 async def _journal_rows(
     st: journal_store.JournalStore, rows: Sequence[Mapping[str, Any]], out: _Out
 ) -> list[Mapping[str, Any]]:
-    """Append the rows the journal does not hold yet, in order; the rows appended."""
+    """Append the rows the journal does not hold yet, in order; the rows this process
+    appended."""
     fresh = [r for r in rows if r["record_id"] not in _STATE.seen]
     held = await st.holds([r["record_id"] for r in fresh]) if fresh else set()
     absent = [r for r in fresh if r["record_id"] not in held]
-    await _append(st, [Pending.from_row(r) for r in absent], out)
+    appended = {p.record_id for p in await _append(st, [Pending.from_row(r) for r in absent], out)}
     for r in rows:
         _STATE.seen[r["record_id"]] = r["committed_at"]
-    return absent
+    return [r for r in absent if r["record_id"] in appended]
 
 
 async def _new_rows(
@@ -368,24 +398,28 @@ async def _new_rows(
     """The rows committed since the watermark less `hold`, page by page."""
     from_t = _STATE.watermark - hold
     cursor = (from_t, outbox.FIRST_ID)
+    page = _page(st)
     while True:
-        rows = await outbox.read_since(from_t, cursor, PASS_ROWS, in_pg=_in_pg(), ch=ch)
+        rows = await outbox.read_since(from_t, cursor, page, in_pg=_in_pg(), ch=ch)
         await _journal_rows(st, rows, out)
         if rows:
             _STATE.watermark = max(_STATE.watermark, max(r["committed_at"] for r in rows))
-        if len(rows) < PASS_ROWS:
+        if len(rows) < page:
             break
         cursor = (rows[-1]["committed_at"], rows[-1]["record_id"])
-        if time.monotonic() - started > PASS_BUDGET_S:
+        if _spent(started):
             out.behind = True
             break
     floor = _STATE.watermark - STRAGGLER_HOLDS * hold
     _STATE.seen = {k: t for k, t in _STATE.seen.items() if t >= floor}
 
 
-async def _stragglers(st: journal_store.JournalStore, ch: Any, out: _Out, hold: timedelta) -> None:
+async def _stragglers(
+    st: journal_store.JournalStore, ch: Any, out: _Out, hold: timedelta, started: float
+) -> None:
     """Rows that became visible after the watermark passed them by more than `hold`: a
-    count of the window behind the hold, and its ids only when the count differs."""
+    count of the window behind the hold, and its ids, page by page, only when the count
+    differs."""
     a = _STATE.watermark - STRAGGLER_HOLDS * hold
     b = _STATE.watermark - hold
     if b <= a or b <= START:
@@ -393,7 +427,28 @@ async def _stragglers(st: journal_store.JournalStore, ch: Any, out: _Out, hold: 
     count = await outbox.window_count(a, b, in_pg=_in_pg(), ch=ch)
     if count == sum(1 for t in _STATE.seen.values() if a <= t < b):
         return
-    ids = await outbox.window_ids(a, b, in_pg=_in_pg(), ch=ch)
+    cursor, page = (a, outbox.FIRST_ID), _page(st)
+    while True:
+        ids = await outbox.window_ids(a, b, cursor, page, in_pg=_in_pg(), ch=ch)
+        await _window_page(st, ch, out, a, b, ids)
+        if len(ids) < page:
+            return
+        cursor = (ids[-1][1], ids[-1][0])
+        if _spent(started):
+            out.behind = True
+            return
+
+
+async def _window_page(
+    st: journal_store.JournalStore,
+    ch: Any,
+    out: _Out,
+    a: datetime,
+    b: datetime,
+    ids: Sequence[tuple[str, datetime]],
+) -> None:
+    """One page of the straggler window's ids: those not seen asked of the journal, and
+    the absent ones appended as stragglers."""
     unseen = [record_id for record_id, _ in ids if record_id not in _STATE.seen]
     if not unseen:
         return
@@ -451,13 +506,19 @@ async def _drop(st: journal_store.JournalStore, ch: Any, out: _Out, hold: timede
 
 
 async def _gauges_from_outbox(ch: Any, *, straggler_s: int = 0) -> None:
-    """The undrained rows past the watermark and the oldest one's age, also while the
-    store is down."""
+    """The undrained rows and the oldest one's age, also while the store is down: those
+    past the watermark once a take-over read it from the journal, else those committed
+    since this process first held the lease without it, so a reading never counts a row
+    another holder may have drained."""
+    since = _STATE.watermark if _STATE.watermark_read else _STATE.floor
+    if since is None:
+        since = _STATE.floor = datetime.now(UTC)
     try:
-        n, oldest = await outbox.undrained(_STATE.watermark, in_pg=_in_pg(), ch=ch)
+        n, oldest = await outbox.undrained(since, in_pg=_in_pg(), ch=ch)
     except Exception as e:  # noqa: BLE001 — a gauge read never fails the pass
         log.debug("governance outbox not read: %s", type(e).__name__)
         return
     age = int((datetime.now(UTC) - oldest).total_seconds()) if oldest else 0
     _STATE.undrained = n
     _STATE.oldest_undrained_seconds = max(age, straggler_s, 0)
+    _STATE.measured = True

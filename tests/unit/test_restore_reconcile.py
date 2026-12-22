@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.cli import restore as cli_restore
-from server.core import jobs, leases
+from server.core import jobs, leases, pg
 from server.core.principals import personal_name
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import pg_state
@@ -1041,7 +1041,7 @@ def test_a_clickhouse_restore_erases_then_republishes_then_redacts(
         "redact",
     ]
     # From the margin before the point, as the redactions are.
-    assert sent == [point - cli_restore.margin()]
+    assert sent == [point - pg.write_margin()]
 
 
 def test_a_redaction_run_again_on_a_restored_head_records_then_scrubs_inside_memory_redact(
@@ -4481,7 +4481,7 @@ def test_a_clickhouse_restore_names_each_knowledge_namespace_to_rechunk(
     assert rc == 0
     out = capsys.readouterr().out
     # A dataset whose catalog row was written after the point may miss rows until an ingest.
-    assert since == [point - cli_restore.margin()]
+    assert since == [point - pg.write_margin()]
     assert "to ingest again (its datasets may miss rows): org o, namespace docs" in out
     assert "source_uri kb://sales.xlsx" in out
     # A few sources one by one; a namespace with many, whole, saying so.
@@ -4660,7 +4660,7 @@ def test_erasures_are_read_from_the_point_and_revisions_from_before_it(
         asyncio.run(cli_restore.reconcile("postgres", point, apply=False, ch=_CH(), steps=[])) == 0
     )
     assert seen["erasures"] == point
-    assert seen["redactions"] == point - cli_restore.margin()
+    assert seen["redactions"] == point - pg.write_margin()
 
 
 def test_a_failed_entry_does_not_stop_the_rest(monkeypatch: pytest.MonkeyPatch) -> None:

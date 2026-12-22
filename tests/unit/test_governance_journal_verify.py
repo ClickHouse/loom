@@ -272,14 +272,81 @@ def test_a_full_bucket_object_chains_into_the_next_and_a_swap_inside_breaks_it(
     asyncio.run(st.append([genesis_pending(ring)]))
     asyncio.run(st.append(_rows(journal_store.NOTES_PER_OBJECT + 1)))
     second = st.objects[f"seq/{2:020d}"].decode()
-    assert second.startswith("first-seq 2\n\n")
+    latest = journal_store.format_time(T0 + timedelta(seconds=63))
+    assert second.startswith(f"first-seq 2\ncommitted-max {latest}\n\n")
     assert len(journal_store.split_notes(second.partition("\n\n")[2])) == 64
-    assert st.objects[f"seq/{3:020d}"].startswith(b"first-seq 66\n\n")
+    assert st.objects[f"seq/{3:020d}"].startswith(b"first-seq 66\n")
     assert asyncio.run(verify_range(st)).ok
 
     header, _, rest = second.partition("\n\n")
     notes = journal_store.split_notes(rest)
     notes[10], notes[11] = notes[11], notes[10]
-    st.rewrite(f"seq/{2:020d}", journal_store.object_bytes(2, notes))
+    st.rewrite(f"seq/{2:020d}", journal_store.object_bytes(2, T0, notes))
     result = asyncio.run(verify_range(st))
     assert (result.broken_seq, result.reason) == (12, "prev_hash")
+
+
+def test_a_writer_keeps_a_bounded_number_of_objects(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an append keeps each object it wrote: a drainer that never re-reads its
+    key history would hold every record it ever appended."""
+    monkeypatch.setattr(journal_store, "_FIRST_CACHE", 8)
+    st = MemoryJournalStore()
+    asyncio.run(st.append([genesis_pending(ring)]))
+    for i in range(journal_store._OBJECT_CACHE * 3):
+        asyncio.run(st.append(_rows(1, start=T0 + timedelta(seconds=i))))
+    assert len(st._objects) <= journal_store._OBJECT_CACHE
+    assert len(st._first) <= 8
+    # A read bisects over objects whose first record it no longer keeps.
+    assert [r.seq for r in _read(st)] == list(range(1, journal_store._OBJECT_CACHE * 3 + 2))
+    assert asyncio.run(verify_range(st, first=5)).ok
+
+
+@pytest.mark.parametrize("pg_store", [False, True], ids=["bucket", "postgres"])
+def test_the_head_carries_the_latest_committed_at_not_the_last_records(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, pg_store: bool
+) -> None:
+    """Fails when the head's committed_at is the head record's own: a straggler appended
+    last would take a new lease holder's watermark back past rows already journalled."""
+    st: journal_store.JournalStore
+    if pg_store:
+        JournalPg().install(monkeypatch)
+        st = PostgresStore()
+    else:
+        st = MemoryJournalStore()
+    asyncio.run(st.append([genesis_pending(ring)]))
+    asyncio.run(st.append(_rows(3)))
+    done = asyncio.run(st.append(_rows(1, start=T0 - timedelta(days=2))))
+    assert done.head is not None and done.head.committed_at == T0 + timedelta(seconds=2)
+    fresh = st.twin(read_only=True) if isinstance(st, MemoryJournalStore) else st
+    head = asyncio.run(fresh.head())
+    assert head is not None and head.seq == 5
+    assert head.committed_at == T0 + timedelta(seconds=2)
+
+
+@pytest.mark.parametrize("pg_store", [False, True], ids=["bucket", "postgres"])
+def test_an_append_of_held_records_appends_and_counts_none(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, pg_store: bool
+) -> None:
+    st: journal_store.JournalStore
+    if pg_store:
+        JournalPg().install(monkeypatch)
+        st = PostgresStore()
+    else:
+        st = MemoryJournalStore()
+    asyncio.run(st.append([genesis_pending(ring)]))
+    rows = _rows(2)
+    first = asyncio.run(st.append(rows))
+    assert [p.record_id for p in first.items] == [p.record_id for p in rows]
+    again = asyncio.run(st.append(rows))
+    assert again.items == () and again.head == first.head
+
+
+def test_a_journal_table_without_the_grants_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Refused(Exception):
+        sqlstate = "42501"
+
+    failure = journal_store._pg_failure(Refused())
+    assert failure is not None and "insufficient privilege" in failure.message
+    assert journal_store._pg_failure(ValueError()) is None

@@ -1112,8 +1112,7 @@ def _doctor_governance_journal_check() -> tuple[str, str, str]:
                 client, org_free=reads("loom doctor reads the governance journal")
             )
             h = await journal_health.health(ch=client)
-            setup = await journal_health.store_setup(h.store) if h.store and h.ok else []
-            return h, setup
+            return h, await _governance_journal_setup(h)
         finally:
             first = sys.exception()
             try:
@@ -1141,6 +1140,19 @@ def _doctor_governance_journal_check() -> tuple[str, str, str]:
     if h.limitation and h.limitation not in lines:
         lines.append(h.limitation)
     return ("governance_journal", grade, "; ".join(lines))
+
+
+async def _governance_journal_setup(h: Any) -> list[tuple[str, str]]:
+    """The journal store's setup lines, whenever the store answered: before the drainer's
+    first pass too, as before go-live. A setup read that fails is its own FAIL line."""
+    from server.workers import governance_journal_health as journal_health
+
+    if h.store is None or not h.reachable:
+        return []
+    try:
+        return await journal_health.store_setup(h.store)
+    except Exception as e:  # noqa: BLE001 — a doctor line names a failed check, never crashes
+        return [(FAIL, f"the journal store's setup was not read ({type(e).__name__})")]
 
 
 _GRADE_BY_SEVERITY = {"error": FAIL, "warn": WARN, "info": PASS}

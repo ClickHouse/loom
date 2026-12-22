@@ -1621,8 +1621,12 @@ A governance outbox row has waited more than 60 seconds for the governance journ
 served: its row waits in the outbox, and the `governance_journal_drainer` worker appends it
 once the store takes it, exactly once. Until then a restore to a point after the change
 would not replay it. The drainer reports
-`loom.governance.outbox_oldest_undrained_seconds` from the workers-lease holder; with no
-journal store it reports nothing and the rule stays quiet.
+`loom.governance.outbox_oldest_undrained_seconds` from the process that holds the journal
+lease: the age of the oldest row past the journal's watermark, or, while that process has
+not read the watermark yet, of the oldest row committed since it took the lease. With no
+journal store, while the genesis waits for every replica to run the outbox migration, and
+from every process that does not hold the lease, it reports nothing and the rule stays
+quiet.
 
 First step: read the reason `/v1/health/ready` lists for the not-required check
 `governance_journal`, or run `loom doctor`, whose `governance_journal` line names the
@@ -1636,7 +1640,13 @@ store, the failure and its repair:
   (`LOOM_BACKGROUND_WORKERS`) and holds the workers lease, and the
   `governance_journal_drainer` row on Health → Workers;
 - `an outbox row has waited <n> s` with a reachable store: the drainer's last error is on
-  its row in `/v1/admin/workers.status`.
+  its row in `/v1/admin/workers.status`;
+- `the audit key the journal signs under has no private part`: the key was blanked after
+  its retirement before the journal appended the record of its rotation, which that key
+  co-signs. Restore the key's private part from a backup of `loom.audit_keys` taken before
+  it was blanked; the next pass appends the rotation. The hourly upkeep keeps that key's
+  private part, so this follows only a key blanked by hand, or by a server of the previous
+  release during a rolling upgrade.
 
 The alert clears once the backlog drains; `loom.governance.outbox_undrained` falls to 0
 and `loom.governance.journal_lag_seconds` shows how long the last records waited. No

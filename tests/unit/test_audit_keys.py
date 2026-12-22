@@ -170,6 +170,22 @@ def test_a_rotation_signs_later_and_the_retired_key_co_signs_for_its_grace(table
     assert audit_keys.verify_note(early, [_vkeys()[first]])
 
 
+def test_a_retired_key_a_signer_still_needs_keeps_its_private_part(table: Table) -> None:
+    """Fails when a key past its grace is blanked while the governance journal still signs
+    under it, which must co-sign the record of its rotation; or while the caller could not
+    tell (`keep` None)."""
+    first = _run(audit_keys.ensure())
+    _run(audit_keys.rotate())
+    table.ahead = timedelta(seconds=2 * REFRESH_S + 1 + audit_keys._RETIRED_SIGN_GRACE_S)
+    assert _run(audit_keys.ensure(keep=None)) is None
+    assert _run(audit_keys.ensure(keep=[first])) is None
+    assert table.executed == []
+    _run(audit_keys.sign_note("rotated late\n", kids=[first]))
+    _run(audit_keys.ensure(keep=()))
+    with pytest.raises(AuditKeyGone):
+        _run(audit_keys.sign_note("too late\n", kids=[first]))
+
+
 def test_a_reseal_and_a_root_replacement_keep_the_key_signing(
     table: Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -18,6 +18,10 @@ root (`offload_root`), named by its head's `location`
 The bucket is written with the store's own SHA-256 check, so bytes that do not
 hash to the given sha are refused by the store, not kept.
 
+The governance journal (server/core/governance_journal_store.py) sits under a root of its
+own beside the originals' too (`journal_root`), so no originals' walk lists its objects
+and no org's prefix holds them.
+
 Under the Postgres authority the bucket also holds the parts of compiler-tier uploads
 placed there, under a root of their own beside the originals' (`scip_root`), so the
 originals' sweep, erasure and census never list them. Each upload job keeps its parts
@@ -104,8 +108,8 @@ class Location:
 
 def roots() -> list[str]:
     """Every root this cell writes under, each ending in '/': the originals', the
-    compiler-tier upload parts' and the context offloads'."""
-    return [root_prefix(), scip_root(), offload_root()]
+    compiler-tier upload parts', the context offloads' and the governance journal's."""
+    return [root_prefix(), scip_root(), offload_root(), journal_root()]
 
 
 def root_prefix() -> str:
@@ -420,10 +424,15 @@ async def put(loc: Location, data: bytes, sha: str, lease: Lease) -> None:
         raise _failed("write", loc.uri(), e) from e
 
 
+def journal_root() -> str:
+    """The root of the governance journal's objects: beside `root_prefix()`, not under it,
+    so the originals' sweep, census and erasure never list one."""
+    return f"{settings.document_s3_prefix}-governance-journal/"
+
+
 def journal_location(key: str) -> Location:
-    """An object of the governance journal (`server/core/governance_journal_store.py`), under
-    the originals' root, where no original's key can be (`scope_of` reads none there)."""
-    return Location(settings.document_s3_bucket, f"{root_prefix()}governance-journal/{key}")
+    """An object of the governance journal (`server/core/governance_journal_store.py`)."""
+    return Location(settings.document_s3_bucket, journal_root() + key)
 
 
 # The error codes of a create-if-absent write refused because the object is there, or is
@@ -470,23 +479,78 @@ async def exists(loc: Location) -> bool:
 
 async def delete_versions(loc: Location) -> None:
     """Delete every version of the object at `loc`; for an object written with no lock."""
+    await _remove_versions(loc, await _versions(loc))
+
+
+async def read_tagged(loc: Location) -> tuple[bytes, str] | None:
+    """The object's bytes and its version tag (ETag), or None when it is gone."""
+
+    def fetch() -> tuple[bytes, str]:
+        answer = _client().get_object(Bucket=loc.bucket, Key=loc.key)
+        try:
+            return bytes(answer["Body"].read()), str(answer["ETag"])
+        finally:
+            answer["Body"].close()
+
+    async with transfer() as lease:
+        try:
+            return await _thread(fetch, lease)
+        except _store_errors() as e:
+            if _code(e) in _MISSING:
+                return None
+            raise _failed("read", loc.uri(), e) from e
+
+
+async def put_if_match(loc: Location, data: bytes, tag: str, *, lease: Lease) -> bool:
+    """Write `loc` only while its current version is the one tagged `tag` (its ETag): False
+    when the store refuses because it changed or went (412, 409, 404). Any other refusal is
+    ObjectStoreError."""
+    try:
+        await _s3(
+            "put_object",
+            lease=lease,
+            Bucket=loc.bucket,
+            Key=loc.key,
+            Body=data,
+            IfMatch=tag,
+            ChecksumSHA256=base64.b64encode(hashlib.sha256(data).digest()).decode(),
+        )
+    except _store_errors() as e:
+        if _code(e) in (*_PRESENT, *_MISSING):
+            return False
+        raise _failed("conditional write", loc.uri(), e) from e
+    return True
+
+
+async def _versions(loc: Location) -> list[dict[str, Any]]:
+    """Every version and delete marker of the object at `loc`."""
     try:
         listed = await _listing_or_delete("list_object_versions", Bucket=loc.bucket, Prefix=loc.key)
     except _store_errors() as e:
         raise _failed("list versions", loc.uri(), e) from e
-    versions = [
-        {"Key": v["Key"], "VersionId": v["VersionId"]}
+    return [
+        v
         for v in (*listed.get("Versions", []), *listed.get("DeleteMarkers", []))
         if v.get("Key") == loc.key
     ]
+
+
+async def _remove_versions(loc: Location, versions: list[dict[str, Any]]) -> None:
     if not versions:
         return
+    named = [{"Key": v["Key"], "VersionId": v["VersionId"]} for v in versions]
     try:
         await _listing_or_delete(
-            "delete_objects", Bucket=loc.bucket, Delete={"Objects": versions, "Quiet": True}
+            "delete_objects", Bucket=loc.bucket, Delete={"Objects": named, "Quiet": True}
         )
     except _store_errors() as e:
         raise _failed("delete versions", loc.uri(), e) from e
+
+
+async def delete_noncurrent(loc: Location) -> None:
+    """Delete every version of the object at `loc` but its current one; for an object
+    written with no lock."""
+    await _remove_versions(loc, [v for v in await _versions(loc) if not v.get("IsLatest")])
 
 
 def object_lock(bucket: str) -> dict[str, Any]:

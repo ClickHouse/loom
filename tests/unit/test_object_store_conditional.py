@@ -1,7 +1,8 @@
 """The bucket calls the governance journal makes: a create-if-absent write that answers
 False where an object is (412) or is being written (409) and passes its compliance lock,
-an existence check that maps a missing key to False, a delete of every version of an
-unlocked object, and the bucket's object lock configuration. Every other refusal is an
+an existence check that maps a missing key to False, a write only over the version read,
+a delete of every version, or every earlier version, of an unlocked object, and the
+bucket's object lock configuration. Every other refusal is an
 ObjectStoreError, never a quiet False.
 """
 
@@ -10,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import io
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -37,6 +39,7 @@ class ConditionalS3:
         self.racing: set[str] = set()  # keys another request is writing
         self.fail: str = ""
         self.lock: dict[str, Any] | None = None
+        self.written = 0
 
     def put_object(self, **kw: Any) -> dict:
         self.puts.append(kw)
@@ -50,9 +53,23 @@ class ConditionalS3:
                 raise _client_error("ConditionalRequestConflict")
             if key in self.objects:
                 raise _client_error("PreconditionFailed")
+        if "IfMatch" in kw:
+            if key not in self.objects:
+                raise _client_error("NoSuchKey")
+            if kw["IfMatch"] != self._tag(key):
+                raise _client_error("PreconditionFailed")
         self.objects[key] = kw["Body"]
-        self.versions.setdefault(key, []).append(f"v{len(self.versions.get(key, []))}")
+        self.written += 1
+        self.versions.setdefault(key, []).append(f"v{self.written}")
         return {}
+
+    def _tag(self, key: str) -> str:
+        return f'"{self.versions[key][-1]}"'
+
+    def get_object(self, *, Bucket: str, Key: str) -> dict:
+        if Key not in self.objects:
+            raise _client_error("NoSuchKey")
+        return {"Body": io.BytesIO(self.objects[Key]), "ETag": self._tag(Key)}
 
     def head_object(self, *, Bucket: str, Key: str) -> dict:
         if self.fail == "head":
@@ -64,7 +81,7 @@ class ConditionalS3:
     def list_object_versions(self, *, Bucket: str, Prefix: str, **_: Any) -> dict:
         return {
             "Versions": [
-                {"Key": k, "VersionId": v}
+                {"Key": k, "VersionId": v, "IsLatest": v == vs[-1]}
                 for k, vs in self.versions.items()
                 if k.startswith(Prefix)
                 for v in vs
@@ -105,12 +122,16 @@ def _put(loc: object_store.Location, data: bytes, retain_until: datetime | None)
     return asyncio.run(go())
 
 
-def test_journal_objects_sit_under_the_originals_root(s3: ConditionalS3) -> None:
+def test_journal_objects_sit_beside_the_originals_root(s3: ConditionalS3) -> None:
+    """Fails when the journal's objects sit under the originals' root, where every walk of
+    the originals, and an org named `governance-journal`, would list them."""
     loc = object_store.journal_location("seq/00000000000000000001")
     assert (loc.bucket, loc.key) == (
         BUCKET,
-        "loom/originals/governance-journal/seq/00000000000000000001",
+        "loom/originals-governance-journal/seq/00000000000000000001",
     )
+    assert not loc.key.startswith(object_store.root_prefix())
+    assert object_store.scope_of(loc.key) is None
 
 
 def test_create_if_absent_writes_once_under_its_lock(s3: ConditionalS3) -> None:
@@ -162,6 +183,37 @@ def test_delete_versions_removes_every_version(s3: ConditionalS3) -> None:
     assert probe.key not in s3.objects
     assert other.key in s3.objects
     asyncio.run(object_store.delete_versions(probe))  # nothing left: no call fails
+
+
+def test_a_replace_writes_only_over_the_version_read_and_drops_the_earlier_ones(
+    s3: ConditionalS3,
+) -> None:
+    """Fails when a rewrite lands over a version written since it was read, or leaves the
+    earlier version (the value under the retired root) in the bucket."""
+    key = object_store.journal_location("keys/data/2026-03")
+    other = object_store.journal_location("keys/data/2026-04")
+    _put(key, b"old", None)
+    _put(other, b"kept", None)
+    body, tag = asyncio.run(object_store.read_tagged(key)) or (b"", "")
+    assert body == b"old"
+
+    async def replace(data: bytes, tag: str) -> bool:
+        async with object_store.transfer() as lease:
+            return await object_store.put_if_match(key, data, tag, lease=lease)
+
+    assert asyncio.run(replace(b"new", tag))
+    assert s3.puts[-1]["IfMatch"] == tag
+    assert not asyncio.run(replace(b"stale", tag))  # the version read is no longer current
+    assert s3.objects[key.key] == b"new"
+    asyncio.run(object_store.delete_noncurrent(key))
+    assert len(s3.versions[key.key]) == 1 and s3.objects[key.key] == b"new"
+    assert len(s3.versions[other.key]) == 1
+    asyncio.run(object_store.delete_versions(key))
+    assert asyncio.run(object_store.read_tagged(key)) is None
+    assert not asyncio.run(replace(b"gone", tag))  # gone meanwhile: no write
+    s3.fail = "put"
+    with pytest.raises(object_store.ObjectStoreError):
+        asyncio.run(replace(b"x", tag))
 
 
 def test_object_lock_reads_the_configuration(s3: ConditionalS3) -> None:
