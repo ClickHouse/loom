@@ -747,6 +747,13 @@ namespace erasure removed it with the namespace's documents), the runner rewrite
 nothing and still purges the keys its rows name, which may lie in other namespaces of the
 entry's reach.
 
+The purges of the saga and of the release runner delete an original or extraction
+artifact only where no stored version of a document under an active hold names it
+([older versions and originals](legal-holds.md#older-versions-and-originals)). The
+runner's purge of a released document deletes the originals its versions name, unless
+something still needs them (a live document, an open upload or an open job) or a document
+another active hold keeps names them.
+
 A purge confirms a key only once its rows are gone, and the history and entity mutations
 it sends are not waited for, so a decision with history takes two or three purge calls:
 `speaker_decisions.purge` waits for the decision tables' mutations and calls again with

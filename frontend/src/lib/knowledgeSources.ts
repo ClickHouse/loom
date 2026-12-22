@@ -38,9 +38,9 @@ export interface KnowledgeSourceSync {
   /** When the worker last finished a turn on the source; "" = never. */
   last_synced_at: string;
   /** ok · failed · rate_limited · credential_invalid · credential_revoked · provider_removed ·
-   *  upstream_budget_unavailable · dependency_hold · upstream_disabled; "" = never run, or released by a
-   *  passing check or probe and not synced since. A source assigned to a worker subject also answers importing ·
-   *  needs_reconnect · blocked · revoked. */
+   *  upstream_budget_unavailable · dependency_hold · upstream_disabled · credential_unavailable;
+   *  "" = never run, or released by a passing check or probe and not synced since. A source
+   *  assigned to a worker subject also answers importing · needs_reconnect · blocked · revoked. */
   status: string;
   /** Only on an assigned source: why it is `blocked` or `failed`; "" on any other status. */
   reason?: string;
@@ -171,6 +171,37 @@ export interface KnowledgeSourceSync {
   /** With `upstream_disabled`: the upstream's reason code, what an admin of the upstream does
    *  and when Loom recorded it; null or absent otherwise. */
   disabled?: UpstreamDisabled | null;
+  /** The source's last probe; null before one and for a source not shown to every reader of
+   *  its namespace, absent from an older server. */
+  probe?: SyncProbe | null;
+  /** How current its copies are, by the rule a read's coverage and the catalogue card use:
+   *  current · behind · not_syncing · paused · unknown. Only the namespace's source list
+   *  sends it, for a source shown to every reader of its namespace: null or absent
+   *  otherwise and from an older server. */
+  health?: string | null;
+  /** Seconds since its last successful pass, or since it was registered when none has
+   *  succeeded; null when no time is known. Only the namespace's source list sends it. */
+  last_success_age_s?: number | null;
+  /** The age its copies may reach before it stops reading current; null with none. Only
+   *  the namespace's source list sends it. */
+  lag_bound_s?: number | null;
+}
+
+/** How a source's last probe ended. A later server may send another. */
+export type ProbeStatus = "ok" | "failed" | "timeout" | "unconfigured" | "skipped";
+
+/** A source's last probe: a passing check that released it, or a scheduled probe while its
+ *  last pass failed or its upstream API is turned off. */
+export interface SyncProbe {
+  /** A `ProbeStatus`, or a status a later server sends. */
+  status: string;
+  /** When it ended, ISO UTC. */
+  at: string;
+  /** The probes in a row that failed or timed out; a passing one resets it. */
+  failures: number;
+  /** A fixed code: credential_invalid, credential_refused, unreachable, rate_limited,
+   *  budget_unavailable and the others; "" for none. Never upstream text. */
+  reason: string;
 }
 
 /** An upstream whose admin turned its API off: no sync runs until an admin acts. */
@@ -2277,6 +2308,12 @@ export function syncBadge(
         text: "Waiting to sync",
         tone: "warn",
         tip: "Loom could not check the upstream's rate limit, so it sent nothing; the next pass tries again.",
+      };
+    case "credential_unavailable":
+      return {
+        text: "Waiting to sync",
+        tone: "warn",
+        tip: "The deployment's key manager has not answered, so Loom could not open the source's credential and read nothing; the next pass tries again.",
       };
     case "credential_revoked": {
       // Both times come with the status: the deletion date is derived from the first.

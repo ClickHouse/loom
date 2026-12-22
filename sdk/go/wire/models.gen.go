@@ -1795,6 +1795,7 @@ type CodeBisectCandidatesInput struct {
 	Rescan             *bool           `json:"rescan,omitempty"`
 	Limit              *int64          `json:"limit,omitempty"`
 	Marks              *bool           `json:"marks,omitempty"`
+	Page               *string         `json:"page,omitempty"`
 	IncludePerItem     json.RawMessage `json:"include_per_item,omitempty"`
 }
 
@@ -7167,6 +7168,7 @@ type DecisionPrecedentsInput struct {
 	TopK            *int64          `json:"top_k,omitempty"`
 	WithOutcomeOnly *bool           `json:"with_outcome_only,omitempty"`
 	Namespaces      *[]string       `json:"namespaces,omitempty"`
+	Page            *string         `json:"page,omitempty"`
 	IncludePerItem  json.RawMessage `json:"include_per_item,omitempty"`
 }
 
@@ -12723,6 +12725,9 @@ type KnowledgeSourceSync struct {
 	Disabled                      Optional[KnowledgeSourceDisabled]   `json:"disabled,omitempty"`
 	Probe                         Optional[ProbeOut]                  `json:"probe,omitempty"`
 	FailedCounts                  Optional[FailedCountsOut]           `json:"failed_counts,omitempty"`
+	Health                        Optional[string]                    `json:"health,omitempty"`
+	LastSuccessAgeS               Optional[int64]                     `json:"last_success_age_s,omitempty"`
+	LagBoundS                     Optional[int64]                     `json:"lag_bound_s,omitempty"`
 	CutReason                     *string                             `json:"cut_reason,omitempty"`
 	PendingExtract                *int64                              `json:"pending_extract,omitempty"`
 	LastExtractedAt               *string                             `json:"last_extracted_at,omitempty"`
@@ -15468,6 +15473,7 @@ type MemoryDemonstrateInput struct {
 	NamespaceScope *string         `json:"namespace_scope,omitempty"`
 	MinMargin      *float64        `json:"min_margin,omitempty"`
 	MaxBlockChars  *int64          `json:"max_block_chars,omitempty"`
+	Page           *string         `json:"page,omitempty"`
 	IncludePerItem json.RawMessage `json:"include_per_item,omitempty"`
 }
 
@@ -15733,6 +15739,7 @@ type MemoryForFileHit struct {
 	SupersedesKind   *string                  `json:"supersedes_kind,omitempty"`
 	MatchedFiles     *[]string                `json:"matched_files,omitempty"`
 	SourceResourceID *string                  `json:"source_resource_id,omitempty"`
+	SourceClass      *string                  `json:"source_class,omitempty"`
 	Verification     *string                  `json:"verification,omitempty"`
 	CodeState        json.RawMessage          `json:"code_state,omitempty"`
 	UseGuidance      Optional[UseGuidance]    `json:"use_guidance,omitempty"`
@@ -20367,19 +20374,27 @@ type OrgSetRetentionOutput = OrgRetentionOutput
 
 // OrgSourceRow is a model used by Loom operations.
 type OrgSourceRow struct {
-	Namespace      string                            `json:"namespace"`
-	Name           string                            `json:"name"`
-	Kind           string                            `json:"kind"`
-	State          *string                           `json:"state,omitempty"`
-	LastSyncedAt   Optional[string]                  `json:"last_synced_at,omitempty"`
-	LagBoundS      Optional[int64]                   `json:"lag_bound_s,omitempty"`
-	Detail         *string                           `json:"detail,omitempty"`
-	Rate           Optional[KnowledgeSourceRate]     `json:"rate,omitempty"`
-	CanRetry       *bool                             `json:"can_retry,omitempty"`
-	FailedCounts   Optional[FailedCountsOut]         `json:"failed_counts,omitempty"`
-	Status         *string                           `json:"status,omitempty"`
-	Disabled       Optional[KnowledgeSourceDisabled] `json:"disabled,omitempty"`
-	DependencyHold Optional[DependencyHoldOut]       `json:"dependency_hold,omitempty"`
+	Namespace       string                            `json:"namespace"`
+	Name            string                            `json:"name"`
+	Kind            string                            `json:"kind"`
+	State           *string                           `json:"state,omitempty"`
+	LastSyncedAt    Optional[string]                  `json:"last_synced_at,omitempty"`
+	LagBoundS       Optional[int64]                   `json:"lag_bound_s,omitempty"`
+	Detail          *string                           `json:"detail,omitempty"`
+	Rate            Optional[KnowledgeSourceRate]     `json:"rate,omitempty"`
+	CanRetry        *bool                             `json:"can_retry,omitempty"`
+	FailedCounts    Optional[FailedCountsOut]         `json:"failed_counts,omitempty"`
+	Status          *string                           `json:"status,omitempty"`
+	Disabled        Optional[KnowledgeSourceDisabled] `json:"disabled,omitempty"`
+	DependencyHold  Optional[DependencyHoldOut]       `json:"dependency_hold,omitempty"`
+	Probe           Optional[ProbeOut]                `json:"probe,omitempty"`
+	LastSuccessAgeS Optional[int64]                   `json:"last_success_age_s,omitempty"`
+}
+
+// OrgSourceTotals is a model used by Loom operations.
+type OrgSourceTotals struct {
+	Sources *int64 `json:"sources,omitempty"`
+	Failing *int64 `json:"failing,omitempty"`
 }
 
 // OrgSsoConnection is a model used by Loom operations.
@@ -21221,6 +21236,7 @@ type ProcedureMatchInput struct {
 	ToolBoost          *float64          `json:"tool_boost,omitempty"`
 	UtilityWeight      Optional[float64] `json:"utility_weight,omitempty"`
 	Goal               Optional[string]  `json:"goal,omitempty"`
+	Page               *string           `json:"page,omitempty"`
 	IncludePerItem     json.RawMessage   `json:"include_per_item,omitempty"`
 }
 
@@ -24593,28 +24609,31 @@ type SourceJobs struct {
 
 // SourceListOrgInput is a model used by Loom operations.
 type SourceListOrgInput struct {
-	Org      string           `json:"org"`
-	Rows     *string          `json:"rows,omitempty"`
-	PageSize *int64           `json:"page_size,omitempty"`
-	Cursor   Optional[string] `json:"cursor,omitempty"`
+	Org      string             `json:"org"`
+	Rows     *string            `json:"rows,omitempty"`
+	PageSize *int64             `json:"page_size,omitempty"`
+	Cursor   Optional[string]   `json:"cursor,omitempty"`
+	States   Optional[[]string] `json:"states,omitempty"`
+	Kinds    Optional[[]string] `json:"kinds,omitempty"`
 }
 
 // SourceListOrgOutput is a model used by Loom operations.
 type SourceListOrgOutput struct {
-	IgnoredArgs           Optional[[]string] `json:"ignored_args,omitempty"`
-	DidYouMean            *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored              *bool              `json:"mirrored,omitempty"`
-	Degraded              *[]string          `json:"degraded,omitempty"`
-	Coverage              Optional[Coverage] `json:"coverage,omitempty"`
-	Applied               *[]Applied         `json:"applied,omitempty"`
-	Truncated             *bool              `json:"truncated,omitempty"`
-	Cut                   Optional[Cut]      `json:"cut,omitempty"`
-	NamespacesUnreadCount Optional[int64]    `json:"namespaces_unread_count,omitempty"`
-	SetChanged            Optional[bool]     `json:"set_changed,omitempty"`
-	Sources               *[]OrgSourceRow    `json:"sources,omitempty"`
-	Live                  *[]OrgLiveRow      `json:"live,omitempty"`
-	Next                  Optional[NextCall] `json:"next,omitempty"`
-	SyncConcurrency       Optional[int64]    `json:"sync_concurrency,omitempty"`
+	IgnoredArgs           Optional[[]string]        `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string        `json:"did_you_mean,omitempty"`
+	Mirrored              *bool                     `json:"mirrored,omitempty"`
+	Degraded              *[]string                 `json:"degraded,omitempty"`
+	Coverage              Optional[Coverage]        `json:"coverage,omitempty"`
+	Applied               *[]Applied                `json:"applied,omitempty"`
+	Truncated             *bool                     `json:"truncated,omitempty"`
+	Cut                   Optional[Cut]             `json:"cut,omitempty"`
+	NamespacesUnreadCount Optional[int64]           `json:"namespaces_unread_count,omitempty"`
+	SetChanged            Optional[bool]            `json:"set_changed,omitempty"`
+	Sources               *[]OrgSourceRow           `json:"sources,omitempty"`
+	Live                  *[]OrgLiveRow             `json:"live,omitempty"`
+	Next                  Optional[NextCall]        `json:"next,omitempty"`
+	Totals                Optional[OrgSourceTotals] `json:"totals,omitempty"`
+	SyncConcurrency       Optional[int64]           `json:"sync_concurrency,omitempty"`
 }
 
 // SourceNote is a model used by Loom operations.
