@@ -161,9 +161,11 @@ for is not listed.
 
 Under an audience ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)),
 a leg searched whole while the read lost a namespace to the audience is `partial` with
-`audience`, and a live leg is `skipped` with `audience`. The marker holds no count and no
-name, and the summary sentence names neither leg, so the answer says nothing of what the
-audience may not read; it is never `complete`. Every content read echoes the audience in
+`audience`. The live leg searches no connected account: it is `skipped` with `audience`,
+or `partial` with `audience` when the live sources' search operations of the namespaces
+read were searched. The marker holds no count and no name, and the summary sentence
+names neither leg, so the answer says nothing of what the audience may not read; it is
+never `complete`. Every content read echoes the audience in
 `audience`, left out when the request sent none: an answer without it was not narrowed.
 
 | `held_back` reason      | Hits held back because                             |

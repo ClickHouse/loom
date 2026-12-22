@@ -21,7 +21,7 @@ from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
 from server.auth.reader_identity import reader_subject
 from server.core.ch import set_quota_key
-from server.core.ch_params import chunks, none_of
+from server.core.ch_params import chunks, none_of, one_of
 from server.core.naming import NOT_RESERVED_PG, is_reserved_name, not_reserved_sql, present
 from server.core.principals import COLLECTION_PREFIX
 from server.core.read_envelope import principal_set_digest
@@ -469,8 +469,9 @@ def _not_reserved_sql(column: str) -> str:
     return f" AND {not_reserved_sql(column)}"
 
 
-def _audience_sql(column: str) -> str:
-    return f" AND {column} IN {{aud_ns:Array(String)}}"
+def _audience_sql(column: str, allowed: Sequence[str]) -> tuple[str, dict[str, list[str]]]:
+    term, bound = one_of(column, allowed, "aud_ns")
+    return f" AND {term}", bound
 
 
 def _hidden_sql(column: str, hidden: Sequence[str]) -> tuple[str, dict[str, list[str]]]:
@@ -520,6 +521,8 @@ class OrgScopeFilter:
     namespaces a member's scope lists, exactly those its filter admits, None for a
     scope that admits the org but for its exclusions. ``hidden`` are the namespaces an
     org-wide scope leaves out by name, the list its ``ns_hidden`` parameters bind.
+    ``audience`` are the namespaces the request's narrowed audience reads, the list an
+    org-wide scope's ``aud_ns`` parameters bind; None under no audience.
     """
 
     accessible: bool
@@ -527,6 +530,7 @@ class OrgScopeFilter:
     params: dict[str, list[str]]
     names: tuple[str, ...] | None = None
     hidden: tuple[str, ...] = ()
+    audience: tuple[str, ...] | None = None
 
     def pg_terms(self, bind: Callable[[Any], str]) -> list[str]:
         """The same scope as Postgres terms over `namespace`, for a read of rows Postgres
@@ -554,9 +558,9 @@ class OrgScopeFilter:
             if self.hidden:
                 where += _hidden_sql("namespace", self.hidden)[0]
                 terms.append(f"NOT (namespace = ANY({bind(list(self.hidden))}::text[]))")
-            if "aud_ns" in self.params:
-                where += _audience_sql("namespace")
-                terms.append(f"namespace = ANY({bind(self.params['aud_ns'])}::text[])")
+            if self.audience is not None:
+                where += _audience_sql("namespace", self.audience)[0]
+                terms.append(f"namespace = ANY({bind(list(self.audience))}::text[])")
         if where != self.where:
             raise ValueError("pg_terms: the org scope's filter holds a term it does not render")
         return terms
@@ -776,14 +780,16 @@ async def _for_audience(org: str, scope: OrgScopeFilter, column: str) -> OrgScop
     if not scope.accessible or bound is None or not bound.narrowed:
         return scope
     allowed = sorted(await reach.audience_namespaces(org, bound.audience))
+    reach.note_unlisted()
     if not allowed:
         return OrgScopeFilter(accessible=False, where="", params={})
-    reach.note_unlisted()
+    term, params = _audience_sql(column, allowed)
     return OrgScopeFilter(
         accessible=True,
-        where=scope.where + _audience_sql(column),
-        params={**scope.params, "aud_ns": allowed},
+        where=scope.where + term,
+        params={**scope.params, **params},
         hidden=scope.hidden,
+        audience=tuple(allowed),
     )
 
 

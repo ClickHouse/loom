@@ -333,47 +333,47 @@ def bound(reach: Reach) -> Iterator[None]:
     or `withheld` (a namespace was cut)."""
     from server.observability.metrics import record_read_audience
 
-    state = _Bound(reach)
-    token = _BOUND.set(state)
+    held = _Bound(reach)
+    token = _BOUND.set(held)
     try:
         yield
     except BaseException:
-        if reach.narrowed and (state.withheld or state.unlisted):
+        if reach.narrowed and (held.withheld or held.unlisted):
             record_read_audience("withheld")
         raise
     else:
         if reach.narrowed:
-            record_read_audience("withheld" if state.withheld or state.unlisted else "served")
+            record_read_audience("withheld" if held.withheld or held.unlisted else "served")
     finally:
         _BOUND.reset(token)
 
 
 def current() -> Reach | None:
     """The bound request's reach; None outside a bound request."""
-    state = _BOUND.get()
-    return state.reach if state is not None else None
+    held = _BOUND.get()
+    return held.reach if held is not None else None
 
 
 def narrowed() -> bool:
     """Whether the bound request's audience narrows what it reads."""
-    state = _BOUND.get()
-    return state is not None and state.reach.narrowed
+    held = _BOUND.get()
+    return held is not None and held.reach.narrowed
 
 
 async def audience_namespaces(org: str, audience: Audience) -> frozenset[str]:
     """Every namespace `audience` reads in `org` (the module's table), each inheriting
     branch of a repository it reads included. Read once per bound request; a read that
     fails raises, and the request refuses."""
-    state = _BOUND.get()
-    if state is None or state.reach.org != org or state.reach.audience != audience:
+    held = _BOUND.get()
+    if held is None or held.reach.org != org or held.reach.audience != audience:
         return await _namespaces(org, audience)
-    if state.namespaces is None:
+    if held.namespaces is None:
         read = asyncio.ensure_future(_namespaces(org, audience))
         # The read runs on when every awaiter is cancelled, as a sibling task may still
         # await it; its failure is retrieved here, so the loop never logs it unretrieved.
         read.add_done_callback(lambda done: done.cancelled() or done.exception())
-        state.namespaces = read
-    return await asyncio.shield(state.namespaces)
+        held.namespaces = read
+    return await asyncio.shield(held.namespaces)
 
 
 async def audience_role(org: str, namespace: str, audience: Audience) -> Role | None:
@@ -451,29 +451,29 @@ async def _person_reach(org: str, handle: str) -> set[str]:
 
 def note_withheld(namespace: str) -> None:
     """Note a namespace the caller reads and the audience cut."""
-    state = _BOUND.get()
-    if state is not None:
-        state.withheld.add(namespace)
+    held = _BOUND.get()
+    if held is not None:
+        held.withheld.add(namespace)
 
 
 def note_unlisted() -> None:
     """Note that a read's scope cut namespaces the audience does not read without
     naming them (an org-wide read's inclusion term)."""
-    state = _BOUND.get()
-    if state is not None:
-        state.unlisted = True
+    held = _BOUND.get()
+    if held is not None:
+        held.unlisted = True
 
 
 def withheld_namespaces() -> frozenset[str]:
     """The namespaces the bound request's audience cut, each one the caller reads."""
-    state = _BOUND.get()
-    return frozenset(state.withheld) if state is not None else frozenset()
+    held = _BOUND.get()
+    return frozenset(held.withheld) if held is not None else frozenset()
 
 
 def audience_cut() -> bool:
     """Whether the bound request's audience cut anything it would have read."""
-    state = _BOUND.get()
-    return state is not None and bool(state.withheld or state.unlisted)
+    held = _BOUND.get()
+    return held is not None and bool(held.withheld or held.unlisted)
 
 
 async def state() -> Literal["pending", "enforced"]:

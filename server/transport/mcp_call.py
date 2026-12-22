@@ -448,19 +448,18 @@ async def _call_tool(
     schema_profile: str | None = None,
 ) -> dict[str, Any]:
     """One MCP `tools/call`, in phases (each below this function, in order):
-    resolve the tool → session-content admission → bind the caller's identity →
-    stamp the session run's id → argument refusal + validation → the audience →
-    authorization → the
-    org's slot for a call whose token names no org → admission (traffic class,
+    resolve the tool → session-content admission → bind the caller's identity → stamp
+    the session run's id → argument refusal + validation → the audience → authorization
+    → the org's slot for a call whose token names no org → admission (traffic class,
     namespace rate tier, audit row and registration, read scope, policy) → the session
-    run begins → a decision takes the caller's claimed run in its place → stamp
-    admitted trace identity → idempotency replay (as `gates.idempotency_check` admits) →
-    capture consent (so a replay skips its lookup) → the handler → success telemetry →
-    the response. The early rate charge and an org token's in-flight slot come before
-    all of these (`mcp._charged_call`). Every phase that can end the call returns its
-    response and this function returns it at once, so no gate runs after a refusal.
-    After the handler nothing refuses: `gates.handled` writes the restricted-access
-    audit row of the namespace the handler's own check admitted the caller on."""
+    run begins → a decision takes the caller's claimed run in its place → stamp admitted
+    trace identity → idempotency replay (as `gates.idempotency_check` admits) → capture
+    consent (so a replay skips its lookup) → the handler → success telemetry → the
+    response. The early rate charge and an org token's in-flight slot come before all of
+    these (`mcp._charged_call`). Every phase that can end the call returns its response
+    and this function returns it at once, so no gate runs after a refusal. After the
+    handler nothing refuses: `gates.handled` writes the restricted-access audit row of
+    the namespace the handler's own check admitted the caller on."""
     name, arguments = params.get("name"), params.get("arguments") or {}
 
     if not name or not isinstance(name, str):

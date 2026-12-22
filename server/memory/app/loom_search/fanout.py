@@ -953,9 +953,10 @@ class _LiveSection:
     with neither to search is skipped, for the connected sources' reason. The section's
     leg is searched when every source's leg was, partly searched when some were, and
     otherwise reads as its first source's leg; a source whose leg failed, missed its
-    deadline or lost its hits in the publication check cuts only its own hits. Each leg
-    carries its wait for a rate limit or a breaker, and the section's leg the longest of
-    them."""
+    deadline or lost its hits in the publication check cuts only its own hits. Under an
+    audience that narrows the request no connected source is searched, so a section leg
+    searched whole reads partly searched for the audience. Each leg carries its wait for
+    a rate limit or a breaker, and the section's leg the longest of them."""
 
     name = "live"
 
@@ -985,8 +986,14 @@ class _LiveSection:
         return SectionResult(
             self.name,
             value,
-            LegCoverage(
-                leg=self.name, state=state, reason=reason, retry_after_s=max(waits, default=None)
+            audience_marked(
+                LegCoverage(
+                    leg=self.name,
+                    state=state,
+                    reason=reason,
+                    retry_after_s=max(waits, default=None),
+                ),
+                skipped == "audience",
             ),
             withheld={"unplaceable": sum(r.withheld.get("unplaceable", 0) for r in legs)},
             legs=[
@@ -1006,10 +1013,12 @@ class _LiveSection:
     async def _connected(
         self, plan: SearchPlan, namespaces: Sequence[str], bodies: bool
     ) -> tuple[list[LiveSearchHit], tuple[LegResult, ...], str | None]:
-        """The hits and legs of the asker's connected sources, and the reason the section
-        is skipped for when it searched none and no search operation has a leg:
-        `not_permitted` when the request cannot carry the search, `not_configured` when the
-        caller has no connected source there; None when they were searched."""
+        """The hits and legs of the asker's connected sources, and the reason none was
+        searched, which the section is skipped for when no search operation has a leg:
+        `audience` under an audience that narrows the request, whether or not the caller
+        has a connected source there, `not_permitted` when the request cannot carry the
+        search otherwise, `not_configured` when the caller has no connected source there;
+        None when they were searched."""
         # Under a source filter only the selected sources are asked.
         found = await live_search.search(
             plan.org,

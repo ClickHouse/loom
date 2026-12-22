@@ -240,10 +240,9 @@ PACK_KEEP: tuple[str, ...] = ("rendered", "truncated", "use_guidance", "audience
 
 
 def lean_pack(payload: Any) -> Any:
-    """The MCP shape of a context.pack: the rendered bundle once, the
-    citations of its blocks (deduplicated, in pack order), guidance for
-    rendered items, `truncated` and the `audience` echo when set, and the memory search's
-    abstain / retrieval_risk
+    """The MCP shape of a context.pack: the rendered bundle once, the citations of its
+    blocks (deduplicated, in pack order), guidance for rendered items, `truncated` and
+    the `audience` echo when set, and the memory search's abstain / retrieval_risk
     verdict, which the decisions entry carries alone when every hit is a decision.
     """
     if not isinstance(payload, dict) or "rendered" not in payload:
