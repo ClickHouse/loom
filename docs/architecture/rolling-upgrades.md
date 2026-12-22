@@ -14715,7 +14715,7 @@ in ClickHouse as before.
      (`table_copied:audit_keys`) carries a ClickHouse-only deployment's rows across. A
      rollback to N-1 first moves every value back under `LOOM_JWT_SECRET` on N's build
      ([upgrades](../operations/upgrades.md)). The release after N opens and seals stored
-     values under the sealing roots alone (rule 657). The mixed-version gate does not
+     values under the sealing roots alone (rule 658). The mixed-version gate does not
      check this rule.
 
 654. **The assistant searches a namespace with documents through `loom_search`** (no
@@ -14928,7 +14928,7 @@ in ClickHouse as before.
      dashboard ignores them. `tests/unit/test_knowledge_source_github.py` checks the
      gate; the mixed-version gate does not check this rule.
 
-657. **Stored values open only under the sealing root** (no migration): N opens a stored
+658. **Stored values open only under the sealing root** (no migration): N opens a stored
      credential, signing key or audit key under `LOOM_SEALING_SECRET` (or the root the key
      manager unwraps from `LOOM_SEALING_KMS_KEY`) and `LOOM_SEALING_SECRET_PREVIOUS` alone,
      and seals under the sealing root alone. N and N-1 both seal and open the handles a
@@ -15112,7 +15112,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   build holding it as `LOOM_SEALING_SECRET_PREVIOUS` alone opens a value sealed under it.
   Each is a process of its build with its server's environment that refreshes the
   sealing root as that build's servers do, the base build reading from ClickHouse whether
-  the fleet seals under it (`sealed_values_across`, rule 657);
+  the fleet seals under it (`sealed_values_across`, rule 658);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and
