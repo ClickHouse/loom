@@ -159,6 +159,14 @@ def test_a_report_that_names_no_value_for_the_field_arm_is_refused(
         gate(*pair, arm_field=arm)
 
 
+def test_two_reports_that_name_no_value_in_different_ways_are_refused() -> None:
+    """Fails when a `rerank` left out and one sent empty count as two arms: both runs
+    rank with the deployment's reranker on `search.query`, though the values differ."""
+    pair = [_report(_scores(300, 0.5), params=p) for p in ({}, {"rerank": ""})]
+    with pytest.raises(SystemExit, match="^baseline and treatment: no rerank value"):
+        gate(*pair, arm_field="rerank")
+
+
 @pytest.mark.parametrize(
     ("arm", "one", "other"),
     [
