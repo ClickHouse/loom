@@ -1182,15 +1182,16 @@ test("a replay whose put-back writes a short count writes every line whole, and 
   }));
 
 /** Make the next read of a file by descriptor, which is how every spool read goes, fail with EIO. */
-const failNextRead = (t) =>
-  t.mock.method(
-    fs,
-    "readFileSync",
-    () => {
-      throw Object.assign(new Error("input/output error"), { code: "EIO" });
-    },
-    { times: 1 },
-  );
+const failNextRead = (t) => {
+  const real = fs.readFileSync;
+  let failed = false;
+  t.mock.method(fs, "readFileSync", (...args) => {
+    // The line scan before a trim reads latin1: the read that fails is the next one of the lines.
+    if (failed || args[1] === "latin1") return real(...args);
+    failed = true;
+    throw Object.assign(new Error("input/output error"), { code: "EIO" });
+  });
+};
 
 test("a replay that cannot read its claim, or a stale one, leaves it for the next pass", (t) =>
   inTmp(async ({ tmp }) => {
@@ -1457,6 +1458,7 @@ test(
       assert.equal(appendWrite(write({ key: "new", ts_ms: now }), { tmp, now }), false);
       t.mock.restoreAll();
       assert.deepEqual(named(tmp, SPOOL_RE), []);
+      assert.equal(spoolBacklog({ tmp, now }).drops.evicted, 1, "the write that was lost is counted");
     }),
 );
 
@@ -1510,3 +1512,124 @@ test(
       assert.deepEqual(keys(tmp), ["old", "new"]);
     }),
 );
+
+test(
+  "a temporary name that stays linked to the spool is swept once stale, and the spool works again",
+  { skip: process.platform === "win32" },
+  () =>
+    inTmp(async ({ tmp }) => {
+      const now = Date.now();
+      seed(tmp, [{ key: "old", ts_ms: now - 1000 }]);
+      // A write-back stopped between its link into place and the removal of its temporary name.
+      const part = `${spoolFile(tmp)}.4242.a1b2c3.tmp`;
+      fs.linkSync(spoolFile(tmp), part);
+      assert.equal(fs.statSync(part).nlink, 2);
+      assert.equal(sweepExpiredSpools({ tmp, now }), 0);
+      assert.ok(fs.existsSync(part), "a young temporary name may still be unlinked by its writer");
+      sweepExpiredSpools({ tmp, now: now + 2 * 60 * 1000 });
+      assert.ok(!fs.existsSync(part));
+      assert.equal(fs.statSync(spoolFile(tmp)).nlink, 1);
+      assert.equal(appendWrite(write({ key: "new", ts_ms: now }), { tmp, now }), true);
+      const s = server();
+      const out = await replayWrites({ tmp, now, post: s.post, isOff: () => false });
+      assert.deepEqual(
+        s.calls.map((c) => c.key),
+        ["old", "new"],
+      );
+      assert.equal(out.sent, 2);
+    }),
+);
+
+test("an append whose trim fails keeps its line and reports it written", (t) =>
+  inTmp(({ tmp }) => {
+    const now = Date.now();
+    seed(
+      tmp,
+      Array.from({ length: MAX_EVENTS }, (_, i) => ({ key: `k-${i}`, ts_ms: now - 5000 + i })),
+    );
+    const spool = spoolFile(tmp);
+    const realLink = fs.linkSync;
+    // The spool is over its cap, so the append trims it; publishing the trimmed copy fails.
+    t.mock.method(fs, "linkSync", (from, to) => {
+      if (to === spool) throw Object.assign(new Error("input/output error"), { code: "EIO" });
+      return realLink(from, to);
+    });
+    assert.equal(appendWrite(write({ key: "new", ts_ms: now }), { tmp, now }), true);
+    t.mock.restoreAll();
+    assert.ok(claimKeys(tmp).includes("new"), "the line is in the claim the trim left");
+    assert.equal(spoolBacklog({ tmp, now }).drops.evicted, 0);
+  }));
+
+test("a key appended twice counts as one write waiting", () =>
+  inTmp(({ tmp }) => {
+    const now = Date.now();
+    seed(tmp, [
+      { key: "dup", ts_ms: now - 3000 },
+      { key: "other", ts_ms: now - 2000 },
+      { key: "dup", ts_ms: now - 1000 },
+    ]);
+    const b = spoolBacklog({ tmp, now });
+    assert.equal(b.events, 2);
+    assert.equal(b.oldestMs, now - 3000);
+  }));
+
+for (const [what, next] of [
+  ["append", ({ tmp, now }) => assert.equal(appendWrite(write({ key: "new", ts_ms: now }), { tmp, now }), true)],
+  ["replay", () => {}],
+]) {
+  test(
+    `a write-back whose temporary name could not be removed does not wedge the spool for the next ${what}`,
+    { skip: process.platform === "win32" },
+    (t) =>
+      inTmp(async ({ tmp }) => {
+        const now = Date.now();
+        seed(tmp, [
+          { key: "stale", ts_ms: now - 25 * HOUR },
+          { key: "old", ts_ms: now - 1000 },
+        ]);
+        const real = fs.unlinkSync;
+        let failed = 0;
+        // The removal of the linked temporary name fails once, as a scanner holding the file makes it.
+        t.mock.method(fs, "unlinkSync", (file) => {
+          if (String(file).endsWith(".tmp") && !failed) {
+            failed += 1;
+            throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+          }
+          return real(file);
+        });
+        // The day-old line makes this append trim, which writes the rest back through a temporary name.
+        assert.equal(appendWrite(write({ key: "mid", ts_ms: now }), { tmp, now }), true);
+        t.mock.restoreAll();
+        assert.equal(failed, 1);
+        assert.equal(fs.statSync(spoolFile(tmp)).nlink, 2);
+        next({ tmp, now });
+        const s = server();
+        await replayWrites({ tmp, now, post: s.post, isOff: () => false });
+        assert.deepEqual(
+          s.calls.map((c) => c.key),
+          what === "append" ? ["old", "mid", "new"] : ["old", "mid"],
+        );
+        assert.deepEqual(named(tmp, /\.tmp$/), []);
+      }),
+  );
+}
+
+test("of two writes that fail in reverse order, only the expired one leaves at a sweep or the next append", () =>
+  inTmp(({ tmp }) => {
+    const sent = Date.now();
+    // Each is appended when its request fails, with the time it was sent: the later send failed first.
+    const appendBoth = () => {
+      appendWrite(write({ key: "later", ts_ms: sent - 1000 }), { tmp, now: sent });
+      appendWrite(write({ key: "earlier", ts_ms: sent - 3000 }), { tmp, now: sent });
+      assert.deepEqual(keys(tmp), ["later", "earlier"]);
+    };
+    const now = sent + MAX_AGE_MS - 2000;
+    appendBoth();
+    sweepExpiredSpools({ tmp, now });
+    assert.deepEqual(keys(tmp), ["later"]);
+    assert.equal(spoolBacklog({ tmp, now }).drops.expired, 1);
+    fs.rmSync(spoolFile(tmp));
+    appendBoth();
+    assert.equal(appendWrite(write({ key: "next", ts_ms: now }), { tmp, now }), true);
+    assert.deepEqual(keys(tmp), ["later", "next"]);
+  }));

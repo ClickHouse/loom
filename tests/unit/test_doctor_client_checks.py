@@ -1593,7 +1593,10 @@ def _spool_line(age_s: float, **fields: Any) -> str:
 def _spool(
     tmp: Path, *ages: float, name: str = "loom-write-spool-0123456789ab.writes.jsonl"
 ) -> None:
-    (tmp / name).write_text("".join(_spool_line(a) for a in ages))
+    # One key a line: a key held twice is one write.
+    (tmp / name).write_text(
+        "".join(_spool_line(a, key=f"{SPOOL_KEY}-{name}-{i}") for i, a in enumerate(ages))
+    )
 
 
 def _drops(tmp: Path, age_s: float = 60, **counts: int) -> None:
@@ -1631,6 +1634,23 @@ def test_write_spool_check_counts_writes_waiting_under_an_hour(tmp_path: Path) -
     _spool(tmp_path, 30, 60)
     two = dc.write_spool_check(tmp_path, NOW)[2]
     assert "if the token that wrote them is still the one in use" in two
+
+
+def test_write_spool_check_counts_a_key_held_twice_once(tmp_path: Path) -> None:
+    """A re-append after a claim moved the file leaves one write on two lines, or in the
+    spool and in a claim; the oldest line still sets the age."""
+    spool = tmp_path / "loom-write-spool-0123456789ab.writes.jsonl"
+    spool.write_text(_spool_line(120) + _spool_line(30) + _spool_line(60, key="other"))
+    (tmp_path / "loom-write-spool-claim-ba9876543210.writes.jsonl").write_text(_spool_line(30))
+    detail = dc.write_spool_check(tmp_path, NOW)[2]
+    assert detail.startswith("2 writes waiting for the server (oldest 2 min)")
+
+
+def test_write_spool_check_counts_a_line_whose_key_is_not_text(tmp_path: Path) -> None:
+    _spool(tmp_path, 60)
+    spool = tmp_path / "loom-write-spool-ba9876543210.writes.jsonl"
+    spool.write_text(_spool_line(30, key={"not": "text"}))
+    assert dc.write_spool_check(tmp_path, NOW)[2].startswith("2 writes waiting")
 
 
 def test_write_spool_check_warns_when_the_oldest_waits_over_an_hour(tmp_path: Path) -> None:

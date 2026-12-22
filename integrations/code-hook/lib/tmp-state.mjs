@@ -42,22 +42,36 @@ export function writeSessionState(kind, sessionId, value, opts = {}) {
   return writeJsonFile(sessionStatePath(kind, sessionId, opts), value);
 }
 
+// Opens of a path whose file has a second link, or was removed after the open.
+const OPEN_TRIES = 4;
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
 /** The text of `file`. Throws when the path is a symlink, not a regular file, a
- *  hard link, or owned by another user, like writePrivateFile: a planted file is
- *  not our state. */
+ *  hard link that stays, or owned by another user, like writePrivateFile: a
+ *  planted file is not our state. A second link, which may be a writer's
+ *  temporary name (lib/write-spool.mjs mergeBack), is looked at again a few
+ *  times before it throws ELINKED. */
 export function readPrivateFile(file) {
   const c = fs.constants;
-  const fd = fs.openSync(file, c.O_RDONLY | (c.O_NOFOLLOW ?? 0) | (c.O_NONBLOCK ?? 0));
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) throw new Error(`${file} is not a regular file`);
-    if (st.nlink !== 1) throw Object.assign(new Error(`${file} has other hard links`), { code: "ELINKED" });
-    if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
-      throw new Error(`${file} belongs to another user`);
+  for (let tries = 1; ; tries += 1) {
+    const fd = fs.openSync(file, c.O_RDONLY | (c.O_NOFOLLOW ?? 0) | (c.O_NONBLOCK ?? 0));
+    try {
+      const st = fs.fstatSync(fd);
+      if (!st.isFile()) throw new Error(`${file} is not a regular file`);
+      if (st.nlink !== 1) {
+        if (tries < OPEN_TRIES) {
+          pause(10);
+          continue;
+        }
+        throw Object.assign(new Error(`${file} has other hard links`), { code: "ELINKED" });
+      }
+      if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+        throw new Error(`${file} belongs to another user`);
+      }
+      return fs.readFileSync(fd, "utf8");
+    } finally {
+      fs.closeSync(fd);
     }
-    return fs.readFileSync(fd, "utf8");
-  } finally {
-    fs.closeSync(fd);
   }
 }
 
@@ -106,7 +120,7 @@ export function writePrivateFile(file, text, { append = false } = {}) {
   // FIFO fails the open instead of hanging the hook.
   const flags = c.O_WRONLY | c.O_CREAT | (append ? c.O_APPEND : 0) | (c.O_NOFOLLOW ?? 0) | (c.O_NONBLOCK ?? 0);
   let why = "EREMOVED";
-  for (let tries = 0; tries < 4; tries += 1) {
+  for (let tries = 1; tries <= OPEN_TRIES; tries += 1) {
     const fd = fs.openSync(file, flags, 0o600);
     try {
       const st = fs.fstatSync(fd);
@@ -121,7 +135,7 @@ export function writePrivateFile(file, text, { append = false } = {}) {
       // moment (lib/write-spool.mjs mergeBack): look again, and refuse a link that stays.
       if (st.nlink !== 1) {
         why = "ELINKED";
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+        if (tries < OPEN_TRIES) pause(10);
         continue;
       }
       if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
@@ -162,6 +176,16 @@ export function fileLines(file) {
  *  {name, file, st}, from one listing: a link, a hard link or another user's
  *  file is left alone. */
 export function ownFiles(tmp, ...res) {
+  return listOwn(tmp, res, false);
+}
+
+/** ownFiles, with a file that has a second link kept: for a leftover whose
+ *  removal only drops one link (lib/write-spool.mjs SPOOL_TMP_RE). */
+export function ownFilesAnyLinks(tmp, ...res) {
+  return listOwn(tmp, res, true);
+}
+
+function listOwn(tmp, res, anyLinks) {
   const uid = typeof process.getuid === "function" ? process.getuid() : null;
   let names = [];
   try {
@@ -174,7 +198,9 @@ export function ownFiles(tmp, ...res) {
     const file = path.join(tmp, name);
     try {
       const st = fs.lstatSync(file);
-      return st.isFile() && st.nlink === 1 && (uid === null || st.uid === uid) ? [{ name, file, st }] : [];
+      return st.isFile() && (anyLinks || st.nlink === 1) && (uid === null || st.uid === uid)
+        ? [{ name, file, st }]
+        : [];
     } catch {
       return [];
     }

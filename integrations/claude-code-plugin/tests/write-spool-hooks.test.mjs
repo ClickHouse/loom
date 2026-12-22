@@ -447,6 +447,8 @@ test("cost.record_turns that times out keeps its 1.5 s bound and is spooled", as
 });
 
 const REPLAY_JOB_RE = /^loom-write-replay-\d+-\d+\.json$/;
+const claims = (box) =>
+  fs.readdirSync(box.tmp).filter((f) => /^loom-write-spool-claim-[0-9a-f]{12}\.writes\.jsonl$/.test(f));
 const replayers = (box) => fs.readdirSync(box.tmp).filter((f) => REPLAY_JOB_RE.test(f));
 /** Spool a write of the box's session for `url` as a failed send left it. */
 const spoolWrite = (box, url, fields = {}) =>
@@ -549,7 +551,12 @@ test("a 2xx after an outage starts a detached replayer: the earlier write arrive
         hookDone < replayed.answeredAt,
         `hook returned at +${hookDone - t0} ms, the replay answered at +${replayed.answeredAt - t0} ms`,
       );
-      assert.ok(await until(() => spoolFiles(box).length === 0 && replayers(box).length === 0, 10000));
+      assert.ok(
+        await until(
+          () => spoolFiles(box).length === 0 && replayers(box).length === 0 && claims(box).length === 0,
+          10000,
+        ),
+      );
       assert.equal(loom.seen.filter((x) => x.key === waiting.key).length, 1, "once, under its original key");
       assert.equal(loom.ofOp("observe.record").length, 2);
       assert.equal(replayed.headers["x-request-id"], waiting.headers["x-request-id"]);
@@ -590,7 +597,9 @@ test("session start starts the replayer and returns without waiting for it", asy
       hookDone < replayed.answeredAt,
       `session start returned at +${hookDone - t0} ms, the replay answered at +${replayed.answeredAt - t0} ms`,
     );
-    assert.ok(await until(() => spoolFiles(box).length === 0 && replayers(box).length === 0, 10000));
+    assert.ok(
+      await until(() => spoolFiles(box).length === 0 && replayers(box).length === 0 && claims(box).length === 0, 10000),
+    );
     assert.equal(loom.seen.filter((x) => x.key === "00000000-0000-4000-8000-000000000001").length, 1);
   } finally {
     await loom.close();
@@ -647,7 +656,13 @@ test("session start with the primer off still expires a day-old spool and replay
       await until(() => loom.seen.some((x) => x.key === "00000000-0000-4000-8000-000000000001"), 10000),
       "the replayer never posted",
     );
-    assert.ok(await until(() => spoolFiles(box).length === 0 && replayers(box).length === 0, 10000));
+    // The replayer holds its claim until its post is answered; a server closed before that makes it
+    // put the line back, writing into box.tmp while cleanup removes it.
+    const replayed = loom.seen.find((x) => x.key === "00000000-0000-4000-8000-000000000001");
+    assert.ok(await until(() => replayed.answeredAt > 0, 10000));
+    assert.ok(
+      await until(() => spoolFiles(box).length === 0 && replayers(box).length === 0 && claims(box).length === 0, 10000),
+    );
     assert.equal(spoolBacklog({ tmp: box.tmp }).drops.expired, 1);
     assert.equal(loom.seen.filter((x) => x.key === "00000000-0000-4000-8000-0000000000aa").length, 0);
   } finally {

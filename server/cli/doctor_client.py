@@ -2047,7 +2047,7 @@ def write_spool_check(tmp: Path, now: float) -> Check:
     name = "client:write-spool"
     now_ms = now * 1000
     max_ms = WRITE_SPOOL_MAX_AGE_S * 1000
-    waiting = 0
+    seen: set[str] = set()
     oldest = now_ms
     for path in _own_files(tmp, _SPOOL_RE):
         try:
@@ -2067,7 +2067,9 @@ def write_spool_check(tmp: Path, now: float) -> Check:
                 continue
             if isinstance(ts, bool) or not isinstance(ts, int | float) or now_ms - ts > max_ms:
                 continue
-            waiting += 1
+            # A key appended twice (a re-append after a claim moved the file) is one write.
+            # As text: a malformed line may hold an object there, which a set refuses.
+            seen.add(str((line.get("srv"), line.get("tid"), line.get("key"))))
             oldest = min(oldest, ts)
     dropped = dict.fromkeys(_DROP_REASONS, 0)
     for path in _own_files(tmp, _DROPS_RE):
@@ -2087,6 +2089,7 @@ def write_spool_check(tmp: Path, now: float) -> Check:
             if isinstance(n, int) and not isinstance(n, bool) and n > 0:
                 dropped[key] += n
     lost = sum(dropped.values())
+    waiting = len(seen)
     age = max(0.0, (now_ms - oldest) / 1000)
     wait = (
         f"{waiting} write{'' if waiting == 1 else 's'} waiting for the server (oldest {_age(age)})"

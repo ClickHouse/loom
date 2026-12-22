@@ -20,6 +20,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { writeDurable } from "./durable-state.mjs";
@@ -31,6 +32,7 @@ import {
   claimFile,
   fileLines,
   ownFiles,
+  ownFilesAnyLinks,
   readJsonFile,
   readPrivateFile,
   removeFile,
@@ -80,9 +82,6 @@ const NETWORK_CODES = new Set([
 ]);
 // A full spool is trimmed to this share of each cap, so one rewrite serves many appends.
 const TRIM_TO = 0.9;
-// No line appendWrite writes is shorter, so a spool under MAX_EVENTS of these
-// bytes cannot hold too many lines.
-const MIN_LINE_BYTES = 100;
 // The server keeps the answer of a key for 24 h from its store, which is after the
 // write was sent: a replay a minute short of MAX_AGE_MS is still a replay.
 const REPLAY_MAX_AGE_MS = MAX_AGE_MS - 60 * 1000;
@@ -122,12 +121,31 @@ function parsed(raw) {
   }
 }
 
+/** `use()`, the refusal of `file` for a second name answered by removing our
+ *  temporary names of it and trying once more: a write-back (mergeBack) whose
+ *  own removal failed left one, and every read and append would refuse the file.
+ *  Safe at any age, as it is the removal that write-back still owes. */
+function unlinked(file, use) {
+  try {
+    return use();
+  } catch (e) {
+    if (e?.code !== "ELINKED") throw e;
+    const at = fs.lstatSync(file);
+    for (const t of ownFilesAnyLinks(path.dirname(file), SPOOL_TMP_RE)) {
+      if (t.st.dev === at.dev && t.st.ino === at.ino) removeFile(t.file);
+    }
+    return use();
+  }
+}
+
 /** The lines of claim `file`: [] when it is gone, null when it cannot be read
  *  (an I/O error, not ours): the caller leaves the claim for a later pass, as an
  *  empty read would lose its lines. */
 function claimLines(file) {
   try {
-    return readPrivateFile(file).split("\n").filter(Boolean);
+    return unlinked(file, () => readPrivateFile(file))
+      .split("\n")
+      .filter(Boolean);
   } catch (e) {
     return e?.code === "ENOENT" ? [] : null;
   }
@@ -178,10 +196,12 @@ function endsMidLine(file) {
  *  under one Idempotency-Key, which the server stores once. A fragment an
  *  earlier failed append left gets a newline first, so it stays one unparseable
  *  line (settle skips it) and does not swallow this write. Throws when every
- *  try finds the file moved: the caller keeps what it holds. */
+ *  try finds the file moved or linked: the line may not have been kept, and
+ *  appendWrite counts the write as dropped. */
 function appendLines(file, text) {
   for (let tries = 0; tries < 4; tries += 1) {
-    const written = writePrivateFile(file, endsMidLine(file) ? `\n${text}` : text, { append: true });
+    const chunk = endsMidLine(file) ? `\n${text}` : text;
+    const written = unlinked(file, () => writePrivateFile(file, chunk, { append: true }));
     try {
       const at = fs.statSync(file);
       if (at.dev === written.dev && at.ino === written.ino) return;
@@ -225,43 +245,39 @@ function settle(lines, now, { events = MAX_EVENTS, bytes: maxBytes = MAX_BYTES }
   return { keep, expired, evicted };
 }
 
-/** The number of lines in `file`, from a native scan for newlines (no JSON). */
-function countLines(file) {
-  let n = 0;
-  const buf = fs.readFileSync(file);
-  for (let at = buf.indexOf(10); at !== -1; at = buf.indexOf(10, at + 1)) n += 1;
-  return n;
-}
-
-/** The ts_ms of the first line of `file`, usually its oldest, from its first
- *  64 bytes and no JSON parse; Infinity when they hold none. */
-function firstTs(file) {
+/** The number of lines in `file` and the oldest ts_ms one starts with
+ *  (Infinity for none), from one read and no JSON parse. Every line is looked
+ *  at: a failed send is appended when it fails, with the time it was sent, so a
+ *  later line can be the older one. */
+function scanLines(file) {
   const fd = fs.openSync(file, "r");
   try {
-    const buf = Buffer.alloc(64);
-    const n = fs.readSync(fd, buf, 0, buf.length, 0);
-    const ts = /^\{"v":1,"ts_ms":(\d+),/.exec(buf.toString("utf8", 0, n));
-    return ts ? Number(ts[1]) : Infinity;
+    // latin1: one character a byte, and only the ASCII start of each line is matched.
+    const text = fs.readFileSync(fd, "latin1");
+    let count = 0;
+    for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) count += 1;
+    let oldest = Infinity;
+    for (const [, ts] of text.matchAll(/^\{"v":1,"ts_ms":(\d+),/gm)) oldest = Math.min(oldest, Number(ts));
+    return { count, oldest };
   } finally {
     fs.closeSync(fd);
   }
 }
 
-/** Whether the first line of `file` is older than MAX_AGE_MS; false when it
- *  cannot be read. */
-function firstLineOld(file, now) {
+/** Whether a line of `file` is older than MAX_AGE_MS; false when it cannot be
+ *  read. */
+function holdsOldLine(file, now) {
   try {
-    return now - firstTs(file) > MAX_AGE_MS;
+    return now - scanLines(file).oldest > MAX_AGE_MS;
   } catch {
     return false;
   }
 }
 
 /** Enforce the caps on the spool of one server and token. A spool within
- *  them costs a stat, a 64-byte read and, once the file could hold more than
- *  MAX_EVENTS lines, a read of the whole file (at most MAX_BYTES) to count its
- *  newlines, with no JSON parse. Only a spool past MAX_EVENTS lines or
- *  MAX_BYTES, or whose first line is a day old, is parsed. It is claimed by
+ *  them costs a stat and a read of the file (scanLines, at most MAX_BYTES),
+ *  with no JSON parse. Only a spool past MAX_EVENTS lines or MAX_BYTES, or
+ *  holding a line a day old, is parsed. It is claimed by
  *  rename and put back cut to TRIM_TO of both caps, oldest lines first, so a
  *  line another process appends meanwhile lands in a new file, kept, and a
  *  full spool is rewritten once in many appends. */
@@ -270,8 +286,9 @@ function trim(srv, tid, { tmp, now }) {
   let full;
   try {
     const { size } = fs.statSync(file);
-    full = size > MAX_BYTES || (size >= MAX_EVENTS * MIN_LINE_BYTES && countLines(file) > MAX_EVENTS);
-    if (!full && now - firstTs(file) <= MAX_AGE_MS) return;
+    const { count, oldest } = scanLines(file);
+    full = size > MAX_BYTES || count > MAX_EVENTS;
+    if (!full && now - oldest <= MAX_AGE_MS) return;
   } catch {
     return; // claimed since the append, even between the stat and a read: its claimer settles the lines
   }
@@ -292,9 +309,9 @@ function trim(srv, tid, { tmp, now }) {
 
 /** Write `lines` (parsed, taken from a spool or a claim, so possibly older
  *  than what was appended since) back into the spool at `file`, oldest first,
- *  as one temporary file linked into place: a reader never sees half of it, a
- *  failure leaves the spool as it was, and trim's and the sweep's first-line
- *  age check stays right. What was appended meanwhile is claimed and merged in.
+ *  as one temporary file linked into place: a reader never sees half of it, and
+ *  a failure leaves the spool as it was. What was appended meanwhile is claimed
+ *  and merged in.
  *  A writer whose append lands in a claim, or in a file claimed since, is
  *  appended again by appendLines (its dev and ino check); one that creates a
  *  fresh spool before the link makes the link fail (EEXIST), and that spool is
@@ -345,6 +362,15 @@ function restore(lines, { tmp, now }) {
   for (const { srv, tid } of ids.values()) trim(srv, tid, { tmp, now });
 }
 
+/** Count a write the spool could not keep as an `evicted` drop; never throws. */
+function countLost(srv, tid, { tmp, now }) {
+  try {
+    addDrops(srv, tid, { evicted: 1 }, { tmp, now });
+  } catch {
+    /* the count is only for the doctor */
+  }
+}
+
 /**
  * Keep one write for a later replay: `line` is {srv, tid, op, key,
  * session_id, headers, body, ts_ms} (ts_ms, when the request was sent, defaults
@@ -377,12 +403,21 @@ export function appendWrite(line, { tmp = os.tmpdir(), now = Date.now(), bearer 
     });
     if (bearer && raw.includes(bearer)) return false;
     if (Buffer.byteLength(raw) + 1 > MAX_BYTES) {
-      addDrops(line.srv, line.tid, { evicted: 1 }, { tmp, now });
+      countLost(line.srv, line.tid, { tmp, now });
       return false;
     }
     const { srv, tid } = line;
-    appendLines(spoolPath(srv, tid, tmp), `${raw}\n`);
-    trim(srv, tid, { tmp, now });
+    try {
+      appendLines(spoolPath(srv, tid, tmp), `${raw}\n`);
+    } catch {
+      countLost(srv, tid, { tmp, now });
+      return false;
+    }
+    try {
+      trim(srv, tid, { tmp, now });
+    } catch {
+      /* the line is kept; a trim that failed leaves its claim for a later pass */
+    }
     return true;
   } catch {
     return false; // an unwritable tmp or an unresolvable server: the write is lost, as before
@@ -391,20 +426,25 @@ export function appendWrite(line, { tmp = os.tmpdir(), now = Date.now(), bearer 
 
 /** What waits and what was dropped, over this user's spool and claim files
  *  of every server and token: `events` and `bytes` of the lines not older
- *  than MAX_AGE_MS, `oldestMs` the ts_ms of the oldest (0 for none), `drops`
+ *  than MAX_AGE_MS (a key kept twice counts once), `oldestMs` the ts_ms of the oldest (0 for none), `drops`
  *  the counts by reason, each forgotten MAX_AGE_MS after the last drop of that
  *  reason (sweepExpiredSpools removes the file once all are). It only reads, and the hooks do not
  *  call it: it is the read the tests check the spool through (`loom doctor`
  *  reads the files itself). Never throws. */
 export function spoolBacklog({ tmp = os.tmpdir(), now = Date.now() } = {}) {
   const out = { events: 0, bytes: 0, oldestMs: 0, drops: Object.fromEntries(DROP_KEYS.map((k) => [k, 0])) };
+  const seen = new Set();
   try {
     for (const { file } of ownFiles(tmp, SPOOL_RE, CLAIM_RE)) {
       for (const l of fileLines(file).map(parsed)) {
         if (!l || now - l.ts > MAX_AGE_MS) continue;
+        out.oldestMs = out.oldestMs ? Math.min(out.oldestMs, l.ts) : l.ts;
+        // A key appended twice (appendLines after a claim moved the file) is one write.
+        const id = `${l.line.srv}|${l.line.tid}|${l.line.key}`;
+        if (seen.has(id)) continue;
+        seen.add(id);
         out.events += 1;
         out.bytes += l.bytes;
-        out.oldestMs = out.oldestMs ? Math.min(out.oldestMs, l.ts) : l.ts;
       }
     }
     for (const { file } of ownFiles(tmp, DROPS_RE)) {
@@ -646,12 +686,12 @@ export function startReplay({
  * only the claim is removed, so a line appended meanwhile is never lost. A drop
  * count file whose every reason's `ts` (its mtime when none is readable) is
  * older than MAX_AGE_MS is removed, as spoolBacklog forgets it, and so is a
- * temporary file of a drop count or of a write-back a minute old. A claim younger than CLAIM_STALE_MS (by ctime) is left to its
- * owner, as replayWrites leaves it. A file written within that time is taken
- * too when its first line is older (a spool of another token mixes ages): its old
- * lines are counted and its fresh ones stay. One directory listing and a stat
- * each, a 64-byte read of each file's first line, and a full read only of a file
- * that is taken or a drop count file.
+ * temporary file of a drop count or of a write-back a minute old. A claim
+ * younger than CLAIM_STALE_MS (by ctime) is left to its owner, as replayWrites
+ * leaves it. A file written within that time is taken too when a line of it is
+ * older (a spool of another token mixes ages): its old lines are counted and
+ * its fresh ones stay. One directory listing, a stat each and a read of each
+ * spool and claim file.
  * Returns how many old spool files it took; never throws.
  */
 export function sweepExpiredSpools({ tmp = os.tmpdir(), now = Date.now() } = {}) {
@@ -663,14 +703,16 @@ export function sweepExpiredSpools({ tmp = os.tmpdir(), now = Date.now() } = {})
       const ts = Math.max(0, ...DROP_KEYS.map((k) => dropOf(d[k]).ts));
       if ((ts > 0 ? ts : st.mtimeMs) <= now - MAX_AGE_MS) removeFile(file);
     }
-    for (const { file, st } of ownFiles(tmp, SPOOL_TMP_RE)) {
+    // A write-back stopped after its link left the temporary name sharing the spool's file, which
+    // refuses every append and read until a name goes: unlinking the temporary one is safe.
+    for (const { file, st } of ownFilesAnyLinks(tmp, SPOOL_TMP_RE)) {
       if (now - st.mtimeMs >= TMP_STALE_MS) removeFile(file);
     }
     for (const { name, file, st } of ownFiles(tmp, SPOOL_RE, CLAIM_RE)) {
       // A young claim (ctime, the rename's) is a live replayer's or trim's: taking it counts its lines twice.
       if (CLAIM_RE.test(name) && now - st.ctimeMs < CLAIM_STALE_MS) continue;
-      // Lines are oldest first: a file written today holds a day-old line when its first one is.
-      if (now - st.mtimeMs <= MAX_AGE_MS && !firstLineOld(file, now)) continue;
+      // A file written today can still hold a line a day old.
+      if (now - st.mtimeMs <= MAX_AGE_MS && !holdsOldLine(file, now)) continue;
       const taken = claimOf(file, tmp);
       if (!taken) continue;
       const read = claimLines(taken);

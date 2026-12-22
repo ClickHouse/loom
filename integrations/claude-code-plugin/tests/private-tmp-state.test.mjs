@@ -75,6 +75,40 @@ test("a planted hard link is not read as state", { skip: !posix }, () => {
   assert.deepEqual(readJsonFile(path.join(dir, "loom-x.json")), {});
 });
 
+test("a read that finds a second link looks again, and reads once the other name is gone", { skip: !posix }, (t) => {
+  const dir = tmp();
+  const file = path.join(dir, "loom-x.json");
+  const extra = path.join(dir, "extra-name");
+  fs.writeFileSync(file, '{"a":1}');
+  fs.linkSync(file, extra);
+  const real = fs.openSync;
+  let opens = 0;
+  // The other name goes away before the second open, as a put-back unlinks its temporary file.
+  t.mock.method(fs, "openSync", (...args) => {
+    if (args[0] === file) {
+      opens += 1;
+      if (opens === 2) fs.unlinkSync(extra);
+    }
+    return real(...args);
+  });
+  assert.equal(readPrivateFile(file), '{"a":1}');
+  assert.equal(opens, 2);
+});
+
+test("a second link that stays is waited on between tries, never after the last", { skip: !posix }, (t) => {
+  const dir = tmp();
+  const file = path.join(dir, "loom-x.json");
+  fs.writeFileSync(file, "x");
+  fs.linkSync(file, path.join(dir, "extra-name"));
+  const waits = t.mock.method(Atomics, "wait", () => "ok");
+  assert.throws(() => readPrivateFile(file), { code: "ELINKED" });
+  assert.equal(waits.mock.callCount(), 3);
+  waits.mock.resetCalls();
+  assert.throws(() => writePrivateFile(file, "y"), { code: "ELINKED" });
+  assert.equal(waits.mock.callCount(), 3);
+  assert.equal(fs.readFileSync(file, "utf8"), "x");
+});
+
 test("a rewrite replaces the whole file", { skip: !posix }, () => {
   const file = path.join(tmp(), "loom-x.json");
   assert.ok(writeJsonFile(file, { long: "a".repeat(100) }));
