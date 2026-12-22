@@ -458,6 +458,38 @@ def census_guard(strict_guard: None, monkeypatch: pytest.MonkeyPatch) -> Callabl
 
 
 @pytest.fixture
+def pooled_guard(
+    census_guard: Callable[[Any], None], monkeypatch: pytest.MonkeyPatch
+) -> Callable[[Any], Any]:
+    """The helper it returns makes a stand-in for pooled Postgres hand each statement to
+    the governance guard first, as the pool's query logger does, and answers the stand-in:
+    a function that takes the statement first, or an object, whose `fetch`, `fetchrow`,
+    `fetchval` and `execute` it wraps. A stand-in for a dedicated connection takes no
+    helper: the guard is not shown that connection's statements. It takes the strict guard
+    over the census with it: without the census the guard reads no Postgres table."""
+    import inspect
+
+    from server.core import governance_journal
+
+    def shown(send: Callable[..., Any]) -> Callable[..., Any]:
+        async def statement(sql: str, *args: Any, **kw: Any) -> Any:
+            governance_journal.observe_pg(sql)
+            return await send(sql, *args, **kw)
+
+        return statement
+
+    def observed(stand_in: Any) -> Any:
+        if inspect.isroutine(stand_in):
+            return shown(stand_in)
+        for name in ("fetch", "fetchrow", "fetchval", "execute"):
+            if hasattr(stand_in, name):
+                monkeypatch.setattr(stand_in, name, shown(getattr(stand_in, name)))
+        return stand_in
+
+    return observed
+
+
+@pytest.fixture
 def journal_path(monkeypatch: pytest.MonkeyPatch) -> Callable[[], str]:
     """A function answering the path of the innermost `governance_journal.not_journalled`
     block its caller runs inside ('' outside one): what a fake of a delete call records
@@ -2499,13 +2531,16 @@ def _model_call_holds_left_empty() -> Iterator[None]:
     A job that met a held identity (`server.workers.holds`) leaves that work out of
     its next selections, and the gateway holds an identity's job calls
     (`server.llm.gateway`): either, kept, would make a later test's selection or call
-    depend on what an earlier test refused.
+    depend on what an earlier test refused. A dependency outage a pass confirmed
+    (`dependency_holds`) would hold a later test's pass, and its backoff would double.
     """
     yield
+    from server.knowledge.app import dependency_holds
     from server.llm import gateway
     from server.workers import holds
 
     holds._reset_for_tests()
+    dependency_holds._reset_for_tests()
     gateway._held.clear()
     from server.llm import customer
 

@@ -20,6 +20,7 @@ import pytest
 from server.core import background, instances, request_work
 from server.core.diagnostics import private_work
 from server.core.read_envelope import ReplyBudget, bind_budget
+from server.knowledge.domain.catalog_card import CardType
 from server.memory.app import after_write, read_batch, served_reads
 from server.memory.app import read_receipts as rr
 from server.memory.domain.read_receipts import (
@@ -604,7 +605,7 @@ def test_a_receipt_made_under_private_work_names_the_reader_the_request_named(
                 await op(SimpleNamespace(org="o", namespace="n"))  # its input names no reader
             await after_write.drain()
             at_once = len(stored) - before
-            rr.flush_deferred({})
+            await rr.flush_deferred({})
         await after_write.drain()
         return at_once
 
@@ -746,7 +747,7 @@ def test_a_continued_call_with_no_budget_records_only_the_items_its_page_serves(
                 measure=HTTP_MEASURE,
                 resume_at=ResumeAt(4),
             )
-            rr.flush_deferred(page.payload, dropped=page.dropped, kept=page.kept)
+            await rr.flush_deferred(page.payload, dropped=page.dropped, kept=page.kept)
         await after_write.drain()
 
     asyncio.run(_go())
@@ -1445,7 +1446,7 @@ def _collect(batches: list[list[dict[str, Any]]]) -> Any:
 def test_past_the_queue_bound_an_answers_rows_are_dropped_and_counted(
     monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
 ) -> None:
-    monkeypatch.setattr(read_batch, "_MAX_QUEUED_ROWS", 1)
+    monkeypatch.setattr(read_batch, "MAX_QUEUED_ROWS", 1)
 
     def two() -> None:
         rr.note_memory("n", "a", version=1, sha256=SHA)
@@ -1607,7 +1608,7 @@ def test_each_kind_of_loss_is_logged_at_most_once_a_minute_with_its_total(
         rr.note_memory("n", "b", version=2, sha256=SHA)
 
     monkeypatch.setattr(rr.RECEIPTS, "insert", _down)
-    monkeypatch.setattr(read_batch, "_MAX_QUEUED_ROWS", 1)
+    monkeypatch.setattr(read_batch, "MAX_QUEUED_ROWS", 1)
     fits, too_many = _op(_note_k), _op(two)
 
     def lose() -> None:
@@ -2894,25 +2895,25 @@ def test_the_match_and_the_receipt_name_one_subject(monkeypatch: pytest.MonkeyPa
 # ------------------------------------------------------------------- catalogue card reads
 
 
-def _card_get(name: str, namespace: str = "n", **over: Any) -> Any:
-    """A receipted `knowledge.get` of the card `name` of `namespace`, of which the reader
-    is shown `chat` alone, not yet awaited: the address of any other is read as a
-    document's, and no document is stored there."""
+def _card_get(name: str, namespace: str = "n", card_type: CardType = "source", **over: Any) -> Any:
+    """A receipted `knowledge.get` of the card `name` of `namespace` at its address of
+    `card_type`, of which the reader is shown `chat` alone, of each type, not yet awaited:
+    the address of any other is read as a document's, and no document is stored there."""
     from server.knowledge.api.models_knowledge import KnowledgeGetInput
     from server.knowledge.app.read_receipts import receipted_knowledge_get
     from server.knowledge.domain.catalog_card import card_uri
 
-    uri = card_uri(namespace, name)
+    uri = card_uri(namespace, name, card_type)
     return receipted_knowledge_get(
         KnowledgeGetInput(org="o", namespace=namespace, source_uri=uri, **over)
     )
 
 
-def _get_card(name: str, namespace: str = "n", **over: Any) -> None:
+def _get_card(name: str, namespace: str = "n", card_type: CardType = "source", **over: Any) -> None:
     """`_card_get`, run with its receipts written."""
 
     async def _go() -> None:
-        await _card_get(name, namespace, **over)
+        await _card_get(name, namespace, card_type, **over)
         await after_write.drain()
 
     asyncio.run(_go())
@@ -2924,10 +2925,13 @@ def chat_card(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.knowledge.app import catalog, source_access
     from server.knowledge.store import documents
 
-    async def full_card(org: str, namespace: str, card: str) -> CatalogCard | None:
+    async def full_card(
+        org: str, namespace: str, card: str, card_type: CardType = "source"
+    ) -> CatalogCard | None:
         if card != "chat":
             return None
         return CatalogCard(
+            type=card_type,
             name="chat",
             namespace=namespace,
             kind="slack",
@@ -2953,6 +2957,14 @@ def test_a_card_knowledge_get_serves_leaves_a_receipt_and_one_it_does_not_none(
     for name in ("chat", "absent"):
         _get_card(name)
     assert _receipts(written) == [_receipt(CATALOG_CARD, "n", "source:chat", 0)]
+
+
+@pytest.mark.usefixtures("chat_card")
+def test_a_typed_cards_receipt_names_its_type(written: list[list[dict[str, Any]]]) -> None:
+    """Fails when a provider's card read at its typed address leaves its receipt under a
+    source's key, which the usage prior would count for a source of the same name."""
+    _get_card("chat", card_type="registration")
+    assert _receipts(written) == [_receipt(CATALOG_CARD, "n", "registration:chat", 0)]
 
 
 @pytest.mark.usefixtures("chat_card")
@@ -2987,9 +2999,9 @@ def test_a_card_read_of_a_mirror_leaves_its_receipt_in_the_private_store(
     _get_card("chat", MIRROR)
     full_card = catalog.full_card
 
-    async def mirrored(org: str, namespace: str, card: str) -> Any:
+    async def mirrored(org: str, namespace: str, card: str, card_type: CardType = "source") -> Any:
         assert request_work.mark_mirrored()
-        return await full_card(org, namespace, card)
+        return await full_card(org, namespace, card, card_type)
 
     monkeypatch.setattr(catalog, "full_card", mirrored)
 
@@ -3253,7 +3265,7 @@ def test_under_a_budget_an_item_the_cut_left_out_has_no_receipt(
         await op(_INPUT)
         await after_write.drain()
         assert written == [], "the receipts wait for the fitted reply"
-        rr.flush_deferred(
+        await rr.flush_deferred(
             {"results": [{"memory_key": "a"}], "truncated": True},
             dropped=[{"memory_key": "b"}, {"memory_key": "c"}],
         )
@@ -3269,7 +3281,7 @@ def test_a_reply_that_is_not_cut_keeps_every_receipt(
 
     async def go() -> None:
         await op(_INPUT)
-        rr.flush_deferred({"results": [{"memory_key": "a"}, {"memory_key": "b"}]})
+        await rr.flush_deferred({"results": [{"memory_key": "a"}, {"memory_key": "b"}]})
 
     _budgeted(go)
     assert sorted(_receipts(written)) == [
@@ -3324,7 +3336,7 @@ def test_a_passage_the_mcp_lean_shape_left_out_loses_its_receipt(
 
     async def go() -> None:
         await op(_INPUT)
-        rr.flush_deferred({"results": leaned[:1], "truncated": True}, dropped=leaned[1:])
+        await rr.flush_deferred({"results": leaned[:1], "truncated": True}, dropped=leaned[1:])
 
     _budgeted(go)
     assert _receipts(written) == [_receipt(DOCUMENT, "n", "doc://a", 2, "", 11, 3)]
@@ -3370,7 +3382,7 @@ def test_a_note_made_after_a_held_answer_is_not_the_answers(
     async def go() -> None:
         await op(_INPUT)
         await asyncio.gather(*late)
-        rr.flush_deferred({})
+        await rr.flush_deferred({})
 
     _budgeted(go)
     assert _receipts(written) == [_receipt(MEMORY, "n", "k", 3, SHA)]
@@ -3418,7 +3430,7 @@ def test_a_cut_list_page_receipts_the_rows_it_kept_by_position(
 
     async def go() -> None:
         await op(_INPUT)
-        rr.flush_deferred({"rows": wire[:1]}, dropped=wire[1:], kept={"rows": (0, 1, 3)})
+        await rr.flush_deferred({"rows": wire[:1]}, dropped=wire[1:], kept={"rows": (0, 1, 3)})
 
     _budgeted(go)
     assert _receipts(written) == [_receipt(LIST_ENTRY, "n", "doc://a", 3)]
@@ -3442,7 +3454,7 @@ def test_an_answer_that_cannot_be_cut_to_the_reply_records_nothing_and_does_not_
 
     async def go() -> None:
         await op(_INPUT)
-        rr.flush_deferred({"rows": [{"memory_key": "a"}]}, kept={"rows": (0, 1, 2)})
+        await rr.flush_deferred({"rows": [{"memory_key": "a"}]}, kept={"rows": (0, 1, 2)})
 
     _budgeted(go)
     assert written == []
@@ -3480,7 +3492,7 @@ def test_a_cut_search_receipts_the_memory_hits_its_reply_kept(
 
     async def go() -> None:
         await op(SearchInput(org="o", namespace="n", query="q"))
-        rr.flush_deferred(
+        await rr.flush_deferred(
             {"memory": {"results": [{"content_excerpt": "x"}]}},
             dropped=[{"content_excerpt": "x"}] * 2,
             kept={"memory.results": (0, 1, 3)},

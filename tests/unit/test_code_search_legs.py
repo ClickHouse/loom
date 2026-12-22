@@ -5,12 +5,16 @@ produced."""
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import Any
 from unittest.mock import patch
 
 from server.code.app import search as cs
 from server.code.app.index import corpus_stats
+from server.code.app.search import vector
+from server.core.errors import ModelEndpointInsecure
+from server.observability import degradations
 from server.settings import settings
 
 _UNIT = dict(
@@ -218,3 +222,22 @@ def test_a_failed_vector_leg_marks_the_answer_partial() -> None:
     assert res.retrieval_work["vector_leg_failed"] == 1
     assert res.epistemic == "partial"
     assert _search(_Repo(), _Embedder()).epistemic == ""
+
+
+def test_a_query_embedding_held_for_its_endpoint_drops_the_vector_leg(caplog) -> None:
+    """A query embedding held for its endpoint sent nothing, and the search answers from
+    its lexical leg, partial, as for a failed vector leg, with no log line of the leg's
+    own."""
+    error = ModelEndpointInsecure("A model endpoint is plain HTTP", hold_s=300.0)
+
+    class _Held(_Embedder):
+        async def embed(self, text: str) -> list[float]:
+            raise error
+
+    with degradations.unit(), caplog.at_level(logging.INFO, logger=vector.logger.name):
+        res = _search(_Repo(), _Held())
+        dropped = [n for n in degradations.current() if "vector" in n]
+    assert dropped == [f"code_index: vector_leg_dropped (MODEL_ENDPOINT_INSECURE: {error})"]
+    assert [u.unit_id for u in res.units] == ["a", "b"]
+    assert res.retrieval_work["vector_leg_failed"] == 1 and res.epistemic == "partial"
+    assert [r for r in caplog.records if r.name == vector.logger.name] == []

@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.core import pg, pg_registry
-from server.core.ch import decision_settings, query_tag, sequential_reads
+from server.core.ch import decision_settings, query_step_tag, query_tag, sequential_reads
 from server.core.ch_params import chunks, chunks_multi, pair_widths
 from server.core.repo_base import _CHClient, _default_client
 
@@ -270,6 +270,8 @@ async def _mutate(
 
 
 CONSENTS = "loom.delegation_consents"
+# The consent step's name, after its erasure's tag (`query_step_tag`), which keeps the
+# operation and the request id first for `insights.store.usage_measures`.
 CONSENTS_TAG = "erasure.delegation_consents"
 # The versions of each consent in `ids` below the newest version an erasure read of it,
 # which `newest` holds in the order of `ids`.
@@ -316,7 +318,7 @@ async def matched_consents(
     consent approved a moment ago must not be deleted unrevoked."""
     ch = ch or _default_client()
     where, params = _consent_scope(where, params)
-    with query_tag(CONSENTS_TAG), sequential_reads():
+    with query_step_tag(CONSENTS_TAG), sequential_reads():
         rows = await ch.query_all(
             f"SELECT bot_id, person_id, consent_id, version, ({unended}) AS unended,"
             f" ({where}) AS named "
@@ -382,7 +384,7 @@ async def _delete_consent_rows(match: str, params: dict[str, Any], ch: _CHClient
     from server.erasure.store.mutations import count_then_mutate
 
     where = "org = {org:String} AND " + match
-    with query_tag(CONSENTS_TAG):
+    with query_step_tag(CONSENTS_TAG):
         return await count_then_mutate(
             CONSENTS,
             count_where=where,

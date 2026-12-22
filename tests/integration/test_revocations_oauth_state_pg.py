@@ -314,7 +314,8 @@ async def test_the_oauth_state_copy_keeps_live_rows_and_drops_the_grants_partiti
         f"loom-{u}",
     )
     assert (row["org"], row["expires_at"]) == ("", 0)
-    assert await store.refresh_grant(f"rid-{u}") == grant
+    # Read back whole, its IdP token opened: the reader marks one that does not open.
+    assert await store.refresh_grant(f"rid-{u}") == {**grant, "upstream_lost": False}
     assert await store.refresh_grant(f"rid-old-{u}") is None
     assert await oauth_store.session_families(grant["subject"]) == {
         f"fam-{u}": pytest.approx(int(time.time()), abs=120)

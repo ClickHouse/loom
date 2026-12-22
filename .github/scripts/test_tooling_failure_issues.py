@@ -59,14 +59,16 @@ def fake_api(
         assert path.startswith("actions/workflows/") and "/runs?" in path
         params = parse_qs(urlsplit(path).query)
         assert params["branch"] == ["main"] and params["status"] == ["completed"]
-        # Newest first, one page, as the API answers.
+        # Newest first, with one-based pages.
         rows = [
             row
             for row in runs
             if row["event"] == params["event"][0] and row["status"] == params["status"][0]
         ]
         rows.sort(key=lambda row: row["created_at"], reverse=True)
-        return {"workflow_runs": rows[: int(params["per_page"][0])]}
+        size = int(params["per_page"][0])
+        offset = (int(params.get("page", ["1"])[0]) - 1) * size
+        return {"workflow_runs": rows[offset : offset + size]}
 
     return Mock(side_effect=request)
 
@@ -255,6 +257,18 @@ class ToolingIssuesTests(unittest.TestCase):
         runs = [run(2), run(3, conclusion="cancelled")]
         findings = collect_failures(fake_api(runs), ["external-links.yml"])
         self.assertEqual(findings["external-links"].source_id, 2)
+
+    def test_sweep_reads_past_full_pages_of_cancelled_pushes(self) -> None:
+        runs = [run(1), *(run(2, conclusion="cancelled") for _ in range(250))]
+        api = fake_api(runs, jobs={1: [{"name": "pytest unit part 1", "conclusion": "failure"}]})
+        findings = collect_failures(api, ["ci.yml"])
+        self.assertEqual(findings["python-unit"].source_id, 1)
+        self.assertEqual(sum("/jobs?" in c.args[0] for c in api.call_args_list), 1)
+
+    def test_newer_schedule_supersedes_failure_behind_cancelled_pushes(self) -> None:
+        runs = [run(1), *(run(2, conclusion="cancelled") for _ in range(50))]
+        runs.append(run(3, event="schedule", conclusion="success"))
+        self.assertFalse(collect_failures(fake_api(runs), ["scorecard.yml"]))
 
     def test_a_full_page_with_no_finished_run_fails_the_sweep(self) -> None:
         runs = [run(n, conclusion="cancelled") for n in range(1, 51)]

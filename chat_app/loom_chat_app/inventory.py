@@ -3,6 +3,8 @@
 An entry names when it is posted, who sees it, a template of one node per item and an
 example value for each var. `render` fills an entry into a document, has the adapter
 render it, and seals the adapter's payload: the one way to build what an adapter posts.
+`preview` shows the payload an adapter would post for an entry, with no credential and
+no network call.
 """
 
 from __future__ import annotations
@@ -12,11 +14,12 @@ import string
 from collections.abc import Callable, Iterator, Mapping
 from importlib import resources
 from types import MappingProxyType
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
+from loom_chat_app import adapters
 from loom_chat_app.adapters.base import Adapter
 from loom_chat_app.renderer import ir
 from loom_chat_app.renderer.ir import _SEAL
@@ -30,8 +33,18 @@ _NODES: Final[Mapping[str, Callable[[str], ir.Node]]] = {
 }
 
 
+# The answer's `{omitted}` when the platform could not take the whole answer.
+OMITTED: Final = "The rest of this answer was left out."
+
+
 class InventoryError(Exception):
     """An entry or var the inventory lacks, or a messages file it refuses."""
+
+
+def help_text(pointer: str) -> str:
+    """A `{help}` var: where to get help, after a note the person cannot act on alone;
+    "" when the config names no place."""
+    return f" For help: {pointer}." if pointer else ""
 
 
 def _vars(template: str) -> Iterator[str]:
@@ -98,11 +111,16 @@ def ids() -> frozenset[str]:
     return frozenset(load())
 
 
-def document(entry_id: str, vars: Mapping[str, str]) -> ir.Document:
-    """The entry with `vars` filled in."""
+def _entry(entry_id: str) -> Entry:
     entry = load().get(entry_id)
     if entry is None:
         raise InventoryError(f"no message entry {entry_id}")
+    return entry
+
+
+def document(entry_id: str, vars: Mapping[str, str]) -> ir.Document:
+    """The entry with `vars` filled in."""
+    entry = _entry(entry_id)
     if missing := entry.example.keys() - vars.keys():
         raise InventoryError(f"entry {entry_id} needs {', '.join(sorted(missing))}")
     nodes = tuple(
@@ -120,3 +138,15 @@ def render(adapter: Adapter, entry_id: str, vars: Mapping[str, str]) -> ir.Rende
     return ir.Rendered(
         doc.entry, doc.place, payload.body, payload.text, doc.vars, payload.omitted, _sealed=_SEAL
     )
+
+
+def preview(
+    adapter_name: str, entry_id: str, vars: Mapping[str, str] | None = None
+) -> dict[str, Any]:
+    """The payload the named adapter posts for the entry: its example's vars, with
+    `vars` in their place."""
+    example = _entry(entry_id).example
+    if unknown := (vars or {}).keys() - example.keys():
+        raise InventoryError(f"entry {entry_id} has no var {', '.join(sorted(unknown))}")
+    doc = document(entry_id, {**example, **(vars or {})})
+    return dict(adapters.renderer(adapter_name)(doc).body)

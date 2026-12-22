@@ -175,6 +175,8 @@ class RequestWork:
     # An assistant answer's ledger facts (`server.assistant.app.ledger_facts`): counts,
     # states and codes, never text, each flattened onto the row as `out_<key>`.
     answer_facts: dict[str, str] = field(default_factory=dict)
+    # What the handler adds to its call's audit row beyond its answer (`note_audit`).
+    audit_notes: dict[str, Any] = field(default_factory=dict, repr=False)
 
     def mark(self, name: str) -> float:
         now = time.perf_counter()
@@ -540,6 +542,21 @@ def live_legs() -> tuple[Any, ...]:
     """The live legs this request ran so far, in order; () outside a request."""
     bag = _current.get()
     return tuple(bag.live_legs) if bag is not None else ()
+
+
+def note_audit(**fields: Any) -> None:
+    """Keep `fields` for the call's audit row, which its op's `audit_subject` reads
+    (`audit_notes`): what the call did that its answer does not show the caller. Names and
+    flags only: `loom.audit_log` is not covered by erasure. Nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.audit_notes.update(fields)
+
+
+def audit_notes() -> dict[str, Any]:
+    """What `note_audit` kept for this call; empty outside a request."""
+    bag = _current.get()
+    return dict(bag.audit_notes) if bag is not None else {}
 
 
 def bound() -> bool:
