@@ -5,6 +5,10 @@ An unkeyed digest of a body that holds one lets whoever reads the digest test gu
 weak credential against it. So what is stored about a call is built from its arguments
 without those fields (`without_credentials`: the ledger's `args`), or hashed under a key
 only the deployment holds (`server.core.idempotency.request_hash`).
+
+`alias_keys` reads the keys of any field's alias: the census of an input's argument names
+(`server.operations.arguments.known_fields`) reads a field's keys through it as this
+module does.
 """
 
 from __future__ import annotations
@@ -19,12 +23,17 @@ from pydantic import AliasChoices, AliasPath, BaseModel, RootModel
 _MARK = "x-loom-credential"
 
 
-def _held(annotation: Any, maps: int = 0) -> Iterator[tuple[int, type[BaseModel]]]:
+def _held(
+    annotation: Any, maps: int = 0, roots: frozenset[type] = frozenset()
+) -> Iterator[tuple[int, type[BaseModel]]]:
     """Each model `annotation` holds: itself, or inside a list, tuple, set, Optional or
     union at any depth, with how many mappings it is a value of on the way. A root model
-    is sent as its root, so it is read as what its root holds."""
+    is sent as its root, so it is read as what its root holds, once: `roots` are the root
+    models being read, one of which can hold itself."""
     if isinstance(annotation, type) and issubclass(annotation, RootModel):
-        yield from _held(annotation.model_fields["root"].annotation, maps)
+        if annotation not in roots:
+            root = annotation.model_fields["root"].annotation
+            yield from _held(root, maps, roots | {annotation})
         return
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
         yield maps, annotation
@@ -33,7 +42,7 @@ def _held(annotation: Any, maps: int = 0) -> Iterator[tuple[int, type[BaseModel]
     if isinstance(origin, type) and issubclass(origin, Mapping):
         maps, inside = maps + 1, inside[1:]
     for one in inside:
-        yield from _held(one, maps)
+        yield from _held(one, maps, roots)
 
 
 def alias_keys(alias: Any) -> Iterator[str]:

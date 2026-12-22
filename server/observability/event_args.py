@@ -52,9 +52,6 @@ from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fie
 from server.operations.toolsets import ASSISTANT_FOUND_FIELD
 from server.settings.catalog import DOC_SETS_CEILING
 
-# `IDENTITY_KEYS` already live in dedicated columns on the row; never duplicated into the
-# map.
-
 # Copied verbatim (bounded). Names, not values — `pattern` is an
 # operator-authored regex, `path` a repo-relative file path, `name` a
 # schema or procedure name; none is conversation text.
@@ -719,14 +716,14 @@ _ANY_OP_KEYS = IDENTITY_KEYS | TRANSPORT_KEYS | {_RESTRICTED}
 
 
 def _read_of_any_op(key: Any, value: Any) -> bool:
-    """Whether `value` under `key` is one the server reads there whatever the op declares:
-    under the key of the mark, the mark as `redact_args` writes it; under an identity key
-    or a key the transports read, text, a number, a switch or nothing. Nothing reads an
-    object or a list there, which can be a whole call, credential and all: every input
-    model that declares such a key refuses one."""
+    """Whether `value` under `key`, one of `_ANY_OP_KEYS`, is one the server reads there
+    whatever the op declares: under the key of the mark, the mark as `redact_args` writes
+    it; under an identity key or a key the transports read, text, a number, a switch or
+    nothing. Nothing reads an object or a list there, which can be a whole call,
+    credential and all: every input model that declares such a key refuses one."""
     if key == _RESTRICTED:
         return type(value) is int and value == 1
-    return key in _ANY_OP_KEYS and (value is None or isinstance(value, (str, int, float)))
+    return value is None or isinstance(value, (str, int, float))
 
 
 def _declared(model: type[BaseModel]) -> frozenset[str]:
@@ -760,17 +757,12 @@ def read_args(raw: dict[Any, Any], model: type[BaseModel] | None) -> dict[Any, A
 
 
 def declared_args(raw: dict[Any, Any], model: type[BaseModel]) -> dict[Any, Any]:
-    """`raw` without every argument `model` does not declare, a key of `_ANY_OP_KEYS` kept,
-    declared or not, with a value the server reads there (`_read_of_any_op`). For a call
-    that holds another call (`policy.check`): what it sends under a name its model does
-    not declare, or as an object under a key of any op, can be that call, credential and
-    all, and no model reads it."""
+    """`raw` without every argument `model` does not declare but the keys of
+    `_ANY_OP_KEYS`, which `read_args` keeps or leaves out by their value. For a call that
+    holds another call (`policy.check`): what it sends under a name its model does not
+    declare can be that call, credential and all, and no model reads it."""
     known = _declared(model)
-    return {
-        key: value
-        for key, value in raw.items()
-        if (_read_of_any_op(key, value) if key in _ANY_OP_KEYS else key in known)
-    }
+    return {key: value for key, value in raw.items() if key in known or key in _ANY_OP_KEYS}
 
 
 def held_args(raw: dict[Any, Any], model: type[BaseModel]) -> dict[Any, Any]:
@@ -798,6 +790,7 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
     out: dict[str, str] = {}
     try:
         sent = read_args(raw, model)
+        # The identity keys are columns of the row, never part of the map.
         stripped = {k: v for k, v in sent.items() if k not in IDENTITY_KEYS}
         if stripped:
             out["_sha256"] = _digest(_canonical(stripped))

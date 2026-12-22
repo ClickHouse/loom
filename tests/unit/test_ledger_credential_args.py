@@ -161,9 +161,14 @@ def test_an_argument_that_is_no_credential_stays_in_the_map(
     not declare whose name marks no credential."""
     rest = {"org": "acme", "namespace": "team", "name": "db"}
     assert stored("live.source.add", {**rest, "consumer": "sdk"})["consumer"] == "sdk"
-    # A switch and a number under a key the transports read stay in the digest too.
+    # A switch, a number and nothing under a key the transports read stay in the digest too.
     plain = stored("live.source.add", rest)["_sha256"]
-    for key, value in (("explain", True), ("traffic_class", 7)):
+    for key, value in (
+        ("explain", True),
+        ("traffic_class", 7),
+        ("consumer", 1.5),
+        ("explain", None),
+    ):
         assert stored("live.source.add", {**rest, key: value})["_sha256"] != plain
     red, blue = (stored("knowledge.source.update", {**rest, "colour": c}) for c in ("red", "blue"))
     assert red["_sha256"] != blue["_sha256"]
@@ -360,15 +365,36 @@ def test_every_input_refuses_an_object_and_a_list_under_a_key_of_any_op_it_decla
     read = []
     for op in ALL_OPERATIONS:
         model = op.input_model
-        for key in sorted(event_args._ANY_OP_KEYS & set(model.model_fields) if model else ()):
+        declared = event_args._declared(model) if model else frozenset()
+        for key in sorted(event_args._ANY_OP_KEYS & declared):
             for value in ({"k": "v"}, ["v"]):
                 try:
                     model.model_validate({key: value})
                 except ValidationError as refused:
-                    if any(e["loc"][:1] == (key,) for e in refused.errors()):
+                    # At the key itself: an error below it is of a model or a list the
+                    # field reads there.
+                    if any(e["loc"] == (key,) for e in refused.errors()):
                         continue
                 read.append(f"{op.name}:{key}:{type(value).__name__}")
     assert not read
+
+
+class _Tree(RootModel[list["_Tree"]]):
+    """A root model whose root holds the model itself."""
+
+
+class _HoldsATree(BaseModel):
+    name: str
+    tree: _Tree
+    password: Annotated[str, Field(json_schema_extra=CREDENTIAL)] = ""
+
+
+def test_a_root_model_that_holds_itself_is_read_once() -> None:
+    """Fails when the walk of the models an input holds does not end on a root model that
+    holds itself: the row of a call of such an input would lose its arguments."""
+    body = {"name": "eng", "tree": [[], [[]]]}
+    short, longer = (project_args({**body, "password": s}, _HoldsATree) for s in (SHORT, LONG))
+    assert short == longer == project_args(body, _HoldsATree) and "_sha256" in short
 
 
 def test_the_mark_of_a_restricted_namespace_stays_in_the_map_as_the_server_writes_it() -> None:
@@ -497,6 +523,18 @@ def test_the_policy_gate_judges_a_call_by_the_map_without_its_credential() -> No
     ]
     assert judged[0] == judged[1] and "_sha256" in judged[0]
     assert judged[0] == project_args(rest, op.input_model)
+
+
+def test_the_row_of_a_call_stores_the_digest_the_policy_gate_judges_it_by(
+    stored: Callable[[str, dict[str, Any]], dict[str, str]],
+) -> None:
+    """Fails when the ledger row of a call that carries a credential stores another digest
+    than the one the gate judged the call by: a rule's `_sha256` leaf would compare the
+    call with no row of it."""
+    op_name, field, rest = _CALLS[0]
+    body = {**rest, field: LONG}
+    judged = policy_gate.context_for(OPERATIONS_BY_NAME[op_name], _IDENTITY, body).args
+    assert stored(op_name, body)["_sha256"] == judged["_sha256"]
 
 
 async def test_a_dry_run_compares_the_digest_the_gate_compares(
