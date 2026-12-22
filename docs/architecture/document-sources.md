@@ -4628,7 +4628,7 @@ statements and census keys against these, and its tests pin each one:
   than refused.
 - **A GitHub source waits for N everywhere.** `add` and `update` of a `github` source
   answer 503 `OVERLOADED` until every live process runs `345_github_source_gate.sql`
-  (`GITHUB_SOURCE_MIGRATION`, rule 656 of [rolling upgrades](rolling-upgrades.md)): an
+  (`GITHUB_SOURCE_MIGRATION`, rule 657 of [rolling upgrades](rolling-upgrades.md)): an
   older build lists a kind it does not know and would drop its items on an update.
 - **New Drive file kinds and comments wait for N everywhere.** An `add` or `update` that
   names `sheets`, `xlsx`, `md`, `txt`, `csv` or `html`, or sends `include_comments`,

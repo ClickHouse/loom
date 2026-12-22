@@ -14914,7 +14914,7 @@ in ClickHouse as before.
      `tests/unit/test_bisect_pages.py` check N's side; the mixed-version gate does not
      check this rule.
 
-656. **A GitHub source** (`345_github_source_gate.sql`, no statement;
+657. **A GitHub source** (`345_github_source_gate.sql`, no statement;
      `GITHUB_SOURCE_MIGRATION`). N-1 knows no `github` kind, no `repository` item and no
      `private_repositories_attested` option. N adds or updates a `github` source only once
      `machines.fleet_at` says every live process runs the gate migration (503
