@@ -46,8 +46,8 @@ class _StubCH:
         self.commands.append((sql, params or {}))
 
     async def query_all(self, sql, params=None):
-        if "toYYYYMM(ts) AS m" in sql:  # one month holds the receipts to mark
-            return [{"m": 202612}]
+        if "toStartOfHour(ts) AS h" in sql:  # one hour holds the receipts to mark
+            return [{"h": datetime(2026, 12, 1), "n": 1}]
         return [{"mutation_id": "m", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}]
 
 

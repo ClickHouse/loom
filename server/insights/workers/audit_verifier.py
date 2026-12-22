@@ -137,8 +137,9 @@ async def run_checkpoints(
     on theirs. A pass recounts the receipts of the newest `RECOUNT_MAX_RUNS` runs of
     windows. Each pass also advances the expiry coverage of both streams
     (`audit_markers.write_expired`) and drops the erased markers the receipt stream's
-    coverage has reached. The chain's gauges are set from the recount this leg made, and
-    stand between the passes that skip it."""
+    coverage has reached; either failing is a failure of the pass, after the recount and
+    the seal it leaves in place. The chain's gauges are set from the recount this leg
+    made, and stand between the passes that skip it."""
     from server.auth import machines
     from server.core import audit_keys
     from server.core.ch import get_client
@@ -190,7 +191,12 @@ async def run_checkpoints(
         now=now,
         **kw,
     )
-    expired = await audit_markers.write_expired(now, cfg.window_seconds, coverage, **kw)
+    try:
+        expired = await audit_markers.write_expired(now, cfg.window_seconds, coverage, **kw)
+    except Exception as e:  # noqa: BLE001 — the next pass advances the coverage; the recount stands
+        log.warning("audit chain: the expiry coverage was not advanced: %s", type(e).__name__)
+        pass_context.note_failure(e, "expiry marker write")
+        return
     if "receipts" in expired:
         try:
             await audit_markers.drop_covered_erased(expired["receipts"], **kw)

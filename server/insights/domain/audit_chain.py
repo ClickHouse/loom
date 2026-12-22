@@ -107,14 +107,17 @@ def _hash_sql() -> str:
 RECEIPT_HASH_SQL: Final = _hash_sql()
 # When the receipt stream starts: the time the ledger recorded this migration, NULL until it
 # is applied. The latest row, the one a merge of the ledger keeps should the file ever be
-# recorded twice. No window before it is receipt-sealed and no marker is written for it.
+# recorded twice. No window before it is receipt-sealed and no marker is written for it. A
+# baseline that replaces the file must make this read the baseline's row as well
+# (`tests/unit/test_schema_baseline.py` fails on one until then).
 RECEIPTS_FROM_SQL: Final = (
     "SELECT maxOrNull(applied_at) AS applied_at FROM loom._migrations "
     f"WHERE startsWith(filename, '{AUDIT_CHAIN_MIGRATION:03d}_')"
 )
-# not a setting: the record hashes one grouped statement holds in memory, some 290 bytes
-# each (about 555 MiB at the bound); a receipt window sealed past it is read one hash bucket
-# at a time
+# not a setting: the records one grouped statement holds in memory, 0.5 to 1 GiB at the
+# bound by thread count: a receipt window's record hashes, past which a window is read one
+# hash bucket at a time, and a run of audit windows' row hashes (`audit.window_stats_many`,
+# gathered whole for the digest), past which a window is recounted alone
 ONE_PASS_MAX: Final = 2_000_000
 # not a setting: the receipt runs (`runs`) one verifier pass recounts, the newest first, so
 # its recount reads a merged month once a run, 16 times for a run of one window sealed past

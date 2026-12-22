@@ -1827,29 +1827,34 @@ receipt removed, altered or moved across windows after its window closed is a br
   per receipt it removes into `loom.audit_removal_markers`, with the delete's own
   predicate and parameters (`server/erasure/store/removal_markers.py`). A step writes them
   between its count and its delete, only when the count finds a receipt, so a bounded
-  re-verify that finds none reads nothing more. The markers are one quorum insert per
-  month that holds such receipts, each under the delete's deadline class, so marking a
-  large scope is bounded by its largest month; the predicates compare lower-cased columns
-  with `IN`, so the marker's select uses the same `_lc` indexes as the delete. Each insert
-  goes without a deduplication token: a token names each block by its index, so a retry
-  after a cut attempt would drop as many of its own blocks, whatever rows they hold, while
-  without one the retry writes every marker again and the recount's distinct set absorbs
-  the duplicates. After each insert a read counts the month's receipts in the scope,
-  stamped before the month's first insert, whose hash no `erased` marker of that month
-  holds. It reads the tables, not the insert's rows written, which Loom Lite's engine does
-  not report, and only the markers of the scope's receipts, keyed by each hash's first 128
-  bits, so the sets it holds grow with the scope's month, not with what other erasures
-  marked that month. A receipt stamped later lies in a window no seal holds yet (a window
-  is sealed `audit_checkpoint_grace_seconds` after it closes), and the delete may take it
-  unmarked, so a reader still active cannot keep the step from finishing. The read is
-  sequentially consistent: on SharedMergeTree and a single server it sees the insert it
-  follows, while a self-hosted ReplicatedMergeTree replica may not have fetched the
-  markers yet ([read-your-writes](clickhouse.md#read-your-writes)). So a month's insert
-  and check run up to three times, a second and then two seconds apart. A later insert
-  writes only the receipts whose markers it does not find, so it marks a receipt an async
-  insert landed after the insert before it without writing the month's markers again, and
-  its check finds the markers on such a replica. A failed insert, a count above zero after the month's last run, or a
-  ledger that names no start for the receipt stream fails the step before the delete. Only
+  re-verify that finds none reads nothing more. A read counts the scope's receipts by
+  hour, and the markers are written a slice of consecutive hours at a time, each holding
+  at most 2,000,000 receipts (`MARK_SLICE_MAX`), an hour holding more a slice of its own:
+  the first slice starts at the receipt stream's start and the last runs to the time its
+  first insert begins. Each slice is one quorum insert and its check, each under the
+  delete's deadline class, so marking a large scope is bounded by its largest hour, and
+  each statement reads the scope's receipts of the months its slice touches; the
+  predicates compare lower-cased columns with `IN`, so the marker's select uses the same
+  `_lc` indexes as the delete. Each insert goes without a deduplication token: a token
+  names each block by its index, so a retry after a cut attempt would drop as many of its
+  own blocks, whatever rows they hold, while without one the retry writes every marker
+  again and the recount's distinct set absorbs the duplicates. After each insert a read
+  counts the slice's receipts in the scope whose hash no `erased` marker of the slice's
+  hours holds. It reads the tables, not the insert's rows written, which Loom Lite's
+  engine does not report, and only the markers of the scope's receipts, keyed by each
+  hash's first 128 bits, so the sets it holds grow with the slice, not with what other
+  erasures marked in its hours. A receipt stamped after the last slice lies in a window no
+  seal holds yet (a window is sealed `audit_checkpoint_grace_seconds` after it closes),
+  and the delete may take it unmarked, so a reader still active cannot keep the step from
+  finishing. The read is sequentially consistent: on SharedMergeTree and a single server
+  it sees the insert it follows, while a self-hosted ReplicatedMergeTree replica may not
+  have fetched the markers yet ([read-your-writes](clickhouse.md#read-your-writes)). So a
+  slice's insert and check run up to three times, a second and then two seconds apart. A
+  later insert writes only the receipts whose markers it does not find, so it marks a
+  receipt an async insert landed after the insert before it without writing the slice's
+  markers again, and its check finds the markers on such a replica. A failed insert, a
+  count above zero after the slice's last run, or a ledger that names no start for the
+  receipt stream fails the step before the delete. Only
   receipts from the receipt stream's start (migration 345's apply time, bound as a value)
   are marked. The verifier deletes a marker once the `expired` marker covers its window;
   its TTL, two days past the longest retention `retention_read_receipts_days` accepts, is

@@ -29,7 +29,7 @@ from tests.unit.clickhouse_local import KeptCH, ddl, migration
 T0 = datetime(2026, 12, 1, 10, 0, 0)
 H = 3600
 APPLIED = T0 - timedelta(minutes=30)  # the chain's migration was applied then
-MARKING = T0 + timedelta(hours=2)  # a month's first marker insert begins then
+MARKING = T0 + timedelta(hours=2)  # the last slice's first marker insert begins then
 
 needs_ch = pytest.mark.skipif(
     clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed"
@@ -38,8 +38,9 @@ needs_ch = pytest.mark.skipif(
 
 @pytest.fixture(autouse=True)
 def _no_wait_between_attempts(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No pause between a month's attempts, and the check bound after every receipt the
-    cases write but those a reader writes later (`_landing`), whatever the clock says."""
+    """No pause between a slice's attempts, and the last slice bound after every receipt
+    the cases write but those a reader writes later (`_landing`), whatever the clock
+    says."""
     monkeypatch.setattr(removal_markers, "MARK_RETRY_S", 0.0)
     monkeypatch.setattr(removal_markers, "_now", lambda: MARKING)
 
@@ -83,11 +84,12 @@ def test_every_receipt_delete_goes_through_the_marking_helper() -> None:
 
 class _Recorder:
     """Records each statement; the step's count finds `rows`, the ledger names the
-    receipt stream's start (`start`) and two months hold the scope's receipts. A marker
-    insert raises when `fail` is set, and the checks after the inserts find `unmarked`
-    receipts of their month with no marker in turn, the last count ever after, as a retry
-    whose first blocks were dropped as a cut attempt's would leave them; `dedup` holds
-    whether each insert was sent with a deduplication token."""
+    receipt stream's start (`start`) and two hours, `HOURS`, each hold as many of the
+    scope's receipts as one slice marks. A marker insert raises when `fail` is set, and the
+    checks after the inserts find `unmarked` receipts of their slice with no marker in
+    turn, the last count ever after, as a retry whose first blocks were dropped as a cut
+    attempt's would leave them; `dedup` holds whether each insert was sent with a
+    deduplication token, and `bounds` each insert's slice."""
 
     def __init__(
         self,
@@ -101,6 +103,7 @@ class _Recorder:
         self.commands: list[str] = []
         self.reads: list[str] = []
         self.dedup: list[bool] = []
+        self.bounds: list[tuple[datetime, datetime]] = []
 
     async def execute(self, sql: str, params: Any = None, **kw: Any) -> None:
         marker = "audit_removal_markers" in sql
@@ -109,6 +112,7 @@ class _Recorder:
         self.commands.append(" ".join(sql.split()))
         if marker:
             self.dedup.append(kw.get("dedup", True))
+            self.bounds.append((params["marker_from"], params["marker_to"]))
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
         self.reads.append(sql)
@@ -120,9 +124,12 @@ class _Recorder:
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> Any:
         self.reads.append(sql)
-        if "toYYYYMM(ts) AS m" in sql:
-            return [{"m": 202611}, {"m": 202612}]
+        if "toStartOfHour(ts) AS h" in sql:
+            return [{"h": h, "n": removal_markers.MARK_SLICE_MAX} for h in HOURS]
         return [{"mutation_id": "m", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}]
+
+
+HOURS = (T0 - timedelta(days=30), T0)
 
 
 def _inserts(ch: _Recorder) -> list[str]:
@@ -146,7 +153,7 @@ def test_an_unknown_stream_start_stops_the_delete() -> None:
 
 
 def test_a_receipt_left_unmarked_stops_the_delete() -> None:
-    """A month whose every check finds one of its receipts with no marker, as a retry
+    """A slice whose every check finds one of its receipts with no marker, as a retry
     whose first blocks were dropped as a cut attempt's would leave it, stops the step
     after its last attempt and before the delete: none of the receipts is removed."""
     ch = _Recorder(rows=3, unmarked=(1,))
@@ -157,14 +164,14 @@ def test_a_receipt_left_unmarked_stops_the_delete() -> None:
 
 
 def test_a_check_that_finds_the_markers_on_a_later_attempt_lets_the_delete_run() -> None:
-    """A check that misses the month's markers once, as a replica that had not fetched
+    """A check that misses the slice's markers once, as a replica that had not fetched
     their part would, writes those it found missing, finds them, and the step goes on to
     delete."""
     ch = _Recorder(unmarked=(2, 0))
     assert asyncio.run(ledger_steps.delete_read_receipts_by_namespace("acme", "team", ch=ch)) == 2
     first, again = ch.commands[:2]
     assert [first, again] == _inserts(ch)[:2] and len(_inserts(ch)) == 5
-    # the retry is the month's insert cut to the receipts no marker names
+    # the retry is the slice's insert cut to the receipts no marker names
     assert " NOT IN " not in first and again.startswith(f"{first} AND ") and " NOT IN " in again
     assert any(c.startswith("DELETE FROM loom.read_receipts ") for c in ch.commands)
 
@@ -177,12 +184,16 @@ def test_a_step_that_deletes_nothing_reads_no_receipt_to_mark() -> None:
     assert ch.commands == [] and not [r for r in ch.reads if "_migrations" in r]
 
 
-def test_the_markers_are_written_a_month_a_statement_before_the_delete() -> None:
+def test_the_markers_are_written_a_slice_a_statement_before_the_delete() -> None:
+    """Each hour holds as many receipts as a slice marks, so each is a slice: the first
+    from the stream's start, the last up to the time its first insert begins, every
+    receipt from the stream's start in one of them."""
     ch = _Recorder()
     asyncio.run(ledger_steps.delete_read_receipts_by_namespace("acme", "team", ch=ch))
     first = ch.commands[:2]
-    assert first == _inserts(ch)[:2] and len(_inserts(ch)) == 4  # two months, two tables
-    assert all("toYYYYMM(ts) = {marker_month:UInt32}" in c for c in first)
+    assert first == _inserts(ch)[:2] and len(_inserts(ch)) == 4  # two slices, two tables
+    assert all("ts >= {marker_from:DateTime} AND ts < {marker_to:DateTime}" in c for c in first)
+    assert ch.bounds[:2] == [(APPLIED, T0), (T0, MARKING)]
     assert ch.commands[2].startswith("DELETE FROM loom.read_receipts ")
     # no token: a retry selects every receipt again, and no block of it is dropped
     assert ch.dedup == [False] * 4
@@ -199,6 +210,18 @@ def test_an_org_deletion_marks_its_receipts_with_its_own_predicate() -> None:
             continue
         assert ch.commands[: len(markers)] == markers and len(markers) == 2
         assert f"FROM {table} WHERE (org IN {{orgs:Array(String)}} AND " in markers[0]
+
+
+def test_consecutive_hours_share_a_slice_up_to_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A slice takes the next hour while its receipts stay within the bound; an hour past
+    the bound is a slice of its own, so no slice but such an hour holds more."""
+    monkeypatch.setattr(removal_markers, "MARK_SLICE_MAX", 4)
+    hours = [{"h": T0 + timedelta(hours=i), "n": n} for i, n in enumerate((1, 3, 2, 9, 1, 1))]
+    starts = removal_markers._slice_starts(hours)
+    assert starts == [T0 + timedelta(hours=2), T0 + timedelta(hours=3), T0 + timedelta(hours=4)]
+    assert removal_markers._slice_starts(hours[:2]) == []
 
 
 # ----------------------------------------------------------------------
@@ -340,8 +363,8 @@ async def test_a_receipt_no_marker_names_stays_until_a_run_marks_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The check reads the receipts and the markers themselves: inserts that never write
-    one receipt's marker leave both receipts in place after the month's last attempt, and
-    the retries write no second marker of the other. The step run again writes the month's
+    one receipt's marker leave both receipts in place after the slice's last attempt, and
+    the retries write no second marker of the other. The step run again writes the slice's
     markers once more, a duplicate beside the one there, and deletes both."""
     ch = _kept(tmp_path)
     await ch.insert("loom.read_receipts", [_receipt(5), _receipt(6)])
@@ -353,7 +376,7 @@ async def test_a_receipt_no_marker_names_stays_until_a_run_marks_it(
         return await execute(sql, params, **kw)
 
     monkeypatch.setattr(ch, "execute", _all_but_one)
-    with pytest.raises(removal_markers.MarkersShort, match="in 202612: 1$"):
+    with pytest.raises(removal_markers.MarkersShort, match="from 2026-12-01 09:30: 1$"):
         await ledger_steps.delete_read_receipts_by_namespace("acme", "team", ch=ch)
     left = await ch.query_all("SELECT count() AS n FROM loom.read_receipts")
     assert left == [{"n": 2}] and len(await _markers(ch)) == 1
@@ -364,7 +387,7 @@ async def test_a_receipt_no_marker_names_stays_until_a_run_marks_it(
 
 
 def _landing(ch: KeptCH, minutes: int, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """A receipt of the scope stamped `minutes` past T0 lands just after the month's first
+    """A receipt of the scope stamped `minutes` past T0 lands just after the slice's first
     marker insert, which began at `MARKING`; the inserts the step sends."""
     execute = ch.execute
     sent: list[str] = []
@@ -383,10 +406,10 @@ def _landing(ch: KeptCH, minutes: int, monkeypatch: pytest.MonkeyPatch) -> list[
 
 @needs_ch
 @pytest.mark.asyncio
-async def test_a_receipt_stamped_after_the_months_first_insert_lets_the_step_finish(
+async def test_a_receipt_stamped_after_the_slices_first_insert_lets_the_step_finish(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A reader still active writes a receipt into the scope between the month's insert
+    """A reader still active writes a receipt into the scope between the slice's insert
     and its check: stamped after the insert began, it lies in a window no seal holds yet,
     so the check leaves it, and the step deletes every receipt after one attempt."""
     ch = _kept(tmp_path)
@@ -399,10 +422,10 @@ async def test_a_receipt_stamped_after_the_months_first_insert_lets_the_step_fin
 
 @needs_ch
 @pytest.mark.asyncio
-async def test_a_receipt_landing_after_the_months_insert_is_marked_by_the_next_attempt(
+async def test_a_receipt_landing_after_the_slices_insert_is_marked_by_the_next_attempt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A receipt stamped before the month's first insert that an async insert lands after
+    """A receipt stamped before the slice's first insert that an async insert lands after
     it is unmarked at the first check; the next attempt marks it alone, and the step
     deletes all three."""
     ch = _kept(tmp_path)
@@ -467,9 +490,14 @@ async def test_the_stream_starts_at_the_migrations_apply_time(tmp_path: Path) ->
 
 @needs_ch
 @pytest.mark.asyncio
-async def test_a_scope_over_months_is_marked_a_month_a_statement(tmp_path: Path) -> None:
-    """Each month's markers are one insert, with its own deadline, and together they name
-    every receipt the delete removes from the stream's start."""
+async def test_a_scope_is_marked_a_slice_a_statement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each slice's markers are one insert, with its own deadline, and together they name
+    every receipt the delete removes from the stream's start: under a bound of one
+    receipt, the scope's three hours over three months are three slices, the last hour's
+    two receipts one of them."""
+    monkeypatch.setattr(removal_markers, "MARK_SLICE_MAX", 1)
     ch = _kept(tmp_path, applied=datetime(2026, 10, 1))
     sent: list[str] = []
     execute = ch.execute

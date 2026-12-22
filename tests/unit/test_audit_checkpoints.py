@@ -109,6 +109,7 @@ class _CH:
         self.markers: list[dict[str, Any]] = []
         self.executed: list[str] = []
         self.execute_fails = False
+        self.marker_insert_fails = False
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None):
         params = params or {}
@@ -164,6 +165,8 @@ class _CH:
 
     async def insert(self, table: str, rows: list[dict[str, Any]], settings=None):
         if table == "loom.audit_removal_markers":
+            if self.marker_insert_fails:
+                raise TimeoutError()
             self.markers.extend(rows)
             return
         assert table == "loom.audit_checkpoints"
@@ -670,6 +673,32 @@ async def test_an_advance_of_the_receipt_coverage_drops_the_covered_erased_marke
         await run_checkpoints(_cfg(), res, ch=failed, now=now)
     assert res.windows_sealed == 48 and len(failed.checkpoints) == 48
     assert ctx.count == 1 and ctx.first() == ("erased marker drop", "TimeoutError", "")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_expiry_marker_write_still_returns_the_recount(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An expired marker insert that fails is a failure of the pass and drops no erased
+    marker, and the leg still returns, its recounts with it, so the pass merges them into
+    the row check's queue."""
+    from server.insights.workers.audit_verifier import AuditVerifierResult, run_checkpoints
+
+    monkeypatch.setattr("server.settings.settings.retention_read_receipts_days", 90)
+    monkeypatch.setattr("server.settings.settings.retention_audit_log_days", 0)
+    now = T0 + timedelta(days=89, hours=2, minutes=20)
+    ch = _CH([(T0 + timedelta(minutes=m), _hash(m)) for m in (1, 61)])
+    ch.markers.append(
+        {"stream": "receipts", "reason": "erased", "record_ts": T0 + timedelta(minutes=5)}
+    )
+    ch.marker_insert_fails = True
+    for _ in range(2):
+        res = AuditVerifierResult()
+        with pass_context.ensure_pass("audit_verifier") as ctx:
+            await run_checkpoints(_cfg(), res, ch=ch, now=now)
+        assert ctx.count == 1 and ctx.first() == ("expiry marker write", "TimeoutError", "")
+    assert len(res.recounts) == 24 and res.checkpoint_breaks == []
+    assert ch.executed == [] and [m["reason"] for m in ch.markers] == ["erased"]
 
 
 @pytest.mark.asyncio

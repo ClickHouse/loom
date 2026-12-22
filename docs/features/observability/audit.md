@@ -165,13 +165,14 @@ Receipts leave lawfully in two ways, and each leaves a marker in
 
 - **`erased`**: every statement that deletes receipts (a namespace's, a user's, a
   person's, an org's) first writes one marker per receipt it removes, with the receipt's
-  time and record hash, one insert per month that holds such receipts, after the step's
-  count found any. The seal and the recount read the live receipts and those hashes as
-  one set, so an erasure leaves the window's figures as they were sealed. A failed
-  marker insert, a receipt stamped before its month's first insert that the read after
-  the month's last insert (of up to three, seconds apart) still finds with no marker,
-  or a migration ledger that names no start for the receipt stream, fails the step
-  before anything is deleted.
+  time and record hash, after the step's count found any: one insert per slice of
+  consecutive hours holding at most 2,000,000 such receipts, an hour holding more a slice
+  of its own. The seal and the recount read the live receipts and those hashes as one
+  set, so an erasure leaves the window's figures as they were sealed. A failed marker
+  insert, a receipt stamped before its slice's first insert that the read after the
+  slice's last insert (of up to three, seconds apart) still finds with no marker, or a
+  migration ledger that names no start for the receipt stream, fails the step before
+  anything is deleted.
 - **`expired`**: each pass writes, per stream whose retention is set
   (`LOOM_RETENTION_AUDIT_LOG_DAYS`, `LOOM_RETENTION_READ_RECEIPTS_DAYS`), a marker at the
   last sealed window end at or before one day past its retention's cut. A window ending
@@ -485,6 +486,20 @@ All settings are in the [configuration reference](../../reference/configuration.
   access could add one. With a retention shorter than the recounted windows (a
   `LOOM_RETENTION_AUDIT_LOG_DAYS` of 1 under hourly windows), expiry coverage reaches
   recounted windows, and a deletion there reads as `expired`.
+- **A raised retention lags its parts.** Expiry coverage follows the retention in force
+  now, while a part written before `LOOM_RETENTION_READ_RECEIPTS_DAYS` or
+  `LOOM_RETENTION_AUDIT_LOG_DAYS` was raised keeps the expiry it recorded until its next
+  merge or a `MATERIALIZE TTL`. A window such a part held, dropped between the old and the
+  new cut, reads as `deletion` in `verify-chain` until the coverage reaches it, as many
+  days after the raise as the raise added. A `MATERIALIZE TTL` on the table right after a
+  raise keeps parts from dropping at the old expiry.
+- **Marking is bounded by an hour of a scope's receipts.** Each slice's marker insert and
+  the read that checks it run under the DDL deadline (`LOOM_CH_TIMEOUT_DDL_S`, 300 s by
+  default). A slice holds at most 2,000,000 receipts unless one hour of the erased scope
+  holds more, and an hour too large to mark within the deadline fails the step before
+  anything is deleted, on every retry, until the deadline is raised. A slice's statements
+  read the scope's receipts of the months it touches, so a scope whose month holds many
+  slices is read once per slice.
 - **A rollback deletes unmarked.** After a rollback to a build without the markers, its
   erasures delete receipts with no marker; once rolled forward, a recount reports those
   windows `deletion (receipts)`.

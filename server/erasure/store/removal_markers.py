@@ -7,13 +7,15 @@ an erasure, never as a deletion. Only receipts from the receipt stream's start
 the markers again, which the recount's distinct set absorbs. The verifier drops a marker
 once expiry covers its window; its TTL, past the longest receipt retention the setting
 accepts, is the outer bound, so expiry covers its window first whatever the retention is
-later raised to. Each insert goes without a deduplication token
-(`CHClient.execute(dedup=False)`), and the delete runs only once a read finds each month's
-receipts, those stamped before its first insert, all marked."""
+later raised to. The receipts are marked a slice of consecutive hours at a time, each
+slice's insert and check bounded by `MARK_SLICE_MAX` receipts. Each insert goes without a
+deduplication token (`CHClient.execute(dedup=False)`), and the delete runs only once a read
+finds each slice's receipts, those stamped before its first insert, all marked."""
 
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from typing import Any
 
 from server.core.ch import (
@@ -24,6 +26,7 @@ from server.core.ch import (
     statement_timeout,
 )
 from server.core.datetimes import naive_utc_now_seconds as _now
+from server.core.datetimes import to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import current_saga
 from server.insights.domain.audit_chain import (
@@ -35,12 +38,16 @@ from server.insights.domain.audit_chain import (
 )
 from server.settings.catalog import receipt_retention_cap_days
 
-# A month's markers are written and checked up to this many times, the later runs a second
+# A slice's markers are written and checked up to this many times, the later runs a second
 # and then two seconds apart: a run marks a receipt that an async insert landed after the
 # insert before it, and a self-hosted replica that had not fetched the markers' part when
 # the check read it has fetched it by then.
 MARK_ATTEMPTS = 3  # not a setting: covers inserts in flight and replica lag, not a load
 MARK_RETRY_S = 1.0  # not a setting: the first pause between attempts, a part fetch's time
+# not a setting: the receipts one slice's insert hashes and its check keys in memory, so
+# neither grows with the scope; 2,000,000 took 7 s and 340 MiB to mark and 13 s and 186 MiB
+# to check, well inside the DDL deadline. An hour holding more is a slice of its own.
+MARK_SLICE_MAX = 2_000_000
 
 
 class ReceiptStreamUnknown(RuntimeError):
@@ -49,25 +56,39 @@ class ReceiptStreamUnknown(RuntimeError):
 
 
 class MarkersShort(RuntimeError):
-    """A month's receipts that the delete removes include one no erased marker names after
-    the month's last attempt: no receipt is deleted while one of them has no marker."""
+    """A slice's receipts that the delete removes include one no erased marker names after
+    the slice's last attempt: no receipt is deleted while one of them has no marker."""
 
 
-def _months_sql(table: str, where: str) -> str:
-    """The months (`toYYYYMM(ts)`, the tables' partition) holding a receipt of `table`
-    that `where` takes from the stream's start."""
+def _hours_sql(table: str, where: str) -> str:
+    """How many receipts of `table` that `where` takes from the stream's start each hour
+    holds, by hour."""
     return (
-        f"SELECT DISTINCT toYYYYMM(ts) AS m FROM {table} "
-        f"WHERE ({where}) AND ts >= {{marker_from:DateTime}} ORDER BY m"
+        f"SELECT toStartOfHour(ts) AS h, count() AS n FROM {table} "
+        f"WHERE ({where}) AND ts >= {{marker_from:DateTime}} GROUP BY h ORDER BY h"
     )
 
 
-def _month_sql(table: str, where: str) -> str:
-    """The receipts of one month of `table` that `where` takes from the stream's start."""
+def _slice_sql(table: str, where: str) -> str:
+    """The receipts of `table` that `where` takes in one slice, `[marker_from, marker_to)`."""
     return (
         f"FROM {table} WHERE ({where}) AND ts >= {{marker_from:DateTime}} "
-        "AND toYYYYMM(ts) = {marker_month:UInt32}"
+        "AND ts < {marker_to:DateTime}"
     )
+
+
+def _slice_starts(hours: list[dict[str, Any]]) -> list[datetime]:
+    """Where each slice after the first starts: at the hour (of `_hours_sql`'s rows) whose
+    receipts would take the slice before it past `MARK_SLICE_MAX`."""
+    starts: list[datetime] = []
+    total = 0
+    for row in hours:
+        n = int(row["n"])
+        if total and total + n > MARK_SLICE_MAX:
+            starts.append(to_naive_utc(row["h"]))
+            total = 0
+        total += n
+    return starts
 
 
 def _key(record_hash: str) -> str:
@@ -78,23 +99,23 @@ def _key(record_hash: str) -> str:
 
 
 def _unmarked(scope: str) -> str:
-    """The condition that a receipt of `scope`, one month's `FROM ... WHERE` clause, is one
-    no erased marker of that month (the markers' partition) names, whatever duplicates a
-    retried step wrote. The markers read are those of the scope's receipts, so the set it
-    holds is bounded by the scope's month, not by every erasure's markers of that month."""
+    """The condition that a receipt of `scope`, one slice's `FROM ... WHERE` clause, is one
+    no erased marker of the slice's hours (a range of the markers' key) names, whatever
+    duplicates a retried step wrote. The markers read are those of the scope's receipts, so
+    the set it holds is bounded by the slice, not by every erasure's markers of its hours."""
     return (
         f"{_key(RECEIPT_HASH_SQL)} NOT IN (SELECT {_key('record_hash')} FROM {MARKERS} "
         "WHERE stream = 'receipts' AND reason = 'erased' "
-        "AND toYYYYMM(record_ts) = {marker_month:UInt32} "
+        "AND record_ts >= {marker_from:DateTime} AND record_ts < {marker_to:DateTime} "
         f"AND {_key('record_hash')} IN (SELECT {_key(RECEIPT_HASH_SQL)} {scope}))"
     )
 
 
 def _insert_sql(table: str, where: str, *, retry: bool) -> str:
-    """The markers of the receipts of one month of `table` that `where` takes, on a retry
+    """The markers of the receipts of one slice of `table` that `where` takes, on a retry
     only those of the receipts still unmarked, each dropped by TTL at its `drop_after`,
     `marker_keep_days` past the receipt."""
-    scope = _month_sql(table, where)
+    scope = _slice_sql(table, where)
     if retry:
         scope += f" AND {_unmarked(scope)}"
     return (
@@ -106,29 +127,26 @@ def _insert_sql(table: str, where: str, *, retry: bool) -> str:
 
 
 def _unmarked_sql(table: str, where: str) -> str:
-    """How many receipts of one month of `table` that `where` takes, stamped before the
-    month's first insert (`marker_to`), no erased marker names. One stamped later lies in a
-    window no seal holds yet, as a window is sealed `audit_checkpoint_grace_seconds` after
-    it closes, so the delete may take it unmarked, and a reader still active cannot keep
-    the step from finishing."""
-    scope = f"{_month_sql(table, where)} AND ts < {{marker_to:DateTime}}"
+    """How many receipts of one slice of `table` that `where` takes no erased marker
+    names."""
+    scope = _slice_sql(table, where)
     return f"SELECT count() AS unmarked {scope} AND {_unmarked(scope)}"
 
 
-async def _mark_month(ch: _CHClient, table: str, where: str, month: dict[str, Any]) -> int:
-    """Writes one month's markers, then those its check still finds missing, up to
+async def _mark_slice(ch: _CHClient, table: str, where: str, piece: dict[str, Any]) -> int:
+    """Writes one slice's markers, then those its check still finds missing, up to
     `MARK_ATTEMPTS` inserts in all: how many receipts the last check finds unmarked."""
     for attempt in range(MARK_ATTEMPTS):
         if attempt:
             await asyncio.sleep(MARK_RETRY_S * attempt)
         await ch.execute(
             _insert_sql(table, where, retry=attempt > 0),
-            params=month,
+            params=piece,
             settings=QUORUM_SETTINGS,
             dedup=False,
         )
         # A read, not the insert's rows written: chDB's summary of a command has none.
-        checked = await ch.query_one(_unmarked_sql(table, where), params=month)
+        checked = await ch.query_one(_unmarked_sql(table, where), params=piece)
         assert checked is not None  # an aggregate with no GROUP BY answers one row
         unmarked = int(checked["unmarked"])
         if not unmarked:
@@ -141,15 +159,21 @@ async def mark_erased(
 ) -> None:
     """One erased marker per receipt of `table` that the delete of `where` (its whole
     predicate, `org` included, as the delete runs it) under `params` removes, written
-    before it: one quorum insert per month that holds such a receipt, each under the
+    before it, a slice at a time: consecutive hours from the stream's start holding at most
+    `MARK_SLICE_MAX` receipts, an hour past it alone, the last slice running to the time
+    its first insert begins. Each slice is one quorum insert and its check, each under the
     delete's deadline class, so the marking of a large scope is bounded by its largest
-    month. Each statement decides which receipts are marked, so none reads the query
-    condition cache. After each insert, a sequentially consistent read checks the month's
-    receipts: on SharedMergeTree and a single server it sees the insert it follows, while
-    on a self-hosted ReplicatedMergeTree it waits only for inserts sent with
+    hour. A receipt stamped after the last slice lies in a window no seal holds yet, as a
+    window is sealed `audit_checkpoint_grace_seconds` after it closes, so the delete may
+    take it unmarked, and a reader still active cannot keep the step from finishing.
+
+    Each statement decides which receipts are marked, so none reads the query condition
+    cache. After each insert, a sequentially consistent read checks the slice's receipts:
+    on SharedMergeTree and a single server it sees the insert it follows, while on a
+    self-hosted ReplicatedMergeTree it waits only for inserts sent with
     `insert_quorum_parallel = 0`, so it can reach a replica that lacks the markers; the
-    month's later attempts (`_mark_month`) wait that out. Raises when the stream's start
-    cannot be read, an insert fails or the month's last check still finds a receipt
+    slice's later attempts (`_mark_slice`) wait that out. Raises when the stream's start
+    cannot be read, an insert fails or the slice's last check still finds a receipt
     unmarked (`MarkersShort`), so the delete never runs unmarked."""
     ch = ch or _default_client()
     with statement_timeout(class_timeout_s("ddl")), decision_reads(), sequential_reads():
@@ -162,9 +186,14 @@ async def mark_erased(
             "marker_erasure": current_saga()[0],
             "marker_keep_days": receipt_retention_cap_days() + ERASED_KEEP_MARGIN.days,
         }
-        months = await ch.query_all(_months_sql(table, where), params=bound)
-        for row in months:
-            month = {**bound, "marker_month": int(row["m"]), "marker_to": _now()}
-            unmarked = await _mark_month(ch, table, where, month)
+        hours = await ch.query_all(_hours_sql(table, where), params=bound)
+        if not hours:
+            return
+        starts = [start, *_slice_starts(hours)]
+        for lo, hi in zip(starts, [*starts[1:], None], strict=True):
+            piece = {**bound, "marker_from": lo, "marker_to": hi or _now()}
+            unmarked = await _mark_slice(ch, table, where, piece)
             if unmarked:
-                raise MarkersShort(f"unmarked receipts of {table} in {row['m']}: {unmarked}")
+                raise MarkersShort(
+                    f"unmarked receipts of {table} from {lo:%Y-%m-%d %H:%M}: {unmarked}"
+                )

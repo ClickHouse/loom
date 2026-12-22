@@ -422,20 +422,20 @@ async def _provisioning_decision(client: _SettingsRecorder) -> None:
 
 async def _receipt_marking(client: _SettingsRecorder) -> None:
     """The statements that decide which receipts an erasure marks before it deletes them:
-    the receipt stream's start, the months holding such receipts, each month's insert of
+    the receipt stream's start, the hours holding such receipts, each slice's insert of
     their markers and the check that finds none of them unmarked."""
 
     async def one(sql: str, params: Any = None, settings: Any = None, **_: Any) -> Any:
         client._record(sql, settings)  # the stream's start; no receipt unmarked
         return _Counts(applied_at=datetime(2026, 1, 1))
 
-    async def months(sql: str, params: Any = None, settings: Any = None, **_: Any) -> Any:
+    async def hours(sql: str, params: Any = None, settings: Any = None, **_: Any) -> Any:
         client._record(sql, settings)
-        return [_Counts(m=202601)]
+        return [_Counts(h=datetime(2026, 1, 1), n=1)]
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_one", one)
-        patch.setattr(client, "query_all", months)
+        patch.setattr(client, "query_all", hours)
         await removal_markers.mark_erased(
             "loom.read_receipts",
             "org = {org:String}",
