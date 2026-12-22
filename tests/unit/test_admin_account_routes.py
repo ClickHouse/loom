@@ -203,16 +203,17 @@ def test_a_bot_dry_run_answers_what_its_labels_read_as_and_saves_nothing(
     """Fails when `bots.create` with `dry_run` saves a bot, checks the fields a save
     needs, or answers its labels other than as the dry run counts them in the caller's
     view."""
+    from server.auth.org_view import OrgWideView
     from server.knowledge.app import source_reads_as
 
-    asked: list[tuple[str, list[str], Any]] = []
+    asked: list[tuple[str, list[str], dict[str, Any]]] = []
     rows = [{"label": "support-desk", "sources": []}]
 
-    async def view_for(info: Any, org: str) -> str:
-        return "the-view"
+    async def view_for(info: Any, org: str) -> OrgWideView:
+        return OrgWideView(hidden=frozenset({"vault"}), readable=None)
 
-    async def preview(org: str, labels: list[str], *, view: Any) -> tuple[list[Any], bool]:
-        asked.append((org, list(labels), view))
+    async def preview(org: str, labels: list[str], **cut: Any) -> tuple[list[Any], bool]:
+        asked.append((org, list(labels), cut))
         return rows, False
 
     monkeypatch.setattr(bot_view, "view_for", view_for)
@@ -233,7 +234,9 @@ def test_a_bot_dry_run_answers_what_its_labels_read_as_and_saves_nothing(
         "reads_as": rows,
         "reads_as_complete": False,
     }
-    assert asked == [("acme", ["support-desk"], "the-view")]
+    assert asked == [
+        ("acme", ["support-desk"], {"hidden": ["vault"], "scope": "", "scope_params": {}})
+    ]
     r = c.post("/v1/admin/bots.create", json={**body, "reads_as": ["Support"]})
     assert r.status_code == 422 and len(asked) == 1
     assert not calls

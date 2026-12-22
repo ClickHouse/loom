@@ -316,7 +316,9 @@ def _dry_run(args: argparse.Namespace) -> int:
         return _fail("--dry-run shows what --reads-as labels read as: name at least one")
 
     async def _run(ch: Any) -> int:
-        mapped, complete = await source_reads_as.preview(args.org, labels, view=None)
+        mapped, complete = await source_reads_as.preview(
+            args.org, labels, hidden=[], scope="", scope_params={}
+        )
         for row in mapped:
             print(f"  {row['label']}:" + ("" if row["sources"] else " mapped on no source"))
             for src in row["sources"]:

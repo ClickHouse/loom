@@ -523,10 +523,10 @@ def test_a_dry_run_prints_what_the_labels_read_as_and_saves_nothing(
 ) -> None:
     from server.knowledge.app import source_reads_as
 
-    asked: list[tuple[str, list[str], Any]] = []
+    asked: list[tuple[str, list[str], dict[str, Any]]] = []
 
-    async def preview(org: str, labels: list[str], *, view: Any) -> tuple[list[Any], bool]:
-        asked.append((org, list(labels), view))
+    async def preview(org: str, labels: list[str], **cut: Any) -> tuple[list[Any], bool]:
+        asked.append((org, list(labels), cut))
         desk = {
             "namespace": "support",
             "name": "desk",
@@ -554,7 +554,10 @@ def test_a_dry_run_prints_what_the_labels_read_as_and_saves_nothing(
     args = _args(key)
     args.reads_as, args.dry_run = ["support-desk", "billing"], True
     assert bots._cmd_create(args) == 0
-    assert asked == [("acme", ["support-desk", "billing"], None)]
+    # The host's operator reads every source: nothing is cut.
+    assert asked == [
+        ("acme", ["support-desk", "billing"], {"hidden": [], "scope": "", "scope_params": {}})
+    ]
     assert not key.exists()
     out = capsys.readouterr().out
     assert "  support-desk:\n    support/desk\n      group:support-team  12 items\n" in out

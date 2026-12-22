@@ -81,7 +81,7 @@ async def test_a_hidden_list_past_one_form_field_is_bound_in_several_parameters(
     ch = RecordingCH().on("FROM loom.knowledge_sources", [])
     hidden = [f"repo-{i:05d}-{'x' * 40}" for i in range(FIELD_BYTES // 40)]
     await sources_store.reads_as_rows(
-        "acme", ["support"], **(NO_CUT | {"hidden": hidden}), limit=10, ch=ch
+        "acme", ["support"], **(NO_CUT | {"hidden": hidden}), limit=10, with_principals=False, ch=ch
     )
     [statement] = ch.statements("FROM loom.knowledge_sources")
     bound = [name for name in statement.params if name.startswith("map_hidden")]
@@ -487,17 +487,10 @@ async def test_the_dry_run_of_a_bots_labels_names_each_principal_and_marks_a_per
 
     monkeypatch.setattr(sources_store, "reads_as_rows", reads_as_rows)
     monkeypatch.setattr(source_reads_as, "check_persons", check_persons)
-    rows, complete = await source_reads_as.preview("acme", ["support", "ops"], view=VIEW)
+    rows, complete = await source_reads_as.preview("acme", ["support", "ops"], **CUT)
     # One registry read, cut to the view, with the principals: the mapping it answers is
     # what is counted.
-    assert read == [
-        {
-            "hidden": ["vault"],
-            "readable": [COLLECTION],
-            "limit": READS_AS_SOURCES_MAX + 1,
-            "with_principals": True,
-        }
-    ]
+    assert read == [CUT | {"limit": READS_AS_SOURCES_MAX + 1, "with_principals": True}]
     assert complete is True
     assert rows == [
         {
@@ -530,7 +523,7 @@ async def test_the_dry_run_of_a_bots_labels_names_each_principal_and_marks_a_per
     assert emails == ["svc@example.com"] and groups == ["support"]
     # A mirror past the bound answers each count null, and the target keeps its `items`.
     counted.past_bound.add(MIRROR)
-    rows, _ = await source_reads_as.preview("acme", ["support"], view=VIEW)
+    rows, _ = await source_reads_as.preview("acme", ["support"], **CUT)
     [targets] = [src["targets"] for src in rows[0]["sources"]]
     assert targets[0] == {"target": "group:support", "items": None}
     assert targets[1] == {
