@@ -15026,23 +15026,6 @@ in ClickHouse as before.
      `tests/integration/test_grant_cache_spellings.py` the statement on both stores; the
      mixed-version gate checks N-1's answers by field and by header, N's refusal and
      `audience: pending` while N-1 serves.
-661. **`/v1/whoami` answers `act` and `acting_for_mode` on every signed-in request** (no
-     migration, no stored form): N reads both from the reach the op endpoint resolves for
-     the token and `X-Loom-On-Behalf-Of`: `""` and `own` for a caller reading as itself,
-     the bot and `delegated` for a delegation token, and the trusted caller and `strict` or
-     `attribution` for a request that acts for a subject. N-1 answers neither field and
-     names a trusted caller that acts for a subject in `impersonated_by` alone (rule 474).
-     A build with bot flags (rule 600) also answers `acting_for_mode` for a request that
-     acts for a subject, and one with delegation tokens (rule 627) answers `act`, without
-     `acting_for_mode`, for a delegation token. While both builds serve, a client reads an
-     answer without `acting_for_mode` as `delegated` when it carries `act`, as
-     `attribution` when `impersonated_by` is not empty, and as `own` otherwise, since no
-     strict bot is registered while a build without bot flags serves (rule 600). It takes
-     the acting party of an answer without `act` from `impersonated_by`, and `""` when
-     that is missing too. `loom whoami` prints the answer of the replica it asked as it
-     came. A rollback leaves nothing behind.
-     `tests/unit/test_auth_routes.py` checks N's side; the mixed-version gate does not
-     check this rule.
 
 661. **A tracker source's app client credentials** (`348_linear_app_credential_gate.sql`,
      no statement; `LINEAR_APP_CREDENTIAL_MIGRATION`). N-1 reads every `linear` credential
@@ -15092,6 +15075,24 @@ in ClickHouse as before.
      rows N wrote for such a call as rows of another call.
      `tests/unit/test_ledger_credential_args.py` checks N's side; the mixed-version gate
      does not check this rule.
+
+663. **`/v1/whoami` answers `act` and `acting_for_mode` on every signed-in request** (no
+     migration, no stored form): N reads both from the reach the op endpoint resolves for
+     the token and `X-Loom-On-Behalf-Of`: `""` and `own` for a caller reading as itself,
+     the bot and `delegated` for a delegation token, and the trusted caller and `strict` or
+     `attribution` for a request that acts for a subject. N-1 answers neither field and
+     names a trusted caller that acts for a subject in `impersonated_by` alone (rule 474).
+     A build with bot flags (rule 600) also answers `acting_for_mode` for a request that
+     acts for a subject, and one with delegation tokens (rule 627) answers `act`, without
+     `acting_for_mode`, for a delegation token. While both builds serve, a client reads an
+     answer without `acting_for_mode` as `delegated` when it carries `act`, as
+     `attribution` when `impersonated_by` is not empty, and as `own` otherwise, since no
+     strict bot is registered while a build without bot flags serves (rule 600). It takes
+     the acting party of an answer without `act` from `impersonated_by`, and `""` when
+     that is missing too. `loom whoami` prints the answer of the replica it asked as it
+     came. A rollback leaves nothing behind.
+     `tests/unit/test_auth_routes.py` checks N's side; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 
