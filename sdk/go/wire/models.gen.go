@@ -1098,6 +1098,7 @@ type CatalogCard struct {
 	Rate          Optional[KnowledgeSourceRate] `json:"rate,omitempty"`
 	Cost30D       Optional[CostView]            `json:"cost_30d,omitempty"`
 	Live          Optional[LiveCardView]        `json:"live,omitempty"`
+	ModeAdvice    Optional[ModeAdvice]          `json:"mode_advice,omitempty"`
 	Continued     *bool                         `json:"continued,omitempty"`
 }
 
@@ -18382,6 +18383,23 @@ type MineEntry struct {
 	InSessions         Optional[bool]   `json:"in_sessions,omitempty"`
 	OpenDocumentDrafts Optional[int64]  `json:"open_document_drafts,omitempty"`
 	OpenMarks          Optional[int64]  `json:"open_marks,omitempty"`
+}
+
+// ModeAdvice is a model used by Loom operations.
+type ModeAdvice struct {
+	ComputedAt string      `json:"computed_at"`
+	WindowDays int64       `json:"window_days"`
+	Moves      *[]ModeMove `json:"moves,omitempty"`
+}
+
+// ModeMove is a model used by Loom operations.
+type ModeMove struct {
+	DataSet    string                       `json:"data_set"`
+	Current    RungView                     `json:"current"`
+	To         RungView                     `json:"to"`
+	Reasons    *[]string                    `json:"reasons,omitempty"`
+	Signals    Optional[map[string]float64] `json:"signals,omitempty"`
+	Applicable *bool                        `json:"applicable,omitempty"`
 }
 
 // ModeView is a model used by Loom operations.

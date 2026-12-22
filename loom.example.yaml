@@ -4180,6 +4180,34 @@ settings:
   # knowledge_source_probe_timeout_s. [live]
   # source_probe_timeout_s: 120.0
 
+  # Mode advice on a catalogue card: a live data set with at least this many live legs a
+  # day over the window is advised to move to index when its legs are slow or limited.
+  # [live]
+  # knowledge_mode_advice_promote_reads_per_day: 50.0
+
+  # Slow: the p95 of its legs' time is above this share of the default leg deadline
+  # (knowledge_live_search_timeout_s). [live]
+  # knowledge_mode_advice_latency_share: 0.5
+
+  # Limited: more than this share of its legs were rate limited upstream. [live]
+  # knowledge_mode_advice_rate_limited_share: 0.01
+
+  # A live data set at least this share of whose legs repeat a call within its
+  # permission lag bound is advised to move to a cache. [live]
+  # knowledge_mode_advice_cache_repeat_share: 0.3
+
+  # An indexed or rolling data set read fewer times a week than this over a whole
+  # window, whose sync cost at least knowledge_mode_advice_demote_min_cost_usd, is
+  # advised to move to live. [live]
+  # knowledge_mode_advice_demote_reads_per_week: 1.0
+
+  # US dollars of embedding and extraction spend over the window that make a seldom-read
+  # data set's copies worth dropping. [live]
+  # knowledge_mode_advice_demote_min_cost_usd: 5.0
+
+  # Days of reads, legs and spend each day's mode advice is computed from. [live]
+  # knowledge_mode_advice_window_days: 30
+
   # The knowledge_source_sync worker: pulls each registered document source's changed
   # files into its namespace's documents. Off by default: it needs each source's
   # credential, spends embedding calls on every changed document and model calls mining

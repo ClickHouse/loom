@@ -3639,6 +3639,30 @@ class KnowledgeSettings(BaseModel):
     # status is timeout. A request's probe (add, update, check, rotate) keeps
     # knowledge_source_probe_timeout_s.
     source_probe_timeout_s: Annotated[float, LIVE] = Field(default=120.0, ge=1.0, le=600.0)
+    # Mode advice on a catalogue card: a live data set with at least this many live legs a
+    # day over the window is advised to move to index when its legs are slow or limited.
+    knowledge_mode_advice_promote_reads_per_day: Annotated[float, LIVE] = Field(default=50.0, gt=0)
+    # Slow: the p95 of its legs' time is above this share of the default leg deadline
+    # (knowledge_live_search_timeout_s).
+    knowledge_mode_advice_latency_share: Annotated[float, LIVE] = Field(default=0.5, gt=0, le=1)
+    # Limited: more than this share of its legs were rate limited upstream.
+    knowledge_mode_advice_rate_limited_share: Annotated[float, LIVE] = Field(
+        default=0.01, ge=0, le=1
+    )
+    # A live data set at least this share of whose legs repeat a call within its
+    # permission lag bound is advised to move to a cache.
+    knowledge_mode_advice_cache_repeat_share: Annotated[float, LIVE] = Field(
+        default=0.30, gt=0, le=1
+    )
+    # An indexed or rolling data set read fewer times a week than this over a whole
+    # window, whose sync cost at least knowledge_mode_advice_demote_min_cost_usd, is
+    # advised to move to live.
+    knowledge_mode_advice_demote_reads_per_week: Annotated[float, LIVE] = Field(default=1.0, ge=0)
+    # US dollars of embedding and extraction spend over the window that make a seldom-read
+    # data set's copies worth dropping.
+    knowledge_mode_advice_demote_min_cost_usd: Annotated[float, LIVE] = Field(default=5.0, ge=0)
+    # Days of reads, legs and spend each day's mode advice is computed from.
+    knowledge_mode_advice_window_days: Annotated[int, LIVE] = Field(default=30, ge=7, le=90)
     # The knowledge_source_sync worker: pulls each registered document source's changed
     # files into its namespace's documents. Off by default: it needs each source's
     # credential, spends embedding calls on every changed document and model calls

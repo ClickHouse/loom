@@ -1,0 +1,449 @@
+"""The daily advice leg over fake stores: one generation of one row per source, a marker
+row when no move holds, a failed signal read leaving the moves that need it out, the
+namespace's lease and the pass's deadline, the statement deadline over the reads, the
+governance pass running the leg last, and `clear` after an admin's mode change."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import time
+from collections.abc import AsyncIterator, Iterable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.core import ch, leases
+from server.knowledge.app import catalog_admin, contract_view, mode_advice
+from server.knowledge.domain import modes
+from server.knowledge.domain.contract_choice import DEFAULT_DATA_SET, CardContract
+from server.knowledge.domain.mode_advice import Advice, Move, advice_json, parse_advice
+from server.knowledge.domain.modes import Rung
+from server.knowledge.domain.source_contract import (
+    Contract,
+    DataSet,
+    LagBounds,
+    QualificationReport,
+    Terms,
+    Word,
+    WordResult,
+    capabilities_from,
+)
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.workers import source_governance
+from server.live.app.broker import LegSignals
+from tests.unit.card_world import CardWorld, update
+from tests.unit.card_world import src as card_src
+from tests.unit.card_world import world as world  # the fixture
+
+ORG, NS = "acme", "eng"
+NOW = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+DIGEST = "e" * 64
+WORDS: tuple[Word, ...] = ("listing", "list_changes", "removal_evidence", "live_ops")
+BOUNDS = LagBounds(content_s=900, permissions_s=3600, discoverability_s=3600, deletion_s=86400)
+BUSY = LegSignals(
+    calls=1800, p95_share=0.6, rate_limited_share=0.0, identity_skips=2, repeat_share=0.0
+)
+COVERED = {"first_full_at": (NOW - timedelta(days=60)).isoformat()}
+
+
+def _src(name: str, **over: Any) -> KnowledgeSource:
+    fields: dict[str, Any] = {
+        "org": ORG,
+        "namespace": NS,
+        "name": name,
+        "kind": "web",
+        "source_id": f"s-{name}",
+    }
+    return KnowledgeSource(**(fields | over))
+
+
+def _standing(choice: Rung | None, data_sets: Iterable[str] = ("documents",)) -> Any:
+    held = frozenset(WORDS)
+    report = QualificationReport(
+        DIGEST, "offline", "v1", tuple(WordResult(w, "proven", "", "f") for w in held), NOW
+    )
+    caps = capabilities_from(held, report, DIGEST)
+    sets = tuple(DataSet(n, held) for n in data_sets)
+    terms = Terms("allowed")
+    flags = {"team_namespace": False, "permissioned": False}
+    contract = Contract(
+        version=2,
+        engine="native",
+        data_sets=sets,
+        capabilities=caps,
+        lag_bounds=BOUNDS,
+        terms=terms,
+        credential_mode="service",
+        rate_budget=None,
+    )
+    found = tuple((ds, choice, modes.mode(caps, ds, terms, choice, **flags)) for ds in sets)
+    return contract_view.Standing(
+        _src("docs"), {}, CardContract(), contract, None, terms, BOUNDS, flags, None, found
+    )
+
+
+@dataclass
+class _Reads:
+    sources: list[KnowledgeSource]
+    inactive: set[tuple[str, str]] = field(default_factory=set)
+
+    async def active_sources(self) -> list[KnowledgeSource]:
+        return self.sources
+
+    async def inactive_namespaces(self, pairs: Any) -> set[tuple[str, str]]:
+        return {p for p in pairs if p in self.inactive}
+
+
+@dataclass
+class _World:
+    """The stores the leg reads and writes, by source name where they differ."""
+
+    standings: dict[str, Any] = field(default_factory=dict)
+    details: dict[str, dict[str, Any]] = field(default_factory=dict)
+    legs: dict[str, LegSignals] = field(default_factory=dict)
+    reads: dict[str, int] = field(default_factory=dict)
+    costs: dict[str, tuple[float, float]] = field(default_factory=dict)
+    advised: dict[tuple[str, str, str], datetime] = field(default_factory=dict)
+    newest: dict[tuple[str, str], tuple[datetime, str]] = field(default_factory=dict)
+    fail: set[str] = field(default_factory=set)
+    busy: bool = False
+    written: list[list[dict[str, Any]]] = field(default_factory=list)
+    asked: dict[str, Any] = field(default_factory=dict)
+    seen: list[tuple[str, float | None, str]] = field(default_factory=list)
+    events: list[tuple[str, int]] = field(default_factory=list)
+    leases: list[str] = field(default_factory=list)
+
+    def note(self, name: str) -> None:
+        """A read ran: under which statement deadline and query tag."""
+        self.seen.append((name, ch.statement_timeout_var.get(), ch.current_query_tag()))
+        if name in self.fail:
+            raise RuntimeError(f"the {name} read failed")
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> _World:
+        store, signals = mode_advice.catalog_store, mode_advice.mode_signals
+
+        async def advised_at(orgs: Any) -> Any:
+            return self.advised
+
+        async def newest_of(org: str, ns: str, ids: Any, kinds: Any) -> Any:
+            self.note("newest")
+            return {k: v for k, v in self.newest.items() if k[0] in ids}
+
+        async def read_shown_cards(org: str, ns: str, keys: Any) -> Any:
+            self.note("cards")
+            return {k: {} for k in keys}
+
+        async def read_states_of(org: str, sources: Any) -> Any:
+            self.note("states")
+            return {
+                (ns, name): {"detail": json.dumps(self.details.get(name, {}))}
+                for ns, name in sources
+            }
+
+        async def write_stats(rows: Any) -> None:
+            self.written.append([dict(r) for r in rows])
+
+        async def source_reads(org: str, ns: str, ids: Any, *, days: int) -> Any:
+            self.note("reads")
+            self.asked["reads"] = list(ids)
+            return {i: n for i, n in self.reads.items() if i in ids}
+
+        async def source_costs(org: str, ns: str, ids: Any, *, days: int) -> Any:
+            self.note("sync_cost")
+            self.asked["costs"] = (list(ids), days)
+            return {i: c for i, c in self.costs.items() if i in ids}
+
+        async def leg_signals(org: str, ns: str, *, days: int, lags: Any) -> Any:
+            self.note("live_legs")
+            self.asked["lags"] = dict(lags)
+            return self.legs
+
+        @contextlib.asynccontextmanager
+        async def cluster_lease(name: str, **_: Any) -> AsyncIterator[None]:
+            if self.busy:
+                raise leases.LeaseBusy(name)
+            self.leases.append(name)
+            yield
+
+        def standing(src: KnowledgeSource, detail: Any, stored: Any) -> Any:
+            return self.standings[src.name]
+
+        async def work_refused() -> list[str]:
+            return []
+
+        monkeypatch.setattr(store, "advised_at", advised_at)
+        monkeypatch.setattr(store, "newest_of", newest_of)
+        monkeypatch.setattr(store, "read_shown_cards", read_shown_cards)
+        monkeypatch.setattr(store, "write_stats", write_stats)
+        monkeypatch.setattr(store, "source_costs", source_costs)
+        monkeypatch.setattr(mode_advice.source_store, "read_states_of", read_states_of)
+        monkeypatch.setattr(signals, "source_reads", source_reads)
+        monkeypatch.setattr(mode_advice.broker, "leg_signals", leg_signals)
+        monkeypatch.setattr(mode_advice.leases, "cluster_lease", cluster_lease)
+        monkeypatch.setattr(mode_advice.contract_view, "standing", standing)
+        monkeypatch.setattr(mode_advice.org_registry, "work_refused", work_refused)
+        monkeypatch.setattr(mode_advice, "utc_now", lambda: NOW)
+        monkeypatch.setattr(
+            mode_advice.metrics, "record_mode_advice", lambda e, n=1: self.events.append((e, n))
+        )
+        return self
+
+    def bodies(self) -> dict[str, Advice | None]:
+        (rows,) = self.written
+        return {r["source_name"]: parse_advice(r["body"]) for r in rows}
+
+
+@pytest.fixture
+def world_(monkeypatch: pytest.MonkeyPatch) -> _World:
+    return _World().install(monkeypatch)
+
+
+def _advise(srcs: list[KnowledgeSource]) -> int | None:
+    return asyncio.run(mode_advice.advise_namespace(ORG, NS, srcs))
+
+
+def test_a_busy_slow_live_source_is_advised_and_a_quiet_one_gets_a_marker(
+    world_: _World,
+) -> None:
+    busy, quiet = _src("issues"), _src("wiki")
+    world_.standings = {"issues": _standing(Rung("live")), "wiki": _standing(Rung("live"))}
+    world_.legs = {busy.source_id: BUSY}
+    assert _advise([busy, quiet]) == 1
+    (rows,) = world_.written
+    assert {r["kind"] for r in rows} == {"advice"} and {r["computed_at"] for r in rows} == {NOW}
+    assert all(
+        (r["namespace"], r["home_namespace"], r["agent"], r["user_id"], r["session_id"])
+        == (NS, NS, "-", "-", "-")
+        for r in rows
+    )
+    bodies = world_.bodies()
+    assert bodies["wiki"] == Advice(30)  # the marker: advised, no move
+    advice = bodies["issues"]
+    assert advice is not None
+    (move,) = advice.moves
+    assert (move.rule, move.to, move.reasons) == (
+        "promote_index",
+        Rung("index"),
+        ("reads_high", "latency_over_share"),
+    )
+    assert move.signals["live_calls_per_day"] == 60.0 and move.signals["identity_skips"] == 2.0
+    assert world_.events == [("issued", 1), ("dismissed", 0)]
+    assert world_.leases == [f"mode-advice:{ORG}:{NS}"]
+    # Each source's lag is its permission bound.
+    assert world_.asked["lags"] == {busy.source_id: 3600, quiet.source_id: 3600}
+
+
+def test_a_failed_receipts_read_leaves_the_demote_signals_unread(world_: _World) -> None:
+    src = _src("archive")
+    world_.standings = {"archive": _standing(None)}  # read at index
+    world_.details = {"archive": COVERED}
+    world_.costs = {src.source_id: (4.0, 2.0)}
+    world_.fail = {"reads"}
+    assert _advise([src]) == 0
+    assert world_.bodies()["archive"] == Advice(30)
+    # The same figures with the receipts read: the copies go.
+    world_.fail, world_.written = set(), []
+    assert _advise([src]) == 1
+    advice = world_.bodies()["archive"]
+    assert advice is not None and [m.rule for m in advice.moves] == ["demote_live"]
+    assert advice.moves[0].signals["sync_cost_usd"] == 6.0
+
+
+def test_a_source_still_backfilling_or_mirrored_is_not_demoted(world_: _World) -> None:
+    fresh = _src("fresh")
+    mirrored = _src("private", access=MIRRORED_ACCESS)
+    world_.standings = {"fresh": _standing(None), "private": _standing(None)}
+    world_.details = {"fresh": {"first_full_at": NOW.isoformat()}, "private": COVERED}
+    world_.costs = {s.source_id: (10.0, 0.0) for s in (fresh, mirrored)}
+    assert _advise([fresh, mirrored]) == 0
+    # A mirrored source's reads and spend are its mirror's: not asked for here.
+    assert world_.asked["reads"] == [fresh.source_id]
+    assert world_.asked["costs"] == ([fresh.source_id], 30)
+
+
+def test_a_source_with_two_data_sets_is_given_no_move(world_: _World) -> None:
+    src = _src("tracker")
+    world_.standings = {"tracker": _standing(Rung("live"), ("issues", "comments"))}
+    world_.legs = {src.source_id: BUSY}
+    assert _advise([src]) == 0
+
+
+def test_the_reads_run_under_the_statement_deadline_and_the_query_tag(world_: _World) -> None:
+    world_.standings = {"issues": _standing(Rung("live"))}
+    _advise([_src("issues")])
+    names = {name for name, _, _ in world_.seen}
+    assert names == {"newest", "cards", "states", "reads", "sync_cost", "live_legs"}
+    assert {(s, tag) for _, s, tag in world_.seen} == {(60.0, "knowledge.mode_advice")}
+
+
+def test_a_namespace_advised_since_the_pass_looked_is_not_advised_again(
+    world_: _World,
+) -> None:
+    src = _src("issues")
+    world_.standings = {"issues": _standing(Rung("live"))}
+    world_.newest = {(src.source_id, "advice"): (NOW - timedelta(hours=1), advice_json(Advice(30)))}
+    assert _advise([src]) is None
+    assert world_.written == []
+
+
+def _pass(world: _World, srcs: list[KnowledgeSource], stop_at: float) -> mode_advice.Tally:
+    world.standings = {s.name: _standing(Rung("live")) for s in srcs}
+    return asyncio.run(mode_advice.run_pass(_Reads(srcs), stop_at=stop_at))  # type: ignore[arg-type]
+
+
+def test_a_held_lease_skips_the_namespace(world_: _World) -> None:
+    world_.busy = True
+    tally = _pass(world_, [_src("issues")], stop_at=time.monotonic() + 60)
+    assert tally.counts() == {"advice_namespaces": 0, "advice_moves": 0}
+    assert world_.written == []
+
+
+def test_due_namespaces_go_oldest_first_and_none_starts_past_the_stop(
+    world_: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = _src("old", namespace="a-old")
+    never = _src("never", namespace="b-never")
+    recent = _src("recent", namespace="c-recent")
+    world_.advised = {
+        (ORG, "a-old", old.source_id): NOW - timedelta(days=2),
+        (ORG, "c-recent", recent.source_id): NOW - timedelta(hours=2),
+    }
+    clock = iter([10.0, 20.0, 200.0])
+    # The leg's clock alone: the event loop keeps the real one.
+    monkeypatch.setattr(mode_advice, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    tally = _pass(world_, [old, never, recent], stop_at=100.0)
+    # The never-advised namespace first, then the oldest; the recent one is not due.
+    assert [rows[0]["namespace"] for rows in world_.written] == ["b-never", "a-old"]
+    assert tally.namespaces == 2
+
+
+def test_the_governance_pass_runs_the_advice_leg_last_with_its_own_stop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list[tuple[str, float | None]] = []
+
+    def leg(name: str, answer: Any) -> Any:
+        async def run(*_: Any, stop_at: float | None = None, **__: Any) -> Any:
+            order.append((name, stop_at))
+            return answer
+
+        return run
+
+    monkeypatch.setattr(source_governance, "time", SimpleNamespace(monotonic=lambda: 1000.0))
+    monkeypatch.setattr(
+        source_governance.source_governance,
+        "run_once",
+        leg("sources", source_governance.source_governance.Tally()),
+    )
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg("release", _Release()))
+    monkeypatch.setattr(
+        source_governance.catalog_leg,
+        "run_once",
+        leg("catalog", source_governance.catalog_leg.Tally()),
+    )
+    monkeypatch.setattr(
+        source_governance.attribution_optout,
+        "optout_leg",
+        leg("optout", source_governance.attribution_optout.LegTally()),
+    )
+    monkeypatch.setattr(mode_advice, "run_pass", leg("advice", mode_advice.Tally(1, 2)))
+    counts = asyncio.run(source_governance.run_pass())
+    assert [name for name, _ in order] == ["sources", "release", "catalog", "optout", "advice"]
+    assert order[-1] == ("advice", 1000.0 + 600 - 180)
+    assert counts["advice_namespaces"] == 1 and counts["advice_moves"] == 2
+
+
+@dataclass
+class _Release:
+    released: int = 0
+    cancelled: int = 0
+    held_unreadable: int = 0
+    erasures_finished: int = 0
+    behind: bool = False
+
+    def outcome(self) -> dict[str, int]:
+        return {}
+
+    def counts(self) -> dict[str, int]:
+        return {}
+
+    def any(self) -> bool:
+        return False
+
+
+def _stored(*moves: Move) -> tuple[datetime, str]:
+    return NOW - timedelta(hours=3), advice_json(Advice(30, moves))
+
+
+def _move(data_set: str, to: Rung) -> Move:
+    return Move(data_set, Rung("live"), to, "promote_index", ("reads_high",), {})
+
+
+def test_clear_keeps_the_other_data_sets_moves_and_counts_applied_or_dismissed(
+    world_: _World,
+) -> None:
+    src = _src("tracker")
+    a, b, c = _move("a", Rung("index")), _move("b", Rung("index")), _move("c", Rung("index"))
+    world_.newest = {(src.source_id, "advice"): _stored(a, b, c)}
+    asyncio.run(mode_advice.clear(src, {"a": Rung("index"), "b": None}))
+    (rows,) = world_.written
+    (row,) = rows
+    assert parse_advice(row["body"]) == Advice(30, (c,))
+    # A generation one millisecond after the one it replaces: the daily clock stays.
+    assert row["computed_at"] == NOW - timedelta(hours=3) + timedelta(milliseconds=1)
+    assert sorted(world_.events) == [("applied", 1), ("dismissed", 1)]
+
+
+def test_clear_writes_nothing_without_a_move_it_settles_and_never_raises(
+    world_: _World,
+) -> None:
+    src = _src("tracker")
+    world_.newest = {(src.source_id, "advice"): _stored(_move("a", Rung("index")))}
+    asyncio.run(mode_advice.clear(src, {"other": Rung("live")}))
+    assert world_.written == []
+    world_.fail = {"newest"}
+    asyncio.run(mode_advice.clear(src, {"a": Rung("index")}))  # logged, not raised
+    assert world_.written == [] and world_.events == []
+
+
+def test_a_committed_drive_window_change_clears_its_move(world_: _World) -> None:
+    before = _src("drive", kind="gdrive", kind_options={"rolling_days": 14})
+    after = _src("drive", kind="gdrive", kind_options={"rolling_days": 28})
+    window = mode_advice.applied_window(before, after)
+    assert window == {DEFAULT_DATA_SET: Rung("rolling", days=28)}
+    move = _move(DEFAULT_DATA_SET, Rung("rolling", days=28))
+    world_.newest = {(after.source_id, "advice"): _stored(move)}
+    asyncio.run(mode_advice.clear(after, window))
+    assert world_.events == [("applied", 1)]
+    # The same window, or a kind that keeps no window, clears nothing.
+    assert mode_advice.applied_window(after, after) == {}
+    other = _src("site", kind_options={"rolling_days": 28})
+    assert mode_advice.applied_window(_src("site"), other) == {}
+
+
+async def test_a_modes_update_clears_the_advice_it_settles(
+    world: CardWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def read_states(*_: Any, **__: Any) -> dict[str, Any]:
+        return {}
+
+    cleared: list[tuple[str, dict[str, Rung | None]]] = []
+
+    async def clear(src: KnowledgeSource, applied: Any) -> None:
+        cleared.append((src.name, dict(applied)))
+
+    monkeypatch.setattr(catalog_admin.store, "read_states", read_states)
+    monkeypatch.setattr(catalog_admin.mode_advice, "clear", clear)
+    world.sources["team-chat"] = card_src(kind="notion", credential_mode="connected")
+    await catalog_admin.update_card(
+        world.sources["team-chat"], update(modes={DEFAULT_DATA_SET: {"name": "index"}})
+    )
+    assert cleared == [("team-chat", {DEFAULT_DATA_SET: Rung("index")})]
+    # A card change that names no mode clears nothing.
+    await catalog_admin.update_card(world.sources["team-chat"], update(description="Notes"))
+    assert len(cleared) == 1

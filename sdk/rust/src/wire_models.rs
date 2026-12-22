@@ -50611,6 +50611,29 @@ pub struct LiveCardView {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ModeMove {
+    pub data_set: String,
+    pub current: RungView,
+    pub to: RungView,
+    #[serde(default = "default_mode_move_reasons")]
+    pub reasons: Vec<String>,
+    #[serde(default = "default_mode_move_signals")]
+    pub signals: Option<std::collections::HashMap<String, f64>>,
+    #[serde(default = "default_mode_move_applicable")]
+    pub applicable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ModeAdvice {
+    pub computed_at: String,
+    pub window_days: Integer,
+    #[serde(default = "default_mode_advice_moves")]
+    pub moves: Vec<ModeMove>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CatalogCard {
     #[serde(rename = "type", default = "default_catalog_card_type")]
     pub r#type: CatalogCardType,
@@ -50666,6 +50689,8 @@ pub struct CatalogCard {
     pub cost_30d: Option<CostView>,
     #[serde(default = "default_catalog_card_live")]
     pub live: Option<LiveCardView>,
+    #[serde(default = "default_catalog_card_mode_advice")]
+    pub mode_advice: Option<ModeAdvice>,
     #[serde(default = "default_catalog_card_continued")]
     pub continued: bool,
 }
@@ -141442,6 +141467,21 @@ fn default_live_card_view_ad_hoc_sql() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_catalog_card_live() -> Option<LiveCardView> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_mode_move_reasons() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_mode_move_signals() -> Option<std::collections::HashMap<String, f64>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_mode_move_applicable() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_mode_advice_moves() -> Vec<ModeMove> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_catalog_card_mode_advice() -> Option<ModeAdvice> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_catalog_card_continued() -> bool {

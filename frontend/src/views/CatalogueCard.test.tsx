@@ -177,6 +177,16 @@ describe("CatalogueCard", () => {
     expect(within(viewer).queryByRole("list", { name: "Lint findings" })).toBeNull();
   });
 
+  // Fails when a card's mode advice shows no line, or a card without advice (an older
+  // server's, which sends no field) shows one.
+  it("shows each move of its mode advice, and none without advice", () => {
+    expect(show(RUNBOOKS)).toHaveTextContent("Move documents from rolling (28 days) to live:");
+    cleanup();
+    expect(show({ ...RUNBOOKS, mode_advice: undefined })).not.toHaveTextContent(/^Move /m);
+    cleanup();
+    expect(show(PRIVATE)).not.toHaveTextContent("Move documents");
+  });
+
   // Fails when an admin's card with no spend (its ledger read failed), no rate (a
   // connected source) and no finding draws an empty admin block.
   it("draws no admin block with nothing to put in it", () => {
