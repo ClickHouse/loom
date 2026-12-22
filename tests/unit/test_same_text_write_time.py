@@ -271,6 +271,18 @@ def test_a_write_that_changes_the_text_or_the_file_takes_its_own_time(
     assert kept.written_at == WRITTEN and row["user_id"] == "bob"
     assert row["ingested_at"] == WRITTEN
     assert [(c["ingested_at"], c["created_at"]) for c in chunks] == [(WRITTEN, now)]
+    # A head that holds an original: the same text with that original, or with none,
+    # keeps the time, and with another original takes the write's.
+    filed = head.model_copy(update={"blob_path": "sha-1"})
+    assert kh._plan(filed, body, _stamp(), "sha-1").written_at == WRITTEN
+    assert kh._plan(filed, body, _stamp()).written_at == WRITTEN
+    assert kh._plan(filed, body, _stamp(), "sha-2").written_at is None
+    # An internal rewrite to other text keeps the head's kind and takes its own time.
+    other = body.model_copy(update={"content": "other"})
+    rewritten = kh._plan(head, other, _stamp(), keep_kind=True)
+    row, chunks = _built(head, rewritten, now)
+    assert rewritten.written_at is None
+    assert row["ingested_at"] == now and [c["ingested_at"] for c in chunks] == [now]
 
 
 def test_a_publish_that_keeps_the_text_takes_the_time_of_the_publish(

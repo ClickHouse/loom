@@ -413,8 +413,8 @@ pass's time bound is reached. A mirrored source runs none.
   full of young or unselected copies costs one turn 20,000 copies scanned at most. It
   hands the revalidator up to `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS` copies (1,000,
   at most 20,000; 0 turns the pass off) that are due and that the revalidator selects.
-- **When a copy is due.** Its last write, when its live version was written, and its last
-  check are both at least `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS` (7) old. The pass walks
+- **When a copy is due.** Its last write, when its live version's text was written, and
+  its last check are both at least `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS` (7) old. The pass walks
   the source in rotations, each a walk of every address over as many passes as it takes,
   and keeps one mark per pass: the address the pass is done with and the time the pass
   started. The previous rotation re-read an address no later than its first mark at or

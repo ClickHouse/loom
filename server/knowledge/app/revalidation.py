@@ -58,8 +58,8 @@ QUERY_TAG = "knowledge.revalidation"
 @dataclass(frozen=True, slots=True)
 class RevalidationCopy:
     """A stored copy the pass hands a revalidator: its address, the item id its listing
-    names (`ingested_from`), its revision, its link, when its live version was written,
-    and the string values of its metadata. Never its text."""
+    names (`ingested_from`), its revision, its link, when its live version's text was
+    written, and the string values of its metadata. Never its text."""
 
     source_uri: str
     file_id: str

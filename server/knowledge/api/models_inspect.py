@@ -455,8 +455,8 @@ class SourceJobs(BaseModel):
     # No job is open and the source's document row was written or deleted after the newest
     # ended (a text write or a delete, which write no job row): that job's outcome no longer
     # says what search serves, and no finding counts the source. A metadata edit, with or
-    # without reindex, and a write of the text the document holds keep the row's
-    # ingested_at and replace nothing.
+    # without reindex, and a write of the text the document holds with no new original
+    # keep the row's ingested_at and replace nothing.
     replaced: bool = False
 
 
