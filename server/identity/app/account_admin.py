@@ -48,6 +48,7 @@ _BOT_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 # share their subject, and a disable would cut off their tokens.
 _SERVICE_ACCOUNT_SUFFIX = re.compile(r"-[0-9a-f]{6}")
 # The groups one bot may check membership of with identity.members_in.
+# not a setting: the bound of a stored bot row's list and of the bot input's schema
 MAX_AUDIENCE_GROUPS = 64
 
 

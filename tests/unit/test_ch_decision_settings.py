@@ -378,12 +378,16 @@ async def _held_originals(client: _SettingsRecorder) -> None:
 
 async def _list_ties(client: _SettingsRecorder) -> None:
     """A list's verified ties, which decide whether a bot answers under a group's audience:
-    the persons' accounts, then the other verified emails of a handle found that was not
-    asked."""
+    the persons' accounts and the verified aliases at their addresses, the admission of an
+    alias found, then the other verified emails of a handle found that was not asked."""
     record = client.query_all
-    found = iter(
-        [[{"tie_key": "ada@example.com", "owner_email": "ada", "contact_email": "ada@example.com"}]]
-    )
+    # ada's account, and bob's alias at the other address asked.
+    keys = ("tie_key", "owner_email", "contact_email", "alias")
+    listed = [
+        ("ada@example.com", "ada", "ada@example.com", 0),
+        ("bo@chat.example", "bob", "bo@chat.example", 1),
+    ]
+    found = iter([[dict(zip(keys, row, strict=True)) for row in listed]])
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
@@ -393,8 +397,8 @@ async def _list_ties(client: _SettingsRecorder) -> None:
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", query_all)
-        await aliases.verified_ties("acme", ["ada@example.com", "bob"], ch=client)
-    assert len(client.sent) == 2
+        await aliases.verified_ties("acme", ["ada@example.com", "bo@chat.example"], ch=client)
+    assert len(client.sent) == 3
 
 
 async def _org_deletion_count(client: _SettingsRecorder) -> None:

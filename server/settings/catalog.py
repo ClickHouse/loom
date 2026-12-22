@@ -9382,11 +9382,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # and 1,460 ms, at a statement p99 of 40 to 43 ms. Priced as statements times the
     # statement p99: 74 at 42 ms, about 3,100 ms.
     "hypothesis.record": 3100,
-    # The bot's row from its memo, one or two directory statements for the whole list (the
-    # persons' accounts, then the other verified emails of the handles found), and the
+    # The bot's row from its memo, one to three directory statements for the whole list
+    # (the persons' accounts and the verified aliases at their addresses, the admission of
+    # an alias found, then the other verified emails of the handles found), and the
     # group's members among the persons' spellings, from the org's cached group map (one
     # read of the group's member rows under Postgres): no write. Priced as statements times
-    # a 40 ms statement p99: four at most, a cold memo and group map included, 160 ms.
+    # a 40 ms statement p99: five at most, a cold memo and group map included, 200 ms. The
+    # other 100 ms covers a list at its 1,000-person bound, whose directory statements
+    # each match that many keys. Not measured.
     "identity.members_in": 300,
     "inbox.list": 800,
     "inbox.policy_list": 800,

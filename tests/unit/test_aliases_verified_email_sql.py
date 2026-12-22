@@ -97,6 +97,14 @@ _GINA = (
     f" ('{ORG}', 'gina', 'gina@corp.example', 'gina@corp.example', '', 1, now(), now())"
 )
 
+# gina's verified alias: her login handle is itself an email.
+_GINA_ALIAS = (
+    "INSERT INTO loom.person_aliases (org, person, address, origin, state, entered_by,"
+    " proved_at, version) VALUES"
+    f" ('{ORG}', 'gina@corp.example', 'g@acme.example', 'admin', 'verified', 'admin',"
+    " now(), 1)"
+)
+
 
 class _CH(LocalCH):
     async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
@@ -994,20 +1002,49 @@ async def _named(client: Any, subject: str) -> list[str]:
 
 
 @pytest.mark.asyncio
+async def test_a_verified_alias_in_a_list_names_its_persons_account_spellings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`verified_ties` reads a verified alias as `verified_tie` does, in any case: its
+    person, under the spellings the grant map reads (the handle and the verified emails),
+    never the alias's own address. A pending or removed alias names nobody. The aliases
+    come with the list's statement, their admission takes one more, and the person's
+    handle, not asked, the third."""
+    client = _CH(*SETUP, _DAVE_ALIASES, _GINA, _GINA_ALIAS)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    assert await _named(client, "Dave@Acme.example") == ["Dave@Acme.example", "dave"]
+    sent: list[str] = []
+    query_all = client.query_all
+
+    async def counted(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        sent.append(sql)
+        return await query_all(sql, params, **kw)
+
+    monkeypatch.setattr(client, "query_all", counted)
+    named = ["Dave@Acme.example", "d@acme.example", "old@acme.example", "g@acme.example"]
+    assert await aliases.verified_ties(ORG, [*named, "carol@corp.example"]) == {
+        "Dave@Acme.example": ["dave", "dave@corp.example"],
+        "g@acme.example": ["gina@corp.example"],
+        "carol@corp.example": ["carol@corp.example", "u-carol"],
+    }
+    assert len(sent) == 3
+    sent.clear()
+    # Asked with the alias, the handle needs no third statement.
+    assert await aliases.verified_ties(ORG, ["dave", "dave@acme.example"]) == {
+        "dave": ["dave", "dave@corp.example"],
+        "dave@acme.example": ["dave", "dave@corp.example"],
+    }
+    assert len(sent) == 2
+
+
+@pytest.mark.asyncio
 async def test_a_grant_to_an_alias_of_an_email_shaped_handle_is_written_under_the_handle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """gina's login handle is itself an email: a grant made to her verified alias is still
     written under that handle, which the gate's grant map folds, and never under the
     address, which it reads as no one's."""
-    client = _CH(
-        *SETUP,
-        _GINA,
-        "INSERT INTO loom.person_aliases (org, person, address, origin, state, entered_by,"
-        " proved_at, version) VALUES"
-        f" ('{ORG}', 'gina@corp.example', 'g@acme.example', 'admin', 'verified', 'admin',"
-        " now(), 1)",
-    )
+    client = _CH(*SETUP, _GINA, _GINA_ALIAS)
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
     for spelling in ("g@acme.example", "G@Acme.example"):
         assert await aliases.canonical_subject(ORG, spelling, ch=client) == "gina@corp.example"

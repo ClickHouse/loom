@@ -10,10 +10,11 @@ import sys
 from collections.abc import Iterator
 from dataclasses import replace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
-from server.auth import aliases, bot_flags, machines, sharing
+from server.auth import aliases, authz, bot_flags, machines, revocation, sharing
 from server.auth.authz import check_authorized, scope_flags
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
@@ -28,8 +29,12 @@ from server.identity.api.models_members_in import (
     IdentityMembersInInput,
 )
 from server.identity.app import account_admin, members_in
+from server.identity.store import namespaces
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+
+# The bot row's reader, kept before a fixture replaces it.
+_FOR_SUBJECT = bot_flags.for_subject
 
 ORG = "acme"
 BOT = "helper"
@@ -147,6 +152,21 @@ async def test_everyone_in_the_group_reads_true_through_any_spelling(rows: _Rows
     # ada is in the group under her handle, `ada`, not the address asked.
     out = await _check(["ada@example.com", "bob@example.com", "user:fay", " cyd@example.com "])
     assert out == {"all_members": True, "unresolved": 0}
+
+
+async def test_a_verified_alias_matches_under_its_persons_spellings_alone(
+    rows: _Rows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A verified alias names its person, who matches under the spellings the directory
+    gives (`aliases.verified_ties`): a group that lists only the alias's address does not
+    hold the person, and an alias still names an identity."""
+    here = sys.modules[__name__]
+    monkeypatch.setattr(here, "SPELLINGS", SPELLINGS | {"ada@chat.example": ["ada"]})
+    monkeypatch.setattr(here, "GROUPS", GROUPS | {"eve@chat.example": [GROUP]})
+    out = await _check(["ada@chat.example", "bob@example.com"])
+    assert out == {"all_members": True, "unresolved": 0}
+    monkeypatch.setattr(here, "SPELLINGS", SPELLINGS | {"eve@chat.example": ["eve@example.com"]})
+    assert await _check(["eve@chat.example"]) == {"all_members": False, "unresolved": 0}
 
 
 async def test_a_person_with_no_loom_identity_is_counted_and_makes_it_false(rows: _Rows) -> None:
@@ -335,11 +355,41 @@ def test_a_replace_that_leaves_the_groups_out_names_each() -> None:
     assert bot_flags.dropped(held, bot_flags.from_row(_registered(["group:ops"]))) == ()
 
 
-async def test_the_groups_are_read_from_the_bots_row_at_each_call(rows: _Rows) -> None:
-    assert (await _check(["eve@example.com"], "group:eng"))["all_members"] is False
-    rows.groups[BOT] = ("group:ops",)  # a replace saved new groups
+async def test_a_replace_that_changes_the_groups_is_read_at_the_next_call(
+    rows: _Rows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bot's groups change only through a replace (`account_admin.create_bot`), which ends
+    the bot's earlier tokens and, as it saves the row, drops this process's memo of it
+    (`machines.save`): the next call, with a new token, reads the new groups at once."""
+    stored: dict[str, machines.Machine] = {BOT: _registered([GROUP])}
+    ended: list[tuple[str, str]] = []
+
+    async def get(name: str, *, active_only: bool = True) -> machines.Machine | None:
+        return stored.get(name)
+
+    class _Client:
+        async def insert(self, table: str, saved: list[Any]) -> None:
+            stored.update((row["name"], row) for row in saved)
+
+    async def end_tokens(subject: str, *, by: str, reason: str) -> None:
+        ended.append((subject, reason))
+
+    monkeypatch.setattr(bot_flags, "for_subject", _FOR_SUBJECT)  # the real memo
+    monkeypatch.setattr(machines, "get", get)
+    monkeypatch.setattr(machines, "get_client", _Client)
+    monkeypatch.setattr(machines, "next_version", AsyncMock(return_value=2))
+    monkeypatch.setattr(account_admin, "end_tokens", end_tokens)
+    monkeypatch.setattr(namespaces, "is_active", AsyncMock(return_value=True))
+    monkeypatch.setattr(revocation, "revoked_outright", AsyncMock(return_value=False))
+    monkeypatch.setattr(account_admin.audit, "emit", AsyncMock(return_value=""))
+    authz.forget_ended("bot", BOT)
+    assert (await _check(["ada@example.com"]))["all_members"] is True  # the memo holds it now
+    unregistered = await _refusal(["ada@example.com"], "group:ops")
+    assert await account_admin.create_bot(_registered(["group:ops"]), by="ops", replace=True)
+    assert ended == [(f"sa:{BOT}", "bot replaced")]
+    set_current_auth(_bot_auth(token_id="after-the-replace"))
     assert await _check(["eve@example.com", "bob@example.com"], "group:ops") == {
         "all_members": True,
         "unresolved": 0,
     }
-    assert (await _refusal(["eve@example.com"]))["reason"] == "group_not_registered"
+    assert await _refusal(["ada@example.com"]) == unregistered

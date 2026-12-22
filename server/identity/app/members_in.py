@@ -6,8 +6,9 @@ The answer names no person and no group. Every call draws the caller's budget fi
 probe for groups costs budget too. The registration check then reads the token and the
 caller's own bot row, never anything keyed by the group asked, so every caller or group
 outside the registration gets one refusal, timed alike, whether or not the group exists.
-A check costs at most three reads, whatever the list's length: two directory statements
-for all the persons not named as `user:<id>` (their accounts, then the other verified emails
+A check costs at most four reads, whatever the list's length: up to three directory
+statements for all the persons not named as `user:<id>` (their accounts and the verified
+aliases at their addresses, the admission of an alias found, then the other verified emails
 of those accounts), and the group's members among their spellings (`sharing.listed_in`, from
 the org's cached memberships under ClickHouse).
 """
@@ -92,8 +93,10 @@ async def _registered(auth: AuthInfo | None, org: str) -> tuple[str, ...]:
 async def _spellings(org: str, persons: list[str]) -> list[list[str] | None]:
     """The spellings group membership may hold each of `persons` under; None for one that
     names no Loom identity. A provisioned `user:<id>` is its own; the others are every
-    verified spelling of their accounts, read for the whole list at once, past a link or
-    release another process just made."""
+    verified spelling of their accounts, a verified alias's person's included, read for
+    the whole list at once, past a link or release another process just made. An alias's
+    own address is none of them: a grant through a group that lists it gives the person
+    nothing."""
     users = {p for p in persons if principals.principal_id(p, principals.USER)}
     ties = await aliases.verified_ties(org, [p for p in persons if p not in users])
     return [[p] if p in users else ties.get(p) for p in persons]

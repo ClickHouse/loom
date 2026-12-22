@@ -959,10 +959,17 @@ class Limiter:
             org, op_class, traffic_class, self._group_active(org, group, op_class, traffic_class)
         )
         key = self._key(org, group, op_class, traffic_class=traffic_class)
-        bucket = _lru_get(self._group_buckets, key)
+        return self._sized_bucket(self._group_buckets, key, share)
+
+    def _sized_bucket(
+        self, buckets: dict[tuple[str, ...], TokenBucket], key: tuple[str, ...], share: Limit
+    ) -> TokenBucket:
+        """The bucket at `key`, sized to `share`: a new one full, else its fill kept and
+        capped at the new size."""
+        bucket = _lru_get(buckets, key)
         if bucket is None:
             bucket = TokenBucket(share, clock=self._clock)
-            _lru_put(self._group_buckets, key, bucket)
+            _lru_put(buckets, key, bucket)
         else:
             bucket.capacity, bucket.rate = share.capacity, share.rate
             bucket.tokens = min(bucket.tokens, bucket.capacity)
@@ -1301,15 +1308,9 @@ class Limiter:
             share = _scale_for_replicas(limit, "named", shared=True)
             return self._acquire_shared(store, [(_shared_key("named", org, key, cls=""), share)])
         # The limit is a live setting and the replica count moves: the bucket is sized to
-        # both at every check, as `_group_bucket` sizes a share, its fill kept and capped.
+        # both at every check.
         share = _scale_for_replicas(limit, "named")
-        bucket = _lru_get(self._named_buckets, (org, key))
-        if bucket is None:
-            bucket = TokenBucket(share, clock=self._clock)
-            _lru_put(self._named_buckets, (org, key), bucket)
-        else:
-            bucket.capacity, bucket.rate = share.capacity, share.rate
-            bucket.tokens = min(bucket.tokens, bucket.capacity)
+        bucket = self._sized_bucket(self._named_buckets, (org, key), share)
         return self._acquire([("subject", bucket)])
 
     def _org_entry(self, org: str, op_class: str, cls: str) -> tuple[str, Limit]:

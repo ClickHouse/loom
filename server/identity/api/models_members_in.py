@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from server.core.principals import ID_PATTERN
 
 # A larger conversation splits its list or answers under an open audience.
+# not a setting: the op's wire bound, stated in its input schema, the SDKs and the guide
 MAX_MEMBERS_PER_CHECK: Final = 1000
 
 _Person = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=320)]
@@ -40,7 +41,7 @@ class IdentityMembersInInput(BaseModel):
         max_length=MAX_MEMBERS_PER_CHECK,
         description=(
             "The conversation's members: each an email, a Loom subject or a provisioned "
-            "`user:<id>`."
+            "`user:<id>`. A person's verified alias names the person."
         ),
     )
 

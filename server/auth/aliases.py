@@ -39,7 +39,7 @@ row's spellings calls `invalidate`, and a link or an unlink of an email
 `invalidate_org`; each clears this process's entries only.
 `canonical_subject`, which picks the subject a grant is written under, reads
 the directory itself, and `verified_ties` reads the spellings of a whole list of
-subjects in two statements.
+subjects, an alias's person's included, in at most three statements.
 """
 
 from __future__ import annotations
@@ -406,15 +406,21 @@ def tie_key(subject: str) -> str:
 async def verified_ties(
     org: str, subjects: Collection[str], *, ch: object | None = None
 ) -> dict[str, list[str]]:
-    """Each of `subjects` an active account is by its handle or its verified email, as
-    given, mapped to the person's spellings (itself first): what
-    `verified_tie(org, s, with_aliases=False)` reads, and what it reads for each handle
-    found, so one verified email names the account's other verified emails too. Two
-    decision statements for the whole list, the second for the handles found that were not
-    asked. A subject no account is, one with no aliases and one no store holds are left
-    out. Read past a link or release another process just made; raises when the directory
+    """Each of `subjects` that names a person, mapped to the person's spellings. An active
+    account by its handle or its verified email, as given, maps to what
+    `verified_tie(org, s, with_aliases=False)` reads (itself first) and what it reads for
+    each handle found, so one verified email names the account's other verified emails
+    too. Else a verified alias at its address that ties its person (`alias_rows.admitted`)
+    maps to what the person's handle maps to, never to the address itself: the grant map
+    reads no alias, so a grant or a membership stored under the address gives the person
+    nothing. One decision statement for the whole list's accounts and aliases, one more
+    only when it finds an alias, and one for the handles found that were not asked. A
+    subject that names nobody, one with no aliases and one no store holds are left out.
+    Read past a link or release another process just made; raises when the directory
     cannot be read."""
+    from server.auth import alias_rows
     from server.core import pg
+    from server.core.ch import decision_reads, get_client, own_write_reads
 
     asked: dict[str, list[str]] = {}
     for s in subjects:
@@ -422,45 +428,72 @@ async def verified_ties(
             asked.setdefault(tie_key(s), []).append(s)
     if not asked:
         return {}
-    tied = await _tie_rows(org, list(asked), ch)
+    # An alias is an email address, kept lower-cased as `str.lower()` lowers it.
+    addresses = sorted({s.lower() for spelled in asked.values() for s in spelled if "@" in s})
+    tied, found = await _tie_rows(org, list(asked), ch, addresses)
+    with own_write_reads(), decision_reads():
+        kept = await alias_rows.admitted(org, found, ch or get_client())
+    holders: dict[str, str] = {}  # an alias's address -> its person's handle
+    for (_, address), handle in kept.items():
+        holders.setdefault(address, handle)
     owners = {tie_key(str(r.get("owner_email") or "")) for rows in tied.values() for r in rows}
+    owners |= {tie_key(h) for h in holders.values()}
     if unasked := sorted(o for o in owners - tied.keys() if has_aliases(o)):
-        tied |= await _tie_rows(org, unasked, ch)
+        tied |= (await _tie_rows(org, unasked, ch))[0]
+
+    def rows_of(key: str) -> list[dict[str, Any]]:
+        """`key`'s accounts, then those of the other handles they name."""
+        own = tied.get(key, [])
+        handles = {tie_key(str(r.get("owner_email") or "")) for r in own}
+        return own + [r for h in sorted(handles - {key}) for r in tied.get(h, ())]
+
     out: dict[str, list[str]] = {}
     for key, spelled in asked.items():
-        if own := tied.get(key):
-            handles = {tie_key(str(r.get("owner_email") or "")) for r in own}
-            rows = own + [r for h in sorted(handles - {key}) for r in tied.get(h, ())]
+        if key in tied:
+            rows = rows_of(key)
             out |= {s: _tied(s, rows) for s in spelled}
+            continue
+        for s in spelled:
+            if (holder := holders.get(s.lower())) is not None:
+                out[s] = _tied(holder, rows_of(tie_key(holder)))
     return out
 
 
 async def _tie_rows(
-    org: str, keys: list[str], ch: object | None
-) -> dict[str, list[dict[str, Any]]]:
+    org: str, keys: list[str], ch: object | None, addresses: list[str] | None = None
+) -> tuple[dict[str, list[dict[str, Any]]], list[tuple[str, str]]]:
     """The accounts tying each of `keys` (each a `tie_key`) by a verified email, as `_rows`
     reads them, in one decision statement: each key that has one mapped to its rows, at
-    most `TIE_ROWS` a key, so a key that many accounts share crowds out no other."""
+    most `TIE_ROWS` a key, so a key that many accounts share crowds out no other. With
+    `addresses` (lower-cased), the same statement answers the verified aliases at each,
+    as (person, address) pairs, which tie only once `alias_rows.admitted` keeps them."""
     from server.core import pg
     from server.core.ch import decision_reads, own_write_reads
 
     with own_write_reads(), decision_reads():
         if pg.enabled():
-            rows = await _ties_in_postgres(org, keys)
+            rows = await _ties_in_postgres(org, keys, addresses or [])
         else:
-            rows = await _ties_in_clickhouse(org, keys, ch)
+            rows = await _ties_in_clickhouse(org, keys, addresses or [], ch)
     found: dict[str, list[dict[str, Any]]] = {}
+    held: list[tuple[str, str]] = []
     for r in rows:
         if account_address_refusal(str(r.get("contact_email") or "").strip()):
             continue  # a stored address that spells another subject, as `_rows` drops it
-        found.setdefault(str(r["tie_key"]), []).append(r)
-    return found
+        if r.get("alias"):
+            held.append((str(r["owner_email"]), str(r["contact_email"])))
+        else:
+            found.setdefault(str(r["tie_key"]), []).append(r)
+    return found, held
 
 
-async def _ties_in_clickhouse(org: str, keys: list[str], ch: object | None) -> list[dict[str, Any]]:
+async def _ties_in_clickhouse(
+    org: str, keys: list[str], addresses: list[str], ch: object | None
+) -> list[dict[str, Any]]:
     """The accounts `_rows` reads for each of `keys` (each a `tie_key`), each pair once a
-    key, keyed by the `tie_key` it matched. A list longer than one form field is bound in
-    several (`ch_params.one_of`)."""
+    key, keyed by the `tie_key` it matched, and the verified aliases at each of
+    `addresses`, keyed by the address, at most `TIE_ROWS` an address. A list longer than
+    one form field is bound in several (`ch_params.one_of`)."""
     from server.core import ch_params
     from server.core.ch import get_client
 
@@ -469,7 +502,7 @@ async def _ties_in_clickhouse(org: str, keys: list[str], ch: object | None) -> l
     by_contact, _ = ch_params.one_of("lower(contact_email)", keys, "keys")
     by_key, _ = ch_params.one_of("tie_key", keys, "keys")
     sql = f"""
-        SELECT DISTINCT tie_key, owner_email, contact_email FROM (
+        SELECT DISTINCT tie_key, owner_email, contact_email, 0 AS alias FROM (
             SELECT arrayJoin([lower(owner_email), lower(contact_email)]) AS tie_key,
                    owner_email, contact_email
             FROM loom.namespaces FINAL
@@ -478,25 +511,48 @@ async def _ties_in_clickhouse(org: str, keys: list[str], ch: object | None) -> l
               AND ({by_owner} OR {by_contact}))
         WHERE {by_key}
         LIMIT {TIE_ROWS} BY tie_key"""
+    if addresses:
+        # Each LIMIT BY binds its own branch of the UNION ALL.
+        at_address, more = ch_params.one_of("address", addresses, "addresses")
+        params |= more
+        sql += f"""
+        UNION ALL
+        SELECT address, person, address, 1 FROM loom.person_aliases FINAL
+        WHERE org = {{org:String}} AND state = 'verified' AND ({at_address})
+        LIMIT {TIE_ROWS} BY address"""
     rows: list[dict[str, Any]] = await client.query_all(sql, params={**params, "org": org})  # type: ignore[attr-defined]
     return rows
 
 
-async def _ties_in_postgres(org: str, keys: list[str]) -> list[dict[str, Any]]:
-    """`_ties_in_clickhouse` from the registry's and the links' heads, one indexed read a
-    key."""
-    from server.core import pg, pg_grants
+async def _ties_in_postgres(
+    org: str, keys: list[str], addresses: list[str]
+) -> list[dict[str, Any]]:
+    """`_ties_in_clickhouse` from the registry's, the links' and the aliases' heads, one
+    indexed read a key and an address."""
+    from server.auth import pg_alias_rows
+    from server.core import mode_steps, pg, pg_grants
     from server.core.pg_registry import equals, folded
 
     sql = (
-        "SELECT k.tie_key, t.owner_email, t.contact_email FROM unnest($2::text[]) AS k(tie_key)"
+        "SELECT k.tie_key, t.owner_email, t.contact_email, false AS alias"
+        " FROM unnest($2::text[]) AS k(tie_key)"
         " CROSS JOIN LATERAL (SELECT DISTINCT n.owner_email, n.contact_email"
         " FROM loom.namespaces AS n"
         f" WHERE n.org = $1 AND n.active AND n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL}"
         f" AND ({equals(folded('n.owner_email'), 'k.tie_key')}"
         f" OR {equals(folded('n.contact_email'), 'k.tie_key')}) LIMIT {TIE_ROWS}) AS t"
     )
-    return await pg.fetch_rows(sql, org, keys)
+    if not addresses:
+        return await pg.fetch_rows(sql, org, keys)
+    await mode_steps.ready(pg_alias_rows.STEP)
+    sql += (
+        " UNION ALL SELECT d.address, a.person, a.address, true"
+        " FROM unnest($3::text[]) AS d(address)"
+        " CROSS JOIN LATERAL (SELECT person, address FROM loom.person_aliases"
+        " WHERE org = $1 AND state = 'verified' AND address = d.address"
+        f" LIMIT {TIE_ROWS}) AS a"
+    )
+    return await pg.fetch_rows(sql, org, keys, addresses)
 
 
 # `held_by_loom_principal`'s account and grant branches under the ClickHouse authority.

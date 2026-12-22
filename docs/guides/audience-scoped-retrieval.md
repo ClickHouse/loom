@@ -229,8 +229,12 @@ group exists. Each caller's checks across the deployment, refused ones included,
 burst of `LOOM_IDENTITY_MEMBERS_IN_PER_MINUTE` (default 60), then that many a minute; past
 it 429. A membership, the bot's row or the limiter that cannot be read answers 503, never
 an answer. A person matches under any verified spelling of their account: the handle, or
-any verified email of it. A check takes 1 to 1,000 persons and reads the directory in at
-most two statements for the whole list, so a long list costs about what a short one does.
+any verified email of it. A person's
+[verified alias](../features/knowledge.md#a-persons-email-aliases) names the person, who
+then matches under those same spellings: a group that lists only the alias's address does
+not hold the person, as the namespace grant check ties a person's accounts alone. A check
+takes 1 to 1,000 persons and reads the directory in at most three statements for the
+whole list, so a long list costs about what a short one does.
 A larger conversation splits its members into several checks and is answered under the
 group only when every check answers `all_members`; else it is answered under the open
 principal.

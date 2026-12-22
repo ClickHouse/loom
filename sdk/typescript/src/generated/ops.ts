@@ -7653,7 +7653,7 @@ export interface IdentityMembersInInput {
   org?: string;
   /** The group, as `group:<id>`: one of the bot's registered audience groups. */
   group: string;
-  /** The conversation's members: each an email, a Loom subject or a provisioned `user:<id>`. */
+  /** The conversation's members: each an email, a Loom subject or a provisioned `user:<id>`. A person's verified alias names the person. */
   persons: string[];
 }
 
