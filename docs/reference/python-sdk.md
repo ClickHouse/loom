@@ -834,10 +834,13 @@ whose body has neither, or one the SDK raised itself:
   header of `extra_headers=`, of `headers=` or of a `before_post` hook whose name the
   HTTP library keeps for itself, in any letter case: `Connection`, `Content-Length`,
   `Expect`, `Host`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Transfer-Encoding` or
-  `Upgrade`. The refusal is a `LoomError`, not retryable, whose `.category` is `input`:
-  that is the field to read, and its `.code` is the base class's. It names the argument
-  to fix, or the `before_post` hook, and holds no header name a caller wrote and no
-  header value. A name or a value given as `bytes` is read by the same rule. The
+  `Upgrade`. So is a header of a stream's `headers=` named `Authorization`, in any letter
+  case, since the transport sends the credential, and the transport's own `User-Agent`,
+  `X-Loom-SDK`, `X-Loom-Runtime`, `Accept` and `X-Request-Id` replace a header of
+  `headers=` of the same name. The refusal is a `LoomError`, not retryable, whose
+  `.category` is `input`: that is the field to read, and its `.code` is the base
+  class's. It names the argument to fix, or the `before_post` hook, and holds no header
+  name a caller wrote and no header value. A name or a value given as `bytes` is read by the same rule. The
   `thread_id` of `conversations.create` and the `msg_id` of `conversations.append` are
   any text UTF-8 can encode and are sent in the body as given. The id is also the call's
   idempotency key when a header can carry it; any other id is sent under the key

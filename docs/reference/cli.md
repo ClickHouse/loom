@@ -201,9 +201,9 @@ Commands fall into three kinds:
     session; a key or bot is to be replaced or unset, the named file replaced, deleted or
     unset, and `~/.loom/config.json` or `~/.loom/token` replaced, deleted or outranked by
     a `loom login`. A refusal of `--on-behalf-of` or `--audience` names no credential: a
-    value no header can carry is refused before anything is sent, and the server's
-    refusal of either header, such as a subject no trusted caller may act for, prints as
-    that error (exit 1). A call that sent no token and is refused for it names, in place
+    value no header can carry is refused before anything is sent (exit 2), and the
+    server's refusal of either header, such as a subject no trusted caller may act for,
+    prints as that error (exit 1). A call that sent no token and is refused for it names, in place
     of the server's line, `LOOM_API_KEY`, the `loom login` to run and `~/.loom/token`, or
     the file `LOOM_API_KEY_FILE` names. That file is read as the server package reads it:
     the path as written and the whole file. While the default profile holds a session for
