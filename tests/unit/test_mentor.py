@@ -743,7 +743,7 @@ def test_a_hooks_write_of_its_row_is_not_a_write_about_tests(name: str) -> None:
 
     def profile(body: dict[str, Any]) -> tuple[int, set[str]]:
         # The ledger's row of the request: its key, and its arguments as the ledger keeps them.
-        rows = [_ledger_call("memory.set", body["memory_key"], **project_args(body))]
+        rows = [_ledger_call("memory.set", body["memory_key"], **project_args(body, None))]
         reads = _ledger_reads(rows, sets=mentor_rules.SETS)
         usage, counted = asyncio.run(reads.op_counts()), asyncio.run(reads.outcomes())
         facts = {"tracker_tagged_sets": counted["tracker_tagged_sets"], "tracker_sources": ["qa"]}

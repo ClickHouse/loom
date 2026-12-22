@@ -549,8 +549,8 @@ and a delegated token reads a collection only when its claim lists it. _Only wha
 choose_ lists three groups: **Namespaces**, **Collections** and **Repositories
 (read-only)**. A collection is offered by its title and the collections it sits in
 (`Documents › Papers`, its `col-…` name in its tooltip), and only where the person holds a
-grant on it directly, the grant the mint accepts; one read through a parent, a group or
-everyone is not offered. **Saves memories to** never lists a collection.
+grant on it directly; one read through a parent, a group or everyone is not offered.
+**Saves memories to** never lists a collection.
 
 Blank names become `token-<day>-<hex>`. Every token the person made is listed with what it
 reads and, when it records one, where it saves, and revoking it there ends it in every
@@ -575,10 +575,13 @@ what was asked for, cut to what the caller's token allows and to the caller's li
   `admin/token.mint` at most three `roles` entries. `loom mint-token` trims each name
   and refuses `-` with exit 2;
 - on each named namespace, at most the person's live grant; a namespace without one is
-  refused (403 naming it). A per-namespace child of a sign-in token (or of a flat
-  `loom mint-token` token) takes that grant, as the gate admits the token there on its
-  grant alone. A flat child, a child of a delegated or per-namespace token, and a child on
-  a restricted namespace also stay inside the caller's token role there;
+  refused (403 naming it). On a collection that grant is the one the person reads it by:
+  their own, a group's or `everyone`'s, on the collection or on one above it, or a
+  `public` grant on the collection itself at `viewer`. A per-namespace child of a sign-in
+  token (or of a flat `loom mint-token` token) takes that grant, as the gate admits the
+  token there on its grant alone. A flat child, a child of a delegated or per-namespace
+  token, and a child on a restricted namespace also stay inside the caller's token role
+  there;
 - `*` only from a sign-in token or a delegated `*` token, and it means "wherever the person
   holds a grant", at the caller's token role; from a narrower token it becomes that token's
   own namespace list, at the lowest role the narrower token holds on it (a role per
@@ -1084,7 +1087,8 @@ namespace, so the bot reads only what that person may read, within its own roles
 revoked grant ends it at the next grant read. The one exception is a code repository open
 to the whole org: inside the bot's roles, its read needs no grant, as for anyone in the
 org. A namespace outside either answers as one that does not exist, with no hint about
-joining it, and mirrored sources read as for no one. `/v1/whoami` with the header reports
+joining it, and mirrored sources read as for no one. `/v1/whoami` with the header, or
+`loom whoami --on-behalf-of <subject>` with the bot's token, reports `act` (the bot),
 `acting_for_mode` (`attribution` or `strict`) and `ceiling`, the roles that bound every
 call. A strict bot must also be listed in `LOOM_TRUSTED_CALLERS` to act for anyone;
 `loom bot create` warns when it is not.

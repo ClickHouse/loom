@@ -142,9 +142,12 @@ Each leg that answered (`searched` or `partial`) leaves a `live_op` row and one
 the registration), `leg` `live`, the credential mode, and the digest of the call
 (`op_digest`: of the operation and its parameters, or of an ad hoc statement's text);
 the `live_op` row also holds the number of hits the leg served and their bytes. A leg
-that was refused, skipped, cut off or unavailable read nothing and leaves none. Two
-calls of one operation with different parameters are two rows; one call made twice is
-one. A locator past 1,024 characters is stored as `sha256:` and its digest.
+that was refused, skipped, cut off or unavailable read nothing and leaves none. A hit a
+reply budget's cut left out has no `live_item` row, and its leg keeps its `live_op` row,
+counting the hits the reply served and their bytes: the legs' hits, in order, are the
+answer's live list, so they are cut with it. Two calls of one operation with different
+parameters are two rows; one call made twice is one. A locator past 1,024 characters is
+stored as `sha256:` and its digest.
 
 A leg the live broker answered from its cache, or from the call an identical leg made,
 leaves the same rows as the leg whose call read the upstream, so a `live` row can stand
@@ -1624,7 +1627,14 @@ answers are private and their rows are in `loom.read_receipts_private`.
 A namespace erasure and a user erasure each take both stores in one `read_receipts.delete`
 step over `RECEIPT_TABLES` (`server/erasure/store/steps_ledgers.py`), and each store has a
 census row in each scope. A person erasure takes its receipts in `speaker.receipts`
-([a person erasure](#a-person-erasure)). A user erasure:
+([a person erasure](#a-person-erasure)). The purge of a rolling source whose credential
+was revoked deletes the receipts of the source's copies by their addresses and those that
+name the source, and once the release of a hold that kept a copy removes it, the purge's
+next pass deletes the copy's receipts ([revocation of a rolling source](source-governance.md#revocation-of-a-rolling-source)).
+A recalled document's receipt names no source, so for a copy in a mirror they also delete
+the recalled documents' receipts at the address the copy is answered under in the source's
+namespace, except where the namespace holds a document of its own at that address: such a
+receipt cannot say which of the two it read, and it is kept. A user erasure:
 
 ```mermaid
 flowchart LR

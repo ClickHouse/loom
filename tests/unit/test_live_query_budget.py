@@ -7,6 +7,7 @@ request with no budget answers whole, and a handle that cannot be stored drops o
 
 from __future__ import annotations
 
+import itertools
 import json
 from collections import Counter
 from typing import Any
@@ -61,12 +62,17 @@ def _serve(monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, **results: list[
 
 
 async def _ask(
-    *calls: dict[str, Any], chars: int | None = 40_000, bound_by: str = "call", **kw: Any
+    *calls: dict[str, Any],
+    chars: int | None = 40_000,
+    bound_by: str = "call",
+    fenced: bool = False,
+    **kw: Any,
 ) -> LiveQueryOutput:
     request = LiveQueryInput(org="acme", calls=[LiveCallIn(**c) for c in calls], **kw)
     if chars is None:
         return await query.handle_live_query(request)
-    with read_envelope.bind_budget(ReplyBudget(chars=chars, bound_by=bound_by)):  # type: ignore[arg-type]
+    budget = ReplyBudget(chars=chars, bound_by=bound_by, fences_copied_text=fenced)  # type: ignore[arg-type]
+    with read_envelope.bind_budget(budget):
         return await query.handle_live_query(request)
 
 
@@ -325,3 +331,84 @@ async def test_plan_passes(
     assert 100_000 <= calls["dumps"] <= 100_000 + 64
     assert calls["reply_chars"] <= 5
     assert calls["rows_sha256"] == 0
+
+
+@pytest.mark.parametrize("copied", [False, True], ids=["no_class", "external"])
+async def test_a_fenced_plan_writes_only_the_rows_a_reply_can_hold(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles, copied: bool
+) -> None:
+    """Over MCP the planner adds to each row what the fence adds to it, measured on rows it
+    writes for that: only the rows a reply of the budget can hold, not every row the call
+    read, and none at all of a call whose columns can carry no class. Both calls are
+    measured in one pass, and the reply fits its budget fenced."""
+    from server.memory.domain import prompt_fence
+
+    columns: tuple[tuple[str, str], ...] = (("id", "UInt64"), ("title", "String"))
+    if copied:
+        columns = (*columns, ("source_class", "String"))
+    for name in ("many", "more"):
+        engine.results[name] = [
+            [1000 + i, f"Refunds {i} " + "x" * 40, *(["external"] if copied else [])]
+            for i in range(20_000)
+        ]
+    serve(
+        monkeypatch, engine, [ch_operation(n, columns=columns, params=()) for n in engine.results]
+    )
+    counted: Counter[str] = Counter()
+    reply_chars, add_fences = units.reply_chars, query._add_fences
+
+    def counted_reply_chars(payload: Any) -> int:
+        counted["reply_chars"] += 1
+        return reply_chars(payload)
+
+    def counted_add_fences(done: Any, chars: int) -> bool:
+        counted["passes"] += 1
+        return add_fences(done, chars)
+
+    monkeypatch.setattr(units, "reply_chars", counted_reply_chars)
+    monkeypatch.setattr(query, "_add_fences", counted_add_fences)
+    out = await _ask(_call("many"), _call("more"), chars=12_000, fenced=True)
+    assert counted["passes"] == 1
+    assert all(c.truncated and 0 < c.row_count < 20_000 for c in out.calls)
+    # Two for each row of each call a reply of 12,000 characters can hold unfenced, rows of
+    # at least 50 characters, then the measures.
+    assert counted["reply_chars"] <= (2 * 2 * 12_000 // 50 + 5 if copied else 5)
+    monkeypatch.setattr(units, "reply_chars", reply_chars)
+    payload, count = prompt_fence.fence_untrusted(out.model_dump(mode="json"), "0" * 8)
+    assert bool(count) is copied
+    note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0
+    assert units.reply_chars(payload) + note <= 12_000
+
+
+async def test_fence_sizes_keep_the_unfenced_size_of_a_row_no_reply_can_hold() -> None:
+    """A row is fenced to be measured only while the rows before it and it fit the budget
+    unfenced, and the first always, whose size a refusal names: each such row adds what its
+    fence adds, and every row after them keeps its unfenced size."""
+    from server.live.domain import formats
+    from server.memory.domain import prompt_fence
+
+    columns = (("id", "UInt64"), ("title", "String"), ("source_class", "String"))
+    rows = [(i, f"Refunds {i} " + "x" * 40, "external") for i in range(50)]
+    table = jsonrows.table_of(columns, rows, exact=True)
+
+    def call() -> query._Done:
+        base = LiveCallResult(id="c0", op="team/events/many", status="ok")
+        d = query._Done(at=0, base=base, table=table, fmt="objects")
+        sizes = formats.row_sizes(table, "objects", {})
+        d.prefix = list(itertools.accumulate(sizes, initial=0))
+        return d
+
+    unfenced = call().prefix
+    whole = formats.render(table, "objects", len(rows), {}).rows
+    fenced_rows, _ = prompt_fence.fence_untrusted(whole, "0" * 8)
+    fences = [
+        units.reply_chars(new) - units.reply_chars(row)
+        for new, row in zip(fenced_rows, whole, strict=True)
+    ]
+    for chars, reach in ((1, 1), (unfenced[10], 10), (unfenced[10] + 1, 10)):
+        d = call()
+        assert query._add_fences([d], chars)
+        for k in range(reach + 1):
+            assert d.prefix[k] == unfenced[k] + sum(fences[:k]), (chars, k)
+        for k in range(reach, len(rows) + 1):
+            assert d.prefix[k] - d.prefix[reach] == unfenced[k] - unfenced[reach], (chars, k)

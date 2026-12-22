@@ -390,7 +390,11 @@ _LIBRARY_HEADERS_LOWER = frozenset(name.lower() for name in _LIBRARY_HEADERS)
 _LIBRARY_HEADERS_SAID = f"{', '.join(_LIBRARY_HEADERS[:-1])} or {_LIBRARY_HEADERS[-1]}"
 
 
-def _is_header_value(value: object) -> bool:
+# What a header value must be, as a refusal of one says it after the input it names.
+HEADER_VALUE_RULE = "must be printable ASCII text with no space at either end"
+
+
+def is_header_value(value: object) -> bool:
     """Whether `value` is a header value a request can carry: printable ASCII text with no
     space at either end, the empty text included. A `bytes` value is read one character a
     byte."""
@@ -411,10 +415,8 @@ def check_header_value(where: str, value: object, argument: str) -> None:
     """Raise unless `value`, which the request to `where` carries as a header, is one a
     request can carry. The refusal names `argument`, what the caller passed the value
     as, and holds no part of the value."""
-    if not _is_header_value(value):
-        raise _not_sent(
-            where, f"{argument} must be printable ASCII text with no space at either end"
-        )
+    if not is_header_value(value):
+        raise _not_sent(where, f"{argument} {HEADER_VALUE_RULE}")
 
 
 def replay_key(where: str, value: object, argument: str) -> str:
@@ -426,7 +428,7 @@ def replay_key(where: str, value: object, argument: str) -> str:
     `argument` and holds no part of the value."""
     if not isinstance(value, str):
         raise _not_sent(where, f"{argument} must be text")
-    if _is_header_value(value):
+    if is_header_value(value):
         return value
     encoded: bytes | None
     try:
@@ -438,6 +440,12 @@ def replay_key(where: str, value: object, argument: str) -> str:
     if encoded is None:
         raise _not_sent(where, f"{argument} must be text UTF-8 can encode")
     return "sha256-" + hashlib.sha256(encoded).hexdigest()
+
+
+def _folded(name: str | bytes) -> str:
+    """A header name in lower case, as names compare; a `bytes` name is read one character
+    a byte."""
+    return (name.decode("latin-1") if isinstance(name, bytes) else name).lower()
 
 
 def check_headers(where: str, headers: Mapping[Any, Any], source: str) -> None:
@@ -452,8 +460,7 @@ def check_headers(where: str, headers: Mapping[Any, Any], source: str) -> None:
     for name, value in headers.items():
         if not is_header_name(name):
             raise _not_sent(where, f"a header name of {source} is not an HTTP token")
-        text = name.decode("latin-1") if isinstance(name, bytes) else name
-        if text.lower() in _LIBRARY_HEADERS_LOWER:
+        if _folded(name) in _LIBRARY_HEADERS_LOWER:
             raise _not_sent(
                 where,
                 f"a header name of {source} is one the HTTP library keeps for itself: "
@@ -465,11 +472,12 @@ def check_headers(where: str, headers: Mapping[Any, Any], source: str) -> None:
 
 def _caller_headers(where: str, headers: Mapping[str, str] | None) -> dict[str, str]:
     """`headers` a caller passed for one request to `where`, checked (`check_headers`).
-    An `Authorization` in any letter case is refused the same way: the transport sends
-    the credential, and httpx would let a request's own header replace it."""
+    An `Authorization` in any letter case, as text or `bytes`, is refused the same way:
+    the transport sends the credential, and httpx would let a request's own header
+    replace it."""
     given = dict(headers or {})
     check_headers(where, given, "headers")
-    if any(name.lower() == "authorization" for name in given):
+    if any(_folded(name) == "authorization" for name in given):
         raise _not_sent(where, "headers cannot carry a credential: the transport sends it")
     return given
 
@@ -478,11 +486,11 @@ def merge_caller_headers(
     caller: Mapping[str, str], own: Mapping[str, str], also_taken: Iterable[str] = ()
 ) -> dict[str, str]:
     """`own`, the headers the SDK sets, and each header of `caller` whose name neither
-    `own` nor `also_taken` has in any letter case. A header name is case-insensitive and a
-    server reads the first of two, so a caller's header that differs only in case would
-    replace the SDK's."""
+    `own` nor `also_taken` has in any letter case, a `bytes` name read as its text. A
+    header name is case-insensitive and a server reads the first of two, so a caller's
+    header that differs only in case would replace the SDK's."""
     taken = {name.lower() for name in (*own, *also_taken)}
-    return {**{n: v for n, v in caller.items() if n.lower() not in taken}, **own}
+    return {**{n: v for n, v in caller.items() if _folded(n) not in taken}, **own}
 
 
 # The request header that declares session protection; the server reads exactly `v1`.

@@ -133,6 +133,22 @@ def audit_subject(input: Any, response: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+def remove_audit_subject(
+    input: LiveSourceRemoveInput, response: Mapping[str, Any]
+) -> dict[str, Any]:
+    """What an audit row of a removal records: the source, whether it was there (`removed`),
+    whether the call only said what it would remove (`dry_run`), how many approved
+    operations the source held, and how many schema cards under its name the call retired
+    from search and kept (`cards_retired`, `cards_kept`): an applied remove of a name no
+    source holds retires them too. The name is an identifier the input bounds to a
+    name's shape, which the ledger row of the call holds as written, so the row names it
+    whatever the call found. `response` is the answer as the transport dumped it."""
+    out: dict[str, Any] = {"org": input.org, "namespace": input.namespace, "name": input.name}
+    for f in ("removed", "dry_run", "operations", "cards_retired", "cards_kept"):
+        out[f] = response.get(f)
+    return out
+
+
 # ---- ad hoc SQL: the deployment's switch, and each source's, stored as the role of the
 # act that turned it on, so raising the approval role turns off every switch a lower role
 # turned on without rewriting a row
