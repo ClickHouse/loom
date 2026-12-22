@@ -181,7 +181,8 @@ def test_a_named_absorb_whose_source_let_one_of_its_orgs_go_deletes_its_copies(
     (`_Landing._track_orgs`). So does a pass of acme alone, the one a pass beside the
     absorb is sent to. The record then holds acme, and either pass resumes it. Once it
     landed, a run whose orgs the source deleted since says so instead of refusing, and a
-    run naming globex, which the source let go before it landed, answers for acme."""
+    run naming globex, which the source let go before it landed, answers for acme. A pass
+    none of whose orgs the source holds copies nothing and deletes what was copied."""
     named = "absorb:d:acme,globex"
     records = {
         named: {
@@ -198,8 +199,25 @@ def test_a_named_absorb_whose_source_let_one_of_its_orgs_go_deletes_its_copies(
     records[named][cc.ORGS_RECORD] = cc.Done(json.dumps(["acme"]), 1, 0)
     for orgs in (("acme", "globex"), ("acme",)):
         assert (absorb(*orgs), lines) == (["acme"], [])
-    # A source that holds neither refuses, as an absorb of every org does once it holds none.
+    # A source that holds neither: the pass copies nothing and deletes what was copied of
+    # acme, and refuses once nothing of them is left here.
     held[:] = ["zeta"]
+    assert (absorb("acme", "globex"), lines) == (
+        [],
+        [
+            "  acme left the source since an earlier pass: the run deletes what was copied "
+            "of them here and copies nothing"
+        ],
+    )
+    dropped: list[list[str]] = []
+    monkeypatch.setattr(
+        ia._Landing,
+        "_track_orgs",
+        lambda self, done, committed, say: dropped.append(self.orgs_left(done, committed)),
+    )
+    assert absorb("acme", "globex", apply=True) == []
+    assert (dropped, runs[2:]) == ([["acme"]], [])
+    records[named][cc.ORGS_RECORD] = cc.Done(json.dumps([]), 0, 0)
     with pytest.raises(ia.AbsorbRefused, match="^x holds none of acme, globex now$"):
         absorb("acme", "globex", "acme")
     states[named] = "moved"

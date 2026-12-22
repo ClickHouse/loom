@@ -284,7 +284,8 @@ def absorb(request: Request, say: Say = print, stop: Callable[[], bool] = lambda
     checked = _checked(request, say)
     (src, source), (dst, target) = checked.there, checked.here
     pg_side, held_there = checked.pg_side, checked.held_there
-    named = _absorbed_orgs(request, held_there, source)
+    whole = _orgs_of_whole(checked) if not (request.orgs or held_there) else []
+    named = whole or _absorbed_orgs(request, held_there, source)
     absorb_id = _absorb_key(checked, named)
     done = cc.recorded(dst, target.database, absorb_id)
     if not done:
@@ -313,7 +314,7 @@ def absorb(request: Request, say: Say = print, stop: Callable[[], bool] = lambda
     # leaves the pass, which deletes what was copied of it here (`_Landing._track_orgs`).
     orgs = [o for o in named if o in held_there]
     if not orgs:
-        raise AbsorbRefused(f"{source.describe} holds none of {', '.join(named)} now")
+        return _drop_left(request, checked, named, absorb_id, done, fence, say)
     if not done:
         if set(orgs) != set(held_there):
             _refuse_beside_whole(checked)
@@ -337,6 +338,48 @@ def absorb(request: Request, say: Say = print, stop: Callable[[], bool] = lambda
 
         raise AbsorbRefused(owed_text(owed))
     return copy.run(request, done, owed, say, stop, committed=copied)
+
+
+def _orgs_of_whole(checked: _Checked) -> list[str]:
+    """The orgs the absorb of every org the source held copied rows of here, for a run of
+    every org once the source holds none: the run resumes that absorb, which then fences
+    the source it landed from, or deletes what it copied. None when none was begun here."""
+    from server.cli import consolidate_ch as cc
+
+    dst, target = checked.here
+    prefix = _key_prefix(checked.deployment_id)
+    return cc.begun_absorbs(dst, target.database, prefix).get(f"{prefix}*", [])
+
+
+def _drop_left(
+    request: Request,
+    checked: _Checked,
+    named: list[str],
+    absorb_id: str,
+    done: dict[Any, Any],
+    fence: _Fence,
+    say: Say,
+) -> Outcome:
+    """A pass of an absorb that did not land, none of whose orgs the source holds now: it
+    copies nothing and deletes what earlier passes copied of them here
+    (`_Landing._track_orgs`). Refused when nothing of them is left here, and once the
+    Postgres copy committed, when any change of the orgs refuses."""
+    side = checked.pg_side
+    committed = side is not None and side.copied(absorb_id)
+    copy = _Landing(
+        checked.there, checked.here, [], absorb_id, None, side, fence, checked.telemetry
+    )
+    left = copy.orgs_left(done, committed) if done else []
+    if not left:
+        raise AbsorbRefused(f"{checked.there[1].describe} holds none of {', '.join(named)} now")
+    if request.dry_run:
+        say(
+            f"  {', '.join(left)} left the source since an earlier pass: the run deletes what "
+            "was copied of them here and copies nothing"
+        )
+    else:
+        copy._track_orgs(done, committed, say)
+    return Outcome([])
 
 
 def record_key(deployment_id: str, orgs: list[str], held_there: list[str]) -> str:

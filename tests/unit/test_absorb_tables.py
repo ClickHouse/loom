@@ -803,6 +803,103 @@ def test_a_landed_absorb_of_every_org_names_the_orgs_the_source_took_on_since(
         refuse(["acme", "globex"], ["acme", "initech", "umbrella"], postgres=postgres)
 
 
+def _resumed(
+    monkeypatch: pytest.MonkeyPatch,
+    held: list[str],
+    begun: dict[str, list[str]],
+    landed: str | None = None,
+) -> tuple[list[tuple[list[str], bool]], list[list[str]]]:
+    """`absorb` over a source that holds `held`, with the absorbs `begun` here (each key
+    with the orgs it copied rows of), the one keyed `landed` landed. The deletes of
+    `_Landing._track_orgs` and the fence's writes, each with its orgs."""
+    source = argparse.Namespace(describe="the ClickHouse at team-a", database="loom")
+    here = argparse.Namespace(database="loom")
+    checked = instance_absorb._Checked(
+        (None, source), (None, here), None, "d1", held, instance_absorb._Telemetry(None, None)
+    )
+    records = {k: {cc.ORGS_RECORD: cc.Done(json.dumps(v), len(v), 0)} for k, v in begun.items()}
+    monkeypatch.setattr(instance_absorb, "_checked", lambda request, say: checked)
+    monkeypatch.setattr(cc, "recorded", lambda client, db, key: records.get(key, {}))
+    monkeypatch.setattr(cc, "begun_absorbs", lambda client, db, prefix: dict(begun))
+    monkeypatch.setattr(
+        instance_absorb,
+        "_move_row",
+        lambda client, db, key, role: {**_LANDED, "move_id": key} if key == landed else None,
+    )
+    dropped: list[tuple[list[str], bool]] = []
+    fenced: list[list[str]] = []
+
+    def track(self: Any, done: Any, committed: bool, say: Any) -> None:
+        dropped.append((self.orgs_left(done, committed), committed))
+
+    monkeypatch.setattr(instance_absorb._Landing, "_track_orgs", track)
+    monkeypatch.setattr(
+        instance_absorb._Fence, "write", lambda self, landed, orgs: fenced.append(orgs)
+    )
+    return dropped, fenced
+
+
+def test_a_pass_none_of_whose_orgs_the_source_holds_now_deletes_what_was_copied_of_them(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Earlier passes of acme copied its rows while it served; the source let acme go
+    since. The next pass of acme copies nothing and deletes those copies, which nothing
+    else would; a dry run says so and deletes nothing."""
+    dropped, fenced = _resumed(monkeypatch, ["initech"], {"absorb:d1:acme": ["acme"]})
+    request = instance_absorb.Request(clickhouse="http://source:8123", orgs=("acme",))
+    assert instance_absorb.absorb(request) == instance_absorb.Outcome([])
+    assert dropped == []
+    assert "acme left the source since an earlier pass: the run deletes" in capsys.readouterr().out
+    run = dataclasses.replace(request, dry_run=False)
+    assert instance_absorb.absorb(run) == instance_absorb.Outcome([])
+    assert (dropped, fenced) == ([(["acme"], False)], [])
+
+
+def test_a_pass_with_nothing_of_its_orgs_left_here_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _resumed(monkeypatch, ["initech"], {"absorb:d1:acme": []})
+    request = instance_absorb.Request(clickhouse="http://source:8123", orgs=("acme",))
+    with pytest.raises(instance_absorb.AbsorbRefused, match="team-a holds none of acme now"):
+        instance_absorb.absorb(dataclasses.replace(request, dry_run=False))
+
+
+@pytest.mark.parametrize("landed", [False, True])
+def test_a_run_of_every_org_of_a_source_that_holds_none_resumes_the_absorb_of_all(
+    monkeypatch: pytest.MonkeyPatch, landed: bool
+) -> None:
+    """The source let every org go since an absorb of all of them began here. A run of
+    every org takes that absorb: once landed it fences the source (left `copied` while
+    other orgs served there), else it deletes what was copied."""
+    whole = "absorb:d1:*"
+    dropped, fenced = _resumed(
+        monkeypatch, [], {whole: ["acme", "globex"]}, landed=whole if landed else None
+    )
+    request = instance_absorb.Request(clickhouse="http://source:8123", dry_run=False)
+    out = instance_absorb.absorb(request)
+    if landed:
+        assert (out, fenced, dropped) == (
+            instance_absorb.Outcome(["acme", "globex"], landed=True),
+            [["acme", "globex"]],
+            [],
+        )
+    else:
+        assert (out, fenced, dropped) == (
+            instance_absorb.Outcome([]),
+            [],
+            [(["acme", "globex"], False)],
+        )
+
+
+def test_a_run_of_every_org_of_a_source_that_holds_none_and_no_absorb_of_all_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _resumed(monkeypatch, [], {"absorb:d1:acme": ["acme"]})
+    request = instance_absorb.Request(clickhouse="http://source:8123", dry_run=False)
+    with pytest.raises(instance_absorb.AbsorbRefused, match="team-a holds no org"):
+        instance_absorb.absorb(request)
+
+
 class _Recorder:
     """This deployment's ClickHouse as an absorb's org record and deletes see it."""
 

@@ -340,7 +340,12 @@ instead of replacing:
   rows in every table the absorb copies, then under the Postgres authority the vector
   state this deployment's workers derived from them, and records the orgs without it. A
   run that names such an org keys the record its first pass keyed and leaves the org out
-  of the pass; only a first pass refuses an org the source does not hold. A run whose own
+  of the pass; only a first pass refuses an org the source does not hold. A run of an
+  absorb that did not land, none of whose orgs the source holds now, copies nothing and
+  deletes what was copied of them, refusing once nothing of them is left here; a run of
+  every org while the source holds none takes the `*` absorb begun here
+  (`instance_absorb._orgs_of_whole`), which then fences the source it landed from, or
+  deletes what it copied. A run whose own
   key no pass recorded takes the one begun absorb it is a run of: it names only orgs that
   absorb copied, and each of those the source still holds, and for `*` every org the
   source holds. So the run of the remaining orgs, which the refusal beside a begun absorb

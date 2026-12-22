@@ -143,7 +143,11 @@ loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source
   no other org, with `--org` or without. Once the source deleted some of the orgs a run
   named, the next run with the same `--org`, or with only the orgs the source still holds,
   goes on with that absorb and deletes what earlier runs copied of the others; after it,
-  name only the orgs the source still holds. Once an absorb of every org landed, an org the
+  name only the orgs the source still holds. Once it deleted all of them, the next run
+  with the same `--org` deletes what earlier runs copied and copies nothing, and once the
+  source holds no org, a run without `--org` goes on with an absorb of every org begun
+  here: it deletes what was copied, or, once that absorb landed, records that the source
+  moved. Once an absorb of every org landed, an org the
   team creates after (with the source released) comes with `--org`, and a run without
   `--org` names it; once the source holds none of the orgs that absorb brought, a run
   brings the orgs it holds, with `--org` or without. Under the Postgres authority an
