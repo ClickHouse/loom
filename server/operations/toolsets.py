@@ -606,10 +606,10 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
 
 
 def namespace_from_connection(op_name: str) -> bool:
-    """Whether a call of `op_name` reads its connection's default namespace whatever it
-    names: `search.query`. The transport strips a `namespace` its tool `loom_search` is
-    sent and names it in `ignored_args` (`mcp_auth._screen_tool_call`), the assistant
-    listing offers it none, and an answer sends it none, each by this predicate."""
+    """Whether the connection, not the call, sets `op_name`'s `namespace`: `search.query`.
+    The transport drops a `namespace` a `loom_search` call sends and names it in
+    `ignored_args` (`mcp_auth._screen_tool_call`), the assistant listing offers none, and
+    an answer sends none, each by this predicate."""
     return op_name == "search.query"
 
 
@@ -625,12 +625,8 @@ ASSISTANT_LIST_CAPS: dict[str, dict[str, int]] = {"namespace.worklist": {"kinds"
 # documents by what their text holds, and no other op is sent them. `search.query` and
 # `knowledge.get` offer the options the agent read surface lists for `loom_search` and
 # `loom_fetch` that their input takes and an answer may choose, plus the literal and
-# prefix filters an identifier or a repository needs: not the ones the connection forces
-# or the answer sets (the namespaces, the reply budget, a live read: `loom_search`'s
-# `live` and `loom_fetch`'s `fresh`), the shapes the citation check reads whole
-# (`fields`, `format`, `snippet_chars`), several documents in one read (`items`), or the
-# link and facet reads (`tests/unit/test_assistant_corpus.py` holds each name left out,
-# with its reason).
+# prefix filters an identifier or a repository needs. `_WITHHELD` in
+# `tests/unit/test_assistant_corpus.py` names each option left out, with its reason.
 ASSISTANT_OP_INPUTS: dict[str, frozenset[str]] = {
     "knowledge.search": frozenset(
         {"query", "top_k", "kinds", "sources", "tags", "uri_prefix", "since", "until", "date"}

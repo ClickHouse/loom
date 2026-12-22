@@ -33,6 +33,9 @@ BUDGET = settings.assistant_max_tool_result_chars - tools.RESULT_HEADROOM_CHARS
 # The most prompt tokens the corpus tools' definitions take, counted as
 # `test_mcp_listing_budget.py` counts a listing: four characters a token.
 CORPUS_TOOL_TOKENS = 6_000
+# The largest minimum, in tokens, a provider's model sets on a prefix it caches: a shorter
+# one is sent marked and never cached.
+CACHED_PREFIX_MIN_TOKENS = 4_096
 
 # What the agent read surface lists for each tool and an answer is never offered, with
 # the reason. `ASSISTANT_OP_INPUTS` is the other half: the two cover every option the
@@ -504,17 +507,24 @@ def test_a_corpus_answer_to_a_question_with_no_word_completes(
 
 
 def test_the_corpus_tools_fit_their_prompt_budget(
-    monkeypatch: pytest.MonkeyPatch,
+    offline: Seam, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The corpus tools take no more of the prompt than the default ones, and the prefix
+    they lead, with the system block after them, stays long enough for any provider's
+    model to cache it."""
     monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
     answer = tools.Tools("acme", "handbook", "answer-token", "run-1")
+    replay = Replay()
+    _run(monkeypatch, QUESTION, replay)
 
-    def size(ops: frozenset[str]) -> int:
-        return len(json.dumps(answer.descriptors(ops), separators=(",", ":"))) // 4
+    def chars(descriptors: list[dict[str, Any]]) -> int:
+        return len(json.dumps(descriptors, separators=(",", ":")))
 
-    assert "loom_insights_query" in _names(answer.descriptors(corpus.ROSTER))
-    assert size(corpus.ROSTER) <= CORPUS_TOOL_TOKENS
-    assert size(corpus.ROSTER) <= size(context.ROSTER)
+    offered = replay.offered[0]
+    assert "loom_insights_query" in _names(offered)
+    assert chars(offered) // 4 <= CORPUS_TOOL_TOKENS
+    assert chars(offered) <= chars(answer.descriptors(context.ROSTER))
+    assert (chars(offered) + len(replay.system[0])) // 4 >= CACHED_PREFIX_MIN_TOKENS
 
 
 def test_a_long_document_is_read_a_page_at_a_time(
