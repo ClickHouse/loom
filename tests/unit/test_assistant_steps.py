@@ -225,7 +225,7 @@ def test_no_other_step_and_no_failed_or_refused_query_carries_a_statement() -> N
     )
     # A failed call, and one refused for a reply past its budget, which the answer loop
     # steps as failed: neither ran a statement.
-    refused = {"tool_error": "too long", "reason": "reply_budget_too_small"}
+    refused = {"error": {"code": "VALIDATION_FAILED", "message": "too long"}}
     for result in (None, refused):
         step = step_of(
             "insights.query",
@@ -312,14 +312,18 @@ def test_no_step_holds_model_or_result_text(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def _refused_read(name: str, _arguments: dict[str, Any]) -> dict[str, Any] | Response:
-    """A read refused as past its reply budget, which the model acts on as the tool's
-    answer; any other call finds nothing."""
+    """A read refused as past its reply budget, which the model can correct, as the MCP
+    transport classes it; any other call finds nothing."""
     if name != "loom_fetch":
         return {"results": []}
     result = {
         "content": [{"type": "text", "text": "Retry with a larger reply_chars."}],
         "isError": True,
-        "structuredContent": {"code": "VALIDATION_FAILED", "reason": "reply_budget_too_small"},
+        "structuredContent": {
+            "code": "VALIDATION_FAILED",
+            "reason": "reply_budget_too_small",
+            "category": "input",
+        },
     }
     return JSONResponse({"jsonrpc": "2.0", "id": 1, "result": result})
 

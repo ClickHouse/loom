@@ -12,15 +12,17 @@ from typing import Any
 MAX_BODY_BYTES = 65_536  # not a setting: the callback wire limit
 MAX_CHANNELS = 20  # not a setting: bounded provider requests per source
 SECRET_PURPOSE = "knowledge_source_push.secret"
-# Event types that cannot concern a source's documents: a `linear` source's turn requests
-# projects and their documents, a `notion` source's turn pages, blocks, databases and
-# data sources, and neither requests an issue or a comment. A deny-list, because a
-# missing entry costs one sync request that finds nothing, where a wrong value on an
-# allow-list would drop every request of a kind without an error.
+# Event types that cannot concern a source's documents: a `linear` source of project
+# items requests projects and their documents, a `notion` source's turn pages, blocks,
+# databases and data sources, and neither requests an issue or a comment. A deny-list,
+# because a missing entry costs one sync request that finds nothing, where a wrong value on
+# an allow-list would drop every request of a kind without an error.
 IRRELEVANT_TYPES = {
     "linear": frozenset({"Issue", "Comment"}),
     "notion": frozenset({"comment.created", "comment.updated", "comment.deleted"}),
 }
+# The deny-listed tracker types a source of team or workspace items reads all the same.
+ISSUE_TYPES = frozenset({"Issue", "Comment"})
 
 
 def writer_lease_name(org: str, namespace: str) -> str:
@@ -84,6 +86,13 @@ def _requests_sync(provider: str, body: dict[str, Any]) -> bool:
     not on the provider's deny-list, and a delivery that names none."""
     kind = body.get("type")
     return not (isinstance(kind, str) and kind in IRRELEVANT_TYPES[provider])
+
+
+def about_issues(raw: bytes) -> bool:
+    """Whether a tracker delivery is about an issue or a comment (`ISSUE_TYPES`); read
+    only once its proof holds."""
+    kind = payload(raw).get("type")
+    return isinstance(kind, str) and kind in ISSUE_TYPES
 
 
 def verify_linear(

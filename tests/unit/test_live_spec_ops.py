@@ -588,8 +588,8 @@ async def test_a_refused_pin_fails_the_host_with_no_connection(
     store.seed(check_items=_PASSED, source_id="src-pin")
     await handlers.handle_set_spec(_set())
 
-    async def vet(org: str, host: str) -> tuple[str, str]:
-        return "db.example.com resolves to a private address", ""
+    async def vet(org: str, host: str) -> tuple[str, tuple[str, ...]]:
+        return "db.example.com resolves to a private address", ()
 
     monkeypatch.setattr(registrations, "vet", vet)
     e = await _refusal(handlers.handle_approve(_approve()))
@@ -687,7 +687,8 @@ async def test_approve_keeps_a_stored_failing_item_and_its_words(
     store: Store, ch: SpecCH, golden: Golden
 ) -> None:
     failing = checks.items_of(
-        [*checks.results_of(_PASSED), checks.result("quota", False)], login="reader"
+        [*checks.results_of(_PASSED, engine="clickhouse"), checks.result("quota", False)],
+        login="reader",
     )
     store.seed(check_items=json.dumps(failing), check_state="refused")
     await handlers.handle_set_spec(_set())

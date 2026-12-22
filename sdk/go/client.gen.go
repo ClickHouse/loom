@@ -140,6 +140,9 @@ type AssistantCompletion = wire.AssistantCompletion
 // AssistantMessage is a model used by Loom operations.
 type AssistantMessage = wire.AssistantMessage
 
+// AssistantNotChecked is a model used by Loom operations.
+type AssistantNotChecked = wire.AssistantNotChecked
+
 // WireAssistantUsage is a model used by Loom operations.
 type WireAssistantUsage = wire.AssistantUsage
 
@@ -2920,6 +2923,9 @@ type KnowledgeSourceSyncNowInput = wire.KnowledgeSourceSyncNowInput
 
 // KnowledgeSourceSyncNowOutput is the response from knowledge.source.sync_now.
 type KnowledgeSourceSyncNowOutput = wire.KnowledgeSourceSyncNowOutput
+
+// KnowledgeSourceTeam is a model used by Loom operations.
+type KnowledgeSourceTeam = wire.KnowledgeSourceTeam
 
 // KnowledgeSourceUpdateInput is the request to knowledge.source.update.
 type KnowledgeSourceUpdateInput = wire.KnowledgeSourceUpdateInput

@@ -13,6 +13,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
+from server.live.domain.model import Operation
+
 _SENTENCE: Final = re.compile(r"(.+?[.!?])(?:\s|$)", re.S)
 # The characters a column's name or type cell keeps at most.
 _NAME_CHARS: Final = 128
@@ -85,6 +87,21 @@ def objects_from_json(text: str) -> tuple[ObjectSchema, ...]:
             )
         )
     return tuple(out)
+
+
+def declared_names(objects_json: str, op: Operation | None) -> frozenset[str]:
+    """The names a target's error may be reported by: the operation's columns and
+    parameters, and the allowed objects (as `objects_json` describes them) and their
+    columns."""
+    names: set[str] = set()
+    if op is not None:
+        names.update(name for name, _ in op.columns)
+        names.update(p.name for p in op.params)
+    for obj in objects_from_json(objects_json):
+        names.update((obj.object, obj.object.rpartition(".")[2]))
+        names.update(c.name for c in obj.columns)
+    names.discard("")
+    return frozenset(names)
 
 
 def _flat(text: str, chars: int) -> str:

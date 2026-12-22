@@ -1,6 +1,6 @@
-"""An ad hoc statement's text, read as ClickHouse reads it: strings, quoted names,
-heredocs and comments are found first, so a `;`, a keyword or a placeholder inside one is
-never taken for the statement's own.
+"""An ad hoc statement's text, read as its engine reads it: strings, quoted names,
+heredocs or dollar quotes and comments are found first, so a `;`, a keyword or a
+placeholder inside one is never taken for the statement's own.
 
 `check` is the first half of the ad hoc SQL guard: one statement, of a form that only
 reads, with no SETTINGS or FORMAT clause, no query parameter, no table function, by-name
@@ -9,6 +9,13 @@ plans the statement (a scalar one, an EXISTS, an EXPLAIN in brackets), which wou
 table before the plan is judged.
 The target's plan of the statement is judged next (`guard.PlanReader`), and the database
 user stays the boundary. A named operation's statement is read with the same functions.
+
+The `postgres` dialect reads text as Postgres does: standard strings (a backslash is a
+character), `E''` strings with backslash escapes, dollar quoting, nested block comments
+and `$n` placeholders. Its check is minimal, since the role and the read-only transaction
+each call runs in are the boundary: one statement that starts with SELECT, WITH, VALUES or
+TABLE, with no placeholder and no name that reaches the role's other sessions or runs a
+query written in a string.
 
 No I/O; each function is linear in the text.
 """
@@ -23,6 +30,7 @@ from typing import Final, Literal
 from server.live.domain.guard import GuardRefusal, function_rule
 
 TokenKind = Literal["word", "quoted_ident", "string", "number", "punct", "semicolon", "param"]
+Dialect = Literal["clickhouse", "postgres"]
 Leading = Literal[
     "select",
     "with",
@@ -32,6 +40,8 @@ Leading = Literal[
     "show_columns",
     "show_create",
     "explain_estimate",
+    "values",
+    "table",
 ]
 
 # A C0 control character other than tab, line feed and carriage return.
@@ -181,6 +191,50 @@ _WORD: Final = re.compile(r"[^\W\d]\w*")
 # The statement's text a refusal names as its leading words, at most.
 _LEADING_CHARS: Final = 64
 
+# Postgres reads a character outside ASCII as an identifier's, and `$` inside one.
+_PG_PLAIN: Final = re.compile(
+    r"(?P<space>[ \t\n\r\f\v]+)"
+    r"|(?P<number>0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+"
+    r"|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d+)?)"
+    r"|(?P<word>[A-Za-z_\u0080-\U0010ffff][A-Za-z0-9_$\u0080-\U0010ffff]*)"
+    r"|(?P<param>\$\d+)"
+)
+# A dollar quote's delimiter: `$$`, or a tag of identifier characters but `$`.
+_PG_DOLLAR: Final = re.compile(r"\$(?:[A-Za-z_\u0080-\U0010ffff][A-Za-z0-9_\u0080-\U0010ffff]*)?\$")
+_PG_ENDS: Final = {q: re.compile(rf"[\\{q}]") for q in "'\""}
+# A `--` comment ends at either line break: Postgres reads `\r` alone as one.
+_PG_NEWLINE: Final = re.compile(r"[\n\r]")
+# The words a Postgres statement may start with: each form only reads.
+_PG_LEADING: Final[Mapping[str, Leading]] = {
+    "SELECT": "select",
+    "WITH": "with",
+    "VALUES": "values",
+    "TABLE": "table",
+}
+# What an ad hoc Postgres statement may not name, since every reader of a source shares
+# its role: the view and functions that show the statements of the role's other sessions
+# or end them, which a role may do to its own without a grant, and the functions that run
+# a query written in a string, or read a table or schema named in one, which the guard
+# cannot read.
+_PG_REFUSED_NAMES: Final = frozenset(
+    {
+        "pg_stat_activity",
+        "pg_stat_get_activity",
+        "pg_cancel_backend",
+        "pg_terminate_backend",
+        "ts_stat",
+        "ts_rewrite",
+    }
+)
+_PG_REFUSED_PREFIXES: Final = (
+    "pg_stat_get_backend_",
+    "query_to_xml",
+    "table_to_xml",
+    "cursor_to_xml",
+    "schema_to_xml",
+    "database_to_xml",
+)
+
 
 @dataclass(frozen=True, slots=True)
 class Token:
@@ -267,12 +321,15 @@ def _dollar(text: str, at: int, out: list[Token], strict: bool) -> int | GuardRe
     return GuardRefusal("syntax", found, pos=at)
 
 
-def lex(text: str, *, strict: bool = True) -> tuple[Token, ...] | GuardRefusal:
+def lex(
+    text: str, dialect: Dialect = "clickhouse", *, strict: bool = True
+) -> tuple[Token, ...] | GuardRefusal:
     """The tokens of `text`, comments and whitespace dropped, or a `syntax` refusal at the
     character of an unterminated string, quoted name, heredoc or comment, a control
     character, a quoted name that holds a line break or a backslash, a `$` that opens
     no heredoc, or a character outside ASCII anywhere but in a string, quoted name,
-    heredoc or comment.
+    heredoc or comment. The `postgres` dialect is `_lex_postgres`'s, which `strict` does
+    not change.
 
     `strict` False reads an admin's named operation, which the target runs to check it
     and whose plan the guard never reads: only an unterminated string, quoted name or
@@ -294,6 +351,8 @@ def lex(text: str, *, strict: bool = True) -> tuple[Token, ...] | GuardRefusal:
     a word character follows is one bare word (`1where`), a `.` right after a name, a
     number or a closing bracket is a dot (`t .5where` is the name `t.5where`), and right
     after a dot only digits are a number (in `t.1. where`, `where` is a name)."""
+    if dialect == "postgres":
+        return _lex_postgres(text)
     if (control := _CONTROL.search(text)) is not None:
         return GuardRefusal("syntax", "a control character", pos=control.start())
     out: list[Token] = []
@@ -349,9 +408,78 @@ def lex(text: str, *, strict: bool = True) -> tuple[Token, ...] | GuardRefusal:
     return tuple(out)
 
 
-def lex_or_empty(text: str, *, strict: bool = True) -> tuple[Token, ...]:
-    """`lex(text, strict=strict)`, or no tokens for text it refuses."""
-    tokens = lex(text, strict=strict)
+def _pg_closing(text: str, start: int, quote: str, *, escapes: bool) -> int:
+    """The end of the Postgres string or quoted name that opens at `start`: past doubled
+    quotes, and past `\\x` escapes in an `E''` string (`escapes`); -1 when it never
+    closes."""
+    ends = _PG_ENDS[quote]
+    at = start + 1
+    while (found := ends.search(text, at)) is not None:
+        k = found.start()
+        if text[k] == "\\":
+            at = k + (2 if escapes else 1)
+        elif text.startswith(quote, k + 1):
+            at = k + 2
+        else:
+            return k + 1
+    return -1
+
+
+def _lex_postgres(text: str) -> tuple[Token, ...] | GuardRefusal:
+    """The tokens of `text` as Postgres reads it, comments and whitespace dropped, or a
+    `syntax` refusal at the character of an unterminated string, quoted name, dollar
+    quote or comment. A string is standard (`''` doubles a quote, a backslash is a
+    character) unless an `E` opens it; a dollar quote is one string; a `$n` is a
+    placeholder."""
+    out: list[Token] = []
+    at, n = 0, len(text)
+    while at < n:
+        c = text[at]
+        escaped = c in "eE" and text.startswith("'", at + 1)
+        if c in "'\"" or escaped:
+            quote = "'" if escaped else c
+            end = _pg_closing(text, at + escaped, quote, escapes=escaped)
+            if end < 0:
+                return GuardRefusal("syntax", _UNTERMINATED[quote], pos=at)
+            kind: TokenKind = "quoted_ident" if quote == '"' else "string"
+            out.append(Token(kind, text[at:end], text[at:end], at))
+            at = end
+        elif text.startswith("--", at):
+            line_end = _PG_NEWLINE.search(text, at)
+            at = n if line_end is None else line_end.end()
+        elif text.startswith("/*", at):
+            end = _comment_end(text, at)
+            if end < 0:
+                return GuardRefusal("syntax", "an unterminated comment", pos=at)
+            at = end
+        elif c == "$" and (tag := _PG_DOLLAR.match(text, at)) is not None:
+            close = text.find(tag.group(), tag.end())
+            if close < 0:
+                return GuardRefusal("syntax", "an unterminated dollar quote", pos=at)
+            end = close + len(tag.group())
+            out.append(Token("string", text[at:end], text[at:end], at))
+            at = end
+        elif c == ";":
+            out.append(Token("semicolon", c, c, at))
+            at += 1
+        elif (plain := _PG_PLAIN.match(text, at)) is not None:
+            word = plain.group()
+            if plain.lastgroup == "word":
+                out.append(Token("word", word, word.upper(), at))
+            elif plain.lastgroup in ("number", "param"):
+                out.append(Token(plain.lastgroup, word, word, at))  # type: ignore[arg-type]
+            at = plain.end()
+        else:
+            out.append(Token("punct", c, c, at))
+            at += 1
+    return tuple(out)
+
+
+def lex_or_empty(
+    text: str, dialect: Dialect = "clickhouse", *, strict: bool = True
+) -> tuple[Token, ...]:
+    """`lex(text, dialect, strict=strict)`, or no tokens for text it refuses."""
+    tokens = lex(text, dialect, strict=strict)
     return () if isinstance(tokens, GuardRefusal) else tokens
 
 
@@ -362,6 +490,12 @@ def name_of(token: Token) -> str:
         return token.text
     quote = token.text[0]
     return token.text[1:-1].replace(quote * 2, quote)
+
+
+def unqualified_in(database: str, dialect: Dialect) -> str:
+    """Where an unqualified table name is read: the live source's `database` on ClickHouse,
+    and on Postgres the `public` schema, which the default search path reads."""
+    return "public" if dialect == "postgres" else database
 
 
 def qualify(name: str, default_db: str) -> str:
@@ -645,23 +779,26 @@ def _form(tokens: Sequence[Token]) -> tuple[Leading, str | None, int] | GuardRef
 
 
 def one_statement(
-    text: str, tokens: tuple[Token, ...] | GuardRefusal | None = None
+    text: str,
+    tokens: tuple[Token, ...] | GuardRefusal | None = None,
+    dialect: Dialect = "clickhouse",
 ) -> tuple[tuple[Token, ...], int] | GuardRefusal:
     """The tokens of `text` as one statement, without a trailing `;`, and the character
     the statement ends at: that `;`, else the text's end. The `syntax` refusal of text
-    `lex` refuses, or `multiple_statements` for a token after a `;` or for a
-    `PARALLEL WITH`, which joins two statements. `tokens`: `lex(text)`, when the caller
-    holds it."""
+    `lex` refuses, or `multiple_statements` for a token after a `;` or, in ClickHouse,
+    for a `PARALLEL WITH`, which joins two statements. `tokens`: `lex(text, dialect)`,
+    when the caller holds it."""
     if tokens is None:
-        tokens = lex(text)
+        tokens = lex(text, dialect)
     if isinstance(tokens, GuardRefusal):
         return tokens
+    joins = dialect == "clickhouse"
     for i, t in enumerate(tokens):
         if t.kind == "semicolon":
             if i + 1 < len(tokens):
                 return GuardRefusal("multiple_statements", "", pos=tokens[i + 1].pos)
             return tokens[:i], t.pos
-        if _joins_statements(tokens, i):
+        if joins and _joins_statements(tokens, i):
             return GuardRefusal("multiple_statements", "", pos=tokens[i - 1].pos)
     return tokens, len(text)
 
@@ -703,7 +840,9 @@ def clause_refusal(tokens: Sequence[Token]) -> GuardRefusal | None:
 
 
 def check(
-    text: str, tokens: tuple[Token, ...] | GuardRefusal | None = None
+    text: str,
+    tokens: tuple[Token, ...] | GuardRefusal | None = None,
+    dialect: Dialect = "clickhouse",
 ) -> Lexed | GuardRefusal:
     """`text` as one ad hoc statement, or the first rule it breaks: more than one
     statement (one trailing `;` is allowed), a form other than SELECT, WITH, DESCRIBE,
@@ -711,8 +850,10 @@ def check(
     query, a DESCRIBE or SHOW form whose table name is not one plain name with nothing
     after it, a SETTINGS word, a FORMAT clause, a query parameter, then a table
     function, a by-name lookup, a connection detail or a subquery run while planned that
-    a query holds.
-    `tokens`: `lex(text)`, when the caller holds it."""
+    a query holds. The `postgres` dialect is `_check_postgres`'s. `tokens`:
+    `lex(text, dialect)`, when the caller holds it."""
+    if dialect == "postgres":
+        return _check_postgres(text, tokens)
     found = one_statement(text, tokens)
     if isinstance(found, GuardRefusal):
         return found
@@ -731,6 +872,114 @@ def check(
     statement = text[:end]
     body = statement[tokens[start].pos :] if start else statement
     return Lexed(tokens, leading, target, statement, body)
+
+
+def postgres_form(tokens: Sequence[Token]) -> Leading | None:
+    """The form of a Postgres statement, past any opening brackets: SELECT, WITH, VALUES
+    or TABLE; None for any other start."""
+    at = 0
+    while at < len(tokens) and tokens[at].text == "(":
+        at += 1
+    if at >= len(tokens) or tokens[at].kind != "word":
+        return None
+    return _PG_LEADING.get(tokens[at].upper)
+
+
+def _pg_unescaped(m: re.Match[str]) -> str:
+    if m.group(1):
+        return m.group(1)
+    code = int(m.group(2) or m.group(3), 16)
+    return chr(code) if code <= 0x10FFFF else "\ufffd"
+
+
+def _pg_plain_string(t: Token) -> str | None:
+    """The value of a string token that holds no escape: a standard string, an `E''` one
+    without a backslash, or a dollar quote; None for any other token."""
+    if t.kind != "string":
+        return None
+    text = t.text
+    if text[0] == "$":
+        tag = text.index("$", 1) + 1
+        return text[tag:-tag]
+    if text[0] in "eE":
+        if "\\" in text:
+            return None
+        text = text[1:]
+    return text[1:-1].replace("''", "'")
+
+
+def _pg_escape(tokens: Sequence[Token], at: int) -> str | GuardRefusal:
+    """The escape character of the `U&"…"` name at `at`: a backslash, or the one the
+    string after `UESCAPE` holds. Postgres also reads an `E''` string's escapes there and
+    joins a string continued on the next line, so a string this cannot read as one plain
+    character is refused, as is any other token after `UESCAPE`: the name it escapes
+    could then stand for any name."""
+    if at + 1 >= len(tokens) or tokens[at + 1].upper != "UESCAPE":
+        return "\\"
+    escape = _pg_plain_string(tokens[at + 2]) if at + 2 < len(tokens) else None
+    continued = at + 3 < len(tokens) and tokens[at + 3].kind == "string"
+    if escape is None or len(escape) != 1 or continued:
+        return GuardRefusal(
+            "syntax", "a UESCAPE that is not one plain character", pos=tokens[at + 1].pos
+        )
+    return escape
+
+
+def _pg_name(tokens: Sequence[Token], at: int) -> str | GuardRefusal:
+    """The name the word or quoted name at `at` stands for, as Postgres reads it: a word
+    in lower case, and a `U&"…"` name with its Unicode escapes read: the escape character
+    (`_pg_escape`) then 4 hex digits, a `+` and 6, or itself."""
+    t = tokens[at]
+    if t.kind == "word":
+        return t.text.lower()
+    name = name_of(t)
+    # `U&` right before the opening quote.
+    if at < 2 or (tokens[at - 2].upper, tokens[at - 1].text) != ("U", "&"):
+        return name
+    if tokens[at - 2].pos + 2 != t.pos:
+        return name
+    escape = _pg_escape(tokens, at)
+    if isinstance(escape, GuardRefusal):
+        return escape
+    e = re.escape(escape)
+    return re.sub(rf"{e}(?:({e})|\+([0-9A-Fa-f]{{6}})|([0-9A-Fa-f]{{4}}))", _pg_unescaped, name)
+
+
+def _pg_refused_name(tokens: Sequence[Token]) -> GuardRefusal | None:
+    """The first name the statement holds, wherever it stands, that shows or ends the
+    role's sessions or runs a query written in a string (`_PG_REFUSED_NAMES`), or the
+    refusal of a `U&"…"` name whose escape character cannot be read (`_pg_escape`)."""
+    for i, t in enumerate(tokens):
+        if t.kind in _NAMES:
+            name = _pg_name(tokens, i)
+            if isinstance(name, GuardRefusal):
+                return name
+            if name in _PG_REFUSED_NAMES or name.startswith(_PG_REFUSED_PREFIXES):
+                return GuardRefusal("pg_refused_name", name, pos=t.pos)
+    return None
+
+
+def _check_postgres(
+    text: str, tokens: tuple[Token, ...] | GuardRefusal | None
+) -> Lexed | GuardRefusal:
+    """`text` as one ad hoc Postgres statement, or the first rule it breaks: more than one
+    statement (one trailing `;` is allowed), a form other than SELECT, WITH, VALUES and
+    TABLE, a placeholder, or a name it may not hold (`_pg_refused_name`)."""
+    found = one_statement(text, tokens, "postgres")
+    if isinstance(found, GuardRefusal):
+        return found
+    tokens, end = found
+    leading = postgres_form(tokens)
+    if leading is None:
+        subject = _leading_subject(tokens, 0) if tokens else "no keyword"
+        return GuardRefusal("pg_leading_keyword", subject, pos=tokens[0].pos if tokens else 0)
+    for t in tokens:
+        if t.kind == "param":
+            return GuardRefusal("parameter", t.text, pos=t.pos)
+    if (refusal := _pg_refused_name(tokens)) is not None:
+        return refusal
+    statement = text[:end]
+    return Lexed(tokens, leading, None, statement, statement)
 
 
 def tables_named(tokens: Sequence[Token], default_db: str) -> tuple[str, ...]:
