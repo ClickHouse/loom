@@ -4433,7 +4433,7 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.governance_outbox": GOVERNANCE_OUTBOX_REASON,
     "loom.governance_journal": GOVERNANCE_JOURNAL_REASON,
     "loom.governance_journal_head": (
-        "the governance journal's last sequence number, hash and append time; no tenant data."
+        "the governance journal's last sequence number and hash; no tenant data."
     ),
     "loom.governance_journal_keys": (
         "the month data keys that seal person ids inside journal records, each sealed under "

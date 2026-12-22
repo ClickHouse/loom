@@ -39,7 +39,7 @@ from server.core import governance_journal as journal
 from server.core import governance_journal_store as journal_store
 from server.core.ch import get_client
 from server.core.governance_fields import GOVERNED_FIELDS, OUTBOX_MIGRATION
-from server.core.governance_journal_store import JournalUnavailable, Pending
+from server.core.governance_journal_store import JournalFault, JournalUnavailable, Pending
 from server.core.object_store import ObjectStoreError
 from server.core.store import governance_outbox as outbox
 from server.settings import settings
@@ -151,10 +151,10 @@ async def run_pass() -> None:
             rec.outcome = {"lease_held_elsewhere": 1}
             return
         except audit_keys.AuditKeyGone as e:
-            await _failed(e, ch, f"the audit key {e} has no private part to sign with", 1)
+            await _failed(e, ch, f"the audit key {e} has no private part to sign with")
             return
         except (JournalUnavailable, ObjectStoreError, audit_keys.AuditKeyUnavailable) as e:
-            await _failed(e, ch, journal_store.reason(e), 0)
+            await _failed(e, ch, journal_store.reason(e))
             return
         except BaseException:
             # Neither the drain state nor the readings of a pass that failed stand: the
@@ -174,8 +174,10 @@ async def run_pass() -> None:
             pass_context.mark_behind()
 
 
-async def _failed(e: BaseException, ch: Any, why: str, key_gone: int) -> None:
-    """A pass the store or the audit key failed: named, and the outbox still measured."""
+async def _failed(e: BaseException, ch: Any, why: str) -> None:
+    """A pass the store or the audit key failed: named, and the outbox still measured. A
+    missing private part and a fault the store shows are counted apart, so the health
+    check names their own repair."""
     _STATE.held = False
     _STATE.store_error = why
     log.warning("governance journal store failed: %s", why)
@@ -183,7 +185,8 @@ async def _failed(e: BaseException, ch: Any, why: str, key_gone: int) -> None:
     await _gauges_from_outbox(ch)
     pass_context.public_counts(
         configured=1,
-        audit_key_gone=key_gone,
+        audit_key_gone=int(isinstance(e, audit_keys.AuditKeyGone)),
+        store_fault=int(isinstance(e, JournalFault)),
         undrained=_STATE.undrained,
         oldest_undrained_seconds=_STATE.oldest_undrained_seconds,
     )
@@ -284,7 +287,7 @@ async def _append(
 
 async def _genesis(st: journal_store.JournalStore, ch: Any, out: _Out) -> bool:
     """Append the genesis once every live replica runs the outbox migration; whether
-    the journal has one now, JournalUnavailable when it holds one that does not read. It
+    the journal has one now, JournalFault when it holds one that does not read. It
     names the active key and every key before it, never one a rotation made that signs only
     later: that key's rotation record introduces it."""
     if not await machines.fleet_at(ch, OUTBOX_MIGRATION):
@@ -317,7 +320,7 @@ async def _genesis(st: journal_store.JournalStore, ch: Any, out: _Out) -> bool:
     if _STATE.head is None:
         # The store holds the genesis and no record reads: a delete marker over the
         # bucket's first object hides the journal, and nothing may chain after it.
-        raise JournalUnavailable("the journal holds its genesis, and no record of it reads")
+        raise JournalFault("the journal holds its genesis, and no record of it reads")
     return True
 
 

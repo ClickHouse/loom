@@ -1,5 +1,6 @@
 """The governance journal's health (server/workers/governance_journal_health.py): each
-reason with its repair, which names its setting or step and a docs anchor; the recovery
+reason with its repair, which names its setting or step and a docs anchor; a fault the
+store shows, by its own read or the drainer's, never read as an outage; the recovery
 target by failure domain; the readiness check not required; a bench server's drainer
 never keeps it alive; and doctor's check closes the Postgres pool of its own loop."""
 
@@ -9,6 +10,7 @@ import ast
 import asyncio
 import json
 import re
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -20,7 +22,7 @@ from server.core import pg
 from server.settings import settings
 from server.workers import governance_journal_health as health_mod
 from server.workers import status_store
-from tests.fixtures.governance import MemoryJournalStore, genesis_pending, journal_env
+from tests.fixtures.governance import JournalPg, MemoryJournalStore, genesis_pending, journal_env
 
 ROOT = Path(__file__).resolve().parents[2]
 ANCHOR = re.compile(r"docs/operations/[a-z-]+\.md#[a-z0-9-]+")
@@ -197,6 +199,49 @@ def test_an_unread_status_store_fails_closed(store: MemoryJournalStore, status: 
     )
 
 
+def test_a_head_row_moved_off_the_last_record_is_named_as_a_fault_of_a_store_that_answered(
+    monkeypatch: pytest.MonkeyPatch, status: StatusRows
+) -> None:
+    """Fails when a fault the store shows reads as an unreachable store: its repair would
+    send an operator to the network, and `loom doctor` would leave out the setup of a store
+    that answered."""
+    ring = journal_env(monkeypatch)
+    db = JournalPg()
+    db.install(monkeypatch)
+    asyncio.run(journal_store.PostgresStore().append([genesis_pending(ring, store="postgres")]))
+    db.head |= {"seq": 0, "record_hash": bytes(32)}
+    reader = journal_store.PostgresStore(read_only=True)
+    monkeypatch.setattr(journal_store, "configured", lambda: "postgres")
+    monkeypatch.setattr(journal_store, "open_store", lambda *a, **k: reader)
+    monkeypatch.setattr(settings, "governance_journal_failure_domain", "zone-b")
+    health_mod._reset_for_tests()
+    status.add("deploy:workers", 3, {"store_fault": 1})
+    h = _health()
+    assert h.reason == (
+        "governance_journal_unavailable: loom.governance_journal_head does not name the "
+        "journal's last record (1)"
+    )
+    assert (h.ok, h.reachable, h.status()) == (False, True, "fail")
+    assert h.repair == health_mod.REPAIRS["fault"]
+
+
+def test_a_fault_the_drainer_met_is_named_before_the_wait_it_causes(
+    store: MemoryJournalStore, status: StatusRows
+) -> None:
+    """Fails when a bucket object that does not follow the one before, which only the
+    drainer's take-over and append read, surfaces as a waiting row whose repair names
+    reachability and object lock."""
+    status.add("deploy:workers", 2, {"store_fault": 1, "oldest_undrained_seconds": 75})
+    h = _health()
+    assert (h.ok, h.reachable, h.reason, h.status()) == (
+        False,
+        True,
+        health_mod.STORE_FAULT,
+        "fail",
+    )
+    assert "loom governance-journal export" in h.repair and ANCHOR.search(h.repair)
+
+
 def test_a_row_waiting_past_a_minute_fails(store: MemoryJournalStore, status: StatusRows) -> None:
     status.add("deploy:workers", 2, {"oldest_undrained_seconds": 75})
     h = _health()
@@ -209,7 +254,7 @@ def test_every_repair_names_a_setting_or_step_and_an_anchor() -> None:
         assert ANCHOR.search(repair), repair
         assert re.search(
             r"governance_journal_\w+|document_object_store|LOOM_\w+|object lock|"
-            r"credentials|loom\.audit_keys",
+            r"credentials|loom\.audit_keys|loom governance-journal export",
             repair,
         ), repair
     pages = {
@@ -368,7 +413,7 @@ def test_doctor_reads_the_setup_whenever_the_store_answered(
 class SetupPg:
     """`pg.fetch` and `pg.fetchrow` answering the doctor's trigger and privilege reads."""
 
-    def __init__(self, *, owned: bool, lacking: set[tuple[str, str]] = frozenset()) -> None:
+    def __init__(self, *, owned: bool, lacking: Collection[tuple[str, str]] = ()) -> None:
         self.owned, self.lacking = owned, lacking
 
     async def fetch(self, sql: str, *_: Any) -> list[dict[str, Any]]:

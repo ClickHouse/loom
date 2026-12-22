@@ -1,7 +1,8 @@
 """Whether the governance journal keeps the recovery target: a store, outside ClickHouse's
-failure domain, reachable, with a drainer that passed in the last minute and no outbox row
-waiting past a minute. Read by readiness (not required: an outage keeps serving), by
-`ops.health` for a platform admin, by `loom doctor` and by the Health dashboard's row."""
+failure domain, reachable and showing no fault, with a drainer that passed in the last
+minute and no outbox row waiting past a minute. Read by readiness (not required: an
+outage keeps serving), by `ops.health` for a platform admin, by `loom doctor` and by the
+Health dashboard's row."""
 
 from __future__ import annotations
 
@@ -38,6 +39,10 @@ KEY_GONE: Final = (
     f"{UNAVAILABLE}: the audit key the journal signs under has no private part, so the "
     "record of its rotation cannot be co-signed"
 )
+STORE_FAULT: Final = (
+    f"{UNAVAILABLE}: the journal store shows a record written over, removed or out of its "
+    "chain (the drainer's last error names it)"
+)
 POSTGRES_LIMITATION: Final = (
     "covers restores of ClickHouse only; a restore of this Postgres to an earlier point "
     "replays no journal"
@@ -57,6 +62,9 @@ REPAIRS: Final = {
     f"see {ALERT_DOCS}",
     KEY_GONE: "restore the retired audit key's private part from a backup of loom.audit_keys "
     f"taken before it was blanked, so the drainer can append its rotation; see {ALERT_DOCS}",
+    "fault": "nothing appends until the store is repaired: run loom governance-journal export "
+    "--out DIR to name the first record it breaks, then repair the store as the alert's "
+    f"runbook says; see {ALERT_DOCS}",
 }
 
 
@@ -188,6 +196,8 @@ async def health(*, ch: Any = None) -> JournalHealth:
         genesis = await _genesis(st)
         if genesis is not None:
             base["current_kid"] = (await st.key_history()).current_kid()
+    except journal_store.JournalFault as e:  # the store answered: its setup still reads
+        return answer(False, f"{UNAVAILABLE}: {journal_store.reason(e)}", REPAIRS["fault"])
     except Exception as e:  # noqa: BLE001 — an unreachable store is this check's answer
         reason = f"{UNAVAILABLE}: {journal_store.reason(e)}"
         return answer(False, reason, REPAIRS["unreachable"], reachable=False)
@@ -209,6 +219,8 @@ async def health(*, ch: Any = None) -> JournalHealth:
         return answer(False, NO_PASS, REPAIRS["no_pass"])
     if counts.get("audit_key_gone"):
         return answer(False, KEY_GONE, REPAIRS[KEY_GONE])
+    if counts.get("store_fault"):
+        return answer(False, STORE_FAULT, REPAIRS["fault"])
     waited = counts.get("oldest_undrained_seconds") or 0
     if waited > STALE_S:
         reason = f"{UNAVAILABLE}: an outbox row has waited {waited} s"

@@ -242,7 +242,7 @@ def test_an_outage_keeps_every_row_and_each_lands_once_on_return(env: Env) -> No
     env.st.down = True
     rows = [env.box.add(now - timedelta(seconds=90 - i)) for i in range(3)]
     counts = env.run()
-    assert counts["undrained"] == 3
+    assert (counts["undrained"], counts["store_fault"]) == (3, 0)
     assert counts["oldest_undrained_seconds"] >= 87
     assert drainer.state().store_error.startswith("bucket unreachable")
     env.run()
@@ -414,7 +414,7 @@ def test_an_audit_key_with_no_private_part_is_named_and_stops_no_later_pass(env:
     env.ring.add("ak-2")
     env.ring.gone.add("ak-1")  # blanked before the journal recorded the rotation
     counts = env.run()
-    assert counts["audit_key_gone"] == 1
+    assert (counts["audit_key_gone"], counts["store_fault"]) == (1, 0)
     assert "ak-1" in drainer.state().store_error
     env.ring.gone.clear()  # restored from a backup
     counts = env.run()
@@ -630,6 +630,7 @@ def test_a_journal_whose_first_object_is_delete_marked_fails_every_pass(env: Env
     for _ in range(2):
         counts = env.run()
         assert "no record of it reads" in drainer.state().store_error
+        assert (counts["store_fault"], counts["audit_key_gone"]) == (1, 0)
         assert drainer.state().measured
         assert counts["undrained"] == len(rows) and counts["oldest_undrained_seconds"] >= 80
     assert f"seq/{2:020d}" in env.st.objects and f"seq/{3:020d}" not in env.st.objects
@@ -650,11 +651,13 @@ def test_an_object_whose_header_claims_records_another_holds_stops_the_drain(env
     later = now + timedelta(days=365)
     env.st.rewrite(f"seq/{4:020d}", journal_store.object_bytes(7, later, copies))
     env.box.add(now - timedelta(seconds=1))
-    env.run()  # the lease holder meets object 4 when it takes its number
+    counts = env.run()  # the lease holder meets object 4 when it takes its number
     assert "journal object 4 does not follow" in drainer.state().store_error
+    assert counts["store_fault"] == 1
     drainer.state().store_error = ""
-    env.run()  # the next pass takes the lease over
+    counts = env.run()  # the next pass takes the lease over
     assert not drainer.state().held
     assert "journal object 4 does not follow" in drainer.state().store_error
+    assert counts["store_fault"] == 1
     assert drainer.state().watermark < later
     assert f"seq/{5:020d}" not in env.st.objects

@@ -23,11 +23,10 @@ CREATE INDEX IF NOT EXISTS governance_journal_control ON loom.governance_journal
 CREATE TABLE IF NOT EXISTS loom.governance_journal_head (
     id smallint PRIMARY KEY CHECK (id = 1),
     seq bigint NOT NULL,
-    record_hash bytea NOT NULL,
-    appended_at timestamptz NOT NULL
+    record_hash bytea NOT NULL
 );
-INSERT INTO loom.governance_journal_head (id, seq, record_hash, appended_at)
-VALUES (1, 0, decode(repeat('00', 32), 'hex'), '-infinity') ON CONFLICT (id) DO NOTHING;
+INSERT INTO loom.governance_journal_head (id, seq, record_hash)
+VALUES (1, 0, decode(repeat('00', 32), 'hex')) ON CONFLICT (id) DO NOTHING;
 -- The month data keys that seal personal ids and person hashes inside records, each sealed
 -- under the sealing root. Nothing here deletes one.
 CREATE TABLE IF NOT EXISTS loom.governance_journal_keys (

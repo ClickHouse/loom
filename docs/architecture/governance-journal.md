@@ -454,7 +454,8 @@ only `SELECT` and `INSERT` on the journal table once its ownership moves to anot
 ([setup](../operations/backup-and-recovery.md#governance-journal-store)). The chain ends
 at the journal's last row, never where the head row says, since the server's role may
 update that row: a head row that disagrees with the last row fails verification (`gap`),
-each drainer pass and the health check. A Postgres
+each drainer pass and the health check. One statement reads both, so an append that
+commits beside the check never shows as a moved head row. A Postgres
 store covers ClickHouse restores only: a restore of that Postgres takes its journal back too.
 
 ## Notes and the chain
@@ -573,8 +574,10 @@ fault is named, never reported as a read failure.
 with a standard signed-note verifier.
 
 Readiness lists `governance_journal` as not required: it fails when the store is
-unreachable, when no drainer pass finished in the last 60 seconds, when an outbox row has
-waited longer, and when the deployment has no journal store (Loom Lite, or ClickHouse
+unreachable, when the store shows a record written over, removed or out of its chain (its
+own read, or a drainer pass that reports `store_fault`), when no drainer pass finished in
+the last 60 seconds, when an outbox row has waited longer, and when the deployment has no
+journal store (Loom Lite, or ClickHouse
 alone with originals outside S3), which `ops.incidents` then shows as a standing `warn`
 incident. The store's failure domain undeclared or shared with ClickHouse passes readiness
 and warns. `ops.health` and `loom doctor` show the same, with the repair: `fail` for an

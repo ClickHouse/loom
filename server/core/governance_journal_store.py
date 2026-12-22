@@ -108,6 +108,12 @@ class JournalUnavailable(BackendUnavailableError):
         super().__init__(message, reason="governance_journal_unavailable", retry_after_s=5)
 
 
+class JournalFault(JournalUnavailable):
+    """The store answered and shows its chain written over, removed or out of order: no
+    outage, and nothing appends until it is repaired. The text names the object or row that
+    shows it; `loom governance-journal export` names the first record it breaks."""
+
+
 class JournalReadOnly(RuntimeError):
     """An append, a repair or a data key write on a store opened read-only."""
 
@@ -894,7 +900,7 @@ class BucketStore:
         refused = 0
         while pending:
             if head is not None and head.seq < 1:  # nothing chains after a record with no place
-                raise JournalUnavailable(f"journal object {head.object} names no first record")
+                raise JournalFault(f"journal object {head.object} names no first record")
             batch = pending[:NOTES_PER_OBJECT]
             n = (head.object if head else 0) + 1
             seq = (head.seq if head else 0) + 1
@@ -995,7 +1001,7 @@ class BucketStore:
 
     async def _refuse_misplaced(self, n: int) -> None:
         if (why := await self._misplaced(n)) is not None:
-            raise JournalUnavailable(f"journal object {n} does not follow the one before ({why})")
+            raise JournalFault(f"journal object {n} does not follow the one before ({why})")
 
     async def _object_of(self, seq: int, head: Head) -> int:
         """The object holding record `seq`: the last whose first record is at or before it,
@@ -1180,9 +1186,19 @@ PG_HEAD: Final = (
     f"SELECT seq, record_hash, appended_at, {_PG_COMMITTED} AS committed_at "
     "FROM loom.governance_journal ORDER BY seq DESC LIMIT 1"
 )
-PG_HEAD_ROW: Final = "SELECT seq, record_hash FROM loom.governance_journal_head WHERE id = 1"
 # The lock an append takes; its statements after it read what the previous holder committed.
-PG_HEAD_LOCK: Final = f"{PG_HEAD_ROW} FOR UPDATE"
+PG_HEAD_LOCK: Final = (
+    "SELECT seq AS row_seq, record_hash AS row_hash FROM loom.governance_journal_head "
+    "WHERE id = 1 FOR UPDATE"
+)
+# The head row beside the journal's last record (PG_HEAD), one row even when either is
+# absent. One statement reads one snapshot: read apart, an append committing between the
+# reads would show an intact journal's head row as moved.
+PG_HEAD_CHECK: Final = (
+    "SELECT h.seq AS row_seq, h.record_hash AS row_hash, j.* FROM (SELECT 1) AS one "
+    "LEFT JOIN loom.governance_journal_head h ON h.id = 1 "
+    f"LEFT JOIN ({PG_HEAD}) j ON true"
+)
 # Where the head row shows its disagreement with the journal.
 _HEAD_ROW: Final = "loom.governance_journal_head"
 PG_HELD: Final = "SELECT record_id FROM loom.governance_journal WHERE record_id = ANY($1::uuid[])"
@@ -1193,7 +1209,7 @@ SELECT * FROM unnest($1::bigint[], $2::uuid[], $3::text[], $4::timestamptz[],
                      $5::timestamptz[], $6::text[], $7::bytea[], $8::bytea[], $9::text[])
 """
 PG_MOVE_HEAD: Final = (
-    "UPDATE loom.governance_journal_head SET seq = $1, record_hash = $2, appended_at = $3 "
+    "UPDATE loom.governance_journal_head SET seq = $1, record_hash = $2 "
     f"WHERE id = 1 RETURNING {_PG_COMMITTED}"
 )
 _PG_COLUMNS: Final = "seq, record_id, key_id, prev_hash, note"
@@ -1215,7 +1231,7 @@ PG_KEY_READ: Final = "SELECT sealed_key FROM loom.governance_journal_keys WHERE 
 
 def _pg_head(row: Mapping[str, Any] | None) -> Head | None:
     """The journal's last record as a Head; None while the journal is empty."""
-    if row is None:
+    if row is None or row["seq"] is None:
         return None
     committed = row["committed_at"]
     return Head(
@@ -1228,21 +1244,24 @@ def _pg_head(row: Mapping[str, Any] | None) -> Head | None:
 
 
 def _head_row_moved(row: Mapping[str, Any] | None, head: Head | None) -> Fault | None:
-    """Where the head row disagrees with the journal's last record (`head`): the record
-    after the lower of their seqs; None when both name the same record, or none."""
+    """Where the head row (`row_seq`, `row_hash`) disagrees with the journal's last record
+    (`head`): the record after the lower of their seqs; None when both name the same
+    record, or none. A missing head row names no record."""
     last = (head.seq, head.record_hash) if head else (0, ZERO_HASH)
-    named = (int(row["seq"]), bytes(row["record_hash"])) if row else (0, b"")
+    named = (0, b"")
+    if row is not None and row["row_seq"] is not None:
+        named = (int(row["row_seq"]), bytes(row["row_hash"]))
     if named == last:
         return None
     return Fault(min(named[0], last[0]) + 1, "gap", _HEAD_ROW)
 
 
 def _refuse_moved(row: Mapping[str, Any] | None, head: Head | None) -> None:
-    """JournalUnavailable for a head row that disagrees with the journal's last record: an
-    append would chain from it, and nothing may."""
+    """JournalFault for a head row that disagrees with the journal's last record: an append
+    would chain from it, and nothing may."""
     if _head_row_moved(row, head) is not None:
         last = head.seq if head else 0
-        raise JournalUnavailable(f"{_HEAD_ROW} does not name the journal's last record ({last})")
+        raise JournalFault(f"{_HEAD_ROW} does not name the journal's last record ({last})")
 
 
 # The SQLSTATE of a statement refused for the role's privileges: a journal table given to
@@ -1282,10 +1301,15 @@ class PostgresStore:
                 raise failure from e
             raise
 
+    async def _checked(self) -> tuple[Mapping[str, Any] | None, Head | None]:
+        """The head row and the journal's last record, read by one statement."""
+        row = await self._call(pg.fetchrow, PG_HEAD_CHECK)
+        return row, _pg_head(row)
+
     async def ping(self) -> None:
         """Reads the head row and the journal's last record, and refuses when they disagree,
         so a drainer pass and the health check fail on a head row moved off the chain."""
-        _refuse_moved(await self._call(pg.fetchrow, PG_HEAD_ROW), await self.head())
+        _refuse_moved(*await self._checked())
 
     async def head(self) -> Head | None:
         return _pg_head(await self._call(pg.fetchrow, PG_HEAD))
@@ -1351,7 +1375,7 @@ class PostgresStore:
                     [note for _, note, _ in notes],
                 )
                 last = seq0 + len(notes)
-                latest = await conn.fetchval(PG_MOVE_HEAD, last, hashes[-1], appended_at)
+                latest = await conn.fetchval(PG_MOVE_HEAD, last, hashes[-1])
         except Exception as e:
             if (failure := _pg_failure(e)) is not None:
                 raise failure from e
@@ -1366,7 +1390,7 @@ class PostgresStore:
     async def overwritten(self, first: int) -> Fault | None:
         """Whether the head row disagrees with the journal's last record. Nothing else
         shows: the triggers refuse an update, a delete and a truncate of a journal row."""
-        return _head_row_moved(await self._call(pg.fetchrow, PG_HEAD_ROW), await self.head())
+        return _head_row_moved(*await self._checked())
 
     def _record(self, row: Mapping[str, Any]) -> StoredRecord:
         return _stored(

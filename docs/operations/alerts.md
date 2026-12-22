@@ -1652,6 +1652,49 @@ store, the failure and its repair:
   private part, so this follows only a key blanked by hand, or by a server of the previous
   release during a rolling upgrade.
 
+A store that answers can show its chain written over, removed or out of order. The drainer
+then appends nothing until the store is repaired, and the outbox keeps each row. The check
+names the fault when its own read shows it. Otherwise it reads
+`the journal store shows a record written over, removed or out of its chain`, and the
+drainer's last error, on its row in `/v1/admin/workers.status`, names the fault.
+`loom governance-journal export --out DIR` exits 4 and names the first record that does
+not verify. The faults:
+
+- `loom.governance_journal_head does not name the journal's last record (<n>)`, in
+  Postgres: the head row, which the server's role may update, names a record other than
+  the journal's last row, record `<n>`. An append would chain from the head row, so none
+  runs. The export names `record <m> (loom.governance_journal_head)` with `gap`. As the
+  server's role, set the head row back to the last row, then find out what moved it:
+
+  ```sql
+  UPDATE loom.governance_journal_head h SET seq = j.seq, record_hash = j.record_hash
+  FROM (SELECT seq, record_hash FROM loom.governance_journal ORDER BY seq DESC LIMIT 1) j
+  WHERE h.id = 1;
+  ```
+
+  With an empty journal, set `seq` to 0 and `record_hash` to 32 zero bytes instead.
+
+- `journal object <n> does not follow the one before (…)` or
+  `journal object <n> names no first record`, on a bucket: object `<n>`, written after the
+  chain, has a header that claims records another object holds or names no first seq. A
+  header is only its writer's word, so the drainer chains after no such object. When the
+  export names no earlier object as `overwritten`, object `<n>` came from a writer the
+  bucket policy should have refused. Delete each version of
+  `<LOOM_DOCUMENT_S3_PREFIX>-governance-journal/seq/<n>` (`<n>` as 20 digits) and of every
+  object after it, by version id (`aws s3api list-object-versions`, then
+  `aws s3api delete-object --version-id`), and narrow the policy
+  ([store setup](backup-and-recovery.md#governance-journal-store)). A version under its
+  compliance retention cannot be deleted before the retention ends, and the journal stays
+  stopped until then.
+
+- `the journal holds its genesis, and no record of it reads`, on a bucket: a delete marker
+  over the first object hides every record, while the genesis marker shows the journal
+  holds one, so the drainer appends no second genesis. The export names `record 1` with
+  `overwritten`. Delete the delete marker by its version id
+  (`aws s3api list-object-versions --prefix <LOOM_DOCUMENT_S3_PREFIX>-governance-journal/seq/`,
+  then `aws s3api delete-object --version-id`), which makes the locked object current
+  again. Run the export again: it names a delete marker over a later object the same way.
+
 The alert clears once the backlog drains; `loom.governance.outbox_undrained` falls to 0
 and `loom.governance.journal_lag_seconds` shows how long the last records waited. No
 outbox day is dropped before the journal holds each of its rows, however long the

@@ -148,6 +148,7 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
         {
             "configured",
             "audit_key_gone",
+            "store_fault",
             "appended",
             "stragglers",
             "dropped_days",

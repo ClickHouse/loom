@@ -226,12 +226,12 @@ class _Tx:
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         if sql == journal_store.PG_HEAD_LOCK:
-            return [dict(self.db.head)]
+            return [self.db.head_row()]
         return await self.db.fetch(sql, *args)
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
         assert sql == journal_store.PG_MOVE_HEAD, sql
-        self.head = {"id": 1, "seq": args[0], "record_hash": args[1], "appended_at": args[2]}
+        self.head = {"id": 1, "seq": args[0], "record_hash": args[1]}
         # RETURNING reads the transaction's own rows with the committed ones.
         rows = [*self.db.rows.values(), *self.rows.values()]
         return max(r["committed_at"] for r in rows)
@@ -265,12 +265,7 @@ class _Tx:
 class JournalPg:
     def __init__(self) -> None:
         self.rows: dict[int, dict[str, Any]] = {}
-        self.head: dict[str, Any] = {
-            "id": 1,
-            "seq": 0,
-            "record_hash": bytes(32),
-            "appended_at": datetime.min.replace(tzinfo=UTC),
-        }
+        self.head: dict[str, Any] = {"id": 1, "seq": 0, "record_hash": bytes(32)}
         self.keys: dict[str, str] = {}
         self.lock = asyncio.Lock()
         self.fail_insert = False
@@ -288,6 +283,10 @@ class JournalPg:
         latest = max(r["committed_at"] for r in self.rows.values())
         return [self.rows[max(self.rows)] | {"committed_at": latest}]
 
+    def head_row(self) -> dict[str, Any]:
+        """The head row as the statements read it."""
+        return {"row_seq": self.head["seq"], "row_hash": self.head["record_hash"]}
+
     @contextlib.asynccontextmanager
     async def transaction(self) -> AsyncIterator[_Tx]:
         self._check()
@@ -303,8 +302,12 @@ class JournalPg:
         await asyncio.sleep(0)
         if sql == journal_store.PG_HEAD:
             return self.last()
-        if sql == journal_store.PG_HEAD_ROW:
-            return [dict(self.head)]
+        if sql == journal_store.PG_HEAD_CHECK:
+            # One read of both, as one statement's snapshot sees them.
+            last = self.last() or [
+                dict.fromkeys(("seq", "record_hash", "appended_at", "committed_at"))
+            ]
+            return [self.head_row() | last[0]]
         if sql == journal_store.PG_HELD:
             wanted = {str(i) for i in args[0]}
             return [

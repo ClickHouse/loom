@@ -3,7 +3,8 @@
 store's: an untouched chain verifies, and each fault names its first record and reason;
 a bucket object written over or removed fails whatever its header says, and so does a
 first object under a delete marker or an object whose header claims records another
-holds; a Postgres head row moved off the last record fails; `loom reconcile` exits 4 on
+holds; a Postgres head row moved off the last record fails, and an append committing
+during the check reads as none; `loom reconcile` exits 4 on
 each fault and 2 on a store it cannot read, before any step; the key history follows a
 rotation, and a control record that does not state its keys fails rather than raises; a
 bucket object of 64 notes chains into the next."""
@@ -173,7 +174,7 @@ def test_an_object_listed_once_that_does_not_follow_fails(ring: AuditKeyRing, ca
     the records after it off a journal that still verifies."""
     st, expected = _not_following(ring, case)
     if case == "no_first_seq":
-        with pytest.raises(journal_store.JournalUnavailable, match="names no first record"):
+        with pytest.raises(journal_store.JournalFault, match="names no first record"):
             asyncio.run(st.twin().append(_rows(1)))
     result = asyncio.run(verify_range(st.twin(read_only=True)))
     assert (result.ok, result.broken_seq, result.broken_record, result.reason) == (
@@ -266,9 +267,36 @@ def test_a_postgres_head_row_moved_off_the_last_record_fails_and_stops_appends(
         f"record {seq + 1} (loom.governance_journal_head)",
     )
     for call in (st.ping, lambda: st.append(_rows(1, start=T0 + timedelta(minutes=1)))):
-        with pytest.raises(journal_store.JournalUnavailable, match="journal's last record"):
+        with pytest.raises(journal_store.JournalFault, match="journal's last record"):
             asyncio.run(call())
     assert max(db.rows) == 4
+
+
+@pytest.mark.parametrize("check", ["ping", "overwritten"])
+def test_a_postgres_append_committing_during_the_check_shows_no_moved_head_row(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, check: str
+) -> None:
+    """Fails when the check reads the head row and the journal's last record by two
+    statements: each reads its own snapshot, so the drainer's append committing between
+    them shows an intact journal's head row as moved off its last record."""
+    db = JournalPg()
+    db.install(monkeypatch)
+    st = PostgresStore()
+    asyncio.run(st.append([genesis_pending(ring, store="postgres")]))
+    read, appended = db.fetch, list[bool]()
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        rows = await read(sql, *args)
+        if not appended:  # the first read of the check: an append commits right after it
+            appended.append(True)
+            await st.append(_rows(2))
+        return rows
+
+    monkeypatch.setattr(db, "fetch", fetch)
+    reader = PostgresStore(read_only=True)
+    assert asyncio.run(reader.ping() if check == "ping" else reader.overwritten(1)) is None
+    assert appended and max(db.rows) == 3
+    assert asyncio.run(verify_range(reader)).ok
 
 
 def _store_fault(
