@@ -1403,9 +1403,9 @@ an address of the repository that has an identity tags the checkout by it.
 ## Modes
 
 With `schema_profile=plugin`, the endpoint's `mode` query parameter selects which planes
-the hooks use. It also narrows the MCP listing when the toolset includes `coding`, and
-narrows only that part: on `coding+context` the read tools stay in every mode. For a
-code-only session:
+the hooks use. It also narrows the MCP listing when the toolset includes `coding`, in
+every part but `context`: code mode lists the code tools, memory mode every other tool,
+and on `coding+context` the read tools stay in every mode. For a code-only session:
 
 ```bash
 claude plugin install clickhouse-loom@loom \
@@ -1495,9 +1495,9 @@ The entry lists the coding tools and `loom_search`, `loom_fetch`, `loom_query` a
 `loom_search` and `loom_op` and reads nothing this one cannot. The default endpoint stays
 `?toolset=coding`, and the plugin's evals and listing ceiling are measured on it.
 
-- **Every mode keeps the read tools.** `mode` narrows only the `coding` part: code mode
-  lists the code tools and the four tools of `context`, memory mode every tool but the
-  code tools ([the table above](#modes)). With `loom_op` listed, `loom_code_callers` and
+- **Every mode keeps the read tools.** `mode` leaves the `context` tools listed: code
+  mode lists the code tools and the four tools of `context`, memory mode every tool but
+  the code tools ([the table above](#modes)). With `loom_op` listed, `loom_code_callers` and
   `loom_code_impact` keep their pointer at `code.diagram` in code mode. A coding session
   gets the code routing in its startup instructions, as on `coding`. A server that
   predates this rule lists the code tools alone in code mode.
@@ -1511,10 +1511,12 @@ The entry lists the coding tools and `loom_search`, `loom_fetch`, `loom_query` a
   every repository you joined, and a restricted repository only when the token names it.
 - **A signed-up token is not you.** The token the first session signs up for
   (`LOOM_AUTO_SIGNUP`) is an agent identity of its own, so what it writes is the agent's.
-- **Ledger.** Every request of the session names the listing in its ledger row's
-  `toolset` and the client in `agent`: the MCP entry's calls from the entry's URL, which
-  no header changes, and the hooks' requests from the `x-loom-toolset` header they send,
-  the endpoint's toolset ([cost and usage](../observability/cost-and-usage.md#spend-by-mcp-listing)). It is
+- **Ledger.** The session's requests name the listing in their ledger rows' `toolset`
+  and the client in `agent`. The MCP entry's calls take it from the entry's URL, else the
+  deployment's default listing, and no header changes it. The hooks send the endpoint's
+  toolset in the `x-loom-toolset` header when the endpoint names one, as this one does;
+  on an endpoint without `?toolset=` their rows carry no `toolset`
+  ([cost and usage](../observability/cost-and-usage.md#spend-by-mcp-listing)). It is
   attribution for cost reports, not a boundary. A server that does not read the header
   ignores it.
 

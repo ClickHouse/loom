@@ -707,9 +707,9 @@ def _tool_names(ops: list[Operation], resolved: str) -> set[str]:
 def _listing(resolved: str, *, plane: str, plugin: bool) -> tuple[list[Operation], set[str]]:
     """The registry ops a `tools/list` on a resolved toolset describes, and every
     tool name it shows. ``plane`` is the connection's `listing_plane`: `code` lists
-    the code tools alone, `memory` every tool but those. A `mode` narrows only the
-    `coding` part, so on a toolset with a `context` part `code` keeps the `context`
-    tools, `loom_search` and `loom_op` among them. ``plugin`` is its
+    the code tools alone, `memory` every tool but those, whichever part holds them.
+    The `context` tools alone stay in either plane: on a toolset with a `context` part
+    `code` keeps them, `loom_search` and `loom_op` among them. ``plugin`` is its
     `plugin_listing`: the `coding` roster without the ops the plugin's hooks run, and
     no `loom_activate`, whose profile the `initialize` instructions carry. `context`
     alone lists no `loom_activate` either: it has no memory loop to activate, and a
@@ -876,9 +876,9 @@ def listing_plane(toolset: str | None, schema_profile: str | None) -> str:
     repository whose URL asks for the compact profile, and a plugin connection in
     code mode, bound or not. `memory`, every tool but the code tools: a plugin
     connection in memory mode. A plugin's mode counts on a toolset with a `coding`
-    part, where its profile's own instructions do, and narrows that part alone: on a
-    toolset with a `context` part the `context` tools stay in either plane
-    (`_listing`). ``schema_profile`` is the URL's own value: a compact profile that
+    part, where its profile's own instructions do, and narrows every part but
+    `context`: on a toolset with a `context` part the `context` tools stay in either
+    plane (`_listing`). ``schema_profile`` is the URL's own value: a compact profile that
     is only the deployment's default keeps every tool listed, since the client did not
     ask for the narrower listing. Every other tool stays callable by name."""
     from server.settings import settings

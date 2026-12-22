@@ -37,6 +37,12 @@ from tests.integration._resources import (
 TOOLSET = "coding+context"
 MCP_PATH = "/mcp?toolset=coding%2Bcontext&schema_profile=plugin"
 CLIENTS = ("claude-code", "codex")
+# One rule per client, unlike each other: a write of content the namespace already holds
+# under another key merges into that key and writes nothing at its own.
+RULES = {
+    "claude-code": "Every change waits for one approval from an owner of the code.",
+    "codex": "Release notes name each breaking change and the version that removes it.",
+}
 
 
 @dataclass(frozen=True)
@@ -127,23 +133,27 @@ def _agent_token(c: httpx.Client, r: _Reach, mint: Callable[..., str]) -> str:
 
 
 class _Session:
-    """One plugin session: MCP calls on one `Mcp-Session-Id`, and hook calls over HTTP."""
+    """One plugin session: MCP calls on the `Mcp-Session-Id` the server assigns at
+    `initialize`, sent back as a client does, and hook calls over HTTP. The assigned id
+    carries the client's agent, so a call on any web process files under it."""
 
     def __init__(self, c: httpx.Client, token: str, client: str) -> None:
         self.c, self.token, self.client = c, token, client
-        self.mcp_session = uuid.uuid4().hex
+        self.mcp_session = ""
 
     def rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         headers = {
             "Authorization": f"Bearer {self.token}",
             "Accept": "application/json, text/event-stream",
-            "Mcp-Session-Id": self.mcp_session,
             "X-Loom-Client": self.client,
             "X-Loom-Tool-Loading": "on-demand",
         }
+        if self.mcp_session:
+            headers["Mcp-Session-Id"] = self.mcp_session
         body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
         r = past_rate_limit_sync(lambda: self.c.post(MCP_PATH, json=body, headers=headers))
         assert r.status_code == 200, r.text[:400]
+        self.mcp_session = self.mcp_session or r.headers["mcp-session-id"]
         answer: dict[str, Any] = r.json()
         assert "result" in answer, answer
         return answer
@@ -209,7 +219,7 @@ def test_a_plugin_session_reads_its_reach_and_its_ledger_names_the_listing(
             "namespace": team,
             "agent": client,
             "memory_key": f"rules/review-{client}",
-            "value": "Every change waits for one approval from an owner of the code.",
+            "value": RULES[client],
         }
         saved = s.hook("memory.set", rule)
         assert saved.status_code == 200, saved.text[:400]
@@ -235,16 +245,16 @@ def test_a_plugin_session_reads_its_reach_and_its_ledger_names_the_listing(
     subject = pyjwt.decode(token, options={"verify_signature": False})["sub"]
     called = {"mcp.initialize", "search.query", "context.pack", "conversation.append", "memory.set"}
 
-    def session_rows() -> list[tuple[str, str, str]] | None:
+    def session_rows() -> list[tuple[str, str, str]]:
         # The rows of the token's calls, and the handshake's, which is filed for the
-        # connection and found by the agent its client names.
+        # connection and found by the agent its client names; empty until every call has one.
         rows = ch_client.query(
             "SELECT operation, agent, args['toolset'] FROM loom.agent_events"
             " WHERE org = {org:String} AND (subject = {subject:String}"
             " OR (operation = 'mcp.initialize' AND agent = {agent:String}))",
             parameters={"org": r.org, "subject": subject, "agent": client},
         ).result_rows
-        return rows if called <= {row[0] for row in rows} else None
+        return rows if called <= {row[0] for row in rows} else []
 
     rows = wait_until(session_rows, max_wait=30.0, description="the session's ledger rows")
     assert {row[2] for row in rows} == {TOOLSET}, rows

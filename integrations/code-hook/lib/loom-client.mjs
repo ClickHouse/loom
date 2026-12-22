@@ -125,9 +125,9 @@ export function envNumber(name, fallback, { min = -Infinity, max = Infinity, env
 // code index: the shunt, prompt pointers, the blast radius, the test gate and
 // their outcome reports. `ledger` is the session's own record, the run and
 // its usage counters. The install's mode picks the planes: `both` runs all
-// three, `memory` and `code` run that plane and the ledger. On a toolset with a
-// `context` part, `mode` narrows only the `coding` part: the context tools stay
-// in every mode.
+// three, `memory` and `code` run that plane and the ledger. The server's
+// listing follows `mode` in every part but `context`: on a toolset with a
+// `context` part the context tools stay in every mode.
 export const MODES = ["both", "memory", "code"];
 export const PLANES = ["memory", "code", "ledger"];
 

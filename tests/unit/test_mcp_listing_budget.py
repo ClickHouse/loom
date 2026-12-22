@@ -1385,8 +1385,8 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
 
 
 def test_a_coding_context_plugin_in_one_mode_keeps_the_context_tools():
-    """A mode narrows only the `coding` part of `coding+context`: code mode lists the code
-    tools and the four `context` tools, memory mode every tool but the code tools, and
+    """A mode leaves the `context` tools of `coding+context` listed: code mode lists the
+    code tools and the four `context` tools, memory mode every tool but the code tools, and
     each `context` tool is the one both planes list, bound to a repository or not. With
     `loom_op` listed, the code tools keep their pointer at code.diagram. The counts the
     plugin's README and its integration page state are the builder's."""

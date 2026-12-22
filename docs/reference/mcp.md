@@ -51,11 +51,11 @@ bounds its replies:
   `coding` that names one of those two lists it and each runs through `loom_op`;
   all three stay callable by name. `LOOM_MCP_SCHEMA_PROFILE` does not take it.
 - `?mode=` narrows a `plugin` connection on a toolset with a `coding` part to one
-  plane, for a plugin installed in that mode. `mode` narrows only the `coding` part:
+  plane, for a plugin installed in that mode. `mode` narrows every part but `context`:
   on a toolset with a `context` part, such as `coding+context`, the `context` tools
   (`loom_search`, `loom_fetch`, `loom_query` and `loom_op`) stay in either plane, each
   as the listing of both planes describes it. `memory` lists that listing without
-  its `code.*` tools and loads none up front. `code` lists the `code.*` tools
+  its `code.*` tools, whichever part holds them, and loads none up front. `code` lists the `code.*` tools
   alone, or beside the `context` tools, with the repository header or without it, and
   no prompt and no resource. The startup paragraph says that plane's sentence, and in `code` it is
   the whole of the instructions: the caller's authored profile is not read. The
