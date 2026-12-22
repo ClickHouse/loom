@@ -9131,14 +9131,15 @@ type HeldFor struct {
 
 // HeldItemOut is a model used by Loom operations.
 type HeldItemOut struct {
-	ItemID    string  `json:"item_id"`
-	SourceURI string  `json:"source_uri"`
-	Title     *string `json:"title,omitempty"`
-	Kind      string  `json:"kind"`
-	Revision  int64   `json:"revision"`
-	ChunkIdx  *int64  `json:"chunk_idx,omitempty"`
-	Preview   *string `json:"preview,omitempty"`
-	HeldAt    string  `json:"held_at"`
+	ItemID     string                  `json:"item_id"`
+	SourceURI  string                  `json:"source_uri"`
+	Title      *string                 `json:"title,omitempty"`
+	Kind       string                  `json:"kind"`
+	Revision   int64                   `json:"revision"`
+	ChunkIdx   *int64                  `json:"chunk_idx,omitempty"`
+	Preview    *string                 `json:"preview,omitempty"`
+	HeldAt     string                  `json:"held_at"`
+	Discussion Optional[DiscussionHit] `json:"discussion,omitempty"`
 }
 
 // HelpGetInput is the request to help.get.

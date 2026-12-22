@@ -11460,6 +11460,8 @@ export interface HeldItemOut {
   preview?: string;
   /** When the value was first held. */
   held_at: string; // date-time
+  /** Who said the words around the placeholder in a meeting or chat. Character ranges count the stored document before masking and escaping the preview. */
+  discussion?: DiscussionHit | null;
 }
 
 export interface KnowledgeSourceHeldOutput {

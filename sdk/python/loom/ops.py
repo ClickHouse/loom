@@ -24471,6 +24471,7 @@ class HeldItemOut(TypedDict, total=False):
     chunk_idx: NotRequired[int]
     preview: NotRequired[str]
     held_at: Required[str]  # date-time as ISO-8601 text
+    discussion: NotRequired[Optional["DiscussionHit"]]
 
 
 class KnowledgeSourceImportArchiveInput(TypedDict, total=False):

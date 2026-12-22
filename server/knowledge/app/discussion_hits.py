@@ -34,6 +34,7 @@ from server.knowledge.api.models_discussion import (
     TranscribedByOut,
     Turn,
 )
+from server.knowledge.api.models_held import HeldItemOut
 from server.knowledge.api.models_knowledge import _CitedChunk, _SearchHit
 from server.knowledge.app import hit_documents
 from server.knowledge.domain import discussion, media, source_fields
@@ -127,7 +128,11 @@ def _source_time(date: str | None) -> datetime | None:
 
 def row_source(row: DocumentRow) -> tuple[str | None, datetime | None]:
     """The link and source date `row`'s metadata serves (`source_fields.served`)."""
-    meta = json_object(row.metadata)
+    return metadata_source(json_object(row.metadata))
+
+
+def metadata_source(meta: Mapping[str, Any]) -> tuple[str | None, datetime | None]:
+    """The link and source date a document or its head labels can serve."""
     link, date = source_fields.served(
         meta.get(source_fields.LINK_KEY), meta.get(source_fields.DATE_KEY)
     )
@@ -308,11 +313,11 @@ def _search_span(h: _SearchHit, *, narrow: bool) -> CitedSpan:
 
 def _span_of(h: Any, *, narrow: bool) -> CitedSpan | None:
     """Where the text `h` cites stands in its document: a search hit's chunk, a
-    synthesized answer's cited chunk, a found quote. None for a hit that cites nothing
-    placeable in a stored document."""
+    synthesized answer's cited chunk, a found quote or a held preview. None when the
+    hit cites nothing placeable in a stored document."""
     if isinstance(h, _SearchHit):
         return _search_span(h, narrow=narrow)
-    if isinstance(h, _CitedChunk | CitationAnswer):
+    if isinstance(h, _CitedChunk | CitationAnswer | HeldItemOut):
         return h._cited
     return None
 
@@ -438,8 +443,8 @@ async def attach_discussion(
     rows: Mapping[tuple[str, str], PageDocument] | None = None,
 ) -> None:
     """Set `discussion` on each of `hits` that cites a meeting or chat: search hits,
-    synthesized answers' cited chunks and found quotes. One read of the documents a hit
-    carries no metadata of (none when the caller passes the `rows` it read, by stored
+    synthesized answers' cited chunks, found quotes and held previews. One read of the
+    documents a hit lacks metadata for (none when the caller passes `rows` by stored
     address), then one keyed read of the turn maps of every cited revision, and when a
     recording source's map holds a link, the reads of `links_allowed`. A search hit with
     no link takes its document's (a Meet export's Drive file) and, a meeting's, its

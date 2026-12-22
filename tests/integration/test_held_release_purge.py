@@ -196,6 +196,7 @@ async def test_a_release_is_searchable_and_a_purge_leaves_nothing_below_its_rewr
     assert listed.status_code == 200, listed.text
     items = {i["source_uri"]: i for i in listed.json()["items"]}
     assert set(items) == {_uri(a), _uri(b)}
+    assert all(item["discussion"] is None for item in items.values())
     assert KEY_A not in listed.text and KEY_B not in listed.text
     item_a, item_b = items[_uri(a)]["item_id"], items[_uri(b)]["item_id"]
     held_a, held_b = _held_row(ch_client, p, _uri(a)), _held_row(ch_client, p, _uri(b))
@@ -333,3 +334,30 @@ async def test_knowledge_source_held_out_of_reach_answers_as_missing(
         timeout=60.0,
     )
     assert foreign.status_code == 403, foreign.text
+
+
+@pytest.mark.asyncio
+async def test_a_held_meeting_preview_carries_the_speaker_of_the_masked_passage(
+    served: httpx.AsyncClient,
+    mint_test_token: Any,
+    ch_client: Any,
+) -> None:
+    from server.knowledge.app import screening
+    from tests.integration import _speakers
+
+    p = Place(served, mint_test_token, "meeting")
+    await p.hold_source(ch_client)
+    src = _speakers.source(p.org, p.ns, SOURCE, "gdrive")
+    with screening.sync_turn(screening.ScreenPolicy("hold", source_name=SOURCE)):
+        uri = await _speakers.meet_export(
+            src, "Planning", ["Ada", "Bo"], [("Ada", "start"), ("Bo", "word " * 40 + KEY_A)]
+        )
+
+    response = await p.held()
+    assert response.status_code == 200, response.text
+    assert KEY_A not in response.text
+    (found,) = response.json()["items"]
+    assert found["source_uri"] == uri
+    assert "[secret held:" in found["preview"]
+    assert found["discussion"]["speakers"] == ["Bo"]
+    assert found["discussion"]["turns"][0]["turn_id"] == 2

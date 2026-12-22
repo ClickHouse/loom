@@ -378,7 +378,8 @@ role); anyone else reads `null`. The Python SDK's `knowledge.get(include_turns=T
 Every read that serves a chunk, a passage or a quote's place answers `discussion` on it
 for a meeting or chat, `null` for any other document: `knowledge.search` (past-time
 search too), `knowledge.synthesize`'s `cited_chunks`, `knowledge.citations.check`'s
-`found` answers, `search.query`'s knowledge hits and `context.pack`'s `discussion` list
+`found` answers, `knowledge.source.held` previews, `search.query`'s knowledge hits
+and `context.pack`'s `discussion` list
 (`server/knowledge/app/discussion_hits.py`, `attach_discussion`). It holds the
 document's fields as `knowledge.get` serves them without participants, and the turns
 the cited text covers: the first and last, or every one up to 20 with `include_turns`
@@ -396,6 +397,9 @@ A cited text is placed by where it stands in its document's text:
   Its turns' ranges count code points of the hit's `content`, clipped to it.
 - A synthesized answer's cited chunk by its chunk's start and end, read from the
   document's chunks. Its ranges count the document's text.
+- A held preview by the window around the first placeholder in the live revision.
+  Masking and escaping can change the preview's length, so its turn ranges count
+  characters in the stored document. Only items admitted to the page read a map.
 - A found quote by its place in the raw text. The check compares a canonical form
   (`compared_text`), so `discussion.raw_index` maps a place in that form back to whole
   words of the raw text, one index per document whatever the number of quotes; a text
