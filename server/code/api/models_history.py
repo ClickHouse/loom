@@ -28,14 +28,14 @@ from server.code.domain.index.remote import RepoReference
 from server.code.domain.index.symbol_history import PR_WINDOW
 from server.core.content_tag import CONTENT
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyResume
+from server.operations.reply_shape import ReplyChars, ReplyResume
 from server.tasks.api.models_run import LinkedRun
 
 # What may bound a frameless bisect scan
 _WIDENERS = frozenset({"patterns", "component", "fix_candidate"})
 
 
-class CodeBisectCandidatesInput(_CodeIdentity, ReplyResume, PerItemInput):
+class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, PerItemInput):
     """Rank PRs that may have introduced a bug; Loom does not test or reproduce it.
 
     This is candidate prioritization, not automated reproduction or `git bisect`:

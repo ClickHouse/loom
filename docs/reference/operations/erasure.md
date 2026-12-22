@@ -50,7 +50,7 @@ Audit-shaped roll-up of the org's erasures the caller may see: the org-wide view
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
-| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`; for an op that answers each call anew, the key of the answer the… |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `limit` | `int` | `50` | Sagas per page, newest first; 1 to 500. |
 | `status` | `Literal['in_progress', 'completed', 'failed'] \| None` | `None` | filter to one status if needed |
@@ -143,7 +143,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
-| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`; for an op that answers each call anew, the key of the answer the… |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `erasure_id` | `str` | required | Id returned by `erasure.request`. |
 
 | Output field | Type | Meaning |

@@ -12,7 +12,7 @@ from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import Coverage
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyResume
+from server.operations.reply_shape import ReplyChars, ReplyResume
 
 # The states of a revision, as `server.identity.domain.skill_state` names them; empty
 # where the answer names no revision.
@@ -52,7 +52,7 @@ class SkillMemoryRef(BaseModel):
     key: str = Field(min_length=1, max_length=1024)
 
 
-class SkillCheckInput(ReplyResume, PerItemInput):
+class SkillCheckInput(ReplyChars, PerItemInput):
     """Report whether a skill folder passes the package rules (not whether its text is
     safe to follow) and which operations it names.
 
@@ -70,9 +70,8 @@ class SkillCheckInput(ReplyResume, PerItemInput):
     # the finding `literal_namespace`.
     namespace: str
     # Every file of the folder: `SKILL.md` at the root and the text files beside it;
-    # empty with `from_memories`, and in a `cut.next`, which reads the answer stored for
-    # the call it continues.
-    files: list[SkillFile] = Field(default_factory=list, max_length=256)
+    # empty with `from_memories`.
+    files: list[SkillFile] = Field(max_length=256)
     # The memories to build a draft from, each read as the caller reads it, at most 50;
     # empty (the default) checks `files`.
     from_memories: list[SkillMemoryRef] = Field(default_factory=list, max_length=50)

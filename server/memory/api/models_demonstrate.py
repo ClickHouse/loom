@@ -10,10 +10,10 @@ from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyResume
+from server.operations.reply_shape import ReplyChars
 
 
-class MemoryDemonstrateInput(ReplyResume, PerItemInput):
+class MemoryDemonstrateInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
     agent: str = "*"

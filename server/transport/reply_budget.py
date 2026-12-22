@@ -42,14 +42,7 @@ its position, with `set_changed`. The digest leaves out the item fields each cal
 anew (`ReplyShape.per_call`). The `next` repeats the call's arguments, so a large call
 spends their length on every page, and one whose arguments take more than half its page,
 with no room left beside them for an item or a character of its text, is cut with no
-`next` rather than refused. A shape that resumes `STORED` continues a cut the same way,
-from the answer the first page was cut from, which the cut stores for the caller
-(`stored_replies`): its `next` names that answer in `reply_set` and leaves out the
-arguments its page does not read (`ReplyShape.unsent`), and the call it makes is served the
-stored answer with no handler run, so an op whose call asks a model, carries a credential
-or sends the content it checks runs once however many pages it takes. A first page whose
-answer cannot be stored is cut with no `next`, which its `degraded` names
-(`CUT_NEXT_DROPPED`). A cut an answer already carries (`cut`) is merged with the
+`next` rather than refused. A cut an answer already carries (`cut`) is merged with the
 fit's, never replaced. Its continuation is kept only while the fit leaves whole the text
 the answer's op paged; a cut of that text also leaves out the count still to read, and
 the page then says it no longer covers the whole text (`evidence.as_partial`). A reply
@@ -67,7 +60,6 @@ to confirm the result, so a large reply costs a few full measures.
 from __future__ import annotations
 
 import dataclasses
-import functools
 import json
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -112,11 +104,9 @@ from server.operations.reply_shape import (
     OFFSET,
     REPLY_CHARS_WIRE_MAX,
     REPLY_OFFSET_MAX,
-    STORED,
     ReplyShape,
 )
 from server.settings import settings
-from server.transport import stored_replies
 
 log = logging.getLogger(__name__)
 
@@ -369,9 +359,8 @@ class _Fit:
     paged: str | None = None
     # The page of an answer continued by offset; None for any other shape.
     offset: _Offset | None = None
-    # A cut of an answer continued by position that names no `next`: the call's arguments,
-    # which its `next` repeats, leave the page no room, or its answer could not be stored
-    # (`fit_reply`).
+    # A cut of an answer continued by offset that names no replay: the call's arguments,
+    # which its `next` repeats, leave the page no room (`fit_reply`).
     plain: bool = False
     # Why the parker could not store the items a cut left out: each later step of the
     # cut is made with no `next`, rather than trying the store again (`_cut_items`).
@@ -395,11 +384,8 @@ class _Fit:
 
     @cached_property
     def args(self) -> Mapping[str, Any]:
-        """The call's arguments a continuation repeats, dumped once a cut needs them: all
-        it sent but those a stored answer's page does not read (`ReplyShape.unsent`)."""
-        sent = self.arguments() if callable(self.arguments) else self.arguments
-        unsent = self.shape.unsent
-        return {k: v for k, v in sent.items() if k not in unsent} if unsent else sent
+        """The call's arguments, dumped once a cut needs them."""
+        return self.arguments() if callable(self.arguments) else self.arguments
 
     @property
     def large_call(self) -> bool:
@@ -451,9 +437,8 @@ class _Fit:
         return _clip_field(item, self.shape)
 
     def replay_from(self, offset: int, item_offset: int = 0) -> NextCall | None:
-        """The call that serves an answer continued by position from position `offset`,
-        and `item_offset` characters into the item there, replayed or stored (`STORED`);
-        None for a `plain` cut."""
+        """The replay that serves an answer continued by offset from position `offset`,
+        and `item_offset` characters into the item there; None for a `plain` cut."""
         assert self.offset is not None
         if self.plain:
             return None
@@ -511,26 +496,22 @@ async def fit_reply(
     result: Any = None,
     render: Callable[[NextCall], dict[str, Any] | None] | None = None,
     resume_at: ResumeAt | None = None,
-    store: Callable[[], Awaitable[str]] | None = None,
 ) -> Fitted:
     """`payload` fitted to `budget` by `shape`, measured by `measure`. A call's `reply_chars`
     that a lower bound clamped is named in `applied`. `args` are the call's arguments as
     validated, or the function that dumps them, called only when a cut needs them; `result`
     the handler's answer (a resume hook reads it), `park` the parker of the dropped items,
     or of the rest of an answer that holds part of a list, `render` the continuation as
-    the connection calls it (HTTP's `{op, arguments}` when None), `resume_at` where the
-    earlier pages of a call continued by position (`ReplyShape.by_position`) stopped, from
-    which the answer is served with no budget too, and `store` what stores the answer of a
-    `STORED` shape's first page for its `next`, which names it by the digest `store`
-    returns; a first page it cannot store is cut with no `next`, which its `degraded`
-    names (`CUT_NEXT_DROPPED`). Raises `ReplyBudgetTooSmallError` when no cut keeps an
+    the connection calls it (HTTP's `{op, arguments}` when None) and `resume_at` where the
+    earlier pages of a call replayed by an `OFFSET` shape stopped, from which the answer is
+    served with no budget too. Raises `ReplyBudgetTooSmallError` when no cut keeps an
     item, clipped or whole, or a character of a range, or a `whole` reply does not fit."""
     if budget.chars is None and resume_at is None:
         return Fitted(payload)
     if budget.clamped_from is not None:
         payload = with_clamp(payload, budget)
     offset: _Offset | None = None
-    if shape.by_position and resume_at is not None:
+    if shape.resume == OFFSET and resume_at is not None:
         shape, offset = _resumed(payload, shape, measure, resume_at)
         payload = offset.resumed.payload
     if budget.chars is None:
@@ -540,17 +521,10 @@ async def fit_reply(
     if size <= budget.chars and (park is None or await park([], 0) is None):
         return _served(payload, shape, offset)
     paged = _paged_text(payload, shape)
-    stored: str | None = None
     if offset is None:
         shape = resolved_shape(payload, shape, measure)
-        if shape.resume == STORED and store is not None:
-            try:
-                stored = await store()
-            except Exception as e:  # noqa: BLE001 — a failed store must not fail the cut reply
-                log.warning("%s reply cut answer not stored (fail-open): %s", op, e)
-                payload = degradations.noted(payload, op, CUT_NEXT_DROPPED, e)
-        if shape.by_position:
-            shape, offset = _resumed(payload, shape, measure, ResumeAt(0, digest=stored))
+        if shape.resume == OFFSET:
+            shape, offset = _resumed(payload, shape, measure, ResumeAt(0))
     bound_by = budget.bound_by
     assert bound_by is not None  # a budget that holds chars names what set it
     fit = _Fit(
@@ -567,8 +541,6 @@ async def fit_reply(
         render=render or (lambda call: {"op": call.op, "arguments": call.arguments}),
         paged=paged,
         offset=offset,
-        # A cut of a stored answer's first page that could not store it names no `next`.
-        plain=shape.resume == STORED and resume_at is None and stored is None,
     )
     if shape.kind == "whole":
         raise fit.refuse(size)
@@ -598,11 +570,10 @@ async def _cut(fit: _Fit) -> Fitted:
 def _resumed(
     payload: dict[str, Any], shape: ReplyShape, measure: Measure, at: ResumeAt
 ) -> tuple[ReplyShape, _Offset]:
-    """`payload`, an answer of a shape continued by position, served from `at`: the shape
-    resolved on the uncut answer, so every page counts the same positions
-    (`resolved_shape`), and the page (`read_envelope.skip_served`), which says
-    `set_changed` when a replayed answer digests otherwise than the page `at` continues. A
-    `STORED` shape's `at.digest` names the stored answer, which every page serves alike."""
+    """`payload`, an answer of an `OFFSET` shape, served from `at`: the shape resolved on
+    the uncut answer, so every page counts the same positions (`resolved_shape`), and the
+    page (`read_envelope.skip_served`), which says `set_changed` when the uncut answer
+    digests otherwise than the page `at` continues."""
     shape = resolved_shape(payload, shape, measure)
     units = serve_units(payload, kind=shape.kind, paths=shape.paths, lead=shape.lead_of(payload))
     digest = reply_digest(units, shape.per_call)
@@ -614,7 +585,7 @@ def _resumed(
         item_offset=at.item_offset,
         clip=shape.clip if shape.kind == "items" else (),
     )
-    if shape.resume == OFFSET and at.digest is not None and at.digest != digest:
+    if at.digest is not None and at.digest != digest:
         resumed = dataclasses.replace(resumed, payload={**resumed.payload, "set_changed": True})
     return shape, _Offset(at.offset, resumed, at.digest or digest)
 
@@ -938,18 +909,13 @@ async def fit_answer(
     (`request_work.note_reply`). A cut the op made, or one that left out or clipped an item,
     is counted: a page within its budget that names the rest of its list is no cut to the
     budget. A reply that is no object, or of an op with no shape, is sent as it is, and so
-    is one with no budget unless its call continues a cut answer (`resume_point`). A cut
-    of a `STORED` shape stores the answer for its `next` (`stored_replies.store`), and
-    when it names one, the fitted reply leaves no item out of the answer's receipts: its
-    later pages serve the stored answer with no handler run, so the first page records
-    every item of it, at the revision each page serves."""
+    is one with no budget unless its call continues a cut answer (`resume_point`)."""
     budget, shape, at = current_budget(), shape_of(op), resume_point(input_obj)
     if shape is None or not isinstance(payload, dict) or (budget.chars is None and at is None):
         return Fitted(payload)
     if budget.chars is not None:
         request_work.note_reply(budget.chars)
     factory = PARKERS.get(op.name)
-    stores = shape.resume == STORED
     fitted = await fit_reply(
         payload,
         budget,
@@ -961,12 +927,7 @@ async def fit_answer(
         result=result,
         render=render,
         resume_at=at,
-        store=functools.partial(stored_replies.store, op.name, result, input_obj, auth)
-        if stores
-        else None,
     )
-    if stores and fitted.cut is not None and fitted.payload["cut"].get("next") is not None:
-        fitted = dataclasses.replace(fitted, dropped=[], kept={})
     cut = fitted.cut or (_own_cut(payload) if shape.kind == "self" else None)
     if cut is not None and budget.chars is not None:
         request_work.note_reply(budget.chars, ledger_cut(cut))

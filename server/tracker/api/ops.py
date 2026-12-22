@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from server.operations.base import Operation, Role
-from server.operations.reply_shape import STORED, ReplyShape
+from server.operations.reply_shape import ReplyShape
 from server.tracker.api.models import (
     TrackerAnswerInput,
     TrackerAnswerOutput,
@@ -164,10 +164,9 @@ tracker_duplicate_check = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     maturity="experimental",
-    # Cut where the reply is largest and continued from the stored answer: a call may
-    # rerank and judge its candidates with a model, which a replay would pay for and rank
-    # again.
-    reply_shape=ReplyShape(kind="items", narrow=("top_k",), resume=STORED),
+    # Cut where the reply is largest, with no continuation: a call may rerank and judge
+    # its candidates with a model, which a replay would pay for and rank again.
+    reply_shape=ReplyShape(kind="items", narrow=("top_k",)),
 )
 
 tracker_links = Operation(
@@ -226,10 +225,9 @@ tracker_source_inspect = Operation(
     required_role=Role.VIEWER,
     skip_namespace_authz=True,
     maturity="experimental",
-    # Cut where the reply is largest and continued from the stored answer, with a `next`
-    # that leaves out the database password: a reply never sends it back, and a page
-    # connects to no database.
-    reply_shape=ReplyShape(kind="items", resume=STORED, unsent=("password",)),
+    # Cut where the reply is largest, with no continuation: a `next` repeats the call's
+    # arguments, and this call's carry the database password.
+    reply_shape=ReplyShape(kind="items"),
 )
 # An admin of every namespace of the source (checked in the handler), on a token whose
 # own role is writer or above: a grant raises a read-only token inside its namespace,

@@ -24,7 +24,7 @@ from server.core.content_tag import CONTENT
 from server.memory.api.models_common import _Identity
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyResume
+from server.operations.reply_shape import ReplyChars
 
 
 class BriefEvidence(BaseModel):
@@ -45,7 +45,7 @@ class BriefEvidence(BaseModel):
     stage: MemoryStage = ""
 
 
-class MemoryBriefInput(_Identity, ReplyResume, PerItemInput):
+class MemoryBriefInput(_Identity, ReplyChars, PerItemInput):
     """A task or question to orient on. Same identity as every memory op."""
 
     # The task or question to orient on, passed to `memory.ask`.

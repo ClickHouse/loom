@@ -119,6 +119,34 @@ async def test_store_page_writes_a_namespace_scoped_json_blob_with_a_ttl() -> No
     )
 
 
+def test_a_page_is_kept_under_the_identity_its_call_names() -> None:
+    """Fails when a parked page is kept under an identity other than the call's own, or
+    with no '-' (an agent '*') for a field the call does not name, which the erasure of a
+    namespace or a user would then miss."""
+    from server.knowledge.api.models_conversations import ConversationSearchInput
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+
+    turns = ConversationSearchInput(
+        org="acme", namespace="team", query="q", agent="bot", user_id="u1", run_id="r1"
+    )
+    assert sp.page_owner(turns) == {
+        "org": "acme",
+        "namespace": "team",
+        "agent": "bot",
+        "user_id": "u1",
+        "session_id": "-",
+        "run_id": "r1",
+    }
+    docs = KnowledgeSearchInput(org="acme", namespace="team", query="q")
+    owner = sp.page_owner(docs)
+    assert (owner["agent"], owner["user_id"], owner["session_id"], owner["run_id"]) == (
+        "*",
+        "-",
+        "-",
+        "-",
+    )
+
+
 @pytest.mark.asyncio
 async def test_a_page_is_kept_for_the_page_ttl_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     """A page parked with no `ttl_s` is kept for `search_page_ttl_s`, read on the call."""

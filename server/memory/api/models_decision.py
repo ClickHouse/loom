@@ -32,7 +32,7 @@ from server.memory.domain.review_state import MAX_NOTE_CHARS, MAX_REASON_CHARS, 
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyResume
+from server.operations.reply_shape import ReplyChars, ReplyResume
 
 
 class DecisionRecordInput(PerItemInput):
@@ -219,7 +219,7 @@ class DecisionRow(DecisionTrustOut):
     record_id: str = ""
 
 
-class DecisionPrecedentsInput(ReplyResume, PerItemInput):
+class DecisionPrecedentsInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
     agent: str = "*"

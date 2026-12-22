@@ -21,13 +21,10 @@ declared:
   wrapper holds the answer (`deferring`) and the transport commits it once the reply is
   fitted (`flush_deferred`): an item the cut left out has no row, and a refused reply
   records nothing. So does a call that continues a cut answer (`reply_offset`), whose
-  reply leaves out the items earlier pages served and recorded. A cut that stores its
-  answer for its `next` (a `stored` reply shape) records every item of the answer on its
-  first page: its later pages serve the stored answer, at the revisions it carried, with
-  no handler run and so no receipt of their own. The answer's items are read from it
-  with each list cut as the reply cut it (`_kept_view`), and an item only a dropped entry
-  names is left out too. A direct answer and a held one commit through the same
-  synchronous step (`_record`), a held one under the private work it was made in.
+  reply leaves out the items earlier pages served and recorded. The answer's items are
+  read from it with each list cut as the reply cut it (`_kept_view`), and an item only a
+  dropped entry names is left out too. A direct answer and a held one commit through the
+  same synchronous step (`_record`), a held one under the private work it was made in.
 
 The write is gated: `read_receipts_enabled`, and every live replica on the migration that
 added the private table and the reader columns or later (an older one's erasure knows

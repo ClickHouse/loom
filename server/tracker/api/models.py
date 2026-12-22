@@ -23,7 +23,7 @@ from server.core.content_tag import CONTENT
 from server.core.read_envelope import Coverage
 from server.operations.arguments import PerItemInput
 from server.operations.base import CREDENTIAL, MCP_HIDDEN
-from server.operations.reply_shape import ReplyResume
+from server.operations.reply_shape import ReplyChars, ReplyResume
 from server.tracker.domain.current import CurrentRule
 from server.tracker.domain.scope import Audience
 
@@ -426,7 +426,7 @@ class TrackerSimilarOutput(BaseModel):
     namespaces: list[str] = Field(default_factory=list)
 
 
-class TrackerDuplicateCheckInput(_TrackerIdentity, ReplyResume, PerItemInput):
+class TrackerDuplicateCheckInput(_TrackerIdentity, ReplyChars, PerItemInput):
     """Does this draft already exist? Give the draft as a
     reporter would file it — `title`, `body`, the crash's `frames`, the
     `component`, the `version` (`X.Y`), the issue numbers it `mentions` —
@@ -819,7 +819,7 @@ class TrackerContractOutput(BaseModel):
     version_rule: str = ""
 
 
-class TrackerSourceInspectInput(ReplyResume):
+class TrackerSourceInspectInput(ReplyChars):
     """Connect with a read-only credential and say what the
     database holds — every table the user can read, its columns and types —
     plus a first mapping of it onto loom's logical model. Writes nothing."""

@@ -41,7 +41,7 @@ import json
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import nullcontext
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from server.core import pg
 from server.core.ch import get_client, sequential_reads
@@ -267,12 +267,7 @@ async def park_cut_hits(
     )
     key = await store_page(
         get_client(),
-        org=input.org,
-        namespace=input.namespace,
-        agent=str(input.agent or "*"),
-        user_id=str(input.user_id or "-"),
-        session_id=str(input.session_id or "-"),
-        run_id=str(input.run_id or "-"),
+        **page_owner(input),
         content=content,
         summary="memory.search reply budget cut",
     )
@@ -344,6 +339,33 @@ def parse_handle(handle: str) -> tuple[str, int] | None:
 PARK_INSERT_SETTINGS: dict[str, int] = {"async_insert": 1, "wait_for_async_insert": 0}
 
 
+class PageOwner(TypedDict):
+    org: str
+    namespace: str
+    agent: str
+    user_id: str
+    session_id: str
+    run_id: str
+
+
+def page_owner(input: BaseModel) -> PageOwner:
+    """The org, namespace and identity a page parked for the call `input` is kept under
+    (`store_page`), which the erasure of its namespace or its user covers: the call's own,
+    '-' (an agent '*') for one it does not name."""
+
+    def named(field: str, absent: str = "-") -> str:
+        return str(getattr(input, field, "") or absent)
+
+    return PageOwner(
+        org=str(getattr(input, "org", "")),
+        namespace=str(getattr(input, "namespace", "")),
+        agent=named("agent", "*"),
+        user_id=named("user_id"),
+        session_id=named("session_id"),
+        run_id=named("run_id"),
+    )
+
+
 async def store_page(
     ch: Any,
     *,
@@ -356,12 +378,10 @@ async def store_page(
     content: str,
     ttl_s: int | None = None,
     summary: str = "memory.search ranked tail",
-    blob_key: str | None = None,
 ) -> str:
     """Park the encoded page, kept `ttl_s` seconds (`search_page_ttl_s` by default) and
-    described by `summary`; returns the blob key, `blob_key` when given, else the content's
-    (`page_blob_key`). Content-addressed, so an identical page (a repeated search) is one
-    row under the ReplacingMergeTree.
+    described by `summary`; returns the blob key. Content-addressed, so an identical page
+    (a repeated search) is one row under the ReplacingMergeTree.
 
     The insert is fire-and-forget (`async_insert=1`,
     `wait_for_async_insert=0`). The key is computed here, not by the write,
@@ -373,7 +393,7 @@ async def store_page(
     the search."""
     if ttl_s is None:
         ttl_s = settings.search_page_ttl_s
-    key = blob_key or page_blob_key(content)
+    key = page_blob_key(content)
     now = naive_utc_now()
     await ch.insert(
         "loom.context_blobs",

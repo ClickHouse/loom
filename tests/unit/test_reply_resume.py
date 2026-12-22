@@ -348,6 +348,19 @@ async def test_an_offset_past_the_end_serves_nothing_and_names_no_next():
     assert page.payload["rows"] == [] and "cut" not in page.payload
 
 
+async def test_an_answer_of_an_op_that_answers_anew_is_cut_with_no_next():
+    """`memory.ask` is cut where its reply is largest, as a read with no shape is, but its
+    cut names no replay: a replay would ask the model and credit the memories again."""
+    from server.memory.api.ops_ask import memory_ask
+
+    assert memory_ask.reply_shape is not None
+    payload = {"answer": "a" * 200, "sources": _rows(20)}
+    page = await _page(payload, memory_ask.reply_shape, 2_000)
+    assert page.payload["truncated"] is True and 0 < len(page.payload["sources"]) < 20
+    assert page.payload["answer"] == payload["answer"]
+    assert "next" not in page.payload["cut"]
+
+
 async def test_every_page_spends_the_length_of_the_call_on_its_next():
     """A `next` repeats the call's arguments: under the MCP ceiling, a call with a
     20,000-character argument leaves each page what the ceiling holds less that argument."""

@@ -12,14 +12,14 @@ from server.code.api.models_common import _CodeIdentity, _LessonsOut, _ResultLes
 from server.code.api.models_search import QUERY_MAX_CHARS
 from server.core.content_tag import CONTENT
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyResume
+from server.operations.reply_shape import ReplyChars, ReplyResume
 
 # ============================================================
 # code.context_pack / code.map
 # ============================================================
 
 
-class CodeContextPackInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemInput):
+class CodeContextPackInput(_CodeIdentity, _ResultLessons, ReplyChars, PerItemInput):
     # Indexed merged PR -> precomputed pack; 0 -> orientation map; unknown PR
     # -> explicit abstention. ge=0 because a negative number would reach
     # ClickHouse as a UInt32 bind and surface as a 500.

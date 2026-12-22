@@ -488,12 +488,13 @@ def _dropped_refs(
 
 
 async def _store(auth: AuthInfo | None, input: BaseModel, blob: dict[str, Any]) -> str:
-    """Store the parked list `blob` under the identity of `input`, the call answered,
-    bound to who asked (`principal_of`) and the request's read scope; the handle of its
-    first item. The blob holds the call's version (`v`), op, arguments as sent (`args`),
-    the repository namespace a code scope added to the documents searched, whose refs a
-    page reads as that leg searched them (`repo`, "" for none), and the items the answer
-    kept within its budget (`kept`), which size a page's first window (`_first_window`)."""
+    """Store the parked list `blob` under the identity of `input`, the call answered
+    (`search_pages.page_owner`), bound to who asked (`principal_of`) and the request's read
+    scope; the handle of its first item. The blob holds the call's version (`v`), op,
+    arguments as sent (`args`), the repository namespace a code scope added to the
+    documents searched, whose refs a page reads as that leg searched them (`repo`, "" for
+    none), and the items the answer kept within its budget (`kept`), which size a page's
+    first window (`_first_window`)."""
     content = json.dumps(
         {
             **blob,
@@ -506,12 +507,7 @@ async def _store(auth: AuthInfo | None, input: BaseModel, blob: dict[str, Any]) 
     )
     key = await search_pages.store_page(
         get_client(),
-        org=str(getattr(input, "org", "")),
-        namespace=str(getattr(input, "namespace", "")),
-        agent=str(getattr(input, "agent", "") or "*"),
-        user_id=str(getattr(input, "user_id", "") or "-"),
-        session_id=str(getattr(input, "session_id", "") or "-"),
-        run_id="-",
+        **search_pages.page_owner(input),
         content=content,
         summary="search parked references",
     )

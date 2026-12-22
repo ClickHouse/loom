@@ -8296,7 +8296,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "conversation.search": {"page": ""},
     "cost.summary": {"measures": "", "reply_offset": ""},
-    "decision.precedents": {"namespaces": "", "reply_offset": ""},
+    "decision.precedents": {"namespaces": ""},
     "decision.record": {"depends_on": "", "supersedes": ""},
     "erasure.list": {"person_email": "", "reply_offset": ""},
     "facts.traverse": {"closure": "", "reply_offset": ""},
@@ -8318,12 +8318,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.list_mine": {"include_review_counts": "", "reply_offset": ""},
     "namespace.register_ontology": {"code_refs": "", "transitive": "", "usage_notes": ""},
     "namespace.list_ontology": {"names": "", "reply_offset": ""},
-    "namespace.tune": {
-        "code_repos": "",
-        "max_code_proposals": "",
-        "sources": "",
-        "reply_offset": "",
-    },
+    "namespace.tune": {"code_repos": "", "max_code_proposals": "", "sources": ""},
     "knowledge.source.add": {
         "repo": "",
         "members_notified": "",
@@ -8521,17 +8516,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "calibration.get": {"reply_offset": ""},
     "code.agent_sessions": {"reply_offset": ""},
     "code.agent_use": {"reply_offset": ""},
-    "code.ask": {"reply_offset": ""},
     "code.backport_gap": {"reply_offset": ""},
     "code.backport_gaps": {"reply_offset": ""},
-    "code.bisect_candidates": {"reply_offset": ""},
     "code.blame_range": {"reply_offset": ""},
     "code.branch.diff": {"reply_offset": ""},
     "code.callees": {"reply_offset": ""},
     "code.callers": {"reply_offset": ""},
     "code.catch_up": {"reply_offset": ""},
     "code.changed_paths": {"reply_offset": ""},
-    "code.context_pack": {"reply_offset": ""},
     "code.context_packs": {"reply_offset": ""},
     "code.conventions": {"reply_offset": ""},
     "code.coverage": {"reply_offset": ""},
@@ -8553,11 +8545,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "code.paths_status": {"reply_offset": ""},
     "code.pr_check": {"reply_offset": ""},
     "code.recent_commits": {"reply_offset": ""},
-    "code.repo.remote_branches": {"reply_offset": ""},
     "code.repo_group.list": {"reply_offset": ""},
     "code.repos": {"reply_offset": ""},
     "code.scip_status": {"reply_offset": ""},
-    "code.search": {"reply_offset": ""},
     "code.session_timeline": {"reply_offset": ""},
     "code.setting_facts": {"reply_offset": ""},
     "code.symbol": {"reply_offset": ""},
@@ -8575,7 +8565,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "conflicts.propose_revision": {"reply_offset": ""},
     "connection.list": {"reply_offset": ""},
     "consolidations.list": {"reply_offset": ""},
-    "context.pack": {"reply_offset": ""},
     "conversation.get": {"reply_offset": ""},
     "conversation.list": {"reply_offset": ""},
     "conversation.list_saved_messages": {"reply_offset": ""},
@@ -8622,15 +8611,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "live.source.list": {"reply_offset": ""},
     "memory.agents_list": {"reply_offset": ""},
     "memory.aggregate": {"reply_offset": ""},
-    "memory.ask": {"reply_offset": ""},
     "memory.auto_retirements": {"reply_offset": ""},
     "memory.backlinks": {"reply_offset": ""},
-    "memory.brief": {"reply_offset": ""},
     "memory.bulk_get": {"reply_offset": ""},
     "memory.changes": {"reply_offset": ""},
     "memory.copy_rule.list": {"reply_offset": ""},
     "memory.definitions.disputes": {"reply_offset": ""},
-    "memory.demonstrate": {"reply_offset": ""},
     "memory.digests": {"reply_offset": ""},
     "memory.evidence": {"reply_offset": ""},
     "memory.extraction_status": {"reply_offset": ""},
@@ -8640,7 +8626,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.health": {"reply_offset": ""},
     "memory.history": {"reply_offset": ""},
     "memory.inspect": {"reply_offset": ""},
-    "memory.instructions_plan": {"reply_offset": ""},
     "memory.keys": {"reply_offset": ""},
     "memory.lineage": {"reply_offset": ""},
     "memory.list": {"reply_offset": ""},
@@ -8654,7 +8639,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.record.query": {"reply_offset": ""},
     "memory.related": {"reply_offset": ""},
     "memory.search_trace_log": {"reply_offset": ""},
-    "memory.stack": {"reply_offset": ""},
     "memory.statuses": {"reply_offset": ""},
     "memory.suggestions": {"reply_offset": ""},
     "memory.timeline": {"reply_offset": ""},
@@ -8683,7 +8667,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "policy.list": {"reply_offset": ""},
     "procedure.list": {"reply_offset": ""},
     "procedure.locate": {"reply_offset": ""},
-    "procedure.match": {"reply_offset": ""},
     "profile.activity": {"reply_offset": ""},
     "profile.render": {"reply_offset": ""},
     "profile.structured": {"reply_offset": ""},
@@ -8694,7 +8677,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "run.reliance": {"reply_offset": ""},
     "run.revision_runs": {"reply_offset": ""},
     "session.brief_get": {"reply_offset": ""},
-    "skill.check": {"reply_offset": ""},
     "skill.get": {"reply_offset": ""},
     "skill.list": {"reply_offset": ""},
     "skill.usage": {"reply_offset": ""},
@@ -8707,14 +8689,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "tracker.binding": {"reply_offset": ""},
     "tracker.component": {"reply_offset": ""},
     "tracker.contract": {"reply_offset": ""},
-    "tracker.duplicate_check": {"reply_offset": ""},
     "tracker.flaky": {"reply_offset": ""},
     "tracker.item": {"reply_offset": ""},
     "tracker.links": {"reply_offset": ""},
     "tracker.release": {"reply_offset": ""},
     "tracker.similar": {"reply_offset": ""},
     "tracker.source.check": {"reply_offset": ""},
-    "tracker.source.inspect": {"reply_offset": ""},
     "tracker.source.list": {"reply_offset": ""},
     "tracker.test_signal": {"reply_offset": ""},
     "working_memory.get": {"reply_offset": ""},
@@ -9503,9 +9483,6 @@ class AgentUseNote(TypedDict, total=False):
 
 class CodeAskInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -9521,9 +9498,6 @@ class CodeAskInput(TypedDict, total=False):
 
 class CodeAskBody(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -9677,9 +9651,6 @@ class CodeBisectCandidatesInput(TypedDict, total=False):
     "Rank PRs that may have introduced a bug; Loom does not test or reproduce it."
 
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -9710,9 +9681,6 @@ class CodeBisectCandidatesBody(TypedDict, total=False):
     "Rank PRs that may have introduced a bug; Loom does not test or reproduce it."
 
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -10567,9 +10535,6 @@ class CodeChangedPathsOutput(TypedDict, total=False):
 
 class CodeContextPackInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -10588,9 +10553,6 @@ class CodeContextPackInput(TypedDict, total=False):
 
 class CodeContextPackBody(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -12727,9 +12689,6 @@ class CodeRepoRemoteBranchesInput(TypedDict, total=False):
     "What a Git remote shows before anything is written \u2014 every branch with"
 
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     repo: Required[str]
     access_token: NotRequired[str]
@@ -12742,9 +12701,6 @@ class CodeRepoRemoteBranchesBody(TypedDict, total=False):
     "What a Git remote shows before anything is written \u2014 every branch with"
 
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     repo: Required[str]
     access_token: NotRequired[str]
@@ -13442,9 +13398,6 @@ class CodeScipStatusOutput(TypedDict, total=False):
 
 class CodeSearchInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -13490,9 +13443,6 @@ class CodeSearchInput(TypedDict, total=False):
 
 class CodeSearchBody(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
     org: NotRequired[str]
@@ -14952,9 +14902,6 @@ class ContextOffloadOutput(TypedDict, total=False):
 
 class ContextPackInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -15014,9 +14961,6 @@ class ContextPackInput(TypedDict, total=False):
 
 class ContextPackBody(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -16816,9 +16760,6 @@ class PrBlockNotCurrent(TypedDict, total=False):
 
 class DecisionPrecedentsInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -16832,9 +16773,6 @@ class DecisionPrecedentsInput(TypedDict, total=False):
 
 class DecisionPrecedentsBody(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -27881,9 +27819,6 @@ class MemoryAskInput(TypedDict, total=False):
     "Ask a question and get a grounded answer synthesized from the caller's"
 
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -27961,9 +27896,6 @@ class MemoryAskBody(TypedDict, total=False):
     "Ask a question and get a grounded answer synthesized from the caller's"
 
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -28351,9 +28283,6 @@ class MemoryBriefInput(TypedDict, total=False):
     "A task or question to orient on. Same identity as every memory op."
 
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -28370,9 +28299,6 @@ class MemoryBriefBody(TypedDict, total=False):
     "A task or question to orient on. Same identity as every memory op."
 
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -29612,9 +29538,6 @@ class MemoryDeleteVersionOutput(TypedDict, total=False):
 
 class MemoryDemonstrateInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -29630,9 +29553,6 @@ class MemoryDemonstrateInput(TypedDict, total=False):
 
 class MemoryDemonstrateBody(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -30926,9 +30846,6 @@ class MemoryInstructionsPlanInput(TypedDict, total=False):
     "Plan the rules from Loom for one instruction file of a repository."
 
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespaces: NotRequired[list[str]]
     optional_namespaces: NotRequired[list[str]]
@@ -30953,9 +30870,6 @@ class MemoryInstructionsPlanBody(TypedDict, total=False):
     "Plan the rules from Loom for one instruction file of a repository."
 
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespaces: NotRequired[list[str]]
     optional_namespaces: NotRequired[list[str]]
@@ -33407,9 +33321,6 @@ class MemoryStackInput(TypedDict, total=False):
     "Compose a token-budgeted recall bundle for agent wake-up."
 
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -33430,9 +33341,6 @@ class MemoryStackBody(TypedDict, total=False):
     "Compose a token-budgeted recall bundle for agent wake-up."
 
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -35967,9 +35875,6 @@ class NamespaceTuneInput(TypedDict, total=False):
     "Draft changes to a namespace's rules, categories, guide, ontology and document"
 
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     window_seconds: NotRequired[int]
@@ -35988,9 +35893,6 @@ class NamespaceTuneBody(TypedDict, total=False):
     "Draft changes to a namespace's rules, categories, guide, ontology and document"
 
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     window_seconds: NotRequired[int]
@@ -37663,9 +37565,6 @@ class ProcedureLocateOutput(TypedDict, total=False):
 
 class ProcedureMatchInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     agent: NotRequired[str]
@@ -37687,9 +37586,6 @@ class ProcedureMatchInput(TypedDict, total=False):
 
 class ProcedureMatchBody(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -39937,12 +39833,9 @@ class SkillCheckInput(TypedDict, total=False):
     "Report whether a skill folder passes the package rules (not whether its text is"
 
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
-    files: NotRequired[list["SkillFile"]]
+    files: Required[list["SkillFile"]]
     from_memories: NotRequired[list["SkillMemoryRef"]]
     name: NotRequired[str]
     description: NotRequired[str]
@@ -39965,12 +39858,9 @@ class SkillCheckBody(TypedDict, total=False):
     "Report whether a skill folder passes the package rules (not whether its text is"
 
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
-    files: NotRequired[list["SkillFile"]]
+    files: Required[list["SkillFile"]]
     from_memories: NotRequired[list["SkillMemoryRef"]]
     name: NotRequired[str]
     description: NotRequired[str]
@@ -41543,9 +41433,6 @@ class TrackerDuplicateCheckInput(TypedDict, total=False):
     "Does this draft already exist? Give the draft as a"
 
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: Required[str]
     title: NotRequired[str]
@@ -41569,9 +41456,6 @@ class TrackerDuplicateCheckBody(TypedDict, total=False):
     "Does this draft already exist? Give the draft as a"
 
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     title: NotRequired[str]
@@ -41948,9 +41832,6 @@ class TrackerSourceInspectInput(TypedDict, total=False):
     "Connect with a read-only credential and say what the"
 
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     name: NotRequired[str]
     host: NotRequired[str]
@@ -41966,9 +41847,6 @@ class TrackerSourceInspectBody(TypedDict, total=False):
     "Connect with a read-only credential and say what the"
 
     reply_chars: NotRequired[Optional[int]]
-    reply_offset: NotRequired[Optional[int]]
-    reply_item_offset: NotRequired[Optional[int]]
-    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     name: NotRequired[str]
     host: NotRequired[str]

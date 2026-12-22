@@ -780,14 +780,7 @@ async def _finish_search_output(
                 tag_filter=parked_tag_filter(input),
             )
             _blob_key = await _pages.store_page(
-                get_client(),
-                org=input.org,
-                namespace=input.namespace,
-                agent=str(getattr(input, "agent", "*") or "*"),
-                user_id=str(getattr(input, "user_id", "-") or "-"),
-                session_id=str(getattr(input, "session_id", "-") or "-"),
-                run_id=str(getattr(input, "run_id", "-") or "-"),
-                content=_content,
+                get_client(), **_pages.page_owner(input), content=_content
             )
             _output.next_page = _pages.make_handle(_blob_key, 0)
             ctx.actual_work["page_tail_rows"] = len(ctx.page_tail)

@@ -25,7 +25,7 @@ from server.memory.domain.definition_check import LapseReason
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyResume
+from server.operations.reply_shape import ReplyChars, ReplyResume
 
 # ============================================================
 # memory.promote / memory.demote — shared memory plane
@@ -565,7 +565,7 @@ class MemoryProvenanceOutput(BaseModel):
 # ============================================================
 
 
-class MemoryStackInput(_Identity, ReplyResume, PerItemInput):
+class MemoryStackInput(_Identity, ReplyChars, PerItemInput):
     """Compose a token-budgeted recall bundle for agent wake-up.
 
     Returns profile (profile.render), top pinned memories, recent-recall

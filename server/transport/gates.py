@@ -50,9 +50,7 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   first-write registration, so a call the limiter refuses leaves neither.
 - `handled`: the dispatch, then the restricted-access audit row of the namespace the
   handler's own check admitted the caller on, where `admitted` wrote none for it: a call
-  addressed by a row's id, and an op whose namespace only its handler checks. A call that
-  continues a cut whose answer was stored is served that answer, with no handler run
-  (`stored_replies`).
+  addressed by a row's id, and an op whose namespace only its handler checks.
 - `idempotency_check`: the stored answer of a key, read once the call is admitted, on
   every op but a read-only one or one declared `replays=False`; a store that cannot
   answer refuses the call (503 BACKEND_UNAVAILABLE). It is
@@ -665,18 +663,12 @@ async def handled(
     handler has answered or failed, the call leaves what its handler's own admission
     leaves (`_row_admitted`). A call a history rule refuses in its handler, after the
     handler's check (`policy_gate.gate_row`), leaves it too, as a call `policy` refuses
-    has left what `admitted` wrote. A call that continues a cut whose answer was stored
-    for its caller is answered that answer (`stored_replies.stored_answer`)."""
-    from server.transport import stored_replies
-
+    has left what `admitted` wrote."""
     try:
         # A check that admits the caller on a namespace is kept only while the handler
         # runs: the stored answer of the call records what its handler asked.
         with request_work.handler_checks_noted():
-            if stored_replies.continues_stored(op, input_obj):
-                result = await stored_replies.stored_answer(op, input_obj, auth)
-            else:
-                result = await op.handler(input_obj)
+            result = await op.handler(input_obj)
     except Exception:  # raised again: the row is written for a call that failed too
         await _row_admitted(op, auth, target, transport=transport)
         raise
