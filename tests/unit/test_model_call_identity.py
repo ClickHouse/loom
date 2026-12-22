@@ -588,7 +588,7 @@ def test_a_stale_failed_retry_never_overwrites_a_newer_owner(monkeypatch) -> Non
     now = [100.0]
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
     key = ("owner", "acme", "ns-1")
-    identity._kept.put(key, (0.0, "old", False))
+    identity._kept.put(key, (0.0, "old", False, True))
 
     paused, release = asyncio.Event(), asyncio.Event()
 
@@ -618,6 +618,51 @@ def test_a_stale_failed_retry_never_overwrites_a_newer_owner(monkeypatch) -> Non
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("failure_first", [True, False])
+def test_a_failed_refresh_never_supersedes_a_successful_retry(
+    monkeypatch, failure_first: bool
+) -> None:
+    """Private failure at 100 s, paused successful public retry at 159 s, failing refresh at
+    161 s: whichever finishes first, the new owner wins and stays cached."""
+    import time
+
+    from server.core.diagnostics import private_work
+
+    now = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    key = ("owner", "acme", f"ns-order-{failure_first}")
+    identity._kept.put(key, (0.0, "old", False, True))
+
+    retry_paused, release_retry = asyncio.Event(), asyncio.Event()
+
+    async def fail_now() -> str:
+        raise ConnectionError("ch down")
+
+    async def slow_ok() -> str:
+        retry_paused.set()
+        await release_retry.wait()
+        return "new"
+
+    async def scenario() -> None:
+        with private_work():
+            assert await identity._kept_read(key, fail_now, "ns") == "old"
+        now[0] = 159.0
+        retry = asyncio.create_task(identity._kept_read(key, slow_ok, "ns"))
+        await retry_paused.wait()
+        now[0] = 161.0
+        if failure_first:
+            assert await identity._kept_read(key, fail_now, "ns") == "old"
+            release_retry.set()
+            assert await retry == "new"
+        else:
+            release_retry.set()
+            assert await retry == "new"
+            assert await identity._kept_read(key, fail_now, "ns") == "new"
+        assert await identity._kept_read(key, fail_now, "ns") == "new"
+
+    asyncio.run(scenario())
+
+
 def test_a_cancelled_claimed_retry_restores_the_retry_flag(monkeypatch) -> None:
     import time
 
@@ -626,7 +671,7 @@ def test_a_cancelled_claimed_retry_restores_the_retry_flag(monkeypatch) -> None:
     now = [100.0]
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
     key = ("owner", "acme", "ns-cancel")
-    identity._kept.put(key, (0.0, "old", False))
+    identity._kept.put(key, (0.0, "old", False, True))
 
     entered = asyncio.Event()
     calls = 0
@@ -669,7 +714,7 @@ def test_concurrent_public_reads_claim_one_retry_after_suppressed_warning(monkey
     now = [100.0]
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
     key = ("owner", "acme", "ns-once")
-    identity._kept.put(key, (0.0, "old", False))
+    identity._kept.put(key, (0.0, "old", False, True))
 
     calls = 0
 

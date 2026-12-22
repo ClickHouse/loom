@@ -42,8 +42,8 @@ log = logging.getLogger(__name__)
 
 # How long a trust's claims and a namespace's owner are kept before they are read again.
 _KEEP_S = 60.0  # not a setting: both change only when an operator re-registers them
-# key -> (read at, value, warn_hidden); no expiry so a stale copy serves a failed re-read.
-_kept: TtlCache[tuple[str, str, str], tuple[float, str, bool]] = TtlCache(
+# key -> (read at, value, warn_hidden, ok); no expiry so a stale copy serves a failed re-read.
+_kept: TtlCache[tuple[str, str, str], tuple[float, str, bool, bool]] = TtlCache(
     math.inf, name="llm.identity", maxsize=10_000, fresh_s=_KEEP_S
 )
 
@@ -240,7 +240,7 @@ async def _kept_read(
     claimed = False
     if hit is not None and warn_due:
         # Claim the retry before awaiting so concurrent callers serve the cached copy.
-        _kept.put(key, (hit[0], hit[1], False))
+        _kept.put(key, (hit[0], hit[1], False, hit[3]))
         claimed = True
     next_warn_hidden = False
     failed = False
@@ -250,7 +250,7 @@ async def _kept_read(
         if claimed and hit is not None:
             current = _kept.get(key)
             if current is not None and current[0] == hit[0] and current[1] == hit[1]:
-                _kept.put(key, (hit[0], hit[1], True))
+                _kept.put(key, (hit[0], hit[1], True, hit[3]))
         raise
     except Exception as e:  # any failed read: the copy in hand serves; with none the call waits
         if hit is None:
@@ -261,14 +261,15 @@ async def _kept_read(
         failed = True
     current = _kept.get(key)
     if hit is not None:
-        if current is None and claimed:
+        if current is None and claimed and failed:
             return value
         if current is not None and (current[0] != hit[0] or current[1] != hit[1]):
-            if failed or claimed or current[0] > now:
+            # A failed read never replaces another entry; a successful read replaces failed entries.
+            if failed or (current[3] and (claimed or current[0] > now)):
                 return current[1]
-    elif current is not None and current[0] > now:
+    elif current is not None and (current[3] and current[0] > now):
         return current[1]
-    _kept.put(key, (now, value, next_warn_hidden))
+    _kept.put(key, (now, value, next_warn_hidden, not failed))
     return value
 
 
