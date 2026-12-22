@@ -1679,7 +1679,7 @@ what the comparison gives for the committed reports. The
 `bench/scale_load.py` loads synthetic memories straight into the stores and then runs the
 memory ops through one server built from source. Every key has 1 to 4 versions (2.4 on
 average), `created_at` spreads over 360 days, 13 monthly partitions, and each embedding
-row carries two 3072-dimension vectors (the fake embedder's width, which every `Quantized`
+row carries two 3072-dimension vectors (`fake-ngram-3072`'s width, which every `Quantized`
 column is declared for). Two shapes:
 
 - **single**: one org, one namespace, one agent and user `-`, so every search and every
@@ -2024,8 +2024,9 @@ reads:
 
 Reproduce, on a private ClickHouse and Postgres, with a server from source with background
 workers off (for `fleet`, one more process with them on, so the delivery worker drains what
-a flush leaves), auth off and the fake embedder (`.env` for the ClickHouse authority,
-`.env.pg`, a copy of `.env` that adds `LOOM_STORAGE_AUTHORITY=postgres` and `LOOM_PG_DSN`).
+a flush leaves), auth off and `LOOM_EMBEDDING_MODEL=fake-ngram-3072` (in `.env` for the
+ClickHouse authority, and in `.env.pg`, a copy of `.env` that adds
+`LOOM_STORAGE_AUTHORITY=postgres` and `LOOM_PG_DSN`).
 The artifact records each run's setup (shape, size, caps, setting values); the commands
 follow this pattern:
 
