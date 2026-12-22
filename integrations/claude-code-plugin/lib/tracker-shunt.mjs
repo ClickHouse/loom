@@ -25,9 +25,9 @@ import { envSwitch, planeEnabled, postBounded, redactSecrets } from "./loom-clie
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { repoLookupOutcome } from "./repo-scope.mjs";
 
-/** How many tracker answers one search query gets per session: a repeat after a
- *  denial is a deliberate GitHub search, and a repeat after a degraded pass
- *  would get the same degraded check. */
+/** How many times one search query spends its denial per session. Every
+ *  tracker answer spends it, a degraded pass included, so a repeat sends no
+ *  second check; after a denial the repeat is a deliberate GitHub search. */
 export const TRACKER_SEARCH_DENIALS_PER_QUERY = 1;
 
 const TRACKER_SEARCH_TIMEOUT_MS = Math.max(500, Number(process.env.LOOM_TRACKER_SHUNT_TIMEOUT_MS || 3000) || 3000);
@@ -113,11 +113,8 @@ function foundDuplicate(result) {
   return String(result.verdict) === "duplicate_of";
 }
 
-/** Whether a duplicate check's answer is worth a denial. A `degraded` check (a
- *  leg, or one of the trackers read, did not answer, or the namespace has no
- *  vectors while its fit weighs a vector feature) cannot clear a draft: its
- *  `none` or `related` leaves the GitHub search to run, and only a duplicate it
- *  found answers the question. */
+/** Whether the answer is worth a denial: a `degraded` check cannot clear a
+ *  draft, so only a duplicate it found answers the search. */
 function answersSearch(result) {
   return result.epistemic !== "degraded" || foundDuplicate(result);
 }
