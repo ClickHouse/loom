@@ -312,16 +312,21 @@ class Resolved:
     revision: int = 0
     moved_from: str | None = None
     copies: tuple[Admitted, ...] = ()
+    # true when it stands in for another item at the same address, the one the link's
+    # own end found, whose revision the link's `revision` attribute names
+    stands_in: bool = False
 
 
 def _alias_rank(r: Mapping[str, Any]) -> tuple[Any, ...]:
     """An alias's place among those of its key: a move, then a lookup form, then an
-    external key; then the newest; then the first by namespace and address."""
+    external key; then the newest; then the first by namespace, address and asserting
+    item, the whole key of its row, so the order its rows arrive in never decides."""
     return (
         _ALIAS_ORDER.get(str(r["reason"]), 3),
         -as_aware_utc(r["asserted_at"]).timestamp(),
         r["namespace"],
         r["canonical_address"],
+        r["owner_uri"],
     )
 
 
@@ -565,7 +570,8 @@ class NodeLinks:
     # where a key-order tail starts: the last link held, in key order; None when the
     # rows ended
     last_key: LinkKey | None
-    # each link's other end as it resolved, by the link (`LogicalLink.link`)
+    # what each link's other end names, by the link (`LogicalLink.link`): one item per
+    # address (`_one_item_per_address`)
     resolved: Mapping[LinkKey, Resolved]
     # the items asserting its links the reader may read, each mirrored copy with its
     # admission (`visible`)
@@ -588,11 +594,11 @@ async def node_links(
     its keys end. A link is whole once every key not yet ended has read past it; a link a
     page leaves partial carries into the next, and its rows are checked once it is whole,
     every row of it at hand, its other end resolved from the items asserting it alone,
-    so no link is served or dropped by the size of a page. An address names one item: the
-    one the first link toward it in key order finds (`_one_item_per_address`). From the
-    start, or after a position in the sorted block (rank 0 or 1), the links come in
-    `hub_order` with each position up to `after` dropped; after a rank-2 position they
-    come in key order past it."""
+    so no link is served or dropped by the size of a page. An address names one item:
+    among the links kept, the first live one a link toward it finds in key order, else
+    the first deleted one (`_one_item_per_address`). From the start, or after a position
+    in the sorted block (rank 0 or 1), the links come in `hub_order` with each position up
+    to `after` dropped; after a rank-2 position they come in key order past it."""
     per_end = max(want, settings.knowledge_links_hub_degree) + 1
     owner_namespaces = scope.owner_namespaces()
     pos: dict[int, LinkPosition | RowPosition] = {}
@@ -603,7 +609,6 @@ async def node_links(
     readable: dict[Address, Admitted | None] = {(seed.namespace, seed.source_uri): None}
     checked = set(readable)
     resolved: dict[LinkKey, Resolved] = {}
-    items: dict[str, Resolved] = {}  # what each node address names in this read
     carried: list[EndRow] = []
     links: list[LogicalLink] = []
 
@@ -641,7 +646,7 @@ async def node_links(
         checked |= owners
         readable |= seen
         kept = [r for r in whole if (r.namespace, r.owner_uri) in readable and r.link in found]
-        resolved |= _one_item_per_address(items, found, {r.link for r in kept})
+        resolved |= {r.link: found[r.link] for r in kept}
         links = merge_forms([*links, *collapse(kept)], nodes)
     return _served(links, bool(unended), want, after, resolved, readable)
 
@@ -666,17 +671,27 @@ def _ends(rows: Iterable[EndRow], seed: SeedRef) -> dict[LinkKey, EndRef]:
 
 
 def _one_item_per_address(
-    items: dict[str, Resolved], found: Mapping[LinkKey, Resolved], links: Iterable[LinkKey]
+    found: Mapping[LinkKey, Resolved], through: LinkKey | None
 ) -> dict[LinkKey, Resolved]:
-    """What each of `links` names, taken in key order. An edge names its ends by address
-    alone, so an address names one item in a read: a link whose end found something else
-    at an address an earlier link's end found (`items`, which this fills) names what the
-    earlier one found, its own proofs kept beside that item's."""
-    out: dict[LinkKey, Resolved] = {}
-    for link in sorted(links):
+    """What each link of `found` up to `through` (every one, when None) names. An edge
+    names its ends by address alone, so an address names one item in a read: the first
+    live item a link toward it found in key order, else the first deleted one. Every
+    other link toward that address names that item too, its own proofs kept beside the
+    item's; when its own end found another item there, what it names stands in for that
+    one (`Resolved.stands_in`)."""
+    held = sorted(link for link in found if through is None or link <= through)
+    items: dict[str, Resolved] = {}
+    for link in held:
         end = found[link]
-        first = items.setdefault(end.address, end)
-        out[link] = end if end == first else replace(first, copies=first.copies + end.copies)
+        if items.setdefault(end.address, end).state != "live" and end.state == "live":
+            items[end.address] = end
+    out: dict[LinkKey, Resolved] = {}
+    for link in held:
+        end = found[link]
+        if end != (item := items[end.address]):
+            other = (end.namespace, end.source_uri) != (item.namespace, item.source_uri)
+            end = replace(item, copies=item.copies + end.copies, stands_in=other)
+        out[link] = end
     return out
 
 
@@ -688,12 +703,14 @@ def _served(
     resolved: Mapping[LinkKey, Resolved],
     owners: Mapping[Address, Admitted | None],
 ) -> NodeLinks:
-    """A seed's gathered links in served order past `after`. A read that stopped before
-    its rows ended keeps its first `want + 1` links in key order, so what it holds does
-    not move with the size of its pages."""
+    """A seed's gathered links in served order past `after`, each naming what its other
+    end's address names among them (`_one_item_per_address`). A read that stopped before
+    its rows ended keeps its first `want + 1` links in key order, so what it holds, and
+    what an address names, does not move with the size of its pages."""
     if bounded:
         links = sorted(links, key=lambda link: link.link)[: want + 1]
     last_key = links[-1].link if bounded and links else None
+    resolved = _one_item_per_address(resolved, last_key)
     if after is not None and after.rank == 2:
         tail = sorted((link for link in links if link.link > after.link), key=lambda x: x.link)
         return NodeLinks(tail, None, bounded, last_key, resolved, owners)
@@ -836,7 +853,7 @@ def _edge(seed: SeedRef, link: LogicalLink, other: str, ix: RelationIndex) -> Gr
 
 
 def _state(end: Resolved, links: Iterable[LogicalLink]) -> NodeState:
-    """`revised` for a live item whose revision is past one a link to it names."""
+    """`revised` for a live item whose revision is past one a link that found it names."""
     if end.state != "live":
         return end.state
     named = [int(r) for link in links if (r := link.attributes.get("revision", "")).isdigit()]
@@ -881,13 +898,14 @@ def _nodes(
     nodes = [seed_node]
     for links in by_node.values():
         end = resolved[links[0].link]
+        found = [link for link in links if not resolved[link.link].stands_in]
         nodes.append(
             GraphNode(
                 address=end.address,
                 title=end.title,
                 kind=end.kind or kinds[(end.namespace, end.source_uri)],
                 namespace=end.shown_namespace,
-                state=_state(end, links),
+                state=_state(end, found),
                 hop=1,
                 moved_from=end.moved_from,
             )

@@ -568,6 +568,55 @@ async def test_an_address_names_one_item_in_a_read(world: LinkWorld) -> None:
     assert shown == [("beta", "X of beta")] * 3
 
 
+async def test_an_address_names_its_live_item_before_a_deleted_one(world: LinkWorld) -> None:
+    """Fails when the first link toward an address in key order decides what it names:
+    `fixes`, asserted in `alpha`, finds X deleted there, so X would read `gone` beside the
+    `references` link `beta` asserts, which finds X live in `beta`. Fails too when the
+    revision `fixes` names, that of `alpha`'s X, marks `beta`'s X revised."""
+    world.reach |= {"alpha", "beta"}
+    world.doc("docs/x.md", ns="alpha", title="X of alpha", deleted=True)
+    world.doc("docs/x.md", ns="beta", title="X of beta", revision=3)
+    for ns in ("alpha", "beta"):
+        world.doc(f"docs/{ns}.md", ns=ns)
+    world.link(
+        "docs/alpha.md", SEED, "docs/x.md", ns="alpha", relation="fixes",
+        attributes={"revision": "2"},
+    )  # fmt: skip
+    world.link("docs/beta.md", SEED, "docs/x.md", ns="beta", attributes={"revision": "3"})
+
+    whole = await world.get(SEED)
+    pages = await world.follow(SEED, limit=1)
+
+    assert [e["relation"] for e in whole["edges"]] == ["fixes", "references"]
+    assert [[e["relation"] for e in p["edges"]] for p in pages] == [["fixes"], ["references"]]
+    shown = [
+        (n["namespace"], n["title"], n["state"]) for g in (whole, *pages) for n in g["nodes"][1:]
+    ]
+    assert shown == [("beta", "X of beta", "live")] * 3
+
+
+@pytest.mark.parametrize("first", ["a", "b"])
+async def test_tied_aliases_keep_one_asserters_proof_whatever_their_order(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    """Fails when two items asserting one alias at the same time tie: the answer would
+    keep the proof of whichever the alias read sent first."""
+    sid = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"
+    world.mirror_sources[("acl-1", sid)] = "team"
+    node, a, b = (f"drive/{name}#{sid}" for name in ("notes", "a", "b"))
+    for uri in (node, a, b):
+        world.doc(uri, ns="acl-1", tags=(f"source-id:{sid}",))
+        world.admitted.add(("acl-1", uri))
+    for owner in (a, b) if first == "a" else (b, a):
+        world.alias("drive/old-notes", node, ns="acl-1", reason="lookup_form", owner=owner)
+    world.link(SEED, SEED, "drive/old-notes")
+    proved: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(item_links_read, "Proofs", lambda _plan, items: proved.append(items))
+
+    assert targets(await world.get(SEED)) == ["drive/notes"]
+    assert sorted(item.candidate["source_uri"] for item in proved[0]) == [a, node]
+
+
 async def test_resolve_binds_keys_and_addresses_a_form_field_at_a_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

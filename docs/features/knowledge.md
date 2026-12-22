@@ -6124,11 +6124,11 @@ Each edge names `from` and `to` by node address, the `relation` as the document 
 authority, the link's `attributes` and its `validity`. Each node names its `address`
 (read it with `knowledge.get` in its `namespace`), `title`, `kind` (the kind of source
 that wrote it, `document`, or an entity's kind), `namespace` and `state`: `live`;
-`revised` when a link names an older revision of it; `gone` when it is deleted; or
-`unresolved` for an entity no item stands for. A node whose item moved names the address
-the link holds in `moved_from`. An address is one node: when the links to one address
-find items in different namespaces, all of them name the item that the first link in
-key order (below) finds.
+`revised` when a link that found it names an older revision of it; `gone` when it is
+deleted; or `unresolved` for an entity no item stands for. A node whose item moved names
+the address the link holds in `moved_from`. An address is one node: when the links to one
+address find items in different namespaces, all of them name the first live item a link
+finds in key order (below), else the first deleted one.
 
 A link is served only when you read the item that asserts it and the item at its other
 end. A link you cannot read is left out before anything is counted: the document's

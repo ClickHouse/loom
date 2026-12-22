@@ -761,9 +761,9 @@ it resolves on the next read, with no job:
 - an entity address is a node of state `unresolved`, with the entity's kind;
 - otherwise one alias read by key over the owner namespaces picks the alias of each key:
   a move before a lookup form before an external key, then the newest, then the first by
-  namespace and address. An alias counts only when the reader may read the item that
-  asserts it, as a link's owner; in a mirror, whose source mappings name no item whose
-  access list could be checked, only a copy's own alias counts;
+  namespace, address and asserting item. An alias counts only when the reader may read
+  the item that asserts it, as a link's owner; in a mirror, whose source mappings name no
+  item whose access list could be checked, only a copy's own alias counts;
 - the candidates are where the alias names the item, then each stored form of the
   address in the namespace of each item asserting that link that the reader may read,
   by namespace and address, then in the seed's; in a mirror each form is read as the
@@ -774,9 +774,11 @@ it resolves on the next read, with no job:
   (`gone`), else the row is dropped, as one that names nothing. A move names the end's
   own address in `moved_from` only when the item it names is the one found;
 - two links to one address asserted in different namespaces may so find different
-  items, but an edge names its ends by address alone: in one read an address names the
-  item the first readable link toward it in key order finds, and every later link
-  toward that address names that item too, keeping the proofs its own end rests on.
+  items, but an edge names its ends by address alone: among the links one read keeps,
+  an address names the first live item a link toward it finds in key order, else the
+  first deleted one, and every other link toward that address names that item too,
+  keeping the proofs its own end rests on. The `revision` a link names marks the node
+  `revised` only when that link's own end found the item the node shows.
 
 Each end key is bound as one parameter of its arm, 128 arms to a statement. The alias
 keys and a namespace's head addresses are cut to what one form field carries
