@@ -595,9 +595,9 @@ while a held document names it, whoever wrote the document: at a head committed 
 Postgres and not yet published, or in any version ClickHouse stores at the held
 document's address, the head or an older version whose row is still stored, whether
 ClickHouse stores the held head or the document is held only through a head committed
-in Postgres and not yet published. At the address of a document held only through such
-a head it also keeps an original that a delivery not yet settled there names, any
-writer's: a version committed in Postgres that ClickHouse does not store yet. It erases
+in Postgres and not yet published. At the address of a held head not yet published it
+also keeps an original that a delivery not yet settled there names, any writer's: a
+version committed in Postgres that ClickHouse does not store yet. It erases
 every other original of the user's
 own in a held namespace as it does anywhere else, bytes, catalog row and upload record:
 an original of a document no hold covers, replaced or not, and one no stored version

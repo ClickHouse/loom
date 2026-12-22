@@ -15048,8 +15048,9 @@ in ClickHouse as before.
      Postgres authority; no migration, no stored form, no step name): where a document
      is held only through a head committed in Postgres and not yet published, N keeps
      the originals that the versions ClickHouse stores at its address name, for a
-     user's erasure every stored version's, with those the deliveries not yet settled
-     there name, and for a namespace's the stored head's.
+     user's erasure every stored version's and for a namespace's the stored head's.
+     At the address of a held head not yet published N also keeps, for a user's
+     erasure, an original that a delivery not yet settled there names, any writer's.
      Where another writer wrote that head and it does not name the user, N takes the
      document as a held document of a user erasure's scope when a row of the user's is
      stored at its address, in ClickHouse or as a delivery not yet settled in Postgres:

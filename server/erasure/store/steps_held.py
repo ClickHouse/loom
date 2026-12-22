@@ -4,7 +4,8 @@ erasable pages of a held namespace past one filter, and a release runner's keys.
 user's scope reads originals from every stored version of a document, a namespace's from
 the heads. A document held only through a head committed in Postgres and not yet
 published is read from Postgres, and what ClickHouse stores at its address is read by
-that address, as are for a user's scope the deliveries not yet settled there.
+that address. For a user's scope the deliveries not yet settled at the address of a
+held head not yet published are read by that address too.
 
 SELECTs only, so they carry the hold subqueries a mutation cannot (`HELD_DOCUMENTS_SQL`).
 Every read is sequentially consistent and a decision read (`ch.decision_reads`: a short
@@ -706,8 +707,10 @@ async def held_scope(
     list a replay's delete of the user's upload records binds (`_held_uploads`). A
     document held only through a head not yet published keeps, beside what that head
     names, what ClickHouse stores at its address names (`_stored_at`): for a user every
-    stored version there and every delivery not yet settled there, for a namespace the
-    head stored there, kept also where an erasable head names the same bytes. For a
+    stored version there, for a namespace the head stored there, kept also where an
+    erasable head names the same bytes. At the address of a held head not yet published
+    a user's scope also keeps an original that a delivery not yet settled there names,
+    any writer's. For a
     user, another writer's such head that does not name them is a held document of the
     scope where ClickHouse stores a row of the user's at its address, or Postgres a
     delivery not yet settled that the user wrote or that names the user
