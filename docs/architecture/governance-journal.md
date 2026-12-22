@@ -199,7 +199,13 @@ an owner's deletion shares with a namespace erasure and an org's deletion
 The graph deletes of a decision purge (`decision_purge.delete_graph`, whose table arrives
 in the caller's pair) are held to `decision.purge`'s tables by
 `tests/unit/test_decision_purge_coverage.py` and the strict-guard case in
-`tests/unit/test_decision_purge.py`.
+`tests/unit/test_decision_purge.py`. The decision cascade's tombstone of a head retires
+what the row derived inside `decision.cascade`: a writer can store a procedure under a
+mined decision's key, since `memory.set` keeps the key's memory id and takes the caller's
+type and the cascade reads heads by identity, and such a head's run ledger goes with it
+(`lifecycle.delete_procedure_runs_by_key`, mapped to `memory.delete`), held to
+`decision.cascade`'s table by the strict-guard case in
+`tests/unit/test_decision_cascade_legs.py`.
 
 ## Governance field changes
 

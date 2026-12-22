@@ -671,6 +671,19 @@ _PATHS: dict[str, PathRule] = {
             "keys, whose removal that erasure or redact recorded"
         ),
     ),
+    # A writer can store a procedure under a mined decision's key: `memory.set` keeps the
+    # key's memory id and takes the caller's type, and the cascade reads heads by identity.
+    "decision.cascade": PathRule(
+        "housekeeping",
+        frozenset({"loom.procedure_runs"}),
+        "worker",
+        reason=(
+            "deletes the run ledger of a procedure stored under a mined decision's key, once "
+            "the cascade tombstoned that row because the documents its lineage names were "
+            "removed; a restore brings the row and its ledger back, and the cascade "
+            "tombstones the row again when it reads those documents gone"
+        ),
+    ),
     "decision.purge": PathRule(
         "housekeeping",
         _MEMORY
