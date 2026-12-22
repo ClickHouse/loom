@@ -17787,3 +17787,138 @@ def test_an_org_admins_bot_listing_and_consents_name_nothing_of_a_restricted_nam
     rest = json.dumps({k: v for k, v in operator_row.items() if k != "namespace_roles"})
     assert r not in rest and hidden_source not in rest, rest[:600]
     assert operator_row["use"]["requests"] == 2
+
+
+def test_whoami_ceiling_access_keeps_to_the_callers_own_ceiling(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A trusted caller's `ceiling_access` lists the namespaces of its own roles, in its own
+    org, over the collections that exist there: `everyone` on a collection opens it and the
+    collection below, a group's grant on a collection is held there and below, and on an
+    ordinary namespace a person's grant counts and a service account's does not. A service
+    account makes the collections, so their creator grants are no person's. It never reads
+    another org's grants on a namespace of the same name, nor a namespace the subject it
+    acts for holds, and it names no grantee. `gateway` is the caller CI's integration jobs
+    and the tenant-isolation job trust (LOOM_TRUSTED_CALLERS)."""
+    org, other = unique_org("leak-ceiling"), unique_org("leak-ceiling-b")
+    tag = uuid.uuid4().hex[:6]
+    shared, team, docs = f"col-shared-{tag}", f"col-team-{tag}", f"col-team-{tag}-docs"
+    notes, bots, persons = f"notes-{tag}", f"bots-{tag}", f"persons-{tag}"
+    person, readers = f"pat-{tag}@example.com", f"group:readers-{tag}"
+    for o in (org, other):
+        owner = mint_test_token(org=o, namespaces=["*"], roles=["admin"], subject=f"sa:maker-{tag}")
+        for made in (
+            {"namespace": shared},
+            {"namespace": team},
+            {"namespace": docs, "parent": team},
+        ):
+            created = _post(control_plane_url, owner, "collection.create", {"org": o, **made})
+            assert created.status_code == 200, created.text[:300]
+    _grant(org, shared, "everyone", "viewer", by="owner@example.com")
+    _grant(org, team, "everyone", "viewer", by="owner@example.com")
+    _grant(org, team, readers, "viewer", by="owner@example.com")
+    _grant(org, notes, f"kim-{tag}@example.com", "viewer", by="owner@example.com")
+    _grant(org, bots, f"sa:reporter-{tag}", "viewer", by="owner@example.com")
+    _grant(org, persons, person, "viewer", by="owner@example.com")
+    # Another org's grants on a namespace of the same name answer nothing here.
+    _grant(other, shared, f"lee-{tag}@example.com", "viewer", by="owner@example.com")
+    _grant(other, bots, f"lee-{tag}@example.com", "viewer", by="owner@example.com")
+    acl_change_adopted()
+    roles = dict.fromkeys((shared, docs, notes, bots), "viewer")
+    caller = _mapped_token(org, "gateway", roles)
+    headers = {"Authorization": f"Bearer {caller}", "X-Loom-On-Behalf-Of": person}
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+        r = c.get("/v1/whoami", params={"ceiling_access": "true"}, headers=headers)
+        assert r.status_code == 200, r.text[:300]
+        if r.json().get("effective_subject") != person:
+            pytest.skip("the server under test does not trust `gateway` (LOOM_TRUSTED_CALLERS)")
+        unasked = c.get("/v1/whoami", headers=headers)
+    body = r.json()
+    assert body["acted_for_active"] is True
+    assert body["ceiling_access"] == [
+        {"namespace": bots, "open": False, "granted": False},
+        {"namespace": shared, "open": True, "granted": False},
+        {"namespace": docs, "open": True, "granted": True},
+        {"namespace": notes, "open": False, "granted": True},
+    ]
+    for name in (persons, f"readers-{tag}", other, f"kim-{tag}", f"lee-{tag}", "reporter", "maker"):
+        assert name not in r.text, r.text[:600]
+    assert "ceiling_access" not in unasked.json()
+
+
+def test_a_bots_unmapped_answers_keep_to_the_readers_view(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A bot holds a role on restricted namespace R and ordinary namespace N. Its chat-route
+    rows are filed under an unmapped person only in R, and its rows of another org under one
+    in N. An org admin with no grant on R, and a platform admin with none, list the bot
+    `answers_unmapped` false, as for a bot that answered no one; a platform admin whose
+    token names R and who holds a live direct grant there lists it true."""
+    org, other = unique_org("leak-unmapped"), unique_org("leak-unmapped-b")
+    tag = uuid.uuid4().hex[:6]
+    n, r = f"open-{tag}", f"vault-{tag}"
+    bot, keeper = f"leak{tag}u", f"vera-{tag}@example.com"
+    # Before the org's first call: the server reads its directory once and keeps it.
+    _restricted(org, r, keeper)
+    _register(
+        {**_restricted_row(org, n, "owner@example.com", "open"), "classification": "standard"}
+    )
+    operator = mint_test_token(
+        org="*",
+        namespaces=["*"],
+        roles=["platform_admin"],
+        subject="operator@example.com",
+        is_service_account=False,
+    )
+    body = {"name": bot, "org": org, "namespace_roles": [f"{n}=viewer", f"{r}=viewer"]}
+    created = _post(control_plane_url, operator, "admin/bots.create", body)
+    assert created.status_code == 200, created.text[:300]
+    now = datetime.now(UTC)
+    ch_client.insert(
+        "loom.agent_events",
+        [
+            [now, o, ns, "-", user, "-", "assistant.ask", uuid.uuid4().hex, 1, True, f"sa:{bot}"]
+            for o, ns, user in (
+                (org, r, "unmapped:U1"),
+                (other, n, "unmapped:U2"),
+                (org, n, "-"),
+            )
+        ],
+        column_names=[
+            "ts",
+            "org",
+            "namespace",
+            "agent",
+            "user_id",
+            "session_id",
+            "operation",
+            "request_id",
+            "latency_ms",
+            "success",
+            "subject",
+        ],
+    )
+    lead = mint_test_token(
+        org=org,
+        namespaces=["*"],
+        roles=["org_admin"],
+        subject=f"lead-{tag}@example.com",
+        is_service_account=False,
+    )
+    granted = mint_test_token(
+        org=org,
+        namespaces=["*", r],
+        roles=["platform_admin"],
+        subject=keeper,
+        is_service_account=False,
+    )
+
+    def label(token: str, request: dict[str, Any]) -> Any:
+        listed = _post(control_plane_url, token, "admin/bots.list", request)
+        assert listed.status_code == 200, listed.text[:300]
+        [row] = [b for b in listed.json()["bots"] if b["name"] == bot]
+        return row["answers_unmapped"]
+
+    assert label(lead, {}) is False
+    assert label(operator, {"org": org}) is False
+    assert label(granted, {"org": org}) is True

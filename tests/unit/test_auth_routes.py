@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
@@ -280,7 +281,7 @@ def test_whoami_reports_the_subject_a_trusted_caller_acts_for(
     assert (body["effective_subject"], body["impersonated_by"]) == ("x", "gateway")
     assert body["subject"] == "gateway" and body["roles"] == ["VIEWER"]
     assert (body["act"], body["acting_for_mode"]) == ("gateway", "attribution")
-    assert set(body) == _WHOAMI_KEYS | {"holds_own_grant"}
+    assert set(body) == _WHOAMI_KEYS | {"holds_own_grant", "acted_for_active"}
 
 
 def test_whoami_describes_a_strict_bots_call_for_a_person(
@@ -406,28 +407,64 @@ def test_whoami_from_an_untrusted_bearer_ignores_the_header(
     assert (body["act"], body["acting_for_mode"]) == ("", "own")
 
 
-@pytest.mark.parametrize("acted_for", ["bob", "nobody@example.com"])
-def test_whoami_never_checks_the_acted_for_subject(
-    monkeypatch: pytest.MonkeyPatch, acted_for: str
+@pytest.mark.parametrize(("acted_for", "active"), [("bob", False), ("nobody@example.com", True)])
+def test_whoami_says_whether_the_acted_for_subject_is_active(
+    monkeypatch: pytest.MonkeyPatch, acted_for: str, active: bool
 ) -> None:
-    """A subject revoked outright (`bob`) or unknown to Loom is reported as sent: whoami
-    runs no acted-for check, which would refuse `bob` however it were called, and the
-    answer echoes the name and names none of its grants or roles; only `holds_own_grant`,
-    for the trusted caller, says whether it holds a grant of its own."""
-    from server.auth import authz, sharing
-
-    async def _refuses(*_a: object, **_k: object) -> None:
-        raise AssertionError("whoami checked the acted-for subject")
+    """Fails when `acted_for_active` answers other than the acted-for check an op's gate
+    runs, or when whoami refuses the subject that check refuses: a subject revoked outright
+    (`bob`) is reported as sent with `acted_for_active` false, and one unknown to Loom as
+    active, and the answer says nothing of its grants, roles or existence. The real check
+    runs, over the revocations set here."""
+    from server.auth import sharing
 
     monkeypatch.setattr(rev, "_loaded", True)
     monkeypatch.setattr(rev, "_revoked_jtis", frozenset({"bob"}))
     monkeypatch.setattr(rev, "_revoked_folded", frozenset({"bob"}))
     monkeypatch.setattr(settings, "trusted_callers", "gateway")
-    monkeypatch.setattr(authz, "check_acted_for", _refuses)
     monkeypatch.setattr(sharing, "holds_own_grant", AsyncMock(return_value=False))
     body = _whoami_as("gateway", acted_for)
     assert body["effective_subject"] == acted_for
-    assert set(body) == _WHOAMI_KEYS | {"holds_own_grant"}
+    assert body["acted_for_active"] is active
+    assert set(body) == _WHOAMI_KEYS | {"holds_own_grant", "acted_for_active"}
+
+
+def test_whoami_answers_503_when_the_acted_for_check_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when an acted-for check that cannot be read answers `acted_for_active` true or
+    false rather than a retryable 503, or leaves the server log silent about it."""
+    from server.auth import authz, sharing
+
+    monkeypatch.setattr(rev, "_loaded", True)
+    monkeypatch.setattr(settings, "trusted_callers", "gateway")
+    monkeypatch.setattr(authz, "check_acted_for", AsyncMock(side_effect=OSError("down")))
+    monkeypatch.setattr(sharing, "holds_own_grant", AsyncMock(return_value=False))
+    token = mint_token(subject="gateway", org="o", namespaces=["n"], roles=["viewer"])
+    headers = {"Authorization": f"Bearer {token}", "X-Loom-On-Behalf-Of": "x"}
+    with caplog.at_level(logging.WARNING, logger="server.auth.routes"):
+        r = _client().get("/v1/whoami", headers=headers)
+    assert r.status_code == 503 and r.headers["Retry-After"]
+    assert r.json()["detail"]["code"] == "AUTH_UNAVAILABLE"
+    assert "the acted-for check was not read (OSError)" in caplog.text
+
+
+def test_whoami_runs_no_acted_for_check_without_a_trusted_callers_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when whoami runs the acted-for check, or answers `acted_for_active`, for a
+    bearer that is not a trusted caller or that sends no header."""
+    from server.auth import authz
+
+    check = AsyncMock()
+    monkeypatch.setattr(rev, "_loaded", True)
+    monkeypatch.setattr(settings, "trusted_callers", "gateway")
+    monkeypatch.setattr(authz, "check_acted_for", check)
+    assert "acted_for_active" not in _whoami_as("sa:bot", "x")
+    token = mint_token(subject="gateway", org="o", namespaces=["n"], roles=["viewer"])
+    body = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"}).json()
+    assert "acted_for_active" not in body
+    check.assert_not_awaited()
 
 
 def test_whoami_from_an_end_user_token_names_the_service_that_signed_it(

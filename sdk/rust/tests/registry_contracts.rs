@@ -12830,6 +12830,11 @@ fn ops_capabilities() {
         serde_json::from_str::<serde_json::Value>("\"pending\"").unwrap(),
         "ops.capabilities:write_labels"
     );
+    assert_eq!(
+        encoded["audit_reads_required"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "ops.capabilities:audit_reads_required"
+    );
 }
 #[test]
 fn ops_health() {

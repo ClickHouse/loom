@@ -28,6 +28,7 @@ from server.auth import (
     alias_rows,
     aliases,
     authz,
+    ceiling_access,
     consent,
     namespace_labels,
     revocation,
@@ -733,6 +734,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     # The grants a widening's confirm hashes.
     "namespace grants": lambda c: direct_roles.namespace_grants("acme", "team"),
+    # Whether a person or a group holds a grant on a trusted caller's ceiling (whoami).
+    "ceiling people or groups granted": lambda c: (
+        ceiling_access.namespaces_granted_to_people_or_groups("acme", ["team"])
+    ),
     # The spellings naming a person, verified aliases too, whether one admits them, and the
     # check an alias write runs.
     "verified aliases": lambda c: aliases.verified_tie("acme", "ada", ch=c),
