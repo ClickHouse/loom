@@ -114,11 +114,11 @@ def check_pair(
 ) -> None:
     """Refuse (SystemExit naming the field) two reports that are not one measurement or
     differ in more than their one arm, a request knob (`arm_field`) or a runtime setting
-    (`arm_setting`): `params` or recorded `settings` that differ on another key, an arm
-    that holds one value in both once stripped (`_as_served`), and a report that names
-    no value for the arm. A knob a report left out, or sent blank or null, ran at the op's
-    default, which may be the other arm's value, and a setting it did not record cannot be
-    shown to have run."""
+    (`arm_setting`): `params` or recorded `settings` that differ on another key, compared as
+    recorded, an arm that holds one value in both once stripped (`_as_served`), and a report
+    that names no value for the arm. A knob a report left out, or sent blank or null, ran at
+    the op's default, which may be the other arm's value, and a setting it did not record
+    cannot be shown to have run."""
     if (arm_field is None) == (arm_setting is None):
         raise ValueError("one arm: a field or a setting")
     differ = _differ(baseline, treatment, "instrument")
