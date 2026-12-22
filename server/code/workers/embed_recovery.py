@@ -586,7 +586,8 @@ async def _vectors_for(
 
 class EmbedCall(NamedTuple):
     """What `_embed_rows` did with its rows: the number it embedded, and the stubs it left
-    as they are because the provider did not answer their call or a freeing held their store."""
+    as they are: the provider did not answer their call, a freeing held their store, or no
+    branch that may be served names their text."""
 
     embedded: int
     unanswered: list[dict[str, Any]]
@@ -611,21 +612,31 @@ async def _embed_rows(
     if not rows:
         return EmbedCall(0, [])
     from server.code.app.index.embed_text import clip_for_embedding
+    from server.code.domain.index.repos import content_store_of
 
     replacements: list[dict[str, Any]] = []
     embedded = 0
     unanswered: list[dict[str, Any]] = []
+    unsent: list[dict[str, Any]] = []
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for r in rows:
         groups.setdefault((str(r["org"]), str(r["namespace"])), []).append(r)
     for (org, ns), whole in calls.order(groups):
         if not org_registry.takes_work(org, refused):  # its stubs wait, attempts untouched
             continue
+        if table == "code_chunks" and not is_store_name(ns) and content_store_of(org, ns):
+            # A shared branch's chunks are its store's: what its own name holds is the copy of
+            # a pin that did not finish, whatever its member rows say.
+            unsent += whole
+            continue
         if is_store_name(ns):
             # Text no branch that is not being erased names (its last member was deleted or
             # is being erased, the freeing has not run) is not sent; the check is made again
             # under the store's lease before the insert.
-            whole, _branches = await _named(repo, org, ns, whole)
+            kept, _branches = await _named(repo, org, ns, whole)
+            named = {id(r) for r in kept}
+            unsent += [r for r in whole if id(r) not in named]
+            whole = kept
             if not whole:
                 continue
         set_worker_identity("code_embed_recovery", org=org, namespace=ns)
@@ -654,7 +665,7 @@ async def _embed_rows(
     # the unanswered.
     return EmbedCall(
         embedded - sum(1 for r in [*waiting, *unnamed] if r["embedding_dim"]),
-        [*unanswered, *waiting],
+        [*unanswered, *waiting, *unsent, *unnamed],
     )
 
 

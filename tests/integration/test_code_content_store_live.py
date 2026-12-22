@@ -696,6 +696,8 @@ async def test_text_of_a_branch_being_erased_alone_does_not_reach_the_provider(
 
     assert embedder.sent == ["text of both"]
     assert call.embedded == 1 and result.rows_written == 1
+    # The command's page reads the stub again until it leaves it out: it is returned as left.
+    assert [r["content"] for r in call.unanswered] == ["text of a alone"]
 
 
 async def test_a_branch_erased_while_the_call_is_out_is_not_written_for(

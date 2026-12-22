@@ -170,6 +170,41 @@ async def test_the_registry_row_a_pin_writes_is_newer_than_the_row_it_replaces(
     assert [r["version"] for r in written] == [ahead + 1]
 
 
+async def test_the_copy_of_a_pin_that_failed_to_publish_is_not_sent_to_the_provider(
+    pin_env: Any,
+) -> None:
+    """The registry still names the store, so the branch's chunks are the store's: the stub the
+    pin copied under the branch's own name, once its last member row is retired, is no text to
+    embed."""
+    from server.code.store.index import CodeRepo
+    from server.embedding.embedder import get_embedder
+    from tests.integration.test_code_content_store_live import _Counting, _recover
+
+    repo, cfg, _written, mp = pin_env
+    ns = cfg.namespace
+    mp.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
+    stub = {**_row(ns, 0, "a.py", 1, "deleted text"), "embedding": [], "embedding_dim": 0}
+    await write_chunk_rows(repo, ORG, ns, new=[stub])
+
+    async def refused(self: Any, row: dict[str, Any]) -> None:
+        raise ValidationError("the registry refused the write", code="BUSY")
+
+    mp.setattr(CodeRepo, "insert_code_repo_row", refused)
+    with pytest.raises(ValidationError):
+        await store_pin.pin(cfg)
+    live = await repo.live_member_rows_for_path(ORG, ns, "a.py", MODEL)
+    await write_chunk_rows(
+        repo, ORG, ns, gone=[CodeRepo.tombstone_of("code_chunk_members", r) for r in live]
+    )
+    embedder = _Counting(get_embedder())
+
+    call, result = await _recover(repo, ns, embedder)
+
+    assert embedder.sent == [], "the branch's own copy is not where its chunks are"
+    assert call.embedded == 0 and result.rows_written == 0
+    assert len(call.unanswered) == 1, "the page the command reads leaves it out"
+
+
 async def test_a_pinned_branch_keeps_the_versions_of_its_rows(pin_env: Any) -> None:
     """A head the branch finished stays finished: the copied rows carry the member versions,
     which are older than the head's, not a version made at the pin."""
