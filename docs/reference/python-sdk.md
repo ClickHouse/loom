@@ -409,10 +409,13 @@ sends no completion, so with `completion` None they may not have been read. The 
 server sends, are skipped, and `loom.done` is read into `completion`. `ask` returns the
 `AssistantAnswer` whole. The generated `client.assistant_ask` op method returns the
 server's output as it is. A refusal raises its typed error before any text, and an `error`
-event after the answer began raises the same way. An answer that began is never resent,
-nor one refused with a 429; a stored login's 401, which comes before the answer starts, is
-sent once more with a fresh token. `read_timeout_s` (300 s) bounds each read, as an answer
-is silent while a tool call runs. `SyncAgent` iterates `stream` blocking.
+event after the answer began raises the same way. A stream that ends before the answer
+began, or before its end, raises a `LoomError` whose `.category` is `dependency`, not
+retryable, as a response that was cut off does: the answer may have run. An answer that
+began is never resent, nor one refused with a 429; a stored login's 401, which comes
+before the answer starts, is sent once more with a fresh token. `read_timeout_s` (300 s)
+bounds each read, as an answer is silent while a tool call runs. `SyncAgent` iterates
+`stream` blocking.
 
 ## Sessions and tools
 

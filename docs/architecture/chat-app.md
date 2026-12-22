@@ -23,7 +23,8 @@ store holds. Its configuration and commands are in the
 - `chat_app/loom_chat_app/adapters/` (`base.Adapter`, `load`, `register`, `names`): the
   platform protocol, the adapter registry and `testing.MemoryPlatform`, the in-memory
   platform the tests run on.
-- `chat_app/loom_chat_app/app.py` (`main`): one replica, until a stop signal.
+- `chat_app/loom_chat_app/app.py` (`main`): one replica, until a stop signal or an
+  error that ends intake.
 - `chat_app/loom_chat_app/cli.py`: `chat-app replay` and `chat-app forget`.
 
 ## Turns
@@ -73,11 +74,14 @@ A turn runs in two leased passes:
 Each replica runs up to `limits.inflight_per_replica` turns in each pass at once. After a
 retryable failure the next attempt waits the error's `retry_after_s`, else
 `5 × 2^(attempts − 1)` seconds, at most 60 seconds either way. A Loom failure is
-retryable when the error is marked retryable, when no answer came or the stream ended
-before its end, and while the token file has held no token (`NO_TOKEN`). A refusal of
-the app's own credential before any request is not retried: like a 401, it settles the
-turn `failed` at once. An agent the SDK refuses to build on a new token fails with the
-SDK's own retryable flag.
+retryable when the error is marked retryable, when no answer came or the response broke
+off before its end (a status-0 `dependency` error, which the SDK does not resend; the
+turn key makes a resend safe), and while the token file has held no usable token
+(`NO_TOKEN`). Any other status-0 error is not retried: a refusal of the app's own
+credential, or of a request the SDK will not send, settles the turn `failed` at once, as
+a 401 does. A token the SDK refuses, such as one with a line break inside, counts as no
+token: the app keeps the token it has and logs `token_refused` once for that version of
+the file.
 
 ## Order
 
@@ -154,7 +158,9 @@ On SIGTERM or SIGINT the replica stops reading events and both pickers, and give
 turns in flight `store.shutdown_grace_s` to end. It cancels the rest: each goes back to
 the state it was picked from, `stored` or `admitted`, without counting the attempt, so
 rolling restarts never move a healthy turn to `dead`. Then the background loops stop and
-the store closes.
+the store closes. An error that ends intake, such as a refused acknowledgement or the end
+of the adapter's events, drains the same way, and the replica then exits with that
+error.
 
 ## Store modes
 

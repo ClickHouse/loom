@@ -1,10 +1,10 @@
 """Which events start a turn, that every turn carries the configured platform's name, and
-that an intake error ends the replica with that error."""
+that an intake error, or the end of the adapter's events, ends the replica with an error."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from typing import Any
 
@@ -84,3 +84,21 @@ async def test_an_intake_error_ends_the_replica_with_that_error(
     with pytest.raises(PlatformError, match="ack_refused"):
         await asyncio.wait_for(app.main(make_config()), timeout=10)
     assert '"event": "intake_ended", "error": "PlatformError"' in capsys.readouterr().err
+
+
+class EventsEnd(MemoryPlatform):
+    async def events(self) -> AsyncIterator[PlatformEvent]:
+        yield ask(self, "m1")
+
+
+async def test_the_end_of_the_adapter_s_events_ends_the_replica_with_an_error(
+    make_config: Callable[..., ChatAppConfig],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    platform = EventsEnd()
+    monkeypatch.setitem(adapters._FACTORIES, "testing", lambda cfg: platform)
+    with pytest.raises(intake.IntakeEnded):
+        await asyncio.wait_for(app.main(make_config()), timeout=10)
+    assert [e.key for e in platform.acks] == ["m1"]  # the event before the end is taken
+    assert '"event": "intake_ended", "error": "IntakeEnded"' in capsys.readouterr().err

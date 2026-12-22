@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Literal, cast, get_args
+from typing import Annotated, Any, Literal, cast, get_args
 
 import yaml
 from loom.errors import LoomError
-from loom.transport import checked_base_url
+from loom.transport import check_header_value, checked_base_url
 from pydantic import (
+    AfterValidator,
     AnyHttpUrl,
     BaseModel,
     ConfigDict,
@@ -49,6 +50,8 @@ _CODES: dict[str, ConfigCode] = {
     "less_than_equal": "out_of_bounds",
     "too_short": "out_of_bounds",
     "too_long": "out_of_bounds",
+    "string_too_short": "out_of_bounds",
+    "string_too_long": "out_of_bounds",
 }
 
 
@@ -63,11 +66,26 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+def _sendable_namespace(value: str) -> str:
+    # The SDK's own rule for a header value, as a namespace is sent: one the SDK refuses
+    # to send is a static error here, not a failure of every turn.
+    try:
+        check_header_value("config", value, "namespace")
+    except LoomError:
+        raise PydanticCustomError(
+            "invalid_value", "must be printable ASCII text with no space at either end"
+        ) from None
+    return value
+
+
+_Namespace = Annotated[str, AfterValidator(_sendable_namespace)]
+
+
 class LoomConfig(_Strict):
     url: AnyHttpUrl
     org: str = Field(min_length=1, max_length=128)
-    namespace: str = Field(min_length=1, max_length=256)  # the home namespace
-    namespaces: list[str] = Field(default_factory=list, max_length=100)
+    namespace: _Namespace = Field(min_length=1, max_length=256)  # the home namespace
+    namespaces: list[_Namespace] = Field(default_factory=list, max_length=100)
     consumer: str = Field(default="loom-chat-app", pattern=r"^[a-z0-9._-]{1,64}$")
     # The app's own credential: a bot's client_id with its key_file, or a bearer in
     # token_file that another process keeps renewed.

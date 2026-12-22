@@ -88,7 +88,10 @@ class Adapter(Protocol):
 
     def scopes_used(self) -> frozenset[str]: ...
 
-    def events(self) -> AsyncIterator[PlatformEvent]: ...
+    def events(self) -> AsyncIterator[PlatformEvent]:
+        """The platform's events, for as long as the replica runs: the iterator never
+        ends on its own. One that ends, or raises, ends the replica after a drain."""
+        ...
 
     async def ack(self, event: PlatformEvent) -> None:
         """Tell the platform the event is stored; it stops redelivering it."""

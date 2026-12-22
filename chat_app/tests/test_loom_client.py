@@ -1,5 +1,5 @@
 """The app's credential: a bot's login or a token file read again when it changes, and
-never one the host holds. Which failures before an answer are retried."""
+never one the host holds. Which failures before an answer's end are retried."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+import httpx
 import jwt
 import loom
 import pytest
@@ -15,14 +16,16 @@ from conftest import eventually
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from fake_loom import FakeLoom
-from loom.errors import AuthInvalid, BackendUnavailable, LoomError
+from loom.errors import AuthInvalid, LoomError
+from loom.transport import check_header_value, unreachable_error
 from loom_chat_app.config import LoomConfig
 from loom_chat_app.loom_client import Asker, AskRequest, Final, LoomClient, LoomFailure
-from pydantic import AnyHttpUrl
+
+QUESTION = "When are deploys frozen?"
 
 
 def request(key: str) -> AskRequest:
-    return AskRequest("When are deploys frozen?", (), key, "", Asker("app"), {})
+    return AskRequest(QUESTION, (), key, "", Asker("app"), {})
 
 
 async def answer(client: LoomClient, key: str) -> Final:
@@ -123,17 +126,26 @@ async def test_an_agent_a_new_token_replaced_closes_after_its_last_stream(
     assert fake_loom.bearers == ["Bearer token-1", "Bearer token-2"]
 
 
-@pytest.mark.parametrize("unusable", [b"", b"\xff\xfe"], ids=["empty", "not-utf-8"])
+@pytest.mark.parametrize(
+    ("unusable", "refusals"),
+    [(b"", 0), (b"\xff\xfe", 0), (b"token-1\ntoken-2\n", 2)],
+    ids=["empty", "not-utf-8", "refused-by-the-sdk"],
+)
 async def test_an_unusable_or_missing_token_file_sends_no_other_credential(
-    fake_loom: FakeLoom, tmp_path: Path, unusable: bytes
+    fake_loom: FakeLoom,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    unusable: bytes,
+    refusals: int,
 ) -> None:
     token = tmp_path / "token"
     token.write_bytes(unusable)
     client = LoomClient(loom_config(fake_loom, token_file=str(token)))
     try:
-        with pytest.raises(LoomFailure) as refused:
-            await answer(client, "turn-1")
-        assert (refused.value.code, refused.value.retryable) == ("NO_TOKEN", True)
+        for key in ("turn-1", "turn-2"):  # every question until a usable token comes
+            with pytest.raises(LoomFailure) as refused:
+                await answer(client, key)
+            assert (refused.value.code, refused.value.retryable) == ("NO_TOKEN", True)
         assert fake_loom.requests == []
         rotate(token, "token-1")
         await answer(client, "turn-1")
@@ -144,37 +156,46 @@ async def test_an_unusable_or_missing_token_file_sends_no_other_credential(
     finally:
         await client.close()
     assert fake_loom.bearers == ["Bearer token-1"] * 3
+    # Logged once for each version of the file that holds a refused token.
+    assert capsys.readouterr().err.count('"event": "token_refused"') == refusals
 
 
-async def test_an_agent_the_sdk_refuses_to_build_fails_as_a_loom_failure(
-    fake_loom: FakeLoom, tmp_path: Path
-) -> None:
+async def test_a_stream_cut_before_its_end_is_retried(fake_loom: FakeLoom, tmp_path: Path) -> None:
     token = tmp_path / "token"
     token.write_text("token-1")
-    cfg = loom_config(fake_loom, token_file=str(token))
-    # An address the loader refuses, set past it: the SDK refuses it with an `input` error.
-    url = AnyHttpUrl("https://bot:pw@loom.example.com")
-    client = LoomClient(cfg.model_copy(update={"url": url}))
+    client = LoomClient(loom_config(fake_loom, token_file=str(token)))
+    fake_loom.cut.add(QUESTION)
     try:
-        for key in ("turn-1", "turn-2"):  # each question, not only the first
-            with pytest.raises(LoomFailure) as refused:
-                await answer(client, key)
-            assert refused.value.retryable is False
-            cause = refused.value.__cause__
-            assert isinstance(cause, LoomError) and cause.category == "input"
+        with pytest.raises(LoomFailure) as cut:
+            await answer(client, "turn-1")
     finally:
         await client.close()
+    assert (cut.value.status, cut.value.retryable) == (0, True)
+    assert isinstance(cut.value.__cause__, LoomError)
+    assert cut.value.__cause__.category == "dependency"
+
+
+def not_sent() -> LoomError:
+    """The SDK's refusal of a header value it will not send, before anything is sent."""
+    try:
+        check_header_value("/v1/assistant/chat/completions", " handbook", "namespace")
+    except LoomError as e:
+        return e
+    raise AssertionError("the SDK took a value with a space at its start")
 
 
 @pytest.mark.parametrize(
     ("error", "retryable"),
     [
-        (LoomError("the stream ended before completion"), True),
-        (BackendUnavailable("cannot reach the server"), True),
+        (unreachable_error("https://loom.example.com", httpx.ConnectError("refused")), True),
+        # Cut off: the SDK does not resend it, and the turn key makes a resend safe.
+        (unreachable_error("https://loom.example.com", httpx.ReadError("reset")), True),
         (AuthInvalid("the bot's key was refused"), False),  # the app's own credential
+        (not_sent(), False),  # a request the SDK will not send
     ],
+    ids=["never-sent", "cut-off", "credential-refused", "not-sent"],
 )
-def test_a_failure_before_any_answer_is_retried_unless_the_credential_was_refused(
+def test_a_status_0_failure_is_retried_only_when_no_answer_came_or_it_broke_off(
     error: LoomError, retryable: bool
 ) -> None:
     assert error.status == 0

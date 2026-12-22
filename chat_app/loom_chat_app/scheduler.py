@@ -42,7 +42,8 @@ class Scheduler:
         self._running: dict[asyncio.Task[None], str] = {}
         self._wakes = (asyncio.Event(), asyncio.Event())
         self._draining = asyncio.Event()
-        self._background: list[asyncio.Task[None]] = []
+        self._pickers: list[asyncio.Task[None]] = []
+        self._background: list[asyncio.Task[None]] = []  # the loops a drain cancels
         self._lost: set[str] = set()  # leases the renewer found lost, counted once
 
     def wake(self) -> None:
@@ -52,22 +53,22 @@ class Scheduler:
 
     async def run(self) -> None:
         """Run the loops until `drain()` completes."""
+        admit = self._picker(self._admitting, self._store.pick_stored, self._wakes[0])
+        answer = self._picker(self._running, self._store.pick, self._wakes[1])
+        self._pickers = [asyncio.create_task(admit), asyncio.create_task(answer)]
         loops: list[Coroutine[Any, Any, None]] = [
-            self._picker(self._admitting, self._store.pick_stored, self._wakes[0]),
-            self._picker(self._running, self._store.pick, self._wakes[1]),
             self._every(lambda: self._ttl / 3, self._renew),
             self._every(lambda: self._ttl / 3 * random.uniform(1.0, 1.2), self._runner.maintain),
             self._every(lambda: _SWEEP_EVERY_S, self._sweep, first=True),
             self._every(lambda: _GAUGES_EVERY_S, self._gauges, first=True),
         ]
         self._background = [asyncio.create_task(loop) for loop in loops]
-        await asyncio.gather(*self._background, return_exceptions=True)
+        await asyncio.gather(*self._pickers, *self._background, return_exceptions=True)
 
     async def drain(self) -> None:
         self._draining.set()
         self.wake()
-        pickers = self._background[:2]
-        await asyncio.gather(*pickers, return_exceptions=True)
+        await asyncio.gather(*self._pickers, return_exceptions=True)
         held = {*self._admitting, *self._running}
         if held:
             _done, left = await asyncio.wait(held, timeout=self._cfg.store.shutdown_grace_s)

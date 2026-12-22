@@ -17,6 +17,7 @@ from loom.assistant import AssistantAnswer
 from loom.errors import LoomError
 from loom.machine import MachineLogin
 
+from loom_chat_app import logs
 from loom_chat_app.config import LoomConfig
 
 AGENT_NAME = "chat-app"
@@ -100,11 +101,13 @@ class LoomFailure(Exception):
             request_id=e.request_id or req.request_id,
             retry_after_s=float(retry_after) if retry_after else None,
             run_id=text("run_id"),
-            # Status 0: no answer came, or the stream ended before its end. The answer
-            # may run once more; at the attempt limit the turn is dead-lettered. A
-            # refusal of the app's own credential before any request (`auth`) settles
-            # the turn `failed` at once, as a 401 does, and never `dead`.
-            retryable=e.retryable or (e.status == 0 and e.category != "auth"),
+            # A status-0 `dependency` error: no answer came, or the response broke off
+            # before its end. The SDK never resends a streamed answer, but the turn key
+            # makes a resend safe; at the attempt limit the turn is dead-lettered. Any
+            # other status-0 error refused the app's own credential (`auth`) or a request
+            # the SDK will not send (`input`): it keeps the SDK's flag, so the turn
+            # settles `failed` at once, as after a 401, and never `dead`.
+            retryable=e.retryable or (e.status == 0 and e.category == "dependency"),
         )
 
     @classmethod
@@ -114,7 +117,8 @@ class LoomFailure(Exception):
 
     @classmethod
     def no_token(cls, req: AskRequest) -> LoomFailure:
-        """The token file has held no token since the app started; nothing was sent."""
+        """The token file has held no usable token since the app started; nothing was
+        sent."""
         return cls("NO_TOKEN", status=0, request_id=req.request_id, retryable=True)
 
 
@@ -170,21 +174,20 @@ class LoomClient:
 
     @contextlib.asynccontextmanager
     async def _agent_now(self, req: AskRequest) -> AsyncIterator[loom.Agent]:
-        """The agent on the current credential, rebuilt when the token file changed. An
-        agent the SDK refuses to build fails with the SDK's own retryable flag, and the
-        file is read, and refused, again at the next question."""
+        """The agent on the current credential, rebuilt when the token file changed. A
+        token the SDK refuses to build an agent on, such as one with a line break inside,
+        counts as no token: the agent in hand is kept, and the refusal is logged once,
+        since the file is read again only when it changes."""
         bearer = self._token_changed()
         if bearer is not None:
             try:
                 built = self._build_agent(bearer)
             except LoomError as e:
-                self._token_seen = None
-                raise LoomFailure(
-                    e.code, status=e.status, request_id=req.request_id, retryable=e.retryable
-                ) from e
-            retired, self._agent = self._agent, built
-            if retired is not None and retired not in self._streams:
-                await retired.close()
+                logs.warning("token_refused", error=type(e).__name__)
+            else:
+                retired, self._agent = self._agent, built
+                if retired is not None and retired not in self._streams:
+                    await retired.close()
         agent = self._agent
         if agent is None:
             raise LoomFailure.no_token(req)
@@ -200,9 +203,8 @@ class LoomClient:
 
     async def answer(self, req: AskRequest) -> AsyncIterator[Final]:
         """The answer to `req`, once it ended. A cancelled caller closes the stream,
-        and Loom then releases the turn key. Every SDK error, building a token file's
-        agent included, is raised as a `LoomFailure`; the bot login's agent is built,
-        and refused, when the client is."""
+        and Loom then releases the turn key. Every SDK error is raised as a
+        `LoomFailure`; the bot login's agent is built, and refused, when the client is."""
         try:
             async with self._agent_now(req) as agent:
                 async for event in agent.assistant.stream(

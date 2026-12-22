@@ -22,8 +22,8 @@ value from the file. The codes are `unreadable`, `not_a_mapping`, `duplicate_key
 | ----------------------------- | ---------------------------- | --------------------------------------------------------------------------------------------- |
 | `loom.url`                    | required                     | the Loom server, an address without `user:password@`                                          |
 | `loom.org`                    | required                     | the org the app asks in                                                                       |
-| `loom.namespace`              | required                     | the home namespace answers read                                                               |
-| `loom.namespaces`             | `[]`                         | further namespaces, at most 100; checked at load, not sent                                    |
+| `loom.namespace`              | required                     | the home namespace answers read: printable ASCII with no space at either end                  |
+| `loom.namespaces`             | `[]`                         | further namespaces, at most 100, each under the same rule; checked at load, not sent          |
 | `loom.consumer`               | `loom-chat-app`              | the consumer stamped on each request                                                          |
 | `loom.client_id`              | `""`                         | a bot's client id; with `loom.key_file`, the app signs in as that bot and renews its token    |
 | `loom.key_file`               | none                         | the bot's private key file                                                                    |
@@ -42,8 +42,9 @@ The credential is exactly one of `loom.client_id` with `loom.key_file`, or
 `loom.token_file`, and it is the only one the app sends: no `LOOM_API_KEY`, `loom login`
 session or other credential of the host is read. Files the config names must exist when
 it loads, and are read when used, so a rotated secret is picked up. While the token file
-is empty, not UTF-8 or missing, the app keeps the token it last read, and asks nothing
-before the first one.
+is empty, not UTF-8, missing, or holds a token the SDK refuses (such as one with a line
+break inside, logged as `token_refused`), the app keeps the token it last read, and asks
+nothing before the first usable one.
 
 ```yaml
 loom:
@@ -78,6 +79,14 @@ chat-app [--config PATH] [--json] forget --person ID [--workspace W]
 Output is text by default; `--json` prints one JSON object per line instead. The exit
 codes are the same either way: 2 for a config refusal and 3 when the store cannot be
 reached, each with its message on stderr.
+
+## Install
+
+The app installs from its lock (`uv.lock`), which takes the Python SDK from
+`sdk/python/` in this repository: the floor `clickhouse-loom>=1.4` does not guarantee the
+SDK keywords the app uses (`Agent(auth=)` and the assistant's `turn_key=`).
+`.github/workflows/chat-app.yml` builds the wheel and installs it with the lock's
+dependency set.
 
 ## Tests
 

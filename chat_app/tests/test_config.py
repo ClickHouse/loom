@@ -66,6 +66,10 @@ def test_a_repeated_key_is_refused_by_its_path(tmp_path: Path, files: dict[str, 
         ({"loom": {"consumer": "Not A Label"}}, "invalid_value", "loom.consumer"),
         ({"loom": {"url": "https://bot:pw@loom.example.com"}}, "invalid_value", "loom.url"),
         ({"loom": {"url": "https://loom.example.com/a@b"}}, "invalid_value", "loom.url"),
+        ({"loom": {"org": "a" * 129}}, "out_of_bounds", "loom.org"),
+        # Sent as a header: printable ASCII with no space at either end, as the SDK sends.
+        ({"loom": {"namespace": "handbook "}}, "invalid_value", "loom.namespace"),
+        ({"loom": {"namespaces": ["eng", "h\u00e9"]}}, "invalid_value", "loom.namespaces.1"),
     ],
 )
 def test_a_wrong_value_is_refused_by_its_code_and_path(

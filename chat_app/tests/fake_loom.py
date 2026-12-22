@@ -49,6 +49,7 @@ class FakeLoom:
         self.events: list[Any] = [json.loads(line) for line in lines if line]
         self.answers: dict[str, str] = {}  # question -> the answer text to send instead
         self.errors: dict[str, tuple[int, dict[str, Any]]] = {}  # question -> status, detail
+        self.cut: set[str] = set()  # questions whose stream stops before `[DONE]`
         self.requests: list[str] = []  # the turn key of each request, in order
         self.bearers: list[str] = []  # the Authorization header of each request, in order
         self.token_forms: list[dict[str, str]] = []  # each token request's form
@@ -131,19 +132,28 @@ class FakeLoom:
         events = _replaced(self.events, "<run_id>", run_id)
         answer = self.answers.get(question)
         return StreamingResponse(
-            self._stream(request, key, events, answer, request_id),
+            self._stream(request, key, events, answer, request_id, cut=question in self.cut),
             media_type="text/event-stream",
             headers={"X-Request-Id": request_id},
         )
 
     async def _stream(
-        self, request: Request, key: str, events: list[Any], answer: str | None, request_id: str
+        self,
+        request: Request,
+        key: str,
+        events: list[Any],
+        answer: str | None,
+        request_id: str,
+        *,
+        cut: bool,
     ) -> Any:
         completed = False
         gate = self.key_gate(key)
         try:
             for event in events:
                 if event == "[DONE]":
+                    if cut:
+                        return
                     yield "data: [DONE]\n\n"
                     continue
                 if event.get("object") == "loom.text_done":
