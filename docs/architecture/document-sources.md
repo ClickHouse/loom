@@ -4032,22 +4032,23 @@ installation of a GitHub App that the deployment's operator creates and installs
   between two requests moves to the end of the order, so the link would pass over the
   issue after the page. The link, which must stay on the API host and the listing's
   path, is followed only when a page reached no later change than the one before it, a
-  run of changes in one second longer than a page. The pass's document and time bounds
-  are checked before each page, so a listing of unchanged issues, which fetches nothing,
-  stops at them too. After each page whose issues were all handled, the stamp moves to
-  that page's newest `updated_at` less `source_sync.STAMP_SKEW_S`, never past the
-  listing's start less the same margin and never backward, so a turn the pass's bound
-  cuts resumes at the last whole page. Once an issue of the listing waits (its comments
-  could not be read, its write failed), the stamp stays below that issue's `updated_at`
-  over every later page, so the next listing names it again, and the listing does not
-  count as one that reached its end. A wait or a held write recorded at a change time
-  the listing passed without naming its issue is dropped: the issue was deleted,
-  transferred or can no longer be read, or it changed and is named again at its new
-  time. So is one of an issue that is ignored now, and one of a repository that is no
-  longer an item. A turn goes through the repositories in turn order, starting after the
-  last one the turn before began (`github_next`), so a repository whose listing takes
-  several turns does not hold back the ones after it; it resumes from its own stamp when
-  the rotation reaches it again. An unchanged issue costs no request beyond its page.
+  run of changes in one second longer than a page. The turn's document bound and the
+  pass's time bound are checked before each page, so a listing of unchanged issues,
+  which fetches nothing, stops at them too. After each page whose issues were all
+  handled, the stamp moves to that page's newest `updated_at` less
+  `source_sync.STAMP_SKEW_S`, never past the listing's start less the same margin and
+  never backward, so a turn either bound cuts resumes at the last whole page. Once an
+  issue of the listing waits (its comments could not be read, its write failed), the
+  stamp stays below that issue's `updated_at` over every later page, so the next listing
+  names it again, and the listing does not count as one that reached its end. A wait or
+  a held write recorded at a change time the listing passed without naming its issue is
+  dropped: the issue was deleted, transferred or can no longer be read, or it changed
+  and is named again at its new time. So is one of an issue that is ignored now, and one
+  of a repository that is no longer an item. A turn goes through the repositories in
+  turn order, starting after the last one the turn before began (`github_next`), so a
+  repository whose listing takes several turns does not hold back the ones after it; it
+  resumes from its own stamp when the rotation reaches it again. An unchanged issue
+  costs no request beyond its page.
 - **Full listings.** A listing by `since` names only issues changed after the stamp, so
   an issue that did not change, such as one whose write a required suite held and has
   since passed, or one given up before a full sync request, is reached by a full listing

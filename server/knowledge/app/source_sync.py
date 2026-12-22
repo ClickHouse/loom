@@ -2313,9 +2313,11 @@ def newest_first(
 ) -> list[Any]:
     """Listed items by their revision time, newest first: the `modifiedTime` of each item,
     or of the listed metadata `key` gives for it, an item without one last and ties in
-    listing order. Every kind's turn handles its items in this order: a turn cut at its
-    document bound has written the newest, and its next turn, which lists again, starts at
-    the newest it did not write, so an item edited meanwhile moves to the front."""
+    listing order. Every kind's turn handles its items in this order (a github turn lists
+    each repository from its stamp, oldest change first, and resumes at its last whole page
+    instead): a turn cut at its document bound has written the newest, and its next turn,
+    which lists again, starts at the newest it did not write, so an item edited meanwhile
+    moves to the front."""
     return sorted(items, key=lambda item: str(key(item).get("modifiedTime") or ""), reverse=True)
 
 

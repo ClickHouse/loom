@@ -493,18 +493,16 @@ def test_a_probe_samples_no_private_repository_an_attestation_does_not_cover(
     assert checked.reachable and checked.sample == ["#3 Dark mode"]
 
 
-def test_mcp_refuses_the_attestation_and_names_the_cli(
-    key: tuple[str, Any],
-) -> None:
-    add, update = ops_sources.knowledge_source_add, ops_sources.knowledge_source_update
-    assert add.person_fields is not None and update.person_fields is not None
-    attested = _add(key, kind_options=ATTESTED)
-    assert add.person_fields(attested) == ("private_repositories_attested",)
-    assert add.person_fields(_add(key, kind_options=ATTESTED, dry_run=True)) == ()
-    assert add.person_fields(_add(key)) == ()
+def test_mcp_refuses_the_attestation_and_names_the_cli() -> None:
+    # MCP refuses an add whatever it carries, since it takes a credential; an update names
+    # the attestation as a person's.
+    update = ops_sources.knowledge_source_update
+    assert ops_sources.knowledge_source_add.person_fields is None
+    assert update.person_fields is not None
     assert update.person_fields(_update(kind_options=ATTESTED)) == (
         "private_repositories_attested",
     )
+    assert update.person_fields(_update()) == ()
     instead = mcp_op._PERSON_FIELD_INSTEAD["private_repositories_attested"]
     assert "`loom knowledge source add` (or `update`)" in instead
     assert "--namespace <ns> --name <source> --private-repositories-attested" in instead

@@ -7,18 +7,18 @@ Each turn mints an installation token, reads the installation's list of reposito
 far as it names the source's, then lists each repository's issues changed since its own
 stamp, oldest change first, pull requests left out. Each page after the first is asked
 from the change time the page before reached, so an issue changed between two requests,
-which moves to the end of the order, shifts no other past the listing; the pass's bounds
-are checked before each page. An issue whose stored copy has the listed revision is
-skipped without a fetch; a changed one has its comments read (only when it has any), is
-composed with them as its turns and written through `native_write`, so the namespace's
-speaker suppression and keep-out apply to every write. The stamp moves after each page
-whose issues were all handled, to the page's latest change less a margin and never past
-the listing's start less the same margin, so a turn that stops resumes from the last
-whole page; once an issue of the listing waits, the stamp stays below that issue's
-change, so the next listing names it again. A wait or a held write recorded at a change
-the listing passed without naming its issue is dropped: the issue is gone, or listed
-again at its new change. The repositories are read in turn order, the next turn starting
-after the last one this turn began.
+which moves to the end of the order, shifts no other past the listing; the turn's
+document bound and the pass's time bound are checked before each page. An issue whose
+stored copy has the listed revision is skipped without a fetch; a changed one has its
+comments read (only when it has any), is composed with them as its turns and written
+through `native_write`, so the namespace's speaker suppression and keep-out apply to
+every write. The stamp moves after each page whose issues were all handled, to the
+page's latest change less a margin and never past the listing's start less the same
+margin, so a turn that stops resumes from the last whole page; once an issue of the
+listing waits, the stamp stays below that issue's change, so the next listing names it
+again. A wait or a held write recorded at a change the listing passed without naming its
+issue is dropped: the issue is gone, or listed again at its new change. The repositories
+are read in turn order, the next turn starting after the last one this turn began.
 
 A repository whose last full listing is older than the full interval, whose ignore lists
 changed, or that a full sync request or a released held issue names, is then listed

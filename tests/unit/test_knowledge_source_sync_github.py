@@ -17,7 +17,7 @@ import pytest
 from server.core.datetimes import parse_iso_aware
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import source_sync
-from server.knowledge.domain import kinds
+from server.knowledge.domain import failures, kinds
 from server.knowledge.domain.kinds import github
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.settings import settings
@@ -150,7 +150,7 @@ def test_the_stamp_follows_each_whole_page_and_a_cut_turn_resumes_from_it(
     world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
     for n in range(1, 1051):
         hub.issue(API, n, updated=n)
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 400)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 400)
     _sync()
     assert len(world.upserts) == 400
     # Each page after the first starts again at the issue the page before ended on, so
@@ -161,7 +161,7 @@ def test_the_stamp_follows_each_whole_page_and_a_cut_turn_resumes_from_it(
     assert "listed_at" not in state
     started = state["first_listing_at"]
     hub.requests.clear()
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 2000)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 2000)
     _sync()
     assert len(world.upserts) == 1050
     # The first listing resumed and ended: a full one from its first turn's start, so
@@ -487,21 +487,21 @@ def test_a_full_listing_the_pass_cuts_resumes_from_its_own_cursor(
     world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
     for n in range(1, 251):
         hub.issue(API, n, updated=n)
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 400)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 400)
     _sync()
     assert len(world.upserts) == 250
     # An ignore list changes every issue's revision; a full listing recomposes each one.
     item = _item(API, ignore_labels=["wontfix"])
     # No request: the turn lists the repository whole once its lists changed.
     world.sources = [dataclasses.replace(world.sources[0], items=[item])]
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 150)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 150)
     world.upserts.clear()
     _sync()
     # Two changed issues, then the full listing's first page and 48 of its second.
     assert len(world.upserts) == 150
     state = _repositories(world)[API]
     assert (state["phase"], state["full_since"]) == ("list", "2026-01-01T01:39:00.000Z")
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 400)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 400)
     world.upserts.clear()
     hub.requests.clear()
     _sync()
@@ -531,7 +531,7 @@ def test_a_full_listing_due_outlasts_a_listing_of_changes_that_waits(
     _ask_full(world)
     # Issue 2's comments cannot be read on any pass it waits: each listing of changes ends
     # on it, and the turn of its last pass, which gives it up, settles the request.
-    for _ in range(source_sync._WAIT_PASSES):
+    for _ in range(failures.GIVE_UP_PASSES):
         hub.queue("/graphql", httpx.Response(502))
         _sync()
     assert "full" not in _detail(world) and _repositories(world)[API]["phase"] == "list"
@@ -550,7 +550,7 @@ def test_a_full_sync_asked_for_during_a_full_listing_lists_the_repository_again(
     world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
     for n in range(1, 251):
         hub.issue(API, n, updated=n)
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 400)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 400)
     _sync()
     _ask_full(world)
     # The full listing is cut after its first page.
@@ -580,15 +580,15 @@ def test_a_full_listing_resumed_over_turns_records_its_own_start(
     world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
     for n in range(1, 251):
         hub.issue(API, n, updated=n)
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 400)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 400)
     _sync()
     # An ignore-list change starts a full listing the pass cuts.
     item = _item(API, ignore_labels=["wontfix"])
     world.sources = [dataclasses.replace(world.sources[0], items=[item])]
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 150)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 150)
     _sync()
     begun = _repositories(world)[API]["full_started_at"]
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 400)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 400)
     _sync()
     state = _repositories(world)[API]
     assert (state["phase"], state["full_listed_at"]) == ("", begun)
@@ -720,7 +720,7 @@ def test_a_listing_of_unchanged_issues_stops_at_the_time_bound_between_pages(
     world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
     for n in range(1, 251):
         hub.issue(API, n, updated=n)
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 400)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 400)
     _sync()
     assert len(world.upserts) == 250
     _ask_full(world)
@@ -782,7 +782,7 @@ def test_a_turn_cut_inside_a_repository_starts_the_next_turn_after_it(
     for n in range(1, 151):
         hub.issue(API, n, updated=n)
     hub.issue(WEB, 1, updated=5)
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 100)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 100)
     _sync()
     assert {inp.source_uri.rpartition("/issues")[0] for inp, _ in world.upserts} == {
         "github://acme/api"
