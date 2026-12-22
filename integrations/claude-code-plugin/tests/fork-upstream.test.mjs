@@ -764,6 +764,10 @@ test("a checkout whose origin names a host in brackets is matched to its index e
   // and stands outside one: the remote names no host.
   assert.equal(remoteAt("git@[2001:db8::1]x:acme/api.git"), "");
   assert.equal(remoteAt("git@[2001:db8::1:acme/api.git"), "");
+  // Brackets that hold a `/` are the brackets of no host, and brackets that a
+  // `:` and no path follow are the host of no remote.
+  assert.equal(remoteAt("git@[2001:db8::1/team]:acme/api.git"), "");
+  assert.equal(remoteAt("[2001:db8::1]:"), "");
 });
 
 test("a remote with a square bracket outside the brackets of its host names no host and is no candidate", async () => {
@@ -813,22 +817,31 @@ test("a remote with a square bracket outside the brackets of its host names no h
     "https://git.example/acme/api%5D.git",
     // Beside the host.
     "https://git.example[2001:db8::1]/acme/api.git",
+    // Brackets that hold a `/`: no reader of a host takes them as one.
+    "ssh://[v1.made-up/x]/acme/api.git",
+    "git@[v1.made-up/x]:acme/api.git",
     // With no scheme, brackets that a login follows or that hold one: git
     // reads the text in them as the host.
     "[v1.made-up]:git@git.example:acme/api.git",
     "[2001:db8::1]:git@git.example:acme/api.git",
     "[2001:db8::1]:2222:git@git.example:acme/api.git",
     "[git@git.example]:acme/api.git",
-    // The same with `://` after the host or later in the path: the value
-    // starts with no scheme.
+    // A value that starts with no scheme and holds `://` after the host or
+    // later in the path: git refuses it as an unknown protocol.
     "[v1.made-up]:git@git.example://acme/api.git",
     "[git@git.example]://acme/api.git",
     "[2001:db8::1]:git@git.example:acme://api.git",
     "[git@git.example]:acme://api.git",
-    // With no scheme, brackets that no `:` follows, and brackets after a
-    // character the reader removes: git reads the value as written.
+    "[2001:db8::1]://acme/api.git",
+    "git@[2001:db8::1]://acme/api.git",
+    "git@[2001:db8::1]:acme://api.git",
+    // With no scheme, brackets that no `:` follows.
     "[2001:db8::1]/acme/api.git",
+    // Brackets after a character the reader removes: git reads the value as
+    // written, and so reads other brackets, or none, as the host.
     "git.example:acme@\u200b[2001:db8::1]:acme/api.git",
+    "ssh://git@\u200b[2001:db8::1]/acme/api.git",
+    "ssh://git.example:+2222/acme@\u200b[2001:db8::1]/acme/api.git",
   ]) {
     assert.equal(remoteAt(url), "", url);
     assert.deepEqual(await lookup(url), [[], 0, false, false], url);

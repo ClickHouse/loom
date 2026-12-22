@@ -13349,16 +13349,27 @@ in ClickHouse as before.
      rewritten remote names. An operator's entry whose remote is a path on
      the machine and whose name is written as a URL on a host in brackets takes the
      id a checkout names on N and another on N-1: name an entry over a path
-     `[host]/owner/name`, which both builds read alike. A square bracket stands in a
+     `[host]/owner/name`, which both builds read alike, and key by that name where
+     the address holds no `.`. A square bracket stands in a
      remote only around the address in its host position: N refuses, with the same
      code, and the same words where no other sentence of the parser refuses the
      value first, a remote that holds one anywhere else, written or
      percent-encoded, in a URL and in `login@host:path`, and an SSH URL whose login
      holds a percent-encoded `/` or `:`. N-1 takes such a remote where its host is a
      name. N reads a row N-1 stored with such a remote by the same key and id, adds
-     no branch from it (`REMOTE_REFUSED`), builds no URL of the Forgejo API and no
-     pull request or issue link for it, and reads its provider from its name (`git`
-     where N-1 answers `gitlab`); both builds hand git the remote as stored. The
+     no branch from it (`REMOTE_REFUSED`), and builds no URL of the Forgejo API and
+     no pull request or issue link for it; both builds hand git the remote as stored.
+     On N the provider of an entry is the one of the host its remote names, whether
+     the parser takes the remote or not, and the entry's name says it only where the
+     remote names no host (a path on the machine). N-1 reads the name wherever its
+     parser refuses the remote. So the two builds answer the same provider for a row
+     N-1 stored with such a remote, and another one for an operator's entry named
+     `owner/name` whose remote is on a host other than GitHub's and is one both
+     parsers refuse, such as a URL with a query: `github` on N-1, which reads the
+     entry's pull request history from that provider, and the host's on N (`git`
+     for a host that is none of the three public ones), which reads it as the
+     entry's `forge` says. The answer follows the build that serves the call until
+     every replica runs N. The
      lookup of the coding-agent plugins
      reads no host from a remote with a square bracket outside the brackets of its
      host, and takes it as no candidate, from the plugin version that carries the

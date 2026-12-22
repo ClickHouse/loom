@@ -202,8 +202,12 @@ def test_every_startup_gap_line_fits_forty_tokens() -> None:
         ("git@git.example.internal:o/r.git", "", "git.example.internal"),
         ("", "o/r", "github.com"),  # a bare owner/name is a GitHub repository
         ("file:///srv/r.git", "", ""),  # parses as neither
+        # A remote the parser refuses names its host, and the name says none beside it.
+        ("https://git.example/o/[r].git", "o/r", "git.example"),
+        ("https://[2001:db8::1]:8443/o/[r].git", "o/r", "[2001:db8::1]"),
+        ("/srv/git/o/r.git", "o/r", "github.com"),  # a path leaves it to the name
     ],
-    ids=["https", "scp", "slug", "unparsable"],
+    ids=["https", "scp", "slug", "unparsable", "refused", "refused-address", "path"],
 )
 def test_forge_host(remote: str, repo: str, host: str) -> None:
     assert forge_host(repo_config(repo=repo, git_remote=remote)) == host

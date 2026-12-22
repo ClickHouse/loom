@@ -160,16 +160,22 @@ class RepoConfig:
 
     @property
     def provider(self) -> str:
-        from server.code.domain.index.remote import parse_remote
+        """Whose repository the entry is: `github`, `gitlab`, `bitbucket` or `git`. The
+        remote says it where `parse_remote` takes it, and by its host where it names one
+        and the parser refuses it; the entry's name is read only for a remote that names
+        no host (a path on the machine), so no entry is read as GitHub's by its name
+        beside a remote on another host."""
+        from server.code.domain.index.remote import parse_remote, public_provider, remote_host
 
-        for value in (self.git_remote, self.repo):
-            if not value:
-                continue
-            try:
-                return parse_remote(value).provider
-            except ValueError:
-                pass
-        return "git"
+        try:
+            return parse_remote(self.git_remote).provider
+        except ValueError:
+            if remote_host(self.git_remote):
+                return public_provider(self.git_remote) or "git"
+        try:
+            return parse_remote(self.repo).provider
+        except ValueError:
+            return "git"
 
     @property
     def pr_source(self) -> str:

@@ -2697,10 +2697,10 @@ _REMOTES_OF_THE_ROW = (
 async def test_a_branch_of_a_registry_row_whose_remote_the_parser_refuses_is_refused_in_its_own_words(
     plane, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A registry row can hold a remote `code.repo.add` does not take: one stored by a
-    build whose parser took a square bracket in a path. A branch of that row is refused
-    before any job, as a branch of an operator's entry is, and in a sentence for the
-    row's admin: the operator holds no such entry, so the sentence calls the row no
+    """A registry row can hold a remote `code.repo.add` does not take, such as one with
+    a square bracket in its path. A branch of that row is refused before any job, as a
+    branch of an operator's entry is, and in a sentence for the row's admin: the
+    operator holds no such entry, so the sentence calls the row no
     entry of the operator's. A removal erases the row's namespace, so the sentence asks
     one only of a repository an add takes back. For a repository no add takes, as this
     row's, it names the other route: an entry of the operator's over a path on the

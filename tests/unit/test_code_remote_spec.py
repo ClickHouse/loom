@@ -224,6 +224,37 @@ def test_a_www_github_remote_parses_as_before() -> None:
 
 
 @pytest.mark.parametrize(
+    ("repo", "remote", "provider"),
+    [
+        # A remote that names a host says the provider, one the parser refuses too.
+        ("acme/api", "https://git.example/acme/team/api.git", "git"),
+        ("acme/api", "https://git.example/acme/[team]/api.git", "git"),
+        ("acme/api", "ssh://git@[v1.made-up:2222]/acme/api.git", "git"),
+        ("acme/api", "git@git.example:acme/[team].git", "git"),
+        ("acme/api", "https://ci:made-up@git.example/acme/api.git", "git"),
+        ("acme/api", "https://gitlab.com/acme/[team]/api.git", "gitlab"),
+        ("acme/api", "https://ci:made-up@github.com/acme/api.git", "github"),
+        # A remote that names no host leaves the name to say it.
+        ("acme/api", "/srv/git/acme/api.git", "github"),
+        ("acme/api", "", "github"),
+        ("git.example/acme/api", "/srv/git/acme/api.git", "git"),
+    ],
+)
+def test_an_entry_has_the_provider_of_the_host_its_remote_names(
+    repo: str, remote: str, provider: str
+) -> None:
+    """Fails when an entry whose remote names a host is read as another provider than
+    that host's, whether `parse_remote` takes the remote or not, or when an entry over
+    a path no longer reads its provider from its name: the pull requests and the links
+    of an entry are read from its provider, with the entry's token."""
+    from tests.unit.code_fixtures import repo_config
+
+    cfg = repo_config(repo=repo, git_remote=remote)
+    assert cfg.provider == provider
+    assert cfg.pr_source == ("github" if provider == "github" else "")
+
+
+@pytest.mark.parametrize(
     "remote",
     [
         "https://github.com/acme/widget.git",
@@ -354,10 +385,9 @@ def test_a_host_written_in_brackets_keeps_them_in_the_name_the_url_and_the_key(
 ) -> None:
     """Fails when `parse_remote` writes a host that holds a `:` without its brackets in
     the name, the URL or the host of the entry it gives, or `repo_key` in the entry's
-    key: the URL would then be none git reads with that host and port, `remote_host`
-    would name no host for a job to be checked against, a Forgejo API URL built from
-    the host would be no URL, and the entry would have another id than the one a
-    checkout of the remote names."""
+    key. With the brackets the URL is one git reads with that host and port,
+    `remote_host` names the host a job is checked against, a Forgejo API URL built
+    from the host is a URL, and the entry has the id a checkout of the remote names."""
     spec = parse_remote(value)
     assert (spec.repo, spec.url) == ("[2001:db8::1]/acme/api", url)
     assert (spec.host, spec.provider) == ("[2001:db8::1]", "git")
@@ -496,10 +526,9 @@ def test_text_beside_the_brackets_of_a_host_is_refused_whatever_the_url_split_ch
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when `parse_remote` leaves the place of a host's brackets to the URL split
-    of the interpreter: one that does not check it reads the address inside brackets
-    that follow other text, and the name before them would be dropped from the entry;
-    it reads the address alone, and a port, where text follows the brackets, and that
-    text would be dropped."""
+    of the interpreter, which not every interpreter checks: `parse_remote` refuses
+    text before the brackets of a host and text after them that is no port, so an
+    entry is named by the whole host its remote writes."""
     monkeypatch.setattr(urllib.parse, "_check_bracketed_netloc", lambda netloc: None, raising=False)
     urllib.parse.urlsplit.cache_clear()
     try:

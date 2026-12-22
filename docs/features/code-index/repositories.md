@@ -160,7 +160,10 @@ Rules:
   `mirrors/widgets` and `mirrors/widgets/` are. For any other path the entry's `repo`
   is read as a remote is: `acme/widgets` and `acme.team/api` are GitHub names and
   answer `github`, an HTTPS or SSH remote answers the provider of its host, and a
-  `repo` that reading refuses answers `git`.
+  `repo` that reading refuses answers `git`. The name is read only beside a path: an
+  entry whose remote names a host answers the provider of that host, `git` for a host
+  other than GitHub, GitLab and Bitbucket, whether `code.repo.add` takes the remote or
+  not.
 - A branch's row copies the entry's remote, so an entry takes a branch only over a
   remote the registry holds: a path on the server, a `file:///<path>` URL, or a remote
   that `code.repo.add` takes and that holds no credential. Over any other the call
