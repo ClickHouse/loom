@@ -148,17 +148,17 @@ A receipt's record hash is a SHA-256 over every column both receipt tables hold,
 value named and prefixed by its length, its time as Unix seconds; a value holding its
 type's zero (`''`, `0`, an empty list) is left out, so a column added with that default
 leaves every stored receipt's hash as it was (`server/insights/domain/audit_chain.py`).
-The receipt stream starts at the window after migration `335_audit_chain_receipts.sql`
-was applied, and only once every live process runs it: no older build is left that
-deletes a receipt without the marker below. A window sealed before then has no receipt
-seal (`receipts_digest` is empty) and is recounted on its audit rows alone. So is a
-window whose receipts could not be read when it was sealed, after a failed read in one
-statement was tried again a hash bucket at a time (the pass counts it in
-`receipt_seals_failed`), and a recounted window whose receipts could not be read
-(`receipt_recounts_failed`); each failure is logged as one of the pass: the receipt
-stream never holds up the audit chain. `loom compliance verify-chain` names a window from
-the receipt stream's start that holds no receipt seal `unsealed`: no seal protects its
-receipts.
+The receipt stream starts with the first window that starts at or after the time
+migration `335_audit_chain_receipts.sql` was applied, and only once every live process
+runs it: no older build is left that deletes a receipt without the marker below. A
+window sealed before then has no receipt seal (`receipts_digest` is empty) and is
+recounted on its audit rows alone. So is a window whose receipts could not be read when
+it was sealed, after a failed read in one statement was tried again a hash bucket at a
+time (the pass counts it in `receipt_seals_failed`), and a recounted window whose
+receipts could not be read (`receipt_recounts_failed`); each failure is logged as one of
+the pass: the receipt stream never holds up the audit chain.
+`loom compliance verify-chain` names a window from the receipt stream's start that holds
+no receipt seal `unsealed`: no seal protects its receipts.
 
 Receipts leave lawfully in two ways, and each leaves a marker in
 `loom.audit_removal_markers`:
@@ -178,10 +178,10 @@ Receipts leave lawfully in two ways, and each leaves a marker in
 
 The verifier deletes the erased markers of the windows the receipt stream's expiry
 coverage has reached, as it advances the coverage: a recount there reads fewer records as
-lawful without them. A marker's TTL, the longest retention
-`LOOM_RETENTION_READ_RECEIPTS_DAYS` accepts plus two days, is the outer bound. A marker
-is one row of some 100 bytes per erased receipt, kept about as long as the receipt would
-have been. An expired marker is kept.
+lawful without them. Otherwise, with the verifier off or no receipt retention set, a
+marker stays until its TTL, the longest retention `LOOM_RETENTION_READ_RECEIPTS_DAYS`
+accepts plus two days. A marker is one row of some 100 bytes per erased receipt. An
+expired marker is kept.
 
 ### Signed checkpoints
 
@@ -382,9 +382,13 @@ SELECT * FROM loom.agent_events WHERE request_id = '<id>';
 operator CLI (it reads the server's `LOOM_CH_*` settings). For every checkpoint of its
 range it recounts both streams as the worker does, checks each note under the audit key's
 history and each link, and recomputes every audit row's hash, which catches a row
-rewritten in place with its stored hash kept. It prints the range, then one line per
-window that is not `verified`, a tally of every window, and the limit below. No line
-holds a row count, digest, org, namespace or person.
+rewritten in place with its stored hash kept. The first checkpoint after the range must
+follow the range's last through both links and its note at the next position, so
+checkpoints deleted from the range's end are a `chain` break of its last window. A range
+that holds no checkpoint reads no window, or one `chain` line over the range when the
+checkpoint after it does not follow the one before it. It prints the range, then one
+line per window that is not `verified`, a tally of every window, and the limit below. No
+line holds a row count, digest, org, namespace or person.
 
 ```bash
 loom compliance verify-chain --from 2026-12-01 --to 2026-12-07

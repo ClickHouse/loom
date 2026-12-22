@@ -4,10 +4,13 @@ For every checkpoint of the range it recounts both streams as the audit verifier
 (the audit rows, and the read receipts with their erased markers), checks the note under
 the audit key's history and the links between checkpoints, of `checkpoint_hash` and of
 the receipt chain, and recomputes each audit row's hash, which a rewrite that kept its
-stored hash would otherwise pass. It prints one state per window and never a row count,
-digest, org, namespace or person. An unsigned window is `covered` once a later signed
-checkpoint chains over it through both links; a window from the receipt stream's start
-that holds no receipt seal is `unsealed`, whose receipts no seal protects.
+stored hash would otherwise pass. The first checkpoint after the range must follow the
+range's last through both links and its note, so checkpoints deleted from the range's end
+break its last window, and a range left with no checkpoint between two that do not follow
+each other is one `chain` report over the range. It prints one state per window and never
+a row count, digest, org, namespace or person. An unsigned window is `covered` once a
+later signed checkpoint chains over it through both links; a window from the receipt
+stream's start that holds no receipt seal is `unsealed`, whose receipts no seal protects.
 
 Exit codes: 0 every window verified, unsigned, covered or unsealed; 1 a break, the first
 named on stderr; 2 unreadable input (bad arguments, no database, a failed query, an
@@ -149,15 +152,35 @@ async def _modified(checkpoints: Sequence[Checkpoint], ch: _CHClient) -> set[dat
     return out
 
 
+async def _keys() -> dict[str, str]:
+    """The audit key history; KeyHistoryUnreadable when it cannot be read."""
+    from server.insights.app import audit_chain as chain_app
+
+    keys = await chain_app.public_keys()
+    if keys is None:
+        raise KeyHistoryUnreadable("the audit key history could not be read")
+    return keys
+
+
+def _follows(
+    last: Checkpoint, nxt: Checkpoint, receipts_linked: bool, sig: chain.Signature
+) -> bool:
+    """Whether `nxt`, the first checkpoint after `last`, follows it: its
+    `prev_checkpoint_hash` is `last`'s hash, its receipt chain links (`receipts_linked`)
+    and its note, checked at the position after `last`'s (`sig`), is not bad, so a
+    checkpoint deleted between them and the later links recomputed still fails the note."""
+    return nxt.prev_checkpoint_hash == last.checkpoint_hash and receipts_linked and sig != "bad"
+
+
 async def _ahead_signatures(
-    end: datetime, next_seq: int, keys: dict[str, str], ch: _CHClient
+    end: datetime, next_seq: int, keys: dict[str, str], ch: _CHClient, *, limit: int
 ) -> tuple[list[Checkpoint], list[chain.Signature]]:
-    """The checkpoints after the range up to the first signed one, at most
-    `COVER_LOOKAHEAD`, with their signature states."""
+    """The checkpoints after the range up to the first signed one, at most `limit`, with
+    their signature states: the first one at least, when there is one."""
     from server.insights.app.audit_chain import signature
     from server.insights.store import audit as audit_repo
 
-    ahead = await audit_repo.checkpoints_between(end, None, limit=COVER_LOOKAHEAD, ch=ch)
+    ahead = await audit_repo.checkpoints_between(end, None, limit=limit, ch=ch)
     sigs: list[chain.Signature] = []
     for cp, seq in zip(ahead, chain.positions(ahead, next_seq), strict=True):
         sigs.append(signature(cp, seq, keys))
@@ -166,18 +189,37 @@ async def _ahead_signatures(
     return ahead[: len(sigs)], sigs
 
 
+async def _across(start: datetime, end: datetime, ch: _CHClient) -> list[WindowReport]:
+    """A range that holds no checkpoint: no report, unless the first checkpoint after it
+    does not follow the newest one before it, the range's checkpoints deleted: one `chain`
+    report over the range."""
+    from server.insights.app.audit_chain import signature
+    from server.insights.store import audit as audit_repo
+
+    before = await audit_repo.latest_checkpoints(1, before=start, ch=ch)
+    after = await audit_repo.checkpoints_between(end, None, limit=1, ch=ch)
+    if not before or not after:
+        return []
+    nxt = after[0]
+    seq = await audit_repo.chain_position(nxt.window_start, ch=ch)
+    tip = await audit_repo.receipts_chain_before(nxt.window_start, ch=ch)
+    (linked,) = chain.receipt_links(after, tip)
+    if _follows(before[0], nxt, linked, signature(nxt, seq, await _keys())):
+        return []
+    return [WindowReport(start, end, "chain")]
+
+
 async def check(start: datetime, end: datetime, ch: _CHClient) -> list[WindowReport]:
-    """One report per checkpoint whose window starts in [start, end)."""
+    """One report per checkpoint whose window starts in [start, end); for a range that
+    holds none, a `chain` report over it when the chain across it breaks (`_across`)."""
     from server.insights.app import audit_chain as chain_app
     from server.insights.store import audit as audit_repo
     from server.insights.store import audit_markers
 
     checkpoints = await audit_repo.checkpoints_between(start, end, ch=ch)
     if not checkpoints:
-        return []
-    keys = await chain_app.public_keys()
-    if keys is None:
-        raise KeyHistoryUnreadable("the audit key history could not be read")
+        return await _across(start, end, ch)
+    keys = await _keys()
     first_start = checkpoints[0].window_start
     before = await audit_repo.latest_checkpoints(1, before=first_start, ch=ch)
     receipts_before = await audit_repo.receipts_chain_before(first_start, ch=ch)
@@ -186,19 +228,23 @@ async def check(start: datetime, end: datetime, ch: _CHClient) -> list[WindowRep
     first = await audit_repo.chain_position(first_start, ch=ch)
     receipts = await audit_markers.receipt_stats_many(checkpoints, ch=ch)
     recounted = await chain_app.recount(checkpoints, first, keys, coverage, receipts, ch=ch)
-    ahead: list[Checkpoint] = []
-    ahead_sigs: list[chain.Signature] = []
-    if any(r.verdict.state == "unsigned" for r in recounted):
-        ahead, ahead_sigs = await _ahead_signatures(end, recounted[-1].seq + 1, keys, ch)
+    # The first checkpoint after the range is always read, to check that it follows the
+    # range's last; the lookahead runs on to a signed one only for an unsigned window.
+    unsigned = any(r.verdict.state == "unsigned" for r in recounted)
+    ahead, ahead_sigs = await _ahead_signatures(
+        end, recounted[-1].seq + 1, keys, ch, limit=COVER_LOOKAHEAD if unsigned else 1
+    )
     every = [*checkpoints, *ahead]
     receipt_links = chain.receipt_links(every, receipts_before)
     covered = chain.covered_by_signature(
         every, [*(r.signature for r in recounted), *ahead_sigs], receipt_links
     )
+    n = len(checkpoints)
     links = {b["window_start"] for b in chain_breaks([*before, *checkpoints])}
+    if ahead and not _follows(checkpoints[-1], ahead[0], receipt_links[n], ahead_sigs[0]):
+        links.add(checkpoints[-1].window_start.isoformat())
     modified = await _modified(checkpoints, ch)
     out = []
-    n = len(checkpoints)
     for r, is_covered, receipts_linked in zip(
         recounted, covered[:n], receipt_links[:n], strict=True
     ):

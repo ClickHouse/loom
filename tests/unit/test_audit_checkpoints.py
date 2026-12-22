@@ -428,6 +428,11 @@ async def test_once_the_fleet_is_upgraded_windows_seal_receipts_and_are_signed(
     assert await _breaks() == [("chain", "receipts", starts[1])]
     ch.checkpoints[1]["receipts_chain"] = ""
     assert await _breaks() == [("chain", "receipts", starts[2])]
+    # a window with no note is counted unsigned whatever else its recount finds
+    assert gauges[-1] == {"windows_unsigned": 1, "notes_unchecked": 0}
+    ch.checkpoints[0].update(note="", row_count=5)
+    assert ("deletion", "audit", starts[0]) in await _breaks()
+    assert gauges[-1] == {"windows_unsigned": 2, "notes_unchecked": 0}
 
 
 @pytest.mark.asyncio

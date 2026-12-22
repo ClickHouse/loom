@@ -14896,12 +14896,12 @@ in ClickHouse as before.
      writes a removal marker into `loom.audit_removal_markers` before every read receipt
      it deletes, and N-1 deletes receipts without one. So N seals a window's read receipts
      (`receipt_count`, `receipts_digest`) only once `machines.fleet_at` says every live
-     process runs migration 335, and only for windows that start after the migration was
-     applied; with the gate closed, or the fleet read failing, it seals the audit rows
-     alone, as N-1 does. N signs a checkpoint's note with the audit key under the same
-     gate. `checkpoint_hash` is unchanged, so N-1's recount reads N's checkpoints as it
-     reads its own, and N reads a checkpoint N-1 sealed as one without a receipt seal or a
-     note (`unsigned`), never as a break. N chains every window it seals into
+     process runs migration 335, and only for windows that start at or after the time
+     the migration was applied; with the gate closed, or the fleet read failing, it seals
+     the audit rows alone, as N-1 does. N signs a checkpoint's note with the audit key
+     under the same gate. `checkpoint_hash` is unchanged, so N-1's recount reads N's
+     checkpoints as it reads its own, and N reads a checkpoint N-1 sealed as one without a
+     receipt seal or a note (`unsigned`), never as a break. N chains every window it seals into
      `receipts_chain`; a checkpoint N-1 sealed holds none, and N's receipt chain links
      past it to the newest one before it. N-1 neither reads nor erases the markers table,
      which holds no org, person or content. N replaces the `dev/verify_audit_chain.py`

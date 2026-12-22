@@ -424,6 +424,7 @@ def test_the_note_text_names_the_window_its_position_and_both_seals() -> None:
     # no receipt seal: no blank line inside the text
     assert "\n\n" not in chain.note_text(_cp(T0), 1)
     assert chain.note_body("a\nb\n\n— sig\n") == "a\nb\n"
+    assert chain.note_body("a\nb\n\n\n— sig\n") == "a\nb\n\n"
     assert chain.note_body("a\nb\n") == ""
 
 
@@ -458,6 +459,14 @@ def test_a_note_verifies_under_the_key_it_names_and_for_this_window_only(digest:
     assert chain_app.signature(replace(signed, receipts_chain="f" * 64), 3, keys) == "bad"
     by_other = replace(signed, note=_signed(chain.note_text(cp, 3), k2))
     assert chain_app.signature(by_other, 3, keys) == "bad"
+    # its signature lines stripped, with or without the blank line before them
+    for stripped in (chain.note_text(cp, 3), chain.note_text(cp, 3) + "\n"):
+        assert chain_app.signature(replace(signed, note=stripped), 3, keys) == "bad"
+    # a blank line added after the text, unsigned or signed: the signed text is not this one
+    added = signed.note.replace("\n\n", "\n\n\n", 1)
+    assert chain_app.signature(replace(signed, note=added), 3, keys) == "bad"
+    longer = _signed(chain.note_text(cp, 3) + "\n", k1)
+    assert chain_app.signature(replace(signed, note=longer), 3, keys) == "bad"
     assert chain_app.signature(cp, 3, keys) == "none"
     assert chain_app.signature(signed, 3, None) == "unchecked"
 

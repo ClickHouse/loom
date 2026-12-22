@@ -205,12 +205,13 @@ def _chain(n: int, **receipts: Any) -> list[svc.Checkpoint]:
 
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The chain as the store answers it: `cps` in the range, `ahead` after it, the audit
-    rows each window recounts (`stats` by window start, one row of digest `d` by default)
-    and the rows the walk finds altered."""
+    """The chain as the store answers it: `cps` in the range, `before` and `ahead` before
+    and after it, the audit rows each window recounts (`stats` by window start, one row of
+    digest `d` by default) and the rows the walk finds altered."""
     private, vkey = _signer()
     state: dict[str, Any] = {
         "cps": [],
+        "before": [],
         "ahead": [],
         "altered": [],
         "stats": {},
@@ -218,17 +219,23 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "receipts_from": None,
     }
 
-    async def _between(start: datetime, end: datetime | None, **_: Any) -> list[Any]:
-        return state["cps"] if end is not None else state["ahead"]
+    def _known() -> list[svc.Checkpoint]:
+        return [*state["before"], *state["cps"], *state["ahead"]]
 
-    async def _latest(limit: int, **_: Any) -> list[Any]:
-        return []
+    async def _between(
+        start: datetime, end: datetime | None, *, limit: int | None = None, **_: Any
+    ) -> list[Any]:
+        return state["cps"] if end is not None else state["ahead"][:limit]
+
+    async def _latest(limit: int, *, before: datetime, **_: Any) -> list[Any]:
+        return [cp for cp in state["before"] if cp.window_start < before][-limit:]
 
     async def _position(ws: datetime, **_: Any) -> int:
-        return 1
+        return 1 + len({cp.window_start for cp in _known() if cp.window_start < ws})
 
     async def _receipts_before(ws: datetime, **_: Any) -> str:
-        return ""
+        older = [cp.receipts_chain for cp in _known() if cp.window_start < ws]
+        return next((c for c in reversed(older) if c), "")
 
     async def _receipts_from(**_: Any) -> datetime | None:
         return state["receipts_from"]
@@ -264,8 +271,10 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return state
 
 
-async def _states(store: dict[str, Any]) -> list[tuple[str, str]]:
-    found = await cli.check(T0, T0 + timedelta(hours=len(store["cps"])), ch=None)  # type: ignore[arg-type]
+async def _states(store: dict[str, Any], hours: int | None = None) -> list[tuple[str, str]]:
+    """The states of the range from `T0`, `hours` long (one per window in it by default)."""
+    end = T0 + timedelta(hours=len(store["cps"]) if hours is None else hours)
+    found = await cli.check(T0, end, ch=None)  # type: ignore[arg-type]
     return [(w.state, w.stream) for w in found]
 
 
@@ -363,6 +372,47 @@ async def test_a_rewrite_with_its_checkpoints_recomputed_fails_as_signature(
     )
     store["cps"], store["stats"] = [a, b2, c2], {b.window_start: (1, "d2")}
     assert await _states(store) == [("verified", ""), ("signature", ""), ("signature", "")]
+
+
+@pytest.mark.asyncio
+async def test_checkpoints_deleted_from_the_range_end_break_its_last_window(
+    store: dict[str, Any],
+) -> None:
+    """The first checkpoint after the range must follow the range's last: deleting the
+    range's last checkpoint breaks the window before it, and so does relinking the next
+    checkpoint past it, whose note was signed at a position one further on."""
+    a, b, c, d = (_sign(cp, i, store["private"]) for i, cp in enumerate(_chain(4), 1))
+    store["cps"], store["ahead"] = [a, b, c], [d]
+    assert await _states(store) == [("verified", "")] * 3
+    store["cps"] = [a, b]
+    assert await _states(store, hours=3) == [("verified", ""), ("chain", "")]
+    relinked = svc.seal(d.window_start, d.window_end, 1, "d", b.checkpoint_hash)
+    d2 = replace(
+        relinked,
+        note=d.note,
+        key_id=d.key_id,
+        receipts_chain=chain.receipts_chain(b.receipts_chain, relinked),
+    )
+    store["ahead"] = [d2]
+    assert await _states(store, hours=3) == [("verified", ""), ("chain", "")]
+
+
+@pytest.mark.asyncio
+async def test_a_range_with_no_checkpoint_breaks_only_when_the_chain_across_it_does(
+    store: dict[str, Any],
+) -> None:
+    """A range that holds no checkpoint (inside one window, before the chain's first or
+    after its newest) reads no window while the checkpoint after it follows the one before
+    it; with the range's checkpoints deleted, it reads one `chain` report over the range."""
+    a, b, c = (_sign(cp, i, store["private"]) for i, cp in enumerate(_chain(3), 1))
+    inside = (a.window_start + timedelta(minutes=10), a.window_start + timedelta(minutes=20))
+    store["before"], store["ahead"] = [a], [b]
+    assert await cli.check(*inside, ch=None) == []  # type: ignore[arg-type]
+    store["ahead"] = [c]
+    found = await cli.check(b.window_start, b.window_end, ch=None)  # type: ignore[arg-type]
+    assert [(w.start, w.end, w.state) for w in found] == [(b.window_start, b.window_end, "chain")]
+    for store["before"], store["ahead"] in (([], [c]), ([a], [])):
+        assert await cli.check(b.window_start, b.window_end, ch=None) == []  # type: ignore[arg-type]
 
 
 def test_an_sdk_compliance_command_keeps_the_server_parser(

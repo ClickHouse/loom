@@ -122,10 +122,6 @@ def _config_from_settings() -> AuditVerifierConfig:
     )
 
 
-def _epoch(ts: datetime) -> float:
-    return (ts.replace(tzinfo=UTC) if ts.tzinfo is None else ts).timestamp()
-
-
 async def run_checkpoints(
     cfg: AuditVerifierConfig, result: AuditVerifierResult, *, ch: Any = None, now: Any = None
 ) -> None:
@@ -175,8 +171,8 @@ async def run_checkpoints(
     recounted = await chain_app.recount(chain, first, keys, coverage, recounted_receipts, **kw)
     for r in recounted:
         result.windows_verified += 1
-        result.recounts[int(_epoch(r.cp.window_start))] = r.audit_count
-        result.windows_unsigned += r.verdict.state == "unsigned"
+        result.recounts[chain_mod.epoch(r.cp.window_start)] = r.audit_count
+        result.windows_unsigned += r.signature == "none"
         result.notes_unchecked += r.signature == "unchecked"
         result.checkpoint_breaks.extend(r.verdict.breaks)
     metrics.record_audit_recount(
@@ -304,6 +300,7 @@ def _check_page(
     """The breaks of one page, its rows per window and how many rows it checked: it stops
     after the row of the `room`th break and the rows identical to it, so the walk can
     resume after that row. CPU-bound: run off the loop."""
+    from server.insights.domain.audit_chain import epoch
     from server.insights.store.audit import row_key
 
     breaks: list[dict[str, Any]] = []
@@ -314,8 +311,8 @@ def _check_page(
         if last is not None and row_key(r) != last:
             break
         used += 1
-        epoch = int(_epoch(r["ts"]))
-        start = epoch - epoch % window_seconds
+        secs = epoch(r["ts"])
+        start = secs - secs % window_seconds
         per_window[start] = per_window.get(start, 0) + 1
         if last is not None or row_matches_hash(r):
             continue

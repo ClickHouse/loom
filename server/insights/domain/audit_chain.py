@@ -283,9 +283,10 @@ def note_text(cp: Checkpoint, seq: int) -> str:
 
 
 def note_body(note: str) -> str:
-    """The text of a signed note: everything before its first blank line, with the final
-    newline; '' for a note with no blank line."""
-    text, blank, _ = note.partition("\n\n")
+    """The text of a signed note: everything before its last blank line, with the final
+    newline, the text `audit_keys.verify_note` checks the signatures over; '' for a note
+    with no blank line."""
+    text, blank, _ = note.rpartition("\n\n")
     return text + "\n" if blank else ""
 
 

@@ -56,15 +56,15 @@ _RECORDS = " UNION ALL ".join(
 )
 
 
-def _stats_sql(bucket: str) -> str:
+def _stats_sql(where: str) -> str:
     """Each window's bucket rows (records, live records, digest) over `_RECORDS`, of the
-    records `bucket` keeps."""
+    records the `where` clause keeps ('' for all)."""
     return (
         f"WITH recs AS ({_RECORDS}) "
         "SELECT w, substring(h, 1, 1) AS b, length(groupUniqArray(h)) AS n, "
         "uniqExactIf(h, live = 1) AS n_live, "
         "lower(hex(SHA256(arrayStringConcat(arraySort(groupUniqArray(h)))))) AS d "
-        f"FROM recs {bucket} GROUP BY w, b ORDER BY w, b"
+        f"FROM recs {where} GROUP BY w, b ORDER BY w, b"
     )
 
 
@@ -130,7 +130,7 @@ async def receipt_stats_many(
     sealed = [cp for cp in windows if cp.receipts_digest]
     out: dict[datetime, chain.ReceiptObs] = {}
     runs = chain.runs(sealed, bound, lambda cp: cp.receipt_count)
-    for run in runs if max_runs is None else runs[-max_runs:]:
+    for run in runs if max_runs is None else runs[max(len(runs) - max_runs, 0) :]:
         params = {
             "ws": run[0].window_start,
             "we": run[-1].window_end,
