@@ -143,6 +143,14 @@ _compaction_due_until = 0.0
 _live_probe_failing = 0
 _live_probe_failing_until = 0.0
 
+# The security canary's newest round as each server process's Health snapshot last read it
+# (`server/insights/app/security_canary.py`): its checks that failed or did not run (None
+# with the canary off), when the newest round that passed started (Unix seconds, None
+# when none did), and the monotonic time the reading stops being reported.
+_canary_failing: int | None = None
+_canary_last_pass: float | None = None
+_canary_until = 0.0
+
 # (table, rows queued, seconds the oldest queued row has waited or None) of each table a
 # process batches after a read's answer; `read_batch` registers its reader, which this
 # module may not import.
@@ -1997,6 +2005,7 @@ def register_state_gauges(
         _register_success_gauges(meter)
         _register_health_gauges(meter)
         _register_code_tier_gauges(meter)
+        _register_security_canary_gauges(meter)
         log.info("loom state gauges registered")
     except Exception as e:  # noqa: BLE001 — gauge wiring must not stop startup
         log.warning("state gauge registration failed: %s", e)
@@ -2233,6 +2242,52 @@ def set_live_probe_failing_operations(count: int, *, fresh_for: float) -> None:
             _live_probe_failing_until = time.monotonic() + float(fresh_for)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
+
+
+def set_security_canary(
+    failing: int | None, last_pass_at: float | None, *, fresh_for: float
+) -> None:
+    """Record the security canary's failing checks (None with the canary off) and when its
+    newest passing round started (Unix seconds, None when none did), reported for
+    `fresh_for` seconds. Never raises."""
+    global _canary_failing, _canary_last_pass, _canary_until
+    try:
+        with _worker_failure_lock:
+            _canary_failing = None if failing is None else int(failing)
+            _canary_last_pass = None if last_pass_at is None else float(last_pass_at)
+            _canary_until = time.monotonic() + float(fresh_for)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def _canary_reading(which: str) -> Callable[[Any], Any]:
+    def _cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        with _worker_failure_lock:
+            if time.monotonic() >= _canary_until:
+                return []
+            value = _canary_failing if which == "failing" else _canary_last_pass
+        return [] if value is None else [Observation(value)]
+
+    return _cb
+
+
+def _register_security_canary_gauges(meter: Any) -> None:
+    meter.create_observable_gauge(
+        name="loom.security_canary.failing_checks",
+        callbacks=[_canary_reading("failing")],
+        description="Checks of the security canary's newest round that failed or did not "
+        "run; 0 while security_canary_org is empty, absent with the canary off",
+        unit="{check}",
+    )
+    meter.create_observable_gauge(
+        name="loom.security_canary.last_pass_timestamp",
+        callbacks=[_canary_reading("last_pass")],
+        description="Unix seconds at which the newest security canary round whose every "
+        "check passed started; absent when none did within two intervals",
+        unit="s",
+    )
 
 
 def _purge_lag_age(_options: Any) -> Any:

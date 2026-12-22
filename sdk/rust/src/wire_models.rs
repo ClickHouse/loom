@@ -36491,6 +36491,8 @@ pub enum ComplianceExportInputSectionsItem {
     ReadsSummary,
     #[serde(rename = "erasures")]
     Erasures,
+    #[serde(rename = "canaries")]
+    Canaries,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

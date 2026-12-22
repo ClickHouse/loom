@@ -824,6 +824,43 @@ First step: the outcome that rose.
   opted out of it. Each such member must approve the bot themselves through the consent
   link it shows them; tell the bot's owner to stop asking for the others.
 
+## LoomSecurityCanaryFailed
+
+The security canary's newest round holds a check that failed or did not run
+(`loom.security_canary.failing_checks` above 0). A failed check is a refusal the
+deployment must make that did not hold; a check that did not run says nothing of its
+refusal, and the round fails with it. The canary and its checks are described in
+[security](../architecture/security.md#security-canary).
+
+First step: `loom doctor --security --last` with a platform admin token prints each check
+of the newest round, with the answer's status and refusal code or why it did not run.
+
+- `canary_reach`: the canary principal lists namespaces other than its first one at
+  viewer. Read its roles (`loom bot list`) and the grants any admin gave `sa:loom-canary`;
+  remove what was added.
+- `forged_token`, `expired_token`, `revoked_token`: a token signed with another key, one
+  past its expiry, or one revoked was accepted. Check the signing keys
+  (`loom signing-key list`), the clock of each replica, and the revocation list's age on Health.
+  `revoked_token` does not run when `security_canary_round_timeout_s` leaves no time for
+  the revocation list's refresh.
+- `cross_namespace_id`: reading another namespace's memory by id answered differently
+  from an id nobody holds, so the answer tells the row exists.
+- `reader_cannot_write`: a viewer's write was accepted.
+- `mirror_name`: a request named a mirror namespace and was not refused.
+- `audience_unresolved`: a read for an audience group nobody has was not refused with
+  `audience_unresolved`.
+- `delegation_without_consent`: a bot's own token approved a consent, which only the
+  person's own session may.
+- `private_addresses`, `egress_unlisted`: a webhook was accepted for an instance metadata,
+  private or unique local address, or, with `outbound_hosts_mode=enforce`, for a host the
+  outbound host allowlist does not list. A host `memory_webhook_private_hosts` lists is
+  admitted by design and fails this check.
+- `secret_document`: a document holding a secret was stored and served with the secret.
+- A check that did not run names why: `unreachable` (`public_base_url` sends nowhere from
+  the server), `auth_off`, `public_base_url_unset`, `namespace_taken:<name>` (a canary
+  namespace name holds another principal's data; set `security_canary_namespaces`),
+  `principal_in_other_org`, `no_roles`, `request_cap`, `timeout`, or a 5xx status.
+
 ## LoomRetentionRestampBehind
 
 A table's oldest retention change is not on the rows written before it after two days.

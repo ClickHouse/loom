@@ -25,13 +25,17 @@ from server.insights.app.reads import reads_scope, receipt_row, whole_second
 from server.insights.domain.compliance import ROW_BYTES, Window
 from server.insights.store import compliance as store
 from server.insights.store import receipts
+from server.insights.store import security_canary as canary_store
 from server.insights.store.receipts import ReadsScope
+from server.operations.base import Role
+from server.settings import settings
 
 PAGE = 500  # not a setting: rows per receipt or erasure read, the most an erasure.list page
 # not a setting: rows per audit statement. A page reads its month's rows older than its
 # keyset, so a month of m rows costs about m**2 / (2 * AUDIT_PAGE) rows read.
 AUDIT_PAGE = 5_000
 STATUS_READS = 4  # not a setting: erasure.status reads of one page in flight at once
+PAGE_CANARIES = 1000  # not a setting: canary rows per keyset read
 
 # The receipt fields a pack leaves out: a content hash and the digest of the op's input.
 READS_DROPPED: Final = frozenset({"content_sha256", "op_digest"})
@@ -47,6 +51,7 @@ ALLOWLIST: Final[dict[str, frozenset[str]]] = {
     ),
     "reads": frozenset(ReceiptRow.model_fields) - READS_DROPPED,
     "erasures": erasures.STATUS_FIELDS - ERASURE_DROPPED,
+    "canaries": frozenset({"round_id", "check", "result", "detail", "started_at", "ended_at"}),
     **{
         f"erasures.{name}": fields - ERASURE_DROPPED
         for name, fields in erasures.NESTED_FIELDS.items()
@@ -267,9 +272,61 @@ class _Erasures:
             yield [project("erasures", s) for t in found if (s := t.result()) is not None]
 
 
+class _Canaries:
+    """The deployment's security canary rounds started in the window (those of
+    `security_canary_org`), in the table's key order, each page after the previous page's
+    last key: what a platform admin reads of the canary. An org admin's pack holds one
+    empty page, the same in every org admin's pack."""
+
+    name = "canaries"
+
+    @staticmethod
+    def _org() -> str:
+        """The canary org whose rounds the caller reads: a platform admin's, or the
+        auth-off single user's, as the pack's role says; '' for anyone else."""
+        auth = current_auth()
+        if auth is not None and not auth.has_role(Role.PLATFORM_ADMIN):
+            return ""
+        return settings.security_canary_org
+
+    async def estimate(self, org: str, window: Window) -> int:
+        canary_org = self._org()
+        if not canary_org:
+            return 0
+        n = await canary_store.count_between(canary_org, window.since, window.until)
+        return n * ROW_BYTES["canaries"]
+
+    async def pages(self, org: str, window: Window) -> AsyncIterator[list[dict[str, Any]]]:
+        canary_org = self._org()
+        if not canary_org:
+            yield []
+            return
+        after: tuple[datetime, str, str] | None = None
+        while True:
+            rows = await canary_store.results_between(
+                canary_org, window.since, window.until, after=after, limit=PAGE_CANARIES
+            )
+            yield [project("canaries", _canary_row(r)) for r in rows]
+            if len(rows) < PAGE_CANARIES:
+                return
+            last = rows[-1]
+            after = (last["started_at"], str(last["round_id"]), str(last["check"]))
+
+
+def _canary_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A canary row with its times as the JSON an op answers them."""
+    out = dict(row)
+    for key in ("started_at", "ended_at"):
+        at = as_aware_utc(out.get(key))
+        if at is not None:
+            out[key] = at.isoformat()
+    return out
+
+
 READERS: Final[dict[str, SectionReader]] = {
     "audit": _Audit(),
     "reads_summary": _ReadsSummary(),
     "reads": _Reads(),
     "erasures": _Erasures(),
+    "canaries": _Canaries(),
 }

@@ -29,10 +29,11 @@ downloaded pack is outside Loom: no erasure reaches it.
 | `reads_summary.jsonl` | the [read receipts](./audit.md#read-receipts) `audit.reads` answers the caller, counted by day, namespace, operation, bot, leg and person, oldest first     |
 | `reads.jsonl`         | with `read_rows` (`--read-rows`) only: those receipts one per line, in each receipt table's key order                                                       |
 | `erasures.jsonl`      | each erasure `erasure.list` shows the caller, requested in the window, as `erasure.status` answers it, newest first                                         |
+| `canaries.jsonl`      | each [security canary](../../architecture/security.md#security-canary) check of rounds started in the window; empty in an org admin's pack                  |
 | `manifest.json`       | the format, org, window, role and its scope sentence, the integrity sentence, each file's `name`, `sha256` and `bytes`, the signing key and the key history |
 | `manifest.sig`        | a signed note whose body is `loom-evidence-pack/1` and `sha256:<the manifest's SHA-256>`, signed by the audit key                                           |
 
-`sections` selects among `audit`, `reads_summary` and `erasures` (default: all three);
+`sections` selects among `audit`, `reads_summary`, `erasures` and `canaries` (default: all four);
 the files keep the order above whatever order they were sent in. Each line is one row as
 JSON with sorted keys, keeping only the fields its section lists: no stored row hash,
 content hash or digest of an operation's input reaches a pack. Every zip entry carries
@@ -84,7 +85,7 @@ The plan and the stream refuse the same way:
   `window_invalid`.
 - **One pack at most `compliance_export_max_bytes`** (default 2 GiB): the estimate is the
   rows each file's read counts times a fixed size per row (`audit` 220 bytes,
-  `reads_summary` 160, `reads` 420, `erasures` 2,048), and a larger one answers 422
+  `reads_summary` 160, `reads` 420, `erasures` 2,048, `canaries` 300), and a larger one answers 422
   `pack_too_large` with each file's estimate in `sections`. A pack that grows past the
   limit while it streams stops there.
 - **One export per org at a time**: another answers 409 `export_running`.

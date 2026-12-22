@@ -33,7 +33,7 @@ from typing import Any, Final
 
 from loom.compliance_verify import verify_pack
 
-SECTIONS: Final = ("audit", "reads_summary", "erasures")
+SECTIONS: Final = ("audit", "reads_summary", "erasures", "canaries")
 _UNITS: Final = ("KiB", "MiB", "GiB", "TiB")
 EXIT_OK, EXIT_REFUSED, EXIT_CUT = 0, 1, 2
 

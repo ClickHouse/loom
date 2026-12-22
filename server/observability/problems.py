@@ -18,6 +18,7 @@ import shutil
 import sys
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.core import pg, secrets_at_rest
@@ -51,6 +52,28 @@ class Problem:
 
     def as_dict(self) -> dict[str, str]:
         return asdict(self)
+
+
+@dataclass(frozen=True)
+class CanaryHealth:
+    """The security canary's newest round as this process last read it
+    (`server.insights.app.security_canary.refresh`), at `checked_at`."""
+
+    enabled: bool
+    interval_s: int
+    checked_at: datetime
+    # Enabled with security_canary_org empty: no round runs, nothing is read.
+    org_unset: bool = False
+    round_id: str = ""
+    # When the newest round ended; None when none ended within the reads' window.
+    finished_at: datetime | None = None
+    # The newest round's checks that failed, and those that did not run with why.
+    failed: tuple[str, ...] = ()
+    not_run: tuple[tuple[str, str], ...] = ()
+    # When the newest round whose every check passed started; None when none did.
+    last_pass_at: datetime | None = None
+    # '' or why the last read failed (the round above is the one read before it).
+    error: str = ""
 
 
 @dataclass(frozen=True)
@@ -199,6 +222,12 @@ class HealthState:
     # Why the stored outbound_hosts_mode override is not in force in this process
     # (`settings_overrides.ignored`); None = it is in force, or none is stored.
     egress_mode_ignored: str | None = None
+    # The security canary's newest round (`CanaryHealth`); None = not read here.
+    security_canary: CanaryHealth | None = None
+    # Whether the security canary's problems name its checks: a platform admin's
+    # `/v1/health`. Anyone else reads counts: a failed check names a refusal that did not
+    # hold.
+    canary_names: bool = False
     env: Mapping[str, str] = field(default_factory=lambda: os.environ)
     # Saved keys take precedence over the environment, including explicit empty keys.
     saved_keys: Mapping[str, bool] = field(default_factory=saved_key_presence)
@@ -1755,6 +1784,72 @@ def _pg_repack_problems(st: HealthState) -> list[Problem]:
     ]
 
 
+def _canary_failed_text(c: CanaryHealth, names: bool) -> str:
+    """The failed and the not-run checks in two sentences, each only when its list is not
+    empty: a check that did not run fails the round, but is never called failed."""
+    if not names:
+        parts = []
+        if c.failed:
+            parts.append(f"{len(c.failed)} failed")
+        if c.not_run:
+            parts.append(f"{len(c.not_run)} did not run")
+        return f"The security canary's last round had checks that {' and '.join(parts)}."
+    sentences = []
+    if c.failed:
+        sentences.append(f"The security canary's last round failed: {', '.join(c.failed)}.")
+    if c.not_run:
+        listed = ", ".join(f"{check} ({why})" for check, why in c.not_run)
+        sentences.append(f"Did not run: {listed}.")
+    return " ".join(sentences)
+
+
+def _security_canary_problems(st: HealthState) -> list[Problem]:
+    """`security_canary_org_unset` while the canary is on with no org, in place of the
+    others; `security_canary_failed` while the newest round holds a check that failed or
+    did not run; `security_canary_stale` when no round ended in two intervals before the
+    snapshot was read, or the read failed."""
+    c = st.security_canary
+    if c is None or not c.enabled:
+        return []
+    if c.org_unset:
+        return [
+            Problem(
+                "security_canary_org_unset",
+                "warn",
+                "The security canary is on, but security_canary_org is empty, so no round runs.",
+                "Set security_canary_org (Deployment settings, or `loom settings set`) to the "
+                "org that holds the canary's principal.",
+                source="security_canary",
+            )
+        ]
+    problems = []
+    if c.failed or c.not_run:
+        problems.append(
+            Problem(
+                "security_canary_failed",
+                "error",
+                _canary_failed_text(c, st.canary_names),
+                "Run `loom doctor --security` for each check's status; the alerts runbook "
+                "explains each check.",
+                source="security_canary",
+            )
+        )
+    lapsed = (
+        c.finished_at is None or (c.checked_at - c.finished_at).total_seconds() > 2 * c.interval_s
+    )
+    if lapsed or c.error:
+        problems.append(
+            Problem(
+                "security_canary_stale",
+                "warn",
+                "No security canary round finished in two intervals.",
+                "Check the workers and `loom doctor --security`.",
+                source="security_canary",
+            )
+        )
+    return problems
+
+
 # Problems about the data a deployment holds, not the deployment: they are listed, and
 # never make `status` degraded (a repository's failing code-index tier would otherwise
 # fail `loom up`, `helm test` and every health gate over a missing token).
@@ -1815,6 +1910,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _rerank_problems(settings)
         + _egress_problems(settings, st)
         + _pg_repack_problems(st)
+        + _security_canary_problems(st)
     )
     # A failed ping leads, since what needs ClickHouse fails behind it; within a severity,
     # the deployment's own problems first.

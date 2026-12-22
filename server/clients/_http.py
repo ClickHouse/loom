@@ -23,7 +23,8 @@ import this package, builds one with `server.core.hosts.egress_client`, which
 `new_client` is. Each runs `hosts.egress_hook` before any other request hook, so a
 request to a host the outbound host allowlist does not list is reported, or refused
 before any byte is sent (`EgressRefused`, never an httpx error that a retry would
-resend), as `outbound_hosts_mode` says.
+resend), as `outbound_hosts_mode` says. The one exception is `own_address_client`, which
+sends only to this deployment's own public address, an address the allowlist never lists.
 
 The model client runs `_on_request` before every request it sends: while the
 gateway is required no model call leaves for a host
@@ -45,7 +46,7 @@ from typing import Any
 import httpx
 
 from server.core import hosts
-from server.core.errors import GatewayRequiredError
+from server.core.errors import EgressRefused, GatewayRequiredError
 from server.settings import settings
 from server.settings.catalog import url_host
 
@@ -146,6 +147,27 @@ def new_client(**kwargs: Any) -> httpx.AsyncClient:
     """A one-off server client (its own transport, TLS or redirect rule): a plain
     `httpx.AsyncClient` with the egress hook first (`hosts.egress_client`)."""
     return hosts.egress_client(**kwargs)
+
+
+def own_address_client(base_url: str, **kwargs: Any) -> httpx.AsyncClient:
+    """A client that sends only to the scheme, host and port of `base_url`, this
+    deployment's own public address (`public_base_url`), and follows no redirect: the
+    security canary's. The outbound host allowlist never lists that address, since a
+    webhook or a tracker could then reach the server itself, so this client admits its one
+    origin in place of the allowlist and refuses every other before any byte is sent."""
+    origin = httpx.URL(base_url)
+
+    async def same_origin(request: httpx.Request) -> None:
+        url = request.url
+        if (url.scheme, url.host, url.port) != (origin.scheme, origin.host, origin.port):
+            raise EgressRefused(f"{url.host} is not this server's own address (public_base_url)")
+
+    return httpx.AsyncClient(
+        **kwargs,
+        base_url=origin,
+        follow_redirects=False,
+        event_hooks={"request": [same_origin], "response": []},
+    )
 
 
 def _build(**extra: Any) -> httpx.AsyncClient:

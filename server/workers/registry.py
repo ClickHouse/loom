@@ -276,6 +276,13 @@ _WORKERS: tuple[_Worker, ...] = (
         None,
         3600,
     ),
+    # Reads its LIVE switch and interval at each pass; the round runs past the pass.
+    _Worker(
+        "security_canary",
+        "server.insights.workers.security_canary",
+        None,
+        600,
+    ),
     _Worker(
         "adoption_telemetry",
         "server.insights.workers.adoption_telemetry",
@@ -1458,6 +1465,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.workers.embedding.run_pass",
     ),
     "code_calibration": _picks("server.code.workers.calibration._run"),
+    "security_canary": _picks("server.insights.workers.security_canary.run_pass"),
     "knowledge_ingest": _picks(
         ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
         "server.knowledge.workers.ingest.run_pass",

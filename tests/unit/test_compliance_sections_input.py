@@ -18,8 +18,9 @@ SINCE = datetime(2026, 1, 1, tzinfo=UTC)
 
 def test_the_input_defaults_to_every_section_without_read_rows() -> None:
     sent = ComplianceExportInput(org="acme", since=SINCE, until=NOW)
-    assert sent.sections == ["audit", "reads_summary", "erasures"] and not sent.read_rows
-    assert files_of(sent.sections, sent.read_rows) == ("audit", "reads_summary", "erasures")
+    every = ["audit", "reads_summary", "erasures", "canaries"]
+    assert sent.sections == every and not sent.read_rows
+    assert files_of(sent.sections, sent.read_rows) == tuple(every)
     assert files_of(sent.sections, True) == SECTIONS
     twice = ComplianceExportInput(org="acme", since=SINCE, until=NOW, sections=["erasures"] * 2)
     assert twice.sections == ["erasures"]

@@ -61,6 +61,24 @@
    "behind_interval_seconds": null,
    "deadline_seconds()": 900.0,
    "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 600,
+   "max_pass_live": null,
+   "max_pass_seconds": null,
+   "name": "security_canary",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.insights.workers.security_canary:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
    "first_pass_due": {
     "id": "server.insights.workers.adoption_telemetry:first_pass_due"
    },
@@ -1777,6 +1795,24 @@
    "behind_interval_seconds": null,
    "deadline_seconds()": 900.0,
    "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 600,
+   "max_pass_live": null,
+   "max_pass_seconds": null,
+   "name": "security_canary",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.insights.workers.security_canary:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
    "first_pass_due": {
     "id": "server.insights.workers.adoption_telemetry:first_pass_due"
    },
@@ -3026,6 +3062,24 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.identity.workers.credential_upkeep:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 600,
+   "max_pass_live": null,
+   "max_pass_seconds": null,
+   "name": "security_canary",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.insights.workers.security_canary:run_pass"
    },
    "sharded": false
   },
@@ -5065,6 +5119,24 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.identity.workers.credential_upkeep:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 600,
+   "max_pass_live": null,
+   "max_pass_seconds": null,
+   "name": "security_canary",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.insights.workers.security_canary:run_pass"
    },
    "sharded": false
   },

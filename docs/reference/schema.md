@@ -430,6 +430,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `scim_users` | `ReplacingMergeTree(version)` | `id` |  |  |  |
 | `search_misses` | `MergeTree` | `(org, namespace, ts)` | `toYYYYMM(ts)` | `ts + toIntervalDay(16)` |  |
 | `search_trace_log` | `MergeTree` | `(org, namespace, ts)` | `toYYYYMM(ts)` | `ts + toIntervalDay(180)` |  |
+| `security_canaries` | `MergeTree` | `(org, started_at, round_id, check)` | `toYYYYMM(started_at)` | `toDateTime(started_at) + toIntervalDay(400)` |  |
 | `service_accounts` | `ReplacingMergeTree(version)` | `(org, name)` | `org` |  |  |
 | `session_brief_marks` | `ReplacingMergeTree(version)` | `(org, namespace, brief_key)` |  |  |  |
 | `session_brief_revisions` | `MergeTree` | `(org, namespace, brief_key, revision, version)` |  |  |  |

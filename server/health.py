@@ -121,7 +121,7 @@ def _health_provider_fields(
     from server.core.ch import reader_user_error, reader_user_state
     from server.core.vectors import codes_state
     from server.embedding.embedder import effective_embedding_dim, embedder_is_fake
-    from server.insights.app import provider_runtime, sql_surface_pg
+    from server.insights.app import provider_runtime, security_canary, sql_surface_pg
     from server.insights.app.analysis import analysis_state, doc_set_form
     from server.knowledge.app import anchor_lag, extractors
     from server.llm import endpoint_posture
@@ -206,6 +206,9 @@ def _health_provider_fields(
             egress_names="hosts" if platform_admin else "none",
             egress_pending=egress_pending,
             egress_mode_ignored=settings_overrides.ignored(OUTBOUND_HOSTS_MODE_SETTING),
+            security_canary=security_canary.health(),
+            # A failed check names a refusal that did not hold: a platform admin's to read.
+            canary_names=platform_admin,
         ),
     )
     return {

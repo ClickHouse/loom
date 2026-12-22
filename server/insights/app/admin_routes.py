@@ -43,6 +43,10 @@ from server.insights.app.admin_models import (
     BudgetSetOutput,
     BudgetViolationsInput,
     BudgetViolationsOutput,
+    CanaryRemoveOutput,
+    CanaryResultsInput,
+    CanaryResultsOutput,
+    CanaryRunOutput,
     ClickHouseFloor,
     ConsumerRow,
     ConsumersInput,
@@ -1813,6 +1817,89 @@ async def admin_namespace_adopt(
         "granted_by": actor,
         "granted_at": now.isoformat(),
     }
+
+
+# ============================================================
+# The security canary
+# ============================================================
+
+_CANARY_ORG_UNSET = (
+    "set security_canary_org first: the canary's principal and namespaces live in that org"
+)
+
+
+def _canary_conflict(code: str, message: str) -> HTTPException:
+    return HTTPException(status_code=409, detail={"code": code, "message": message})
+
+
+@admin_router.post("/v1/admin/security_canary.run")
+async def admin_security_canary_run(request: Request) -> CanaryRunOutput:
+    """Start a security canary round, or attach to the one running in the deployment.
+
+    The round runs in the background; `security_canary.results` reads it. 409
+    `canary_org_unset` while security_canary_org is empty, and nothing starts."""
+    from server.insights.app import security_canary
+
+    set_query_tag("security_canary.admin")
+    info = await require_admin(request)
+    org = settings.security_canary_org
+    if not org:
+        raise _canary_conflict("canary_org_unset", _CANARY_ORG_UNSET)
+    round_id, started = await security_canary.start_or_attach(org)
+    if started:
+        await audit.emit(
+            "security_canary.run",
+            org=org,
+            namespace="-",
+            actor=info.subject if info is not None else "dev-admin",
+            subject={"round_id": round_id},
+        )
+    return CanaryRunOutput(
+        round_id=round_id,
+        started=started,
+        timeout_s=settings.security_canary_round_timeout_s,
+        enabled=settings.security_canary_enabled,
+    )
+
+
+@admin_router.post("/v1/admin/security_canary.results")
+async def admin_security_canary_results(input: CanaryResultsInput) -> CanaryResultsOutput:
+    """Read a security canary round: running, finished with each check, or unknown.
+
+    An empty `round_id` reads the newest finished round; nothing starts."""
+    from server.insights.app import security_canary
+
+    set_query_tag("security_canary.admin")
+    return await security_canary.results(input.round_id)
+
+
+@admin_router.post("/v1/admin/security_canary.remove")
+async def admin_security_canary_remove(request: Request) -> CanaryRemoveOutput:
+    """Disable the security canary's principal and erase and delete its namespaces.
+
+    Only the namespaces that carry the canary's tag are touched. 409
+    `canary_round_running` while a round runs."""
+    from server.auth.context import set_current_auth
+    from server.insights.app import security_canary
+
+    set_query_tag("security_canary.admin")
+    info = await require_admin(request)
+    set_current_auth(info)  # the erasures check the caller
+    actor = info.subject if info is not None else "dev-admin"
+    try:
+        out = await security_canary.remove(actor)
+    except security_canary.RoundRunning:
+        raise _canary_conflict(
+            "canary_round_running", "a security canary round is running; retry after it ends"
+        ) from None
+    await audit.emit(
+        "security_canary.removed",
+        org=settings.security_canary_org or "-",
+        namespace="-",
+        actor=actor,
+        subject=out.model_dump(),
+    )
+    return out
 
 
 __all__ = ["admin_router", "org_admin_router"]
