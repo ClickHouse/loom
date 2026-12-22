@@ -2,13 +2,15 @@
 connected source whose copies are read per item, and every read path asks the source live
 before serving a copy whose list is older, in one call; a copy the source denies is left
 out uncounted, and one it gives no answer for is withheld and counted
-`recheck_unavailable`, unread and unasked when no source can answer for it. A read asks
-about the copies it keeps once its mirror stream is closed and outside the plan's lock,
-search and listing only about copies they may show; a listing gives a copy no source can
-answer for no place on its page, and reads on once for the copies its page lost. The age
-is stored in a native row's options, set alone, at most the list bound, and only once
-every live process keeps it. The registry, the mirror, its streams, the clock and the
-source's live answers are fakes."""
+`recheck_unavailable`, unread and unasked when no source can answer for it. A plan's asks
+wait at most the live timeout together. A read asks about the copies it keeps once its
+mirror stream is closed and outside the plan's lock, search and listing only about copies
+they may show; an item two sources hold is served from the other copy when the source of
+the one a read would serve drops it, as a fetch serves it. A listing gives a copy no
+source can answer for no place on its page, and reads once more for the copies its page
+lost. The age is stored in a native row's options, set alone, at most the list bound, and
+only once every live process keeps it. The registry, the mirror, its streams, the clock
+and the source's live answers are fakes."""
 
 from __future__ import annotations
 
@@ -41,6 +43,7 @@ from server.knowledge.app import (
     coverage_tally,
     permission_recheck,
     read_item,
+    source_documents,
     source_listing,
     source_search,
 )
@@ -51,7 +54,7 @@ from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.list_order import Position
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as store
-from server.knowledge.store.documents import PageDocument
+from server.knowledge.store.documents import DocumentRow, PageDocument
 from server.live.app import fresh
 from server.live.app.broker import request_reach
 from server.observability import genai
@@ -343,7 +346,7 @@ def _page_row(uri: str, kind: str = "gdrive", name: str = "drive") -> PageDocume
 class _Mirror:
     """One mirrored source of the collection, its listing started `listed` ago, with a
     recheck age of `age` seconds, and its copies' rows; every read is recorded. With
-    `other`, a second source of the same mirror sets no age."""
+    `other`, a second source of the same mirror, with an age of `other_age`."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.age = 600
@@ -354,6 +357,7 @@ class _Mirror:
         self.page_reads: list[list[tuple[str, str]]] = []
         self.kind = "gdrive"
         self.other = False
+        self.other_age = 0
         # When a copy was written, by its address, in place of NOW.
         self.written: dict[str, datetime] = {}
         monkeypatch.setattr(plan_app, "now", lambda: NOW)
@@ -382,7 +386,12 @@ class _Mirror:
         }
 
     async def active_sources(self, org: str, namespaces: list[str], **_: Any) -> list[Any]:
-        other = {**self.row(), "name": "folder", "source_id": OTHER_ID, "recheck_after_s": 0}
+        other = {
+            **self.row(),
+            "name": "folder",
+            "source_id": OTHER_ID,
+            "recheck_after_s": self.other_age,
+        }
         return [self.row(), other] if self.other else [self.row()]
 
     async def listings(self, org: str, pairs: list[tuple[str, str]]) -> list[dict[str, Any]]:
@@ -557,8 +566,8 @@ def test_every_copy_past_the_age_is_asked_at_once_with_the_reads_deadline(
         calls.append((org, [(ns, row["source_uri"]) for ns, row in targets], auth, deadline))
         return ["admits"] * len(targets)
 
-    def deadline(*, budgeted: bool = True) -> float:
-        assert not budgeted
+    def deadline(*, budgeted: bool = True, waited: float = 0.0) -> float:
+        assert not budgeted and waited == 0.0
         return 1234.5
 
     monkeypatch.setattr(permission_recheck, "recheck", recheck)
@@ -580,6 +589,67 @@ def test_a_bound_fetch_asks_under_the_live_timeout_not_its_budget(
         assert _served([1]) == ([[_uri(1)]], {})
     assert upstream.verified == [_uri(1)]
     assert upstream.deadlines[0] > time.monotonic()
+
+
+def test_a_plans_asks_wait_at_most_the_live_timeout_together(
+    mirror: _Mirror, reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two checks of one plan, 10 s apart, under a live timeout of 5 s, whose first ask
+    waits 2 s: the second ask ends 3 s after it starts, the time between the asks taken
+    off nothing. Fails when each ask gets the whole timeout, so that a read that asks
+    twice (a listing's second pass, a search's next copy) waits twice as long."""
+    clock, deadlines = [100.0], []
+
+    async def recheck(
+        org: str, targets: Any, *, auth: Any, deadline: float
+    ) -> list[permission_recheck.RecheckOutcome]:
+        deadlines.append(deadline)
+        clock[0] += 2.0
+        return ["admits"] * len(targets)
+
+    monkeypatch.setattr(permission_recheck, "recheck", recheck)
+    monkeypatch.setattr(settings, "knowledge_live_search_timeout_s", 5.0)
+    frozen = SimpleNamespace(monotonic=lambda: clock[0])
+    monkeypatch.setattr(plan_app, "time", frozen)
+    monkeypatch.setattr(permission_recheck, "time", frozen)
+
+    async def run() -> None:
+        plan = await _plan()
+        await plan.check([_candidate(1)])
+        clock[0] += 10.0  # the read's other work
+        await plan.check([_candidate(2)])
+
+    with request_work.bind(request_work.RequestWork()), coverage_tally.collect():
+        asyncio.run(run())
+    assert deadlines == [105.0, 115.0]
+
+
+def test_a_check_made_while_a_copy_is_asked_about_takes_no_answer_for_it(
+    mirror: _Mirror, reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second check of the plan runs while its first ask is in flight. Fails when the
+    plan records the copy as having no answer before its source answers: the second check
+    then withholds a copy its source admits."""
+    asks: list[int] = []
+    during: list[str] = []  # what the check made during the first ask served
+
+    async def run() -> list[str]:
+        plan = await _plan()
+
+        async def recheck(
+            org: str, targets: Any, *, auth: Any, deadline: float
+        ) -> list[permission_recheck.RecheckOutcome]:
+            asks.append(len(targets))
+            if len(asks) == 1:
+                during.extend(a.candidate["source_uri"] for a in await plan.check([_candidate(1)]))
+            return ["admits"] * len(targets)
+
+        monkeypatch.setattr(permission_recheck, "recheck", recheck)
+        return [a.candidate["source_uri"] for a in await plan.check([_candidate(1)])]
+
+    with request_work.bind(request_work.RequestWork()), coverage_tally.collect() as tally:
+        assert asyncio.run(run()) == [_uri(1)]
+    assert during == [_uri(1)] and asks == [1, 1] and tally.counts() == {}
 
 
 def test_a_denied_copy_is_dropped_uncounted_and_asked_once_a_request(
@@ -733,6 +803,22 @@ def test_a_fetch_by_address_asks_about_a_copy_search_leaves_out(
     assert upstream.verified == [_uri(2)]
 
 
+def _searched(monkeypatch: pytest.MonkeyPatch, *uris: str) -> tuple[list[str], dict[str, int]]:
+    """The copies one leg of a search keeps of a stream of the first chunks of `uris`, in
+    its order, from one plan in one request, and what the request counted withheld."""
+    stream = _Stream([{**_candidate(1), "source_uri": uri} for uri in uris])
+    monkeypatch.setattr(source_search.store, "candidates", stream)
+    monkeypatch.setattr(source_search, "_statement", lambda *_, **__: ("", {}))
+    query: Any = SimpleNamespace(namespaces=(NS,), after=None)
+
+    async def run() -> list[str]:
+        pools = await source_search.discover(await _plan(), query, legs=("semantic",), limit=10)
+        return [item.candidate["source_uri"] for item in pools["semantic"]]
+
+    with request_work.bind(request_work.RequestWork()), coverage_tally.collect() as tally:
+        return asyncio.run(run()), tally.counts()
+
+
 def _listed(monkeypatch: pytest.MonkeyPatch, *numbers: int, other: Sequence[int] = ()) -> _Stream:
     """The listing stream of the copies `numbers`, and `other` of the second source, in
     its order: by served address, then by the copy's own. No stored document shadows a
@@ -806,9 +892,9 @@ def test_a_listing_reads_on_for_the_copies_its_source_leaves_out(
     mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A page of one and the copy past it: copy 3, listed first, is revoked, so a second
-    pass reads on below copy 2 and finds copy 1, the copy past the page. Fails when the
-    page is not refilled: it then holds no copy past the page, so the list ends there and
-    copy 1 is never listed."""
+    pass from the page's start leaves it out and finds copy 1, the copy past the page.
+    Fails when the page is not refilled: it then holds no copy past the page, so the list
+    ends there and copy 1 is never listed."""
     upstream.answers[_uri(3)] = _fresh("no_access")
     stream = _listed(monkeypatch, 1, 2, 3)
     assert _selected(stream, upstream, limit=1) == ([_uri(2), _uri(1)], None, {})
@@ -821,9 +907,9 @@ def test_a_listing_reads_the_stream_at_most_twice_whatever_its_sources_answer(
     mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fifteen copies whose source fails every recheck, on a page of one: the first pass
-    picks the page and the copy past it, the second the four copies below them, twice
-    what the page lacks, and the page ends short, at the last copy read. Fails when a
-    refill reads on again."""
+    picks the page and the copy past it, the second leaves them out and picks the four
+    copies below them, twice what the page lacks, and the page ends short, at the last
+    copy read. Fails when a refill reads on again."""
     numbers = range(1, 16)
     for n in numbers:
         upstream.answers[_uri(n)] = FreshUnavailable(reason="rate_limited")
@@ -850,6 +936,84 @@ def test_a_short_listing_names_where_it_read_down_to_and_the_next_page_reads_on(
     after = _selected(stream, upstream, limit=1, cursor=_at(4), source_id=None)
     assert after == ([_uri(3, OTHER_ID), _uri(2, OTHER_ID)], None, {})
     assert len(upstream.verified) == 6 and stream.opened == 3
+
+
+def test_a_short_listing_reads_once_for_a_revoked_copy_no_other_source_holds(
+    mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass that is not full reads the stream again for a copy whose
+    address has no other copy to serve."""
+    upstream.answers[_uri(2)] = _fresh("no_access")
+    stream = _listed(monkeypatch, 1, 2, 3)
+    assert _selected(stream, upstream, limit=10) == ([_uri(3), _uri(1)], None, {})
+    assert stream.opened == 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "withheld"),
+    [
+        (_fresh("no_access"), {}),
+        (FreshUnavailable(reason="rate_limited"), {"recheck_unavailable": 1}),
+    ],
+)
+def test_every_read_serves_the_other_copy_of_an_item_when_the_newer_ones_source_drops_it(
+    mirror: _Mirror,
+    upstream: _Upstream,
+    reader: None,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: Fresh | FreshUnavailable,
+    withheld: dict[str, int],
+) -> None:
+    """Two sources hold one item. The newer copy is past its source's age, and its source,
+    asked, revokes it or gives no answer; the older copy's source sets no age. A fetch
+    serves the older copy, and so do a listing and a search, each in a request of its
+    own. Fails when a listing or a search picks the newer copy before its source is asked
+    and drops the item with it."""
+    mirror.other = True
+    mirror.written[_uri(1, OTHER_ID)] = NOW - timedelta(hours=1)
+    upstream.answers[_uri(1)] = answer
+    older = _uri(1, OTHER_ID)
+
+    stream = _listed(monkeypatch, 1, other=[1])
+    assert _selected(stream, upstream, limit=10, source_id=None) == ([older], None, withheld)
+    assert stream.opened == 2
+    assert _searched(monkeypatch, _uri(1), older) == ([older], withheld)
+
+    async def contents(org: str, namespace: str, uri: str, version: int, revision: int) -> Any:
+        return DocumentRow(
+            org=org,
+            namespace=namespace,
+            source_uri=uri,
+            doc_id="doc",
+            content="text",
+            version=version,
+            revision=revision,
+            ingested_at=NOW,
+        )
+
+    async def fetch() -> list[str]:
+        got = await source_documents.get(await _plan(), NS, _uri(1).rpartition("#")[0])
+        return [] if got is None else [got.admitted.candidate["source_uri"]]
+
+    monkeypatch.setattr(source_documents.store, "contents", contents)
+    with request_work.bind(request_work.RequestWork()), coverage_tally.collect() as tally:
+        assert asyncio.run(fetch()) == [older]
+    assert tally.counts() == withheld
+    assert upstream.verified == [_uri(1)] * 3
+
+
+def test_a_search_asks_about_a_chunks_next_copy_only_once_its_first_is_dropped(
+    mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both sources of an item set an age, and the search ranks the newer copy first.
+    Fails when it asks about the other copy while the newer one's source admits it."""
+    mirror.other, mirror.other_age = True, 600
+    older = _uri(1, OTHER_ID)
+    assert _searched(monkeypatch, _uri(1), older) == ([_uri(1)], {})
+    assert upstream.verified == [_uri(1)]
+    upstream.answers[_uri(1)] = _fresh("no_access")
+    assert _searched(monkeypatch, _uri(1), older) == ([older], {})
+    assert upstream.verified == [_uri(1), _uri(1), older]
 
 
 def test_a_listing_serves_the_older_copy_of_an_address_when_the_newer_gets_no_answer(

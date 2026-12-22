@@ -779,6 +779,21 @@ def test_the_deadline_is_the_lowest_bound_in_force() -> None:
         assert _ends_in(permission_recheck.deadline()) == pytest.approx(0.0, abs=0.05)
 
 
+def test_a_reads_earlier_rechecks_shorten_the_live_timeout_alone() -> None:
+    """What a read's earlier rechecks waited is taken off the live timeout, and a
+    section's cut, which already counts that time, stays as it is. Fails when a read
+    that rechecks twice waits up to twice the timeout, or a later recheck in a section
+    ends before its cut needs it to."""
+    timeout = settings.knowledge_live_search_timeout_s
+    after = permission_recheck.deadline(waited=1.0)
+    assert _ends_in(after) == pytest.approx(timeout - 1.0, abs=0.05)
+    assert _ends_in(permission_recheck.deadline(waited=timeout + 1)) <= 0.0
+    with cut_deadline.cut_by(lambda: 1.0):
+        assert _ends_in(permission_recheck.deadline(waited=1.0)) == pytest.approx(
+            1.0 - permission_recheck.RECHECK_TAIL_S, abs=0.05
+        )
+
+
 def test_a_knowledge_search_rechecks_past_its_spent_budget() -> None:
     """`knowledge.search` runs no section, and its latency budget, which leaves out the
     upstream's wait, can be spent before its recheck starts: fails when the recheck's

@@ -121,14 +121,17 @@ def clamp(requested: int) -> tuple[int, Applied | None]:
     )
 
 
-def deadline() -> float:
+def deadline(*, waited: float = 0.0) -> float:
     """The monotonic instant a recheck started now must end by: at most
-    `knowledge_live_search_timeout_s` from now, as a fresh read, and inside a
+    `knowledge_live_search_timeout_s` less `waited` from now, as a fresh read, and inside a
     `search.query` section `RECHECK_TAIL_S` before the section is cut, so a hanging
     upstream costs the hit its recheck and never the section. The op's latency budget
-    does not bound it: the upstream wait is a provider wait, which the budget leaves out."""
+    does not bound it: the upstream wait is a provider wait, which the budget leaves out.
+    `waited` is what the read's earlier rechecks waited, so that together they wait at
+    most the live timeout; a section's cut already counts that time."""
     left = cut_deadline.left_s() - RECHECK_TAIL_S
-    return time.monotonic() + max(0.0, min(settings.knowledge_live_search_timeout_s, left))
+    timeout = settings.knowledge_live_search_timeout_s - waited
+    return time.monotonic() + max(0.0, min(timeout, left))
 
 
 def asks(auth: AuthInfo | None) -> bool:

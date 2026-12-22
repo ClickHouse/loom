@@ -1,12 +1,14 @@
 """Explicit checked mirror legs; ordinary stores do not widen their reads.
 
 A copy past its source's recheck age is asked of its source before any read serves it
-(`ReadPlan.confirm`), so search, fetch and listing agree."""
+(`ReadPlan.confirm`), and an item another source holds is then served from that copy, so
+search, fetch and listing agree."""
 
 from __future__ import annotations
 
 import asyncio
 import copy
+import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -68,8 +70,6 @@ def now() -> datetime:
 
 # One access list of a mirrored source's copies: (mirror, source id, the stored list).
 AccessSet = tuple[str, str, str]
-# A copy's own address: its mirror and its source URI.
-Address = tuple[str, str]
 
 
 @dataclass(frozen=True)
@@ -215,9 +215,12 @@ class ReadPlan:
     _fixed_reader: ReaderIdentity | None = field(default=None, repr=False)
     # What each copy's source answered `confirm`, by the copy's address: a later check of
     # the same request reads no row and asks no source for it again.
-    _rechecks: dict[Address, RecheckOutcome] = field(
+    _rechecks: dict[coverage_tally.Address, RecheckOutcome] = field(
         default_factory=dict, repr=False
     )
+    # How long the plan's asks have waited so far: together they wait at most
+    # `knowledge_live_search_timeout_s` (`confirm`).
+    _asked_s: float = field(default=0.0, repr=False)
 
     @property
     def discovery_sources(self) -> dict[tuple[str, str], str]:
@@ -538,13 +541,13 @@ class ReadPlan:
 
     async def _past_age(
         self, items: list[Admitted]
-    ) -> tuple[dict[Address, Admitted], set[Address]]:
-        """Of `items`, the copies past their source's recheck age: those its source can
-        answer for, by address, and the addresses of the rest. A synced copy's list carries
-        no time of its own, so its age is its source's last listing start."""
+    ) -> tuple[dict[coverage_tally.Address, Admitted], set[coverage_tally.Address]]:
+        """Of `items`, the copies past their source's recheck age: those its source can be
+        asked about, by address, and the addresses of the rest. A synced copy's list
+        carries no time of its own, so its age is its source's last listing start."""
         at, asks = now(), permission_recheck.asks(self._auth)
-        answered: dict[Address, Admitted] = {}
-        unanswered: set[Address] = set()
+        askable: dict[coverage_tally.Address, Admitted] = {}
+        unaskable: set[coverage_tally.Address] = set()
         for item in items:
             evidence = AccessEvidence.from_admitted(item)
             key = (evidence.namespace, evidence.source_id)
@@ -552,10 +555,10 @@ class ReadPlan:
             if age is None or fresh(self.listing_starts.get(key), at, age.seconds):
                 continue
             if asks and await self._answers(age, _address(item)[1]):
-                answered[_address(item)] = item
+                askable[_address(item)] = item
             else:
-                unanswered.add(_address(item))
-        return answered, unanswered
+                unaskable.add(_address(item))
+        return askable, unaskable
 
     async def _answers(self, age: RecheckAge, uri: str) -> bool:
         """Whether `fresh.verify` can answer for the copy at `uri` for the plan's caller:
@@ -571,26 +574,31 @@ class ReadPlan:
         return bool(own) and own == age.owner
 
     async def settle(self, items: list[Admitted]) -> list[Admitted]:
-        """`items` less the copies past their age that no source can answer for now,
-        withheld and counted `recheck_unavailable` with no row read and no ask."""
+        """`items` less the copies past their age that `confirm` leaves out with no ask:
+        those no source can answer for now, withheld and counted `recheck_unavailable` with
+        no row read, and those whose source already dropped them for this plan."""
         if not self.recheck_ages:
             return items
-        _, unanswered = await self._past_age(items)
-        if not unanswered:
-            return items
-        coverage_tally.add_withheld("recheck_unavailable", unanswered)
-        return [item for item in items if _address(item) not in unanswered]
+        askable, unaskable = await self._past_age(items)
+        if unaskable:
+            coverage_tally.add_withheld("recheck_unavailable", unaskable)
+        dropped = unaskable | {
+            a for a in askable if self._rechecks.get(a) in ("denies", "unavailable")
+        }
+        return [item for item in items if _address(item) not in dropped]
 
     async def confirm(self, admitted: list[Admitted]) -> list[Admitted]:
         """`admitted` less the copies past their age the source does not admit now: a
         denied one is left out uncounted, one with no answer withheld as
-        `recheck_unavailable`. Each address is asked once per plan, in one call."""
+        `recheck_unavailable`. Each address is asked once per plan, the addresses due in
+        one call, and the plan's asks wait at most `knowledge_live_search_timeout_s`
+        together."""
         if self.failed or self.unread:
             return []
         if not self.recheck_ages:
             return admitted
-        answered, unanswered = await self._past_age(admitted)
-        if ask := [address for address in answered if address not in self._rechecks]:
+        askable, unaskable = await self._past_age(admitted)
+        if ask := [address for address in askable if address not in self._rechecks]:
             try:
                 # Decision statements, as `check`'s: a wrong read serves a copy.
                 with sequential_reads(), private_work(), decision_reads():
@@ -604,26 +612,29 @@ class ReadPlan:
             found = [address for address in ask if address in rows]
             # A copy whose row is gone since it was admitted has no answer.
             gone: RecheckOutcome = "unavailable"
-            self._rechecks |= dict.fromkeys(ask, gone)
+            self._rechecks |= dict.fromkeys(set(ask) - rows.keys(), gone)
             if found:
                 # Private work: no metric counts a copy's recheck. The request's budget
                 # does not bound it: the upstream's wait is a provider wait.
+                by = permission_recheck.deadline(waited=self._asked_s)
+                started = time.monotonic()
                 with private_work():
                     answers = await permission_recheck.recheck(
                         self.org,
-                        [(answered[address].namespace, rows[address]) for address in found],
+                        [(askable[address].namespace, rows[address]) for address in found],
                         auth=self._auth,
-                        deadline=permission_recheck.deadline(),
+                        deadline=by,
                     )
+                self._asked_s += time.monotonic() - started
                 self._rechecks.update(zip(found, answers, strict=True))
-        held = unanswered | {a for a in answered if self._rechecks[a] == "unavailable"}
+        held = unaskable | {a for a in askable if self._rechecks[a] == "unavailable"}
         if held:
             coverage_tally.add_withheld("recheck_unavailable", held)
         return [
             item
             for item in admitted
-            if (address := _address(item)) not in unanswered
-            and (address not in answered or self._rechecks[address] == "admits")
+            if (address := _address(item)) not in unaskable
+            and (address not in askable or self._rechecks[address] == "admits")
         ]
 
     async def _items(
@@ -736,7 +747,7 @@ class ReadPlan:
         return found
 
 
-def _address(item: Admitted) -> Address:
+def _address(item: Admitted) -> coverage_tally.Address:
     """The copy's own address: its mirror and its source URI."""
     return item.candidate["namespace"], item.candidate["source_uri"]
 
