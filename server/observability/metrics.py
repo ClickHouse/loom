@@ -59,6 +59,7 @@ _search_session_truncated: Any = None
 _search_session_hits: Any = None
 _search_coverage_incomplete: Any = None
 _reply_cut: Any = None
+_search_collapsed: Any = None
 _memory_writes: Any = None
 _paid_errors: Any = None
 _meter_lost: Any = None
@@ -274,7 +275,7 @@ def _init_search_instruments(meter: Any) -> None:
     global _search_results, _search_top_similarity, _search_confidence
     global _search_judged_relevance, _search_judge_verdict, _search_abstain
     global _search_plane_hits, _search_assist, _search_session_truncated, _search_session_hits
-    global _search_coverage_incomplete, _reply_cut
+    global _search_coverage_incomplete, _reply_cut, _search_collapsed
     # --- Retrieval quality -------------------------------------------
     # The core question: did the search find anything, and did it know
     # how sure it was?
@@ -364,6 +365,14 @@ def _init_search_instruments(meter: Any) -> None:
     _reply_cut = meter.create_counter(
         name="loom.reply.cut",
         description="Read replies cut to their reply budget, by reply shape and reason",
+        unit="1",
+    )
+    # Document hits folded into a hit an answer serves: a copy of the same passage, or
+    # under `collapse_documents` another passage of the same document. Tells how much of
+    # a page copies would otherwise fill.
+    _search_collapsed = meter.create_counter(
+        name="loom.search.collapsed_total",
+        description="Document hits folded into another hit, by reason",
         unit="1",
     )
 
@@ -1767,6 +1776,22 @@ def record_reply_cut(op_class: str, reason: str) -> None:
         return
     try:
         _reply_cut.add(1, attributes={"op_class": op_class, "reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_search_collapsed(folded: Mapping[str, int]) -> None:
+    """The document hits one answer serves folded into another, by reason: `same_text`,
+    `same_link` or `replaced` for a copy in a hit's `alternates` (`dedupe`), `document`
+    for another passage of the hit's document (`collapse_documents`). Counts only;
+    never raises."""
+    if _search_collapsed is None:
+        return
+    try:
+        for reason, n in folded.items():
+            if n > 0:
+                _search_collapsed.add(n, attributes={"reason": reason})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

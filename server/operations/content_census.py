@@ -351,6 +351,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.erasure.api.erasure:ErasureStatusOutput.unattributed": "server_text",
     "server.erasure.api.erasure:ErasureStatusOutput.upstream_holders": "enum",
     "server.erasure.api.erasure:SpeakerReceiptId.step": "enum",
+    "server.erasure.api.erasure:SpeakerReceiptMirror.code": "id",
     "server.erasure.api.erasure:_ErasureStepResult.notes": "server_text",
     "server.erasure.api.erasure:_ErasureStepResult.step": "enum",
     "server.erasure.api.models_speaker:ErasureSpeakerPreviewOutput.search_forms": "id",
