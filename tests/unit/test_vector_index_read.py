@@ -196,13 +196,15 @@ def _hold(*states: vi.IndexState, below_age_ms: int = 10**12, read_ago_s: float 
     )
 
 
-def _hold_clustered(*namespaces: str, copy: str = vi.READY, generation: str = "") -> None:
-    """Put `ivf` method rows for `namespaces` in the org's cached state, with their copy
-    row and, given one, their serving generation."""
+def _hold_clustered(
+    *namespaces: str, copy: str = vi.READY, generation: str = "", method: str = vi.IVF
+) -> None:
+    """Put `method` rows (`ivf` by default) for `namespaces` in the org's cached state,
+    with their copy row and, given one, their serving generation."""
     rows = []
     for ns in namespaces:
         rows += [
-            {"namespace": ns, "slot": "method", "value": vi.IVF},
+            {"namespace": ns, "slot": "method", "value": method},
             {"namespace": ns, "slot": "build", "value": vi.READY},
             {"namespace": ns, "slot": "copy/documents", "value": copy},
             {"namespace": ns, "slot": "generation", "value": generation},
@@ -915,9 +917,36 @@ async def test_a_clustered_namespace_is_read_through_its_copy(clock: ManualClock
     ]
     assert report.ranked == {"docs": vi.HNSW, "kb": vi.IVF}
     sql, params, _ = ch.of("clustered")
+    assert "ORDER BY distance ASC LIMIT {c:UInt32}" in sql
     assert "cid IN" not in sql and "cids" not in params
     assert params["nss"] == ["kb"] and "scan" not in ch.kinds()
     assert report.applied() == []
+
+
+async def test_an_ivf_default_reads_no_namespace_through_clusters(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The documents default is reported only: with it at `ivf`, a namespace with no
+    `method` row, or a cleared one, is ranked by the scan and named in no skip, and one
+    whose row says `ivf` keeps its clustered read."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "vector_method_default_documents", vi.IVF)
+    _hold()
+    _hold_clustered("kb")
+    _hold_clustered("wiki", method="default")
+    ch = _CH(
+        clustered=[_candidate("doc://k", 0.1, namespace="kb")],
+        scan=[_scanned("doc://d", 0.3, "docs"), _scanned("doc://w", 0.4, "wiki")],
+    )
+
+    hits, report = await _search(_q(namespaces=("docs", "kb", "wiki")), ch)
+
+    assert [h.source_uri for h in hits] == ["doc://k", "doc://d", "doc://w"]
+    assert report.ranked == {"docs": vi.BRUTE_FORCE, "kb": vi.IVF, "wiki": vi.BRUTE_FORCE}
+    assert report.vector_index_skipped() == []
+    assert ch.of("clustered")[1]["nss"] == ["kb"]
+    assert ch.of("scan")[1]["nss"] == ["docs", "wiki"]
 
 
 async def test_a_probe_set_past_the_scan_threshold_is_clamped_and_named(

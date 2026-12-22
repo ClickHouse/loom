@@ -16,7 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Sequence
-from typing import Any, Final, Protocol
+from typing import Any, Final
 
 import numpy as np
 
@@ -24,7 +24,7 @@ from server.core import ch_params, ch_stream, label_scope
 from server.core.ch import CHClient, get_client, statement_timeout
 from server.core.ch_names import split_table
 from server.core.ch_writes import committed_insert_settings
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, _Reads
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.vectors.index.domain import FILL_TIME_LIMIT_SECONDS
 from server.core.vectors.search_settings import vector_search_settings
@@ -42,18 +42,6 @@ from server.knowledge.store.chunks import (
 )
 
 COPY_TABLE: Final = "loom.chunk_ivf"
-
-
-class _SearchReader(Protocol):
-    """What a search's clustered candidate read needs of a client."""
-
-    async def query_all(
-        self,
-        sql: str,
-        params: dict[str, Any] | None = ...,
-        *,
-        settings: dict[str, Any] | None = ...,
-    ) -> list[dict[str, Any]]: ...
 
 
 # Every row it writes carries the stamps of its target, which the caller reads. The table
@@ -615,7 +603,7 @@ async def candidates_ivf(
     cids: Sequence[int] | None,
     count: int,
     multiplier: float,
-    ch: _SearchReader | None = None,
+    ch: _Reads | None = None,
 ) -> list[dict[str, Any]]:
     """The `count` live, shown copy rows of the namespace nearest `vector` that the
     request may read, codes first: the rows of the clusters `cids`, or of the whole copy

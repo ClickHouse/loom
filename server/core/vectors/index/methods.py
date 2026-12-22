@@ -29,12 +29,11 @@ method this build does not know. A writer of a slot this module names, or of a m
 other than `hnsw` and `brute_force`, waits for `machines.fleet_at(ch,
 METHOD_SLOTS_MIGRATION)`, so no replica that predates these readers serves beside it.
 
-Memory's write-time conflict check reads `method_for` to pick its candidate read.
-`knowledge.search` reads it for `ivf` alone: a namespace it serves as `ivf` whose coded
-copy is complete is read through its clusters (`vector_index_read.plan`). Every other
-namespace keeps the read it had: a `method` row that says `hnsw` takes it to its index
-(`state.indexed_namespaces`), and every other is scanned, so a value `method_for` serves
-as the scan is scanned there too.
+Memory's write-time conflict check reads `method_for` to pick its candidate read. No
+search reads it: `knowledge.search` takes a namespace whose `method` row says `hnsw` to
+its index (`state.indexed_namespaces`), one whose row says `ivf` and whose coded copy is
+complete to its clusters (`vector_index_read.plan`), and scans every other, a namespace
+with no row among them, so a value `method_for` serves as the scan is scanned there too.
 """
 
 from __future__ import annotations
@@ -123,7 +122,6 @@ _QUEUED: Final[tuple[MethodPhase, Reason]] = ("queued", "not_built")
 _IVF_PHASES: Final[Mapping[str, MethodPhase]] = MappingProxyType(
     {
         vi.QUEUED: "queued",
-        vi.HELD: "held",
         vi.CLUSTERING: "clustering",
         vi.VERIFYING: "verifying",
         vi.READY: "ready",

@@ -253,11 +253,11 @@ A namespace whose method row says `ivf` is read through its coded copy, which th
   (`recall_check_failed`, alert `LoomVectorBuildFailed`) and searches read the copy as
   one cluster until the build begins again, a day later, on a new sample.
 - A search reads the clusters nearest the query
-  (`max(LOOM_VECTOR_IVF_PROBES, the build's probes)`), the fresh tier of rows written
-  since, and nothing else. Probes whose rows would pass the threshold are cut, and the
-  answer's `applied` names the cut: `field` `probes`, the probes asked for and read, and
-  `setting` `vector_method_threshold_documents`. A read that fails is answered by the
-  scan, and the leg says `brute_force` for the namespace.
+  (`max(LOOM_VECTOR_IVF_PROBES, the build's probes)`), the clusters the build emptied,
+  and the fresh tier of rows written since. Probes whose rows would pass the threshold
+  are cut, and the answer's `applied` names the cut: `field` `probes`, the probes asked
+  for and read, and `setting` `vector_method_threshold_documents`. A read that fails is
+  answered by the scan, and the leg says `brute_force` for the namespace.
 
 The status's `ivf` block holds the serving `generation` (0 while the copy is read as one
 cluster), `clusters`, `clusters_capped_by` (`router` or `sample_memory` when the

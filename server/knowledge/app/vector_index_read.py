@@ -32,17 +32,18 @@ Fewer rows than asked for, and fewer than the builds counted when they vouched f
 indexes, are no page: the index table loses rows only by a partition drop, so such an
 index is empty or being filled again, and the scan answers.
 
-**A namespace is read through its clusters** when it is served as `ivf`
-(`methods.method_for`), its coded copy is complete (its `copy/documents` row says
-`ready`) and the request may read an index. One candidate statement per namespace reads
-the copy, codes first: the clusters nearest the query and the fresh tier, or the whole
-copy as one cluster while the namespace has no serving centroids. A probe set whose rows
-would pass the scan threshold is clamped (`ivf.clamp`), and the answer's `applied` names
-it. The keyed read of the hits is the index read's. A failed statement, or a page short
-of rows the probed clusters still held, is answered by the scan. An `ivf` namespace the
-scan ranks is named with its reason, as an `hnsw` one is: its copy is not complete
-(`building`), it holds a withheld copy (`filtered`), its clustered read failed in the
-last `INDEX_SKIP_SECONDS` (`failed`), or the request reads no index.
+**A namespace is read through its clusters** when its `method` row says `ivf`, its coded
+copy is complete (its `copy/documents` row says `ready`) and the request may read an
+index. The class default enters no namespace: one with no row is scanned, as no build
+clusters it. One candidate statement per namespace reads the copy, codes first: the
+clusters nearest the query, the clusters the build emptied and the fresh tier, or the
+whole copy as one cluster while the namespace has no serving centroids. A probe set
+whose rows would pass the scan threshold is clamped (`ivf.clamp`), and the answer's
+`applied` names it. The keyed read of the hits is the index read's. A failed statement,
+or a page short of rows the probed clusters still held, is answered by the scan. An
+`ivf` namespace the scan ranks is named with its reason, as an `hnsw` one is: its copy
+is not complete (`building`), it holds a withheld copy (`filtered`), its clustered read
+failed in the last `INDEX_SKIP_SECONDS` (`failed`), or the request reads no index.
 
 A process keeps the namespaces it skips in memory and can lose them: the next read of
 a broken index fails again and is answered by the scan.
@@ -248,18 +249,17 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient) -> Plan:
 
 
 async def _served_ivf(q: search.HybridSearchQuery, indexed: AbstractSet[str]) -> list[str]:
-    """The request's namespaces outside `indexed` served as `ivf`, by the org's cached
-    state; none when it cannot be read."""
-    if await index_state.slot_values(DOCUMENT_INDEX, q.org) is None:
+    """The request's namespaces outside `indexed` whose `method` row says `ivf`, by the
+    org's cached state; none when it cannot be read. The build takes the same rows, so
+    every namespace read through clusters has a build that keeps them."""
+    values = await index_state.slot_values(DOCUMENT_INDEX, q.org)
+    if values is None:
         return []
-    out = []
-    for namespace in dict.fromkeys(q.namespaces):
-        if namespace in indexed:
-            continue
-        state = await methods.method_for(q.org, namespace, "documents", spec=DOCUMENT_INDEX)
-        if state.serving == vi.IVF:
-            out.append(namespace)
-    return out
+    return [
+        namespace
+        for namespace in dict.fromkeys(q.namespaces)
+        if namespace not in indexed and values.get((namespace, vi.METHOD)) == vi.IVF
+    ]
 
 
 async def _clustered(
