@@ -12901,6 +12901,26 @@ fn person_alias_confirm() {
     assert!(encoded.is_object());
 }
 #[test]
+fn delegation_consent_link() {
+    let value: clickhouse_loom::DelegationConsentLinkInput = serde_json::from_str("{\"platform_user_hint\":\"sample\",\"return_url\":\"sample\",\"code_challenge\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::DelegationConsentLinkOutput =
+        serde_json::from_str("{\"url\":\"sample\",\"expires_at\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn delegation_grant() {
+    let value: clickhouse_loom::DelegationGrantInput =
+        serde_json::from_str("{\"state\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::DelegationGrantOutput = serde_json::from_str("{\"redirect_url\":\"sample\",\"consent_id\":\"sample\",\"expires_at\":\"sample\",\"ns_roles\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn facts_list() {
     let value: clickhouse_loom::FactsListInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();

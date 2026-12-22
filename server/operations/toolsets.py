@@ -98,6 +98,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person proves their own email alias by signing in with it, from a form their
         # browser posts: a ticket in a chat proves nothing.
         "person.alias_confirm",
+        # Only the person approves a bot reading as them, signed in on the page the bot's
+        # link opens: an agent holding the link must not approve it.
+        "delegation.grant",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",

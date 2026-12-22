@@ -138,6 +138,7 @@ _assistant_refusals: Any = None
 _assistant_cost_status: Any = None
 _assistant_first_step: Any = None
 _agents_provisioned: Any = None
+_delegation: Any = None
 _orgs_signed_up: Any = None
 _jit_orgs_created: Any = None
 _identity_index_skips: Any = None
@@ -1008,7 +1009,7 @@ def _init_worker_instruments(meter: Any) -> None:
 
 def _init_auth_instruments(meter: Any) -> None:
     """The authentication instruments, and the refusals made before any route runs."""
-    global _auth_refusals, _agents_provisioned, _process_refusals, _orgs_signed_up
+    global _auth_refusals, _agents_provisioned, _process_refusals, _orgs_signed_up, _delegation
     global _jit_orgs_created, _identity_index_skips
     # A refused bearer has no op ledger row (the request has no principal yet;
     # a /v1/me/* route writes only its own me.* row) and never reaches the SLI
@@ -1053,6 +1054,17 @@ def _init_auth_instruments(meter: Any) -> None:
         description=(
             "First exchanges of an agent of a workload trust, by outcome: made (its"
             " namespace was made) or at_cap (refused, the trust had made --max-agents)"
+        ),
+        unit="1",
+    )
+    # The consent flow of bots that read as people: a burst of hint_mismatch is a link
+    # forwarded to, or opened by, someone else.
+    _delegation = meter.create_counter(
+        name="loom.auth.delegation",
+        description=(
+            "Steps of the delegation consent flow, by outcome: link_issued (a bot got a"
+            " consent link), approved, denied, or hint_mismatch (the link was opened by"
+            " another account than the one it was made for)"
         ),
         unit="1",
     )
@@ -1416,6 +1428,18 @@ def record_agent_provisioned(*, outcome: str) -> None:
         return
     try:
         _agents_provisioned.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_delegation(*, outcome: str) -> None:
+    """One tick of `loom.auth.delegation`; `outcome` is link_issued, approved, denied or
+    hint_mismatch. Never raises."""
+    if _delegation is None:
+        return
+    try:
+        _delegation.add(1, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

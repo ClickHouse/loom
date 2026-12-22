@@ -23,7 +23,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import alias_rows, aliases, authz, revocation, scim, scim_people
+from server.auth import alias_rows, aliases, authz, consent, revocation, scim, scim_people
 from server.auth.alias_rows import AliasClaim
 from server.auth.reader_identity import ReaderIdentity
 from server.code.app import repo_admin
@@ -34,8 +34,9 @@ from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import include
 from server.erasure.domain.speaker_match import HashedPerson
-from server.erasure.store import census, speaker_code_rows
+from server.erasure.store import census, speaker_code_rows, steps_principals
 from server.erasure.store.org_deletions import Deletion
+from server.erasure.store.predicates import CONSENT_PERSON
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import direct_roles, namespace_classification
@@ -534,6 +535,20 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "repository add registry read": _repo_add_registry_read,
     "provisioning decision": _provisioning_decision,
     "scim deactivation check": _scim_deactivation,
+    # A person's consent to a bot, by bot and person and by its whole key, the consents a
+    # disable revokes, and those an erasure revokes, the unended ones, before it deletes them.
+    "delegation consent": lambda c: consent.live("acme", "helpdesk", "ada"),
+    "delegation consent by key": lambda c: consent._by_key(
+        "acme", consent.ConsentKey("helpdesk", "ada", "c" * 32)
+    ),
+    "a bot's unended consents": lambda c: consent.unended("acme", "helpdesk"),
+    "erased user's consents": lambda c: steps_principals.matched_consents(
+        "acme",
+        CONSENT_PERSON,
+        {"spellings": ["ada"]},
+        unended=consent.UNENDED,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),

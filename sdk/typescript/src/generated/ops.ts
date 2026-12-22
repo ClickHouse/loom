@@ -5749,6 +5749,42 @@ export interface DecisionReviewQueueOutput {
   degraded?: string[];
 }
 
+export interface DelegationConsentLinkInput {
+  /** The bot's org; defaults to the token's. */
+  org?: string | null;
+  /** The person's address on the bot's platform: an email or a Loom subject. The page refuses any signed-in person who does not match it. */
+  platform_user_hint: string;
+  /** Exactly one of the bot's registered redirect URIs. */
+  return_url: string;
+  /** Returned unchanged as `state` on the redirect, for the bot to tie the answer to its user. */
+  client_state?: string;
+  /** The PKCE S256 challenge; the code's redemption presents the verifier. */
+  code_challenge: string;
+}
+
+export interface DelegationConsentLinkOutput {
+  /** The authorization page for the person to open. */
+  url: string;
+  /** When the link stops opening the page (UTC). */
+  expires_at: string; // date-time
+}
+
+export interface DelegationGrantInput {
+  /** The `state` of the consent link the bot sent. */
+  state: string;
+}
+
+export interface DelegationGrantOutput {
+  /** Where to send the person: the bot's return URL with a code and its state. */
+  redirect_url: string;
+  /** The consent's id. */
+  consent_id: string;
+  /** When the consent ends (UTC). */
+  expires_at: string; // date-time
+  /** What the consent records: each namespace and the role the person approved on it, the bot's role there cut to what the person does there themself. */
+  ns_roles: Array<[string, string]>;
+}
+
 export interface EntityDecideInput {
   org: string;
   namespace: string;
@@ -23922,6 +23958,8 @@ export type OpName =
   | "decision.record"
   | "decision.review"
   | "decision.review_queue"
+  | "delegation.consent_link"
+  | "delegation.grant"
   | "entity.decide"
   | "entity.history"
   | "erasure.export"
@@ -24499,6 +24537,8 @@ export interface OpMap {
   "decision.record": { input: DecisionRecordInput; output: DecisionRecordOutput };
   "decision.review": { input: DecisionReviewInput; output: DecisionReviewOutput };
   "decision.review_queue": { input: DecisionReviewQueueInput; output: DecisionReviewQueueOutput };
+  "delegation.consent_link": { input: DelegationConsentLinkInput; output: DelegationConsentLinkOutput };
+  "delegation.grant": { input: DelegationGrantInput; output: DelegationGrantOutput };
   "entity.decide": { input: EntityDecideInput; output: EntityDecideOutput };
   "entity.history": { input: EntityHistoryInput; output: EntityHistoryOutput };
   "erasure.export": { input: ErasureExportInput; output: ErasureExportOutput };
@@ -25076,6 +25116,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"depends_on": "", "supersedes": ""} },
   { name: "decision.review", group: "decision", method: "review", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "decision.review_queue", group: "decision", method: "reviewQueue", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
+  { name: "delegation.consent_link", group: "delegation", method: "consentLink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },
+  { name: "delegation.grant", group: "delegation", method: "grant", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, replays: false },
   { name: "entity.decide", group: "entity", method: "decide", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "entity.history", group: "entity", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "erasure.export", group: "erasure", method: "export", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000 },

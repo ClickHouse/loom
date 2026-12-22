@@ -929,6 +929,16 @@ class AuthSettings(BaseModel):
     # denominator); the old count is served up to twice this while the recount runs.
     policy_namespace_rows_ttl_seconds: Annotated[int, LIVE] = Field(default=300, gt=0)
 
+    # Lets bots registered with delegation consented ask people for consent to read as them,
+    # and records each approval. No endpoint exchanges an approval's code for a token, so a
+    # bot reads with its own roles. Off: no consent link is issued and no approval is
+    # recorded.
+    auth_delegation_enabled: Annotated[bool, LIVE] = False
+    # Days a consent lasts from its approval.
+    auth_delegation_max_days: Annotated[int, LIVE] = Field(default=90, ge=1, le=365)
+    # Seconds a consent link can be opened; a stale link records nothing.
+    auth_delegation_link_ttl_s: Annotated[int, LIVE] = Field(default=600, ge=60, le=3600)
+
     # ---- timeouts, budgets and caches ----
     # Seconds a machine issuer's discovery document (its JWKS URL) is cached.
     auth_machine_discovery_ttl_s: Annotated[int, LIVE] = Field(default=3600, gt=0)
@@ -8847,6 +8857,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # pages of 20 of 40 decisions mined from meetings measured p50 115 ms and p99 143 to
     # 145 ms, where one run against a build without it measured p50 112 ms and p99 126 ms.
     "decision.review_queue": 2000,
+    # The bot's row and the fleet's state, then a signed link: no write but the audit row.
+    "delegation.consent_link": 100,
+    # The bot's row, the person's directory rows and view, the link's nonce, then, under
+    # the consent's claim, its version read, its row and its journal record.
+    "delegation.grant": 300,
     # A strict identity read of the names (150 ms), the preview counts in the 150 ms
     # left; a commit adds the audit row, the identity key and the decision's rows.
     "entity.decide": 300,
