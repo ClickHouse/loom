@@ -663,7 +663,8 @@ def statements[R: Mapping[str, Any]](
 # The rows the link statement of one page of a source's retraction writes at most, its
 # tombstones and their end rows: a few seconds of a loaded server, inside the tightest
 # bound a statement of it runs under, the per-statement bound of a turn lease or claim
-# (`leases.statement_bound`, 18 s under the two-minute turn lease).
+# (`leases.statement_bound`: 9 s under a 60 s claim, 18 s under the two-minute turn
+# lease).
 RETRACT_PAGE_ROWS: Final = 3_000_000  # not a setting: bounds one statement's work
 RETRACT_PAGE_MAX: Final = 50_000  # not a setting: the items of one page at most
 # A page holds at most this many times the items of the page before: after a short run
