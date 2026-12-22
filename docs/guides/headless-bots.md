@@ -459,6 +459,55 @@ async with Agent(org="acme", namespace="agent-nightly-triage", agent="nightly-tr
 See the [Python SDK reference](../reference/python-sdk.md) and
 [framework integrations](../features/integrations/frameworks.md).
 
+### Reading as the person who asks
+
+A chat bot that answers people in a shared channel reads as the person who asked, once
+that person has approved it, rather than with its own reach. The bot is registered with
+`delegation` on and a key (`LOOM_CLIENT_ID`, `LOOM_CLIENT_KEY_*`;
+[tokens and grants](tokens-and-grants.md#letting-a-bot-read-as-a-person)), and
+`LOOM_DELEGATION_RETURN_URL` names one of its registered redirect URIs. Each turn makes one
+call for a token, and resends once if the request is refused:
+
+```python
+from loom import Agent, AuthInvalid, DelegationRequired
+
+
+async def answer(agent: Agent, person: str, question: str) -> str:
+    try:
+        tok = await agent.delegation.token_for(person)
+        try:
+            return await ask_as(tok.access_token, question)
+        except AuthInvalid:  # revoked or replaced since it was handed out
+            tok = await agent.delegation.token_for(person, refused=tok.access_token)
+            return await ask_as(tok.access_token, question)
+    except DelegationRequired as e:
+        await send_privately(person, f"Approve me to answer as you: {e.consent_link}")
+        return "I sent you a private message to approve me first."
+```
+
+`ask_as` sends the request with the token as its bearer, and `send_privately` is the
+chat's direct message. A second refusal, or a `DelegationRequired`, goes back to the
+person: show `consent_link` to that person alone, never in the channel, since it names
+them. Their approval sends the return URL a `code`,
+which the bot redeems once: `await agent.delegation.redeem(code, person=person)`.
+
+The bot keeps a refresh grant and a PKCE verifier per person. By default they live in the
+process's memory, and the SDK logs a warning: a restart, or another replica, asks every
+person again. A bot on several replicas sets its own store once at start, an object with
+`get`, `put` and `drop` over its secret store:
+
+```python
+from loom import DelegationClient
+
+agent.delegation = DelegationClient(agent, store=vault_store, return_url=RETURN_URL)
+```
+
+When a token carries a `renewal_link`, the consent ends within
+`auth_delegation_renew_notice_days`. Show the link to the person alone the next time they
+talk to the bot, at most once a day; their approval extends the same consent, and the next
+`token_for` keeps the grant it answers. A person lists and revokes the bots that read as
+them under **Settings → Connected accounts → Bots that read as you**.
+
 ### A namespace's skills in the job's skills folder
 
 A runtime that reads a skills folder and loads none of Loom's context gets a namespace's

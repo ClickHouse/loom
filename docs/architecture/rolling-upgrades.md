@@ -10459,9 +10459,9 @@ in ClickHouse as before.
 
 500. **A coding-agent token refused for its session says so**
      (`reason: sign_in_required` on `/v1/me/personal_tokens.create`'s
-     `AUTH_INSUFFICIENT`; no migration): N's refusal of a session that is no password
-     or SSO sign-in carries the reason, and N's dashboard words it as the token's
-     refusal, not the role's. N-1's
+     `AUTH_INSUFFICIENT`; no migration): N's refusal of a token that is no single
+     sign-on sign-in of the dashboard or `loom login` session carries the reason, and
+     N's dashboard words it as the token's refusal, not the role's. N-1's
      refusal carries no reason, so a dashboard on N whose request an N-1 replica answered
      words it as a role refusal, as N-1's own does; N-1's dashboard ignores the reason.
      The code, the status and the message are unchanged. Nothing is stored, so a rollback
@@ -14088,6 +14088,121 @@ in ClickHouse as before.
      `tests/unit/test_oauth_dpop.py` checks the gate; the mixed-version gate does not check
      this rule.
 
+630. **Card example questions** (no migration; wire change on `knowledge.source.update`
+     `examples[].expected_call` and `examples[].expected_property`, and on the
+     `knowledge.catalog` part `probe`: `hit_at_1` and each example's `card_rank`): N
+     stores an example's expected call and property in the card's `examples` JSON beside
+     its question, leaving out each one it leaves null, so an example without them keeps
+     the bytes rule 544's build wrote. That build reads each stored entry by the keys it
+     knows, so it runs an N example as a search for its question, and refuses an update
+     whose example carries either key with 422, its example model being closed, and
+     stores nothing. N reads the keys inside an expected call and property the same way,
+     so a later build may add one there and N runs the example by the part it knows. A
+     later build may also add an argument to one of the four ops: N's probe reads an
+     example whose call sets one as `unknown` (`unknown_argument`), which flags nothing,
+     as N serves that call over HTTP and names the key in `ignored_args`; a value only a
+     later build's op takes reads `call_refused:VALIDATION_FAILED` on N, as N's HTTP
+     refusal of it would. An example's probe digest leaves out the fields at their
+     default, so both builds share the probe rows of an example with neither key, while
+     each takes the other's row of an example with one for a row of other examples: until
+     the fleet runs N, such a card's examples run again at each pass of either build, and
+     its probe shows the result of the build that wrote the newest row, which the next N
+     probe settles. N's probe rows add keys and no value N-1 does not parse (it ignores
+     `hit_at_1` and `card_rank`); N reads N-1's rows with both null, so Hit@1 is null
+     until N probes the card. An N-1 update that sends `examples` replaces the list
+     without the new keys, as for any admin field. No fleet gate is possible: nothing is
+     migrated. `tests/unit/test_catalog_card_examples.py` and
+     `tests/unit/test_catalog_probe.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+631. **A bot's own quota and a rate limiter that fails** (`338_agent_spend_by_bot.sql`;
+     the runtime override kind `ratelimit.subject`; the setting `ratelimit_on_error`; the
+     `ops.incidents` kind `admission`):
+     - The migration changes only the query of `loom.agent_spend_hourly_refresh`, adding a
+       grouping set that writes a bot's hourly spend as scope `b` rows. The output columns
+       do not change, so it is a plain `MODIFY QUERY` with no view cutover and no pause. A
+       refresh running across the change folds with the old query and writes its mark,
+       and the next folds after that mark with the new one, so no row is counted twice.
+       N-1's budget readers select scopes `n` and `u`, so their figures do not change. The
+       `b` rows start at the migration, so a bot's daily cost reads low for its first day.
+     - N stores a bot's quota as a `ratelimit.subject` override. N-1's `adopt` reads only
+       the namespace and org kinds and ignores the row, so a call served by an N-1
+       replica draws only the org and subject tiers and no daily cost is checked. The
+       quota binds on every call once every replica runs N.
+     - N's `ratelimit.set` takes `{org, subject, …}` without `op_class`. N-1 requires
+       `op_class`, so such a body that reaches an N-1 replica answers 422
+       `VALIDATION_FAILED` and stores nothing; set quotas once the rollout ends, or retry
+       until an N replica answers. N-1's `bots.list` carries no `quota`, and the
+       dashboard hides the Quota column for that answer.
+     - A limiter that raises refuses the call with 503 on N under the default
+       `ratelimit_on_error: refuse`, and is admitted on N-1, so during the roll the same
+       failure is refused or admitted by the build of the replica that answers. N-1 does
+       not know the setting: it ignores an override of it and refuses a change of it, so
+       the setting is set through an N replica. To keep N-1's behaviour across the roll,
+       set it to `admit` as the first N replica serves and back once the rollout ends.
+     - N lists an `admission` entry in `ops.incidents` for its own process's limiter
+       errors; N-1 lists none, so the entry comes and goes as polls reach either build.
+       The Python, TypeScript, Go and Ruby clients read the kind as a plain value, and the
+       Rust crate reads a kind it does not know as `Unknown`.
+     - A rollback leaves the view writing scope `b` rows, which no older build reads and
+       the table's 2-day TTL removes, and leaves the `ratelimit.subject` rows and any
+       `ratelimit_on_error` override, which an older build ignores and N adopts again.
+
+     `tests/unit/test_spend_rollup_bot_scope.py` checks that the migration changes only
+     the query and that the existing readers name their scopes; the mixed-version gate
+     checks that a quota N stores refuses the bot's call on N and that N-1 serves the same
+     bot's calls.
+
+632. **A repository branch takes its trunk's readers once every process applies it**
+     (`339_branch_inheritance.sql`, `pg_migrations/145_code_repos_inheritance.sql`;
+     `inheritance.INHERITANCE_MIGRATION`): the migrations add
+     `loom.code_repos.inherits_trunk_access`, 0 no, 1 yes and 2 undecided, which a row
+     written before the column, or by a build that does not know it, reads. N-1 reads no
+     branch through its trunk. N decides each undecided branch once in the code-repos
+     refresher, never before it serves, but reads a branch through its trunk only once
+     `machines.fleet_at` says every live process runs migration 339, asked at each
+     registry read; until then both builds answer every read as N-1 does, and `code.repos`
+     lists such a branch `from_upgrade`. N-1's writers of an existing row copy it whole
+     (`upsert_access`, `deactivate_code_repo`'s `INSERT … SELECT *`, the Postgres head's
+     update of named columns), so a value N stored survives them; a branch N-1 adds reads
+     2, and N decides it. Under the Postgres authority only the head is read for the
+     column: an N-1 mirror sender delivers a row without it, so the ClickHouse mirror holds
+     2 for that row until its next delivery. A pass of the decider writes at most 32
+     decisions, so a branch can still be undecided once the fleet runs N; it takes its
+     trunk's readers when N decides it 1, and the upgrade steps wait for `code.repos` to
+     list none `undecided` before the last N-1 process stops. A rollback to N-1 turns
+     inheritance off at each N process's next registry read, which is narrower, and the
+     stored values apply again at the next upgrade ([branch inheritance](branch-inheritance.md)).
+     `tests/unit/test_inheritance_decide.py`, `tests/unit/test_branch_inheritance_directory.py`
+     and `tests/integration/test_branch_inheritance.py` check N's side; the mixed-version
+     gate checks the refusal while N-1 serves, N-1's copy, N's decision and the read once
+     N-1 stops.
+
+633. **People list, revoke and renew their consents** (no migration): `delegation.list` and
+     `delegation.revoke` read and write `loom.delegation_consents`, which N-1 reads, and
+     N-1 answers both ops 404. A revoke writes its revocation, which every replica's
+     revocation list reads within `jwt_revocation_cache_ttl_seconds`, before the consent's
+     tombstone, so N-1 stops serving the consent's tokens within that refresh too. N's
+     renewal holds the consent's claim from its read to its write, as both builds'
+     approvals and revokes do, so no renewal writes a live version over a tombstone. N
+     signs a renewal link for an audience of its own (`#delegation-renew`): N-1 refuses it
+     as no link and records nothing, and the person opens it again on N. N's tokens carry
+     a `consent_exp` claim, which N-1 ignores and which grants nothing; N's exchange takes
+     three more form fields (the bot's PKCE challenge, return URL and state) and answers
+     three more fields (`consent_expires_at`, `renewal_link`, a re-signed `refresh_token`),
+     all of which N-1 and clients ignore. A refresh grant N-1 issued expires
+     `auth_delegation_max_days` past the consent as it stood; N re-signs it at the first
+     exchange after a renewal, which comes before that end. N-1 answers a consent that no
+     longer holds with plain `invalid_grant`, and N with `reason: delegation_required`;
+     the SDK reads the plain answer as `AuthInvalid`. A rollback leaves only longer
+     consent rows, which N-1 reads as it reads every consent.
+     `tests/unit/test_delegation_manage.py`, `tests/unit/test_consent.py` and
+     `tests/unit/test_consent_exchange.py` check N's side; the mixed-version gate checks
+     N's listing, N-1's 404, and that N-1 refuses a token whose parents name a consent N
+     revoked within the revoke's `effective_within_s`. N-1's refusal of a renewal link has
+     no gate check: the gate signs no link, and `tests/unit/test_consent.py` checks that a
+     reader of consent links refuses a renewal link's audience.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -14204,11 +14319,28 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   base build stops, this build stores its writer's kind and the class, and the base
   build, started again, reads that text (`provenance_waits_for_the_fleet`, rule 613;
   skipped where the base build has the migration);
+- a bot quota this build stores (`daily_requests: 1`) refuses the bot's second call on
+  this build with a 429 `bot_daily_requests`, and a base build that does not read the
+  override kind serves every call of the bot (`bot_quota_across`, rule 631; skipped where
+  the base build carries the bot quota);
 - while a base build without the delegation gate serves, this build answers a bot's
   delegation code redemption and token exchange with a 503 `temporarily_unavailable` and
   a 30-second retry, and once the base build stops answers both `unauthorized_client`, as
   delegation is off (`delegation_waits_for_the_fleet`, rule 627; skipped where the base
   build has the gate);
+- while a base build without branch inheritance serves, each build serves a trunk's reader
+  the trunk and refuses them a branch stored to take its readers; the base build's
+  `code.repo.set_access` on that branch keeps its stored value, a branch row written
+  without the column, as the base build adds one, is decided by this build, and once the
+  base build stops this build serves the reader the branch
+  (`branch_inheritance_waits_for_the_fleet`, rule 632; skipped where the base build has
+  the migration);
+- this build answers a signed-in person's `delegation.list` with their consents, none
+  there, and a base build that does not declare the op answers it 404
+  (`delegation_list_across`, rule 633; skipped where the base build declares it);
+- a consent the person revokes through this build stops a base build taking a token
+  whose parents name it within the `effective_within_s` the revoke answers
+  (`consent_revoke_across`, rule 633);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

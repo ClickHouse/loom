@@ -16,7 +16,7 @@ module ClickHouse
       OPS = {
         "admin.users" => OpSpec.new("admin.users", "admin", "users", true, false, "org_admin", "experimental", %w[org namespace include_service_accounts limit cursor].freeze, %w[org].freeze, false),
         "agents.connected" => OpSpec.new("agents.connected", "agents", "connected", true, true, "viewer", "stable", %w[reply_chars reply_offset reply_item_offset reply_set org namespace window_hours count_only].freeze, %w[org].freeze),
-        "assistant.ask" => OpSpec.new("assistant.ask", "assistant", "ask", false, false, "viewer", "experimental", %w[org namespace question history answer_chars include_per_item].freeze, %w[org namespace question].freeze, false),
+        "assistant.ask" => OpSpec.new("assistant.ask", "assistant", "ask", false, false, "viewer", "experimental", %w[org namespace question history answer_chars turn_key include_per_item].freeze, %w[org namespace question].freeze, false),
         "audit.list" => OpSpec.new("audit.list", "audit", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace event_type actor since limit cursor fields document document_source document_day].freeze, %w[org].freeze),
         "blacklist.add" => OpSpec.new("blacklist.add", "blacklist", "add", true, false, "writer", "experimental", %w[org namespace pattern pattern_type scope reason created_by sweep].freeze, %w[org namespace pattern].freeze),
         "blacklist.list" => OpSpec.new("blacklist.list", "blacklist", "list", true, true, "viewer", "stable", %w[reply_chars reply_offset reply_item_offset reply_set org namespace scope limit include_per_item].freeze, %w[org namespace].freeze),
@@ -70,7 +70,7 @@ module ClickHouse
         "code.reindex" => OpSpec.new("code.reindex", "code", "reindex", false, false, "admin", "experimental", %w[org namespace agent user_id consumer git_head].freeze, %w[git_head].freeze),
         "code.rename_plan" => OpSpec.new("code.rename_plan", "code", "rename_plan", true, true, "viewer", "experimental", %w[reply_chars org namespace agent user_id consumer name symbol_id new_name changed_paths include_mentions offset format include_per_item].freeze, %w[new_name].freeze),
         "code.repo.add" => OpSpec.new("code.repo.add", "code", "repo_add", false, false, "writer", "stable", %w[org repo branch name join_policy classification access_token git_proxy_identity path_prefixes exclude exclude_generated scip_producer embed_exclude include_contrib include_contrib_paths ignore_file branches indexer index_namespace].freeze, %w[org repo].freeze),
-        "code.repo.add_branch" => OpSpec.new("code.repo.add_branch", "code", "repo_add_branch", false, false, "admin", "stable", %w[org namespace branch].freeze, %w[org namespace branch].freeze),
+        "code.repo.add_branch" => OpSpec.new("code.repo.add_branch", "code", "repo_add_branch", false, false, "admin", "stable", %w[org namespace branch inherits_trunk_access].freeze, %w[org namespace branch].freeze),
         "code.repo.remote_branches" => OpSpec.new("code.repo.remote_branches", "code", "repo_remote_branches", true, true, "viewer", "stable", %w[reply_chars org repo access_token git_proxy_identity query limit].freeze, %w[org repo].freeze),
         "code.repo.remove" => OpSpec.new("code.repo.remove", "code", "repo_remove", true, false, "admin", "stable", %w[org namespace confirm].freeze, %w[org namespace].freeze),
         "code.repo.remove_all" => OpSpec.new("code.repo.remove_all", "code", "repo_remove_all", true, false, "admin", "experimental", %w[org namespace confirm namespaces].freeze, %w[org namespace namespaces].freeze),
@@ -147,6 +147,8 @@ module ClickHouse
         "decision.review_queue" => OpSpec.new("decision.review_queue", "decision", "review_queue", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace origin source has_check_flags needs_evidence participant_mine window_days source_uri memory_key marked_wrong include_quotes limit cursor include_per_item].freeze, %w[org namespace].freeze),
         "delegation.consent_link" => OpSpec.new("delegation.consent_link", "delegation", "consent_link", true, false, "viewer", "experimental", %w[org platform_user_hint return_url client_state code_challenge].freeze, %w[platform_user_hint return_url code_challenge].freeze, false),
         "delegation.grant" => OpSpec.new("delegation.grant", "delegation", "grant", false, false, "viewer", "experimental", %w[state].freeze, %w[state].freeze, false),
+        "delegation.list" => OpSpec.new("delegation.list", "delegation", "list", true, true, "viewer", "experimental", %w[org scope bot person limit cursor].freeze, %w[org].freeze),
+        "delegation.revoke" => OpSpec.new("delegation.revoke", "delegation", "revoke", true, false, "viewer", "experimental", %w[org consent_id].freeze, %w[org consent_id].freeze),
         "entity.decide" => OpSpec.new("entity.decide", "entity", "decide", true, false, "admin", "experimental", %w[org namespace decision entity other keep decision_id reason dry_run allow_identifier_mismatch allow_unknown include_per_item].freeze, %w[org namespace decision].freeze),
         "entity.history" => OpSpec.new("entity.history", "entity", "history", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace entity prefix decided_by gate_reason exclude_restored exclude_decided include_revoked only limit cursor include_per_item].freeze, %w[org namespace].freeze),
         "erasure.export" => OpSpec.new("erasure.export", "erasure", "export", true, false, "admin", "stable", %w[org scope_type scope_value requester include_tombstoned section_limit include_per_item].freeze, %w[org scope_type scope_value requester].freeze),
@@ -1816,6 +1818,20 @@ module ClickHouse
         # Required: state.
         def grant(body = nil, request_options: nil, **fields)
           call_op("delegation.grant", body, fields, request_options)
+        end
+
+        # `delegation.list` (viewer, read-only, experimental).
+        # List the live consents that let bots read as people, each cut to the caller's view
+        # Required: org.
+        def list(body = nil, request_options: nil, **fields)
+          call_op("delegation.list", body, fields, request_options)
+        end
+
+        # `delegation.revoke` (viewer, Idempotency-Key, experimental).
+        # End a consent: the bot no longer reads as the person under it.
+        # Required: org, consent_id.
+        def revoke(body = nil, request_options: nil, **fields)
+          call_op("delegation.revoke", body, fields, request_options)
         end
       end
 

@@ -1308,6 +1308,7 @@ async def governed_write[T](
     fields: Sequence[str] = (),
     default: Any = UNREAD,
     below_stored: bool = False,
+    wrote: Callable[[T], bool] | None = None,
     pg_conn: Any = None,
 ) -> T:
     """The one way to write a governance table. `rows` are the rows the write commits,
@@ -1315,7 +1316,9 @@ async def governed_write[T](
     columns of a write that names no key (a statement over many rows), each of which must
     be ordinary; `default` what a runtime override reads as with no row or a cleared one;
     `below_stored` that a row lands only where its key has no stored row (an
-    autoregistration's, versioned below any other), so only those rows are compared.
+    autoregistration's, versioned below any other), so only those rows are compared;
+    `wrote` whether the write's answer says it changed a row, for a write that may find
+    none to change: one that did not records no widening.
     Each key's stored row is compared with its committed one (`governance_fields.classify`):
     `stored` when the caller holds the rows a sequential read just returned, or the reader
     `stored` names for a table whose Postgres head keys its rows otherwise, else read from
@@ -1352,7 +1355,7 @@ async def governed_write[T](
                 result = await write()
         else:
             result = await write()
-    if widening:
+    if widening and (wrote is None or wrote(result)):
         try:
             if pg_conn is None:
                 await record(widening)

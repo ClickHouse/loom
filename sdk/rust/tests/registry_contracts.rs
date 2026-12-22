@@ -12921,6 +12921,40 @@ fn delegation_grant() {
     assert!(encoded.is_object());
 }
 #[test]
+fn delegation_list() {
+    let value: clickhouse_loom::DelegationListInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::DelegationListOutput =
+        serde_json::from_str("{\"org\":\"sample\",\"scope\":\"own\",\"delegations\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "delegation.list:next_cursor"
+    );
+    assert_eq!(
+        encoded["last_use_unread"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "delegation.list:last_use_unread"
+    );
+}
+#[test]
+fn delegation_revoke() {
+    let value: clickhouse_loom::DelegationRevokeInput =
+        serde_json::from_str("{\"org\":\"sample\",\"consent_id\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::DelegationRevokeOutput = serde_json::from_str(
+        "{\"consent_id\":\"sample\",\"revoked\":false,\"effective_within_s\":1}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn facts_list() {
     let value: clickhouse_loom::FactsListInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();

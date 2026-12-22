@@ -138,6 +138,8 @@ _auth_refusals: Any = None
 _assistant_refusals: Any = None
 _assistant_cost_status: Any = None
 _assistant_first_step: Any = None
+_assistant_turn_key_unchecked: Any = None
+_assistant_duplicate_turns: Any = None
 _agents_provisioned: Any = None
 _delegation: Any = None
 _security_events: Any = None
@@ -922,8 +924,8 @@ def _init_cost_instruments(meter: Any) -> None:
     # The cost caps' per-process entries (server/observability/budget.py).
     _budget_backoff_served = meter.create_counter(
         name="loom.budget.backoff_served_total",
-        description="Fail-open cost checks answered from a namespace's older spend read, "
-        "since its last read failed",
+        description="Cost checks answered from an older spend read of a namespace or a "
+        "bot, since its last read failed",
         unit="1",
     )
     _budget_unverified = meter.create_counter(
@@ -1066,8 +1068,9 @@ def _init_auth_instruments(meter: Any) -> None:
         name="loom.auth.delegation",
         description=(
             "Steps of delegation, by outcome: link_issued (a bot got a consent link),"
-            " approved, denied, hint_mismatch (the link was opened by another account than"
-            " the one it was made for), issued (a code redemption or an exchange minted a"
+            " approved, renewed (a renewal link extended a consent), denied, hint_mismatch"
+            " (the link was opened by another account than the one it was made for),"
+            " issued (a code redemption or an exchange minted a"
             " token), refused (the consent, code or grant does not hold), inactive"
             " (delegation off, or the bot or the person not active) or unavailable (what"
             " decides it could not be read)"
@@ -1278,6 +1281,7 @@ def _init_live_instruments(meter: Any) -> None:
 def _init_assistant_instruments(meter: Any) -> None:
     """The native assistant's instruments."""
     global _assistant_refusals, _assistant_cost_status, _assistant_first_step
+    global _assistant_turn_key_unchecked, _assistant_duplicate_turns
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -1308,6 +1312,23 @@ def _init_assistant_instruments(meter: Any) -> None:
             "Milliseconds from a streamed native assistant answer's opening to its first step"
         ),
         unit="ms",
+    )
+    # Answers with a turn key that ran without the check: a rise says the lease or the
+    # idempotency store stopped answering, and duplicates may have run meanwhile.
+    _assistant_turn_key_unchecked = meter.create_counter(
+        name="loom.assistant.turn_key_unchecked",
+        description="Answers with a turn key that ran because the claim store could not answer",
+        unit="1",
+    )
+    # Requests refused because their turn key's answer was running or completed: a
+    # client that resends while its first request still runs shows as `running`.
+    _assistant_duplicate_turns = meter.create_counter(
+        name="loom.assistant.duplicate_turns",
+        description=(
+            "Answer requests refused because their turn key's answer was running or"
+            " completed, by state"
+        ),
+        unit="1",
     )
 
 
@@ -1409,6 +1430,29 @@ def record_assistant_refusal(reason: str) -> None:
 
 
 @public_only
+def record_turn_key_unchecked() -> None:
+    """One tick of `loom.assistant.turn_key_unchecked`. Never raises."""
+    if _assistant_turn_key_unchecked is None:
+        return
+    try:
+        _assistant_turn_key_unchecked.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_duplicate_turn(state: str) -> None:
+    """One tick of `loom.assistant.duplicate_turns`; `state` is `running` or
+    `completed`. Never raises."""
+    if _assistant_duplicate_turns is None:
+        return
+    try:
+        _assistant_duplicate_turns.add(1, attributes={"state": state})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_assistant_cost_status(status: str) -> None:
     """One tick of `loom.assistant.cost_status`; `status` is a `CostStatus`. Never
     raises."""
@@ -1474,8 +1518,8 @@ def record_agent_provisioned(*, outcome: str) -> None:
 
 @public_only
 def record_delegation(*, outcome: str) -> None:
-    """One tick of `loom.auth.delegation`; `outcome` is link_issued, approved, denied,
-    hint_mismatch, issued, refused, inactive or unavailable. Never raises."""
+    """One tick of `loom.auth.delegation`; `outcome` is link_issued, approved, renewed,
+    denied, hint_mismatch, issued, refused, inactive or unavailable. Never raises."""
     if _delegation is None:
         return
     try:

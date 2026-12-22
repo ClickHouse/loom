@@ -51,6 +51,7 @@ LISTED = {
     "label",
     "redirect_uris",
     "updated_by",
+    "quota",
 }
 
 
@@ -284,3 +285,32 @@ async def test_an_agent_of_a_trust_needs_the_grant_on_its_own_subject(registry) 
     await _refused(agent, Role.VIEWER, "acme", "vault")
     registry["grants"][("acme", "vault", "sa:fleet:a1")] = Role.WRITER
     await authz.check_authorized(agent, Role.WRITER, org="acme", namespace="vault")
+
+
+async def test_each_bot_lists_its_own_quota_as_set(registry, monkeypatch) -> None:
+    """The bound as set, the same for every reader, with no use figure: a rate's unset burst
+    lists as the bucket's size, one second's calls. A bot with none lists the defaults and
+    `own` false."""
+    from server.core import ratelimit
+    from server.core.bot_quota import BotQuota
+
+    limiter = ratelimit.Limiter()
+    limiter.set_bot_quota("acme", "acme-ci", BotQuota(rate_per_s=2.0, daily_requests=5000))
+    # Another org's bot of the same name sets nothing for this one.
+    limiter.set_bot_quota("globex", "acme-ci", BotQuota(daily_cost_usd=1.0))
+    monkeypatch.setattr(ratelimit, "get_limiter", lambda: limiter)
+    listed = {b["name"]: b["quota"] for b in _listing(_platform_admin()).json()["bots"]}
+    assert listed["acme-ci"] == {
+        "rate_per_s": 2.0,
+        "burst": 2.0,
+        "daily_requests": 5000,
+        "daily_cost_usd": 0.0,
+        "own": True,
+    }
+    assert listed["globex-ci"] == {
+        "rate_per_s": None,
+        "burst": None,
+        "daily_requests": 0,
+        "daily_cost_usd": 0.0,
+        "own": False,
+    }

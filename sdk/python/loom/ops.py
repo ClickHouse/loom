@@ -185,6 +185,8 @@ OpName = Literal[
     "decision.review_queue",
     "delegation.consent_link",
     "delegation.grant",
+    "delegation.list",
+    "delegation.revoke",
     "entity.decide",
     "entity.history",
     "erasure.export",
@@ -764,6 +766,8 @@ OP_NAMES: tuple[str, ...] = (
     "decision.review_queue",
     "delegation.consent_link",
     "delegation.grant",
+    "delegation.list",
+    "delegation.revoke",
     "entity.decide",
     "entity.history",
     "erasure.export",
@@ -2814,6 +2818,30 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
         replays=False,
+    ),
+    "delegation.list": OpSpec(
+        "delegation.list",
+        "DelegationListInput",
+        "DelegationListBody",
+        "DelegationListOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        True,
+    ),
+    "delegation.revoke": OpSpec(
+        "delegation.revoke",
+        "DelegationRevokeInput",
+        "DelegationRevokeBody",
+        "DelegationRevokeOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        True,
+        False,
     ),
     "entity.decide": OpSpec(
         "entity.decide",
@@ -8809,6 +8837,7 @@ class AssistantAskInput(TypedDict, total=False):
     question: Required[str]
     history: NotRequired[list["AssistantMessage"]]
     answer_chars: NotRequired[Optional[int]]
+    turn_key: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -8823,6 +8852,7 @@ class AssistantAskBody(TypedDict, total=False):
     question: Required[str]
     history: NotRequired[list["AssistantMessage"]]
     answer_chars: NotRequired[Optional[int]]
+    turn_key: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -9086,6 +9116,7 @@ class AssistantCompletion(TypedDict, total=False):
     run_id: Required[str]
     model: Required[str]
     request_id: Required[str]
+    turn_key_checked: NotRequired[Optional[bool]]
     outcome: Required[Literal["ok", "ok_partial", "ok_unsupported", "no_answer", "needs_choice"]]
 
 
@@ -12675,6 +12706,7 @@ class CodeRepoAddBranchInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     branch: Required[str]
+    inherits_trunk_access: NotRequired[bool]
 
 
 class CodeRepoAddBranchBody(TypedDict, total=False):
@@ -12683,6 +12715,7 @@ class CodeRepoAddBranchBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     branch: Required[str]
+    inherits_trunk_access: NotRequired[bool]
 
 
 class CodeRepoRemoteBranchesInput(TypedDict, total=False):
@@ -12916,6 +12949,19 @@ class CardExample(TypedDict, total=False):
     query: Required[str]
     tags: NotRequired[list[str]]
     fields: NotRequired[list[str]]
+    expected_call: NotRequired[Optional["ExpectedCall"]]
+    expected_property: NotRequired[Optional["ExpectedProperty"]]
+
+
+class ExpectedCall(TypedDict, total=False):
+    op: Required[Literal["search.query", "knowledge.search", "knowledge.get", "knowledge.list"]]
+    arguments: NotRequired[dict[str, Any]]
+
+
+class ExpectedProperty(TypedDict, total=False):
+    min_hits: NotRequired[int]
+    from_source: NotRequired[bool]
+    contains: NotRequired[Optional[str]]
 
 
 class CardLifecycle(TypedDict, total=False):
@@ -13155,6 +13201,20 @@ class CodeRepoSummary(TypedDict, total=False):
     searchable: NotRequired[bool]
     has_maintainer: NotRequired[bool]
     unreadable_reason: NotRequired[str]
+    inherits_trunk_access: NotRequired[Optional[bool]]
+    inheritance: NotRequired[Literal["", "inherits", "from_upgrade", "off"]]
+    inheritance_blocked_by: NotRequired[
+        Literal[
+            "",
+            "field",
+            "undecided",
+            "classification",
+            "join_policy",
+            "unknown",
+            "several_trunks",
+            "newer_trunk",
+        ]
+    ]
     docs_namespace: NotRequired[str]
     primary_namespace: NotRequired[str]
     bound_trackers: NotRequired[Optional[list[str]]]
@@ -17100,6 +17160,67 @@ class DelegationGrantOutput(TypedDict, total=False):
     ns_roles: Required[list[tuple[str, str]]]
 
 
+class DelegationListInput(TypedDict, total=False):
+    "List the live consents that let bots read as people, each cut to the caller's view"
+
+    org: Required[str]
+    scope: NotRequired[Literal["own", "org"]]
+    bot: NotRequired[str]
+    person: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class DelegationListBody(TypedDict, total=False):
+    "List the live consents that let bots read as people, each cut to the caller's view"
+
+    org: NotRequired[str]
+    scope: NotRequired[Literal["own", "org"]]
+    bot: NotRequired[str]
+    person: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class DelegationListOutput(TypedDict, total=False):
+    org: Required[str]
+    scope: Required[Literal["own", "org"]]
+    delegations: Required[list["DelegationRow"]]
+    next_cursor: NotRequired[str]
+    last_use_unread: NotRequired[bool]
+
+
+class DelegationRow(TypedDict, total=False):
+    consent_id: Required[str]
+    bot: Required[str]
+    person: Required[str]
+    namespaces: Required[list[str]]
+    granted_at: Required[str]  # date-time as ISO-8601 text
+    expires_at: Required[str]  # date-time as ISO-8601 text
+    last_used_at: Required[Optional[str]]
+    renewable: Required[bool]
+
+
+class DelegationRevokeInput(TypedDict, total=False):
+    "End a consent: the bot no longer reads as the person under it."
+
+    org: Required[str]
+    consent_id: Required[str]
+
+
+class DelegationRevokeBody(TypedDict, total=False):
+    "End a consent: the bot no longer reads as the person under it."
+
+    org: NotRequired[str]
+    consent_id: Required[str]
+
+
+class DelegationRevokeOutput(TypedDict, total=False):
+    consent_id: Required[str]
+    revoked: Required[bool]
+    effective_within_s: Required[int]
+
+
 class EntityDecideInput(TypedDict, total=False):
     "Record that two names are the same entity, that they are not, or that a name is"
 
@@ -19809,12 +19930,14 @@ class ProbeView(TypedDict, total=False):
     ran_at: Required[str]  # date-time as ISO-8601 text
     failing: Required[bool]
     examples: NotRequired[list["ExampleResult"]]
+    hit_at_1: NotRequired[Optional[float]]
 
 
 class ExampleResult(TypedDict, total=False):
     example: Required[int]
     outcome: Required[Literal["ok", "no_hit", "unknown"]]
     reason: NotRequired[str]
+    card_rank: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceRate(TypedDict, total=False):
@@ -36500,7 +36623,9 @@ class OpsIncidentsOutput(TypedDict, total=False):
 
 class OpsIncident(TypedDict, total=False):
     kind: Required[
-        Literal["readiness", "provider", "worker", "requests", "quota", "source_contract"]
+        Literal[
+            "readiness", "provider", "worker", "requests", "quota", "source_contract", "admission"
+        ]
     ]
     subject: Required[str]
     severity: Required[Literal["warn", "error"]]

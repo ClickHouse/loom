@@ -435,6 +435,7 @@ type AssistantAskInput struct {
 	Question       string              `json:"question"`
 	History        *[]AssistantMessage `json:"history,omitempty"`
 	AnswerChars    Optional[int64]     `json:"answer_chars,omitempty"`
+	TurnKey        Optional[string]    `json:"turn_key,omitempty"`
 	IncludePerItem json.RawMessage     `json:"include_per_item,omitempty"`
 }
 
@@ -485,17 +486,18 @@ type AssistantCitation struct {
 
 // AssistantCompletion is a model used by Loom operations.
 type AssistantCompletion struct {
-	CostUsd    *float64       `json:"cost_usd"`
-	CostStatus string         `json:"cost_status"`
-	DurationMs int64          `json:"duration_ms"`
-	QueueMs    int64          `json:"queue_ms"`
-	Usage      AssistantUsage `json:"usage"`
-	Steps      int64          `json:"steps"`
-	ToolCalls  int64          `json:"tool_calls"`
-	RunID      string         `json:"run_id"`
-	Model      string         `json:"model"`
-	RequestID  string         `json:"request_id"`
-	Outcome    string         `json:"outcome"`
+	CostUsd        *float64       `json:"cost_usd"`
+	CostStatus     string         `json:"cost_status"`
+	DurationMs     int64          `json:"duration_ms"`
+	QueueMs        int64          `json:"queue_ms"`
+	Usage          AssistantUsage `json:"usage"`
+	Steps          int64          `json:"steps"`
+	ToolCalls      int64          `json:"tool_calls"`
+	RunID          string         `json:"run_id"`
+	Model          string         `json:"model"`
+	RequestID      string         `json:"request_id"`
+	TurnKeyChecked Optional[bool] `json:"turn_key_checked,omitempty"`
+	Outcome        string         `json:"outcome"`
 }
 
 // AssistantMessage is a model used by Loom operations.
@@ -1026,9 +1028,11 @@ type CalibrationGetOutput struct {
 
 // CardExample is a model used by Loom operations.
 type CardExample struct {
-	Query  string    `json:"query"`
-	Tags   *[]string `json:"tags,omitempty"`
-	Fields *[]string `json:"fields,omitempty"`
+	Query            string                     `json:"query"`
+	Tags             *[]string                  `json:"tags,omitempty"`
+	Fields           *[]string                  `json:"fields,omitempty"`
+	ExpectedCall     Optional[ExpectedCall]     `json:"expected_call,omitempty"`
+	ExpectedProperty Optional[ExpectedProperty] `json:"expected_property,omitempty"`
 }
 
 // CardLifecycle is a model used by Loom operations.
@@ -3534,9 +3538,10 @@ type CodeRenamePlanOutput struct {
 
 // CodeRepoAddBranchInput is the request to code.repo.add_branch.
 type CodeRepoAddBranchInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	Branch    string `json:"branch"`
+	Org                 string `json:"org"`
+	Namespace           string `json:"namespace"`
+	Branch              string `json:"branch"`
+	InheritsTrunkAccess *bool  `json:"inherits_trunk_access,omitempty"`
 }
 
 // CodeRepoAddBranchOutput is the response from code.repo.add_branch.
@@ -3908,47 +3913,50 @@ type CodeRepoSetSourceOutput struct {
 
 // CodeRepoSummary is a model used by Loom operations.
 type CodeRepoSummary struct {
-	Org               *string                       `json:"org,omitempty"`
-	Namespace         *string                       `json:"namespace,omitempty"`
-	Repo              *string                       `json:"repo,omitempty"`
-	RepoKey           *string                       `json:"repo_key,omitempty"`
-	Branch            *string                       `json:"branch,omitempty"`
-	DefaultBranch     *string                       `json:"default_branch,omitempty"`
-	GitHead           *string                       `json:"git_head,omitempty"`
-	CloneHead         *string                       `json:"clone_head,omitempty"`
-	CloneFetchedAt    *string                       `json:"clone_fetched_at,omitempty"`
-	FetchOverdue      *bool                         `json:"fetch_overdue,omitempty"`
-	FastTierLag       *int64                        `json:"fast_tier_lag,omitempty"`
-	ScipLag           *int64                        `json:"scip_lag,omitempty"`
-	ScipPyLag         *int64                        `json:"scip_py_lag,omitempty"`
-	ScipProducer      *string                       `json:"scip_producer,omitempty"`
-	TierHealth        *[]CodeTierHealth             `json:"tier_health,omitempty"`
-	IndexedAt         *string                       `json:"indexed_at,omitempty"`
-	LastRefreshAt     *string                       `json:"last_refresh_at,omitempty"`
-	Counts            *map[string]int64             `json:"counts,omitempty"`
-	Readable          *bool                         `json:"readable,omitempty"`
-	JoinPolicy        *string                       `json:"join_policy,omitempty"`
-	Classification    *string                       `json:"classification,omitempty"`
-	MyStatus          *string                       `json:"my_status,omitempty"`
-	MyRole            *string                       `json:"my_role,omitempty"`
-	Groups            *[]string                     `json:"groups,omitempty"`
-	Source            *string                       `json:"source,omitempty"`
-	Stage             *string                       `json:"stage,omitempty"`
-	StageDetail       *string                       `json:"stage_detail,omitempty"`
-	Indexer           *string                       `json:"indexer,omitempty"`
-	ChunksTotal       *int64                        `json:"chunks_total,omitempty"`
-	ChunksEmbedded    *int64                        `json:"chunks_embedded,omitempty"`
-	EmbeddingCoverage *float64                      `json:"embedding_coverage,omitempty"`
-	Searchable        *bool                         `json:"searchable,omitempty"`
-	HasMaintainer     *bool                         `json:"has_maintainer,omitempty"`
-	UnreadableReason  *string                       `json:"unreadable_reason,omitempty"`
-	DocsNamespace     *string                       `json:"docs_namespace,omitempty"`
-	PrimaryNamespace  *string                       `json:"primary_namespace,omitempty"`
-	BoundTrackers     Optional[[]string]            `json:"bound_trackers,omitempty"`
-	Documents         Optional[CodeRepoDocuments]   `json:"documents,omitempty"`
-	PrDecisions       Optional[CodeRepoPrDecisions] `json:"pr_decisions,omitempty"`
-	MatchedVia        Optional[string]              `json:"matched_via,omitempty"`
-	CheckoutSlug      Optional[string]              `json:"checkout_slug,omitempty"`
+	Org                  *string                       `json:"org,omitempty"`
+	Namespace            *string                       `json:"namespace,omitempty"`
+	Repo                 *string                       `json:"repo,omitempty"`
+	RepoKey              *string                       `json:"repo_key,omitempty"`
+	Branch               *string                       `json:"branch,omitempty"`
+	DefaultBranch        *string                       `json:"default_branch,omitempty"`
+	GitHead              *string                       `json:"git_head,omitempty"`
+	CloneHead            *string                       `json:"clone_head,omitempty"`
+	CloneFetchedAt       *string                       `json:"clone_fetched_at,omitempty"`
+	FetchOverdue         *bool                         `json:"fetch_overdue,omitempty"`
+	FastTierLag          *int64                        `json:"fast_tier_lag,omitempty"`
+	ScipLag              *int64                        `json:"scip_lag,omitempty"`
+	ScipPyLag            *int64                        `json:"scip_py_lag,omitempty"`
+	ScipProducer         *string                       `json:"scip_producer,omitempty"`
+	TierHealth           *[]CodeTierHealth             `json:"tier_health,omitempty"`
+	IndexedAt            *string                       `json:"indexed_at,omitempty"`
+	LastRefreshAt        *string                       `json:"last_refresh_at,omitempty"`
+	Counts               *map[string]int64             `json:"counts,omitempty"`
+	Readable             *bool                         `json:"readable,omitempty"`
+	JoinPolicy           *string                       `json:"join_policy,omitempty"`
+	Classification       *string                       `json:"classification,omitempty"`
+	MyStatus             *string                       `json:"my_status,omitempty"`
+	MyRole               *string                       `json:"my_role,omitempty"`
+	Groups               *[]string                     `json:"groups,omitempty"`
+	Source               *string                       `json:"source,omitempty"`
+	Stage                *string                       `json:"stage,omitempty"`
+	StageDetail          *string                       `json:"stage_detail,omitempty"`
+	Indexer              *string                       `json:"indexer,omitempty"`
+	ChunksTotal          *int64                        `json:"chunks_total,omitempty"`
+	ChunksEmbedded       *int64                        `json:"chunks_embedded,omitempty"`
+	EmbeddingCoverage    *float64                      `json:"embedding_coverage,omitempty"`
+	Searchable           *bool                         `json:"searchable,omitempty"`
+	HasMaintainer        *bool                         `json:"has_maintainer,omitempty"`
+	UnreadableReason     *string                       `json:"unreadable_reason,omitempty"`
+	InheritsTrunkAccess  Optional[bool]                `json:"inherits_trunk_access,omitempty"`
+	Inheritance          *string                       `json:"inheritance,omitempty"`
+	InheritanceBlockedBy *string                       `json:"inheritance_blocked_by,omitempty"`
+	DocsNamespace        *string                       `json:"docs_namespace,omitempty"`
+	PrimaryNamespace     *string                       `json:"primary_namespace,omitempty"`
+	BoundTrackers        Optional[[]string]            `json:"bound_trackers,omitempty"`
+	Documents            Optional[CodeRepoDocuments]   `json:"documents,omitempty"`
+	PrDecisions          Optional[CodeRepoPrDecisions] `json:"pr_decisions,omitempty"`
+	MatchedVia           Optional[string]              `json:"matched_via,omitempty"`
+	CheckoutSlug         Optional[string]              `json:"checkout_slug,omitempty"`
 }
 
 // CodeReposInput is the request to code.repos.
@@ -7451,6 +7459,58 @@ type DelegationGrantOutput struct {
 	NsRoles     [][2]string        `json:"ns_roles"`
 }
 
+// DelegationListInput is the request to delegation.list.
+type DelegationListInput struct {
+	Org    string  `json:"org"`
+	Scope  *string `json:"scope,omitempty"`
+	Bot    *string `json:"bot,omitempty"`
+	Person *string `json:"person,omitempty"`
+	Limit  *int64  `json:"limit,omitempty"`
+	Cursor *string `json:"cursor,omitempty"`
+}
+
+// DelegationListOutput is the response from delegation.list.
+type DelegationListOutput struct {
+	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored      *bool              `json:"mirrored,omitempty"`
+	Degraded      *[]string          `json:"degraded,omitempty"`
+	Org           string             `json:"org"`
+	Scope         string             `json:"scope"`
+	Delegations   []DelegationRow    `json:"delegations"`
+	NextCursor    *string            `json:"next_cursor,omitempty"`
+	LastUseUnread *bool              `json:"last_use_unread,omitempty"`
+}
+
+// DelegationRevokeInput is the request to delegation.revoke.
+type DelegationRevokeInput struct {
+	Org       string `json:"org"`
+	ConsentID string `json:"consent_id"`
+}
+
+// DelegationRevokeOutput is the response from delegation.revoke.
+type DelegationRevokeOutput struct {
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	ConsentID        string             `json:"consent_id"`
+	Revoked          bool               `json:"revoked"`
+	EffectiveWithinS int64              `json:"effective_within_s"`
+}
+
+// DelegationRow is a model used by Loom operations.
+type DelegationRow struct {
+	ConsentID  string   `json:"consent_id"`
+	Bot        string   `json:"bot"`
+	Person     string   `json:"person"`
+	Namespaces []string `json:"namespaces"`
+	GrantedAt  string   `json:"granted_at"`
+	ExpiresAt  string   `json:"expires_at"`
+	LastUsedAt *string  `json:"last_used_at"`
+	Renewable  bool     `json:"renewable"`
+}
+
 // DemonstrationRow is a model used by Loom operations.
 type DemonstrationRow struct {
 	MemoryKey  string  `json:"memory_key"`
@@ -8258,9 +8318,23 @@ type EvidenceEdge struct {
 
 // ExampleResult is a model used by Loom operations.
 type ExampleResult struct {
-	Example int64   `json:"example"`
-	Outcome string  `json:"outcome"`
-	Reason  *string `json:"reason,omitempty"`
+	Example  int64           `json:"example"`
+	Outcome  string          `json:"outcome"`
+	Reason   *string         `json:"reason,omitempty"`
+	CardRank Optional[int64] `json:"card_rank,omitempty"`
+}
+
+// ExpectedCall is a model used by Loom operations.
+type ExpectedCall struct {
+	Op        string                      `json:"op"`
+	Arguments *map[string]json.RawMessage `json:"arguments,omitempty"`
+}
+
+// ExpectedProperty is a model used by Loom operations.
+type ExpectedProperty struct {
+	MinHits    *int64           `json:"min_hits,omitempty"`
+	FromSource *bool            `json:"from_source,omitempty"`
+	Contains   Optional[string] `json:"contains,omitempty"`
 }
 
 // ExperimentRecordInput is the request to experiment.record.
@@ -20536,9 +20610,10 @@ type Principal struct {
 
 // ProbeView is a model used by Loom operations.
 type ProbeView struct {
-	RanAt    string           `json:"ran_at"`
-	Failing  bool             `json:"failing"`
-	Examples *[]ExampleResult `json:"examples,omitempty"`
+	RanAt    string            `json:"ran_at"`
+	Failing  bool              `json:"failing"`
+	Examples *[]ExampleResult  `json:"examples,omitempty"`
+	HitAt1   Optional[float64] `json:"hit_at_1,omitempty"`
 }
 
 // ProcedureAddInput is the request to procedure.add.
