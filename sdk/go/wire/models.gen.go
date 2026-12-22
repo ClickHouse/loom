@@ -21444,6 +21444,7 @@ type RerankLeg struct {
 	Endpoint string           `json:"endpoint"`
 	State    string           `json:"state"`
 	Reason   Optional[string] `json:"reason,omitempty"`
+	Words    Optional[string] `json:"words,omitempty"`
 }
 
 // ResolutionActionWire is a model used by Loom operations.
@@ -22664,6 +22665,7 @@ type SearchInput struct {
 	Formats           *[]string          `json:"formats,omitempty"`
 	BlockTypes        *[]string          `json:"block_types,omitempty"`
 	BruteForce        *bool              `json:"brute_force,omitempty"`
+	Rerank            *string            `json:"rerank,omitempty"`
 	IncludePerItem    json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
@@ -25430,14 +25432,20 @@ type TrunkChange struct {
 
 // TryEntry is a model used by Loom operations.
 type TryEntry struct {
-	Kind        string             `json:"kind"`
-	Name        string             `json:"name"`
-	Status      Optional[string]   `json:"status,omitempty"`
-	Description Optional[string]   `json:"description,omitempty"`
-	UsageNotes  Optional[string]   `json:"usage_notes,omitempty"`
-	CodeRefs    Optional[[]string] `json:"code_refs,omitempty"`
-	Transitive  Optional[bool]     `json:"transitive,omitempty"`
-	Aliases     Optional[[]string] `json:"aliases,omitempty"`
+	Kind           string                          `json:"kind"`
+	Name           string                          `json:"name"`
+	Status         Optional[string]                `json:"status,omitempty"`
+	Description    Optional[string]                `json:"description,omitempty"`
+	UsageNotes     Optional[string]                `json:"usage_notes,omitempty"`
+	CodeRefs       Optional[[]string]              `json:"code_refs,omitempty"`
+	Transitive     Optional[bool]                  `json:"transitive,omitempty"`
+	Inverse        Optional[string]                `json:"inverse,omitempty"`
+	Direction      Optional[string]                `json:"direction,omitempty"`
+	AuthorityClass Optional[string]                `json:"authority_class,omitempty"`
+	FromTypes      Optional[[]string]              `json:"from_types,omitempty"`
+	ToTypes        Optional[[]string]              `json:"to_types,omitempty"`
+	Attributes     Optional[[]RelationAttributeIn] `json:"attributes,omitempty"`
+	Aliases        Optional[[]string]              `json:"aliases,omitempty"`
 }
 
 // TryPreview is a model used by Loom operations.

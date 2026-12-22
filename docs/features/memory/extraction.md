@@ -1081,7 +1081,9 @@ curl -sX POST http://localhost:7777/v1/extraction_policy.set \
   to 16 MiB of multi-byte text); the read grows with the number of orgs that
   hold a policy. A rule for every end user belongs in the org's policy, not in a policy
   per personal collection.
-- **Who.** Setting and clearing need `org_admin` of that org, and are audited.
+- **Who.** Setting and clearing need `org_admin` of that org, and are audited. Neither
+  is served over MCP: an org admin sets the rules on the Guardrails page, with
+  `loom guardrails rules` or over the API, never an agent from a chat.
   `extraction_policy.get` with scope `org` is answered to the org's admin, and with
   scope `namespace` also to an admin of that namespace (by a grant, a scoped token's
   entry or a claim that covers it), who reads the rules the namespace runs under in the

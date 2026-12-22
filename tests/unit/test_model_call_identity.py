@@ -286,7 +286,7 @@ def test_rerank_requests_carry_the_identity_to_the_gateway_only(directory, monke
     monkeypatch.setattr(settings, "rerank_endpoints_json", '{"gw": "https://rerank.example/v1"}')
     monkeypatch.setenv("COHERE_API_KEY", "key")
     request_as(AGENT)
-    candidates = [rerank_mod.RerankCandidate("k", AGENT_NS, "v", "fact", 1.0)]
+    candidates = [rerank_mod.RerankCandidate(k, AGENT_NS, "v", "fact", 1.0) for k in ("k1", "k2")]
     asyncio.run(
         rerank_mod.rerank(
             endpoint="gw", prompt_template="t", query="q", candidates=candidates, org="o"

@@ -244,6 +244,7 @@ export interface RerankLeg {
   endpoint: string;
   state: "applied" | "skipped";
   reason?: string | null;
+  words?: string | null;
 }
 
 export interface SourceCoverage {
@@ -19419,6 +19420,12 @@ export interface TryEntry {
   usage_notes?: string | null;
   code_refs?: string[] | null;
   transitive?: boolean | null;
+  inverse?: string | null;
+  direction?: string | null;
+  authority_class?: "" | "strong" | "lead" | null;
+  from_types?: string[] | null;
+  to_types?: string[] | null;
+  attributes?: RelationAttributeIn[] | null;
   aliases?: string[] | null;
 }
 
@@ -21939,6 +21946,7 @@ export interface SearchQueryInput {
   formats?: string[];
   block_types?: string[];
   brute_force?: boolean;
+  rerank?: string;
   include_per_item?: boolean | "own" | null;
 }
 
