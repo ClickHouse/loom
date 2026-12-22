@@ -13335,7 +13335,7 @@ in ClickHouse as before.
      mixed-version gate claims a turn on N, has N-1 answer its done commit `ok` with
      `contract` in `ignored_args`, and checks that N's next done commit stores it.
 
-606. **Who wrote a passage and how its writer knows it** (`326_provenance_columns.sql`;
+607. **Who wrote a passage and how its writer knows it** (`327_provenance_columns.sql`;
      `ifc.PROVENANCE_MIGRATION`): the migration adds `author_kind` to `loom.documents`,
      `loom.chunks`, `loom.knowledge_ingestions` and `loom.document_drafts`,
      `evidence_class` to `loom.documents`, `loom.document_drafts`, `loom.memory` and
@@ -13481,7 +13481,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   build writes with an evidence class store no author kind and no class; the base build
   reads both and writes over them, and this build reads that text with neither; once the
   base build stops, this build stores its writer's kind and the class, and the base
-  build, started again, reads that text (`provenance_waits_for_the_fleet`, rule 606;
+  build, started again, reads that text (`provenance_waits_for_the_fleet`, rule 607;
   skipped where the base build has the migration);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
