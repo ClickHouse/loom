@@ -359,8 +359,8 @@ class CodeRepoAddInput(BaseModel):
     )
     # `open`: any org member joins at once; `approval`: a maintainer approves each
     # request. A `restricted` repository is registered as `approval`, or `closed` when
-    # its name is taken back from a closed one, and so is a repository added by path,
-    # whatever is sent.
+    # its name is taken back from a closed restricted one, and so is a repository added
+    # by path, whatever is sent.
     join_policy: Literal["open", "approval"] = "open"
     # `standard` or `restricted` (a reader needs an approved grant and a token that
     # names the namespace). A name taken back from a soft-deleted restricted row stays
@@ -864,7 +864,7 @@ class CodeRepoAddOutput(BaseModel):
     branch: str
     # The join policy as registered (`approval` for a restricted repository and for a
     # path `code.repo.add` registers, `closed` for a branch of a closed one or a name
-    # taken back from a closed one).
+    # taken back from a closed restricted one).
     join_policy: str
     # The classification as registered: `standard` or `restricted`.
     classification: str

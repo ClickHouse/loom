@@ -2820,9 +2820,10 @@ The reasons, and what bounds the read:
   read a refusal.
 - **When sign-in is turned on.** The entry and its index stay, and its namespace is
   `approval` or stricter until an admin opens it: no member joins without an admin,
-  whatever the add asked for. Its path is no longer read: the ingest pass, a host's mirror round, a history read's clone, the
-  compiler tiers and `loom code init`, `reconcile` and `backfill` skip or refuse it with
-  a fixed sentence that holds no path (`local_paths.path_entry_skip`), and
+  whatever the add asked for. Its path is no longer read: the ingest pass, a host's
+  mirror round, a history read's clone, the compiler tiers and `loom code init`,
+  `reconcile` and `backfill` skip or refuse it with a fixed sentence that holds no path
+  (`local_paths.path_entry_skip`), and
   `code.repo.add_branch` on it answers `REMOTE_REFUSED` to an admin of the namespace,
   who is not the one who named the path. That op asks who calls before it asks the
   entry's rule: for a caller that is not the one user the settings alone answer, so
