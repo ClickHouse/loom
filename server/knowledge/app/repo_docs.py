@@ -16,7 +16,7 @@ import asyncio
 import dataclasses
 import logging
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from server.code.domain.index.repo_documents import KIND_TAG
 from server.core.background import gather_or_cancel
@@ -38,6 +38,8 @@ log = logging.getLogger("loom.repo_docs")
 
 
 if TYPE_CHECKING:
+    from collections.abc import Coroutine
+
     from server.knowledge.app.knowledge_search import CheckedSearch, SearchRequest, SearchScope
     from server.knowledge.app.source_access import ReadPlan
     from server.knowledge.app.source_list_proofs import ListProofs
@@ -342,10 +344,13 @@ async def _rewritten(request: RepoSearchRequest) -> RepoSearchRequest:
     resolved once for both searches, in the scope of the plan they run under, as a search
     that joins none resolves its own (`run_checked_search`): the merge orders their hits
     by fused score (`merge_hits`), so a repository hit ranked without the leg would fall
-    below the hits it lifted. The model call does not count against the repository's
-    deadline, and a wider page, which carries the leg its first page resolved, makes
-    none."""
+    below the hits it lifted. As there, the model call runs beside the query's embedding,
+    which both searches reuse, and an embedding that fails the search cancels it. Neither
+    counts against the repository's deadline, and a wider page, which carries the leg its
+    first page resolved, makes no model call."""
+    from server.embedding import get_embedder
     from server.knowledge.app import rewrite_leg
+    from server.knowledge.app.knowledge_search import embed_query
 
     if (
         request.extra is None
@@ -355,10 +360,15 @@ async def _rewritten(request: RepoSearchRequest) -> RepoSearchRequest:
         return request
     loop = asyncio.get_running_loop()
     started = loop.time()
-    rewrite = await rewrite_leg.resolve(request.base.input)
+    reads: tuple[Coroutine[Any, Any, Any], ...] = (
+        embed_query(get_embedder(), request.base.input.query),
+        rewrite_leg.resolve(request.base.input),
+    )
+    query_vec, rewrite = await gather_or_cancel(*reads)
+    vec = tuple(query_vec)
     return RepoSearchRequest(
-        dataclasses.replace(request.base, rewrite=rewrite),
-        dataclasses.replace(request.extra, rewrite=rewrite),
+        dataclasses.replace(request.base, query_vec=vec, rewrite=rewrite),
+        dataclasses.replace(request.extra, query_vec=vec, rewrite=rewrite),
         request.repo_namespace,
         request.extra_deadline + loop.time() - started,
     )

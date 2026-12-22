@@ -192,6 +192,19 @@ def test_a_ranking_of_one_leg_serves_no_recency_leg() -> None:
 
 
 @pytest.mark.parametrize("prefer", [["recent"], ["current", "authoritative"]])
+def test_a_search_that_reads_no_document_names_its_preferences_served_as_none(
+    prefer: list[str],
+) -> None:
+    """Fails when a search whose hits are served as text, which reads none of the dates
+    and grades a preference weighs, names its preferences served as asked, or gives a
+    reason other than the documents it does not read, `recent` in a ranking of one leg
+    included."""
+    (entry,) = hit_priors.unapplied(_input(prefer=prefer), [], documents=False)
+    assert (entry.requested, entry.served, entry.reason) == (prefer, [], "documents_unread")
+    assert hit_priors.unapplied(_input(), [], documents=False) == []
+
+
+@pytest.mark.parametrize("prefer", [["recent"], ["current", "authoritative"]])
 def test_no_hits_take_no_preference(prefer: list[str]) -> None:
     """Fails when a search that ranked nothing fails on its preferences."""
     assert _apply([], *prefer, lifecycles=LifecycleMap()) == []

@@ -166,7 +166,7 @@ class _SearchRenderer:
     clamp: RecentClamp | None = None
     # The rewrite leg as the search resolved it (`rewrite_leg.resolve`).
     rewrite: rewrite_leg.Rewrite = rewrite_leg.NOT_ASKED
-    # The preferences the search serves (`served_preferences`); () for none.
+    # The preferences the search serves; () for none.
     preferred: Sequence[str] = ()
     # The weights and k the search's legs fused by, which `prefer` `recent` weighs by too.
     fusion: Fusion = dataclasses.field(kw_only=True)
@@ -204,7 +204,7 @@ class _SearchRenderer:
             None if option == "include" else await lifecycle.read(self.input.org, all_hits, reach)
         )
         head = await self._head(all_hits, lmap)
-        if prefer := self._preferred:
+        if prefer := self.preferred:
             # Before the reranker, which orders the head they leave.
             hit_priors.apply_priors(
                 all_hits,
@@ -265,7 +265,7 @@ class _SearchRenderer:
                 *(self.clamp.applied if self.clamp is not None else ()),
                 *applied,
                 *_literal_applied(self.input),
-                *hit_priors.unapplied(self.input, self.preferred),
+                *hit_priors.unapplied(self.input, self.preferred, documents=self.document_fields),
                 *rewrite_leg.applied(self.rewrite, dropped=self.lexical.rewrite_dropped),
             ],
             dedupe_collapsed=hit_copies.folds(top),
@@ -329,12 +329,6 @@ class _SearchRenderer:
             top = hit_copies.serve_page(input, top)
         return top, position, no_created_at
 
-    @property
-    def _preferred(self) -> Sequence[str]:
-        """The preferences that reorder the hits (`preferred`): none in a render served
-        as text, which reads none of the documents they weigh."""
-        return self.preferred if self.document_fields else ()
-
     async def _head(
         self, hits: list[_SearchHit], lmap: lifecycle_domain.LifecycleMap | None
     ) -> _Head:
@@ -350,7 +344,7 @@ class _SearchRenderer:
         fold keeps the first copy."""
         input = self.input
         dedupe = input.dedupe and self.document_fields
-        prefer = set(self._preferred)
+        prefer = set(self.preferred)
         if not dedupe and not prefer and not by_creation(input):
             return _Head(None, lmap, {}, frozenset())
         ranked = dedupe and input.order != "recent"
@@ -714,7 +708,9 @@ class SearchRequest:
     # runs for itself, such as the glossary's, and for a search whose caller judges the
     # miss on its own answer (`KnowledgeSearchOutput.missed`).
     gaps: bool = True
-    # The query's vector, when a pass reuses its search's instead of embedding its own.
+    # The query's vector, when the request reuses one instead of embedding its own: its
+    # search's, for a pass, or the one a search shares with the repository search joined
+    # to it (`repo_docs.run_repo_search`).
     query_vec: tuple[float, ...] = ()
     # The rewrite leg resolved before the search runs, so it asks no model: an earlier
     # page's (`CheckedSearch.rewrite`), which a wider page reuses, or the one a search
@@ -1141,10 +1137,18 @@ async def run_checked_search(request: SearchRequest, plan: ReadPlan) -> CheckedS
         return await _run_search(request, plan)
 
 
+async def embed_query(embedder: Embedder, query: str) -> list[float]:
+    """The query's vector, bound as in memory search so a stalled provider releases the
+    request."""
+    from server.observability.otel import traced
+
+    with traced("embed.compute.query", model=embedder.model_name):
+        return await bounded_embed(embedder, query)
+
+
 async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     from server.knowledge.app.search_legs import read_fusion
     from server.knowledge.app.source_search_passes import SearchPasses
-    from server.observability.otel import traced
 
     input = request.input
     namespaces, skipped = list(request.namespaces), list(request.skipped)
@@ -1159,9 +1163,7 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     async def query_vector() -> list[float]:
         if recent or nothing or request.query_vec:
             return list(request.query_vec)
-        # Bound embedding as in memory search so a stalled provider releases the request.
-        with traced("embed.compute.query", model=embedder.model_name):
-            return await bounded_embed(embedder, input.query)
+        return await embed_query(embedder, input.query)
 
     async def rewritten() -> rewrite_leg.Rewrite:
         if request.rewrite is not None:
@@ -1178,12 +1180,18 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     query_vec, rewrite = await gather_or_cancel(*reads)
     # Read once: every pass of the search fuses by it, and its preferences weigh by it.
     fusion = read_fusion(input.lexical_weight)
-    # Decided once: the legs fetch rows for them and the render applies them. A source
-    # filter that selects nothing ranks no hit, over which every preference is served as
-    # asked: the answer names none served otherwise, as it names no rewrite.
-    preferred = (
-        list(input.prefer) if nothing else served_preferences(input, rewrite=bool(rewrite.vec))
-    )
+    # Decided once: the legs fetch rows for them, the render applies them and `applied`
+    # names the rest (`hit_priors.unapplied`). A source filter that selects nothing ranks
+    # no hit, over which every preference is served as asked: the answer names none
+    # served otherwise, as it names no rewrite. A search whose hits are served as text
+    # (`document_fields` off) serves none: they weigh documents it does not read.
+    preferred: list[str]
+    if nothing:
+        preferred = list(input.prefer)
+    elif request.document_fields:
+        preferred = served_preferences(input, rewrite=bool(rewrite.vec))
+    else:
+        preferred = []
     endpoint = "" if recent else _rerank_endpoint(input)
     pool = _rerank_pool(endpoint)
     dropped = _Dropped()
@@ -1198,7 +1206,7 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
         left_out=plan if plan.left_out_sources else None,
         after=request.after,
         literals=literals,
-        rewrite_vec=rewrite.vec,
+        rewrite_vec=list(rewrite.vec),
         fusion=fusion,
         preferred=preferred,
         source_homes=request.sources.homes if request.sources is not None else (),

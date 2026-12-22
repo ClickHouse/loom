@@ -48,13 +48,22 @@ def served(input: KnowledgeSearchInput, *, fused: bool) -> list[str]:
     return [p for p in input.prefer if fused or p != "recent"]
 
 
-def unapplied(input: KnowledgeSearchInput, preferred: Sequence[str]) -> list[Applied]:
+def unapplied(
+    input: KnowledgeSearchInput, preferred: Sequence[str], *, documents: bool = True
+) -> list[Applied]:
     """`prefer` as served otherwise than sent, `preferred` being what the search serves
     (`served`): none in an order by date, whose order no preference moves
-    (`order_recent`); without `recent` in a ranking of one leg (`unfused`)."""
+    (`order_recent`), or in a search that reads no document (`documents` off), whose
+    hits carry no date or grade to weigh (`documents_unread`); without `recent` in a
+    ranking of one leg (`unfused`)."""
     if list(preferred) == input.prefer:
         return []
-    reason = "order_recent" if input.order == "recent" else "unfused"
+    if input.order == "recent":
+        reason = "order_recent"
+    elif not documents:
+        reason = "documents_unread"
+    else:
+        reason = "unfused"
     return [Applied(field="prefer", requested=input.prefer, served=list(preferred), reason=reason)]
 
 

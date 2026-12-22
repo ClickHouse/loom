@@ -16,6 +16,7 @@ dropped, never stored, and the model call is the memory search's hypothetical-an
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from typing import NamedTuple
 
 from server.core.llm_free import reads_llm_free
@@ -35,17 +36,17 @@ class Rewrite(NamedTuple):
     """A request's rewrite leg as `resolve` found it."""
 
     # The query and the model's answer embedded together; empty when the leg does not run.
-    vec: list[float]
+    vec: Sequence[float]
     # The `applied` entry of a request served without the leg; None otherwise.
     applied: Applied | None
 
 
 # A request that does not ask for the leg.
-NOT_ASKED = Rewrite([], None)
+NOT_ASKED = Rewrite((), None)
 
 
-def _off(reason: str) -> Applied:
-    return Applied(field="rewrite", requested="on", served="off", reason=reason)
+def _off(reason: str | None = None, *, setting: str | None = None) -> Applied:
+    return Applied(field="rewrite", requested="on", served="off", setting=setting, reason=reason)
 
 
 def clamp(input: KnowledgeSearchInput) -> Applied | None:
@@ -54,11 +55,9 @@ def clamp(input: KnowledgeSearchInput) -> Applied | None:
     nothing ranks by a vector (`order_recent`, a lexical `search_mode`). None when the leg
     may run."""
     if not settings.search_rewrite_enabled:
-        return Applied(
-            field="rewrite", requested="on", served="off", setting="search_rewrite_enabled"
-        )
+        return _off(setting="search_rewrite_enabled")
     if reads_llm_free():
-        return Applied(field="rewrite", requested="on", served="off", setting="reads_llm_free")
+        return _off(setting="reads_llm_free")
     if input.order == "recent":
         return _off("order_recent")
     if input.search_mode == "lexical":
@@ -75,16 +74,16 @@ async def resolve(input: KnowledgeSearchInput) -> Rewrite:
     if input.rewrite != "on":
         return NOT_ASKED
     if (off := clamp(input)) is not None:
-        return Rewrite([], off)
+        return Rewrite((), off)
     answer = await hypothetical_answer(input.query, provider="knowledge", effect=REWRITE_DROPPED)
     if not answer:
-        return Rewrite([], _off("no_answer"))
+        return Rewrite((), _off("no_answer"))
     try:
         return Rewrite(await bounded_embed(get_embedder(), f"{input.query}\n{answer}"), None)
     except Exception as e:  # noqa: BLE001 — an additive leg: the search runs without it
         degradations.partial("knowledge", REWRITE_DROPPED, e)
         log.warning("rewrite leg not embedded: %s", type(e).__name__)
-        return Rewrite([], _off("embed_failed"))
+        return Rewrite((), _off("embed_failed"))
 
 
 def applied(rewrite: Rewrite, *, dropped: bool) -> list[Applied]:

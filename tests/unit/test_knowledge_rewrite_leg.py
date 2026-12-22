@@ -64,7 +64,7 @@ async def test_a_rewrite_ranks_by_the_query_and_its_hypothetical_answer(
     model, embedded = world
     assert await rewrite_leg.resolve(_input(rewrite="on")) == ([0.5, 0.5], None)
     assert embedded == [f"how do deploys roll back\n{model.answer}"]
-    assert await rewrite_leg.resolve(_input()) == ([], None)
+    assert await rewrite_leg.resolve(_input()) == ((), None)
     assert model.calls == 1
 
 
@@ -82,7 +82,7 @@ async def test_a_search_with_no_vector_ranking_is_served_without_a_rewrite(
     nothing would rank by, or does not say why it served none."""
     model, _ = world
     vector, off = await rewrite_leg.resolve(_input(rewrite="on", **fields))
-    assert vector == [] and off is not None
+    assert vector == () and off is not None
     assert (off.field, off.requested, off.served, off.setting, off.reason) == (
         "rewrite",
         "on",
@@ -101,7 +101,7 @@ async def test_the_setting_off_serves_no_rewrite_and_names_itself(
     model, _ = world
     monkeypatch.setattr(settings, "search_rewrite_enabled", False)
     vector, off = await rewrite_leg.resolve(_input(rewrite="on"))
-    assert vector == [] and off is not None
+    assert vector == () and off is not None
     assert (off.served, off.setting, off.reason) == ("off", "search_rewrite_enabled", None)
     assert model.calls == 0
 
@@ -113,7 +113,7 @@ async def test_a_read_that_may_call_no_model_serves_no_rewrite(
     model, _ = world
     monkeypatch.setattr(rewrite_leg, "reads_llm_free", lambda: True)
     vector, off = await rewrite_leg.resolve(_input(rewrite="on"))
-    assert vector == [] and off is not None and off.setting == "reads_llm_free"
+    assert vector == () and off is not None and off.setting == "reads_llm_free"
     assert model.calls == 0
 
 
@@ -128,7 +128,7 @@ async def test_a_model_that_fails_or_outlasts_its_bound_serves_the_search_withou
     with degradations.scoped(), caplog.at_level(logging.WARNING):
         vector, off = await rewrite_leg.resolve(_input(rewrite="on"))
         noted = degradations.current()
-    assert vector == [] and off is not None and off.reason == "no_answer"
+    assert vector == () and off is not None and off.reason == "no_answer"
     assert any("knowledge: rewrite_dropped" in note for note in noted)
     assert "knowledge: hypothetical answer failed" in caplog.text
     assert embedded == []
@@ -147,7 +147,7 @@ async def test_an_answer_that_cannot_be_embedded_serves_the_search_without_it(
     with degradations.scoped():
         vector, off = await rewrite_leg.resolve(_input(rewrite="on"))
         noted = degradations.current()
-    assert vector == [] and off is not None and off.reason == "embed_failed"
+    assert vector == () and off is not None and off.reason == "embed_failed"
     assert any("knowledge: rewrite_dropped" in note for note in noted)
 
 

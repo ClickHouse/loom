@@ -47,6 +47,34 @@ async def test_prefer_current_ranks_a_live_document_over_the_one_it_replaces(
     assert len(asked) == 2
 
 
+async def test_a_search_served_as_text_applies_no_preference(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A search whose caller serves its hits as text reads none of their documents.
+    Fails when a preference reorders its hits or reads the replaces links for them, or
+    its answer does not name the preference served as none."""
+    asked: list[list[tuple[str, str]]] = []
+
+    async def replaces_naming(org: str, docs: list[tuple[str, str]]) -> list[Any]:
+        asked.append(sorted(docs))
+        return [_link(("team", "docs/new.md"), ("team", "docs/old.md"), version=1)]
+
+    monkeypatch.setattr(links_read, "replaces_naming", replaces_naming)
+    out = await _search(
+        monkeypatch,
+        ROWS,
+        CHUNKS,
+        lifecycles=LifecycleMap(),
+        prefer=["current"],
+        document_fields=False,
+    )
+    assert [h.source_uri for h in out.results] == ["docs/old.md", "docs/new.md"]
+    assert asked == []
+    assert [a.model_dump(exclude_none=True) for a in out.applied] == [
+        {"field": "prefer", "requested": ["current"], "served": [], "reason": "documents_unread"}
+    ]
+
+
 async def test_a_rewrite_the_deployment_turned_off_is_named_in_applied(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

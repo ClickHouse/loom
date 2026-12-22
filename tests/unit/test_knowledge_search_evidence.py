@@ -78,13 +78,15 @@ async def _search(
     sources: dict[tuple[str, str], str] | None = None,
     resolved_rewrite: Any = None,
     selected: Any = None,
+    document_fields: bool = True,
     **fields: Any,
 ) -> KnowledgeSearchOutput:
     """`knowledge.search` over `chunks` as the legs ranked them, with `rows` as the live
     documents, `lifecycles` as the lifecycle read and `reranker` as the deployment's;
     `resolved_rewrite` is the rewrite leg an earlier page resolved
-    (`SearchRequest.rewrite`) and `selected` the sources a source filter selected
-    (`SearchRequest.sources`)."""
+    (`SearchRequest.rewrite`), `selected` the sources a source filter selected
+    (`SearchRequest.sources`) and `document_fields` off a search whose hits are served
+    as text (`SearchRequest.document_fields`)."""
     embedder = SimpleNamespace(model_name="fake", embed=AsyncMock(return_value=[1.0]))
     monkeypatch.setattr(app, "get_embedder", lambda: embedder)
     monkeypatch.setattr(app, "_rerank_endpoint", lambda _input: reranker)
@@ -111,6 +113,7 @@ async def _search(
         KnowledgeSearchInput(org=ORG, namespace="team", top_k=20, **({"query": "lamp"} | fields)),
         ("team",),
         (),
+        document_fields=document_fields,
         rewrite=resolved_rewrite,
         sources=selected,
     )
