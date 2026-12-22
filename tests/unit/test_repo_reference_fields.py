@@ -151,11 +151,11 @@ KEPT = [
     # refuses only before an `@`.
     "https:///srv/git/api.git",
 ]
-# The names a field that takes a repository reference goes by; one ending in `_repo` too.
+# The names a field that takes a repository reference goes by; one ending in `_repo` too,
+# and a list one ending in `_repos` (`RunActiveInput.my_repos` is a flag).
 _NAMES = {
     "repo",
     "repos",
-    "code_repos",
     "repo_name",
     "document_repo",
     "repository",
@@ -229,12 +229,19 @@ def _models(annotation: Any) -> Iterator[type[BaseModel]]:
         yield annotation
 
 
+def _is_list(annotation: Any) -> bool:
+    """Whether an annotation is a list, alone or in a union."""
+    if get_origin(annotation) in (Union, UnionType):
+        return any(_is_list(arg) for arg in get_args(annotation))
+    return get_origin(annotation) is list
+
+
 def _reference_fields() -> dict[str, Any]:
     """`Model.field` to its annotation with its metadata, for every field of an op's
     input (nested models and list items included) whose name says it takes a
-    repository reference: one of `_NAMES`, or one ending in `_repo`. A field that takes
-    one under another name is not seen here. The metadata carries a scalar field's
-    validator, which the bare annotation has lost."""
+    repository reference: one of `_NAMES`, one ending in `_repo`, or a list one ending
+    in `_repos`. A field that takes one under another name is not seen here. The
+    metadata carries a scalar field's validator, which the bare annotation has lost."""
     seen: set[type[BaseModel]] = set()
     found: dict[str, Any] = {}
 
@@ -243,7 +250,11 @@ def _reference_fields() -> dict[str, Any]:
             return
         seen.add(model)
         for name, info in model.model_fields.items():
-            if name in _NAMES or name.endswith("_repo"):
+            if (
+                name in _NAMES
+                or name.endswith("_repo")
+                or (name.endswith("_repos") and _is_list(info.annotation))
+            ):
                 found[f"{model.__name__}.{name}"] = (
                     Annotated[info.annotation, *info.metadata] if info.metadata else info.annotation
                 )
