@@ -147,6 +147,7 @@ loom mint-token --service-account --subject sa:ci --org acme \
 | `jti`                                                  | The token's id: stamped on the audit and exposure ledgers as `token_id`, and the handle `loom revoke-token --jti` takes. Not a secret.                                                                                                        |
 | `parents`, `parent_subjects`, `parent_iats`, `creator` | Delegated tokens only: the ids, `sub`s and `iat`s of every ancestor token (`parents` also names a third-party MCP client's session), and the person whose live grants the token is rechecked against ([delegated tokens](#delegated-tokens)). |
 | `reads_as_creator`                                     | Boolean, absent means false: an explicitly minted personal-agent or assistant answer token names its creator for mirrored permission checks. Ordinary delegation never copies it.                                                             |
+| `reads_as_bot`                                         | Boolean, absent means false: an assistant answer token minted from a registered bot's own token reads mirrored documents through the bot's `reads_as` mappings, as that token does. Ordinary delegation never copies it.                      |
 | `exp`                                                  | Expiry, when minted with a TTL.                                                                                                                                                                                                               |
 | `iss`, `aud`, `iat`                                    | `LOOM_JWT_ISSUER` (`loom`), `LOOM_JWT_AUDIENCE` (`loom-platform`), issued-at.                                                                                                                                                                 |
 
@@ -1062,6 +1063,15 @@ A change of flags is a replace (`--replace`, `replace: true`), which ends the bo
 tokens, its delegation tokens included. A replace names every flag the bot keeps: one that
 leaves out a flag or attribute the bot carries is refused, naming each as its option is
 spelled, unless it sends `--clear-flags` (`clear_flags: true`) to drop them.
+
+A bot also carries identity labels (`--reads-as LABEL`, repeatable, at most 16;
+`reads_as` on the route): lower-case letters, digits, `.`, `_` or `-`, at most 64
+characters, each named once. A label grants nothing by itself. A namespace administrator
+maps it, on a mirrored source, to principals that source's lists name, and the bot's own
+token then reads that source's copies those principals may read
+([read mirrored documents](headless-bots.md#5-read-mirrored-documents)). The labels live
+on the bot's row, never in its token, and show in `loom bot list` and
+`/v1/admin/bots.list`; changing them is a replace like any flag's.
 
 ### Acting for a person: attribution or strict
 

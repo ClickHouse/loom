@@ -716,6 +716,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "retirement switches": lambda c: switched_in(  # type: ignore[arg-type]
         "acme", ["docs", "wiki"], limit=5, ch=c
     ),
+    # The registry rows a namespace erasure writes retired, on ClickHouse and in the
+    # ClickHouse leg under Postgres.
+    "retired mapped sources": lambda c: source_store.retire_mapped("acme", ["docs"], ch=c),  # type: ignore[arg-type]
+    "retired frozen sources": lambda c: source_store.retire_frozen("acme", ["docs"], ch=c),  # type: ignore[arg-type]
     "removal copy page": lambda c: source_governance.stored_addresses(
         "acme",
         "docs",
@@ -1095,6 +1099,7 @@ async def test_the_mirror_candidate_stream_keeps_the_condition_cache(
         discovery_sources={("acl-mirror", "s1"): "docs"},
         discovery_reader=None,
         check=admits_none,
+        discovery_keys=lambda: ["anyone"],
         failed=False,
         unread=False,
     )

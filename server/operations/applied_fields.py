@@ -120,7 +120,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # As the add; a server whose card holds no examples answers `card` too, so
     # `ignored_args` alone tells whether `examples` was applied. A server that sets the
     # contract answers it in `contract`. A server a release behind keeps a recording
-    # source's config and names `config` in `ignored_args`.
+    # source's config and names `config` in `ignored_args`. A server that stores a bot
+    # mapping echoes it in `reads_as`, `{}` included.
     "knowledge.source.update": {
         "repo": "",
         "config": "",
@@ -144,6 +145,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lag_bounds": "contract",
         "terms": "contract",
         "deletion_lag_action": "contract",
+        "reads_as": "reads_as",
     },
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`

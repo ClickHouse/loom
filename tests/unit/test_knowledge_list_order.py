@@ -224,6 +224,7 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> Any:
         unread=False,
         discovery_sources={(MIRRORS[ns], SIDS[ns]): ns for ns in MIRRORS},
         discovery_reader=None,
+        discovery_keys=lambda: ["anyone"],
         current=lambda _item: True,
     )
 
