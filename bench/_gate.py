@@ -310,7 +310,8 @@ def parse_calibration(spec: str) -> JudgeCalibration | None:
         )
     parts = [x.strip() for x in s.split(",")]
     if len(parts) != 4:
-        raise ValueError("--judge-calibration wants a JSON path or tpr,fpr,n_pos,n_neg")
+        # The value, not the flag: a run's file can hold the spec too (goal_records.py).
+        raise ValueError(f"{s!r} is neither a file nor tpr,fpr,n_pos,n_neg")
     return JudgeCalibration(float(parts[0]), float(parts[1]), int(parts[2]), int(parts[3]))
 
 

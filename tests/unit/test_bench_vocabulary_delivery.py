@@ -633,23 +633,37 @@ def test_the_drift_plan_scores_each_step_of_a_confirm_case() -> None:
 
 
 def test_usage_errors_exit_2(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
-    no_tpr = tmp_path / "calibration.json"
-    no_tpr.write_text('{"fpr": 0.1, "n_pos": 50, "n_neg": 50}', encoding="utf-8")
     for argv in (
         ["--base-url", "http://10.0.0.5:7777"],
         ["--repeats", "0", "--dry"],
         ["--agent"],
         ["--dry", "--gate-failure-limit", "1.5"],
-        # A calibration the paid arm's gate could not read: not a spec, a file without
-        # `tpr`, a directory.
-        ["--dry", "--judge-calibration", "nope"],
-        ["--dry", "--judge-calibration", str(no_tpr)],
-        ["--dry", "--judge-calibration", str(tmp_path)],
     ):
         with pytest.raises(SystemExit) as e:
             cli.main(argv)
         assert e.value.code == 2
-    assert "--judge-calibration: IsADirectoryError" in capsys.readouterr().err
+
+
+def test_a_calibration_the_gate_cannot_read_is_a_usage_error_naming_the_flag_once(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    no_tpr = tmp_path / "calibration.json"
+    no_tpr.write_text('{"fpr": 0.1, "n_pos": 50, "n_neg": 50}', encoding="utf-8")
+    for spec, why in (
+        ("0.9,0.1", "'0.9,0.1' is neither a file nor tpr,fpr,n_pos,n_neg"),
+        ("nope", "'nope' is neither a file nor tpr,fpr,n_pos,n_neg"),
+        ("0.9,x,50,50", "could not convert string to float: 'x'"),
+        (str(no_tpr), f"{no_tpr} has no 'tpr' field"),
+        (str(tmp_path), f"Is a directory: '{tmp_path}'"),
+    ):
+        with pytest.raises(SystemExit) as e:
+            cli.main(["--dry", "--judge-calibration", spec])
+        assert e.value.code == 2
+        said = capsys.readouterr().err.splitlines()[-1]
+        assert said.startswith("bench.vocabulary_delivery: error: --judge-calibration: ")
+        assert said.endswith(why)
+        # One flag name and no exception class in a usage message.
+        assert said.count("--judge-calibration") == 1 and "Error" not in said
 
 
 def test_the_paid_arm_plans_without_a_server(capsys: pytest.CaptureFixture[str]) -> None:
@@ -1112,6 +1126,8 @@ def test_the_paid_arm_reports_correctness_and_the_readers_tokens_per_arm(
     # The paired verdict, its interval and run health are part of the report.
     gate = summary["gate"]
     assert (gate["verdict"], gate["delta_pp"], gate["lb_pp"]) == ("pass", 100.0, 100.0)
+    # It sets the exit code, so its block prints without `--gate`.
+    assert lines[-1] == f"  VERDICT PASS — {gate['reason']}"
     assert gate["health_a"]["expected"] == gate["health_b"]["expected"] == asked
     # Fewer clusters than FEW_CLUSTERS: the pass stands because the sign-flip test confirms it.
     small = gate["small_sample"]
@@ -1216,6 +1232,36 @@ def test_a_paid_runs_exit_code_follows_its_paired_verdict(
     assert json.loads(out.read_text())["agent"]["gate"]["verdict"] == verdict
     said = capsys.readouterr().err
     assert (f"the paid arm's gate reads {verdict}" in said) == bool(code)
+
+
+@pytest.mark.parametrize(
+    ("min_delta", "verdict", "code", "few_clusters"),
+    [
+        # `on` gains 100 pp: short of 150 a fail, and at 100 an interval on the threshold.
+        ("150", "FAIL", 1, "sign-flip p="),
+        ("100", "UNRESOLVED", 3, "no pass or fail for a sign-flip test to confirm"),
+    ],
+)
+def test_a_paid_run_prints_the_verdict_it_exits_on_without_gate(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    min_delta: str,
+    verdict: str,
+    code: int,
+    few_clusters: str,
+) -> None:
+    FakeComplete.calls = 0
+    monkeypatch.setattr(agent, "ProviderComplete", FakeComplete)
+    monkeypatch.setattr(cli, "live", cli.dry)
+    out = tmp_path / "r.json"
+    argv = ["--agent", "--max-usd", "5", "--repeats", "1", "--gate-min-delta", min_delta]
+    assert cli.main([*argv, "--out", str(out)]) == code
+    gate = json.loads(out.read_text())["agent"]["gate"]
+    printed = capsys.readouterr().out.splitlines()
+    assert any(line.startswith("  accuracy A 0.00  B 100.00  delta +100.00 pp") for line in printed)
+    assert any(line.startswith("  few clusters (G=") and few_clusters in line for line in printed)
+    assert printed[-1] == f"  VERDICT {verdict} — {gate['reason']}"
 
 
 def test_the_paid_arm_does_not_start_after_a_free_gate_failed(
