@@ -46,10 +46,11 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
   the source's breaker stays closed. A check whose login the limit refuses runs on an
   idle connection of its process's pool for the same login, password and address, when
   the process holds one. That connection judges the role but not its login: a failing
-  item refuses as usual, a scheduled check keeps the login's last result and does not
-  renew the passing check, and an add or a rotate stores nothing and answers 503 with
-  `reason` `connections_in_use`. With no idle connection, the check does not run: an add,
-  a rotate, an approval or `live.source.check` answers 503 with `reason`
+  item refuses as usual, a scheduled check keeps the login's last passing result and
+  does not renew the passing check, or stores nothing when the login has no passing
+  result, and an add or a rotate stores nothing and answers 503 with `reason`
+  `connections_in_use`. With no idle connection, the check does not run: an add, a
+  rotate, an approval or `live.source.check` answers 503 with `reason`
   `connections_in_use` and stores nothing, and the scheduled check tries again on the
   worker's next pass.
 - Set `default_transaction_read_only` and `statement_timeout` on the role, on the role in

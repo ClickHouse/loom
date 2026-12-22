@@ -612,10 +612,11 @@ async def check(
 ) -> tuple[list[CheckResult], str, str]:
     """The Postgres checklist before the golden check, items 1 to 13: (results, the
     server's version, the objects' description as JSON). Items 3 to 13 share one
-    connection (`_session`). A borrowed connection judges items 4 to 13 and leaves the
-    login (3) without a result, which no new login proved. A login refused at the role's
-    connection limit, with no idle connection of this process's pool to borrow, or a
-    borrowed connection that fails, raises `ConnectionsInUse`: nothing was judged.
+    connection (`_session`). A borrowed connection judges items 4 to 13 and answers the
+    login (3) as not judged (`checks.LOGIN_UNJUDGED`): no new login ran. A login refused
+    at the role's connection limit, with no idle connection of this process's pool to
+    borrow, or a borrowed connection that fails, raises `ConnectionsInUse`: nothing was
+    judged.
     `principal` is unused: Postgres counts a role's statements, never a principal's."""
     results, address = await checklist.reach(c)
     if not address:
@@ -633,8 +634,12 @@ async def check(
     found, described = pgcheck.judge(
         catalog, login=c.login, objects=c.objects, max_execution_s=c.limits.max_execution_s
     )
-    login = [] if borrowed else [checks.result("login", True)]
-    return [*results, *login, *found], version, described
+    login = (
+        checks.result("login", False, detail=checks.LOGIN_UNJUDGED)
+        if borrowed
+        else checks.result("login", True)
+    )
+    return [*results, login, *found], version, described
 
 
 # ---- the spec and its golden check

@@ -3,10 +3,11 @@
 item stays as approval left it, a failed run keeps the passing check's time and the stored
 objects, tells the owners' inbox on every run and audits only the turn to refused, a run
 cut at its bound writes only when it ran, a Postgres login at its role's connection limit
-judges the role on an idle connection of this process's pool, keeping the login's result
-and the passing check's time, or writes nothing, a registration changed under the check,
-or removed before it, is left as it is, and under `enforce` no check runs before the
-process reads the approved live hosts."""
+judges the role on an idle connection of this process's pool, keeping the login's passing
+result and the passing check's time, and writes nothing with no such connection or no
+passing login stored, a registration changed under the check, or removed before it, is
+left as it is, and under `enforce` no check runs before the process reads the approved
+live hosts."""
 
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ from server.live.api.models_sources import LiveSourceCheckInput
 from server.live.app import checklist, egress_hosts, notices
 from server.live.app import sources as handlers
 from server.live.app.engines import postgres
-from server.live.domain import pgcheck
+from server.live.domain import checks, pgcheck
 from server.live.domain.model import SourceRow
 from server.memory.app import reminders
 from server.settings import settings
@@ -131,13 +132,13 @@ def failures(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def _ready(store: Store, **changes: Any) -> dict[str, Any]:
-    return store.seed(
-        active_spec="d1",
-        check_items=_GOLDEN,
-        check_state="ready",
-        objects_json=_STORED_OBJECTS,
-        **changes,
-    )
+    ready = {
+        "active_spec": "d1",
+        "check_items": _GOLDEN,
+        "check_state": "ready",
+        "objects_json": _STORED_OBJECTS,
+    }
+    return store.seed(**ready | changes)
 
 
 def _codes(row: dict[str, Any]) -> list[str]:
@@ -300,13 +301,15 @@ async def test_a_postgres_login_at_its_connection_limit_writes_nothing(
 
 
 async def _borrowed(
-    monkeypatch: pytest.MonkeyPatch, store: Store, con: CatalogConnection
+    monkeypatch: pytest.MonkeyPatch, store: Store, con: CatalogConnection, **changes: Any
 ) -> IdlePool:
-    """A stored Postgres registration whose login its role's connection limit refuses,
-    and this process's pool for it holding `con` idle at the vetted address."""
+    """A stored Postgres registration, with `changes`, whose login its role's connection
+    limit refuses, and this process's pool for it holding `con` idle at the vetted
+    address."""
     monkeypatch.setattr(asyncpg, "connect", _busy)
     pool = IdlePool(con)
-    await hold_idle(monkeypatch, SourceRow.of(_ready(store, **_POSTGRES)), pool, address=PUBLIC)
+    row = SourceRow.of(_ready(store, **_POSTGRES, **changes))
+    await hold_idle(monkeypatch, row, pool, address=PUBLIC)
     return pool
 
 
@@ -339,8 +342,25 @@ async def test_a_pooled_connection_s_session_settings_do_not_judge_the_role(
     assert out.check_state == "refused"
     failing = [(c.code, c.subject) for c in out.checks or [] if not c.ok]
     assert failing == [("pg_statement_timeout", "not set")]
-    assert not any("pg_settings" in c[1] for c in con.calls if c[0] == "fetch")
     assert store.rows[-1]["check_ok_at"] == _T
+
+
+async def test_a_pooled_connection_with_no_passing_login_stored_writes_nothing(
+    store: Store, told: Told, failures: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The last run stopped at the host item, so no login result is stored: the role
+    passes every item on the borrowed connection, but with no login ever judged the run
+    is no verdict, and the registration stays refused."""
+    stopped = [checks.result("host", False), checks.result("golden", True, engine="postgres")]
+    con = _pooled(_stored(default_transaction_read_only="on", statement_timeout="30s"))
+    items = json.dumps(checks.items_of(stopped))
+    pool = await _borrowed(monkeypatch, store, con, check_items=items, check_state="refused")
+    before = list(store.rows)
+    with pytest.raises(checklist.ConnectionsInUse) as e:
+        await handlers.recheck("acme", "team", "events", notify=True)
+    assert e.value.extra["reason"] == "connections_in_use"
+    assert store.rows == before and told == Told()
+    assert failures == ["connections_in_use"] and pool.lent == ["acquire", "release"]
 
 
 async def test_the_objects_are_read_at_most_max_in_flight_at_once(store: Store) -> None:

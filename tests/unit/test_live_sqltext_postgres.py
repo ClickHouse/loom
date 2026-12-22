@@ -61,6 +61,9 @@ def test_a_data_modifying_cte_starts_with_with_and_reaches_the_database() -> Non
         ("SET work_mem = '1GB'", "pg_leading_keyword", "SET"),
         ("", "pg_leading_keyword", "no keyword"),
         ("SELECT 1; SELECT 2", "multiple_statements", ""),
+        # A `--` comment ends at a lone `\r` too, as Postgres reads it.
+        ("--\rSET ROLE other /*\nSELECT */", "pg_leading_keyword", "SET"),
+        ("SELECT 1 --\r; SELECT 2", "multiple_statements", ""),
         ("SELECT * FROM t WHERE id = $1", "parameter", "$1"),
         ("SELECT 'open", "syntax", "an unterminated string"),
         ("SELECT $$open", "syntax", "an unterminated dollar quote"),

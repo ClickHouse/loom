@@ -201,6 +201,8 @@ _PG_PLAIN: Final = re.compile(
 # A dollar quote's delimiter: `$$`, or a tag of identifier characters but `$`.
 _PG_DOLLAR: Final = re.compile(r"\$(?:[A-Za-z_\u0080-\U0010ffff][A-Za-z0-9_\u0080-\U0010ffff]*)?\$")
 _PG_ENDS: Final = {q: re.compile(rf"[\\{q}]") for q in "'\""}
+# A `--` comment ends at either line break: Postgres reads `\r` alone as one.
+_PG_NEWLINE: Final = re.compile(r"[\n\r]")
 # The words a Postgres statement may start with: each form only reads.
 _PG_LEADING: Final[Mapping[str, Leading]] = {
     "SELECT": "select",
@@ -419,8 +421,8 @@ def _lex_postgres(text: str) -> tuple[Token, ...] | GuardRefusal:
             out.append(Token(kind, text[at:end], text[at:end], at))
             at = end
         elif text.startswith("--", at):
-            line_end = text.find("\n", at)
-            at = n if line_end < 0 else line_end + 1
+            line_end = _PG_NEWLINE.search(text, at)
+            at = n if line_end is None else line_end.end()
         elif text.startswith("/*", at):
             end = _comment_end(text, at)
             if end < 0:

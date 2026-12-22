@@ -151,7 +151,11 @@ async def test_a_check_passed_on_a_pooled_connection_stores_nothing(
 ) -> None:
     """The role passed every item on a connection a pool's login opened, and no new login
     proved the password: nothing is stored, as for a login the limit refused outright."""
-    faked.results = [checks.result("host", True), checks.result("tls", True)]
+    faked.results = [
+        checks.result("host", True),
+        checks.result("tls", True),
+        checks.result("login", False, detail=checks.LOGIN_UNJUDGED),
+    ]
     e = await _refusal(handlers.handle_add(LiveSourceAddInput(**_FIRST)))
     assert isinstance(e, BackendUnavailableError) and e.extra["reason"] == "connections_in_use"
     assert store.rows == []

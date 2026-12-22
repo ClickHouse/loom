@@ -60,6 +60,9 @@ LOGIN_FAILED: Final = "The login failed."
 # The login's refusal when no connection was tried: no root opens the stored credential.
 CREDENTIAL_UNOPENED: Final = "The stored credential cannot be opened."
 CERTIFICATE_INVALID: Final = "The server's certificate is not valid for the host."
+# The login's result when no new login ran: the run borrowed a connection that another
+# login opened. It fails, so a path that kept it would refuse; `judged` takes it out.
+LOGIN_UNJUDGED: Final = "No new login was tried."
 
 # A fix statement's placeholders, filled from the login and the item's subject.
 _LOGIN = "<login>"
@@ -325,13 +328,13 @@ def merge_items(
     return sorted([*kept, *items_of(new, login=login)], key=lambda d: d["item"])
 
 
-def login_unjudged(results: Sequence[CheckResult]) -> bool:
-    """Whether a run reached the target but judged no login: it ran on a connection that
-    another login opened (a Postgres check refused at the role's connection limit runs on
-    a pooled one), which proves nothing of a new login."""
-    return any(r.code == "tls" and r.ok for r in results) and all(
-        r.code != "login" for r in results
-    )
+def judged(results: Sequence[CheckResult]) -> tuple[list[CheckResult], bool]:
+    """(`results` without a login result of `LOGIN_UNJUDGED`, whether they held one). A
+    run on a connection that another login opened (a Postgres check refused at the role's
+    connection limit runs on a pooled one) proves nothing of a new login, and says so with
+    that result, which is never stored or answered."""
+    kept = [r for r in results if not (r.code == "login" and r.detail == LOGIN_UNJUDGED)]
+    return kept, len(kept) < len(results)
 
 
 def registration_state(results: Sequence[CheckResult], *, spec_ready: bool) -> CheckState:

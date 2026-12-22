@@ -283,11 +283,11 @@ async def _checked(
 ) -> tuple[list[CheckResult], str, str]:
     """The adapter's checklist on `candidate` within `CHECKLIST_S`: (results, the target's
     version, the objects' description). A failing check or a run past the bound refuses,
-    with nothing stored, and a passing run that judged no login, on a pooled connection,
-    answers `ConnectionsInUse`."""
+    with nothing stored, and a passing run that judged no login, on a pooled connection
+    (`checks.judged`), answers `ConnectionsInUse`."""
     try:
         async with asyncio.timeout(CHECKLIST_S):
-            results, version, objects_json = await a.checklist(
+            found, version, objects_json = await a.checklist(
                 candidate, secret, principal=principal_of(current_auth())
             )
     except TimeoutError:
@@ -295,13 +295,14 @@ async def _checked(
             f"the checklist did not finish within {CHECKLIST_S:.0f} seconds; nothing was stored",
             reason="check_timeout",
         ) from None
+    results, unjudged = checks.judged(found)
     if any(not r.ok for r in results):
         raise ValidationError(
             checks.refusal_text(results),
             reason="checklist",
             checks=checks.items_of(results, login=candidate.login),
         )
-    if checks.login_unjudged(results):
+    if unjudged:
         # No new login proved the credential: nothing is stored on a pooled connection's word.
         raise checklist.ConnectionsInUse()
     return results, version, objects_json
@@ -641,8 +642,9 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
     login the target refused at the login's connection limit, with no idle connection of
     this process's pool to run on, writes nothing and refuses with `ConnectionsInUse`: a
     busy role is no verdict on the registration, and the next pass tries again. A run on
-    an idle pooled connection judges no login (`checks.login_unjudged`): the login keeps
-    its stored result and the passing check its time. With
+    an idle pooled connection judges no login (`checks.judged`): the login keeps its stored
+    result and the passing check its time, and with no passing login result stored the run
+    writes nothing and refuses as a busy one does. With
     `notify`, every run that reads refused tells the owners (`notices.notify_owner`): the
     inbox keeps one notice per registration and UTC day, and the audit row and the metric
     count the turn to refused once. Under `enforce` with the implicit listing on it refuses
@@ -681,13 +683,17 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
             await registrations.write_next(current, started, checked_at=now, actor=actor)
             metrics.record_live_check_failure(reason=ran)
             raise _not_judged(ran, current)
-        results, version, objects_json = ran
-        unjudged = checks.login_unjudged(results)
+        found, version, objects_json = ran
+        results, unjudged = checks.judged(found)
         kept = [
             r
             for r in checks.results_of(current.check_items, engine=current.engine)
             if r.code == "golden" or (unjudged and r.code == "login")
         ]
+        if unjudged and not any(r.code == "login" and r.ok for r in kept):
+            # No passing login is stored: a run that judged none would read ready without one.
+            metrics.record_live_check_failure(reason=_BUSY)
+            raise _not_judged(_BUSY, current)
         results = checks.merge(kept, results)
         ok = all(r.ok for r in results)
         row = await registrations.write_next(
