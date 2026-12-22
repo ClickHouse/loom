@@ -40,8 +40,8 @@ SNAPSHOT_COLUMNS: tuple[str, ...] = tuple(
     c
     for c in persisted_columns()
     # Capture provenance holds only for a write this deployment verified: a restored row
-    # is the restorer's import, of no captured origin, and answers no idempotency key. A
-    # label is the reads of the run that wrote the row, which the restorer did not make.
+    # is the restorer's import, of no captured origin, and answers no idempotency key. The
+    # payload has no label field: a row that carries one is refused (`snapshot_fields`).
     if c
     not in (
         "org",
@@ -65,7 +65,10 @@ _SELECTED_AS = {
     # as the repository projection does (`toString(value_json)`).
     "value_json": "toString(value_json) AS value_json",
 }
-SNAPSHOT_SELECT = ",\n            ".join(_SELECTED_AS.get(c, c) for c in SNAPSHOT_COLUMNS)
+# The label columns too, which `snapshot_fields` reads to refuse a labelled row.
+SNAPSHOT_SELECT = ",\n            ".join(
+    _SELECTED_AS.get(c, c) for c in (*SNAPSHOT_COLUMNS, *label_scope.HEAD_COLUMNS)
+)
 # Columns a restore sets itself; the rest are the source row's.
 RESTORE_IDENTITY_OVERRIDES: frozenset[str] = frozenset(
     {
@@ -122,7 +125,15 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> list[dict[str,
 def snapshot_fields(r: Mapping[str, Any], keep: Container[str]) -> dict[str, Any]:
     """One loom.memory row (as `read_namespace` returns it) as payload fields: the
     columns in `keep` (the payload model's fields), None dropped, each coerced to
-    its payload type."""
+    its payload type. A row that carries a label or a removal, which the payload cannot
+    hold, refuses the snapshot: restored without it, the row would read wider."""
+    if label_scope.carried(r) != label_scope.head_defaults():
+        raise PreconditionFailedError(
+            "The namespace holds a memory with a label or a removal, which a snapshot from "
+            "this release does not carry; nothing was exported. Take the snapshot on a "
+            "later release.",
+            reason="labels_not_in_release",
+        )
     data: dict[str, Any] = {"memory_id": str(r["memory_id"])}
     for c in SNAPSHOT_COLUMNS:
         if c not in keep:

@@ -138,8 +138,8 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, removed_namespace, incarnation, rule)
 SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
--- Each erased namespace's incarnation: the erasure's request time in nanoseconds, 0 for a
--- namespace never erased. A label entry names the incarnation it was written under, so an
+-- Each erased namespace's incarnation: the second its erasure was recorded times 10^9, 0
+-- for a namespace never erased. A label entry names the incarnation it was written under, so an
 -- entry of an earlier one is held by no reader.
 CREATE TABLE IF NOT EXISTS loom.namespace_incarnations
 (

@@ -4,17 +4,21 @@ label yet; these rows stand for one a later build wrote."""
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any
 
+import pytest
+
 from server.core import label_scope
+from server.core.errors import PreconditionFailedError
 from server.knowledge.app import reports as reports_app
 from server.knowledge.domain import reports as report_rules
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from server.memory import store as mr
-from server.memory.app import snapshot_rows
+from server.memory.app import pg_delivery, snapshot_rows
 from server.memory.store import pg_memory, record_rewrites, records, session_briefs
 from server.memory.store.rows import memory_head_state
 from tests.unit.memory_rows import memory_head
@@ -49,15 +53,101 @@ def test_a_first_version_takes_the_defaults() -> None:
     assert _labels(row) == label_scope.head_defaults()
 
 
-def test_an_embedding_takes_its_memory_rows_dependent_columns() -> None:
-    head = memory_head(org="o", namespace="n", memory_key="k", value="v", **LABEL)
-    assert _labels(head, label_scope.DEPENDENT_COLUMNS) == DEPENDENT
-    row = mr.build_embedding_row(**_labels(head, label_scope.DEPENDENT_COLUMNS))
-    assert {c: row[c] for c in DEPENDENT} == DEPENDENT
-    assert {c: mr.build_embedding_row()[c] for c in DEPENDENT} == {
-        "label_set_id": 0,
-        "reach_removed": [],
-    }
+def _dependent(row: Any) -> dict[str, Any]:
+    return {c: row[c] for c in DEPENDENT}
+
+
+def _version_row(**over: Any) -> dict[str, Any]:
+    head = memory_head(
+        org="o", namespace="n", memory_key="k", value="v", memory_type="semantic", **LABEL
+    )
+    return mr.build_memory_version_row(head, **over)
+
+
+@pytest.mark.parametrize("labelled", [True, False])
+def test_a_search_document_takes_its_memory_rows_dependent_columns(labelled: bool) -> None:
+    # memory.set's, a copy's and every revision a Postgres lane publishes.
+    row = _version_row(**({} if labelled else label_scope.head_defaults()))
+    want = DEPENDENT if labelled else label_scope.dependent_defaults()
+    document = mr.search_document_row(
+        row,
+        embedding_model="m",
+        embedding=[0.0, 1.0],
+        key_embedding=[0.0, 0.0],
+        key_text="",
+        excerpt="v",
+    )
+    assert _dependent(document) == want
+    assert _dependent(pg_delivery.search_document(row, None, "m")) == want
+
+
+async def test_a_bulk_entry_over_a_labelled_key_keeps_the_label_on_its_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.unit.test_bulk_rows_carry_labels import _build, _stored
+
+    state = await _build(
+        monkeypatch, _stored(**LABEL), {"memory_key": "k", "value": "Alice lives in Paris"}
+    )
+    (row,), (document,) = state.memory_rows, state.embedding_rows
+    assert _labels(row) == LABEL
+    assert _dependent(document) == DEPENDENT
+
+
+async def test_memory_set_over_a_labelled_key_keeps_the_label_on_its_dependents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app import set_chunks
+    from server.memory.app import write as write_app
+    from server.settings import settings
+    from tests.unit import test_memory_set_chunks as harness
+
+    head = memory_head(
+        org="test",
+        namespace="ops-alerts",
+        agent="sre",
+        memory_key=harness._KEY,
+        value="Paragraph 0: the replica kept up.",
+        memory_type="semantic",
+        **LABEL,
+    )
+
+    async def served(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    async def stored_head(*_a: Any, **_k: Any) -> Any:
+        return head
+
+    ch = harness._CH()
+    harness._wire_set(monkeypatch, ch, harness._BatchEmbedder())
+    monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 48, raising=False)
+    monkeypatch.setattr(set_chunks, "_head_still_embedded", served)
+    monkeypatch.setattr("server.memory.store.get_by_key", stored_head)
+    await write_app.handle_memory_set(harness._input(harness._NOTE_5KB))
+    (row,) = ch.rows_for("loom.memory")
+    assert _labels(row) == LABEL
+    (document,) = ch.rows_for("loom.memory_embeddings")
+    assert _dependent(document) == DEPENDENT
+    chunks = ch.rows_for("loom.memory_chunks")
+    assert chunks and all(_dependent(c) == DEPENDENT for c in chunks)
+
+
+async def test_set_chunks_of_a_new_key_take_the_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.app import set_chunks
+    from server.settings import settings
+    from tests.unit import test_memory_set_chunks as harness
+
+    async def served(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 48, raising=False)
+    monkeypatch.setattr(set_chunks, "_head_still_embedded", served)
+    ch = harness._CH()
+    await set_chunks.write_set_chunks(
+        harness._input(harness._NOTE_5KB), ch=ch, embedder=harness._BatchEmbedder()
+    )
+    chunks = ch.rows_for("loom.memory_chunks")
+    assert chunks and all(_dependent(c) == label_scope.dependent_defaults() for c in chunks)
 
 
 def test_a_postgres_head_keeps_the_label_and_a_row_without_one_reads_the_defaults() -> None:
@@ -71,11 +161,24 @@ def test_a_postgres_head_keeps_the_label_and_a_row_without_one_reads_the_default
     assert _labels(pg_memory.decode_row(encoded)) == label_scope.head_defaults()
 
 
-def test_the_label_is_outside_the_snapshot_and_the_head_state() -> None:
+def test_the_label_is_outside_the_head_state() -> None:
     labelled = memory_head(org="o", namespace="n", memory_key="k", value="v", **LABEL)
     plain = labelled.model_copy(update=label_scope.head_defaults())
     assert memory_head_state(labelled) == memory_head_state(plain)
+
+
+@pytest.mark.parametrize("column", list(label_scope.HEAD_COLUMNS))
+def test_a_snapshot_refuses_a_row_it_cannot_carry_the_label_of(column: str) -> None:
+    # The payload holds no label: a row restored without its removal would read wider.
     assert not set(label_scope.HEAD_COLUMNS) & set(snapshot_rows.SNAPSHOT_COLUMNS)
+    for c in label_scope.HEAD_COLUMNS:
+        assert c in snapshot_rows.SNAPSHOT_SELECT
+    plain = {**_version_row(**label_scope.head_defaults()), "memory_id": "m"}
+    keep = set(snapshot_rows.SNAPSHOT_COLUMNS)
+    assert snapshot_rows.snapshot_fields(plain, keep)["memory_id"] == "m"
+    with pytest.raises(PreconditionFailedError) as refused:
+        snapshot_rows.snapshot_fields({**plain, column: LABEL[column]}, keep)
+    assert refused.value.extra.get("reason") == "labels_not_in_release"
 
 
 # --- documents and chunks ------------------------------------------------------------
@@ -150,6 +253,50 @@ def test_a_record_close_and_restamp_copy_the_label() -> None:
         into, select = sql.split("SELECT", 1)
         for column in label_scope.HEAD_COLUMNS:
             assert column in into and column in select.split("FROM", 1)[0], column
+
+
+async def test_a_record_restamp_writes_its_field_rows_with_the_records_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg
+    from server.memory.app import records as record_app
+
+    rid = "00000000-0000-0000-0000-0000000000a1"
+    fields = [{"field_name": "outcome", "field_type": "string", "required": True}]
+    stored_row = {
+        "record_id": rid,
+        "status": "active",
+        "version": 2,
+        "record_json": json.dumps({"outcome": "Blue-green"}),
+        "valid_to": None,
+        "tombstoned_at": None,
+        **LABEL,
+    }
+    inserted: dict[str, list[dict[str, Any]]] = {}
+
+    async def schema(*_a: Any) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
+        return "sid", fields, {str(f["field_name"]): f for f in fields}
+
+    async def stored(*_a: Any, **_k: Any) -> Any:
+        held = record_rewrites.StoredRecord("active", 2, stored_row)
+        return {rid: held}, {rid}, {}
+
+    async def restamp(*args: Any, **_k: Any) -> set[str]:
+        return set(args[4])
+
+    class _Client:
+        async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+            inserted.setdefault(table, []).extend(rows)
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(record_app, "_active_schema", schema)
+    monkeypatch.setattr(record_rewrites, "stored", stored)
+    monkeypatch.setattr(record_rewrites, "restamp", restamp)
+    monkeypatch.setattr(record_app, "get_client", _Client)
+    change = record_app.RecordChange({"outcome": "Canary first"})
+    assert await record_app.restamp_records("o", "n", "decision", "k", {rid: change}) == 1
+    (field,) = inserted["loom.memory_record_fields"]
+    assert field["record_id"] == rid and _dependent(field) == DEPENDENT
 
 
 def test_a_brief_save_keeps_the_label_and_a_new_brief_has_none() -> None:

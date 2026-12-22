@@ -866,6 +866,8 @@ def search_document_row(
                 memory_row.get("content_sha256"),
             )
         ),
+        # The memory row's label set and removals, which a read of the document alone applies.
+        **label_scope.carried(memory_row, label_scope.DEPENDENT_COLUMNS),
     )
 
 

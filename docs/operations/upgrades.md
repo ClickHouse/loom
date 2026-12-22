@@ -838,17 +838,18 @@ replicas and run `loom secrets reseal`, which moves every value back under
 
 ## Derived namespace names and labels
 
-From this release a name of the form `<namespace>~derived` is reserved for a namespace's
-derived rows ([labels](../architecture/labels.md)): the gate refuses it as it refuses a
-mirror's name, and org-wide reads and exports leave it out. A new namespace's name never
-holds `~`, but an older namespace may. List such namespaces before upgrading and move
-what they hold to a namespace of another name; once the upgrade serves, no request
-reaches them:
+From this release a name that ends in `~derived` after at least one character is
+reserved for a namespace's derived rows ([labels](../architecture/labels.md)): the gate
+refuses it as it refuses a mirror's name, and org-wide reads and exports leave it out. A
+new namespace's name never holds `~`, but an older namespace may. List such namespaces
+before upgrading and move what they hold to a namespace of another name; once the upgrade
+serves, no request reaches them, and an erasure of the name before `~derived` erases them
+too:
 
 ```sql
 SELECT org, namespace
 FROM loom.namespaces FINAL
-WHERE match(namespace, '^[^~]+~derived$') AND active;
+WHERE match(namespace, '^.+~derived$') AND active;
 ```
 
 Migration 348 adds the label columns to the head and dependent tables and creates the

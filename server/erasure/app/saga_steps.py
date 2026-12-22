@@ -790,9 +790,10 @@ async def _step_delete_label_state_by_ns(org: str, namespace: _NS) -> int:
 
 async def _step_bump_incarnations_by_ns(org: str, namespace: _NS) -> int:
     """Each named namespace's new incarnation (`namespace_labels.bump_incarnation`): the
-    second the erasure was recorded, in nanoseconds, so a resumed or replayed run writes
-    the same one. A label entry of an earlier incarnation is then held by no reader. A
-    mirror or a shadow has none of its own. The namespaces written."""
+    second the erasure was recorded times 10^9, so a resumed or replayed run writes the
+    same one. A label entry of an earlier incarnation is then held by no reader. The ledger
+    records whole seconds, so two erasures of a name recorded in one second share an
+    incarnation. A mirror or a shadow has none of its own. The namespaces written."""
     named = [ns for ns in namespaces_of(namespace) if ns and not is_reserved_name(ns)]
     if named:
         incarnation = int(recorded().timestamp()) * 1_000_000_000

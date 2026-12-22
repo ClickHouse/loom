@@ -167,6 +167,9 @@ Then it writes from each build and reads from the other, and checks:
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
+- a memory and a document that carry a label set and a removal keep both through
+  a version write by N-1, which carries the columns, and then by N, whose builders
+  take them from the row they replace;
 - a request field only the newer build knows (`live_sources` on
   `knowledge.search`) is answered by a build that knows it and named in
   `ignored_args` by one that does not, and neither refuses the request;
@@ -918,6 +921,7 @@ class Scenario:
             self.run_completes_across(a, b)
             self.verdict_survives(a, b)
         self.unknown_column_survives(ids)
+        self.labels_survive_across(ids["N"])
         self.live_selection_across()
         self.glossary_across()
         self.search_rerank_across()
@@ -5636,6 +5640,56 @@ class Scenario:
         sql(self.ch_port, "ALTER TABLE loom.memory DROP COLUMN gate_probe")
         # A build names the column in its next version write until it reads its lists again.
         self.await_carry_acks()
+
+    def labels_survive_across(self, memory_id: str) -> None:
+        """A memory and a document labelled as a later build labels them keep their
+        label set and removal through a version write by each build in turn."""
+        uri = "gate://labelled"
+        self.call("N", "knowledge.add", {**self.ident, "source_uri": uri, "content": "Tide one."})
+        rows = {
+            "memory": ("loom.memory", "memory_key = {key:String}", {"key": "facts/N"}),
+            "document": ("loom.documents", "source_uri = {uri:String}", {"uri": uri}),
+        }
+        scope = {"org": self.org, "ns": self.ident["namespace"]}
+        where = "org = {org:String} AND namespace = {ns:String} AND "
+
+        def stored(table: str, key: str, params: dict[str, str]) -> tuple[int, bool]:
+            """The row's version, and whether it holds the label written below."""
+            version, labelled = sql(
+                self.ch_port,
+                "SELECT version, label_set_id = 7 AND reach_removed = ['mixed#1:closed'] "
+                f"FROM {table} FINAL WHERE {where}{key} FORMAT TSV",
+                {**scope, **params},
+            ).split("\t")
+            return int(version), labelled == "1"
+
+        written = {}
+        for what, (table, key, params) in rows.items():
+            sql(
+                self.ch_port,
+                f"INSERT INTO {table} SELECT * REPLACE "
+                "(7 AS label_set_id, ['mixed#1:closed'] AS reach_removed, version + 1 AS version) "
+                f"FROM {table} FINAL WHERE {where}{key}",
+                {**scope, **params},
+            )
+            written[what] = stored(table, key, params)[0]
+        for build in ("N-1", "N"):
+            try:
+                tags = {"org": self.org, "memory_id": memory_id, "tags": [f"by-{build}"]}
+                self.call(build, "memory.update_by_id", tags)
+                text = f"Tide two, as {build} stored it."
+                self.call(
+                    build, "knowledge.add", {**self.ident, "source_uri": uri, "content": text}
+                )
+            except AssertionError as e:
+                print(f"  {e}")
+            for what, (table, key, params) in rows.items():
+                version, labelled = stored(table, key, params)
+                self.check(
+                    version > written[what] and labelled,
+                    f"{build}'s version write of a labelled {what} keeps its label",
+                )
+                written[what] = version
 
     def await_carry_acks(self) -> None:
         """Every live `loom.carry_acks` row has loom.memory's current columns

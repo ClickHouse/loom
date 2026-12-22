@@ -11,8 +11,10 @@ that does not exist (`server/core/label_scope.py`, `server/auth/namespace_labels
 ## Derived namespaces
 
 A labelled row is stored in its target's derived shadow, `<namespace>~derived`
-(`naming.shadow_of`, `is_shadow`, `target_of` in `server/core/naming.py`). The name is
-reserved, as mirror (`acl-<24 hex>`) and code store (`crs-<24 hex>`) names are: no
+(`naming.shadow_of`, `is_shadow`, `target_of` in `server/core/naming.py`). Every name that
+ends in `~derived` after at least one character is reserved, so the shadow of an older name
+that holds a `~` is reserved too, as mirror (`acl-<24 hex>`) and code store
+(`crs-<24 hex>`) names are: no
 request, token, grant or registration may name one (`naming.RESERVED_REFUSED`), and the
 default namespace setting refuses one. The gate refuses a request that names one with
 that refusal before any grant is read, and an org-wide read or export leaves shadows out
@@ -56,13 +58,20 @@ columns it does not name as they are stored.
 ### Every rewrite carries them
 
 A version row is written over the row it replaces, and every builder carries the four
-columns from that row: memory versions and revisions, embeddings from their memory row,
-documents (`STICKY_COLUMNS`), chunks from the document head they are cut from, set
-chunks, record closes and restamps, session briefs, report versions and working-memory
-blocks. A row with a new key takes the defaults. A build that knows the columns therefore
+columns from that row: memory versions and revisions; embeddings from their memory row,
+for `memory.set`, `memory.bulk_set` and a published revision alike
+(`rows.search_document_row`); documents (`STICKY_COLUMNS`); chunks from the document head
+they are cut from; set chunks from the memory row the write committed; record closes and
+restamps, with the restamped field rows; session briefs; report versions; and
+working-memory blocks, including the blocks the first boot under the Postgres authority
+copies. A row with a new key takes the defaults. A build that knows the columns therefore
 keeps a label a later build wrote through its own appends, replacements and deletes.
-The columns are left out of the memory snapshot and of the head-state hash, so the two
-read the same on builds with and without them.
+
+The memory snapshot carries no label. `namespace.snapshot` of a namespace that holds a
+memory with a label or a removal refuses with 409 `PRECONDITION_FAILED`
+(`reason: "labels_not_in_release"`) and exports nothing, so no restore writes such a row
+back without its label. The head-state hash leaves the columns out, so it reads the same
+on builds with and without them.
 
 ## Label state
 
@@ -77,13 +86,17 @@ read the same on builds with and without them.
 hold no content. All four are `ReplacingMergeTree(version)`; the
 [storage layout](storage-layout.md#the-clickhouse-tables) places them.
 
-`namespace_labels` keeps one value per org that holds every settings row and every
-incarnation row, cached as the grant cache keeps an org's groups (`grant_cache.org_value`
-under the kind `labels`). A settings write or an incarnation change moves that watermark,
-so every process reads the org's state again. A read that fails, or that meets
-`namespace_labels.ROWS_MAX` rows in either table, refuses the request with 503
-`label_state_unavailable` (`retry_after_s` 5): no request is served as if no namespace had
-a setting.
+`namespace_labels` keeps one value per org that holds every settings row, cached as the
+grant cache keeps an org's groups (`grant_cache.org_value` under the kind `labels`). A
+settings write moves that watermark, so every process reads the org's settings again; the
+gate reads only that value. An erasure adds an incarnation row for good, so that table
+grows with every name an org ever erased: `namespace_labels.facts` reads the incarnations
+of the names it is asked about by key, beside the cached settings, and no cache holds them.
+A read that fails, or an org with more than `namespace_labels.ROWS_MAX` settings rows,
+refuses the request with 503 `label_state_unavailable` (`retry_after_s` 5): no request is
+served as if no namespace had a setting. Both writes are quorum inserts
+(`ch.quorum_writes`), and both reads see every write acknowledged before them
+(`ch.sequential_reads`).
 
 ## A namespace with a default label
 
@@ -97,7 +110,8 @@ answered as missing everywhere:
   op gate checks no claim or grant, so it takes the label step alone
   (`gates.authorize`).
 - An org-wide read leaves it out of its namespaces (`context.every_namespace_scope`, and
-  the org scope with auth off).
+  the org scope with auth off), and `namespace.list_mine` leaves it out of the caller's
+  namespaces (`namespace_labels.hidden_names`).
 - A copy rule from it stands as restricted, before any grant is read
   (`copy_rule_standing`).
 
@@ -109,9 +123,11 @@ read, does not take the label step.
 A namespace erasure names each namespace's shadow beside it (`saga_steps.erased_scope`),
 so every namespace step and census count reaches the shadow's rows. Its first step,
 `namespace_incarnations.bump`, records each named namespace's new incarnation: the second
-the erasure was recorded, in nanoseconds, also the row's version, so a resumed run writes
-the same row and a replayed older erasure never takes a newer one back. A label entry of
-an earlier incarnation is then held by no reader, whatever later steps leave.
+the erasure was recorded times 10^9, also the row's version, so a resumed run writes the
+same row and a replayed older erasure never takes a newer one back. A label entry of an
+earlier incarnation is then held by no reader, whatever later steps leave. The erasure
+ledger records whole seconds, so two erasures of one name recorded in the same second
+share an incarnation: a label entry written between them is still held after the second.
 `label_state.delete` deletes the namespaces' label sets and removal entries and the named
 namespaces' label settings, so a later owner of the name inherits none;
 `pg_label_state.delete` deletes the Postgres twins. A user erasure deletes the label sets
@@ -125,7 +141,7 @@ label or a default label, every live build carries the columns and reads the set
 (`label_scope.LABEL_READER_MIGRATION`), so an older build answers a namespace with a
 default label as missing instead of serving it.
 
-`ops.capabilities` and `GET /v1/auth/whoami` answer `write_labels: "pending"`: this
+`ops.capabilities` and `GET /v1/whoami` answer `write_labels: "pending"`: this
 deployment labels no write yet.
 
 An op that is not read-only refuses an unknown `dry_run` or `preview_sha256` argument with

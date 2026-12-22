@@ -951,7 +951,7 @@ def test_under_postgres_the_memory_section_reads_the_authoritys_heads(monkeypatc
     assert "FROM loom.memory_current" in sql and "user_id = $2" in sql
     assert "row->>'tombstoned_at' IS NULL" in sql
     # No mirror, code store or derived shadow is exported.
-    assert "namespace !~ '^((acl|crs)-[0-9a-f]{24}|[^~]+~derived)$'" in sql
+    assert "namespace !~ '^((acl|crs)-[0-9a-f]{24}|.+~derived)$'" in sql
     assert args == (ORG, "u", 2, [PRIV], "col-", ["col-a"])
 
 

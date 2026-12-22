@@ -120,12 +120,14 @@ _STORE_FORM = "crs-[0-9a-f]{24}"
 _STORE_NAME = re.compile(_STORE_FORM)
 # A namespace's derived shadow, `<namespace>~derived`, holds the rows written from reads of
 # other namespaces, each served only to a reader of all of them (docs/architecture/labels.md).
-# It is internal as a mirror is; no namespace name holds `~`, so no name is taken from anyone.
+# It is internal as a mirror is. A new name never holds `~`, but an older one may, so every
+# name `shadow_of` returns is of the form, whatever its target holds. `.` matches a line
+# break in ClickHouse's `match` and in Postgres, and with DOTALL here.
 SHADOW_SUFFIX = "~derived"
-_SHADOW_FORM = "[^~]+~derived"
-_SHADOW_NAME = re.compile(_SHADOW_FORM)
+_SHADOW_FORM = ".+~derived"
+_SHADOW_NAME = re.compile(_SHADOW_FORM, re.DOTALL)
 _RESERVED_FORM = f"((acl|crs)-[0-9a-f]{{24}}|{_SHADOW_FORM})"
-_RESERVED_NAME = re.compile(_RESERVED_FORM)
+_RESERVED_NAME = re.compile(_RESERVED_FORM, re.DOTALL)
 STORE_REFUSED = "names of the form crs-<24 hex> are reserved for code stores"
 RESERVED_REFUSED = (
     "names of the form acl-<24 hex>, crs-<24 hex> and <namespace>~derived are reserved "

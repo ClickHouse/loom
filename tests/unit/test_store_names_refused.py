@@ -104,6 +104,7 @@ def test_the_reserved_form_is_exactly_the_three_forms() -> None:
         "acl-0123456789abcdef01234567-2",
         "team~derived2",
         "a~b~derived",
+        "~derived",
     ]
     for name in candidates:
         assert naming.is_reserved_name(name) == (

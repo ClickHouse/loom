@@ -17,7 +17,9 @@ from server.operations.base import Role
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH
 
 SHADOW = "team~derived"
-NOT_SHADOWS = ["team", "~derived", "a~b~derived", "team~derived2", "team-derived", "team~Derived"]
+NOT_SHADOWS = ["team", "~derived", "team~derived2", "team-derived", "team~Derived"]
+# Older names that a new one may not take: a `~` or a line break in the target.
+OLDER_TARGETS = ["a~b", "x~derived", "two\nlines"]
 
 
 def _platform_admin() -> AuthInfo:
@@ -43,6 +45,16 @@ def test_a_shadow_names_its_target() -> None:
     assert naming.target_of(SHADOW) == "team"
     assert naming.target_of("team") == "team"
     assert not any(naming.is_shadow(n) for n in NOT_SHADOWS)
+
+
+@pytest.mark.parametrize("target", OLDER_TARGETS)
+def test_the_shadow_of_an_older_name_is_reserved_too(target: str) -> None:
+    # An erasure of the target names this shadow: it is never an ordinary namespace.
+    shadow = naming.shadow_of(target)
+    assert naming.is_shadow(shadow) and naming.is_reserved_name(shadow)
+    assert naming.target_of(shadow) == target
+    form = naming.NOT_RESERVED_PG.split("'^", 1)[1].rsplit("$'", 1)[0]
+    assert re.fullmatch(form, shadow, re.DOTALL)
 
 
 def test_the_shadow_of_a_longest_name_is_still_one() -> None:
@@ -73,7 +85,7 @@ def test_the_postgres_term_holds_the_shadow_form() -> None:
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_the_sql_terms_leave_out_a_shadow() -> None:
-    names = [SHADOW, *NOT_SHADOWS]
+    names = [SHADOW, *(naming.shadow_of(t) for t in OLDER_TARGETS), *NOT_SHADOWS]
     sql = "SELECT namespace FROM (SELECT arrayJoin({names:Array(String)}) AS namespace) WHERE "
     kept = await LocalCH().query_all(sql + naming.not_reserved_sql(), {"names": names})
     assert sorted(r["namespace"] for r in kept) == sorted(NOT_SHADOWS)

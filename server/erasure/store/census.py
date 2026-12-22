@@ -1589,8 +1589,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.qa_fail_hours": ("tracker plane: failing tests and PR heads per CI hour; counts only."),
     "loom.qa_rollup_days": ("tracker plane: the roll-up worker's ledger per day; counts only."),
     "loom.namespace_incarnations": (
-        "a counter per erased namespace: the erasure's request time in nanoseconds; no "
-        "content. It outlives the erasure, so a label entry of an earlier incarnation is "
+        "a counter per erased namespace: the second its erasure was recorded times 10^9; "
+        "no content. It outlives the erasure, so a label entry of an earlier incarnation is "
         "held by no reader."
     ),
     "loom.namespace_label_settings": (

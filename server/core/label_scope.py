@@ -81,6 +81,11 @@ def dependent_defaults() -> dict[str, Any]:
     return {c: list(v) if isinstance(v, tuple) else v for c, v in DEPENDENT_COLUMNS.items()}
 
 
+def as_bigint(label_set_id: int) -> int:
+    """A `label_set_id` as a Postgres `bigint` holds it: the same 64 bits, signed."""
+    return label_set_id - (1 << 64) if label_set_id >= 1 << 63 else label_set_id
+
+
 def carried(
     row: Mapping[str, Any] | Any, columns: Mapping[str, Any] = HEAD_COLUMNS
 ) -> dict[str, Any]:
