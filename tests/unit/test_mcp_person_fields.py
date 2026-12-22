@@ -9,6 +9,7 @@ import pytest
 
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import mcp_call, mcp_op
+from tests.unit.test_hidden_op_says_why import _source_call
 
 ORG = "acme"
 NS = "team"
@@ -65,3 +66,23 @@ def test_a_never_save_pattern_wider_than_the_namespace_is_refused_over_mcp(scope
     assert "`loom guardrails never-save add" in shown["instead"]
     own = op.input_model(org=ORG, namespace=NS, pattern="card number", sweep=True)
     assert mcp_call._person_field_refusal(1, op, own, {}, "req-1") is None
+
+
+@pytest.mark.parametrize("loom_op", [False, True])
+@pytest.mark.parametrize("scope", ["org", "global"])
+def test_a_wider_never_save_pattern_reaches_no_handler_by_tool_name_or_loom_op(
+    monkeypatch: pytest.MonkeyPatch, loom_op: bool, scope: str
+) -> None:
+    """Fails when a `blacklist.add` for a whole org or deployment reaches its handler over
+    MCP, by its tool name or through `loom_op`, or when the namespace's own pattern stops
+    reaching it."""
+    wide = {"pattern": "card number", "scope": scope}
+
+    result, reached = _source_call(monkeypatch, "blacklist.add", wide, loom_op=loom_op)
+
+    assert reached == []
+    shown = result["structuredContent"]
+    assert (shown["code"], shown["fields"]) == ("OP_NOT_ON_MCP", ["scope"])
+    own = {"pattern": "card number"}
+    _, reached = _source_call(monkeypatch, "blacklist.add", own, loom_op=loom_op)
+    assert [r.scope for r in reached] == ["namespace"]

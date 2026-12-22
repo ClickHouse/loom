@@ -538,8 +538,9 @@ _INSTEAD: dict[str, str] = {
         "calls off or on",
         "the CLI's `loom call` with this operation",
     ),
-    "admin.users": operator_read(
-        "on the dashboard's Users page", "the CLI's `loom call` with this operation"
+    "admin.users": (
+        f"{OPERATOR_READ}, on the dashboard's Users page, or the CLI's `loom call` with this "
+        f"operation; to read who reaches one namespace, call grants.list. {_TELL_THE_USER}"
     ),
     "ops.projection_failures.list": operator_read(
         "on the dashboard's Health page, under Projection failures",
@@ -688,7 +689,8 @@ _PERSON_FIELD_INSTEAD = {
         "An org admin adds a never-save pattern for the whole org, and a platform admin one "
         "for the deployment: in the dashboard (Settings → Memory → Never save, with the "
         'scope Org or Global) or with `loom guardrails never-save add "<pattern>" '
-        "--namespace <ns> --scope org` (the SDK CLI). The same call without scope is served: "
+        "--namespace <ns> --scope org` or `--scope global` (the SDK CLI). The same call "
+        "without scope is served: "
         f"its pattern refuses the writes of this namespace that match it. {_NO_WORKAROUND}"
     ),
     "delete_documents": (

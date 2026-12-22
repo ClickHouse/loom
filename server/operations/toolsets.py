@@ -156,17 +156,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "org.get",
         "org.list",
         "org.update",
-        # An org's administration is an administrator's act, from the API, an SDK, the CLI
-        # or the dashboard, never an agent's: an op that changes how the org's people sign
-        # in, which token issuers or mail domains it trusts or who a person is, and a
-        # setting of the whole org (its default retention, its extraction rules, its
-        # model-call switch). The reads of what the org trusts are hidden with their
-        # writes: they answer its identity provider, its admin group and what a token must
-        # carry to be accepted, which no agent's step needs. An op that declares an org
-        # admin's role or above, and every op of the org, person and instance groups, is
-        # hidden or reviewed (tests/unit/test_mcp_org_admin_ops_hidden.py). A never-save
-        # pattern for a whole org or deployment is refused by its field (blacklist.add's
-        # person_fields).
+        # An org's administration is an administrator's act, never an agent's: each op
+        # below says what it changes or shows (tests/unit/test_mcp_org_admin_ops_hidden.py
+        # holds every such op hidden or reviewed).
         # Who administers the org.
         "org.admin.add",
         "org.admin.remove",

@@ -19,7 +19,6 @@ from server.operations.base import Operation, Role
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.toolsets import (
     _MCP_HIDDEN_OPS,
-    MCP_ASSISTANT_OPS,
     MCP_TOOLSETS,
     hidden_from_mcp,
     op_toolsets,
@@ -29,6 +28,7 @@ from server.transport import mcp_call, mcp_op
 from server.transport.http import build_router
 from server.transport.mcp_tools import listed_tool_names
 from tests.unit.nesting_transports import probe
+from tests.unit.test_mcp_credential_ops_hidden import _never_run, _on_mcp
 
 # The org's admins, its sign-in connection and SCIM token, its token issuers, its mail
 # domains, a person's email aliases, the org's default retention, extraction rules and
@@ -91,11 +91,7 @@ def undecided(ops: Iterable[Operation]) -> list[str]:
     """The counted ops that some MCP connection serves and `AGENT_CALLABLE` does not
     review. The assistant toolset serves its own reads whether hidden or not."""
     return sorted(
-        op.name
-        for op in ops
-        if counted(op)
-        and (not hidden_from_mcp(op.name, code_upload_tools=True) or op.name in MCP_ASSISTANT_OPS)
-        and op.name not in AGENT_CALLABLE
+        op.name for op in ops if counted(op) and _on_mcp(op) and op.name not in AGENT_CALLABLE
     )
 
 
@@ -181,10 +177,6 @@ class _ProbeInput(BaseModel):
 
 class _ProbeOutput(BaseModel):
     ok: bool = True
-
-
-async def _never_run(_inp: Any) -> Any:
-    raise AssertionError("the census runs no handler")
 
 
 @pytest.mark.parametrize("role", [Role.ORG_ADMIN, Role.PLATFORM_ADMIN])

@@ -658,7 +658,8 @@ pattern, and a call with `scope` `org` or `global` answers `OP_NOT_ON_MCP` namin
 field (`Operation.person_fields`): such a pattern refuses writes, and its sweep tombstones
 rows, in namespaces the session does not work in. `org.retention`, `org.model_calls` and
 `extraction_policy.get` stay callable: each reads one setting. The cost is that an org
-admin's agent neither shows nor changes these settings, and the admin uses the dashboard,
+admin's agent shows nothing of the org's sign-in connection, issuers, domains, accounts or
+projection failures and changes none of these settings, and the admin uses the dashboard,
 `loom call`, `loom guardrails` or the SDK. Every op that declares the `org_admin` or
 `platform_admin` role, and every op of the `org`, `person` and `instance` groups whatever
 role it declares, is hidden from MCP, or reviewed with why an agent calls it
