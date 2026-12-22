@@ -353,12 +353,14 @@ async def record_erasure_again(input: ErasureRequestInput, erasure_id: str, acto
     await governance_journal.record(_erasure_change(input, erasure_id, actor))
 
 
-def _receipt_change(run: _Run, completed_at: datetime) -> governance_journal.Change:
+def _receipt_change(
+    run: _Run, completed_at: datetime, census: dict[str, int] | None
+) -> governance_journal.Change:
     """The erasure's completion record, filed where its request's record is: what a replay
     after a restore that lost the ledger row needs beside that record, ids, times and
-    counts only. `residue` is None when a store went uncounted (`_census`)."""
-    input, row, verify = run.input, run.row, run.verify
-    counted = verify.get("verified_at") is not None
+    counts only. `residue` is None when `census` is, the census having left a store
+    uncounted."""
+    input, row = run.input, run.row
     namespace, filed_on = _filed(input)
     return governance_journal.evidence_change(
         "erasure.receipt",
@@ -373,7 +375,7 @@ def _receipt_change(run: _Run, completed_at: datetime) -> governance_journal.Cha
             "requested_at": iso_utc_ms(run.requested_at),
             "completed_at": iso_utc_ms(completed_at),
             "steps_completed": sorted(run.completed),
-            "residue": int(verify.get("count") or 0) if counted else None,
+            "residue": None if census is None else int(run.verify.get("count") or 0),
             "mirror_marked": bool(row.get("mirror_marked")),
         },
         actor=audit_actor(row),
@@ -869,7 +871,7 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     # Before the completed row, so every completed erasure has its record; a run that
     # stops in between writes the same record id again.
     try:
-        await governance_journal.record(_receipt_change(run, completed_at))
+        await governance_journal.record(_receipt_change(run, completed_at, census))
     except GovernanceOutboxUnavailable as e:
         return await _receipt_refused(run, e)
     reach = await _reach(run, census, completed_at)

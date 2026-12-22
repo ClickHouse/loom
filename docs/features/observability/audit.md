@@ -293,21 +293,28 @@ defaults to), each run of the checkpoint leg ends by handing the governance outb
 most 1,000 a run: the window's bounds as epoch seconds and its checkpoint row as sealed,
 the signed note and key id included
 ([evidence records](../../architecture/governance-journal.md#evidence-records)). The
-progress row keeps the start of the newest window handed (`journalled_through`). The
-first run after a store is configured walks from the oldest checkpoint, unsigned ones
-included, so the journal comes to hold every checkpoint and signature ClickHouse held
-before it.
+progress row keeps the start of the newest window handed and that record's id
+(`journalled_through`, `journalled_record`). The first run after a store is configured
+walks from the oldest checkpoint, unsigned ones included, so the journal comes to hold
+every checkpoint and signature ClickHouse held before it.
 
 The checkpoint row is inserted first and its record follows, in the same run even when
 sealing a later window failed: a pass that stops in between hands the record at the next
-run. An outbox that refuses leaves `journalled_through` where it was and is noted on the
-pass, and the window stays sealed and signed in ClickHouse. A record's id is derived from
-its window and `checkpoint_hash`, so a window handed again is the same record, and a
-window sealed again with other contents, after a restore, is another. Each run walks from
-no later than the first window it sealed, so a progress row restored ahead of the
-checkpoint table, whose windows past the table's end seal again, still has every window
-handed. With no store the field is cleared, so a store configured later walks from the
-oldest checkpoint again.
+run. An outbox that refuses leaves the progress where it was and is noted on the pass,
+and the window stays sealed and signed in ClickHouse. A record's id is derived from its
+window and a digest of its whole body, so a window handed again is the same record, and
+a window sealed again with any other contents, after a restore, is another, also when
+only its note or its receipts differ, which `checkpoint_hash` leaves out.
+
+A restore can bring back a progress row newer than the checkpoint table, and the windows
+past the table's end then seal again. So each run checks its progress against the table
+first: when the run sealed a window at or before the newest one handed, or the table no
+longer holds that window's checkpoint with the record id the progress names, the walk
+starts again from the oldest checkpoint, and every record handed again keeps its id. The
+check reads the table rather than trusting the run's own seals, since a run that sealed
+again and then could write neither the records nor its progress row leaves the progress
+where it was. With no store the fields are cleared, so a store configured later walks
+from the oldest checkpoint again.
 
 ### What a recount finds
 

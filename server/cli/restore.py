@@ -349,18 +349,40 @@ async def reconcile(
     if why:
         print(f"loom reconcile: refused: {why}", file=sys.stderr)
         return 2
+    store: Restored = "clickhouse" if restored == "clickhouse" else "postgres"
     try:
-        if restored == "postgres" and not await _originals(ch, apply=apply, steps=steps):
+        if store == "postgres" and not await _originals(ch, apply=apply, steps=steps):
             return 2
-        if apply and restored == "postgres":
+        if not apply:
+            return await _reconcile(
+                store, point, apply=False, live=live, ch=ch, steps=steps, tally=_Tally()
+            )
+        return await _applied(store, point, live=live, ch=ch, steps=steps)
+    finally:
+        _print_times(steps)
+
+
+async def _applied(
+    store: Restored, point: datetime, *, live: bool, ch: Any, steps: list[StepTime]
+) -> int:
+    """The applied run past its refusals, then its `restore.reconciled` record, written
+    however the run ended: after a step that failed, stopped the run or raised too, with
+    `completed` false, since the steps before it may have changed a store."""
+    tally = _Tally()
+    code = 1
+    try:
+        if store == "postgres":
             await _forget_leases(steps)
             await _copy_source_states(ch, steps)
             await _copy_source_registry(ch, steps)
             await _reassert_latch(ch, steps)
             await _rewind_link_cursors(steps)
-        return await _reconcile(restored, point, apply=apply, live=live, ch=ch, steps=steps)
+        code = await _reconcile(
+            store, point, apply=True, live=live, ch=ch, steps=steps, tally=tally
+        )
     finally:
-        _print_times(steps)
+        mark = await _restore_mark(store, point, tally, completed=code == 0)
+    return max(code, mark)
 
 
 async def _originals(ch: Any, *, apply: bool, steps: list[StepTime]) -> bool:
@@ -470,12 +492,18 @@ async def _rewind_link_cursors(steps: list[StepTime]) -> None:
 
 
 async def _reconcile(
-    restored: str, point: datetime, *, apply: bool, live: bool, ch: Any, steps: list[StepTime]
+    store: Restored,
+    point: datetime,
+    *,
+    apply: bool,
+    live: bool,
+    ch: Any,
+    steps: list[StepTime],
+    tally: _Tally,
 ) -> int:
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
     from server.memory.app import restore_reconcile
 
-    store: Restored = "clickhouse" if restored == "clickhouse" else "postgres"
     # Revisions and redactions from `margin()` before the point: one could draw its time
     # before the point and commit after it, and running either again changes nothing
     # else. Erasures from the point alone: every step of one ran before its completion,
@@ -483,6 +511,11 @@ async def _reconcile(
     # would delete what the user wrote after it.
     after = point - margin()
     erasures, still_open, redactions = await _listed(store, point, after, steps)
+    tally.listed = {
+        "erasures": len(erasures),
+        "open_erasures": len(still_open),
+        "redactions": len(redactions),
+    }
     if store == "clickhouse":
         await _print_republication(after)
     if not apply:
@@ -525,8 +558,9 @@ async def _reconcile(
     # Before the erasures: a replay runs beside the legal holds the restored store holds.
     if not await _legal_holds(ch, store, apply=True, steps=steps):
         return 1
-    unfinished = await _erasures(ch, store, point, erasures, still_open, steps)
-    failed = unfinished + await _index_reset(steps)
+    # Counted as they go, so the restore's record has them however the run ends.
+    unfinished = tally.failed = await _erasures(ch, store, point, erasures, still_open, steps)
+    tally.failed += await _index_reset(steps)
     if store == "clickhouse":
         # After the erasures: a row republished before one ran would be deleted with it.
         await _republish(after, ch, steps, held=not unfinished)
@@ -536,9 +570,10 @@ async def _reconcile(
         for entry in redactions:
             state = await _run_entry(restore_reconcile.replay_redaction(entry, store))
             print(f"  redaction {entry['memory_id']} v{entry['version']}: {state}")
-            failed += state == "failed"
+            tally.failed += state == "failed"
     if store == "clickhouse":
         await _reopen_org_deletions(point, steps)
+    failed = tally.failed
     if failed:
         print(
             f"loom reconcile: {failed} of the erasures, redactions and the index reset did "
@@ -549,28 +584,31 @@ async def _reconcile(
     shared = 0 if failed else await _shared_heads(ch, store, live=live, steps=steps)
     offloads = 0 if failed else await _context_offloads(ch, store, live=live, steps=steps)
     conversations = await _conversations(ch, store, after, failed=failed, live=live, steps=steps)
-    # Whether or not an erasure failed: the org index alone decides which jobs stay.
-    transfers = await _transfers(ch, store, apply=True, live=live, steps=steps)
-    listed = {
-        "erasures": len(erasures),
-        "open_erasures": len(still_open),
-        "redactions": len(redactions),
-    }
-    codes = (shared, offloads, conversations, transfers)
-    # Last, so the record says how the run ended, whether or not a step failed.
-    mark = await _restore_mark(store, point, listed, failed=failed, completed=not any(codes))
-    return max(*codes, mark)
+    # Last, whether or not an erasure failed: the org index alone decides which jobs stay.
+    return max(
+        shared,
+        offloads,
+        conversations,
+        await _transfers(ch, store, apply=True, live=live, steps=steps),
+    )
 
 
-async def _restore_mark(
-    store: Restored, point: datetime, listed: dict[str, int], *, failed: int, completed: bool
-) -> int:
+@dataclass(slots=True)
+class _Tally:
+    """What an applied run's `restore.reconciled` record counts, filled in as its steps
+    run: the erasures it listed to run again, the open ones it left to the recovery worker
+    and the redactions (None until it lists them), and how many of those and the index
+    reset did not complete."""
+
+    listed: dict[str, int] | None = None
+    failed: int = 0
+
+
+async def _restore_mark(store: Restored, point: datetime, tally: _Tally, *, completed: bool) -> int:
     """The applied run's `restore.reconciled` governance record, ids and counts only: the
-    store restored and its point, the erasures it listed to run again, the open ones it
-    left to the recovery worker and the redactions, how many of those and the index reset
-    did not complete, and whether every step did. The journal then shows the restore
-    before the checkpoints the audit verifier seals again after the point. 0, or 1 with
-    the refusal printed."""
+    store restored and its point, the run's `tally`, and whether every step completed.
+    The journal then shows the restore before the checkpoints the audit verifier seals
+    again after the point. 0, or 1 with the refusal printed."""
     from server.core import governance_journal
     from server.core.datetimes import iso_utc_ms
     from server.core.errors import GovernanceOutboxUnavailable
@@ -584,8 +622,8 @@ async def _restore_mark(
         body={
             "run_id": run_id,
             "points": [[store, iso_utc_ms(point)]],
-            "listed": listed,
-            "failed": failed,
+            "listed": tally.listed,
+            "failed": tally.failed,
             "completed": completed,
         },
         actor=REPLAY_ACTOR,

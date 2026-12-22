@@ -9,6 +9,7 @@ import io
 import json
 import uuid
 import zipfile
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -96,19 +97,22 @@ def _epoch(hour: int) -> int:
 
 
 class Sealed:
-    """The checkpoint table as the walk reads it: each read from `start`, oldest first."""
+    """The checkpoint table as the verifier reads it: the windows starting in [start, end),
+    oldest first. `walks` holds the start of each read with no end, `checks` of each
+    bounded one."""
 
     def __init__(self) -> None:
         self.rows: list[Checkpoint] = []
-        self.reads: list[datetime] = []
+        self.walks: list[datetime] = []
+        self.checks: list[datetime] = []
 
     async def between(
-        self, start: datetime, end: Any, *, limit: int | None = None, ch: Any = None
+        self, start: datetime, end: datetime | None, *, limit: int | None = None, ch: Any = None
     ) -> list[Checkpoint]:
-        assert end is None
-        self.reads.append(start)
-        found = sorted((c for c in self.rows if c.window_start >= start), key=_start)
-        return found[:limit]
+        (self.walks if end is None else self.checks).append(start)
+        found = [c for c in self.rows if c.window_start >= start]
+        found = [c for c in found if end is None or c.window_start < end]
+        return sorted(found, key=_start)[:limit]
 
 
 def _start(cp: Checkpoint) -> datetime:
@@ -124,6 +128,25 @@ def sealed(monkeypatch: pytest.MonkeyPatch) -> Sealed:
 
 def _starts(outbox: Outbox) -> list[int]:
     return [json.loads(r["body"])["window_start"] for r in outbox.evidence("audit.checkpoint")]
+
+
+def _record_id(body: dict[str, Any]) -> str:
+    """A checkpoint record's id: its window and the digest of its whole body as stored."""
+    stored = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    digest = hashlib.sha256(stored.encode()).hexdigest()
+    return _id(f"audit.checkpoint:{body['window_start']}:{digest}")
+
+
+def _after(cp: Checkpoint) -> verify.Progress:
+    """The progress of a walk that last handed `cp`."""
+    return verify.Progress(
+        through=0,
+        journalled_through=int(cp.window_start.replace(tzinfo=UTC).timestamp()),
+        journalled_record=mod.checkpoint_change(cp).record_id,
+    )
+
+
+EPOCH = datetime(1970, 1, 1)
 
 
 def test_an_evidence_record_is_restrictive_under_its_stable_id() -> None:
@@ -149,13 +172,15 @@ async def test_the_first_walk_hands_every_checkpoint_oldest_first_with_its_row(
     outbox: Outbox, sealed: Sealed
 ) -> None:
     """With no record handed yet the walk starts at the oldest checkpoint, unsigned ones
-    included, and each record holds its row as sealed."""
+    included, each record holds its row as sealed, and the progress names the last one."""
     sealed.rows += [_cp(1, note="signed note\n\n— loom k1\n"), _cp(0)]
-    assert await mod.journal_checkpoints(None) == (_epoch(1), 2)
-    assert sealed.reads == [datetime(1970, 1, 1)]
+    p = verify.Progress(through=0)
+    assert await mod.journal_checkpoints(p) == 2
+    assert sealed.walks == [EPOCH]
     records = outbox.evidence("audit.checkpoint")
     assert _starts(outbox) == [_epoch(0), _epoch(1)]
-    assert json.loads(records[1]["body"]) == {
+    body = json.loads(records[1]["body"])
+    assert body == {
         "window_start": _epoch(1),
         "window_end": _epoch(2),
         "row_count": 1,
@@ -167,33 +192,36 @@ async def test_the_first_walk_hands_every_checkpoint_oldest_first_with_its_row(
         "note": "signed note\n\n— loom k1\n",
         "key_id": "ak-1",
     }
+    assert records[1]["record_id"] == _record_id(body)
+    assert (p.journalled_through, p.journalled_record) == (_epoch(1), _record_id(body))
     assert {(r["org"], r["namespace"], r["filed_on"], r["actor"]) for r in records} == {
         ("", "", "deployment", mod.ACTOR)
     }
 
 
-async def test_a_window_handed_again_keeps_its_record_id(outbox: Outbox, sealed: Sealed) -> None:
+async def test_a_record_id_covers_the_whole_row(outbox: Outbox, sealed: Sealed) -> None:
     """A pass that stopped before its progress row hands the same record again; a window
-    sealed again with other contents is a record of its own."""
+    sealed again with other contents is a record of its own, also when only its note or
+    its receipts differ, which `checkpoint_hash` leaves out."""
     sealed.rows.append(_cp(0))
-    await mod.journal_checkpoints(None)
-    await mod.journal_checkpoints(None)
-    sealed.rows.append(_cp(0, h="f" * 64))
-    await mod.journal_checkpoints(None)
-    ids = [r["record_id"] for r in outbox.evidence("audit.checkpoint")]
-    first = _id(f"audit.checkpoint:{_epoch(0)}:{0:064d}")
-    assert ids[:2] == [first] * 2
-    assert sorted(ids[2:]) == sorted([first, _id(f"audit.checkpoint:{_epoch(0)}:{'f' * 64}")])
+    await mod.journal_checkpoints(verify.Progress(through=0))
+    await mod.journal_checkpoints(verify.Progress(through=0))
+    first, again = (r["record_id"] for r in outbox.evidence("audit.checkpoint"))
+    assert first == again
+    others = [_cp(0, h="f" * 64), _cp(0, note="signed note\n"), replace(_cp(0), receipt_count=3)]
+    assert len({first, *(mod.checkpoint_change(cp).record_id for cp in others)}) == 4
 
 
 async def test_the_walk_resumes_after_the_last_window_handed(
     outbox: Outbox, sealed: Sealed
 ) -> None:
     sealed.rows += [_cp(0), _cp(1), _cp(2)]
-    assert await mod.journal_checkpoints(_epoch(1)) == (_epoch(2), 1)
-    assert sealed.reads == [T0 + timedelta(hours=1, seconds=1)]
-    assert await mod.journal_checkpoints(_epoch(2)) == (_epoch(2), 0)
-    assert _starts(outbox) == [_epoch(2)]
+    p = _after(_cp(1))
+    assert await mod.journal_checkpoints(p) == 1
+    assert sealed.walks == [T0 + timedelta(hours=1, seconds=1)]
+    assert p == _after(_cp(2))
+    assert await mod.journal_checkpoints(p) == 0
+    assert p == _after(_cp(2)) and _starts(outbox) == [_epoch(2)]
 
 
 async def test_a_full_page_leaves_its_last_window_to_the_next_pass(
@@ -202,25 +230,26 @@ async def test_a_full_page_leaves_its_last_window_to_the_next_pass(
     """A window sealed twice across the page's end is read whole by the next pass."""
     monkeypatch.setattr(mod, "JOURNAL_PER_PASS", 3)
     sealed.rows += [_cp(0), _cp(1), _cp(2), _cp(2, h="f" * 64), _cp(3)]
-    after, handed = await mod.journal_checkpoints(None)
-    assert (after, handed) == (_epoch(1), 2)
-    assert await mod.journal_checkpoints(after) == (_epoch(2), 2)
-    assert await mod.journal_checkpoints(_epoch(2)) == (_epoch(3), 1)
+    p = verify.Progress(through=0)
+    assert await mod.journal_checkpoints(p) == 2 and p == _after(_cp(1))
+    assert await mod.journal_checkpoints(p) == 2 and p == _after(_cp(2, h="f" * 64))
+    assert await mod.journal_checkpoints(p) == 1 and p == _after(_cp(3))
     assert _starts(outbox) == [_epoch(h) for h in (0, 1, 2, 2, 3)]
 
 
 async def test_a_refused_outbox_moves_nothing_and_notes_the_pass(
     outbox: Outbox, sealed: Sealed
 ) -> None:
-    sealed.rows.append(_cp(0))
+    sealed.rows += [_cp(-1), _cp(0)]
     outbox.refuse.add("audit.checkpoint")
+    p = _after(_cp(-1))
     with pytest.raises(GovernanceOutboxUnavailable):
-        await mod.journal_checkpoints(None)
-    p = verify.Progress(through=0, journalled_through=_epoch(-1))
+        await mod.journal_checkpoints(p)
+    assert p == _after(_cp(-1))
     result = mod.AuditVerifierResult()
     with pass_context.ensure_pass("audit_verifier") as ctx:
         await mod._journal(p, result)
-    assert (p.journalled_through, result.checkpoints_journalled, ctx.count) == (_epoch(-1), 0, 1)
+    assert (p, result.checkpoints_journalled, ctx.count) == (_after(_cp(-1)), 0, 1)
 
 
 async def test_with_no_store_the_walk_reads_nothing_and_starts_over_later(
@@ -231,42 +260,61 @@ async def test_with_no_store_the_walk_reads_nothing_and_starts_over_later(
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     monkeypatch.setattr(settings, "governance_journal_store", "")
     sealed.rows.append(_cp(0))
-    p = verify.Progress(through=0, journalled_through=_epoch(0))
+    p = _after(_cp(0))
     await mod._journal(p, mod.AuditVerifierResult())
-    assert p.journalled_through is None and sealed.reads == []
+    assert (p.journalled_through, p.journalled_record) == (None, None)
+    assert sealed.walks == sealed.checks == []
 
 
-async def test_a_progress_row_ahead_of_the_table_still_hands_every_window_the_leg_sealed(
+async def test_a_leg_that_sealed_a_window_the_cursor_passed_walks_from_the_oldest(
     outbox: Outbox, sealed: Sealed
 ) -> None:
-    """A restore brought back a progress row newer than its checkpoint table, so the
-    windows past the table's end seal again: the walk starts at the first window the leg
-    sealed, whatever `journalled_through` says, and a refused outbox keeps it there. A
-    leg that seals after the cursor walks from the cursor."""
+    """A restore brought back a progress row newer than its checkpoint table, so windows
+    the cursor passed seal again: the walk starts at the oldest checkpoint, even where the
+    window at the cursor sealed again the same, and a refused outbox leaves the cursor
+    cleared for the next leg."""
     sealed.rows += [_cp(0), _cp(1, h="f" * 64), _cp(2, h="e" * 64)]
-    p = verify.Progress(through=0, journalled_through=_epoch(4))
+    p = _after(sealed.rows[2])
     outbox.refuse.add("audit.checkpoint")
     with pass_context.ensure_pass("audit_verifier"):
         await mod._journal(p, mod.AuditVerifierResult(first_sealed=_epoch(1)))
-    assert p.journalled_through == _epoch(1) - 1
+    assert (p.journalled_through, p.journalled_record) == (None, None)
     outbox.refuse.clear()
     result = mod.AuditVerifierResult()
     await mod._journal(p, result)
-    assert (p.journalled_through, result.checkpoints_journalled) == (_epoch(2), 2)
-    assert _starts(outbox) == [_epoch(1), _epoch(2)]
-    sealed.rows.append(_cp(3))
-    await mod._journal(p, mod.AuditVerifierResult(first_sealed=_epoch(4)))
-    assert p.journalled_through == _epoch(3)
-    assert sealed.reads[-1] == T0 + timedelta(hours=2, seconds=1)
+    assert result.checkpoints_journalled == 3 and p == _after(sealed.rows[2])
+    assert _starts(outbox) == [_epoch(0), _epoch(1), _epoch(2)]
+    assert sealed.walks == [EPOCH, EPOCH]
+
+
+async def test_a_cursor_the_table_no_longer_holds_walks_from_the_oldest(
+    outbox: Outbox, sealed: Sealed
+) -> None:
+    """A leg that sealed windows the cursor passed again, then lost both its outbox write
+    and its progress row, leaves the cursor where it was: a later leg finds the table
+    without the checkpoint it names, or with another one in its window, and walks from
+    the oldest. A cursor the table holds goes on after it."""
+    sealed.rows += [_cp(0), _cp(1), _cp(2)]
+    for cursor in (_cp(4), _cp(2, note="signed note\n")):
+        p, result = _after(cursor), mod.AuditVerifierResult()
+        await mod._journal(p, result)
+        assert result.checkpoints_journalled == 3 and p == _after(_cp(2))
+    p, result = _after(_cp(1)), mod.AuditVerifierResult()
+    await mod._journal(p, result)
+    assert result.checkpoints_journalled == 1 and p == _after(_cp(2))
+    assert sealed.walks == [EPOCH, EPOCH, T0 + timedelta(hours=1, seconds=1)]
+    assert sealed.checks == [T0 + timedelta(hours=h) for h in (4, 2, 1)]
 
 
 def test_the_progress_row_keeps_the_walk_and_an_older_row_starts_it_over() -> None:
-    """An older build's progress row has no field: the next walk starts at the oldest
+    """An older build's progress row has neither field: the next walk starts at the oldest
     checkpoint, and hands records the journal holds again under their ids."""
-    p = verify.Progress(through=7200, journalled_through=3600)
-    assert verify.decode(json.dumps(verify.encode(p))).journalled_through == 3600
-    older = {k: v for k, v in verify.encode(p).items() if k != "journalled_through"}
-    assert verify.decode(json.dumps(older)).journalled_through is None
+    p = verify.Progress(through=7200, journalled_through=3600, journalled_record="r-1")
+    assert verify.decode(json.dumps(verify.encode(p))) == p
+    cursor = {"journalled_through", "journalled_record"}
+    older = {k: v for k, v in verify.encode(p).items() if k not in cursor}
+    decoded = verify.decode(json.dumps(older))
+    assert (decoded.journalled_through, decoded.journalled_record) == (None, None)
 
 
 # -- erasure receipts ----------------------------------------------------------------

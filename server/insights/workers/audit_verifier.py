@@ -26,8 +26,9 @@ window queues it to be verified again.
 
 With a governance journal store configured, the checkpoint leg then hands the governance
 outbox one `audit.checkpoint` record per sealed checkpoint it has not handed yet, oldest
-first, from the oldest the first time (`journal_checkpoints`), so the journal holds every
-checkpoint and signature the table holds.
+first, from the oldest the first time or after a restore rewound the table
+(`journal_checkpoints`), so the journal holds every checkpoint and signature the table
+holds.
 """
 
 from __future__ import annotations
@@ -44,7 +45,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.core import governance_journal, pg
 from server.core.ch import sequential_reads
-from server.core.hashing import hash_text
+from server.core.hashing import hash_text, sha256_text
 from server.insights.domain import audit_verify as verify
 from server.insights.domain.audit_checkpoints import Checkpoint
 from server.observability import audit, metrics
@@ -346,40 +347,47 @@ async def _recount_receipts(
 
 def checkpoint_change(cp: Checkpoint) -> governance_journal.Change:
     """The `audit.checkpoint` record of a sealed checkpoint: its row as sealed, times as
-    epoch seconds. Its id is its window's and hash's, so a window handed again (a pass
-    that stopped before its progress row, an older build's progress row that drops the
-    field) is the same record, and a window sealed again with other contents is another."""
+    epoch seconds. Its id is its window's and its body's digest, so a window handed again
+    (a pass that stopped before its progress row, an older build's progress row that drops
+    the field) is the same record, and a window sealed again with any other contents, its
+    note or receipts alone included, is another."""
     start = int(_epoch(cp.window_start))
+    body = {
+        "window_start": start,
+        "window_end": int(_epoch(cp.window_end)),
+        "row_count": cp.row_count,
+        "rows_digest": cp.rows_digest,
+        "prev_checkpoint_hash": cp.prev_checkpoint_hash,
+        "checkpoint_hash": cp.checkpoint_hash,
+        "receipt_count": cp.receipt_count,
+        "receipts_digest": cp.receipts_digest,
+        "note": cp.note,
+        "key_id": cp.key_id,
+    }
     return governance_journal.evidence_change(
         "audit.checkpoint",
-        f"{start}:{cp.checkpoint_hash}",
+        f"{start}:{sha256_text(governance_journal.canonical(body))}",
         filed_on="deployment",
-        body={
-            "window_start": start,
-            "window_end": int(_epoch(cp.window_end)),
-            "row_count": cp.row_count,
-            "rows_digest": cp.rows_digest,
-            "prev_checkpoint_hash": cp.prev_checkpoint_hash,
-            "checkpoint_hash": cp.checkpoint_hash,
-            "receipt_count": cp.receipt_count,
-            "receipts_digest": cp.receipts_digest,
-            "note": cp.note,
-            "key_id": cp.key_id,
-        },
+        body=body,
         actor=ACTOR,
     )
 
 
-async def journal_checkpoints(after: int | None) -> tuple[int | None, int]:
-    """Hand the governance outbox a record of each sealed checkpoint of a window that
-    starts after `after` (epoch seconds; None: every one), oldest first, up to
-    JOURNAL_PER_PASS. Returns the start of the newest window handed (`after` when none)
-    and how many records were. The checkpoint rows are inserted first, so a stop between
-    the two is repaired by the next pass, which hands them again. A failed outbox write
-    raises GovernanceOutboxUnavailable, and nothing moves."""
+def _naive(epoch: int) -> datetime:
+    return datetime.fromtimestamp(epoch, UTC).replace(tzinfo=None)
+
+
+async def journal_checkpoints(p: verify.Progress) -> int:
+    """Hand the governance outbox a record of each sealed checkpoint of a window after the
+    one `p` last handed (`journalled_through`; None: every one), oldest first, up to
+    JOURNAL_PER_PASS, and move `p` to the last one handed. Returns how many were. The
+    checkpoint rows are inserted first, so a stop between the two is repaired by the next
+    pass, which hands them again. A failed outbox write raises
+    GovernanceOutboxUnavailable, and `p` does not move."""
     from server.insights.store import audit as audit_repo
 
-    start = datetime.fromtimestamp(0 if after is None else after + 1, UTC).replace(tzinfo=None)
+    after = p.journalled_through
+    start = _naive(0 if after is None else after + 1)
     sealed = await audit_repo.checkpoints_between(start, None, limit=JOURNAL_PER_PASS)
     last = sealed[-1].window_start if sealed else None
     if len(sealed) == JOURNAL_PER_PASS and sealed[0].window_start != last:
@@ -387,26 +395,43 @@ async def journal_checkpoints(after: int | None) -> tuple[int | None, int]:
         # waits for the next pass, which reads all of it.
         sealed = [cp for cp in sealed if cp.window_start != last]
     if not sealed:
-        return after, 0
-    await governance_journal.record([checkpoint_change(cp) for cp in sealed])
-    return int(_epoch(sealed[-1].window_start)), len(sealed)
+        return 0
+    changes = [checkpoint_change(cp) for cp in sealed]
+    await governance_journal.record(changes)
+    p.journalled_through = int(_epoch(sealed[-1].window_start))
+    p.journalled_record = changes[-1].record_id
+    return len(changes)
+
+
+async def _rewound(p: verify.Progress, first_sealed: int | None) -> bool:
+    """Whether a restore rewound the checkpoint table behind `p`'s cursor, so a window
+    sealed again since may be one the cursor passed: this leg sealed a window at or
+    before it, or the table no longer holds the checkpoint last handed. The table is
+    read, not this leg's seals alone, since a leg that sealed again and then failed to
+    write its progress row leaves the cursor where it was."""
+    from server.insights.store import audit as audit_repo
+
+    at = p.journalled_through
+    if at is None:
+        return False
+    if first_sealed is not None and first_sealed <= at:
+        return True
+    held = await audit_repo.checkpoints_between(_naive(at), _naive(at + 1))
+    return p.journalled_record not in {checkpoint_change(cp).record_id for cp in held}
 
 
 async def _journal(p: verify.Progress, result: AuditVerifierResult) -> None:
-    """The checkpoint leg's journal step: with no journal store, `journalled_through` is
-    cleared, so a store configured later walks from the oldest checkpoint. A failed step
-    is logged and noted, and the next leg hands the same records again."""
+    """The checkpoint leg's journal step: with no journal store, the cursor is cleared, so
+    a store configured later walks from the oldest checkpoint, as does a leg that finds
+    the table rewound (`_rewound`); a record handed again keeps its id. A failed step is
+    logged and noted, and the next leg hands the same records again."""
     if governance_journal.store() is None:
-        p.journalled_through = None
+        p.journalled_through = p.journalled_record = None
         return
-    if result.first_sealed is not None and p.journalled_through is not None:
-        # Every window this leg sealed is handed, also under a progress row restored
-        # ahead of the checkpoint table, whose windows past the table's end seal again.
-        p.journalled_through = min(p.journalled_through, result.first_sealed - 1)
     try:
-        p.journalled_through, result.checkpoints_journalled = await journal_checkpoints(
-            p.journalled_through
-        )
+        if await _rewound(p, result.first_sealed):
+            p.journalled_through = p.journalled_record = None
+        result.checkpoints_journalled = await journal_checkpoints(p)
     except Exception as e:  # noqa: BLE001 — the windows stay sealed and signed in ClickHouse
         log.warning("audit verifier: checkpoint records not handed to the outbox: %s", e)
         pass_context.note_failure(e, "checkpoint journal")

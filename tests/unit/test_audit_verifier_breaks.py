@@ -459,7 +459,8 @@ async def test_the_checkpoint_leg_hands_its_windows_to_the_outbox_after_sealing(
         raise RuntimeError("the receipts read failed after the insert")
 
     async def _between(start: datetime, end: Any, *, limit: int | None = None) -> list[Any]:
-        return [cp for cp in sealed if cp.window_start >= start][:limit]
+        found = [cp for cp in sealed if cp.window_start >= start]
+        return [cp for cp in found if end is None or cp.window_start < end][:limit]
 
     async def _insert(rows: list[dict[str, Any]], **_: Any) -> None:
         order.append("journal")

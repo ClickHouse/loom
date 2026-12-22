@@ -39,8 +39,10 @@ class Progress:
     requeued_through: float | None = None
     requeue_seen: list[str] = field(default_factory=list)
     # The start (epoch seconds) of the newest sealed window whose checkpoint the governance
-    # outbox took; None while no journal store is configured, or before the first record.
+    # outbox took, and that record's id, which the table must still hold for the walk to
+    # go on after it; None while no journal store is configured, or before the first record.
     journalled_through: int | None = None
+    journalled_record: str | None = None
 
 
 def encode(p: Progress) -> dict[str, Any]:
@@ -55,6 +57,7 @@ def encode(p: Progress) -> dict[str, Any]:
         "requeued_through": p.requeued_through,
         "requeue_seen": p.requeue_seen,
         "journalled_through": p.journalled_through,
+        "journalled_record": p.journalled_record,
     }
 
 
@@ -75,6 +78,7 @@ def decode(subject: str) -> Progress:
             requeued_through=_float_or_none(d.get("requeued_through")),
             requeue_seen=[str(h) for h in d.get("requeue_seen") or []],
             journalled_through=_int_or_none(d.get("journalled_through")),
+            journalled_record=d.get("journalled_record"),
         )
     except (TypeError, KeyError, IndexError, AttributeError) as e:
         raise ValueError("not an audit verify progress row") from e

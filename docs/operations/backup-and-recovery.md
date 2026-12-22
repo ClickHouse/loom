@@ -362,9 +362,11 @@ journal shows the restore before the checkpoint records of the windows sealed ag
 ([evidence records](../architecture/governance-journal.md#evidence-records)). The record
 names the store restored and its point, counts the erasures listed to run again, the open
 erasures left to the recovery worker and the redactions listed, counts those and the index
-reset that did not complete, and says whether every step completed. It is written whether
-or not a step failed, and the run exits 1 when the outbox refuses it; a dry run writes
-none.
+reset that did not complete, and says whether every step completed. It is written however
+a run past its refusals ends, since the steps before the end may have changed a store:
+after a step that failed, stopped the run or raised too, with `completed` false and no
+listed counts when the run stopped before listing. The run exits 1 when the outbox
+refuses it; a dry run and a refused run write none.
 
 ## Undoing changes inside a namespace
 
