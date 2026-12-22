@@ -633,11 +633,12 @@ _PATHS: dict[str, PathRule] = {
         ),
         "worker",
         reason=(
-            "drops index partitions no search reads: before the build copies them again "
-            "and once the index is turned off, copies of vectors their source tables "
-            "hold; and for a namespace with no method row, those partitions and its "
-            "build row, which a build wrote behind an erasure that deleted the "
-            "namespace's index state and recorded the removal"
+            "drops index partitions no search reads, before the build copies them again, "
+            "once the index is turned off and for a namespace with no method row: their "
+            "rows are copies of vectors their source tables hold, or of rows already "
+            "deleted from those tables on a path of their own; and deletes the build row "
+            "of a namespace with no method row, which a build wrote behind an erasure "
+            "that deleted the namespace's index state"
         ),
     ),
     "conflict.unallow": PathRule(

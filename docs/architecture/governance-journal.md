@@ -317,11 +317,11 @@ The two scopes are kept apart. A governance table is covered inside `governed_wr
 that table, inside `ungoverned`, and inside a removal path that names it
 (`PathRule.governance`: an erasure, an org deletion and the erasure fence, whose writes
 reach governance rows under their own record). A removal that deletes rows of one
-governance table names it among its tables and records before the delete: a source's
-removal and retirement, a connected account's stop and a directory's delete of an owner's
-source worker rows each delete `loom.knowledge_sources` rows under their own record. A
-path over every content table covers removals from the erasure census's tables and no
-governance write.
+governance table names it among its tables and records before the delete: the erasure of
+a stopped connected account's owner (`connected_account.remove`) and the delete of a
+revoked owner's source worker rows (`source_worker.owner_delete`) each delete
+`loom.knowledge_sources` rows under their own record. A path over every content table
+covers removals from the erasure census's tables and no governance write.
 
 `ungoverned(reason)` writes governance rows with no record when the write changes no value:
 a one-time step that copies rows between stores, a mirror of a Postgres head, the
@@ -338,11 +338,12 @@ guard leaves memory version rows out. Memory deletes and redactions record throu
 `removal()` on their paths (`memory.delete`, `memory.redact` and the others in
 `REMOVAL_PATHS`).
 
-On Postgres the guard is shown the statements of pooled connections, and counts a
-`DELETE FROM` or a `TRUNCATE` among them. It does not observe a statement on a dedicated
-connection (`pg.dedicated`), such as a take-back's delete of a head and its delivery
-(`pg_documents.drop_version`), nor a `DROP TABLE`, such as the journal's partition drop
-(`pg_journal.drop_past`): a path's tables name what those delete, and no count checks it.
+On Postgres the guard is shown the statements of pooled connections, and reads a removal
+from a `DELETE FROM` or a `TRUNCATE` among them. It does not observe a statement on a
+dedicated connection (`pg.dedicated`), such as a take-back's delete of a head and its
+delivery (`pg_documents.drop_version`), nor a `DROP TABLE`, such as the journal's partition
+drop (`pg_journal.drop_past`): a path's tables name what those delete, and no count checks
+it.
 
 The guard counts a tombstone row only on a table whose stamp only deletes write. The
 other content tables that stamp `tombstoned_at`, `deleted` or `is_deleted` (the code index
