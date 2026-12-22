@@ -356,7 +356,7 @@ format no extractor takes is.
   its namespace offers its next due job on a route that is up, in the same pass however
   many of its jobs, or of other namespaces', wait for the held one. A job the read could
   not leave out, one an earlier build queued with no route format
-  ([rolling upgrades](rolling-upgrades.md) rule 630) or one read before the hold began,
+  ([rolling upgrades](rolling-upgrades.md) rule 631) or one read before the hold began,
   is passed over in memory with no lease, read or write, so it stays `pending` as it was
   (`ingest_jobs.offered`). The pass's outcome counts the jobs passed over
   (`passed_over`) and names the held routes' hosts (`held_route`). Once a hold ends, the
