@@ -356,6 +356,9 @@ class _Fit:
     # A cut of an answer continued by offset that names no replay: the call's arguments,
     # which its `next` repeats, leave the page no room (`fit_reply`).
     plain: bool = False
+    # Why the parker could not store the items a cut left out: each later step of the
+    # cut is made with no `next`, rather than trying the store again (`_cut_items`).
+    park_error: Exception | None = None
 
     @cached_property
     def keeps_page(self) -> bool:
@@ -785,16 +788,20 @@ async def _cut_items(
     """The reply holding the first `k` of `items`, the first clipped to `clipped`
     characters when it was, marked cut with the call that reads the rest. A parker that
     cannot store the items left out cuts the reply with no `next`, which its `degraded`
-    names (`CUT_NEXT_DROPPED`)."""
+    names (`CUT_NEXT_DROPPED`), and is not tried again by the cut's later steps."""
     payload = _shortened(fit, lists, items, k, clipped is not None)
     cut = Cut(reason=fit.reason, dropped=len(items) - k, clipped=None if clipped is None else 1)
-    try:
+    next_call = None
+    if fit.park is None:
         next_call = await fit.next_call(items[k:], k, clipped)
-    except Exception as e:  # a parker's page handle is a courtesy, never a failure
-        if fit.park is None:
-            raise
-        log.warning("%s reply cut page not stored (fail-open): %s", fit.op, e)
-        payload, next_call = degradations.noted(payload, fit.op, CUT_NEXT_DROPPED, e), None
+    elif fit.park_error is None:
+        try:
+            next_call = await fit.next_call(items[k:], k, clipped)
+        except Exception as e:  # noqa: BLE001 — a failed page store must not fail the cut reply
+            log.warning("%s reply cut page not stored (fail-open): %s", fit.op, e)
+            fit.park_error = e
+    if fit.park_error is not None:
+        payload = degradations.noted(payload, fit.op, CUT_NEXT_DROPPED, fit.park_error)
     return fit.with_cut(payload, cut, next_call), cut
 
 

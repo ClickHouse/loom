@@ -50,6 +50,7 @@ from server.knowledge.api.models_anchors import DraftOut, MarkOut
 from server.knowledge.api.models_discussion import DiscussionDocument
 from server.knowledge.api.models_knowledge import (
     GET_NARROW,
+    DocumentPassage,
     HiddenPassageOut,
     KnowledgeGetInput,
     KnowledgeGetOutput,
@@ -1766,16 +1767,18 @@ def _fit_passages(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
     written again, counts nothing of these: they are served from the first, with
     `set_changed`, and the pages after count from there. With no budget the page is every
     passage from the offset. A passage is never clipped: one that alone overflows refuses
-    with `ReplyBudgetTooSmallError`."""
+    with `ReplyBudgetTooSmallError`. The passages are digested only for a `reply_set` to
+    compare or a cut to name."""
+    budget = current_budget()
+    if budget.chars is None and input.reply_offset is None and input.reply_set is None:
+        return  # nothing to cut, skip or compare
     held = output.passages or []
-    passages = [p.model_dump(mode="json") for p in held]
-    digest = reply_digest(Units(None, "", passages))
-    changed = input.reply_set is not None and input.reply_set != digest
+    digest = _passages_digest(held) if input.reply_set is not None else None
+    changed = digest is not None and input.reply_set != digest
     if changed:
         output.set_changed = True
     offset = 0 if changed else input.reply_offset or 0
-    rest, output.passages = passages[offset:], held[offset:]
-    budget = current_budget()
+    rest = output.passages = held[offset:]
     if budget.chars is None or not rest:
         return
     assert budget.bound_by is not None  # a budget that holds chars names what set it
@@ -1787,14 +1790,16 @@ def _fit_passages(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
             "cut": Cut(
                 reason="transport_ceiling",
                 dropped=len(rest),
-                next=_next_call(input, offset + len(rest), digest, "passages"),
+                next=_next_call(
+                    input, offset + len(rest), "0" * fetch_page.DIGEST_CHARS, "passages"
+                ),
             ),
         }
     )
     used = units.reply_chars(skeleton.model_dump(mode="json")) + fetch_page.PAGE_MARGIN_CHARS
     k = 0
     for passage in rest:
-        used += units.reply_chars(passage) + 2  # its separator
+        used += units.reply_chars(passage.model_dump(mode="json")) + 2  # its separator
         if used > budget.chars:
             break
         k += 1
@@ -1806,13 +1811,18 @@ def _fit_passages(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
             narrow=(),
         )
     if k < len(rest):
-        output.passages = output.passages[:k]
+        output.passages = rest[:k]
         output.truncated = True
         output.cut = Cut(
             reason=budget.cut_reason,
             dropped=len(rest) - k,
-            next=_next_call(input, offset + k, digest, "passages"),
+            next=_next_call(input, offset + k, digest or _passages_digest(held), "passages"),
         )
+
+
+def _passages_digest(passages: Sequence[DocumentPassage]) -> str:
+    """The `reply_set` that names a read's passages, as its continuation compares them."""
+    return reply_digest(Units(None, "", [p.model_dump(mode="json") for p in passages]))
 
 
 def _in_span(

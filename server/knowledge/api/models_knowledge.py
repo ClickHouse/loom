@@ -139,7 +139,7 @@ from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project
-from server.operations.reply_shape import REPLY_OFFSET_MAX, ReplyChars, ReplyResume
+from server.operations.reply_shape import ReplyChars, ReplyResume
 from server.settings.catalog import DERIVED_FROM_CEILING, REPLACES_CEILING
 
 # ============================================================
@@ -1268,17 +1268,11 @@ class KnowledgeGetInput(ReplyResume, PerItemInput):
     # `include_turns`; at a past time, refused as `lines` is. None reads the whole text.
     # Past the reply budget a read is served a page at a time: `cut.next` reads on.
     chars: CharRange | None = None
-    # Sent by a `cut.next`, never set by a caller: the characters of the span it reads
-    # that earlier pages served, or the passages they served of an answer held as
-    # passages. Unset reads from the start.
-    reply_offset: int | None = Field(
-        default=None, ge=0, le=REPLY_OFFSET_MAX, json_schema_extra=MCP_HIDDEN
-    )
     # Sent by the `cut.next` of a read at a past time, never set by a caller: what its
-    # `reply_offset` counts, characters of the text (`chars`) or passages of an earlier
-    # ingestion (`passages`). A continuation of another unit than the answer's, whose
-    # document was written again between pages, is served from the start with
-    # `set_changed`.
+    # `reply_offset` counts, characters of the span the read asks for (`chars`) or
+    # passages of an earlier ingestion (`passages`); a read of now counts characters. A
+    # continuation of another unit than the answer's, whose document was written again
+    # between pages, is served from the start with `set_changed`.
     reply_unit: Literal["chars", "passages"] | None = Field(
         default=None, json_schema_extra=MCP_HIDDEN
     )

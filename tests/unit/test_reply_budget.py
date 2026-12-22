@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from server.code.domain.units import reply_chars
-from server.core.errors import ReplyBudgetTooSmallError
+from server.core.errors import BackendUnavailableError, ReplyBudgetTooSmallError
 from server.core.read_envelope import (
     NextCall,
     ReplyBudget,
@@ -400,6 +400,26 @@ async def test_a_parker_that_cannot_store_cuts_with_no_next_and_says_so(caplog):
 
     with pytest.raises(RuntimeError, match="no such cursor"):
         await _fit(payload, budget, dataclasses.replace(ITEMS, resume=broken))
+
+
+async def test_a_parker_that_cannot_store_is_tried_once_however_far_the_cut_steps_back(caplog):
+    """The note of a failed store can outgrow the `next` the cut was measured with: each
+    step back cuts the reply with no `next` again, and never tries the store again."""
+    tries: list[int] = []
+
+    async def refused(dropped: list[Any], kept: int) -> NextCall | None:
+        tries.append(kept)
+        raise BackendUnavailableError("the page store refused the insert " + "x" * 200)
+
+    payload = {"results": _hits(60, 10)}
+    budget = HTTP_MEASURE.whole(payload) // 2
+    with caplog.at_level("WARNING", logger="server.transport.reply_budget"):
+        fitted = await _fit(payload, budget, ITEMS, park=refused)
+    served = len(fitted.payload["results"])
+    assert HTTP_MEASURE.whole(fitted.payload) <= budget
+    assert len(tries) == 1 and served < tries[0], "the cut stepped back past the failed store"
+    assert fitted.payload["cut"]["dropped"] == 60 - served and "next" not in fitted.payload["cut"]
+    assert caplog.text.count("reply cut page not stored") == 1
 
 
 async def test_a_cut_that_names_no_next_keeps_the_continuation_a_next_reads_past():

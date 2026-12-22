@@ -362,6 +362,23 @@ async def test_a_past_read_held_as_passages_serves_each_passage_once(
     assert first.cut.dropped == 30 - len(first.passages or [])
 
 
+@pytest.mark.parametrize("budget", [None, 1_000_000])
+async def test_a_past_read_held_as_passages_that_is_not_cut_is_not_digested(
+    past: dict[str, Any], monkeypatch: pytest.MonkeyPatch, budget: int | None
+) -> None:
+    """A first page with no budget, or one that holds every passage, names no `cut.next`
+    and compares no `reply_set`: its passages are served whole and never digested."""
+
+    def digested(*_: Any) -> str:
+        raise AssertionError("an answer that is not cut is not digested")
+
+    past["passages"] = _passages()
+    monkeypatch.setattr(document_reads, "reply_digest", digested)
+    whole = await _read(budget, revision=2, reply_chars=budget)
+    assert [p.chunk_idx for p in whole.passages or []] == list(range(30))
+    assert whole.cut is None and not whole.truncated and not whole.set_changed
+
+
 @pytest.mark.parametrize("unit", ["chars", "passages"])
 def test_a_unit_without_a_position_is_refused(unit: str) -> None:
     """`reply_unit` names what a `reply_offset` counts: sent alone it continues no page, and

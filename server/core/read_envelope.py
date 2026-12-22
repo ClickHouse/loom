@@ -1053,9 +1053,14 @@ def serve_units(
 ) -> Units:
     """The units of `payload` cut by a shape of `kind` over `paths`: a text answer's field
     is its first path, dotted; a list answer's is its `lead`, served before the items."""
-    field = paths[0] if kind == "ranges" and paths else lead if kind == "items" else None
+    field: str | None = None
+    items: list[Any] = []
+    if kind == "ranges":
+        field = paths[0] if paths else None
+    elif kind == "items":
+        field = lead
+        items = [item for _, held in lists_at(payload, paths) for item in held]
     text = value_at(payload, field) if field is not None else None
-    items = [] if kind != "items" else [i for _, held in lists_at(payload, paths) for i in held]
     return Units(field, text if isinstance(text, str) else "", items)
 
 
