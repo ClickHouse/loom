@@ -536,9 +536,9 @@ TOP, COL, PUBLIC_COL, BELOW = "col-top", "col-a", "col-p", "col-p-c"
 
 
 @pytest.fixture
-def shared(world, monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
+def memberships(world, monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
     """`world` with collections; grants on them go in `world["grants"]` as on any
-    namespace. Returns each subject's groups in the org, which start empty."""
+    namespace. Returns each subject's group memberships in the org, which start empty."""
     groups: dict[str, list[str]] = {}
 
     async def tree(org: str) -> sharing.Tree:
@@ -565,12 +565,12 @@ async def _answer_child(requested: dict[str, str | None]) -> AuthInfo:
 )
 @pytest.mark.asyncio
 async def test_a_child_reaches_a_collection_its_creator_reads_through_another_principal(
-    world, shared, subject: str, namespace: str
+    world, memberships, subject: str, namespace: str
 ) -> None:
     """Fails when the mint or the gate's creator cap counts the creator's own grant rows
     alone: alice reads `col-a` through her group, everyone or the collection above it,
     and so does her child, no further than its claim."""
-    shared["alice"] = ["group:g"]
+    memberships["alice"] = ["group:g"]
     world["grants"][(ORG, namespace, subject)] = Role.WRITER
     child = await _answer_child({COL: "viewer"})
     assert child.ns_roles == ((COL, "viewer"),)
@@ -579,17 +579,17 @@ async def test_a_child_reaches_a_collection_its_creator_reads_through_another_pr
 
 @pytest.mark.asyncio
 async def test_a_creator_outside_the_group_delegates_nothing_on_its_collection(
-    world, shared
+    world, memberships
 ) -> None:
     world["grants"][(ORG, COL, "group:g")] = Role.VIEWER
-    shared["bob"] = ["group:g"]
+    memberships["bob"] = ["group:g"]
     refused = await _refused(_login(), {COL: "viewer"}, scoped=True)
     assert "cannot delegate viewer on" in refused and COL in refused
 
 
 @pytest.mark.asyncio
 async def test_an_unreadable_group_refuses_the_collection_and_is_noted(
-    world, shared, monkeypatch: pytest.MonkeyPatch
+    world, memberships, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a failed group read admits the collection, or is not counted as the
     server's failure."""
@@ -606,12 +606,12 @@ async def test_an_unreadable_group_refuses_the_collection_and_is_noted(
 
 @pytest.mark.asyncio
 async def test_a_namespace_that_is_no_collection_takes_the_creators_direct_grant(
-    world, shared, monkeypatch: pytest.MonkeyPatch
+    world, memberships, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a namespace that is not a collection is read by the collection rule,
     which would also count a service account's inheritance from its own creator: a
     group grant there admits nothing."""
-    shared["alice"] = ["group:g"]
+    memberships["alice"] = ["group:g"]
     world["grants"][(ORG, "team", "group:g")] = Role.VIEWER
     asked: list[str] = []
 
@@ -625,7 +625,9 @@ async def test_a_namespace_that_is_no_collection_takes_the_creators_direct_grant
 
 
 @pytest.mark.asyncio
-async def test_a_public_grant_delegates_viewer_on_its_own_collection_alone(world, shared) -> None:
+async def test_a_public_grant_delegates_viewer_on_its_own_collection_alone(
+    world, memberships
+) -> None:
     """A public row opens only the collection it names, at most to read, whatever role it
     carries: a child of a creator holding nothing else reads `col-p` and no more."""
     world["grants"][(ORG, PUBLIC_COL, PUBLIC)] = Role.ADMIN

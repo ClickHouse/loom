@@ -620,16 +620,17 @@ def test_a_creators_group_in_another_org_reaches_nothing(
     [
         {},  # an answer token: `delegate` mints it for its creator
         {"act": "sa:helper"},  # a delegation token: a bot reads as the person
-        {"creator": "sa:caller", "impersonated_by": "sa:caller"},  # a strict acting-for token
+        # a strict acting-for token, as `gateway.effective_auth` builds it
+        {"creator": CREATOR, "impersonated_by": "sa:caller", "ceiling_bound": True},
     ],
     ids=["answer", "delegation", "strict"],
 )
 def test_a_childs_public_reach_stays_on_its_collection_and_a_group_grant_descends(
-    org_state: dict[str, Any], members: dict[str, Any], claims: dict[str, str]
+    org_state: dict[str, Any], members: dict[str, Any], claims: dict[str, Any]
 ) -> None:
     """A creator holding only the parent's public grant caps its child at viewer there and
-    at nothing below. Once the creator and the person are in a group holding writer on the
-    parent, the child writes both: the public grant neither widens nor narrows that."""
+    at nothing below. Once the creator is in a group holding writer on the parent, the
+    child writes both: the public grant neither widens nor narrows that."""
     names = ["col-q3", "col-q3-docs"]
 
     def roles(role: str) -> dict[str, Role | None]:
@@ -638,7 +639,7 @@ def test_a_childs_public_reach_stays_on_its_collection_and_a_group_grant_descend
 
     org_state["grants"] = {PUBLIC: {"col-q3": 1}}
     assert roles("viewer") == {"col-q3": Role.VIEWER, "col-q3-docs": None}
-    members[ORG] = {CREATOR: ["group:finance"], "sa:caller": ["group:finance"]}
+    members[ORG] = {CREATOR: ["group:finance"]}
     grant_cache.invalidate(ORG, kind=grant_cache.GROUPS)
     org_state["grants"] = {PUBLIC: {"col-q3": 1}, "group:finance": {"col-q3": 2}}
     assert roles("writer") == {"col-q3": Role.WRITER, "col-q3-docs": Role.WRITER}
