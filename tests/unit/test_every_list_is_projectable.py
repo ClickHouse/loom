@@ -72,7 +72,8 @@ UNPROJECTED: dict[str, str] = {
     "ConflictsAllowlistListInput": "a short admin list",
     "ConsolidationsListInput": (
         "at most the 500 newest runs, sixteen fields each (ids, keys, model, counts), never a"
-        " memory's text; the merged ids and keys are the cluster's members, at most 1000"
+        " memory's text; the merged ids and keys are the cluster's members, at most 1000, each"
+        " key as long as `memory.set` took it"
     ),
     "ConversationListInput": "messages carry content; a caller reads them whole",
     "CredentialsListInput": (
@@ -90,7 +91,7 @@ UNPROJECTED: dict[str, str] = {
     "GrantsListInvitesInput": "seven short fields per open invitation, none of them text",
     "InboxListInput": (
         "at most 500 inboxes, each with its settings: a description of at most 2000 characters,"
-        " a webhook URL of at most 2048 and at most 200 posters"
+        " a webhook URL of at most 2048 and at most 200 posters, each of any length"
     ),
     "KnowledgeDedupListInput": "an admin list read whole",
     "LearningsListInput": "SDK-only",
