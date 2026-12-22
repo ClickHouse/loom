@@ -4,25 +4,33 @@ site render them."""
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
-from itertools import zip_longest
 from pathlib import Path
 
 from markdown_it import MarkdownIt
-from markdown_it.token import Token
+
+from scripts.codegen.common import CODE_SPAN
 
 LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 FENCE = re.compile(r"^(```|~~~).*?^\1", re.MULTILINE | re.DOTALL)
 HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*#*\s*$", re.MULTILINE)
 _COMMONMARK = MarkdownIt("commonmark")
 # The HTML elements a page under docs/ writes. Any other name after `<` is a placeholder.
-HTML_ELEMENTS = frozenset({"a", "br", "div", "script"})
+HTML_ELEMENTS = ("a", "br", "div", "script")
 _FRONT_MATTER = re.compile(r"\A---\n.*?\n---\n", re.DOTALL)
-_ANGLE = re.compile(r"(<!--.*?-->)|<(?!\s)(?:[A-Za-z][^<>\n]*>|\S*)", re.DOTALL)
-_TAG = re.compile(r"</?([^\s/>]*)")
-_PROSE = MarkdownIt("commonmark").enable("table")
-# Unjoined, an escaped `<` (`\<` or `&lt;`) stays a token apart from the text around it.
-_PROSE.core.ruler.disable("text_join")
+_MARKUP = rf"<!--.*?-->|</?(?:{'|'.join(HTML_ELEMENTS)})(?:\s[^<>]*)?/?>"
+_BARE = r"(?P<bare><(?!\s)(?:[A-Za-z][^<>\n]*>|[^\s<]*))"
+# An HTML block is raw text: a comment and a tag of `HTML_ELEMENTS` pass.
+_IN_HTML = re.compile(rf"{_MARKUP}|{_BARE}", re.DOTALL)
+# A paragraph or a cell is Markdown: a backslash escape, a code span and an autolink of a
+# web or mail address pass too. Any other autolink shows as a dead link with no brackets.
+_IN_TEXT = re.compile(
+    rf"\\[!-/:-@\[-`{{-~]|{CODE_SPAN}|{_MARKUP}"
+    rf"|<https?://[^\s<>]*>|<(?:mailto:)?[\w.+-]+@[\w.-]+>|{_BARE}",
+    re.DOTALL,
+)
+# Only the blocks are parsed: the scan reads the text of each one as it is written.
+_BLOCKS = MarkdownIt("commonmark").enable("table")
+_BLOCKS.core.ruler.disable("inline")
 
 
 def slug(heading: str) -> str:
@@ -85,44 +93,24 @@ def site_ids(headings: list[tuple[int, str]]) -> list[str | None]:
     return ids
 
 
-def _runs(block: Token) -> Iterator[tuple[int, str, bool]]:
-    """Each run of an inline block's text outside code: its offset in the block's source,
-    its text (closed by the line break that follows it) and whether it is an HTML tag."""
-    at = 0
-    leaves = [leaf for child in block.children or [] for leaf in (child.children or [child])]
-    for leaf, after in zip_longest(leaves, leaves[1:]):
-        if leaf.type == "code_inline":
-            ticks = rf"(?<!`){leaf.markup}(?!`)"
-            span = re.compile(f"{ticks}.*?{ticks}", re.DOTALL).search(block.content, at)
-            at = span.end() if span else at
-        elif leaf.type in ("text", "html_inline"):
-            start = block.content.find(leaf.content, at)
-            at = start + len(leaf.content)
-            broken = after is not None and after.type in ("softbreak", "hardbreak")
-            yield start, leaf.content + "\n" * broken, leaf.type == "html_inline"
-
-
 def bare_angles(text: str) -> list[tuple[int, str]]:
-    """Each bare `<` of a Markdown page, with its line and the token it starts. Outside
-    code (a fence, indented code, a code span) and a leading front matter block, a `<` is
-    followed by white space, or starts an HTML comment, an autolink or a tag of one of
-    `HTML_ELEMENTS`; an escaped one (`\\<`, `&lt;`) is text. Any other is bare, a placeholder
-    or a comparison: a browser reads `<name>` as an element and shows nothing, and the docs
-    site stops its build at one on a page it compiles as MDX."""
+    """Each bare `<` of a Markdown page, with its line and the token it starts. Outside a
+    fence, a code span and a leading front matter block, a `<` is followed by white space,
+    is escaped (`\\<`, `&lt;`), or starts an HTML comment, a tag of one of `HTML_ELEMENTS`
+    or an autolink of a web or mail address. Any other is bare, a placeholder or a
+    comparison: a browser reads `<name>` as an element and shows nothing, and the docs site
+    stops its build at one on a page it compiles as MDX. Each paragraph, heading and cell is
+    read as written, so a link's text and an image's label are read with it. Indented code
+    is read as a paragraph, which it is to MDX."""
     page = _FRONT_MATTER.sub(lambda front: "\n" * front[0].count("\n"), text)
+    scans = {"inline": _IN_TEXT, "code_block": _IN_TEXT, "html_block": _IN_HTML}
     found: list[tuple[int, str]] = []
-    for block in _PROSE.parse(page):
-        if block.type == "html_block":
-            runs = [(0, block.content, True)]
-        elif block.type == "inline":
-            runs = list(_runs(block))
-        else:
+    for block in _BLOCKS.parse(page):
+        scan = scans.get(block.type)
+        if scan is None or block.map is None:
             continue
-        for start, run, html in runs:
-            for angle in _ANGLE.finditer(run):
-                tag = _TAG.match(angle[0]) if html else None
-                if angle[1] or (tag and tag[1] in HTML_ELEMENTS):
-                    continue
-                above = block.content.count("\n", 0, start + angle.start())
-                found.append(((block.map or [0])[0] + above + 1, angle[0]))
+        for angle in scan.finditer(block.content):
+            if angle["bare"]:
+                above = block.content.count("\n", 0, angle.start())
+                found.append((block.map[0] + above + 1, angle["bare"]))
     return found

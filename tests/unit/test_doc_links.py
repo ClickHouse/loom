@@ -54,6 +54,9 @@ def test_no_bare_angle_bracket_on_a_docs_page(doc: Path) -> None:
     found = [f"{doc.relative_to(ROOT)}:{n}: {token}" for n, token in bare_angles(doc.read_text())]
     assert not found, (
         "the docs site shows nothing for an unknown element, and stops its build on a page "
-        "it compiles as MDX: write a placeholder in a code span and a literal `<` as `&lt;` "
-        "(`\\u003c` in a script's JSON)\n" + "\n".join(found)
+        "it compiles as MDX. A placeholder goes in a code span or a fence (indented code is "
+        "a paragraph to MDX). A literal `<` is written `&lt;` (`\\u003c` in a script's JSON). "
+        "An element the pages need is added to `HTML_ELEMENTS` in "
+        "tests/unit/markdown_links.py. A generated page is fixed in its source text or its "
+        "generator, never by hand.\n" + "\n".join(found)
     )

@@ -189,3 +189,4 @@ def test_prose_escapes_an_angle_bracket_outside_a_code_span() -> None:
         "At &lt;root>/&lt;org>, `--org\n<org>` or ``a ` <b>``, an open `` &lt;c>` run, 1 < 2, "
         "depth&lt;=3."
     )
+    assert prose("`a `` <b>`") == "`a `` <b>`"
