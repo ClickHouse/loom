@@ -61,7 +61,11 @@ def test_a_repeated_key_is_refused_by_its_path(tmp_path: Path, files: dict[str, 
     ("change", "code", "path"),
     [
         ({"store": {"lease_ttl_s": 2}}, "out_of_bounds", "store.lease_ttl_s"),
-        ({"ui": {}}, "unknown_key", "ui"),
+        ({"ui": {"theme": "dark"}}, "unknown_key", "ui.theme"),
+        ({"ui": {"help_pointer": "#help."}}, "help_pointer_form", "ui.help_pointer"),
+        ({"ui": {"help_pointer": "#help\nor ask"}}, "help_pointer_form", "ui.help_pointer"),
+        ({"ui": {"help_pointer": "x" * 201}}, "out_of_bounds", "ui.help_pointer"),
+        ({"platform": {"adapter": "slack"}}, "missing_key", "platform.credential_files.bot_token"),
         ({"platform": {"adapter": "nope"}}, "unknown_adapter", "platform.adapter"),
         ({"loom": {"consumer": "Not A Label"}}, "invalid_value", "loom.consumer"),
         ({"loom": {"url": "https://bot:pw@loom.example.com"}}, "invalid_value", "loom.url"),
@@ -80,6 +84,30 @@ def test_a_wrong_value_is_refused_by_its_code_and_path(
         data[section] = {**data.get(section, {}), **values}
     error = refused(tmp_path, data)
     assert (error.code, error.path) == (code, path)
+
+
+@pytest.mark.parametrize(
+    "pointer", ["", "#help", "#ask-the-search-team", "https://example.com/help"]
+)
+def test_a_help_pointer_on_one_line_with_no_end_mark_loads(
+    tmp_path: Path, files: dict[str, str], pointer: str
+) -> None:
+    data = {**valid(files), "ui": {"help_pointer": pointer}}
+    assert load(write(tmp_path, data)).ui.help_pointer == pointer
+
+
+def test_the_platform_adapter_loads_with_both_credential_files(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    data = valid(files)
+    data["platform"] = {
+        "adapter": "slack",
+        "credential_files": {"bot_token": files["token"], "app_token": files["key"]},
+    }
+    assert load(write(tmp_path, data)).platform.adapter == "slack"
+    del data["platform"]["credential_files"]["app_token"]
+    error = refused(tmp_path, data)
+    assert (error.code, error.path) == ("missing_key", "platform.credential_files.app_token")
 
 
 def test_a_missing_key_and_a_list_are_refused(tmp_path: Path, files: dict[str, str]) -> None:

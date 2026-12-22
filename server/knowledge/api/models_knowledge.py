@@ -1244,8 +1244,9 @@ class KnowledgeGetInput(ReplyResume, PerItemInput):
 
     org: str
     namespace: str
-    # The document to fetch; `catalog://<namespace>/<card>` reads that catalogue card
-    # as Markdown.
+    # The document to fetch; `catalog://<namespace>/<card>` reads a source's catalogue
+    # card as Markdown, and `catalog://<namespace>/<type>/<card>` a provider's, such as
+    # `registration/<live source>`.
     source_uri: str
     # Also return a soft-deleted or superseded version; False returns only the live one.
     include_superseded: bool = False
@@ -2630,6 +2631,33 @@ class KnowledgeIngestCancelOutput(BaseModel):
     state: str = ""
     # True when this call stopped the job, or asked the worker to.
     cancelled: bool = False
+
+
+class KnowledgeIngestRetryInput(BaseModel):
+    """Run a failed knowledge.ingest job again from its stored upload, so no content is
+    sent again. The job keeps its identity and its first writer's authorship; its
+    attempts start over. Refused with 409 PRECONDITION_FAILED and a `reason`:
+    `cancel_requested` for a cancelled job, `original_gone` once its upload is no longer
+    stored, `superseded` when the document was written or deleted after the job was
+    submitted. A namespace administrator's call."""
+
+    org: str
+    namespace: str
+    # The `ingestion_id` knowledge.ingest returned.
+    ingestion_id: str = Field(..., max_length=64)
+
+
+class KnowledgeIngestRetryOutput(BaseModel):
+    # False when no job of this id is in the namespace.
+    found: bool
+    # The job's state after the call: `pending` when this call queued it again, else the
+    # state it is in (a pending or processing job runs already; ready, partial and
+    # cancelled jobs are not run again).
+    state: str = ""
+    # True when this call queued the job again.
+    retried: bool = False
+    # When a pending job runs next; for a job held on a dependency, the hold's end.
+    next_attempt_at: datetime | None = None
 
 
 class KnowledgeFormatsInput(ReplyResume):

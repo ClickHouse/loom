@@ -74,7 +74,7 @@ module ClickHouse
         "code.repo.remote_branches" => OpSpec.new("code.repo.remote_branches", "code", "repo_remote_branches", true, true, "viewer", "stable", %w[reply_chars org repo access_token git_proxy_identity query limit].freeze, %w[org repo].freeze),
         "code.repo.remove" => OpSpec.new("code.repo.remove", "code", "repo_remove", true, false, "admin", "stable", %w[org namespace confirm].freeze, %w[org namespace].freeze),
         "code.repo.remove_all" => OpSpec.new("code.repo.remove_all", "code", "repo_remove_all", true, false, "admin", "experimental", %w[org namespace confirm namespaces].freeze, %w[org namespace namespaces].freeze),
-        "code.repo.set_access" => OpSpec.new("code.repo.set_access", "code", "repo_set_access", true, false, "admin", "experimental", %w[org namespace classification join_policy confirm].freeze, %w[org namespace classification join_policy].freeze),
+        "code.repo.set_access" => OpSpec.new("code.repo.set_access", "code", "repo_set_access", true, false, "admin", "experimental", %w[org namespace classification join_policy confirm inherits_trunk_access dry_run preview_sha256].freeze, %w[org namespace].freeze),
         "code.repo.set_documents" => OpSpec.new("code.repo.set_documents", "code", "repo_set_documents", true, false, "admin", "experimental", %w[org namespace enabled paths link_template collection link_strip_prefix link_extension link_index_names path_tag_segments auto_anchors auto_anchor_exclude body_marks description tags item_descriptions include_per_item].freeze, %w[org namespace enabled].freeze),
         "code.repo.set_pr_decisions" => OpSpec.new("code.repo.set_pr_decisions", "code", "repo_set_pr_decisions", true, false, "admin", "experimental", %w[org namespace offers read_back].freeze, %w[org namespace].freeze),
         "code.repo.set_source" => OpSpec.new("code.repo.set_source", "code", "repo_set_source", true, false, "admin", "experimental", %w[org namespace tracker_namespaces].freeze, %w[org namespace tracker_namespaces].freeze),
@@ -223,6 +223,7 @@ module ClickHouse
         "knowledge.grep" => OpSpec.new("knowledge.grep", "knowledge", "grep", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace pattern mode uri_prefix namespaces ignore_case context limit cursor include_hidden include_per_item].freeze, %w[org namespace pattern].freeze),
         "knowledge.ingest" => OpSpec.new("knowledge.ingest", "knowledge", "ingest", false, false, "writer", "experimental", %w[org namespace upload_id source_uri title description tags metadata source_link source_modified_at expected_revision allow_partial options transcription agent session_id source_class recheck_hidden].freeze, %w[org namespace source_uri].freeze),
         "knowledge.ingest_cancel" => OpSpec.new("knowledge.ingest_cancel", "knowledge", "ingest_cancel", true, false, "writer", "experimental", %w[org namespace ingestion_id].freeze, %w[org namespace ingestion_id].freeze),
+        "knowledge.ingest_retry" => OpSpec.new("knowledge.ingest_retry", "knowledge", "ingest_retry", true, false, "admin", "experimental", %w[org namespace ingestion_id].freeze, %w[org namespace ingestion_id].freeze),
         "knowledge.ingest_status" => OpSpec.new("knowledge.ingest_status", "knowledge", "ingest_status", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace ingestion_id include_per_item].freeze, %w[org namespace ingestion_id].freeze),
         "knowledge.inspect" => OpSpec.new("knowledge.inspect", "knowledge", "inspect_", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace sample_limit source_uri finding sample_cursor document_budget_bytes section_budget_bytes check_texts decisions_of include_per_item].freeze, %w[org namespace].freeze),
         "knowledge.legal_hold.get" => OpSpec.new("knowledge.legal_hold.get", "knowledge", "legal_hold_get", true, false, "admin", "experimental", %w[org namespace hold_id documents waiting_only if_removed limit cursor include_per_item].freeze, %w[org namespace hold_id].freeze),
@@ -267,10 +268,10 @@ module ClickHouse
         "knowledge.source.rotate" => OpSpec.new("knowledge.source.rotate", "knowledge", "source_rotate", false, false, "admin", "experimental", %w[org namespace name credential include_per_item].freeze, %w[org namespace name credential].freeze),
         "knowledge.source.set_retention" => OpSpec.new("knowledge.source.set_retention", "knowledge", "source_set_retention", false, false, "admin", "experimental", %w[org namespace name retention_days retention_scope cancel_pending dry_run confirm preview_sha256 follow_store start_store_check].freeze, %w[org namespace name].freeze),
         "knowledge.source.set_rules" => OpSpec.new("knowledge.source.set_rules", "knowledge", "source_set_rules", false, false, "admin", "experimental", %w[org namespace name add remove dry_run confirm preview_sha256 cancel_pending include_per_item].freeze, %w[org namespace name].freeze),
-        "knowledge.source.sync_now" => OpSpec.new("knowledge.source.sync_now", "knowledge", "source_sync_now", true, false, "writer", "experimental", %w[org namespace name full accept_absent qualify profile_digest].freeze, %w[org namespace name].freeze),
+        "knowledge.source.sync_now" => OpSpec.new("knowledge.source.sync_now", "knowledge", "source_sync_now", true, false, "writer", "experimental", %w[org namespace name full accept_absent retry qualify profile_digest].freeze, %w[org namespace name].freeze),
         "knowledge.source.update" => OpSpec.new("knowledge.source.update", "knowledge", "source_update", false, false, "writer", "experimental", %w[org namespace name add_items add_links remove_items remove_links crawl_options include config mine_decisions paused repo kind_options members_notified backfill_days read_again confirm_channels expected_notice_sha256 optout_reaction recording_links confirm description tags item_descriptions item_tags authority examples archived_on preferred_sources modes lag_bounds terms deletion_lag_action rate_budget secret_policy secret_allow_patterns exclude_authors discover_org_wide include_per_item].freeze, %w[org namespace name].freeze),
         "knowledge.source.worker.claim" => OpSpec.new("knowledge.source.worker.claim", "knowledge", "source_worker_claim", false, false, "writer", "experimental", %w[org readers profile_digests budget_want_rps features].freeze, %w[org readers profile_digests].freeze, false),
-        "knowledge.source.worker.commit" => OpSpec.new("knowledge.source.worker.commit", "knowledge", "source_worker_commit", false, false, "writer", "experimental", %w[org namespace name claim seq checkpoint counts done listing error observations absence_cut absence_checked fields_digest reader_options reader_stats qualification contract canary_put link_pattern link_pattern_check revision_contract budget_want_rps rate_limit_answers].freeze, %w[org namespace name claim seq].freeze),
+        "knowledge.source.worker.commit" => OpSpec.new("knowledge.source.worker.commit", "knowledge", "source_worker_commit", false, false, "writer", "experimental", %w[org namespace name claim seq checkpoint counts done listing error disabled_action observations absence_cut absence_checked fields_digest reader_options reader_stats qualification contract canary_put link_pattern link_pattern_check revision_contract budget_want_rps rate_limit_answers].freeze, %w[org namespace name claim seq].freeze),
         "knowledge.source.worker.put" => OpSpec.new("knowledge.source.worker.put", "knowledge", "source_worker_put", false, false, "writer", "experimental", %w[org namespace name claim document_id revision text_sha256 title source_link mime_type modified_at created_at source_author tags payload payload_encoding access budget_want_rps rate_limit_answers].freeze, %w[org namespace name claim document_id revision text_sha256 title mime_type payload].freeze, false),
         "knowledge.source.worker.renew" => OpSpec.new("knowledge.source.worker.renew", "knowledge", "source_worker_renew", false, false, "writer", "experimental", %w[org namespace name claim budget_want_rps rate_limit_answers].freeze, %w[org namespace name claim budget_want_rps].freeze, false),
         "knowledge.source.worker.stored" => OpSpec.new("knowledge.source.worker.stored", "knowledge", "source_worker_stored", true, false, "writer", "experimental", %w[org namespace name claim after limit document_ids budget_want_rps].freeze, %w[org namespace name claim].freeze),
@@ -1310,7 +1311,7 @@ module ClickHouse
 
         # `code.repo.set_access` (admin, Idempotency-Key, experimental).
         # A maintainer sets a repository's access — its classification (`standard` |
-        # Required: org, namespace, classification, join_policy.
+        # Required: org, namespace.
         def repo_set_access(body = nil, request_options: nil, **fields)
           call_op("code.repo.set_access", body, fields, request_options)
         end
@@ -2363,6 +2364,13 @@ module ClickHouse
           call_op("knowledge.ingest_cancel", body, fields, request_options)
         end
 
+        # `knowledge.ingest_retry` (admin, Idempotency-Key, experimental).
+        # Run a failed knowledge.ingest job again from its stored upload, so no content is
+        # Required: org, namespace, ingestion_id.
+        def ingest_retry(body = nil, request_options: nil, **fields)
+          call_op("knowledge.ingest_retry", body, fields, request_options)
+        end
+
         # `knowledge.ingest_status` (viewer, read-only, experimental).
         # A knowledge.ingest job's state, stage, coverage, failure and published
         # Required: org, namespace, ingestion_id.
@@ -2950,7 +2958,7 @@ module ClickHouse
         end
 
         # `live.source.remove` (admin, experimental).
-        # Remove a live source and its stored credential; without `apply`, say what would be
+        # Remove a live source, its stored credential and its schema cards: every document
         # Required: org, namespace, name.
         def source_remove(body = nil, request_options: nil, **fields)
           call_op("live.source.remove", body, fields, request_options)

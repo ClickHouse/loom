@@ -81,7 +81,7 @@ async def test_every_column_is_an_allowed_kind(backend: Backend) -> None:
     assert await backend.columns() == COLUMNS
 
 
-async def test_no_row_or_log_line_holds_the_question_or_the_answer(
+async def test_no_row_or_log_line_holds_the_question_the_answer_or_the_email(
     store: Store,
     backend: Backend,
     platform: MemoryPlatform,
@@ -102,7 +102,8 @@ async def test_no_row_or_log_line_holds_the_question_or_the_answer(
     assert [p.text for p in platform.posts] == [ANSWER]
     rows, logs = await backend.dump(), capsys.readouterr().err
     assert "turn_settled" in logs
-    for probe in (QUESTION, ANSWER):
+    # The asker's email goes to Loom with the question and is kept nowhere.
+    for probe in (QUESTION, ANSWER, "member-1@example.com"):
         assert probe not in rows
         assert probe not in logs
 

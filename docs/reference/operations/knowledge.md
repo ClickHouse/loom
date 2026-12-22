@@ -576,7 +576,7 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card.
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `source_uri` | `str` | required | The document to fetch; `catalog://<namespace>/<card>` reads that catalogue card as Markdown. |
+| `source_uri` | `str` | required | The document to fetch; `catalog://<namespace>/<card>` reads a source's catalogue card as Markdown, and `catalog://<namespace>/<type>/<card>` a provider's, such as `registration/<live source>`. |
 | `include_superseded` | `bool` | `False` | Also return a soft-deleted or superseded version; False returns only the live one. |
 | `known_as_of` | `datetime \| None` | `None` | Record time: the document as it was recorded at that instant, with a `history_coverage` block; a document changed since answers its passages of then. |
 | `revision` | `int \| None` | `None` | The document at this published revision (1, 2, ...), by the passages of the newest ingestion that records it, with a `history_coverage` block. |
@@ -744,6 +744,25 @@ A pending job is cancelled at once; a running one stops before it publishes; a f
 | `found` | `bool` | False when no job of this id is in the namespace. |
 | `state` | `str` | The job's state after the call: `cancelled` for a job that had not started, its running state when the worker will stop it, `pending` for a published transcript still writing its turns, or the state it ended in. |
 | `cancelled` | `bool` | True when this call stopped the job, or asked the worker to. |
+
+## `knowledge.ingest_retry`
+
+Run a failed knowledge.ingest job again from its stored upload, so no content is sent again.
+
+`POST /v1/knowledge.ingest_retry` · MCP `loom_knowledge_ingest_retry` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `ingestion_id` | `str` | required | The `ingestion_id` knowledge.ingest returned. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `found` | `bool` | False when no job of this id is in the namespace. |
+| `state` | `str` | The job's state after the call: `pending` when this call queued it again, else the state it is in (a pending or processing job runs already; ready, partial and cancelled jobs are not run again). |
+| `retried` | `bool` | True when this call queued the job again. |
+| `next_attempt_at` | `datetime \| None` | When a pending job runs next; for a job held on a dependency, the hold's end. |
 
 ## `knowledge.ingest_status`
 
@@ -1599,7 +1618,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 
 ## `knowledge.source.check`
 
-Probe a registered document source with its stored credential or its owner's connection now (a check of every item, or of the 20 added last, and a listing), nothing written.
+Probe a registered document source with its stored credential or its owner's connection now (a check of every item, or of the 20 added last, and a listing).
 
 `POST /v1/knowledge.source.check` · MCP `loom_knowledge_source_check` · role `writer` · idempotent · not listed under the MCP `all` toolset · experimental
 
@@ -2095,6 +2114,7 @@ Record a request to sync one document source in its sync state.
 | `name` | `str` | required | The source name. |
 | `full` | `bool` | `False` | Ask for a sync pass that lists every document, not only those changed since the last sync pass. |
 | `accept_absent` | `bool` | `False` | Ask for a full sync pass that may retire every copy the source's listing no longer names, whatever share of the source they are: the one sync pass that starts with this request. |
+| `retry` | `list[Literal['item', 'dependency']] \| None` | `None` | Give the source's items given up with these failure classes (`dependency`, `item`) one more try in the next full listing. |
 | `qualify` | `bool` | `False` | Ask the worker's next turn of a source assigned to a worker subject to qualify its spec, its access probe included; namespace admins only, and sent without `full` or `accept_absent`. |
 | `profile_digest` | `str` | `''` | With `qualify`: the SHA-256 of a revision of the source's spec, mounted beside the assigned one on a worker that holds both, to qualify before `knowledge.source.worker_assign` approves it; '' or the assigned digest qualifies the assigned… |
 
@@ -2104,6 +2124,7 @@ Record a request to sync one document source in its sync state.
 | `enabled` | `bool` | Whether this deployment runs the sync worker; false: the request waits until it does. |
 | `starts_after` | `str` | The earliest time the request worker starts this source's sync pass, ISO UTC; empty when the request waits for the sync worker's next round (a source that is not shared with the whole namespace, or one whose last sync pass did not end ok). |
 | `copies` | `str` | What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. |
+| `requeued` | `dict[str, int] \| None` | With `retry`: the items of each class asked for that get one more try, counted when the request was recorded. |
 
 ## `knowledge.source.update`
 
@@ -2222,7 +2243,8 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `counts` | `KnowledgeSourceWorkerCounts` | *(computed)* | What the turn did so far, in documents. |
 | `done` | `bool` | `False` | End the turn with this commit. |
 | `listing` | `Literal['complete', 'partial']` | `'partial'` | With `done`: `complete` when the listing reached its end, `partial` when more is left for the next turn. |
-| `error` | `str` | `''` | With `done`: why the turn failed, one of reconnect_required, tool_not_allowed, server_off, mapping_changed, rate_limited, upstream_unavailable, timeout, protocol, internal, access_revoked; '' when it did not. |
+| `error` | `str` | `''` | With `done`: why the turn failed, one of reconnect_required, tool_not_allowed, server_off, mapping_changed, rate_limited, upstream_unavailable, timeout, protocol, internal, access_revoked, upstream_disabled; '' when it did not. |
+| `disabled_action` | `str` | `''` | With `error: upstream_disabled` (the upstream's admin turned its API off, so no turn is offered until a person asks for a sync): what an admin of the upstream does to turn it back on, as the reader's mapping names it; '' gives the default. |
 | `observations` | `list[KnowledgeSourceWorkerObservation]` | *(computed)* | Documents the upstream no longer serves, at most the deployment's `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit and never more than 500; one the source holds no copy of is ignored. |
 | `absence_cut` | `bool` | `False` | With `done`, where an `absent` observation is accepted, from a turn that reported none: the turn's time cut its absence check, so a held retirement stays held; any other commit is refused. |
 | `absence_checked` | `bool` | `False` | With `done`, where an `absent` observation is accepted: the turn's absence check ran to its end over a listing its reader read whole, so every copy the listing did not name was reported `absent`. |

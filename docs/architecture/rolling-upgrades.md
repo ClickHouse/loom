@@ -153,7 +153,14 @@ in ClickHouse as before.
    name it does not know on every pass (oldest first, each answered
    `unsupported_projection` and left active), so they take places in its batch
    (`LOOM_PROJECTION_REPAIR_MAX_FAILURES_PER_PASS`); past that many, N-1 replays
-   nothing else until an N replica leads.
+   nothing else until an N replica leads. A knowledge sync turn's `dependency_hold`
+   status and an ingest job's `dependency_hold` code are plain strings too: while N-1
+   serves, it counts a held source as failing, reads its health as `unknown` and classes
+   a held job `bad_content`
+   ([failure and recovery](failure-and-recovery.md#document-ingest-and-source-sync-while-a-dependency-is-down)).
+   An N-1 turn rewrites a sync state's status and waits and keeps its `dependency_hold`
+   key, so N reads that hold only beside the `dependency_hold` status, and counts the
+   failed items by class from the waits when it reads them, storing no counts.
 4. **Wire formats** (cursors, session and run ids, worker resume cursors, JSON stored in
    rows): N reads the old and the new format, and only N+1 writes the new one. Exception:
    a cursor for a request N-1 answers for `namespace` alone (a `knowledge.list` naming
@@ -1024,23 +1031,23 @@ in ClickHouse as before.
     a metadata edit it fetches and writes the file again, as it does today.
     `tests/unit/test_knowledge_source_sync_mirror.py` and
     `tests/unit/test_knowledge_source_revisions_sql.py` check N's side.
-55. **The mirrored sources' share of a pass**: N runs the mirrored sources first, until
-    a third of the time the pass starts work in has passed (a quarter of
+55. **The mirrored sources' share of a pass**: N runs the mirrored sources first,
+    until a third of the time the pass starts work in has passed (a quarter of
     `knowledge_source_sync_max_pass_seconds`) and under their own document bound
     (`LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`), the one synced longest ago
-    first, a sync request included; the namespace sources then have the rest of the pass
-    under their own bound. A mirrored source's turn keeps its own state under its mirror
-    and source id, leaving only its request, status and time in the namespace row. Its
-    model calls are attributed to the mirror. It reads the lists on from a cursor in
-    that state, in at most half of what is left of the mirrors' share when its turn
-    reaches them, so its new and
-    changed files still get time, and a turn whose list reads stop there is still
-    complete, so it retires gone files and keeps the full interval; a cycle's listing
-    row carries the start of the turn that began it. N-1 runs a mirrored source under
-    the whole pass's bounds and keeps its whole state in the namespace row; N reads
-    neither N-1's fields there nor N-1 the mirror row, so a mixed fleet reads some lists
-    again and retries some waits, and the next N turn drops N-1's fields from the
-    namespace row. No request can add a mirrored source yet.
+    first, a sync request included; the namespace sources then have the rest of the
+    pass under their own bound. A mirrored source's turn keeps its own state under its
+    mirror and source id, leaving only its request, status, times and upstream hold in
+    the namespace row. Its model calls are attributed to the mirror. It reads the
+    lists on from a cursor in that state, in at most half of what is left of the
+    mirrors' share when its turn reaches them, so its new and changed files still get
+    time, and a turn whose list reads stop there is still complete, so it retires gone
+    files and keeps the full interval; a cycle's listing row carries the start of the
+    turn that began it. N-1 runs a mirrored source under the whole pass's bounds and
+    keeps its whole state in the namespace row; N reads neither N-1's fields there nor
+    N-1 the mirror row, so a mixed fleet reads some lists again and retries some
+    waits, and the next N turn drops N-1's fields from the namespace row. No request
+    can add a mirrored source yet.
     `tests/unit/test_knowledge_source_mirror_pass.py` checks N's side.
 
 56. **Mirror erasure receipts** (migrations `101_erasure_mirror_mark.sql` and
@@ -14330,6 +14337,132 @@ in ClickHouse as before.
      check N's side; the mixed-version gate checks that N refuses `bots` while N-1 serves
      and stores nothing, then stores it once N-1 stops and clears it before N-1 starts
      again (`required_receipts_wait_for_the_fleet`).
+
+640. **Live source cards** (`341_live_catalog_lines_gate.sql`, no statement;
+     `server/live/app/cards.py`): N writes a schema card of each allowed table of a live
+     source as a knowledge document at `live-card:<source>:<db.table>`. Its catalogue
+     provider adds a `registration` line of each live source and an `operation` line of
+     each approved operation to `loom.knowledge_catalog_index` only once
+     `machines.fleet_state_cached` says every live process runs migration 341, and a refresh
+     that cannot read the fleet keeps the lines it has: N-1 has no live provider, and an
+     index refresh N-1 runs (its governance pass, or a change to a document source's card)
+     turns each line its build did not produce into a tombstone. Until then N's `catalog`
+     section answers no registration or operation hit, and `knowledge.catalog` lists the
+     live sources' cards on N. N refuses a document write, move, restore or delete
+     at a `live-card:` address by any writer but the cards writer, unless the write leaves
+     the card exactly as it is and sends no links and no change note (422
+     `LIVE_CARD_LOCKED`); N-1 takes one. N refuses another document's `replaces` that
+     names a card (422 `replaces_unknown`, or a frontmatter link warning); N-1 links it, as
+     it links any document.
+     An N-1 write of other text makes its writer the card's author, and an N-1 edit of
+     only the title, description, tags or metadata keeps the cards writer as author; N's
+     next cards run for the source writes the card again either way, since it compares the
+     stored writer, title, description, tags and metadata, and the digest of the text in
+     `source_revision`, with the card it builds. That run comes at the source's next add,
+     rotate, approval or schema change, and a source added under N-1 has no cards until
+     then; a re-add that sends only its name starts one. A document N-1 takes at an
+     address that is no card of the source stays, since a cards run retires only the cards
+     writer's documents; N's applied `live.source.remove` of the name retires it with the
+     cards, because the prefix is the source's and the admin's remove asks for what is
+     under it, and N then refuses its writer's restore as it refuses any write there.
+     N-1's applied `live.source.remove` writes the tombstone without retiring the source's
+     cards, which stay searchable and which N refuses to delete as documents; once N
+     serves, an applied `live.source.remove` of the name retires them, as it retires a
+     card a legal hold kept once the hold is released. N answers `knowledge.get` of
+     `catalog://<namespace>/registration/<source>` with a live source's card when the
+     reader is shown it; N-1 reads that address as a document's and answers
+     `found: false` where none is stored. A rollback leaves the cards as ordinary
+     documents, which N-1 lets any writer change or delete, and N-1's next index refresh
+     turns the live lines into tombstones; once N serves again and every live process
+     runs migration 341, N's next refresh of the namespace writes them again, and its next
+     cards run for a source writes back each card that differs.
+     `tests/unit/test_live_cards.py` checks the gate, `tests/unit/test_live_cards_step.py`
+     the runs and `tests/unit/test_live_sources.py` the remove; the mixed-version gate does
+     not check this rule.
+
+641. **A trunk access change's audit row names every branch it wrote** (no migration; the
+     subject of a `loom.audit_log` row): N stores in a `code.repo.set_access` row's
+     `applied_to` every branch that a call on a trunk wrote with it, and its `audit.list`,
+     `erasure.export` and `namespace.snapshot` audit tail name to each reader only the
+     branches `code.repos` lists to that reader: the first two count the others in
+     `hidden_branches`, and the tail names none. N-1 answers the subject as stored. While
+     both builds serve, and after a rollback, a reader of the trunk who cannot list a
+     restricted, closed branch is told its name by an N-1 replica and not by an N one.
+     Operators change a repository's access only once every replica runs N
+     ([upgrades](../operations/upgrades.md#branches-take-their-trunks-readers)), so no such
+     row is written during the rollout; a rollback leaves the rows written since, which
+     N-1 answers whole until N serves again
+     ([branch inheritance](branch-inheritance.md#mixed-versions-and-rollback)).
+     `tests/unit/test_code_audit_names.py` and `tests/unit/test_set_access_inheritance.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+642. **The route format and failure class of an ingest job**
+     (`342_ingestion_failure_class_route_format.sql`; additive columns). N queues each
+     ingest job with `route_format`, the format its run routes it by
+     (`job_routes.route_format`; '' for a job no extractor service takes), as a
+     ClickHouse column and a key of the Postgres row, and its ingest queue read leaves
+     out the jobs routed to a held extractor service by that format and the job's media
+     type. N-1 queues jobs without it, and its saves of a job write it '' under
+     ClickHouse and leave the key out under Postgres. N's ingest queue read cannot leave
+     such a row out, so an N pass that passes one over for its held route writes the field
+     on it (`ingest_jobs.fill_route_format`): under ClickHouse a version row under the
+     job's lease, its `updated_at` kept; under Postgres the row's key, once no run holds
+     it. Nothing else of the job changes, and the next read leaves it out, so its
+     namespace offers its next job. N also fills the field when it runs or retries such a
+     job; an N-1 save drops it again, and N writes it once more. The transcribe lane reads
+     the `format` column, which both builds write, so its jobs are left out under both.
+     N-1's saves write `failure_class` the same way, '' under ClickHouse and no key under
+     Postgres, so a held job N-1 saves reads back as `item`. N's routing reads a source's
+     media type with only spaces and tabs trimmed and only ASCII letters lowercased, as
+     both queue statements do (`routing_media_type`), so a media type padded with other
+     whitespace or holding a non-ASCII capital letter, which N-1 matched to a route keyed
+     by that media type, goes to its format's route or the default on N. A route's key
+     and a source's format read a media type as on N-1, so a configuration N-1 loaded
+     loads on N and a source keeps its format. Nothing else changes: N-1 reads neither the
+     columns nor the keys, and a rollback leaves values nothing reads.
+     `tests/unit/test_job_routes.py`, `tests/unit/test_knowledge_extractors.py`,
+     `tests/unit/test_dependency_outage.py` and
+     `tests/integration/test_knowledge_job_leases_pg.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+643. **An upstream that turned its API off** (`343_upstream_disabled_gate.sql`, no
+     statement; `sources.UPSTREAM_DISABLED_MIGRATION`; the sync status
+     `upstream_disabled` and the sync-state keys `disabled`, `probe` and `last_ok_at`;
+     `upstream_disabled` in the `server_features` of `knowledge.source.worker.claim`
+     answers). N-1 reads the status `upstream_disabled` as one it does not know: its
+     health reads `unknown`, its sync pass does not skip the source and its claims offer
+     a worker source again, so while N-1 leads the pass a disabled source turns once a
+     pass and ends as N-1 reads the 403, a refused credential on the listing or an item's
+     own refusal, until N's next turn records `upstream_disabled` again. A source a
+     passing check released has the status `""` and a request, which N-1 reads as a
+     requested source not synced since, and turns. N-1's native turn and its worker
+     commit carry `last_ok_at`, `disabled` and `probe` through their merge without
+     moving them, and N shows `disabled` only beside the status `upstream_disabled`. An
+     ok state N-1 wrote holds no `last_ok_at` or an older one: N dates its success by
+     its `last_synced_at`, and N's turn over it that does not end ok, a rate-limited one
+     say, records that time as `last_ok_at`, so the source keeps its last success. A
+     state N-1 left failing is dated by its `last_complete_at`, which N-1 stamps on each
+     ok turn that handled every file, and from its registration only without one, so a
+     source failing since before the upgrade may raise `LoomSourceSyncBehind` at once.
+     N-1's turn of a mirrored source writes the source's namespace row with its request
+     and codes alone and drops the three keys; after an ok one N reads its
+     `last_synced_at` as above, and after a failed one, until N's next ok turn of it,
+     the source is dated from its registration and may raise `LoomSourceSyncBehind`.
+     A worker commits `error: upstream_disabled` only after a claim answer that lists
+     the word, and N-1 refuses an error code it does not know with a 422, so N lists
+     the word only once `machines.fleet_at_cached` says every live replica runs the
+     migration: no commit an N claim led to carries the code to N-1.
+     `disabled_action` alone N-1 names in `ignored_args`. On a rollback an N replica
+     reads the fleet up to `FLEET_CACHE_S` (30 s) late, so for that long a worker may
+     send the code to an N-1 replica, which refuses the commit: the turn's ending is
+     lost until its claim lapses and the source is offered again. An N-1 replica answers
+     Health → Sources rows without `status`, `disabled` and `dependency_hold`, and the
+     dashboard's State cell then shows the row's error. A rollback leaves the three keys
+     and some statuses `upstream_disabled`: N-1 carries the keys and turns such a source
+     at its next pass. `tests/unit/test_source_worker_ops.py` checks the gate,
+     `tests/unit/test_source_state_round_trip.py` the writers that carry the keys and
+     `tests/unit/test_source_freshness.py` the dating of a state N-1 wrote; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

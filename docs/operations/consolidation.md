@@ -342,10 +342,13 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   of the target covers is not written until the suite holds passing results for its
   text: the receipt counts it as `documents_checks_required`, and the run goes on. A
   held copy does not take its address: a later copy of it, from another namespace
-  merged into the same target, is tried. A document keeps the passages its original
-  hid ([hidden text](../architecture/living-documents.md#hidden-text)), so agents on
-  the target read it without them, as on the source; a bundle exported before Loom
-  marked hidden text holds none.
+  merged into the same target, is tried. A live source's
+  [schema card](../features/live-queries.md#schema-cards) does not land, since the
+  bundle carries no live source: the receipt counts it as `documents_of_live_sources`,
+  and a live source registered on the target writes its own. A document keeps the
+  passages its original hid ([hidden text](../architecture/living-documents.md#hidden-text)),
+  so agents on the target read it without them, as on the source; a bundle exported
+  before Loom marked hidden text holds none.
 - **Accounts.** A password account lands as a claimable one under its handle; a new
   handle for one may not start with `u-`, the prefix of single sign-on's names. A single
   sign-on account lands as the bullet below says.

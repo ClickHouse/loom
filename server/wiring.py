@@ -12,9 +12,9 @@ each statement in Postgres mode (the security mirrors' barrier and write guard),
 retention stamps it puts on each row of a table under namespace retention, the writer
 a Postgres commit's audit row names and a namespace's review rule judges, the
 reader of the required regression suites a memory commit asks, the content tables and
-writer the governance journal's guard and governed writes read, and the reader of the
+writer the governance journal's guard and governed writes read, the reader of the
 orgs past their deletion's Postgres batches the release leg levels the legal hold
-record with.
+record with, and the live sources' cards the knowledge catalogue lists.
 Every process entry point calls `wire()` once before it serves: server/main.py
 at import, the worker and the CLI before they run, the test suites from their
 conftest.
@@ -36,8 +36,9 @@ def wire() -> None:
     from server.erasure.store.consent import ConsentPolicy, use_policy
     from server.identity.app import retention_stamp
     from server.identity.app.directory import IdentityDirectory
-    from server.knowledge.app import anchor_lag, hold_release
+    from server.knowledge.app import anchor_lag, catalog, hold_release
     from server.knowledge.domain.live_chunks import live_chunk_sql
+    from server.live.app.cards import LiveCards
     from server.memory.app import (
         blacklist_guard,
         code_link_lag,
@@ -69,6 +70,7 @@ def wire() -> None:
         pg_registry.register_mirror()
         pg_code_repos.register_mirror()
     set_row_stamper(retention_stamp.stamp_rows)
+    catalog.register_provider(LiveCards())
     use_directory(IdentityDirectory())
     use_observer(schedule)
     pg_publish.use_writer(provenance.writer_actor)

@@ -1660,16 +1660,22 @@ async def _wielding_passes(
 
 
 async def restricted_refusal(
-    auth: AuthorizationClaims, required_role: Role, org: str, namespace: str
+    auth: AuthorizationClaims,
+    required_role: Role,
+    org: str,
+    namespace: str,
+    *,
+    hides_answer: bool = True,
 ) -> PermissionError | None:
     """The restricted gate's refusal of `auth` (`_check_restricted`), or None where it
     admits, for a handler that refuses in its own words: an `UnwieldedRefusal` where the
     note applies, and the server's (`note_answered_unverified`) where a read it needed
-    failed."""
+    failed, unless `hides_answer` is False: the refusal decides nothing the caller asked
+    for, as for `restricted_allows`."""
     try:
         await _check_restricted(auth, required_role, org, namespace)
     except PermissionError as e:
-        if getattr(e, "unverified", False):
+        if hides_answer and getattr(e, "unverified", False):
             note_answered_unverified()
         return e
     return None

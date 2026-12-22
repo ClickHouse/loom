@@ -9,6 +9,7 @@ import asyncio
 import inspect
 import random
 import string
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import timedelta
@@ -19,6 +20,8 @@ import pytest
 from server.core.ch import query_tag as query_tag_of
 from server.core.errors import EmbedTimeoutError
 from server.core.evidence import card_ref
+from server.core.read_envelope import NextCall
+from server.knowledge.api.models_catalog import CatalogCard, LiveCardView, LiveOperationView
 from server.knowledge.api.models_contract import DeclaredContract
 from server.knowledge.app import catalog, catalog_section, conformance
 from server.knowledge.app.catalog_section import RankedCard, exact_names, rank, terms
@@ -30,6 +33,7 @@ from server.knowledge.domain.catalog_card import (
     index_line,
     rung_text,
 )
+from server.live.domain.spec import OPERATIONS_MAX
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search.plan import seen_refs, served_order
 from server.memory.app.loom_search.sections import SearchPlan
@@ -46,6 +50,7 @@ from tests.unit.test_catalog_cards import (
     SHARED,
     _ask,
     _clocks,
+    _Live,
     _row,
     _source,
     _waiting,
@@ -294,6 +299,102 @@ def test_a_mirrored_sources_items_get_no_line(world: _World) -> None:
     assert all(ns == [NS] for ns, _ in world.stats_reads)
 
 
+def _registrations(count: int, operations: int) -> type[_Live]:
+    """A provider of `count` registrations' lines, each followed by its `operations`
+    operations' lines, as the live provider gives them."""
+
+    class _Lines(_Live):
+        async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
+            lines = []
+            for r in range(count):
+                name = f"r{r:02d}"
+                lines.append(catalog.IndexLine("registration", name, name, f"{name} · live"))
+                lines += [
+                    catalog.IndexLine(
+                        "operation", f"{name}/op{o}", f"op{o}", "query", item_key=f"op{o}"
+                    )
+                    for o in range(operations)
+                ]
+            return lines
+
+    return _Lines
+
+
+def test_a_providers_card_lines_come_before_every_item_and_operation(world: _World) -> None:
+    """Fails when a provider's lines are left out of the namespace's lines, when an
+    operation's line comes before a card's own, which the namespace's bound would then
+    cut in its place, or when the cards' items and operations do not take lines in turn."""
+    catalog.register_provider(_registrations(2, 2)())
+    lines = asyncio.run(catalog.index_lines(ORG, NS))
+    assert [(line.card_type, line.card_key) for line in lines] == [
+        ("source", "chat"),
+        ("source", "private"),
+        ("registration", "r00"),
+        ("registration", "r01"),
+        ("item", "chat/channel:a"),
+        ("operation", "r00/op0"),
+        ("operation", "r01/op0"),
+        ("item", "chat/channel:b"),
+        ("operation", "r00/op1"),
+        ("operation", "r01/op1"),
+        ("item", "chat/channel:c"),
+    ]
+
+
+def test_items_that_fill_the_bound_leave_each_registration_its_first_operations(
+    world: _World,
+) -> None:
+    """Document sources give as many item lines as the namespace's bound
+    (`catalog_section.INDEX_LINES_MAX`) holds, and a live source gives operation lines
+    after them. Fails when the bound cuts every operation's line, so no search finds a
+    live operation of the namespace: each card's items and operations take lines in turn,
+    and the bound cuts the last ones of each card."""
+    per = catalog.INDEX_ITEMS_PER_SOURCE
+    docs = [
+        replace(FOLDERS, name=f"docs{d}", source_id=f"id-docs{d}")
+        for d in range(catalog_section.INDEX_LINES_MAX // per)
+    ]
+    world.sources[NS] = docs
+    world.stats = [
+        *(
+            _row(d, "item", NS, item_key=f"folder:{i}", item_name=f"f{i:03d}")
+            for d in docs
+            for i in range(per)
+        ),
+        *(_clocks(d, NS) for d in docs),
+    ]
+    catalog.register_provider(_registrations(2, 3)())
+    lines = asyncio.run(catalog.index_lines(ORG, NS))
+    assert sum(line.card_type == "item" for line in lines) == catalog_section.INDEX_LINES_MAX
+    kept = lines[: catalog_section.INDEX_LINES_MAX]
+    assert {line.card_key for line in kept if line.card_type == "operation"} == {
+        f"r{r:02d}/op{o}" for r in range(2) for o in range(3)
+    }
+    # Each source loses its last items, as many as another, give or take one.
+    shown = Counter(line.card_key.split("/")[0] for line in kept if line.card_type == "item")
+    assert len(shown) == len(docs) and max(shown.values()) - min(shown.values()) <= 1
+    cut = [line.card_key for line in lines[catalog_section.INDEX_LINES_MAX :]]
+    assert all(int(key.rsplit(":", 1)[1]) >= min(shown.values()) for key in cut)
+
+
+def test_the_namespaces_bound_keeps_every_registrations_own_line(world: _World) -> None:
+    """A namespace holding as many live sources as it may, each with as many operations
+    as a spec may, gives more lines than the namespace's bound
+    (`catalog_section.INDEX_LINES_MAX`). Fails when the lines the bound keeps leave out a
+    source's or a registration's own line: then the later registrations lose theirs to
+    the earlier ones' operations."""
+    from server.settings import settings
+
+    count = settings.live_sources_max_per_namespace
+    catalog.register_provider(_registrations(count, OPERATIONS_MAX)())
+    lines = asyncio.run(catalog.index_lines(ORG, NS))
+    assert len(lines) > catalog_section.INDEX_LINES_MAX
+    kept = {(line.card_type, line.card_key) for line in lines[: catalog_section.INDEX_LINES_MAX]}
+    own = {("source", "chat"), ("source", "private")}
+    own |= {("registration", f"r{r:02d}") for r in range(count)}
+    assert own <= kept
+
+
 def test_the_channels_of_a_source_that_reads_private_channels_get_no_line(
     world: _World,
 ) -> None:
@@ -370,8 +471,9 @@ def test_every_cards_line_comes_before_the_items_a_source_has_past_its_bound(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a source's items past INDEX_ITEMS_PER_SOURCE get lines, a described item
-    loses its line to one that is not, or an item's line comes before a card's own: the
-    namespace's bound (`catalog_section.INDEX_LINES_MAX`) keeps the first lines."""
+    loses its line to one that is not, an item's line comes before a card's own, or one
+    source's items all come before another's: the namespace's bound
+    (`catalog_section.INDEX_LINES_MAX`) keeps the first lines."""
     world.sources[NS] = [SHARED, FOLDERS, PRIVATE]
     world.stats += [
         _row(FOLDERS, "item", NS, item_key="folder:p", item_name="policies"),
@@ -386,8 +488,8 @@ def test_every_cards_line_comes_before_the_items_a_source_has_past_its_bound(
         ("source", "handbook"),
         ("source", "private"),
         ("item", "chat/channel:c"),  # described first
-        ("item", "chat/channel:a"),  # then by name: alpha before beta
         ("item", "handbook/folder:o"),  # onboarding before policies
+        ("item", "chat/channel:a"),  # then by name: alpha before beta
         ("item", "handbook/folder:p"),
     ]
 
@@ -719,6 +821,7 @@ async def test_a_hit_carries_its_cards_text_and_the_call_that_fetches_it(
         "source_uri": card_uri(NS, "chat"),
         "ref": card_ref(NS, "item", "chat/channel:b"),
         "matched_by": ["meaning"],
+        "probe_state": None,
         "evidence": "discovery",
         "next": fetch,
     }
@@ -728,6 +831,152 @@ async def test_a_hit_carries_its_cards_text_and_the_call_that_fetches_it(
     assert source["ref"] == card_ref(NS, "source", "chat") != item["ref"]
     [read] = index.statements("similarity")
     assert read.params["floor"] == pytest.approx(0.30) and read.params["q"] == [1.0, 0.0]
+
+
+async def test_a_providers_hit_fetches_the_card_of_its_type(
+    world: _World, index: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a live source's hit fetches its card by name alone, which a document
+    source of the same name answers in its place, is served from a card of another
+    provider type that shares its name, or carries the address or ref of the source's
+    card."""
+
+    class _Sets:
+        async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+            return [
+                CatalogCard(
+                    type="repository_set",
+                    name="chat",
+                    namespace=NS,
+                    kind="repo_set",
+                    engine="native",
+                    owner="namespace",
+                    state="unknown",
+                )
+            ]
+
+        async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
+            return []
+
+    async def embedded(*_args: Any) -> list[float]:
+        return [1.0, 0.0]
+
+    monkeypatch.setattr(catalog_section, "bounded_embed", embedded)
+    catalog.register_provider(_Live())
+    catalog.register_provider(_Sets())  # after the live provider: its card is read last
+    index.on(
+        "similarity",
+        _rows(
+            {"card_type": "registration", "card_key": "chat", "name": "chat", "similarity": 0.9},
+            {"card_type": "source", "card_key": "chat", "name": "chat", "similarity": 0.8},
+        ),
+    )
+    hits, _ = await catalog_section.search(ORG, [NS], "chat", top_k=5)
+    assert [(h.type, h.kind, h.next and h.next.arguments["source_uri"]) for h in hits] == [
+        ("registration", "live_clickhouse", card_uri(NS, "chat", "registration")),
+        ("source", "slack", card_uri(NS, "chat")),
+    ]
+    assert [(h.source_uri, h.ref) for h in hits] == [
+        (card_uri(NS, "chat", "registration"), card_ref(NS, "registration", "chat")),
+        (card_uri(NS, "chat"), card_ref(NS, "source", "chat")),
+    ]
+
+
+async def test_a_provider_builds_only_the_cards_its_ranked_lines_name(
+    world: _World, index: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when serving a provider's hits asks it for every card of the namespaces, or
+    asks it at all when only sources' lines rank."""
+    asked: list[list[str]] = []
+
+    class _Asked(_Live):
+        async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+            asked.append(sorted(names))
+            return await super().cards(org, namespaces, names=names)
+
+    async def embedded(*_args: Any) -> list[float]:
+        return [1.0, 0.0]
+
+    monkeypatch.setattr(catalog_section, "bounded_embed", embedded)
+    catalog.register_provider(_Asked())
+    chat = {"card_type": "source", "card_key": "chat", "name": "chat", "similarity": 0.8}
+    index.on("similarity", _rows(chat), times=1)
+    hits, _ = await catalog_section.search(ORG, [NS], "chat", top_k=5)
+    assert [h.type for h in hits] == ["source"] and asked == []
+    events = {"card_type": "registration", "card_key": "events", "name": "events"}
+    index.on("similarity", _rows(events | {"similarity": 0.9}, chat))
+    hits, _ = await catalog_section.search(ORG, [NS], "chat events", top_k=5)
+    assert [(h.type, h.name) for h in hits] == [("registration", "events"), ("source", "chat")]
+    assert asked == [["events"]]
+
+
+class _Ops(_Live):
+    """`_Live`, whose `events` card lists the one operation `recent`: an operation of the
+    source it does not list, such as `purge`, is one the reader's role or subject is not
+    admitted to."""
+
+    async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+        call = NextCall(op="live.query", arguments={"calls": [{"op": f"{NS}/events/recent"}]})
+        recent = LiveOperationView(
+            id="recent",
+            address=f"{NS}/events/recent",
+            kind="query",
+            title="Recent events.",
+            example=call,
+        )
+        live = LiveCardView(
+            source_name="events", engine="clickhouse", active_spec="d", operations=[recent]
+        )
+        found = await super().cards(org, namespaces, names=names)
+        return [c.model_copy(update={"live": live}) if c.name == "events" else c for c in found]
+
+
+EVENTS = {"card_type": "registration", "card_key": "events", "name": "events"}
+RECENT = {
+    "card_type": "operation",
+    "card_key": "events/recent",
+    "name": "recent",
+    "item_key": "recent",
+}
+PURGE = {"card_type": "operation", "card_key": "events/purge", "name": "purge", "item_key": "purge"}
+
+
+async def test_an_operations_hit_calls_it_and_no_exclude_of_a_card_leaves_it_out(
+    world: _World, index: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an operation the reader's card does not list is a hit, when an
+    operation's hit reads a card rather than calling it or names another card than its
+    live source's, when an `exclude` of its live source's typed address leaves the
+    operation's hit out, or keeps the source's, or when an `exclude` of the operation's
+    ref keeps it."""
+
+    async def embedded(*_args: Any) -> list[float]:
+        return [1.0, 0.0]
+
+    monkeypatch.setattr(catalog_section, "bounded_embed", embedded)
+    catalog.register_provider(_Ops())
+    index.on(
+        "similarity",
+        _rows(
+            EVENTS | {"similarity": 0.9},
+            RECENT | {"similarity": 0.8},
+            PURGE | {"similarity": 0.7},  # not listed on the reader's card
+        ),
+    )
+    hits, _ = await catalog_section.search(ORG, [NS], "recent events", top_k=5)
+    assert [(h.type, h.name) for h in hits] == [
+        ("registration", "events"),
+        ("operation", f"{NS}/events/recent"),
+    ]
+    recent = hits[1]
+    assert recent.next is not None and recent.next.op == "live.query"
+    assert recent.source_uri == card_uri(NS, "events", "registration")
+    assert recent.ref == card_ref(NS, "operation", "events/recent") != hits[0].ref
+    seen = {card_uri(NS, "events", "registration")}
+    hits, _ = await catalog_section.search(ORG, [NS], "recent events", top_k=5, seen=seen)
+    assert [(h.type, h.name) for h in hits] == [("operation", f"{NS}/events/recent")]
+    hits, _ = await catalog_section.search(ORG, [NS], "recent events", top_k=5, seen={recent.ref})
+    assert [(h.type, h.name) for h in hits] == [("registration", "events")]
 
 
 async def test_an_item_shown_by_name_alone_carries_no_text_and_a_hidden_one_nothing(
@@ -878,6 +1127,33 @@ async def test_the_callers_reads_lift_a_shown_card_from_past_top_k(
     assert ([h.name for h in hits], failed) == (["private"], None)
     assert reads.asked == [[(NS, "source:chat"), (NS, "source:private")]]
     assert reads.tags == ["search.query search.catalog.usage"]
+
+
+@pytest.mark.usefixtures("world", "embedded")
+async def test_the_reads_of_a_live_sources_card_lift_its_registration_and_operation_hits(
+    index: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a live source's hit, or one of its operations' hits, asks for its reads
+    under another key than its live source's typed card (`registration:<name>`), the key
+    a `knowledge.get` of that card leaves, or when those reads do not lift both hits."""
+    catalog.register_provider(_Ops())
+    rows = (
+        {"card_type": "source", "card_key": "chat", "name": "chat", "similarity": 0.9},
+        EVENTS | {"similarity": 0.85},
+        RECENT | {"similarity": 0.8},
+    )
+    index.on("similarity", _rows(*({**row, "exact": False} for row in rows)))
+    reads = _Reads({(NS, "registration:events"): 3})
+    _usage(monkeypatch, reads, 0.06)
+    hits, _ = await catalog_section.search(ORG, [NS], "recent events", top_k=5)
+    assert reads.asked == [
+        [(NS, "source:chat"), (NS, "registration:events"), (NS, "registration:events")]
+    ]
+    assert [(h.type, h.name) for h in hits] == [
+        ("registration", "events"),
+        ("operation", f"{NS}/events/recent"),
+        ("source", "chat"),
+    ]
 
 
 @pytest.mark.usefixtures("embedded")
@@ -1032,3 +1308,26 @@ async def test_a_shown_card_is_noted_and_its_parked_ref_serves_it_again(
     assert hit.matched_by == ["words", "meaning"]
     served, failed = await catalog_section.serve_parked(ORG, {"finance"}, [(0, stored)])
     assert (served, failed) == ([], 1)
+
+
+@pytest.mark.usefixtures("world", "embedded")
+async def test_a_parked_operation_hit_is_served_again_and_one_outside_the_audience_fails(
+    index: RecordingCH,
+) -> None:
+    """Fails when an operation's hit is not noted as its line in a bound ref book, when
+    its parked ref does not serve the same hit from its live source's card, or when the
+    parked ref of an operation that card does not list, one outside the reader's audience,
+    is served rather than counted as failed."""
+    from server.memory.app.loom_search import parked
+
+    catalog.register_provider(_Ops())
+    index.on("similarity", _rows(RECENT | {"similarity": 0.8, "exact": False}))
+    with parked.ref_book() as book:
+        [hit], _ = await catalog_section.search(ORG, [NS], "recent events", top_k=5)
+    ref = book.notes[("catalog", hit.ref)]
+    assert ref == parked.catalog_ref(NS, "operation", "events/recent", "recent")
+    stored = {**ref, "matched_by": hit.matched_by}
+    purge = parked.catalog_ref(NS, "operation", "events/purge", "purge")
+    served, failed = await catalog_section.serve_parked(ORG, {NS}, [(0, stored), (1, purge)])
+    assert served == [(0, hit.model_dump())] and failed == 1
+    assert hit.type == "operation" and hit.next is not None and hit.next.op == "live.query"

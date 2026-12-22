@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  BLANK_SYNC,
+  statusBadge,
+  TIP_LINE_STATUSES,
   absentHeldLine,
   absentHeldSourcesWords,
   acceptAbsentDescription,
@@ -89,7 +92,9 @@ import {
   retentionSummary,
   retireRetentionLines,
   waitingLine,
+  DEPENDENCY_WORDS,
 } from "./knowledgeSources";
+import { listTimeTitle } from "./format";
 
 function sync(over: Partial<KnowledgeSourceSync> = {}): KnowledgeSourceSync {
   return {
@@ -222,6 +227,59 @@ describe("syncBadge", () => {
       tone: "warn",
       tip: "Loom could not check the upstream's rate limit, so it sent nothing; the next pass tries again.",
     });
+  });
+
+  // Fails when a held turn reads as failed, or the badge names the code instead of the
+  // dependency and the next try.
+  it("reads a turn a dependency outage held as waiting for that dependency, with its next try", () => {
+    const until = "2026-01-01T00:05:00Z";
+    const held = sync({
+      status: "dependency_hold",
+      dependency_hold: { dependency: "embedder", since: "2026-01-01T00:00:00Z", until, backoff_s: 300 },
+    });
+    expect(syncBadge(held)).toEqual({
+      text: "Waiting for the embedding model",
+      tone: "warn",
+      tip: `Nothing is charged to the items; the next try is at ${listTimeTitle(until)}.`,
+    });
+    expect(syncBadge(sync({ status: "dependency_hold" }))).toEqual({
+      text: "Waiting for a dependency",
+      tone: "warn",
+      tip: "Nothing is charged to the items; the next try is at the next pass.",
+    });
+    expect(Object.keys(DEPENDENCY_WORDS)).toEqual(["embedder", "extractor", "store", "upstream"]);
+  });
+
+  // Fails when a turned-off upstream reads as a raw code or a plain failure, or loses the
+  // admin action the server sent.
+  it("reads an upstream whose API is turned off with what an admin does", () => {
+    const action = "Ask an admin of the upstream account to turn the API back on.";
+    const off = sync({
+      status: "upstream_disabled",
+      error: "the upstream API is turned off (accessnotconfigured)",
+      disabled: { reason: "accessnotconfigured", action, at: "2026-01-01T00:00:00Z" },
+    });
+    expect(syncBadge(off)).toEqual({ text: "Upstream API turned off", tone: "danger", tip: action });
+    expect(syncBadge(sync({ status: "upstream_disabled" }))).toEqual({
+      text: "Upstream API turned off",
+      tone: "danger",
+      tip: "An admin of the upstream account must turn the API back on.",
+    });
+    expect(TIP_LINE_STATUSES.has("upstream_disabled")).toBe(true);
+  });
+
+  // Fails when a source a passing check released reads as never synced.
+  it("reads a blank status as a requested sync once the source has synced", () => {
+    expect(syncBadge(sync({ last_synced_at: "2026-01-01T00:00:00Z" }))).toMatchObject({
+      text: "Sync requested",
+      tone: "muted",
+    });
+    expect(syncBadge(sync())).toMatchObject({ text: "Never synced", tone: "muted" });
+  });
+
+  it("words a bare status the way a whole sync block with it reads", () => {
+    expect(statusBadge("failed")).toEqual(syncBadge(sync({ status: "failed" })));
+    expect(statusBadge("failed")).toEqual(syncBadge({ ...BLANK_SYNC, status: "failed" }));
   });
 
   it("no text of the error decides the badge", () => {

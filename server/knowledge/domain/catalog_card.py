@@ -776,10 +776,13 @@ def rung_text(rung: RungLike) -> str:
 
 INDEX_LINE_MAX = 300  # not a setting: the characters of one catalogue index line
 CARD_URI_SCHEME = "catalog://"
-# The cards the catalogue index holds a line of: a source and an item of one. A provider of
-# another card type adds its value with a gate on every replica knowing it: a refresh
-# tombstones each line of the namespace that its build did not produce.
-IndexCardType = Literal["source", "item"]
+# The cards the catalogue index holds a line of: a source, an item of one, and a live
+# source's registration and each of its approved operations, which the live provider adds
+# (`catalog.CardProvider.index_lines`). A provider of another card type adds its value with
+# a gate on every replica knowing it: a refresh tombstones each line of the namespace that
+# its build did not produce. The live provider's is migration 341
+# (`server.live.domain.cards.CATALOG_LINES_MIGRATION`).
+IndexCardType = Literal["source", "item", "registration", "operation"]
 INDEX_CARD_TYPES: tuple[IndexCardType, ...] = get_args(IndexCardType)
 # The card type of a namespace's marker row in the index, one a namespace under the key
 # '': each refresh writes it again with the time it started, which orders the governance
@@ -791,12 +794,20 @@ INDEX_MARKER_TYPE = "refresh"
 # embedding at its bound, or left tombstones past their keep. The next pass takes it again.
 # The `name` column holds it because a marker row stands for no card and has no card name.
 INDEX_INCOMPLETE = "incomplete"
+# The types of a catalogue card: a source's, a repository set's, and a live source's
+# registration, which a registered provider adds.
+CardType = Literal["source", "repository_set", "registration"]
+# The cards a `catalog://` address reads: a source's, addressed bare, and a provider's,
+# addressed under its type, so a source and a live source of one name each keep an address
+# of their own. A repository set's card has none: no reader serves it at an address.
+_ADDRESS_TYPES: dict[str, CardType] = {"": "source", "registration": "registration"}
 # A sentence ends at '.', '!' or '?' before white space, or at a line break.
 _SENTENCE_END_RE = re.compile(r"[.!?](?=\s)|\n")
 
 
-def _clip(text: str, max_chars: int) -> str:
-    """`text` cut to `max_chars` at a word boundary, '…' marking the cut."""
+def clip(text: str, max_chars: int) -> str:
+    """`text` cut to `max_chars` at a word boundary, '…' marking the cut: the cut of every
+    catalogue index line, a live operation's too (`server.live.domain.cards.op_line`)."""
     if len(text) <= max_chars:
         return text
     if max_chars <= 1:
@@ -813,14 +824,14 @@ def first_sentence(text: str, max_chars: int) -> str:
     end = _SENTENCE_END_RE.search(sentence)
     if end is not None:
         sentence = sentence[: end.start()] if end.group() == "\n" else sentence[: end.end()]
-    return _clip(" ".join(sentence.split()), max_chars)
+    return clip(" ".join(sentence.split()), max_chars)
 
 
 def _line(head: str, description: str | None) -> str:
     """`head`, then the first sentence of `description` in the room INDEX_LINE_MAX leaves."""
     room = INDEX_LINE_MAX - len(head) - 3
     said = first_sentence(description, room) if description and room > 0 else ""
-    return _clip(f"{head} — {said}" if said else head, INDEX_LINE_MAX)
+    return clip(f"{head} — {said}" if said else head, INDEX_LINE_MAX)
 
 
 def index_line(
@@ -852,22 +863,34 @@ def card_of_key(card_key: str, item_key: str) -> str:
     return card_key.removesuffix(suffix) if item_key and card_key.endswith(suffix) else card_key
 
 
-def card_uri(namespace: str, card: str) -> str:
-    """The address `knowledge.get` reads a catalogue card at: `catalog://<namespace>/<card>`,
-    each part percent-encoded whole, so a card name holding '/' keeps it."""
-    return f"{CARD_URI_SCHEME}{quote(namespace, safe='')}/{quote(card, safe='')}"
+class CardAddress(NamedTuple):
+    namespace: str
+    card: str
+    card_type: CardType = "source"
 
 
-def parse_card_uri(uri: str) -> tuple[str, str] | None:
-    """(namespace, card) of a card address as `card_uri` writes it; None for any other
-    text, an address in another spelling included."""
+def card_uri(namespace: str, card: str, card_type: CardType = "source") -> str:
+    """The address `knowledge.get` reads a catalogue card at: `catalog://<namespace>/<card>`
+    for a source's card, `catalog://<namespace>/<type>/<card>` for a provider's, the
+    namespace and the card percent-encoded whole, so a card name holding '/' keeps it."""
+    typed = "" if card_type == "source" else f"{card_type}/"
+    return f"{CARD_URI_SCHEME}{quote(namespace, safe='')}/{typed}{quote(card, safe='')}"
+
+
+def parse_card_uri(uri: str) -> CardAddress | None:
+    """The card a card address names as `card_uri` writes it; None for any other text, an
+    address in another spelling or of a type no address reads included."""
     if not uri.startswith(CARD_URI_SCHEME):
         return None
-    namespace, slash, card = uri.removeprefix(CARD_URI_SCHEME).partition("/")
-    if not (slash and namespace and card):
+    namespace, slash, rest = uri.removeprefix(CARD_URI_SCHEME).partition("/")
+    typed, _, card = rest.rpartition("/")
+    card_type = _ADDRESS_TYPES.get(typed)
+    if not (slash and namespace and card) or card_type is None:
         return None
     try:
-        parsed = (unquote(namespace, errors="strict"), unquote(card, errors="strict"))
+        parsed = CardAddress(
+            unquote(namespace, errors="strict"), unquote(card, errors="strict"), card_type
+        )
     except UnicodeDecodeError:
         return None
     return parsed if card_uri(*parsed) == uri else None

@@ -1965,7 +1965,7 @@ Retire the listed `namespaces`, branches of one repository, in one call.
 
 ## `code.repo.set_access`
 
-A maintainer sets a repository's access — its classification (`standard` | `restricted`) and join policy (`open` | `approval` | `closed`).
+A maintainer sets a repository's access — its classification (`standard` | `restricted`) and join policy (`open` | `approval` | `closed`) — or whether a branch takes its trunk's readers.
 
 `POST /v1/code.repo.set_access` · not served over MCP · role `admin` · idempotent · audited · experimental
 
@@ -1973,9 +1973,12 @@ A maintainer sets a repository's access — its classification (`standard` | `re
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `classification` | `str` | required | `standard` or `restricted` (case-insensitive); anything else is BAD_CLASSIFICATION. |
-| `join_policy` | `str` | required | `open`, `approval` or `closed` (case-insensitive); `open` with `restricted` is refused. |
+| `classification` | `str \| None` | `None` | `standard` or `restricted` (case-insensitive); anything else is BAD_CLASSIFICATION. |
+| `join_policy` | `str \| None` | `None` | `open`, `approval` or `closed` (case-insensitive); `open` with `restricted` is refused. |
 | `confirm` | `str` | `''` | Must equal `namespace` when the call widens `restricted` to `standard`, which also needs an admin grant of the caller's own there (a copy that does not come from one of the repository's operator entries does not count); else unused. |
+| `inherits_trunk_access` | `bool \| None` | `None` | A branch only, in a call of its own: false stops it taking its trunk's readers; true starts it again where it is classified as its trunk is, with a join policy no stricter. |
+| `dry_run` | `bool` | `False` | With `inherits_trunk_access` true on a restricted repository: answer `preview` and change nothing. |
+| `preview_sha256` | `str` | `''` | The `preview_sha256` of the dry run this call confirms. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1988,6 +1991,11 @@ A maintainer sets a repository's access — its classification (`standard` | `re
 | `previous_join_policy` | `str` | The directory row's join policy before this call (when it had none: `open` for a public entry, else `approval`). |
 | `directory_updated` | `bool` | True when the namespace's directory row got the new access too, a branch added from the page with no row yet getting its first one; False for an operator entry with no directory row. |
 | `effective_within_s` | `int` | every process re-reads the access row within this many seconds |
+| `inherits_trunk_access` | `bool \| None` | Whether the namespace takes its trunk's readers, as stored or configured after this call; null for an undecided value. |
+| `inheritance_turned_off` | `bool` | This call's access change set the branch apart from its trunk (classified otherwise, or a stricter join policy), so it no longer takes the trunk's readers. |
+| `applied_to` | `list[str]` | A call on a trunk: the branches that take its readers and got the same access, of those `code.repos` lists to the caller. |
+| `left_unchanged` | `list[str]` | A call on a trunk: its other branches that `code.repos` lists to the caller, which keep their own readers and access. |
+| `preview` | `InheritancePreview \| None` | A dry run's answer, and a confirm's counts as it applied: who reads the branch then. |
 
 ## `code.repo.set_documents`
 

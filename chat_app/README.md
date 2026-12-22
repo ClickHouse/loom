@@ -1,14 +1,15 @@
 # Loom chat app
 
-The chat app answers questions posted on a chat platform with Loom's assistant. It runs
+The chat app answers direct messages on a chat platform with Loom's assistant. It runs
 apart from the Loom server and reaches Loom only through the Python SDK
-(`clickhouse-loom`), asking as its own subject. Each chat event is stored once as a turn,
-and turns run in order across replicas. How it works is in the
-[architecture page](../docs/architecture/chat-app.md).
+(`clickhouse-loom`), asking as its own subject acting for the person who asked. Each chat
+event is stored once as a turn, and turns run in order across replicas. How it works is
+in the [architecture page](../docs/architecture/chat-app.md), and running it on its first
+platform in [chat app operations](../docs/operations/chat-app.md).
 
 The package contains no Loom server or ClickHouse client code. A platform adapter plugs
-into it under `loom_chat_app/adapters/`; the `testing` adapter keeps a platform in memory
-for the tests.
+into it under `loom_chat_app/adapters/`: `slack` is the first chat platform's, and the
+`testing` adapter keeps a platform in memory for the tests.
 
 ## Configuration
 
@@ -16,7 +17,8 @@ The app reads one YAML file: `--config PATH`, else `LOOM_CHAT_APP_CONFIG`, else
 `/etc/loom-chat-app/config.yaml`. A static error refuses the file before anything starts,
 with `config refused: <code> at <key>: <detail>` and exit code 2. The message never holds a
 value from the file. The codes are `unreadable`, `not_a_mapping`, `duplicate_key`,
-`unknown_key`, `missing_key`, `out_of_bounds`, `invalid_value` and `unknown_adapter`.
+`unknown_key`, `missing_key`, `out_of_bounds`, `invalid_value`, `unknown_adapter` and
+`help_pointer_form`.
 
 | Key                           | Default                      | Meaning                                                                                       |
 | ----------------------------- | ---------------------------- | --------------------------------------------------------------------------------------------- |
@@ -29,7 +31,8 @@ value from the file. The codes are `unreadable`, `not_a_mapping`, `duplicate_key
 | `loom.key_file`               | none                         | the bot's private key file                                                                    |
 | `loom.token_file`             | none                         | a bearer token another process keeps renewed; read again when the file changes                |
 | `platform.adapter`            | required                     | the platform adapter's name                                                                   |
-| `platform.credential_files`   | `{}`                         | the adapter's credential files by name                                                        |
+| `platform.credential_files`   | `{}`                         | the adapter's credential files by name; `slack` needs `bot_token` and `app_token`             |
+| `ui.help_pointer`             | `""`                         | where a person gets help, on one line of at most 200 characters with no end mark              |
 | `store.dsn_file`              | none                         | a file holding a Postgres DSN: the shared store, for two or more replicas                     |
 | `store.embedded_file`         | `/var/lib/chat-app/turns.db` | the SQLite file of the embedded store, used without `store.dsn_file`, for exactly one replica |
 | `store.retention_days`        | 7 (1–90)                     | days a turn or a fallback feedback row is kept                                                |
@@ -41,10 +44,14 @@ value from the file. The codes are `unreadable`, `not_a_mapping`, `duplicate_key
 The credential is exactly one of `loom.client_id` with `loom.key_file`, or
 `loom.token_file`, and it is the only one the app sends: no `LOOM_API_KEY`, `loom login`
 session or other credential of the host is read. Files the config names must exist when
-it loads, and are read when used, so a rotated secret is picked up. While the token file
-is empty, not UTF-8, missing, or holds a token the SDK refuses (such as one with a line
-break inside, logged as `token_refused`), the app keeps the token it last read, and asks
-nothing before the first usable one.
+it loads. `loom.key_file` and `loom.token_file` are read when used, so a rotated Loom
+credential is picked up; the platform's credential files are read once at start, so a
+rotated platform token takes a restart. While the token file is empty, not UTF-8,
+missing, or holds a token the SDK refuses (such as one with a line break inside, logged
+as `token_refused`), the app keeps the token it last read, and asks nothing before the
+first usable one. A `ui.help_pointer` that holds a line break or
+ends in `.`, `?` or `!` is refused with `help_pointer_form`: the app ends a note with
+"For help: <pointer>.".
 
 ```yaml
 loom:
@@ -54,9 +61,14 @@ loom:
   client_id: chat-app
   key_file: /run/secrets/loom-key.pem
 platform:
-  adapter: testing
+  adapter: slack
+  credential_files:
+    bot_token: /run/secrets/chat-bot-token
+    app_token: /run/secrets/chat-app-token
 store:
   dsn_file: /run/secrets/chat-store-dsn
+ui:
+  help_pointer: "#help"
 ```
 
 ## Commands
@@ -66,6 +78,7 @@ chat-app [--config PATH] [--json] serve
 chat-app [--config PATH] [--json] replay TURN_ID
 chat-app [--config PATH] [--json] replay --list [--limit N]
 chat-app [--config PATH] [--json] forget --person ID [--workspace W]
+chat-app [--config PATH] [--json] preview ENTRY [--adapter NAME] [--var K=V]
 ```
 
 - `serve` runs one replica: it takes the platform's events, answers turns and posts,
@@ -82,6 +95,10 @@ chat-app [--config PATH] [--json] forget --person ID [--workspace W]
 - `forget --person ID` deletes the person's turns and fallback feedback rows on the
   configured platform, in every workspace or in `--workspace W`. `ID` is the person's
   platform member id.
+- `preview ENTRY` prints the payload an adapter posts for a message inventory entry, as
+  indented JSON (one line under `--json`): the entry's example, with each `--var` in
+  place of its value. It uses `--adapter`, else the config's adapter, and needs no
+  credential and no network call. An unknown adapter, entry or var exits 1.
 
 Output is text by default; `--json` prints one JSON object per line instead. The exit
 codes are the same either way: 2 for a config refusal and 3 when the store cannot be

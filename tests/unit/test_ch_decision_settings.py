@@ -66,6 +66,7 @@ from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.item_links import ItemRef, Writer
 from server.knowledge.store import (
     archive_imports,
+    documents,
     held_items,
     ingestions,
     item_links,
@@ -823,6 +824,26 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [("team", "events", _SPEC)],
         ch=c,  # type: ignore[arg-type]
     ),
+    # The stored schema cards of a live source, which decide the cards a run writes and
+    # retires, and those a remove retires.
+    "live schema card page": lambda c: documents.fields_under(
+        "acme",
+        "team",
+        "live-card:events:",
+        "",
+        500,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The operation row a probe write carries forward.
+    "live operation row": lambda c: live_specs.op_row(
+        "acme", "team", "events", _SPEC, "errors", ch=c
+    ),  # type: ignore[arg-type]
+    # The pending spec a namespace admin reviews before approving it.
+    "live spec keyed rows": lambda c: live_specs.keyed_rows(
+        "acme",
+        [("team", "events", _SPEC)],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # Which stored pages of a cut live result a caller is served, and whether the org may
     # store another.
     "live handle pages": lambda c: live_handles.pages("acme", _HANDLE, "p" * 64, 0, 1000, ch=c),  # type: ignore[arg-type]
@@ -997,8 +1018,12 @@ async def _page_entry_retirement(client: _SettingsRecorder) -> None:
 REGISTRY_READS: dict[str, tuple[Callable[[_SettingsRecorder], Awaitable[Any]], bool]] = {
     # The repository cap admits or refuses an add on it.
     "repository count": (lambda c: repo_registry.active_count("acme", c), False),
-    # `code.repo.set_access` refuses a removed branch on it, or writes its next version.
-    "row an access change replaces": (lambda c: repo_registry.live_row(_ENTRY, c), True),
+    # `code.repo.set_access` refuses a removed branch on it, or writes its next version;
+    # `code.repo.add_branch` refuses on it, or seals the branch's row from its token.
+    "row an access change replaces and a branch add opens": (
+        lambda c: repo_registry.live_row(_ENTRY, c),
+        True,
+    ),
     # The registrar registers, opens, narrows or widens the namespace's directory row by
     # it, under claims that make the read current
     # (`tests/unit/test_registry_narrow_only.py`).
