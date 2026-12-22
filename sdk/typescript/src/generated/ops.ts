@@ -5389,6 +5389,125 @@ export interface CostSummaryOutput {
   compute_from?: string | null;
 }
 
+export interface CredentialHolder {
+  /** source, repository, registration, query_history_registration or tracker_source. */
+  kind: "source" | "repository" | "registration" | "query_history_registration" | "tracker_source";
+  /** Its namespace; empty for a tracker. */
+  namespace?: string;
+  /** The holder's name. */
+  name: string;
+}
+
+export interface CredentialsListInput {
+  /** The org to list; default the caller's own. */
+  org?: string | null;
+  /** org: the org's credentials; deployment: every org's and the deployment's own, for a platform admin. */
+  scope?: "org" | "deployment";
+  /** Only these kinds; default every one. */
+  kinds?: Array<"source" | "push_source" | "repository" | "live_registration" | "query_history_registration" | "connected_account" | "read_service_connection" | "delegation" | "bot_key" | "tracker_source" | "sign_in_connection" | "signing_key" | "model_provider" | "service_secret" | "audit_key">;
+  /** Only the rows created with, or used by, one of these holders. */
+  holders?: CredentialHolder[];
+  /** Only the credentials past their age. */
+  overdue_only?: boolean;
+  /** At most this many rows, 1 to 500; default 100. */
+  limit?: number;
+  /** The previous page's next_cursor. */
+  cursor?: string | null;
+}
+
+export interface CredentialEntry {
+  /** The row's stable id; never derived from the value. */
+  credential_id: string;
+  /** What the credential is. */
+  kind: "source" | "push_source" | "repository" | "live_registration" | "query_history_registration" | "connected_account" | "read_service_connection" | "delegation" | "bot_key" | "tracker_source" | "sign_in_connection" | "signing_key" | "model_provider" | "service_secret" | "audit_key";
+  /** Its org; empty for a deployment-wide value. */
+  org: string;
+  /** The scope it was created in. */
+  owner_scope: "namespace" | "org" | "deployment";
+  /** The owning namespace, for a namespace-owned row. */
+  namespace?: string;
+  /** What it was created with. */
+  holder?: CredentialHolder | null;
+  /** The subject its row names, or the bot it belongs to; for a repository, a push source or a live registration, the last subject to write that row. */
+  owner?: string;
+  /** loom (sealed here), operator_secret_store (kept by the operator, listed by reference) or bot (Loom keeps only its public half). */
+  held_by: "loom" | "operator_secret_store" | "bot";
+  /** A read-service connection, or a source's sync-worker profile. */
+  reference?: WorkerReference | null;
+  /** A contract-mode tracker's feed. */
+  feed?: FeedReference | null;
+  /** What it reaches, within the caller's view. */
+  scope?: string[];
+  /** A recorded read-only proof; empty while none is. */
+  proof?: string;
+  /** Its last verification through a use within the caller's view. */
+  verified_at?: string | null;
+  /** When its rotation age starts; a reseal keeps it. Null with no age. */
+  sealed_at?: string | null;
+  /** Whole days since sealed_at. */
+  age_days?: number | null;
+  /** Older than credential_max_age_days. */
+  overdue?: boolean;
+  /** The root its value opens under; none when no root opens it. */
+  root?: "sealing" | "sealing_previous" | "jwt" | "jwt_previous" | "none" | null;
+  /** What uses it, within the caller's view. */
+  uses?: CredentialUse[];
+  /** Its uses within the caller's view. */
+  uses_total?: number;
+}
+
+export interface WorkerReference {
+  /** A sync-worker profile's worker subject. */
+  worker_subject?: string;
+  /** The reader profile digest it pins. */
+  profile_digest?: string;
+  /** A read-service connection's worker. */
+  worker_id?: string;
+  /** A read-service connection's id. */
+  connection_id?: string;
+  /** A read-service connection's generation. */
+  generation?: number;
+}
+
+export interface FeedReference {
+  /** Who keeps the feed's credentials, and where. */
+  reference: string;
+  /** The provider of the feed's last run. */
+  provider?: string;
+  /** When the feed last ran. */
+  last_run_at?: string | null;
+  /** Whether that run ended without an error. */
+  ok?: boolean | null;
+  /** The error code that run ended with; empty for none. */
+  error?: string;
+  /** Set when no feed run was recorded. */
+  last_run?: string;
+}
+
+export interface CredentialUse {
+  /** source, repository, registration, query_history_registration, tracker_namespace, bot_role, bot, or what a deployment value serves (sign_in, analysis, model_prov */
+  kind: "source" | "repository" | "registration" | "query_history_registration" | "tracker_namespace" | "bot_role" | "bot" | "sign_in" | "analysis" | "model_provider" | "token_signing" | "audit_journal";
+  /** Its namespace; empty for a use of the org. */
+  namespace?: string;
+  /** The holder's name: a source, repository, registration or bot. */
+  name: string;
+  /** A bot's role on the namespace; empty for any other use. */
+  role?: string;
+}
+
+export interface CredentialsListOutput {
+  /** The page of credentials. */
+  credentials: CredentialEntry[];
+  /** Send as cursor for the next page. */
+  next_cursor?: string | null;
+  /** credential_max_age_days in force; 0 marks none. */
+  max_age_days: number;
+  /** The line every view prints: “Uses are shown only within your view (for a platform admin, a bot key's as /v1/admin/bots.list lists its roles); a credential shown */
+  uses_note: string;
+  /** When the list was read. */
+  as_of: string; // date-time
+}
+
 export interface CuratorOpinionsRequestInput {
   org: string;
   namespace: string;
@@ -24877,6 +24996,7 @@ export type OpName =
   | "cost.budget_status"
   | "cost.record_turns"
   | "cost.summary"
+  | "credentials.list"
   | "curator.opinions_request"
   | "curator.status"
   | "decision.outcome"
@@ -25459,6 +25579,7 @@ export interface OpMap {
   "cost.budget_status": { input: CostBudgetStatusInput; output: CostBudgetStatusOutput };
   "cost.record_turns": { input: CostRecordTurnsInput; output: CostRecordTurnsOutput };
   "cost.summary": { input: CostSummaryInput; output: CostSummaryOutput };
+  "credentials.list": { input: CredentialsListInput; output: CredentialsListOutput };
   "curator.opinions_request": { input: CuratorOpinionsRequestInput; output: CuratorOpinionsRequestOutput };
   "curator.status": { input: CuratorStatusInput; output: CuratorStatusOutput };
   "decision.outcome": { input: DecisionOutcomeInput; output: DecisionOutcomeOutput };
@@ -26041,6 +26162,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "cost.budget_status", group: "cost", method: "budgetStatus", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "cost.record_turns", group: "cost", method: "recordTurns", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "cost.summary", group: "cost", method: "summary", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"measures": "", "reply_offset": ""} },
+  { name: "credentials.list", group: "credentials", method: "list", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "curator.opinions_request", group: "curator", method: "opinionsRequest", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
   { name: "curator.status", group: "curator", method: "status", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },

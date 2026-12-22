@@ -1766,6 +1766,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.domain.verify", true, false, &["org"], &[]),
     ("org.domain.list", true, false, &["org"], &[]),
     ("org.domain.remove", true, false, &["org"], &[]),
+    ("credentials.list", true, false, &["org"], &[]),
     ("person.alias_add", true, false, &["org"], &[]),
     ("person.alias_remove", true, false, &["org"], &[]),
     ("person.alias_confirm", true, false, &["org"], &[]),
@@ -38846,6 +38847,415 @@ impl CostSummaryInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<CostSummaryOutput>, crate::CallFailure> {
         client.call("cost.summary", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CredentialEntryKind {
+    #[serde(rename = "source")]
+    Source,
+    #[serde(rename = "push_source")]
+    PushSource,
+    #[serde(rename = "repository")]
+    Repository,
+    #[serde(rename = "live_registration")]
+    LiveRegistration,
+    #[serde(rename = "query_history_registration")]
+    QueryHistoryRegistration,
+    #[serde(rename = "connected_account")]
+    ConnectedAccount,
+    #[serde(rename = "read_service_connection")]
+    ReadServiceConnection,
+    #[serde(rename = "delegation")]
+    Delegation,
+    #[serde(rename = "bot_key")]
+    BotKey,
+    #[serde(rename = "tracker_source")]
+    TrackerSource,
+    #[serde(rename = "sign_in_connection")]
+    SignInConnection,
+    #[serde(rename = "signing_key")]
+    SigningKey,
+    #[serde(rename = "model_provider")]
+    ModelProvider,
+    #[serde(rename = "service_secret")]
+    ServiceSecret,
+    #[serde(rename = "audit_key")]
+    AuditKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CredentialEntryOwnerScope {
+    #[serde(rename = "namespace")]
+    Namespace,
+    #[serde(rename = "org")]
+    Org,
+    #[serde(rename = "deployment")]
+    Deployment,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CredentialHolderKind {
+    #[serde(rename = "source")]
+    Source,
+    #[serde(rename = "repository")]
+    Repository,
+    #[serde(rename = "registration")]
+    Registration,
+    #[serde(rename = "query_history_registration")]
+    QueryHistoryRegistration,
+    #[serde(rename = "tracker_source")]
+    TrackerSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CredentialHolder {
+    pub kind: CredentialHolderKind,
+    #[serde(default = "default_credential_holder_namespace")]
+    pub namespace: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CredentialEntryHeldBy {
+    #[serde(rename = "loom")]
+    Loom,
+    #[serde(rename = "operator_secret_store")]
+    OperatorSecretStore,
+    #[serde(rename = "bot")]
+    Bot,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerReference {
+    #[serde(default = "default_worker_reference_worker_subject")]
+    pub worker_subject: String,
+    #[serde(default = "default_worker_reference_profile_digest")]
+    pub profile_digest: String,
+    #[serde(default = "default_worker_reference_worker_id")]
+    pub worker_id: String,
+    #[serde(default = "default_worker_reference_connection_id")]
+    pub connection_id: String,
+    #[serde(default = "default_worker_reference_generation")]
+    pub generation: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct FeedReference {
+    pub reference: String,
+    #[serde(default = "default_feed_reference_provider")]
+    pub provider: String,
+    #[serde(default = "default_feed_reference_last_run_at")]
+    pub last_run_at: Option<String>,
+    #[serde(default = "default_feed_reference_ok")]
+    pub ok: Option<bool>,
+    #[serde(default = "default_feed_reference_error")]
+    pub error: String,
+    #[serde(default = "default_feed_reference_last_run")]
+    pub last_run: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CredentialEntryRoot {
+    #[serde(rename = "sealing")]
+    Sealing,
+    #[serde(rename = "sealing_previous")]
+    SealingPrevious,
+    #[serde(rename = "jwt")]
+    Jwt,
+    #[serde(rename = "jwt_previous")]
+    JwtPrevious,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CredentialUseKind {
+    #[serde(rename = "source")]
+    Source,
+    #[serde(rename = "repository")]
+    Repository,
+    #[serde(rename = "registration")]
+    Registration,
+    #[serde(rename = "query_history_registration")]
+    QueryHistoryRegistration,
+    #[serde(rename = "tracker_namespace")]
+    TrackerNamespace,
+    #[serde(rename = "bot_role")]
+    BotRole,
+    #[serde(rename = "bot")]
+    Bot,
+    #[serde(rename = "sign_in")]
+    SignIn,
+    #[serde(rename = "analysis")]
+    Analysis,
+    #[serde(rename = "model_provider")]
+    ModelProvider,
+    #[serde(rename = "token_signing")]
+    TokenSigning,
+    #[serde(rename = "audit_journal")]
+    AuditJournal,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CredentialUse {
+    pub kind: CredentialUseKind,
+    #[serde(default = "default_credential_use_namespace")]
+    pub namespace: String,
+    pub name: String,
+    #[serde(default = "default_credential_use_role")]
+    pub role: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CredentialEntry {
+    pub credential_id: String,
+    pub kind: CredentialEntryKind,
+    pub org: String,
+    pub owner_scope: CredentialEntryOwnerScope,
+    #[serde(default = "default_credential_entry_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_credential_entry_holder")]
+    pub holder: Option<CredentialHolder>,
+    #[serde(default = "default_credential_entry_owner")]
+    pub owner: String,
+    pub held_by: CredentialEntryHeldBy,
+    #[serde(default = "default_credential_entry_reference")]
+    pub reference: Option<WorkerReference>,
+    #[serde(default = "default_credential_entry_feed")]
+    pub feed: Option<FeedReference>,
+    #[serde(default = "default_credential_entry_scope")]
+    pub scope: Vec<String>,
+    #[serde(default = "default_credential_entry_proof")]
+    pub proof: String,
+    #[serde(default = "default_credential_entry_verified_at")]
+    pub verified_at: Option<String>,
+    #[serde(default = "default_credential_entry_sealed_at")]
+    pub sealed_at: Option<String>,
+    #[serde(default = "default_credential_entry_age_days")]
+    pub age_days: Option<Integer>,
+    #[serde(default = "default_credential_entry_overdue")]
+    pub overdue: bool,
+    #[serde(default = "default_credential_entry_root")]
+    pub root: Option<CredentialEntryRoot>,
+    #[serde(default = "default_credential_entry_uses")]
+    pub uses: Vec<CredentialUse>,
+    #[serde(default = "default_credential_entry_uses_total")]
+    pub uses_total: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CredentialsListOutput {
+    pub credentials: Vec<CredentialEntry>,
+    #[serde(default = "default_credentials_list_output_next_cursor")]
+    pub next_cursor: Option<String>,
+    pub max_age_days: Integer,
+    pub uses_note: String,
+    pub as_of: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CredentialsListInputScope {
+    #[serde(rename = "org")]
+    Org,
+    #[serde(rename = "deployment")]
+    Deployment,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CredentialsListInputKindsItem {
+    #[serde(rename = "source")]
+    Source,
+    #[serde(rename = "push_source")]
+    PushSource,
+    #[serde(rename = "repository")]
+    Repository,
+    #[serde(rename = "live_registration")]
+    LiveRegistration,
+    #[serde(rename = "query_history_registration")]
+    QueryHistoryRegistration,
+    #[serde(rename = "connected_account")]
+    ConnectedAccount,
+    #[serde(rename = "read_service_connection")]
+    ReadServiceConnection,
+    #[serde(rename = "delegation")]
+    Delegation,
+    #[serde(rename = "bot_key")]
+    BotKey,
+    #[serde(rename = "tracker_source")]
+    TrackerSource,
+    #[serde(rename = "sign_in_connection")]
+    SignInConnection,
+    #[serde(rename = "signing_key")]
+    SigningKey,
+    #[serde(rename = "model_provider")]
+    ModelProvider,
+    #[serde(rename = "service_secret")]
+    ServiceSecret,
+    #[serde(rename = "audit_key")]
+    AuditKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CredentialsListInputCredentialHolderKind {
+    #[serde(rename = "source")]
+    Source,
+    #[serde(rename = "repository")]
+    Repository,
+    #[serde(rename = "registration")]
+    Registration,
+    #[serde(rename = "query_history_registration")]
+    QueryHistoryRegistration,
+    #[serde(rename = "tracker_source")]
+    TrackerSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CredentialsListInputCredentialHolder {
+    pub kind: CredentialsListInputCredentialHolderKind,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+}
+impl CredentialsListInputCredentialHolder {
+    pub fn new(kind: CredentialsListInputCredentialHolderKind, name: impl Into<String>) -> Self {
+        Self {
+            kind,
+            namespace: None,
+            name: name.into(),
+        }
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CredentialsListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub org: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub scope: Option<CredentialsListInputScope>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub kinds: Option<Vec<CredentialsListInputKindsItem>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub holders: Option<Vec<CredentialsListInputCredentialHolder>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub overdue_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+}
+impl Default for CredentialsListInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl CredentialsListInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            scope: None,
+            kinds: None,
+            holders: None,
+            overdue_only: None,
+            limit: None,
+            cursor: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(Some(org.into()));
+        self
+    }
+    pub fn org_null(mut self) -> Self {
+        self.org = Some(None);
+        self
+    }
+    pub fn scope(mut self, scope: CredentialsListInputScope) -> Self {
+        self.scope = Some(scope);
+        self
+    }
+    pub fn kinds(mut self, kinds: Vec<CredentialsListInputKindsItem>) -> Self {
+        self.kinds = Some(kinds);
+        self
+    }
+    pub fn holders(mut self, holders: Vec<CredentialsListInputCredentialHolder>) -> Self {
+        self.holders = Some(holders);
+        self
+    }
+    pub fn overdue_only(mut self, overdue_only: bool) -> Self {
+        self.overdue_only = Some(overdue_only);
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CredentialsListOutput>, crate::CallFailure> {
+        client.call("credentials.list", &self, options).await
     }
 }
 
@@ -138468,6 +138878,90 @@ fn default_cost_summary_output_estimated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_cost_summary_output_compute_from() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_credential_entry_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_credential_holder_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_credential_entry_holder() -> Option<CredentialHolder> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_credential_entry_owner() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_worker_reference_worker_subject() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_worker_reference_profile_digest() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_worker_reference_worker_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_worker_reference_connection_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_worker_reference_generation() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_credential_entry_reference() -> Option<WorkerReference> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_feed_reference_provider() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_feed_reference_last_run_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_feed_reference_ok() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_feed_reference_error() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_feed_reference_last_run() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_credential_entry_feed() -> Option<FeedReference> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_credential_entry_scope() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_credential_entry_proof() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_credential_entry_verified_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_credential_entry_sealed_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_credential_entry_age_days() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_credential_entry_overdue() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_credential_entry_root() -> Option<CredentialEntryRoot> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_credential_use_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_credential_use_role() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_credential_entry_uses() -> Vec<CredentialUse> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_credential_entry_uses_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_credentials_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_curator_opinions_request_output_asked() -> Vec<CuratorAsked> {

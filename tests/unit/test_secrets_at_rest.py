@@ -110,6 +110,61 @@ def test_the_previous_root_still_opens_and_reseal_moves_values_to_the_new_one(
     assert resealed("code_repos.token", _legacy(b"x", "another").encrypt(b"y").decode()) is None
 
 
+def test_a_values_seal_time_is_read_from_its_head_and_a_reseal_keeps_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the age reads the clock or a key instead of the token's own header, or
+    when a reseal restarts it."""
+    from server.core.secrets_at_rest import HEAD_CHARS, resealed, sealed_at
+
+    monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
+    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    salt = b"loom.code_repos.token:"
+    made = _legacy(salt, "old-root-secret").encrypt_at_time(b"s3cret", 1_700_000_000).decode()
+    at = sealed_at(made[:HEAD_CHARS])
+    assert at is not None
+    assert at.timestamp() == _legacy(salt, "old-root-secret").extract_timestamp(made.encode())
+    monkeypatch.setattr(settings, "jwt_secret", "new-root-secret")
+    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+    moved = resealed("code_repos.token", made)
+    assert moved is not None and moved != made
+    assert sealed_at(moved) == at
+    assert sealed_at("") is None
+    assert sealed_at("not a token at all") is None
+    assert sealed_at(base64.urlsafe_b64encode(b"\x00" * 9).decode()) is None
+    # A token's version byte, then a time past what a datetime holds.
+    assert sealed_at(base64.urlsafe_b64encode(b"\x80" + b"\xff" * 8).decode()) is None
+
+
+def test_the_root_is_the_first_whose_key_verifies_and_nothing_is_decrypted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a value under the previous root reads as the current one, a foreign value
+    reads as opening, or telling the root decrypts the value."""
+    from server.core.secrets_at_rest import root_keys, sealed_root
+
+    monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
+    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    old = seal("code_repos.token", "s3cret")
+    monkeypatch.setattr(settings, "jwt_secret", "new-root-secret")
+    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+    new = seal("code_repos.token", "s3cret")
+
+    def refuse(*_: object, **__: object) -> bytes:
+        raise AssertionError("decrypted")
+
+    monkeypatch.setattr(Fernet, "decrypt", refuse)
+    assert sealed_root("code_repos.token", new) == "jwt"
+    assert sealed_root("code_repos.token", old) == "jwt_previous"
+    assert sealed_root("qa_sources.password", new) == "none"  # another purpose's key
+    # The keys derived once for many values answer the same.
+    keys = root_keys("code_repos.token")
+    assert [root for root, _ in keys] == ["jwt", "jwt_previous"]
+    assert (sealed_root("", new, keys), sealed_root("", old, keys)) == ("jwt", "jwt_previous")
+    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    assert sealed_root("code_repos.token", old) == "none"
+
+
 def test_a_value_that_does_not_open_is_told_from_one_never_stored(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -183,7 +238,7 @@ def test_every_sealing_purpose_is_resealed() -> None:
     purposes are read from the code: each `seal(...)` call's first argument, as
     its module holds it, or for an argument that names no such string, the
     purposes `_variable_purposes` reads for it."""
-    from server.cli.secrets import PG_SEALED, SEALED
+    from server.core.sealed_columns import STORED, STORED_PG
 
     found: set[object] = set()
     variable: set[tuple[str, str]] = set()
@@ -196,7 +251,7 @@ def test_every_sealing_purpose_is_resealed() -> None:
     purposes = _variable_purposes()
     assert variable == set(purposes), "read each in _variable_purposes"
     found |= set().union(*purposes.values())
-    listed = {purpose for *_, purpose, _ in SEALED} | {purpose for *_, purpose, _ in PG_SEALED}
+    listed = {c.purpose for c in (*STORED, *STORED_PG)}
     unlisted = found - listed - set(SHORT_LIVED) - set(UNREACHED)
     assert found and not unlisted, unlisted
 
@@ -207,7 +262,7 @@ def test_every_sealed_postgres_column_is_resealed() -> None:
     previous root."""
     import re
 
-    from server.cli.secrets import PG_SEALED
+    from server.core.sealed_columns import STORED_PG, SealedColumn
 
     found = set()
     for path in Path("schemas/pg_migrations").glob("*.sql"):
@@ -221,21 +276,25 @@ def test_every_sealed_postgres_column_is_resealed() -> None:
         ):
             found.add((table, column))
     named = {
-        (table, column)
-        for table, _, column, *_ in PG_SEALED
-        if column.endswith("_sealed") or column.startswith("sealed_")
+        (c.table, c.column)
+        for c in STORED_PG
+        if c.column.endswith("_sealed") or c.column.startswith("sealed_")
     }
     assert found == named
     # The repository registry's head keeps ClickHouse's column name.
-    repos = (
+    repos = SealedColumn(
         "loom.code_repos",
-        ("org", "namespace"),
         "github_token_enc",
-        (),
         "code_repos.token",
-        "",
+        ("org", "namespace"),
+        kind="repository",
+        owner_scope="namespace",
+        namespace="namespace",
+        name="repo",
+        owner="created_by",
+        scope_from="repo",
     )
-    assert repos in PG_SEALED
+    assert repos in STORED_PG
 
 
 async def test_under_postgres_the_registry_tokens_are_resealed_in_the_head_alone(
@@ -394,6 +453,7 @@ async def test_a_registry_token_resealed_in_postgres_marks_its_org_changed(
 
     from server.cli import secrets
     from server.core import pg
+    from server.core.sealed_columns import STORED_PG
 
     previous = [seal("code_repos.token", t) for t in ("ghp_a", "ghp_b")]
     monkeypatch.setattr(settings, "jwt_secret_previous", settings.jwt_secret)
@@ -422,7 +482,8 @@ async def test_a_registry_token_resealed_in_postgres_marks_its_org_changed(
         yield _Conn()
 
     monkeypatch.setattr(pg, "transaction", transaction)
-    repos = next(row for row in secrets.PG_SEALED if row[0] == "loom.code_repos")
+    e = next(c for c in STORED_PG if c.table == "loom.code_repos")
+    repos = (e.table, e.key, e.column, e.path, e.purpose, e.where)
 
     assert await secrets._reseal_pg_table(*repos, dry_run=True) == (2, [])
     assert events == []

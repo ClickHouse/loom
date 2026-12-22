@@ -12940,6 +12940,23 @@ fn org_domain_remove() {
     assert!(encoded.is_object());
 }
 #[test]
+fn credentials_list() {
+    let value: clickhouse_loom::CredentialsListInput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CredentialsListOutput = serde_json::from_str(
+        "{\"credentials\":[],\"max_age_days\":1,\"uses_note\":\"sample\",\"as_of\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "credentials.list:next_cursor"
+    );
+}
+#[test]
 fn person_alias_add() {
     let value: clickhouse_loom::AliasAddInput =
         serde_json::from_str("{\"org\":\"sample\",\"person\":\"sample\",\"address\":\"sample\"}")

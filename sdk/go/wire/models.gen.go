@@ -6574,6 +6574,68 @@ type CoveringRow struct {
 	NotInHook      *string           `json:"not_in_hook,omitempty"`
 }
 
+// CredentialEntry is a model used by Loom operations.
+type CredentialEntry struct {
+	CredentialID string                     `json:"credential_id"`
+	Kind         string                     `json:"kind"`
+	Org          string                     `json:"org"`
+	OwnerScope   string                     `json:"owner_scope"`
+	Namespace    *string                    `json:"namespace,omitempty"`
+	Holder       Optional[CredentialHolder] `json:"holder,omitempty"`
+	Owner        *string                    `json:"owner,omitempty"`
+	HeldBy       string                     `json:"held_by"`
+	Reference    Optional[WorkerReference]  `json:"reference,omitempty"`
+	Feed         Optional[FeedReference]    `json:"feed,omitempty"`
+	Scope        *[]string                  `json:"scope,omitempty"`
+	Proof        *string                    `json:"proof,omitempty"`
+	VerifiedAt   Optional[string]           `json:"verified_at,omitempty"`
+	SealedAt     Optional[string]           `json:"sealed_at,omitempty"`
+	AgeDays      Optional[int64]            `json:"age_days,omitempty"`
+	Overdue      *bool                      `json:"overdue,omitempty"`
+	Root         Optional[string]           `json:"root,omitempty"`
+	Uses         *[]CredentialUse           `json:"uses,omitempty"`
+	UsesTotal    *int64                     `json:"uses_total,omitempty"`
+}
+
+// CredentialHolder is a model used by Loom operations.
+type CredentialHolder struct {
+	Kind      string  `json:"kind"`
+	Namespace *string `json:"namespace,omitempty"`
+	Name      string  `json:"name"`
+}
+
+// CredentialUse is a model used by Loom operations.
+type CredentialUse struct {
+	Kind      string  `json:"kind"`
+	Namespace *string `json:"namespace,omitempty"`
+	Name      string  `json:"name"`
+	Role      *string `json:"role,omitempty"`
+}
+
+// CredentialsListInput is the request to credentials.list.
+type CredentialsListInput struct {
+	Org         Optional[string]    `json:"org,omitempty"`
+	Scope       *string             `json:"scope,omitempty"`
+	Kinds       *[]string           `json:"kinds,omitempty"`
+	Holders     *[]CredentialHolder `json:"holders,omitempty"`
+	OverdueOnly *bool               `json:"overdue_only,omitempty"`
+	Limit       *int64              `json:"limit,omitempty"`
+	Cursor      Optional[string]    `json:"cursor,omitempty"`
+}
+
+// CredentialsListOutput is the response from credentials.list.
+type CredentialsListOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Credentials []CredentialEntry  `json:"credentials"`
+	NextCursor  Optional[string]   `json:"next_cursor,omitempty"`
+	MaxAgeDays  int64              `json:"max_age_days"`
+	UsesNote    string             `json:"uses_note"`
+	AsOf        string             `json:"as_of"`
+}
+
 // CrossRepoBlock is a model used by Loom operations.
 type CrossRepoBlock struct {
 	Rows      []CrossRepoRow   `json:"rows"`
@@ -8707,6 +8769,16 @@ type FailedCountsOut struct {
 	Item       *int64 `json:"item,omitempty"`
 	Dependency *int64 `json:"dependency,omitempty"`
 	Queued     *int64 `json:"queued,omitempty"`
+}
+
+// FeedReference is a model used by Loom operations.
+type FeedReference struct {
+	Reference string           `json:"reference"`
+	Provider  *string          `json:"provider,omitempty"`
+	LastRunAt Optional[string] `json:"last_run_at,omitempty"`
+	Ok        Optional[bool]   `json:"ok,omitempty"`
+	Error     *string          `json:"error,omitempty"`
+	LastRun   *string          `json:"last_run,omitempty"`
 }
 
 // FindingEvidence is a model used by Loom operations.
@@ -27275,6 +27347,15 @@ type WorkerProfilesOutput struct {
 	Status      string                        `json:"status"`
 	Profiles    *[]WorkerProfileChoice        `json:"profiles,omitempty"`
 	NextPage    Optional[WorkerProfileCursor] `json:"next_page,omitempty"`
+}
+
+// WorkerReference is a model used by Loom operations.
+type WorkerReference struct {
+	WorkerSubject *string `json:"worker_subject,omitempty"`
+	ProfileDigest *string `json:"profile_digest,omitempty"`
+	WorkerID      *string `json:"worker_id,omitempty"`
+	ConnectionID  *string `json:"connection_id,omitempty"`
+	Generation    *int64  `json:"generation,omitempty"`
 }
 
 // WorkerRegisterInput is a model used by Loom operations.
