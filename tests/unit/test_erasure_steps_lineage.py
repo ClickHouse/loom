@@ -224,26 +224,6 @@ async def test_each_slice_is_stamped_above_its_own_top(scope: str) -> None:
         assert insert.params["v"] >= top + steps_lineage.SCRUB_MARGIN
 
 
-async def _propose(
-    ch: KeptCH, proposal_id: str, quoted_in: str, uri: str, doc_user_id: str, version: int
-) -> None:
-    """A version of a proposal of a `trunk` decision that quotes `uri` of `quoted_in`."""
-    row = {
-        "org": "o",
-        "namespace": "trunk",
-        "memory_key": "decision:k",
-        "proposal_id": proposal_id,
-        "said_at": "2026-01-01 00:00:00",
-        "doc_namespace": quoted_in,
-        "source_uri": uri,
-        "doc_user_id": doc_user_id,
-        "quotes": '[{"text": "ship it now"}]',
-        "state": "pending",
-        "version": version,
-    }
-    await ch.insert(steps_lineage.PROPOSALS, [row])
-
-
 @local
 async def test_a_user_erasure_deletes_the_proposals_quoting_the_users_documents(
     tmp_path: Path,
@@ -257,15 +237,29 @@ async def test_a_user_erasure_deletes_the_proposals_quoting_the_users_documents(
         "INSERT INTO loom.documents (org, namespace, source_uri, user_id) VALUES"
         " ('o', 'docs', 'doc.md', 'u'), ('o', 'docs', 'other.md', 'w')"
     )
-    for proposal in (
-        ("p1", "docs", "doc.md", "", 1),
-        ("p1", "docs", "doc.md", "", 2),
-        ("p2", "gone", "gone.md", "u", 1),
-        ("p3", "docs", "other.md", "", 1),
-        ("p4", "elsewhere", "doc.md", "", 1),
-        ("p5", "gone", "gone.md", "v", 1),
-    ):
-        await _propose(ch, *proposal)
+    # A single part keeps both versions until the delete counts them. Separate inserts
+    # let ReplacingMergeTree merge the first version away while the fixture loads.
+    await ch.execute(
+        """
+        INSERT INTO loom.decision_proposals
+            (org, namespace, memory_key, proposal_id, said_at, doc_namespace, source_uri,
+             doc_user_id, quotes, state, version)
+        SELECT 'o', 'trunk', 'decision:k', id, '2026-01-01 00:00:00', ns, uri, writer,
+               '[{"text": "ship it now"}]', 'pending', v
+        FROM values('id String, ns String, uri String, writer String, v UInt64',
+            ('p1', 'docs', 'doc.md', '', 1),
+            ('p1', 'docs', 'doc.md', '', 2),
+            ('p2', 'gone', 'gone.md', 'u', 1),
+            ('p3', 'docs', 'other.md', '', 1),
+            ('p4', 'elsewhere', 'doc.md', '', 1),
+            ('p5', 'gone', 'gone.md', 'v', 1))
+        SETTINGS optimize_on_insert = 0
+        """
+    )
+    versions = await ch.query_all(
+        "SELECT version FROM loom.decision_proposals WHERE proposal_id = 'p1' ORDER BY version"
+    )
+    assert [row["version"] for row in versions] == [1, 2]
 
     assert await steps_lineage.delete_proposals_by_user("o", "u", ch=ch) == 3
     assert await steps_lineage.delete_proposals_by_user("o", "u", ch=ch) == 0
