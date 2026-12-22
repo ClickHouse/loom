@@ -13905,6 +13905,30 @@ in ClickHouse as before.
      `tests/unit/test_account_admin.py` and `tests/unit/test_delegation_page.py` check N's
      side; the mixed-version gate does not check this rule.
 
+622. **The knowledge section's reranker, and an endpoint's shape, timeout and token** (no
+     migration; wire and configuration change). N's `search.query` takes `rerank`; N-1
+     names it in `ignored_args` and reranks the knowledge section with the deployment's
+     default. Both builds read `LOOM_RERANK_ENDPOINTS_JSON` in its `{name: url}` form. N-1
+     does not read `LOOM_RERANK_ENDPOINT_OPTIONS_JSON` or
+     `LOOM_RERANK_ENDPOINT_TOKENS_JSON` and logs them as unknown, so they may be set
+     before or during the rollout; an N-1 replica posts Loom's own request with no bearer
+     token under its op's timeout, so an endpoint that takes only the common shape, or
+     only with its token, serves N replicas alone until the rollout ends. N refuses at
+     startup a URL in the map that carries userinfo, a query string or a fragment: move
+     the credential into `LOOM_RERANK_ENDPOINT_TOKENS_JSON`, keyed by the endpoint's URL,
+     and strip it from the URL in the rollout that deploys N (an endpoint that reads its
+     key only from the query string sits behind a proxy that takes a bearer token). An N-1
+     replica keeps its environment until it is replaced. N stores live overrides of the
+     URL map and the options, which N-1 reads only at startup and does not adopt: an
+     endpoint added live is a name N-1 refuses with a 422, so add one live only once every
+     replica runs N, and set it in the environment before then. The coverage leg's
+     `rerank.words` and the ledger keys `out_rerank_endpoint`, `out_rerank_state` and
+     `out_rerank_reason` are N's alone, keys of the row's existing map with no DDL.
+     Nothing is stored for a rerank, so erasure is unchanged. The mixed-version gate
+     checks that every build serves a `search.query` naming `rerank`, that N takes it and
+     that a base build that does not know it names it in `ignored_args`
+     (`search_rerank_across`).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

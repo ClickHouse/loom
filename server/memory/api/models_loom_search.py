@@ -60,6 +60,7 @@ from server.knowledge.domain.documents import SEARCH_TOP_K_WIRE_MAX
 from server.knowledge.domain.lifecycle import LifecycleOption
 from server.live.domain.model import LegResult
 from server.memory.domain.quote_turns import LinkKind
+from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.search_types import RecentNote
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
@@ -251,6 +252,12 @@ class SearchInput(ReplyChars, PerItemInput):
     # deployment allows it (`search_rewrite_enabled`); served off otherwise, and named in
     # `applied`. Default off.
     rewrite: Rewrite = Field(default="off", json_schema_extra=MCP_HIDDEN)
+    # Reranker for the knowledge section's fused head: "" = the deployment default
+    # (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]",
+    # "builtin:cohere[:<model>]", "builtin:local[:<alias>]" or an endpoint name in
+    # LOOM_RERANK_ENDPOINTS_JSON (no URL). A skip is named in the knowledge leg's
+    # `coverage.legs[].rerank`.
+    rerank: RerankName = Field(default="", json_schema_extra=MCP_HIDDEN)
 
     @field_validator("contains")
     @classmethod

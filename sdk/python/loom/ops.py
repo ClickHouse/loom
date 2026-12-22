@@ -8776,6 +8776,7 @@ class RerankLeg(TypedDict, total=False):
     endpoint: Required[str]
     state: Required[Literal["applied", "skipped"]]
     reason: NotRequired[Optional[str]]
+    words: NotRequired[Optional[str]]
 
 
 class SourceCoverage(TypedDict, total=False):
@@ -38049,6 +38050,7 @@ class SearchQueryInput(TypedDict, total=False):
     collapse_documents: NotRequired[bool]
     prefer: NotRequired[list[Literal["recent", "current", "authoritative"]]]
     rewrite: NotRequired[Literal["off", "on"]]
+    rerank: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -38103,6 +38105,7 @@ class SearchQueryBody(TypedDict, total=False):
     collapse_documents: NotRequired[bool]
     prefer: NotRequired[list[Literal["recent", "current", "authoritative"]]]
     rewrite: NotRequired[Literal["off", "on"]]
+    rerank: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 

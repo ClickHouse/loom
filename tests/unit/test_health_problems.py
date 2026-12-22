@@ -465,6 +465,43 @@ def test_a_branch_server_without_a_lease_read_is_told_to_run_its_own_workers(
     assert p.severity == "info" and "set LOOM_BACKGROUND_WORKERS=on to run them here" in p.fix
 
 
+def test_a_rerank_entry_naming_no_endpoint_is_a_warn_naming_the_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a token or options entry of an endpoint the URL map lacks, or a default
+    naming no endpoint, goes unreported, when the finding prints the token, or when it
+    stays once the map names the endpoint. A builtin default names no endpoint to lack."""
+    s = _settings(
+        monkeypatch,
+        LOOM_RERANK_ENDPOINTS_JSON='{"acme": "https://rerank.example/v1"}',
+        LOOM_RERANK_ENDPOINT_TOKENS_JSON=(
+            '{"https://rerank.example/v1": "tok-one", "https://g.example": "tok-canary"}'
+        ),
+        LOOM_RERANK_ENDPOINT_OPTIONS_JSON='{"gone": {"shape": "common"}}',
+        LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT="gone",
+        LOOM_CODE_SEARCH_RERANK_DEFAULT="builtin:openai",
+    )
+    found = _by_code(collect_problems(s, HealthState(env={})), "rerank_endpoint_unmatched")
+    assert found.severity == "warn"
+    assert found.message == (
+        "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT: 'gone' names no endpoint of "
+        "LOOM_RERANK_ENDPOINTS_JSON, so it reranks nothing; LOOM_RERANK_ENDPOINT_OPTIONS_JSON: "
+        "'gone' names no endpoint of LOOM_RERANK_ENDPOINTS_JSON, so its options are not used; "
+        "LOOM_RERANK_ENDPOINT_TOKENS_JSON: entry 2 names no URL of LOOM_RERANK_ENDPOINTS_JSON, "
+        "so its token is sent nowhere."
+    )
+    assert "tok-" not in found.message + found.fix
+    assert "example" not in found.message + found.fix
+    matched = s.model_copy(
+        update={
+            "rerank_endpoints_json": (
+                '{"acme": "https://rerank.example/v1", "gone": "https://g.example"}'
+            )
+        }
+    )
+    assert "rerank_endpoint_unmatched" not in _codes(collect_problems(matched, HealthState(env={})))
+
+
 def test_problems_are_sorted_worst_first_and_serialise(monkeypatch: pytest.MonkeyPatch) -> None:
     s = _settings(monkeypatch, LOOM_EMBEDDING_MODEL="fake-ngram-1024", LOOM_LLM_PROVIDER="fake")
     problems = collect_problems(

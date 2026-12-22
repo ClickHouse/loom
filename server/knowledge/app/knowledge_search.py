@@ -12,12 +12,13 @@ import dataclasses
 import functools
 import heapq
 import logging
+import time
 from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.auth import sharing
 from server.auth.fanout import namespaces_to_search
-from server.core import ifc, request_work, scan_slots
+from server.core import cut_deadline, ifc, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.cursor_envelope import filters_digest
 from server.core.datetimes import utc_now
@@ -28,10 +29,13 @@ from server.core.read_envelope import (
     Applied,
     Coverage,
     LegCoverage,
+    RerankLeg,
     TrimmedReason,
     fanout_leg,
     present_coverage,
+    rerank_leg,
 )
+from server.core.vectors.index import domain as vi
 from server.core.vectors.private_first import search_private_first
 from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
@@ -127,6 +131,12 @@ PRIVATE_HIT_THRESHOLD = 0.30
 
 # A rejected deployment default is logged once per value, not once per search.
 _BAD_DEFAULT_LOGGED = LogOnce()
+# A reranker head past the index path is logged once per value of the setting.
+_WIDE_HEAD_LOGGED = LogOnce()
+# not a setting: the least time a search.query section must have left to call its
+# reranker; with no more, the call would only hold the section until its cut. A page of
+# mirrored copies adds the proof checks it takes after the call (`_SearchRenderer._ranked`).
+_RERANK_RESERVE_S = 0.05
 
 
 class _Head(NamedTuple):
@@ -140,6 +150,20 @@ class _Head(NamedTuple):
     replaced: dict[Document, Document]
     # The stored documents a live document replaces.
     superseded: frozenset[Document]
+
+
+class RerankStep(NamedTuple):
+    """What the reranker did to a page's hits (`_rerank`)."""
+
+    # The hits, their head in the reranker's order when it was applied.
+    hits: list[_SearchHit]
+    # The hits the reranker ordered, each with the score it gave; none when it was skipped.
+    reranked: list[_SearchHit]
+    # The reranker's leg of the coverage.
+    leg: RerankLeg
+    # Whether the reranker received a call (`RerankOutcome.called`), one the section's cut
+    # stopped included.
+    called: bool
 
 
 @dataclasses.dataclass(frozen=True)
@@ -218,7 +242,8 @@ class _SearchRenderer:
                 max_boost=settings.search_prior_max_boost,
                 now=utc_now(),
             )
-        all_hits, reranked_by, archived, applied = await self._ranked(all_hits, lmap, proofs)
+        all_hits, leg, archived, applied = await self._ranked(all_hits, lmap, proofs)
+        reranked_by = leg.endpoint if leg and leg.state == "applied" else ""
         if self.input.collapse_sections:
             all_hits = _collapse_by_section(all_hits)
         ordered = literal_first(noise_last(all_hits))
@@ -275,7 +300,7 @@ class _SearchRenderer:
         output._literal = self._literal_outcome()
         output._archived_trimmed = archived
         output._no_created_at = no_created_at
-        output._rerank = self.clamp.rerank if self.clamp is not None else None
+        output._rerank = self.clamp.rerank if self.clamp is not None else leg
         if self.input.order == "recent":
             # Set, null included, only by a search ordered by date: the answer of a
             # ranked search, which is not paged, carries no such key.
@@ -391,10 +416,10 @@ class _SearchRenderer:
         all_hits: list[_SearchHit],
         lmap: lifecycle_domain.LifecycleMap | None,
         proofs: SearchProofs | None,
-    ) -> tuple[list[_SearchHit], str, int, list[Applied]]:
+    ) -> tuple[list[_SearchHit], RerankLeg | None, int, list[Applied]]:
         """`all_hits` in their served order under the request's `lifecycle` option and
         the reranker, each saying what ranked it (`hit_evidence.label_ranking`); with the
-        reranker that ordered them ('' for none), how many archived hits were left out and
+        reranker's leg (None with no reranker), how many archived hits were left out and
         the option's `applied` entries. `lmap` is None for `include` and for a read that
         failed, which serves the option as `include`."""
         option = self.input.lifecycle
@@ -405,18 +430,30 @@ class _SearchRenderer:
             all_hits, archived, applied = lifecycle_domain.apply(
                 all_hits, option, functools.partial(lifecycle.archive_for, lmap=lmap)
             )
+        reserve_s = _RERANK_RESERVE_S
         if proofs is not None:
+            began = time.monotonic()
             await proofs.check()
-        reranked_by, ordered = "", 0
-        if self.endpoint and len(all_hits) > 1:
-            all_hits, ordered = await _rerank(
-                self.endpoint, self.input.query, all_hits, self.pool, org=self.input.org
+            # A rerank call the section's cut stops leaves the page two more proof checks,
+            # each reading what this one read: after the call, and once its documents are
+            # read (`dressed_hits`).
+            reserve_s += 2 * (time.monotonic() - began)
+        leg: RerankLeg | None = None
+        reranked: list[_SearchHit] = []
+        if self.endpoint:
+            step = await _rerank(
+                self.endpoint,
+                self.input.query,
+                all_hits,
+                self.pool,
+                org=self.input.org,
+                reserve_s=reserve_s,
             )
-            if proofs is not None:
+            all_hits, reranked, leg = step.hits, step.reranked, step.leg
+            if proofs is not None and step.called:
                 await proofs.check()
-            reranked_by = self.endpoint if ordered else ""
         if self.input.order != "recent":
-            hit_evidence.label_ranking(all_hits, reranked_by, ordered)
+            hit_evidence.label_ranking(all_hits, self.endpoint, reranked)
         if option == "down_rank" and lmap is not None:
             # after the rerank: no reranker lifts an archived hit again
             all_hits, _, applied = lifecycle_domain.apply(
@@ -424,9 +461,9 @@ class _SearchRenderer:
                 option,
                 functools.partial(lifecycle.archive_for, lmap=lmap),
                 ranked=self.input.order != "recent",
-                reranked=bool(reranked_by),
+                reranked=bool(reranked),
             )
-        return all_hits, reranked_by, archived, applied
+        return all_hits, leg, archived, applied
 
 
 async def dressed_hits(
@@ -543,11 +580,18 @@ def _literal_applied(input: KnowledgeSearchInput) -> list[Applied]:
 def literal_first(hits: list[_SearchHit]) -> list[_SearchHit]:
     """`hits` with the literal matches first, each group in its order, so a reranker or
     the noise filter moves none below another hit; as given when none or every hit is
-    one."""
-    first = [h for h in hits if "literal" in h.matched_by]
-    if not first or len(first) == len(hits):
-        return hits
-    return first + [h for h in hits if "literal" not in h.matched_by]
+    one (`_literal_split`)."""
+    pinned, rest = _literal_split(hits)
+    return pinned + rest if pinned else hits
+
+
+def _literal_split(hits: list[_SearchHit]) -> tuple[list[_SearchHit], list[_SearchHit]]:
+    """The literal matches of `hits` and the other hits, each in its order; no match and
+    `hits` when none or every hit is one, so that none leads another."""
+    pinned = [h for h in hits if "literal" in h.matched_by]
+    if not pinned or len(pinned) == len(hits):
+        return [], hits
+    return pinned, [h for h in hits if "literal" not in h.matched_by]
 
 
 def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Coverage:
@@ -1420,8 +1464,35 @@ def _rerank_endpoint(input: KnowledgeSearchInput) -> str:
 def _rerank_pool(endpoint: str) -> int:
     """The fused hits handed to the reranker `endpoint`, which the legs fetch at least;
     builtin:local scores at most the first 30 of them (`LOCAL_RERANK_TOP`), the rest
-    following in fused order. 0 with no reranker."""
-    return settings.knowledge_search_rerank_top if endpoint else 0
+    following in fused order. 0 with no reranker. A head past `index_head_max` is served as
+    set, and logged once per value: its searches' vector leg scans instead of reading the
+    index."""
+    if not endpoint:
+        return 0
+    top = settings.knowledge_search_rerank_top
+    if top > index_head_max() and _WIDE_HEAD_LOGGED.first(top):
+        log.warning(
+            "knowledge_search_rerank_top %s asks the vector leg for more candidates than the "
+            "index's candidate ceiling allows; the index is skipped for reranked searches",
+            top,
+        )
+    return top
+
+
+@functools.cache
+def index_head_max() -> int:
+    """The largest reranker head whose search keeps its vector leg on the index path: the
+    candidates the leg asks the index for (`candidate_count` of `fused_rows` of the rows a
+    search with no other field asks for, `page_rows`) stay within the index's ceiling.
+    Constants alone decide it, so it is counted once."""
+    from server.knowledge.app.search_legs import fused_rows
+
+    asked = KnowledgeSearchInput(org="-", namespace="-", query="")
+    head = 0
+    # The candidates grow with the head, so the first head past the ceiling ends the count.
+    while vi.candidate_count(fused_rows(page_rows(asked, head + 1))) <= vi.CANDIDATE_CEILING:
+        head += 1
+    return head
 
 
 async def _rerank(
@@ -1431,18 +1502,40 @@ async def _rerank(
     top: int,
     *,
     org: str,
-) -> tuple[list[_SearchHit], int]:
-    """The first `top` fused hits in the reranker's order, each with the score it gave
-    (`rerank_score`), the rest after it, and how many leading hits the reranker ordered
-    (`ordered_count`), 0 when it produced no order. Each candidate shows the chunk's
-    context (title, description, breadcrumb) before its text. A held or refused model call
-    fails the search, except one held for its endpoint's posture (`ModelEndpointInsecure`),
-    which keeps the fused order like a timeout or any other failure (the rerank service
-    hands back its input)."""
-    from server.memory.app.rerank import RerankCandidate, ordered_count, rerank
+    reserve_s: float = _RERANK_RESERVE_S,
+) -> RerankStep:
+    """`hits` with their head in the reranker's order: the first `top` fused hits after
+    the literal matches, which lead as the page serves them (`literal_first`) and are not
+    sent; when every hit is a literal match (a `contains` search), none leads another and
+    the head is the first `top` hits. With the hits the reranker ordered, each with the
+    score it gave (`rerank_score`), as many as it ordered (`RerankOutcome.ordered_count`);
+    none when it was skipped. Then the reranker's leg of the coverage, and whether the
+    reranker received a call.
 
+    Each candidate shows the chunk's context (title, description, breadcrumb) before its
+    text. The call waits the endpoint's own timeout, else the setting's. A search.query
+    section with `reserve_s` or less left, the time the page still takes after a stopped
+    call, skips the rerank of a head it would send (two candidates or more) as timed out
+    and sends nothing. The call is a provider wait, which the section's budget leaves out,
+    so what the section has left falls during it only while the section's least window
+    outlasts that budget (`sections.BudgetDeadline`): it is read again as the call runs,
+    and a call still running at `reserve_s` left is cancelled and skipped as timed out, so
+    the section serves the fused order before its cut (`cut_deadline.ahead`); either skip
+    is named in `degraded`, as an endpoint's own timeout is, and counted against no
+    endpoint. A held or refused model call fails the search; a failure, a timeout or a call
+    refused before it was sent keeps the fused order. `org` is the org the search
+    addresses, whose turn builtin:local takes."""
+    from server.memory.app.rerank import RerankCandidate, endpoint_timeout_s, rerank_outcome
+
+    pinned, rest = _literal_split(hits)
+    head, tail = rest[:top], rest[top:]
+    # A head of one hit or none is sent nowhere (`rerank_outcome` skips it as `too_few`),
+    # so no time left stops it.
+    sends = len(head) > 1
+    if sends and cut_deadline.left_s() <= reserve_s:
+        degradations.partial("rerank", "input_order_kept", "section cut")
+        return RerankStep(hits, [], rerank_leg(endpoint, "skipped", "timeout"), False)
     chars = settings.knowledge_search_rerank_excerpt_chars
-    head, tail = hits[:top], hits[top:]
     candidates = []
     for i, h in enumerate(head):
         # At most half the excerpt is context: a long description must not crowd out
@@ -1458,38 +1551,38 @@ async def _rerank(
                 similarity=h.similarity,
             )
         )
-    # builtin:local bounds its own slot wait and inference by the timeout (a cut here would end
-    # every slot wait as a timeout); `own_deadline` makes its cut inference no provider failure.
-    local = local_rerank_alias(endpoint) is not None
-    try:
-        # A slow provider costs the page its rerank, never the search its answer. The call
-        # is judged by the namespace storing each candidate, a mirror's included.
-        async with asyncio.timeout(None if local else settings.knowledge_search_rerank_timeout_s):
-            with endpoint_posture.carrying(hit_documents.stored_at(h)[0] for h in head):
-                ordered = await rerank(
-                    endpoint=endpoint,
-                    prompt_template="",
-                    query=query,
-                    candidates=candidates,
-                    org=org,
-                    excerpt_chars=chars,
-                    timeout_s=settings.knowledge_search_rerank_timeout_s if local else None,
-                    own_deadline=local,
-                )
-    except TimeoutError as e:
-        # The search's own deadline, not the provider's failure: no health record.
-        degradations.partial("rerank", "input_order_kept", e)
-        log.info("knowledge.search rerank cut at %ss", settings.knowledge_search_rerank_timeout_s)
-        return hits, 0
-    through = ordered_count(candidates, ordered)
-    if not through:
-        return hits, 0
+    # A slow provider costs the page its rerank, never the search its answer. The call is
+    # judged by the namespace storing each candidate, a mirror's included. builtin:local
+    # bounds its own slot wait and inference by the timeout; `own_deadline` makes its cut
+    # inference no provider failure.
+    with endpoint_posture.carrying(hit_documents.stored_at(h)[0] for h in head):
+        call = rerank_outcome(
+            endpoint=endpoint,
+            prompt_template="",
+            query=query,
+            candidates=candidates,
+            org=org,
+            excerpt_chars=chars,
+            timeout_s=endpoint_timeout_s(endpoint, settings.knowledge_search_rerank_timeout_s),
+            own_deadline=local_rerank_alias(endpoint) is not None,
+        )
+        try:
+            outcome = await (cut_deadline.ahead(call, reserve_s) if sends else call)
+        except TimeoutError:
+            # The section's cut, not the endpoint's failure: no metric or health record.
+            degradations.partial("rerank", "input_order_kept", "section cut")
+            log.info("knowledge rerank through %s stopped at its section's cut", endpoint)
+            return RerankStep(hits, [], rerank_leg(endpoint, "skipped", "timeout"), True)
+    if outcome.state == "skipped":
+        leg = rerank_leg(endpoint, "skipped", outcome.reason)
+        return RerankStep(hits, [], leg, outcome.called)
     reranked = []
-    for c in ordered:
+    for c in outcome.ordered:
         hit = head[int(c.memory_key)]
         hit.rerank_score = c.rank_score
         reranked.append(hit)
-    return reranked + tail, through
+    leg = rerank_leg(endpoint, "applied", None)
+    return RerankStep(pinned + reranked + tail, reranked[: outcome.ordered_count], leg, True)
 
 
 @dataclasses.dataclass

@@ -27,7 +27,9 @@ from server.settings._file import SettingsFileSource
 from server.settings._loaded import LOADING, Recorded
 from server.settings.catalog import (
     BUILTIN_COHERE,
+    BUILTIN_LOCAL,
     RECHECK,
+    RERANK_JOINED_LIVE,
     AssistantSettings,
     AuthSettings,
     ClickHouseSettings,
@@ -48,6 +50,7 @@ from server.settings.catalog import (
     ObservabilitySettings,
     ProviderSettings,
     RateLimitSettings,
+    RerankEndpoint,
     RuntimeSettings,
     StorageSettings,
     TaskSettings,
@@ -56,6 +59,9 @@ from server.settings.catalog import (
     local_rerank_alias,
     local_rerank_refusal,
     local_rerank_unserved,
+    rerank_endpoint_map,
+    rerank_endpoints,
+    rerank_unmatched,
 )
 
 
@@ -526,6 +532,7 @@ def log_unknown_env_keys() -> None:
 __all__ = [
     "ALIAS_MAX_SETTING",
     "BUILTIN_COHERE",
+    "BUILTIN_LOCAL",
     "COPY_MAX_AGE_SETTING",
     "COPY_WITHHOLD_SETTING",
     "DEV_JWT_SECRET",
@@ -539,6 +546,8 @@ __all__ = [
     "OUTBOUND_HOSTS_IMPLICIT_SETTING",
     "OUTBOUND_HOSTS_MODE_SETTING",
     "PERMISSION_LAG_CAP_SETTING",
+    "RERANK_JOINED_LIVE",
+    "RerankEndpoint",
     "Settings",
     "VECTOR_BUDGET_SETTING",
     "VECTOR_BUILDS_SETTING",
@@ -550,5 +559,8 @@ __all__ = [
     "local_rerank_refusal",
     "local_rerank_unserved",
     "log_unknown_env_keys",
+    "rerank_endpoint_map",
+    "rerank_endpoints",
+    "rerank_unmatched",
     "settings",
 ]

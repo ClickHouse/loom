@@ -29,6 +29,22 @@ def is_live(field: Any) -> bool:
     return any(m is LIVE for m in field.metadata)
 
 
+class _Unechoed:
+    def __repr__(self) -> str:
+        return "UNECHOED"
+
+
+# A LIVE field whose refused value a refusal never shows, `Annotated[T, LIVE, UNECHOED]`:
+# its rules name the faulty entry, and the value may hold a credential no mask finds (a
+# URL's query string or fragment).
+UNECHOED = _Unechoed()
+
+
+def is_unechoed(field: Any) -> bool:
+    """`field` is a pydantic FieldInfo."""
+    return any(m is UNECHOED for m in field.metadata)
+
+
 @functools.cache
 def _adapter(cls: type, name: str) -> TypeAdapter[Any]:
     field = cls.model_fields[name]  # type: ignore[attr-defined]

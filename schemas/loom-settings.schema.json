@@ -2692,7 +2692,7 @@
         "code_search_rerank_default": {
           "default": "",
           "type": "string",
-          "description": "Reranker code.search and code.ask use when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off). Empty = no default rerank. A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; with no fastembed the server refuses to start."
+          "description": "Reranker code.search and code.ask use when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off). Empty = no default rerank. A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; with no fastembed the server refuses to start. A name no endpoint of the URL map holds reranks nothing, and the health finding rerank_endpoint_unmatched says so."
         },
         "code_search_rerank_excerpt_chars": {
           "default": 300,
@@ -4444,7 +4444,7 @@
         "knowledge_search_rerank_default": {
           "default": "",
           "type": "string",
-          "description": "Reranker knowledge.search uses when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off for a call). Empty = no default rerank. A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; a live change naming one is refused, and a stored override a replica cannot run is ignored there. With no fastembed the server refuses to start, and a live change to builtin:local is logged once as not used."
+          "description": "Reranker knowledge.search uses when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off for a call). Empty = no default rerank. A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; a live change naming one is refused, and a stored override a replica cannot run is ignored there. With no fastembed the server refuses to start, and a live change to builtin:local is logged once as not used. A live change naming no endpoint of the URL map is refused; such a name from the environment reranks nothing, and the health finding rerank_endpoint_unmatched says so."
         },
         "knowledge_search_rerank_excerpt_chars": {
           "default": 800,
@@ -4453,11 +4453,18 @@
           "type": "integer",
           "description": "Characters of each hit a reranker reads: its context (title, description, breadcrumb; at most half), then the chunk text. builtin:cohere reads at most 1024."
         },
+        "knowledge_search_rerank_skip_incident_share": {
+          "default": 0.2,
+          "maximum": 1.0,
+          "minimum": 0.01,
+          "type": "number",
+          "description": "Share of a rerank endpoint's calls over 15 minutes that end in a timeout or an error, above which the LoomRerankSkipping alert fires for the endpoint. Exported as the gauge loom.rerank.skip_incident_share, so the alert reads the value in force."
+        },
         "knowledge_search_rerank_timeout_s": {
           "default": 8.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds a knowledge.search waits on its reranker before it keeps the fused order."
+          "description": "Seconds a document search waits on its reranker before it keeps the fused order, for an endpoint with no timeout_s of its own (rerank_endpoint_options_json)."
         },
         "knowledge_search_rerank_top": {
           "default": 30,
@@ -6855,7 +6862,7 @@
           "default": 8.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json, builtin:cohere, builtin:openai or builtin:local) may take to answer, connect included; past it the search keeps its input order and says so in `degraded`. It also bounds builtin:local for code.search."
+          "description": "Seconds memory.search's reranker (builtin:cohere, builtin:openai, builtin:local, or a named endpoint of rerank_endpoints_json with no timeout_s of its own in rerank_endpoint_options_json) may take to answer, connect included; past it the search keeps its input order and says so in `degraded`. It also bounds builtin:local for code.search."
         },
         "memory_search_scan_max_threads": {
           "default": 0,
@@ -8291,6 +8298,16 @@
           "default": false,
           "type": "boolean",
           "description": "A fake or key-less provider is a `warn` in /v1/health `problems`; true (production) makes it an `error` and `status: degraded`, which preflight and monitors catch. Never changes the HTTP code (503 is ClickHouse-only)."
+        },
+        "rerank_endpoint_options_json": {
+          "default": "{}",
+          "type": "string",
+          "description": "JSON {name: {\"shape\": \"loom\" or \"common\", \"timeout_s\": 0.05-60}}: each rerank endpoint's options. `loom` (the default) posts Loom's candidate contract; `common` posts {query, documents, top_n} and reads results[{index, relevance_score}]. An endpoint with no timeout_s waits as long as the calling search's rerank timeout. A live write may not name an endpoint the URL map lacks; such a name from the environment is not used, and the health finding rerank_endpoint_unmatched says so."
+        },
+        "rerank_endpoints_json": {
+          "default": "{}",
+          "type": "string",
+          "description": "JSON {name: url}: the rerank endpoints a request's `rerank`, a namespace's `rerank_endpoint`, LOOM_CODE_SEARCH_RERANK_DEFAULT and LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT may name. Names are short identifiers, URLs http(s) with a host and no userinfo, query string or fragment: a credential goes in LOOM_RERANK_ENDPOINT_TOKENS_JSON. Loom posts candidate text only to these."
         },
         "restricted_audit_inline": {
           "default": true,

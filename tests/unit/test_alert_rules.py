@@ -64,6 +64,8 @@ CLOSED = {
     "route",
     # The erasure saga gauges' scope type: one of the five erasure scopes.
     "scope_type",
+    # The rerank metrics' endpoint: a configured endpoint's name or a builtin's kind.
+    "endpoint",
 }
 JOB = 'job="__JOB__"'
 # The job `make check-alerts` renders (release loom in namespace loom), and another

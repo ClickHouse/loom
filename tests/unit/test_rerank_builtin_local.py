@@ -2541,7 +2541,7 @@ async def test_a_code_search_fan_out_member_under_its_request_s_deadline_takes_n
     pair = len("q") + len("x 1") + local_rerank.PAIR_CHARS
     turns.rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = 2.0 / pair  # a pair takes 2 s
     stub_model.hold = threading.Event()
-    member = _cands("m 1")
+    member = _cands("m 1", "m 2")
     cut: list[str] = []
 
     async def _single(sub: CodeSearchInput) -> Any:
@@ -2917,7 +2917,7 @@ async def test_a_search_that_waited_scores_the_head_that_fits_the_time_it_has_le
     handed = _handed(monkeypatch)
     stub_model.hold = threading.Event()
     stub_model.fail = RuntimeError("onnx failed")  # the holder's, raised once the gate opens
-    holder = asyncio.create_task(_local(_cands("h 1"), timeout_s=30))
+    holder = asyncio.create_task(_local(_cands("h 1", "h 2"), timeout_s=30))
     await _until(lambda: len(stub_model.calls) == 1)
     stub_model.fail = None
     degradations.begin()
@@ -2951,7 +2951,7 @@ async def test_a_search_that_waited_stops_its_inference_by_the_time_it_has_left(
     handed = _handed(monkeypatch)
     stub_model.hold = threading.Event()
     stub_model.fail = RuntimeError("onnx failed")  # the holder's, raised once the gate opens
-    holder = asyncio.create_task(_local(_cands("h 1"), timeout_s=30))
+    holder = asyncio.create_task(_local(_cands("h 1", "h 2"), timeout_s=30))
     await _until(lambda: len(stub_model.calls) == 1)
     stub_model.fail = None
     stub_model.clock, stub_model.pair_s = clock, 2.0
@@ -3899,7 +3899,7 @@ async def test_code_search_starts_no_inference_its_checks_leave_too_little(
     cut: list[str],
     degraded: list[str],
 ) -> None:
-    """A code.search whose checks take 7 s, with its unit priced at 2 s, starts no
+    """A code.search whose checks take 7 s, with each unit priced at 2 s, starts no
     inference, keeps its fused order and is not counted as reranked. With 30 s left in its
     stage it reranks with LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, 8 s from the call, and names
     the timeout as what the checks spent in `degraded`. With 7.5 s left its request's own
@@ -3911,8 +3911,8 @@ async def test_code_search_starts_no_inference_its_checks_leave_too_little(
     await _loaded()
     monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 8.0)
     _spending_checks(monkeypatch, 7.0)
-    units = [CodeUnit(unit_id="u0", path="p0.py", body="body 0")]
-    _priced(units, 2.0)
+    units = [CodeUnit(unit_id=f"u{i}", path=f"p{i}.py", body=f"body {i}") for i in range(2)]
+    _priced(units[:1], 2.0)
     dropped: list[str] = []
     budget = SimpleNamespace(
         left_ms=lambda: left_ms + code_rerank._PAGE_RESERVE_MS, drop=dropped.append
@@ -3946,8 +3946,8 @@ async def test_code_search_names_its_rerank_cut_once_when_its_checks_outlast_its
     await _loaded()
     monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 8.0)
     _spending_checks(monkeypatch, 8.0)
-    units = [CodeUnit(unit_id="u0", path="p0.py", body="body 0")]
-    _priced(units, 2.0)
+    units = [CodeUnit(unit_id=f"u{i}", path=f"p{i}.py", body=f"body {i}") for i in range(2)]
+    _priced(units[:1], 2.0)
     budget = code_deadline.start(7_500 + code_rerank._PAGE_RESERVE_MS)
     assert budget is not None
     result = SimpleNamespace(budget=budget, score_explanation_extra="", pick_confidence="")
@@ -3966,18 +3966,19 @@ async def test_code_search_starts_an_inference_its_stage_leaves_too_little_and_w
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """On a free slot, a code.search whose earlier stages leave the rerank stage less time
-    than the rate prices its units at starts its inference all the same, as the checks
-    took none of that time: the rate here says 2 s for a stage of 1 s, and the inference
-    takes 0.4 s. The units are reranked, and the finished inference writes the new rate,
-    which a search refused for the old one would never have replaced."""
+    than the rate prices its first unit at starts its inference all the same, as the
+    checks took none of that time: the rate here says 2 s a unit for a stage of 1 s, and
+    the inference takes 0.4 s. The first unit is scored, the short head named as the
+    budget's cut, and the finished inference writes the new rate, which a search refused
+    for the old one would never have replaced."""
     from server.code.app.search import rerank as code_rerank
     from server.code.domain.units import CodeUnit
 
     await _loaded()
     monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 8.0)
     clock = _spending_checks(monkeypatch, 0.0)
-    units = [CodeUnit(unit_id="u0", path="p0.py", body="body 0")]
-    chars = _priced(units, 2.0)
+    units = [CodeUnit(unit_id=f"u{i}", path=f"p{i}.py", body=f"body {i}") for i in range(2)]
+    chars = _priced(units[:1], 2.0)
     score = local_rerank.score
 
     def _taking(*args: Any) -> list[float]:
@@ -3993,7 +3994,8 @@ async def test_code_search_starts_an_inference_its_stage_leaves_too_little_and_w
     plan = ("builtin:local", 50, 300, None)
     _, ordered = await code_rerank._rerank_stage(plan, "q", units, work, result, org="o")
     assert ordered == frozenset({"u0"}) and work["inline_rerank_used"] == 1
-    assert len(stub_model.calls) == 1 and cut == [] and degradations.current() == []
+    assert len(stub_model.calls) == 1 and degradations.current() == []
+    assert cut == ["rerank first 1 of 2 scored"]
     await _until(lambda: not local_rerank._turns().slot.locked())
     rate = local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL]
     assert rate * chars == pytest.approx(0.4)
@@ -4024,7 +4026,7 @@ async def test_code_search_names_its_cut_when_a_stalled_slot_wait_answers_busy_f
         drop=cut.append,
     )
     result = SimpleNamespace(budget=budget, score_explanation_extra="", pick_confidence="")
-    units = [CodeUnit(unit_id="u0", path="p0.py", body="body 0")]
+    units = [CodeUnit(unit_id=f"u{i}", path=f"p{i}.py", body=f"body {i}") for i in range(2)]
     plan = ("builtin:local", 50, 300, None)
     degradations.begin()
     searching = asyncio.create_task(
@@ -4071,13 +4073,13 @@ async def test_code_search_names_its_cut_for_any_kept_order_returned_past_it(
 
     async def _handed_back(**kwargs: Any) -> Any:
         clock.advance(returns_s)
-        return kwargs["candidates"]
+        return memory_rerank.RerankOutcome(kwargs["candidates"], "skipped", "error")
 
     if reranker == "pick":
         monkeypatch.setattr(code_rerank, "_pick_units", _failed_pick)
         plan: tuple[str, int, int, Any] = (BUILTIN_PICK, 50, 300, object())
     else:
-        monkeypatch.setattr(memory_rerank, "rerank", _handed_back)
+        monkeypatch.setattr(memory_rerank, "rerank_outcome", _handed_back)
         plan = ("http://reranker.test/rerank", 50, 300, None)
     cut: list[str] = []
     budget = SimpleNamespace(
@@ -4115,7 +4117,7 @@ async def test_code_search_takes_no_seat_its_deadline_would_cut(
     turns = local_rerank._turns()
     turns.rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = 4.0 / (len(held) * pair)
     stub_model.hold = threading.Event()
-    units = [CodeUnit(unit_id="u0", path="p0.py", body="body 0")]
+    units = [CodeUnit(unit_id=f"u{i}", path=f"p{i}.py", body=f"body {i}") for i in range(2)]
     cut: list[str] = []
     budget = SimpleNamespace(
         left_ms=lambda: 3_500.0 + code_rerank._PAGE_RESERVE_MS, drop=cut.append
@@ -4203,9 +4205,9 @@ async def test_code_search_leaves_another_reranker_to_its_stage_s_cut(
 
     async def _rerank(*, candidates: list[Any], timeout_s: float | None = None, **_kw: Any) -> Any:
         seen.append(timeout_s)
-        return candidates
+        return R.RerankOutcome(candidates, "skipped", "error")
 
-    monkeypatch.setattr(R, "rerank", _rerank)
+    monkeypatch.setattr(R, "rerank_outcome", _rerank)
     units = [CodeUnit(unit_id=f"u{i}", path=f"p{i}.py", body=f"body {i}") for i in range(3)]
     budget = SimpleNamespace(left_ms=lambda: 2_600.0, drop=lambda reason: None)
     result = SimpleNamespace(budget=budget, score_explanation_extra="", pick_confidence="")
@@ -4234,8 +4236,11 @@ async def test_knowledge_search_counts_a_deadline_passed_waiting_for_the_slot_as
         running = asyncio.create_task(_local(_cands("a 1", "b 2"), timeout_s=5))
         await _until(lambda: len(stub_model.calls) == 1)
         degradations.begin()
-        out, ordered = await asyncio.wait_for(ks._rerank("builtin:local", "q", hits, 3, org="o"), 2)
-        assert ordered == 0 and out == hits
+        out, reranked, leg, _ = await asyncio.wait_for(
+            ks._rerank("builtin:local", "q", hits, 3, org="o"), 2
+        )
+        # no inference ran: the reranker took no call
+        assert (out, reranked, leg.state, leg.reason) == (hits, [], "skipped", "unavailable")
         assert degradations.current() == ["rerank:local: input_order_kept (busy)"]
         assert failures == [] and len(stub_model.calls) == 1
         assert local_rerank._turns().seat is None
@@ -4272,8 +4277,10 @@ async def test_knowledge_search_cutting_an_inference_at_its_own_deadline_is_no_f
     hits = _doc_hits(3)
     degradations.begin()
     with caplog.at_level(logging.WARNING, logger=R.log.name):
-        out, ordered = await asyncio.wait_for(ks._rerank("builtin:local", "q", hits, 3, org="o"), 2)
-    assert ordered == 0 and out == hits
+        out, reranked, leg, _ = await asyncio.wait_for(
+            ks._rerank("builtin:local", "q", hits, 3, org="o"), 2
+        )
+    assert (out, reranked, leg.state, leg.reason) == (hits, [], "skipped", "timeout")
     assert degradations.current() == ["rerank:local: input_order_kept (TimeoutError)"]
     assert failures == [] and _warned(caplog) == []
     assert span_errors() == [False]
@@ -4561,8 +4568,8 @@ async def test_knowledge_search_serves_a_head_scored_in_time_before_the_rest(
     _fit(monkeypatch, 2)
     hits = _doc_hits(5)
     degradations.begin()
-    out, ordered = await ks._rerank("builtin:local", "q", hits, 3, org="o")
-    assert ordered == 2
+    out, reranked, leg, _ = await ks._rerank("builtin:local", "q", hits, 3, org="o")
+    assert reranked == out[:2] and leg.state == "applied"
     assert [h.content for h in out] == ["text 1", "text 0", "text 2", "text 3", "text 4"]
     assert [h.rerank_score for h in out] == [1.0, 0.0, None, None, None]
     assert degradations.current() == ["rerank:local: partly_reranked (first 2 of 3 scored)"]
@@ -4591,11 +4598,15 @@ async def test_knowledge_search_keeps_its_fused_order_within_the_bound(
         stub_model.hold = gate
     hits = _doc_hits(3)
     try:
-        out, ordered = await asyncio.wait_for(ks._rerank("builtin:local", "q", hits, 3, org="o"), 2)
+        out, reranked, leg, _ = await asyncio.wait_for(
+            ks._rerank("builtin:local", "q", hits, 3, org="o"), 2
+        )
     finally:
         gate.set()
         await _loaded()  # the loader's write to `made` lands in this test, not a later one
-    assert ordered == 0 and out == hits
+    # A model still loading took no call; an inference past the bound timed out.
+    reason = "unavailable" if slow == "load" else "timeout"
+    assert (out, reranked, leg.state, leg.reason) == (hits, [], "skipped", reason)
     assert len(stub_model.made) == 1
 
 

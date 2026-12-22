@@ -318,6 +318,7 @@ def knowledge_input(
         collapse_documents=input.collapse_documents,
         prefer=list(input.prefer),
         rewrite=input.rewrite,
+        rerank=input.rerank,
     )
 
 
