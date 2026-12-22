@@ -153,15 +153,7 @@ KEPT = [
 ]
 # The names a field that takes a repository reference goes by; one ending in `_repo` too,
 # and a list one ending in `_repos` (`RunActiveInput.my_repos` is a flag).
-_NAMES = {
-    "repo",
-    "repos",
-    "repo_name",
-    "document_repo",
-    "repository",
-    "remote",
-    "git_remote",
-}
+_NAMES = {"repo", "repos", "repo_name", "document_repo", "repository", "remote", "git_remote"}
 
 # The fields read by the rule. A new op field that takes a repository reference is
 # declared with the wire type (`RepoReference` and its spellings) and added here.
@@ -270,9 +262,12 @@ FIELDS = _reference_fields()
 
 
 def _item(annotation: Any) -> Any:
-    """The annotation of one reference: a list field's item, else the field's own."""
+    """The annotation of one reference: a list field's item, the list alone or in a
+    union, else the field's own."""
     bare = get_args(annotation)[0] if get_origin(annotation) is Annotated else annotation
-    return get_args(bare)[0] if get_origin(bare) is list else annotation
+    arms = get_args(bare) if get_origin(bare) in (Union, UnionType) else (bare,)
+    lists = [arm for arm in arms if get_origin(arm) is list]
+    return get_args(lists[0])[0] if lists else annotation
 
 
 def _bounds(annotation: Any) -> tuple[int, int | None]:
@@ -293,11 +288,11 @@ def _validate(annotation: Any, value: str) -> Any:
 
 
 def test_every_op_field_that_takes_a_repository_reference_reads_it_by_the_one_rule() -> None:
-    """Fails when an op input field named `repo`, `repos`, `code_repos`, `repo_name`,
-    `document_repo`, `repository`, `remote`, `git_remote` or `*_repo` reads a URL with its
-    user info and is not listed in EXCEPTIONS with its reason, when the fields read by the
-    rule are not the ones listed in TYPED_FIELDS, or when a listed exception no longer
-    exists."""
+    """Fails when an op input field named `repo`, `repos`, `repo_name`, `document_repo`,
+    `repository`, `remote`, `git_remote` or `*_repo`, or a list field named `*_repos`,
+    reads a URL with its user info and is not listed in EXCEPTIONS with its reason, when
+    the fields read by the rule are not the ones listed in TYPED_FIELDS, or when a listed
+    exception no longer exists."""
     read = {name: _validate(annotation, PLAIN) for name, annotation in FIELDS.items()}
     unread = sorted(name for name, value in read.items() if value != READ)
     assert unread == sorted(EXCEPTIONS)
