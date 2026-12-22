@@ -1003,18 +1003,24 @@ async def test_the_batch_size_follows_the_threads_and_scores_keep_input_order(
 
 @pytest.mark.asyncio
 async def test_a_short_inferences_rate_leaves_a_long_waiter_the_time_to_run(
-    stub_model: type[_StubCrossEncoder],
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A pair costs about PAIR_CHARS characters' worth beyond its text, so the rate of one
     short passage over its text alone prices 30 long ones about 20 times too high, past a
     budget they fit in: with PAIR_CHARS counted, a long search that waits after a short one
-    still runs. The holder fails, so it records no rate of its own."""
+    still runs. The short pair takes 0.05 s on a clock the loop and the inference share:
+    its rate prices the 30 long pairs at under 6 s of the waiter's 30 s, and over its text
+    alone would price them at over 100 s. The holder fails, so it records no rate of its
+    own."""
     await _loaded()
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
     reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
     turns = local_rerank._turns()
-    stub_model.delay_s = 0.05
+    stub_model.clock, stub_model.pair_s = clock, 0.05
     await reranker.scores("q", ["a 1"], org="o", **_within(5))  # the short inference sets the rate
-    stub_model.delay_s = 0.0
+    stub_model.pair_s = 0.0
     stub_model.hold = threading.Event()
     stub_model.fail = RuntimeError("onnx failed")  # the holder's, raised once the gate opens
     holder = asyncio.create_task(reranker.scores("q", ["h 1"], org="o", **_within(30)))
@@ -2015,6 +2021,17 @@ def _pair_rate(passage: str, seconds: float) -> float:
     return seconds / (len("q") + len(passage) + local_rerank.PAIR_CHARS)
 
 
+def _clock_held(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    """The loop's clock and the inference's (`_clock`) on one manual clock that stays where
+    the case leaves it: a head is fitted to the whole of the time the case states
+    (`_Turns.fits`), whatever the machine takes between the call and the fit, and the
+    inference runs all of that head (`score`)."""
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
+    return clock
+
+
 @pytest.mark.asyncio
 async def test_a_search_that_finds_the_slot_free_scores_its_first_candidate_whatever_the_estimate(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
@@ -2046,6 +2063,7 @@ async def test_a_search_scores_the_head_its_estimate_fits_and_keeps_the_rest_in_
     successes: list[str] = []
     monkeypatch.setattr(R.provider_health, "record_success", successes.append)
     await _loaded()
+    _clock_held(monkeypatch)
     # two pairs take 4 s and three 6 s, so two fit a 5 s timeout
     local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = _pair_rate("a 1", 2.0)
     handed = _handed(monkeypatch)
@@ -2310,6 +2328,7 @@ async def test_a_search_query_sections_head_is_fitted_to_the_reranks_deadline_no
     has 5 s under a section deadline 2 s away is handed the four pairs that end before the
     rerank's deadline, not the one that would end before the cut less CUT_RESERVE_S."""
     await _loaded()
+    clock = _clock_held(monkeypatch)
     local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = _pair_rate("a 1", 1.0)
     handed = _handed(monkeypatch)
     texts = ["a 1", "b 2", "c 3", "d 4", "e 5", "f 6"]
@@ -2317,7 +2336,9 @@ async def test_a_search_query_sections_head_is_fitted_to_the_reranks_deadline_no
     sections.register_section(_RerankingSection(_cands(*texts)))
     degradations.begin()
     plan: Any = SimpleNamespace(sections=frozenset({"memory"}))
-    results = await sections.run_sections(plan, _Cut(2.0))
+    # the section's deadline counts on the held clock too, so it stays 2 s away
+    deadline: Any = SimpleNamespace(left=lambda: 2.0 - clock.monotonic())
+    results = await sections.run_sections(plan, deadline)
     assert handed == [texts[:4]]
     assert [c.content_excerpt for c in results[0].value][:4] == ["d 4", "c 3", "b 2", "a 1"]
     assert degradations.current() == ["rerank:local: partly_reranked (first 4 of 6 scored)"]
@@ -2739,10 +2760,12 @@ def test_a_batch_slow_for_its_size_prices_the_batches_after_it(
 
 @pytest.mark.asyncio
 async def test_a_partly_reranked_search_records_what_it_scored_on_its_span(
-    stub_model: type[_StubCrossEncoder], in_memory_spans: Any
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, in_memory_spans: Any
 ) -> None:
-    """The `rerank.local` span records the candidates the search sent and those it scored."""
+    """The `rerank.local` span records the candidates the search sent and those it scored:
+    at 2 s a pair, the two of four that fit a 5 s timeout."""
     await _loaded()
+    _clock_held(monkeypatch)
     local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = _pair_rate("a 1", 2.0)
     await _local(_cands("a 1", "b 2", "c 3", "d 4"), timeout_s=5)
     (span,) = [s for s in in_memory_spans.get_finished_spans() if s.name == "rerank.local"]
@@ -2810,6 +2833,7 @@ async def test_the_running_inference_should_end_after_its_head_not_after_every_p
     of another org with 7 s fits after it and takes the seat, where all four would end at
     8 s, past its deadline."""
     await _loaded()
+    _clock_held(monkeypatch)
     alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
     reranker = local_rerank.reranker(alias)
     turns = local_rerank._turns()
@@ -3454,10 +3478,12 @@ async def test_a_memory_search_re_read_names_a_head_its_wall_budget_shortened(
     import server.memory.app.search as search_package
     from server.core.datetimes import naive_utc_now
     from server.memory.api.models_search import MemorySearchInput
-    from server.memory.app.search import consistency
-    from server.memory.app.search.budget import SearchBudget
+    from server.memory.app.search import budget, consistency
 
     await _loaded()
+    clock = _clock_held(monkeypatch)
+    # the wall budget counts on that clock too, so the re-read starts with all 2 s of it
+    monkeypatch.setattr(budget, "time", clock)
     local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = _pair_rate("r 1", 1.0)
     reread = _cands("r 1", "r 2", "r 3")
 
@@ -3471,7 +3497,7 @@ async def test_a_memory_search_re_read_names_a_head_its_wall_budget_shortened(
     fresh = SimpleNamespace(created_at=naive_utc_now().strftime("%Y-%m-%d %H:%M:%S"))
     ctx = SimpleNamespace(
         input=MemorySearchInput(org="a", namespace="n", agent="x", query="q"),
-        search_budget=SearchBudget(max_wall_ms=2000),
+        search_budget=budget.SearchBudget(max_wall_ms=2000, _started=clock.monotonic()),
         namespaces=["n"],
     )
     degradations.begin()
@@ -3525,6 +3551,7 @@ async def test_a_context_pack_memory_section_names_a_head_its_sections_share_sho
 
     monkeypatch.setattr(rerank_mod, "get_namespace_rerank_config", _local_config)
     monkeypatch.setattr("server.memory.store.actors_by_key", _no_writers)
+    _clock_held(monkeypatch)
     handed = _handed(monkeypatch)
     query = "the serializer writes the wrong value"
     local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = 1.0 / (
@@ -4309,6 +4336,7 @@ async def test_code_search_fits_the_head_to_what_its_deadline_leaves_the_rerank(
     from server.code.domain.units import CodeUnit
 
     await _loaded()
+    _clock_held(monkeypatch)
     monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 8.0)
     units = [CodeUnit(unit_id=f"u{i}", path=f"p{i}.py", body=f"body {i}") for i in range(10)]
     excerpt = "p0.py \nbody 0"  # what each unit sends, digits aside (`_rerank_units`)
