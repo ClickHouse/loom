@@ -13633,6 +13633,27 @@ in ClickHouse as before.
      undo. `tests/unit/test_read_receipts.py` checks N's side; the mixed-version gate
      does not check this rule.
 
+616. **Removal at a rolling window's end** (no migration; the gate of rule 610). N's
+     governance pass removes what a rolling source holds past its window
+     ([rolling sources](source-governance.md#rolling-sources)): a copy, a retired copy
+     or a version below a newer head not derived again by its expire age, privacy-removed
+     with cause `rolling_expired`, and, once a window, the stamp of that cause on the
+     extractor's edges citing the source. The leg, the stamp and a strict turn's skip of
+     a removed revision wait for `machines.fleet_at` on migration 328, read once a pass:
+     from then every live process is N or later and types the cause and the stamp,
+     which `set_edge_state` writes as the decision cascade's own phase 1 does, with no
+     new column or state value. The leg's sync-state keys are read only by it, and the
+     strict source's removed revisions (`rolling_expired`) are a sync-state map whose
+     entries under the Postgres authority are rows of `loom.cursor_entries`, which N-1
+     never reads once the gate has passed. **Named break:** past the gate, the copies of
+     existing Drive sources not derived again by their window's end are removed, the
+     copies a removed Drive source left are removed at their expire age, and every
+     decision mined from a Drive source before its window is purged early in the window
+     unless a person stood behind it (the frozen rule), which the cascade keeps with its
+     edges' quotes emptied. A rollback stops the removal; what N removed is not restored.
+     `tests/unit/test_rolling_sweep.py` checks the gate; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

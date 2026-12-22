@@ -10985,6 +10985,10 @@ export interface KnowledgeSourceSync {
   rolling_since?: string;
   /** Drive only: the copies fetched and derived again before their rolling window ended, since the source began rolling; each is embedded again and charged as any sy */
   rederived_total?: number;
+  /** Drive only: the age in seconds of the oldest copy within its window, as the governance pass last read it; a copy derived before the source began rolling is not  */
+  max_derived_age_s?: number;
+  /** Drive only: the live copies removed at their window's end, a day before it, because none was derived again in time, since the source began rolling; the next syn */
+  purged_unrederived?: number;
   documents_seen?: number;
   changed?: number;
   removed?: number;

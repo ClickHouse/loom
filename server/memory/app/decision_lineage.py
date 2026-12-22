@@ -9,8 +9,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, Literal
 
@@ -32,6 +32,7 @@ from server.memory.domain.lineage import (
     ERASURE_CAUSE,
     EXTRACTOR_AGENT,
     FLAGS_MAX,
+    MARKABLE_STATES,
     MEMORY_RESTORE_WINDOW,
     QUOTES_MAX,
     CheckFlag,
@@ -409,6 +410,75 @@ async def source_decisions(org: str, namespace: str, source_name: str) -> Source
     person is not read)."""
     unfrozen, frozen = await store.source_decisions(org, namespace, source_name)
     return SourceTally(unfrozen=unfrozen, frozen=frozen)
+
+
+MARK_PAGE: Final = 10_000  # not a setting: the edges one read of a source's edges answers
+
+
+@dataclass(slots=True)
+class Marked:
+    """What `mark_source` did: the edges it stamped, the addresses a hold left unstamped
+    (sorted), and whether every stamp landed: False when an edge was rewritten since its
+    read, which the next call reads again."""
+
+    marked: int = 0
+    held: list[str] = field(default_factory=list)
+    complete: bool = True
+
+
+async def mark_source(
+    org: str,
+    namespace: str,
+    source_name: str,
+    *,
+    cause: str,
+    pass_id: str,
+    held: Callable[[str], bool],
+    uris: Sequence[str] | None = None,
+) -> Marked:
+    """Stamp `cause`, a privacy cause, on the markable edges (`MARKABLE_STATES`) of the
+    extractor's decisions in `namespace` citing `source_name`'s documents of the namespace
+    that carry no privacy cause yet and whose address `held` does not cover: every such
+    edge, a page of `MARK_PAGE` at a time, or with `uris` those of these addresses alone.
+    The stamp is the decision cascade's own phase-1 mark: state, `kept_by`, `changed_at`
+    and the judged version stay, and the cascade then decides each decision by its rules,
+    purging an unfrozen one and keeping one a person stood behind. ValueError for a cause
+    that is no privacy cause."""
+    if cause not in PRIVACY_CAUSES:
+        raise ValueError(f"not a privacy cause: {cause!r}")
+    out = Marked()
+    kept: set[str] = set()
+
+    async def stamp(edges: Sequence[LineageEdge]) -> None:
+        groups: dict[tuple[str, str], list[LineageEdge]] = defaultdict(list)
+        for e in edges:
+            if e.state not in MARKABLE_STATES or e.cause in PRIVACY_CAUSES:
+                continue
+            if held(e.source_uri):
+                kept.add(e.source_uri)
+            else:
+                groups[(e.state, e.kept_by)].append(e)
+        for (state, kept_by), group in sorted(groups.items()):
+            written = await store.set_edge_state(
+                group, state=state, cause=cause, kept_by=kept_by, pass_id=pass_id
+            )
+            out.marked += written
+            out.complete = out.complete and written == len(group)
+
+    if uris is not None:
+        found = await store.edges_of_documents(org, namespace, uris, namespace=namespace)
+        await stamp([e for e in found if e.source_name == source_name])
+    else:
+        after = ("", "")
+        while page := await store.edges_of_source(
+            org, namespace, source_name, after=after, limit=MARK_PAGE
+        ):
+            await stamp(page)
+            if len(page) < MARK_PAGE:
+                break
+            after = (page[-1].key[4], page[-1].source_uri)
+    out.held = sorted(kept)
+    return out
 
 
 async def _readable(org: str, namespaces: Collection[str]) -> set[str]:

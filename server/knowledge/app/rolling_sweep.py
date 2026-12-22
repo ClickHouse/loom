@@ -1,0 +1,579 @@
+"""The governance pass's rolling leg: removes what a rolling source holds past its window
+(docs/architecture/source-governance.md#rolling-sources).
+
+A rolling source's turns derive each copy again before its window ends
+(`source_sync.rolling_turn`). Whatever reached its expire age (`rolling.Clock.due`) without
+that, because the file could not be fetched, the turns fell behind, or the source derives
+nothing again (strict mode), is removed here through the removal funnel with cause
+`rolling_expired`, so the purge worker deletes it before the window ends: a live copy, a
+retired one once the copies derived before the source began rolling are past their age
+(`Clock.settled`), and a version below a newer head. A strict source's removed revisions
+go to its sync state (`rolling.EXPIRED_KEY`), which no turn fetches again.
+
+The leg also sweeps each removed rolling source, which no turn reaches again, until one
+complete sweep past the removal's expire age found every copy it left due. Once a window,
+it stamps the extractor's decisions citing the source with the privacy cause, which the
+decision cascade then decides by its own rules: no rolling copy is mined, so each was mined
+before the window.
+
+Each source is swept at most every `SWEEP_EVERY`, under its turn lease, so no turn rewrites
+a copy the leg removes; with its legal holds unread nothing is removed, and a held document
+gets a `deferred` record that the hold's release finishes (`rolling_release`).
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, fields
+from datetime import datetime, timedelta
+from typing import Any, Final
+
+from server.auth import machines
+from server.code.app.index.pass_budget import PassBudget
+from server.core import leases
+from server.core.ch import get_client, query_tag, sequential_reads
+from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
+from server.core.vectors.index.domain import PURGE_DUE_BY
+from server.knowledge.app import document_removals, document_state, legal_holds, mirrors
+from server.knowledge.app import sources as source_ops
+from server.knowledge.app.source_governance import PassReads
+from server.knowledge.domain import kinds, rolling
+from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
+from server.knowledge.domain.source_controls import new_pass_id
+from server.knowledge.domain.sources import (
+    GDRIVE_ROLLING_MIGRATION,
+    SYNC_WORKER_ACTOR,
+    TURN_LEASE_TTL_S,
+    KnowledgeSource,
+    has_home,
+    home,
+    is_worker_source,
+    json_object,
+    served,
+    turn_lease_name,
+)
+from server.knowledge.store import document_purge, documents
+from server.knowledge.store import rolling as rolling_store
+from server.knowledge.store import sources as store
+from server.llm import customer
+from server.memory.app import decision_lineage
+from server.memory.app.decision_cascade import FORCED_SWEEP_EVERY
+from server.memory.domain.provenance import pipeline_actor
+from server.observability import metrics, metrics_gauges
+from server.settings import settings
+from server.workers import pass_context
+from server.workers.status import set_worker_identity
+
+log = logging.getLogger(__name__)
+
+WORKER = "knowledge_source_governance"
+QUERY_TAG: Final = "worker.knowledge_source_governance.rolling"
+CAUSE: Final = "rolling_expired"
+SWEEP_EVERY: Final = timedelta(hours=1)  # not a setting: well inside the purge lead
+EXPIRE_SLICE: Final = 200  # not a setting: the addresses one removal call names
+STALE_PAGE: Final = 10_000  # not a setting: the addresses one read of stale chunks answers
+# The kinds whose sources are rolling: the removed ones the leg reads.
+ROLLING_KINDS: Final = tuple(sorted(k for k in kinds.SPECS if rolling.rolling_kind(k)))
+
+
+@dataclass(slots=True)
+class Tally:
+    """What the leg did: the active and removed sources it swept, the live copies it
+    removed with none derived again, the retired copies and the versions it removed, the
+    documents a hold kept, the decision edges it stamped and the addresses a hold left
+    unstamped, and the active sources counted overdue (`Clock.overdue`)."""
+
+    sources: int = 0
+    removed_sources: int = 0
+    purged_unrederived: int = 0
+    expired_retired: int = 0
+    versions_purged: int = 0
+    deferred: int = 0
+    decisions_marked: int = 0
+    decisions_held: int = 0
+    overdue: int = 0
+    # The leg stopped at its deadline with sources or copies left. Not a count.
+    behind: bool = False
+
+    def add(self, other: Tally) -> None:
+        for f in fields(self):
+            if f.name != "behind":
+                setattr(self, f.name, getattr(self, f.name) + getattr(other, f.name))
+        self.behind = self.behind or other.behind
+
+    def counts(self) -> dict[str, int]:
+        return {
+            f"rolling_{f.name}": getattr(self, f.name) for f in fields(self) if f.name != "behind"
+        }
+
+    def any(self) -> bool:
+        """Whether the leg did anything; an overdue count alone is no work."""
+        return any(v for k, v in self.counts().items() if k != "rolling_overdue")
+
+
+async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
+    """One pass of the leg over the active rolling sources (the pass's shared `reads`) and
+    the removed ones: their sync states read once, then each
+    source whose sweep is due, least recently swept first, until `stop_at`. Nothing until
+    every live replica keeps the window (`GDRIVE_ROLLING_MIGRATION`). The overdue gauge
+    takes the pass's count once it reached every source."""
+    tally = Tally()
+    with query_tag(QUERY_TAG):
+        if not await machines.fleet_at(get_client(), GDRIVE_ROLLING_MIGRATION):
+            return tally
+        budget = PassBudget(time.monotonic(), stop_at)
+        active = await reads.active_sources()
+        found = [s for s in active if rolling.rolling_kind(s.kind) and not is_worker_source(s)]
+        found += [s for s in await store.removed_sources(ROLLING_KINDS) if not is_worker_source(s)]
+        sources = [s for s in await _homed(found) if has_home(s)]
+        states = await store.read_states_across({_state_key(s): s.source_id for s in sources})
+        details = {
+            _state_key(s): json_object(states.get(_state_key(s), {}).get("detail", ""))
+            for s in sources
+        }
+        now = utc_now()
+        for src in sorted(sources, key=lambda s: _order(s, details[_state_key(s)])):
+            detail = details[_state_key(src)]
+            if not _due(src, detail, now):
+                tally.overdue += _overdue(src, detail, now)
+                continue
+            if budget.exhausted():
+                tally.behind = True
+                break
+            try:
+                tally.add(await _sweep_leased(src, budget))
+            except leases.LeaseBusy:
+                tally.overdue += _overdue(src, detail, now)  # a turn holds it: next pass
+            except Exception as e:  # noqa: BLE001 — one source's sweep must not stop the others
+                pass_context.note_failure(e, "rolling sweep")
+                tally.overdue += _overdue(src, detail, now)
+        if not tally.behind:
+            metrics_gauges.set_rolling_overdue(tally.overdue)
+    return tally
+
+
+async def _homed(sources: Sequence[KnowledgeSource]) -> list[KnowledgeSource]:
+    """Each source naming its namespace's live mirror (`mirrors.homed_all`), one read an
+    org."""
+    by_org: dict[str, list[KnowledgeSource]] = defaultdict(list)
+    for s in sources:
+        by_org[s.org].append(s)
+    return [s for org, some in sorted(by_org.items()) for s in await mirrors.homed_all(org, some)]
+
+
+def _state_key(src: KnowledgeSource) -> tuple[str, str, str]:
+    """Where the source's sync state is: its namespace and name, or for a mirrored source
+    its mirror and id (`source_sync.mirror_state`)."""
+    ns = home(src)[0]
+    return (src.org, ns, src.name if ns == src.namespace else src.source_id)
+
+
+def _order(src: KnowledgeSource, detail: Mapping[str, Any]) -> tuple[str, str, str, str]:
+    """Least recently swept first, a source never swept before every other."""
+    swept = detail.get(rolling.EXPIRY_SWEPT_KEY)
+    return (swept if isinstance(swept, str) else "", src.org, src.namespace, src.name)
+
+
+def _due(src: KnowledgeSource, detail: Mapping[str, Any], now: datetime) -> bool:
+    """Whether the source is swept now: one no longer rolling that still holds a clock (to
+    clear it), and a rolling one last swept `SWEEP_EVERY` ago or never, except a removed
+    one that never began rolling or that is done (`rolling.REMOVED_DONE_KEY`)."""
+    since = bool(detail.get(rolling.SINCE_KEY))
+    if rolling.rolling_of(src) is None:
+        return since
+    if not src.active and (not since or detail.get(rolling.REMOVED_DONE_KEY) is True):
+        return False
+    swept = parse_iso_aware(detail.get(rolling.EXPIRY_SWEPT_KEY))
+    return not since or swept is None or now - swept >= SWEEP_EVERY
+
+
+def _clock(
+    detail: Mapping[str, Any], window: rolling.Rolling, now: datetime
+) -> tuple[rolling.Clock, dict[str, Any]]:
+    margin_h = int(settings.knowledge_source_rolling_margin_hours)
+    return rolling.clock(detail, window, margin_h=margin_h, now=now)
+
+
+def _overdue(src: KnowledgeSource, detail: Mapping[str, Any], now: datetime) -> int:
+    """1 when the age its last sweep recorded makes an active source overdue."""
+    window = rolling.rolling_of(src)
+    age = detail.get(rolling.MAX_AGE_KEY)
+    if (
+        not src.active
+        or window is None
+        or not detail.get(rolling.SINCE_KEY)
+        or type(age) is not int
+    ):
+        return 0
+    return int(_clock(detail, window, now)[0].overdue(timedelta(seconds=age)))
+
+
+async def _sweep_leased(src: KnowledgeSource, budget: PassBudget) -> Tally:
+    """`sweep` under the source's turn lease (LeaseBusy while a turn holds it), as the
+    sync worker's identity."""
+    async with leases.cluster_lease(
+        turn_lease_name(src.org, src.namespace, src.name), ttl_s=TURN_LEASE_TTL_S
+    ):
+        with customer.for_org(src.org, namespace=src.namespace), pipeline_actor(SYNC_WORKER_ACTOR):
+            set_worker_identity(WORKER, org=src.org, namespace=src.namespace)
+            pass_context.set_namespace(src.namespace)
+            return await sweep(src, budget=budget)
+
+
+async def sweep(src: KnowledgeSource, *, budget: PassBudget) -> Tally:
+    """One source's sweep, its state read again under the turn lease the caller holds:
+    remove the copies, retired copies and versions past their expire age, stamp the
+    decisions mined before the window, and record what it found."""
+    out = Tally()
+    detail = await _read_state(src)
+    now = utc_now()
+    if not _due(src, detail, now):
+        return out
+    window = rolling.rolling_of(src)
+    if window is None:
+        await _write_state(src, rolling.cleared())
+        return out
+    clock, keys = _clock(detail, window, now)
+    ns, tag = home(src)
+    try:
+        held = await legal_holds.held_set(src.org, ns)
+    except HoldsUnreadable as e:
+        log.warning(
+            "rolling copies of %s/%s not swept: legal holds unread: %s", src.namespace, src.name, e
+        )
+        return out
+    if src.active:
+        out.sources = 1
+    else:
+        out.removed_sources = 1
+    pass_id = new_pass_id()
+    with sequential_reads():  # a replica behind a turn would show a copy derived again as old
+        live = await store.source_revisions(src.org, ns, tag, searchable_only=False)
+    expired = _expired_map(detail, window)
+    expire, own, max_age = _scan(live, clock, expired if not window.rederive else None)
+    retired, versions = await _stale(src, ns, tag, clock, own, set(expire))
+    waiting = (
+        await document_removals.deferred_uris(src.org, ns, source_name=src.name)
+        if expire or retired
+        else set()
+    )
+    # A document a hold already keeps has its record: the hold's release finishes it.
+    out.purged_unrederived, cut = await _remove(
+        src, ns, [u for u in expire if u not in waiting], held, pass_id, budget, out
+    )
+    if not cut:
+        out.expired_retired, cut = await _remove(
+            src, ns, [u for u in retired if u not in waiting], held, pass_id, budget, out
+        )
+    prior = detail.get(rolling.PURGED_KEY)
+    changes: dict[str, Any] = {
+        **keys,
+        rolling.MAX_AGE_KEY: max_age,
+        rolling.PURGED_KEY: (prior if type(prior) is int else 0) + out.purged_unrederived,
+        rolling.EXPIRED_KEY: expired,
+    }
+    out.behind = cut
+    if not cut:
+        out.versions_purged, kept = await _purge_versions(src, ns, tag, versions, held)
+        out.deferred += kept
+        decisions_done = await _decisions(src, detail, clock, held, pass_id, changes, out)
+        # A cut sweep records no time, so the next pass takes the source again.
+        changes[rolling.EXPIRY_SWEPT_KEY] = clock.now.isoformat()
+        updated = as_aware_utc(src.updated_at)
+        if (
+            not src.active
+            and updated is not None
+            and clock.now >= updated + clock.expire_age
+            and len(expire) == len(live)
+            and decisions_done
+        ):
+            # Every copy the removed source left is gone, under purge or held with a record
+            # its release finishes: no later sweep has anything to find.
+            changes[rolling.REMOVED_DONE_KEY] = True
+    await _write_state(src, changes)
+    _report(src, clock, max_age, out)
+    return out
+
+
+def _scan(
+    live: Sequence[Mapping[str, Any]], clock: rolling.Clock, expired: dict[str, str] | None
+) -> tuple[list[str], dict[str, datetime | None], int]:
+    """The live copies read against the clock: the addresses due to go, each copy's
+    derivation (None for a legacy one), and the age in seconds of the oldest that stays,
+    a legacy one not counted. A due copy's revision goes to `expired`, a strict source's
+    removed revisions."""
+    expire: list[str] = []
+    own: dict[str, datetime | None] = {}
+    oldest = timedelta(0)
+    for d in live:
+        uri, derived_at = d["source_uri"], parse_iso_aware(d.get("derived_at"))
+        own[uri] = clock.derived(derived_at)
+        if clock.due(derived_at, uri) == "purge":
+            expire.append(uri)
+            if expired is not None:
+                expired[d["file_id"]] = d["source_revision"]
+        elif (at := own[uri]) is not None:
+            oldest = max(oldest, clock.now - at)
+    return expire, own, int(oldest.total_seconds())
+
+
+def _report(src: KnowledgeSource, clock: rolling.Clock, max_age: int, out: Tally) -> None:
+    """Count, log and record what one sweep did and found."""
+    if src.active and clock.overdue(timedelta(seconds=max_age)):
+        out.overdue = 1
+        log.warning(
+            "rolling copies of %s/%s overdue: oldest derived %d s",
+            src.namespace,
+            src.name,
+            max_age,
+        )
+    metrics.record_rolling(
+        purged_unrederived=out.purged_unrederived,
+        expired_retired=out.expired_retired,
+        versions_purged=out.versions_purged,
+    )
+    if out.deferred:
+        log.warning(
+            "rolling copies of %s/%s kept past their window by a legal hold: %d",
+            src.namespace,
+            src.name,
+            out.deferred,
+        )
+    if out.purged_unrederived or out.expired_retired or out.versions_purged:
+        log.info(
+            "rolling sweep %s/%s: %d removed unrederived, %d retired copies, %d versions, "
+            "%d deferred",
+            src.namespace,
+            src.name,
+            out.purged_unrederived,
+            out.expired_retired,
+            out.versions_purged,
+            out.deferred,
+        )
+
+
+def _expired_map(detail: Mapping[str, Any], window: rolling.Rolling) -> dict[str, str]:
+    """A strict source's stored removed revisions, well-formed; {} for one that derives
+    again, whose removed copies the next turn fetches as new files."""
+    stored = detail.get(rolling.EXPIRED_KEY)
+    if window.rederive or not isinstance(stored, dict):
+        return {}
+    return {str(k): v for k, v in stored.items() if isinstance(v, str)}
+
+
+async def _stale(
+    src: KnowledgeSource,
+    ns: str,
+    tag: str,
+    clock: rolling.Clock,
+    own: Mapping[str, datetime | None],
+    expire: set[str],
+) -> tuple[list[str], list[str]]:
+    """The addresses holding a chunk past the expire age (`stale_addresses`, keyset pages
+    of `STALE_PAGE`): the retired ones to remove, and the live ones whose versions below
+    the head are to be purged. An address with no live copy is retired once the source is
+    `settled`: before that every stale chunk predates the clock, a legacy copy the clock's
+    end removes. Of those, only a deleted head counts, never one another writer holds, and
+    none whose newest removal is a privacy one: its purge is under way. A live address
+    outside `expire` is a version candidate only when its copy is not legacy: its head was
+    derived after the cutoff, so each stale chunk is of a version below it."""
+    retired: list[str] = []
+    versions: list[str] = []
+    after = ""
+    while True:
+        page = await rolling_store.stale_addresses(
+            src.org,
+            ns,
+            tag,
+            stale_before=clock.now - clock.expire_age,
+            after=after,
+            limit=STALE_PAGE,
+        )
+        for uri in page:
+            if uri in own:
+                if uri not in expire and own[uri] is not None:
+                    versions.append(uri)
+            elif clock.settled:
+                retired.append(uri)
+        if len(page) < STALE_PAGE:
+            break
+        after = page[-1]
+    return await _retired_heads(src.org, ns, retired), versions
+
+
+async def _retired_heads(org: str, ns: str, uris: Sequence[str]) -> list[str]:
+    """Those of `uris` whose head is deleted and whose newest removal is no privacy one."""
+    out: list[str] = []
+    for part in _chunks(uris, document_removals.MAX_ADDRESSES):
+        heads = await document_state.head_facts(org, ns, part)
+        deleted = [u for u in part if (h := heads.get(u)) is not None and h.deleted]
+        if not deleted:
+            continue
+        records = await document_removals.removed_records_of(org, ns, deleted)
+        out += [u for u in deleted if not (r := records.get(u)) or r[0].kind != "privacy"]
+    return out
+
+
+async def _remove(
+    src: KnowledgeSource,
+    ns: str,
+    uris: Sequence[str],
+    held: HeldSet,
+    pass_id: str,
+    budget: PassBudget,
+    out: Tally,
+) -> tuple[int, bool]:
+    """Remove `uris` with cause `rolling_expired`, `EXPIRE_SLICE` a call, the held ones
+    deferred (counted on `out`): (how many were removed, whether the deadline cut it)."""
+    removed = 0
+    decided = document_removals.decided_for(src, "retention")
+    for part in _chunks(uris, EXPIRE_SLICE):
+        if budget.exhausted():
+            return removed, True
+        res = await document_removals.privacy_remove(
+            src.org,
+            ns,
+            part,
+            cause=CAUSE,
+            source=src,
+            pass_id=pass_id,
+            actor=SYNC_WORKER_ACTOR,
+            held=held,
+            decided=decided,
+        )
+        removed += len(res.removed)
+        out.deferred += len(res.deferred)
+    return removed, False
+
+
+async def _purge_versions(
+    src: KnowledgeSource, ns: str, tag: str, uris: Sequence[str], held: HeldSet
+) -> tuple[int, int]:
+    """Purge the versions below each live head of `uris`, as a turn's `purge_replaced`
+    does, `document_purge.MAX_ADDRESSES` addresses a step: only below a head past its
+    first revision, never at a held address, below a head still owed to ClickHouse
+    (`documents.heads_owed_at`), which serves the version below until it is published and
+    the next sweep finds it again, or where another writer's text lies below
+    (`written_by_others`). (purged, held)."""
+    purged = kept = 0
+    for part in _chunks(uris, document_purge.MAX_ADDRESSES):
+        heads = await document_state.head_facts(src.org, ns, part)
+        below = {u: h.revision for u, h in heads.items() if not h.deleted and h.revision > 1}
+        held_here = {u for u in below if held.covers(src.name, u)}
+        kept += len(held_here)
+        free = below.keys() - held_here
+        # Postgres first: a head it no longer names owed is in ClickHouse by then.
+        free -= await documents.heads_owed_at(src.org, ns, free)
+        free -= await store.written_by_others(src.org, ns, tag, free)
+        if not free:
+            continue
+        floors = {u: below[u] for u in sorted(free)}
+        res = await document_purge.purge_documents(
+            src.org,
+            ns,
+            list(floors),
+            below_revision=floors,
+            vectors="window",
+            due_by=utc_now() + PURGE_DUE_BY,
+        )
+        purged += len(res.done)
+    return purged, kept
+
+
+async def _decisions(
+    src: KnowledgeSource,
+    detail: Mapping[str, Any],
+    clock: rolling.Clock,
+    held: HeldSet,
+    pass_id: str,
+    changes: dict[str, Any],
+    out: Tally,
+) -> bool:
+    """Stamp the extractor's decisions citing the source with the privacy cause, once a
+    window (`rolling.DECISIONS_DONE_KEY`), once the decision cascade's backfill could have
+    given each decision mined before the window its edge (`FORCED_SWEEP_EVERY` after the
+    clock's start). Only a source this build serves is mined. A hold on the source defers
+    the step with no read; an address a hold covers is left and kept for the next sweeps
+    (`rolling.DECISIONS_HELD_KEY`), which read only those. A stamp that lost a race to
+    another write leaves the step for the next sweep. Whether the step is done."""
+    if detail.get(rolling.DECISIONS_DONE_KEY) is True:
+        return True
+    if not served(src):
+        changes[rolling.DECISIONS_DONE_KEY] = True  # nothing is mined from a mirror
+        return True
+    if clock.now < clock.since + FORCED_SWEEP_EVERY or src.name in held.sources:
+        return False
+    stored = detail.get(rolling.DECISIONS_HELD_KEY)
+    narrow = [u for u in stored if isinstance(u, str)] if isinstance(stored, list) else []
+    marked = await decision_lineage.mark_source(
+        src.org,
+        src.namespace,
+        src.name,
+        cause=CAUSE,
+        pass_id=pass_id,
+        held=lambda uri: bool(held.covers(src.name, uri)),
+        uris=narrow or None,
+    )
+    out.decisions_marked = marked.marked
+    if not marked.complete:
+        return False
+    out.decisions_held = len(marked.held)
+    changes[rolling.DECISIONS_HELD_KEY] = marked.held
+    changes[rolling.DECISIONS_DONE_KEY] = not marked.held
+    if marked.held:
+        log.warning(
+            "decisions of %s/%s kept past the window by a legal hold: %d",
+            src.namespace,
+            src.name,
+            len(marked.held),
+        )
+    return not marked.held
+
+
+async def _read_state(src: KnowledgeSource) -> dict[str, Any]:
+    """The source's sync state's detail, with its maps (`_state_key`)."""
+    org, ns, key = _state_key(src)
+    with sequential_reads():
+        states = await store.read_states(org, ns, {key: src.source_id}, maps=True)
+    return json_object((states.get(key) or {}).get("detail", ""))
+
+
+async def _write_state(src: KnowledgeSource, changes: Mapping[str, Any]) -> None:
+    """Merge `changes` into the source's sync state, read again under its namespace's
+    sources lease as every write of it is; nothing once the name holds another source."""
+    org, ns, key = _state_key(src)
+    async with source_ops.sources_lease(src.org, src.namespace):
+        with sequential_reads():
+            latest = await store.latest_source(src.org, src.namespace, src.name)
+            if latest is None or latest.source_id != src.source_id:
+                return
+            states = await store.read_states(org, ns, {key: src.source_id}, maps=True)
+        state = states.get(key) or {}
+        await store.write_state(
+            org,
+            ns,
+            key,
+            source_id=src.source_id,
+            state_value=state.get("state_value", ""),
+            detail=json_object(state.get("detail", "")) | dict(changes),
+        )
+
+
+def _chunks(items: Sequence[str], size: int) -> Iterable[list[str]]:
+    for start in range(0, len(items), size):
+        yield list(items[start : start + size])
+
+
+__all__ = [
+    "CAUSE",
+    "EXPIRE_SLICE",
+    "ROLLING_KINDS",
+    "STALE_PAGE",
+    "SWEEP_EVERY",
+    "Tally",
+    "run_once",
+    "sweep",
+]

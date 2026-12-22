@@ -943,6 +943,19 @@ class KnowledgeSourceSync(BaseModel):
         "window ended, since the source began rolling; each is embedded again and "
         "charged as any sync write.",
     )
+    max_derived_age_s: int = Field(
+        default=0,
+        description="Drive only: the age in seconds of the oldest copy within its window, as "
+        "the governance pass last read it; a copy derived before the source began rolling "
+        "is not counted. 0 with none, and for a source that is not rolling.",
+    )
+    purged_unrederived: int = Field(
+        default=0,
+        description="Drive only: the live copies removed at their window's end, a day "
+        "before it, because none was derived again in time, since the source began "
+        "rolling; the next sync that reaches the file writes it again, except in strict "
+        "mode, which waits for the file to change.",
+    )
     # Files the sync pass's listing returned (every file on a full listing, else those
     # changed since the last complete one).
     documents_seen: int = 0

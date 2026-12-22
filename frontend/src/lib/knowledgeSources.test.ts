@@ -33,6 +33,7 @@ import {
   isRolling,
   rollingChoice,
   rollingDaysValid,
+  rollingAgeLine,
   rollingLine,
   ROLLING_DAYS_MAX,
   ROLLING_DEFAULT_LINE,
@@ -895,6 +896,18 @@ describe("a rolling Drive source", () => {
     for (const mode of ["connected", "crawl"] as const)
       expect(rollingLine({ kind: "gdrive", credential_mode: mode, kind_options: null })).toBe(ROLLING_DEFAULT_LINE);
     expect(rollingLine({ kind: "notion", credential_mode: "connected", kind_options: null })).toBe("");
+  });
+
+  it("says how old a rolling source's oldest copy is and how many went unrederived", () => {
+    expect(rollingAgeLine({ max_derived_age_s: 25 * 86_400 + 3_600, purged_unrederived: 3 })).toBe(
+      "Oldest copy derived 25 days ago; 3 removed before they were re-derived",
+    );
+    expect(rollingAgeLine({ max_derived_age_s: 0, purged_unrederived: 1_200 })).toBe(
+      "1,200 removed before they were re-derived",
+    );
+    // Before the governance pass read the copies, and from an older server: no line.
+    expect(rollingAgeLine({})).toBe("");
+    expect(rollingAgeLine(null)).toBe("");
   });
 });
 

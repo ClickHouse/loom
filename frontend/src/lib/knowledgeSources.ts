@@ -115,6 +115,12 @@ export interface KnowledgeSourceSync {
   /** Drive only: the copies derived again before their window ended, since the source
    *  began rolling. Absent from an older server. */
   rederived_total?: number;
+  /** Drive only: the age in seconds of the oldest copy within its window, as the
+   *  governance pass last read it; 0 with none. Absent from an older server. */
+  max_derived_age_s?: number;
+  /** Drive only: the copies removed at their window's end, a day before it, with none
+   *  derived again, since the source began rolling. Absent from an older server. */
+  purged_unrederived?: number;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -696,6 +702,20 @@ export function rollingLine(
   if (choice === null) return s.credential_mode === "shared" ? "" : `${ROLLING_DEFAULT_LINE}${count}`;
   if (!choice.rederive) return `${fmtInt(choice.days)}-day window; copies are not re-derived`;
   return `Copies re-derived before they are ${fmtInt(choice.days)} days old${count}`;
+}
+
+/** A rolling source's copies as the governance pass last read them: how old the oldest
+ *  is, and how many were removed at their window's end with none derived again; "" before
+ *  it read any. */
+export function rollingAgeLine(
+  sync?: Pick<KnowledgeSourceSync, "max_derived_age_s" | "purged_unrederived"> | null,
+): string {
+  const age = sync?.max_derived_age_s ?? 0;
+  const purged = sync?.purged_unrederived ?? 0;
+  const parts: string[] = [];
+  if (age > 0) parts.push(`Oldest copy derived ${fmtInt(Math.floor(age / 86_400))} days ago`);
+  if (purged > 0) parts.push(`${fmtInt(purged)} removed before they were re-derived`);
+  return parts.join("; ");
 }
 
 /** A document a source wrote, as knowledge.source.inspect lists it. */

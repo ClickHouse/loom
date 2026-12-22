@@ -228,3 +228,32 @@ def test_the_purge_lead_covers_the_vector_purge_and_the_purge_pass() -> None:
 
     purge = worker_spec("knowledge_document_purge")
     assert rolling.PURGE_LEAD >= PURGE_DUE_BY + timedelta(seconds=purge.interval_seconds)
+
+
+def test_a_source_settles_once_its_legacy_copies_are_past_their_expire_age() -> None:
+    c = _clock()
+    early = rolling.Clock(c.rolling, NOW - c.expire_age + timedelta(seconds=1), c.margin, NOW)
+    assert not early.settled
+    assert rolling.Clock(c.rolling, NOW - c.expire_age, c.margin, NOW).settled
+    assert c.rolling.expire_age == c.expire_age == timedelta(days=27)
+
+
+def test_a_source_is_overdue_only_once_settled_and_past_its_grace() -> None:
+    c = _clock()
+    due = c.rederive_age + rolling.ALERT_GRACE
+    assert c.overdue(due) and not c.overdue(due - timedelta(seconds=1))
+    young = rolling.Clock(c.rolling, NOW - timedelta(days=1), c.margin, NOW)
+    assert not young.overdue(due)
+    # A strict source derives nothing again, so no copy says it fell behind.
+    assert not _clock(rederive=False).overdue(c.expire_age)
+
+
+def test_a_source_that_stops_rolling_clears_every_rolling_key() -> None:
+    keys = rolling.cleared()
+    assert keys[rolling.SINCE_KEY] == "" and keys[rolling.EXPIRY_SWEPT_KEY] == ""
+    assert keys[rolling.DECISIONS_DONE_KEY] is False and keys[rolling.DECISIONS_HELD_KEY] == []
+    assert keys[rolling.EXPIRED_KEY] == {} and keys[rolling.REMOVED_DONE_KEY] is False
+    assert (keys[rolling.MAX_AGE_KEY], keys[rolling.PURGED_KEY]) == (0, 0)
+    # Each call answers fresh containers: a caller's write never reaches the next.
+    keys[rolling.EXPIRED_KEY]["f"] = "r"
+    assert rolling.cleared()[rolling.EXPIRED_KEY] == {}
