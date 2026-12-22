@@ -1458,7 +1458,7 @@ BOTH_HELD: list[dict[str, Any]] = [
 # accepted terms that hold that word: `RelatedTo` and `Related-To` both as their name
 # (`Related-To` is accepted while `RelatedTo` is retired, and the restore of a term accepted
 # before checks no name), `Citation` as two of its aliases, and `RelatedTo` as its name and
-# its alias, which a retire frees together.
+# its alias. A term holding the word twice counts once: its retire frees both.
 STORED_PENDING: dict[str, Any] = {"name": "references", **ONLY_ALIAS, "status": "pending"}
 HELD_TWICE: list[dict[str, Any]] = [
     STORED_PENDING,
@@ -1479,17 +1479,21 @@ RELATED_TO_ALIASED: dict[str, Any] = {
 }
 ALIASED_TWICE: list[dict[str, Any]] = [STORED_PENDING, CITATION_ALIASED_TWICE]
 NAMED_AND_ALIASED: list[dict[str, Any]] = [STORED_PENDING, RELATED_TO_ALIASED]
-# The same write without the alias registers; the message names the holder that sorts first.
+SET_CITATION_COMMAND = "loom ontology set Citation --kind entity_type --namespace eng"
+RETIRE_CITATION_COMMAND = "loom ontology retire Citation --kind entity_type --namespace eng"
+# The same write without the alias registers; the message names the holder that sorts first,
+# and the retire of `Citation`, which alone holds the word.
 STORED_REMOVED = (
-    "remove the alias from references in the same write: in Structure, or by sending `aliases: []`."
+    "remove the alias from references in the same write: in Structure, or by sending `aliases: []`"
 )
 STORED_HELD_TWICE = (
     "Not registered: references would serve its stored alias related_to, which is already "
-    f"the name of entity type Related-To; {STORED_REMOVED}"
+    f"the name of entity type Related-To; {STORED_REMOVED}."
 )
 STORED_ALIASED_TWICE = (
     "Not registered: references would serve its stored alias related_to, which is already "
-    f"an alias of entity type Citation; {STORED_REMOVED}"
+    f"an alias of entity type Citation; {STORED_REMOVED}; or retire Citation: in Structure, "
+    f"or with `{RETIRE_CITATION_COMMAND}`."
 )
 # `Unpaid Bills` folds as the alias `unpaid bill` of the entity type `invoice`, so the
 # command that retires it names `invoice` too.
@@ -1624,11 +1628,18 @@ RELATED_TO_CITES_RETIRED = _cites_held("RelatedTo", "relation references", "[]",
         (
             ALIASED_TWICE,
             {"name": "references", "inverse": "cited_by"},
-            "loom ontology set Citation --kind entity_type --namespace eng --remove-alias "
-            "'related to'",
+            f"{SET_CITATION_COMMAND} --remove-alias 'related to'",
             "",
             STORED_ALIASED_TWICE,
             "related_to",
+        ),
+        (
+            ALIASED_TWICE,
+            {"name": "references", "inverse": "cited_by"},
+            RETIRE_CITATION_COMMAND,
+            "",
+            STORED_ALIASED_TWICE,
+            None,
         ),
         (
             NAMED_AND_ALIASED,
@@ -1766,8 +1777,6 @@ RELATED_DASH_TO_NAME_TAKEN = (
     f"RelatedTo instead, or retire it first: in Structure, or with `{SET_RELATED_TO_COMMAND}` "
     f"or `{RETIRE_RELATED_TO_COMMAND}`."
 )
-SET_CITATION_COMMAND = "loom ontology set Citation --kind entity_type --namespace eng"
-RETIRE_CITATION_COMMAND = "loom ontology retire Citation --kind entity_type --namespace eng"
 RELATED_TO_CITATION_RETIRED = (
     "Not registered: RelatedTo is already an alias of entity type Citation; edit Citation "
     f"instead, or retire it first: in Structure, or with `{SET_CITATION_COMMAND}` or "
@@ -1981,6 +1990,44 @@ def test_a_removal_its_own_checks_refuse_is_not_named(
     assert removal.value.extra["reason"] == reason
     _cli_register(monkeypatch, tmp_path, capsys, retire)
     assert asyncio.run(_register(**write)).registered
+
+
+# `rates`, stored by a later build in a form this build cannot parse, holds the alias `cites`.
+# A register of `rates` that sends fewer than all seven relation fields is refused
+# `relation_unreadable`, so neither `loom ontology set rates --remove-alias cites` nor
+# `loom ontology retire rates` frees the word. The refusal of the alias `cites` that
+# `Citation` stores names no fix on `rates`; that of the name `Cites` names no removal, only
+# the edit or retire of `rates`, as `name_taken` does for a name a term holds.
+UNREADABLE_RATES = _stored("rates", authority_class="absolute", aliases=["cites"])
+CITATION_HELD_BY_UNREADABLE = (
+    "Not registered: Citation would serve its stored alias cites, which is already an alias "
+    "of relation rates; remove the alias from Citation in the same write: in Structure, or by "
+    "sending `aliases: []`, or, if `loom ontology set` sent this write, by adding "
+    "`--remove-alias cites` to that command."
+)
+CITES_NAME_HELD_BY_UNREADABLE = (
+    "Not registered: Cites is already an alias of relation rates; edit rates instead, or "
+    "retire it first: in Structure, or with `loom ontology set rates --kind relation_verb "
+    "--namespace eng` or `loom ontology retire rates --kind relation_verb --namespace eng`."
+)
+
+
+async def test_no_refusal_names_a_removal_from_a_relation_this_build_cannot_read(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    await _register(**CITES_PENDING)
+    await table.ch.insert("loom.namespace_ontology", [UNREADABLE_RATES])
+    for write, message in (
+        (ACCEPT_CITATION, CITATION_HELD_BY_UNREADABLE),
+        (CITES_TERM, CITES_NAME_HELD_BY_UNREADABLE),
+    ):
+        with pytest.raises(ValidationError) as refused:
+            await _register(**write)
+        assert refused.value.message == message
+    for fields in ({"aliases": []}, {"status": "tombstoned"}):
+        with pytest.raises(ValidationError) as refused:
+            await _register(name="rates", **fields)
+        assert refused.value.extra["reason"] == "relation_unreadable"
 
 
 async def test_the_list_the_names_filter_and_a_register_read_the_same_aliases(
