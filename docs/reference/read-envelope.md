@@ -338,14 +338,16 @@ configured method and were not skipped. While the block is too long it then cuts
 order: `connect_to_read` and `source_withheld` to five entries each and then one, each
 leg's `namespaces` to one name, `sources` to five and then one, each source to `name`,
 `kind` and `state`, each `vector` list to its skipped entries, each leg to `leg`, `state`,
-`reason` and its names, and finally every remaining name, counting what it cut in
-`source_notes_more`, `namespaces_more` and `sources_more`. No cut touches
+`reason`, `rerank` and its names, every remaining name, counting what it cut in
+`source_notes_more`, `namespaces_more` and `sources_more`, and finally a skipped
+reranker's `words`, keeping its `reason`. No cut touches
 `recheck_unavailable`, so an agent can tell each served hit that was not rechecked. The
 full view lists everything.
 
 The bound holds for eight legs over 100 sources, three of them not current, where the
 memory, document and conversation legs each stop at the fan-out limit over 200
-namespaces and the other five legs were searched, and for a search whose 16 live sources
+namespaces, the document leg's reranker was skipped and the other five legs were
+searched, and for a search whose 16 live sources
 were all searched. No cut drops a leg or shortens the summary, which names every leg but
 the live sources searched and up to five sources per state that is not current, so more
 legs, legs that were not searched or long source names can keep a block above 1,000

@@ -261,11 +261,52 @@ class VectorLeg(_NullsLeftOut):
 
 
 class RerankLeg(_NullsLeftOut):
-    """The second-stage reranker a leg's head went through, or why it did not."""
+    """The second-stage reranker a leg's head went through, or why it did not.
+
+    Built by `rerank_leg`."""
 
     endpoint: str
     state: Literal["applied", "skipped"]
     reason: str | None = None
+    # A skip as one sentence ("Rerank skipped: timed out."), which a client prints as sent.
+    words: str | None = None
+
+
+# Why a rerank kept the input order: its call timed out, or failed or answered no order
+# that could be read; the reranker took no call (a local model loading, failed to load or
+# busy, or a call refused before it was sent); no such reranker runs here; or there was
+# nothing to reorder.
+RerankSkip = Literal["timeout", "error", "unavailable", "not_configured", "too_few"]
+# The skips of a call the reranker received, the rest made none: the incidents the
+# rerank-skipping alert counts against an endpoint's calls.
+RERANK_CALL_SKIPS: Final[frozenset[RerankSkip]] = frozenset({"timeout", "error"})
+
+# Why a reranker was skipped, in words: the one wording of a skip, which the CLI and the
+# dashboard print as the server sends it.
+RERANK_SKIP_WORDS: Final = {
+    "timeout": "timed out",
+    "error": "the endpoint failed",
+    "unavailable": "the reranker was unavailable",
+    "too_few": "too few candidates",
+    "not_configured": "endpoint not configured",
+    "order_recent": "not used when ordering by date",
+}
+
+
+def rerank_leg(
+    endpoint: str, state: Literal["applied", "skipped"], reason: str | None
+) -> RerankLeg:
+    """The leg of reranker `endpoint`; a skip carries its sentence, "Rerank skipped." for a
+    reason with no words."""
+    if state == "applied":
+        return RerankLeg(endpoint=endpoint, state=state)
+    words = RERANK_SKIP_WORDS.get(reason or "")
+    return RerankLeg(
+        endpoint=endpoint,
+        state=state,
+        reason=reason,
+        words=f"Rerank skipped: {words}." if words else "Rerank skipped.",
+    )
 
 
 class HeldBack(BaseModel):
@@ -702,15 +743,24 @@ def _bare_legs(cov: Coverage) -> None:
             reason=leg.reason,
             namespaces=leg.namespaces,
             namespaces_more=leg.namespaces_more,
+            rerank=leg.rerank,
         )
         for leg in cov.legs
     ]
 
 
+def _rerank_skips_unworded(cov: Coverage) -> None:
+    # A skip keeps its reason, which the ledger reads and its sentence words.
+    for leg in cov.legs:
+        if leg.rerank is not None and leg.rerank.words:
+            leg.rerank = leg.rerank.model_copy(update={"words": None})
+
+
 # The cuts that fit the summary view, in the order they apply while it is too long. The
-# source notes go first, to five and then one per reason; the last three leave each leg
-# its state, its reason and its names, then every name to the counts. No cut drops a
-# leg, a ref of a failed recheck or the summary.
+# source notes go first, to five and then one per reason; the last four leave each leg
+# its state, its reason, its reranker and its names, then every name to the counts, then
+# a skipped reranker its reason without its sentence. No cut drops a leg, a ref of a
+# failed recheck or the summary.
 _FITTING: Final = (
     _keep_notes(SUMMARY_NAMES_MAX),
     _keep_notes(1),
@@ -722,6 +772,7 @@ _FITTING: Final = (
     _bare_legs,
     _keep_namespaces(0),
     _keep_sources(0),
+    _rerank_skips_unworded,
 )
 
 

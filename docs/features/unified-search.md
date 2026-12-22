@@ -268,6 +268,20 @@ A server a release behind names `exclude` and `collapse_documents` in `ignored_a
 model's hypothetical answer to the query where `search_rewrite_enabled` allows it. The answer's `applied` names a
 preference or a rewrite the section served otherwise, and why. A server a release behind names both in `ignored_args`.
 
+### Reranking the knowledge section
+
+`rerank` names the knowledge section's reranker as `knowledge.search` takes it
+([searching](./knowledge.md#searching)): `""` is the deployment's
+`LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT`, `"none"` turns it off, and otherwise it names a builtin or an endpoint an
+admin configured. A URL, or a name no endpoint holds, is refused with a 422 that lists what may be sent. Each
+knowledge section reranks its own head, and the wider search it runs to replace rules promoted for another agent
+reranks again; a section with 50 ms or less left makes no call, and one whose call is still running at 50 ms left
+stops it and serves the fused order before its cut. No other section is reranked. The coverage's
+`knowledge` leg names the reranker in `rerank`: `state: "applied"`, or `"skipped"` with its `reason` and
+`words`, the sentence the CLI's `ranked by:` line and the dashboard print as sent. Each hit says what
+ordered it in `ranked_by`. The MCP listing leaves the field out. A server a release behind names it in
+`ignored_args` and applies the deployment's default.
+
 ### Reading the memory section
 
 The memory section has one paragraph per hit, `[date] [key] (type) excerpt`, in the order `memory.ask` would read

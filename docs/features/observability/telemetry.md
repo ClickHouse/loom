@@ -351,6 +351,11 @@ for the union of the coverage blocks the answer's searches returned, and
 A failed answer's row carries them for the searches it made before it failed. A
 mirrored answer's row is marked and holds none of them.
 
+A `search.query` or `knowledge.search` row whose knowledge leg names a reranker carries
+`out_rerank_endpoint` (the endpoint's configured name or the builtin, never a URL),
+`out_rerank_state` (`applied` or `skipped`) and, for a skip, `out_rerank_reason`
+(`timeout`, `error`, `unavailable`, `too_few`, `not_configured`, `order_recent`).
+
 Code spans record exclusive stage milliseconds in `out_stage_ms` when the request
 has no response stage partition. The ledger includes spans after the retrieval
 handler's trace snapshot, including inline lesson reads. Concurrent spans can
@@ -770,6 +775,10 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 | `loom.search.abstain`                   | counter   | searches that abstained, by `reason`                                                                                                                                                                                                                           |
 | `loom.search.plane_hits`                | counter   | hits per retrieval plane                                                                                                                                                                                                                                       |
 | `loom.search.assist`                    | counter   | optional assists engaged (HyDE, rerank, iterative judge), by `kind`                                                                                                                                                                                            |
+| `loom.rerank.calls`                     | counter   | calls a reranker received, by `endpoint` (a configured name, a builtin's kind, or `other`; never a URL); each configured endpoint starts at zero                                                                                                               |
+| `loom.rerank.skips`                     | counter   | reranks that kept the fused order, by `endpoint` and `reason` (`timeout`, `error`, `unavailable`, `too_few`, `not_configured`); the alert `LoomRerankSkipping` reads `timeout` and `error`, the skips of a call                                                |
+| `loom.rerank.duration`                  | histogram | milliseconds of a call to a reranker, by `endpoint`                                                                                                                                                                                                            |
+| `loom.rerank.skip_incident_share`       | gauge     | the skip share of an endpoint's calls over 15 minutes above which `LoomRerankSkipping` fires, `LOOM_KNOWLEDGE_SEARCH_RERANK_SKIP_INCIDENT_SHARE` in force, so the alert follows a live change; exported as `loom_rerank_skip_incident_share_ratio`             |
 | `loom.search.judged_relevance`          | histogram | an independent LLM judge's rating of sampled searches (`LOOM_RETRIEVAL_JUDGE_SAMPLE_RATE`, default 0)                                                                                                                                                          |
 | `loom.search.judge_verdict`             | counter   | the judge's verdicts by category                                                                                                                                                                                                                               |
 | `loom.search.bm25_stats_failures`       | counter   | BM25 corpus-statistics reads that failed open (the lexical leg ran unweighted), by plane and error                                                                                                                                                             |

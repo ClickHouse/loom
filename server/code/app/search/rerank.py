@@ -122,8 +122,8 @@ def _rerank_plan(
     over the top 50, or the deployment's kind-gated default over its own top and excerpt
     size when the request names none and the question is prose; "none" turns both off.
     builtin:local scores at most the first 30 of them, and `_rerank_units` counts the
-    units through the last one the reply scored, all of them for an unscored reorder
-    (`ordered_count`). A request's `builtin:pick` is the listwise pick (`_pick_units`)
+    units through the last one the reply scored, all of them for an unscored order
+    (`RerankOutcome.ordered_count`). A request's `builtin:pick` is the listwise pick (`_pick_units`)
     over its own pool, for an issue-shaped query (`issue`) on a deployment that names a
     pick model; anywhere else it has none to call. Resolved once, before the kind stage,
     which reads whether there is one."""
@@ -186,12 +186,13 @@ async def _rerank_units(
 ) -> tuple[list[CodeUnit], int]:
     """Re-order the top-`top` units via the shared rerank service (fail-open).
     Returns the units and how many of the first ones the reranker ordered
-    (`ordered_count`): 0 when the call failed and the fused order was kept, so the caller
-    counts only real rerank assists, and fewer than `top` when the reranker scored fewer,
-    as builtin:local does past its first 30 or the head its time fits. `left_s` is what
-    the request's budget leaves the stage, which cuts the call there, and `budget_cut`
-    hears a head that budget's deadline shortened, or none it fit (`rerank`)."""
-    from server.memory.app.rerank import RerankCandidate, ordered_count, rerank
+    (`RerankOutcome.ordered_count`): 0 when the rerank was skipped and the fused order was
+    kept, so the caller counts only real rerank assists, and fewer than `top` when the
+    reranker scored fewer, as builtin:local does past its first 30 or the head its time
+    fits. `left_s` is what the request's budget leaves the stage, which cuts the call
+    there, and `budget_cut` hears a head that budget's deadline shortened, or none it fit
+    (`rerank_outcome`)."""
+    from server.memory.app.rerank import RerankCandidate, endpoint_timeout_s, rerank_outcome
 
     head, tail = units[:top], units[top:]
     by_id = {u.unit_id: u for u in head}
@@ -211,13 +212,14 @@ async def _rerank_units(
     try:
         # A search over several namespaces judges the call by each unit's (`u.namespace`).
         with endpoint_posture.carrying(u.namespace for u in head):
-            reranked = await rerank(
+            outcome = await rerank_outcome(
                 endpoint=endpoint,
                 prompt_template="",
                 query=query,
                 candidates=candidates,
                 org=org,
                 excerpt_chars=excerpt_chars,
+                timeout_s=endpoint_timeout_s(endpoint, None),
                 # builtin:local fits its head to its deadline and its slot judges its turn
                 # by it (`_Turns.admit`), this stage's cut when that is sooner: by a later
                 # time, it would fit a head the stage then cuts, and a search the stage
@@ -231,13 +233,13 @@ async def _rerank_units(
         degradations.partial("rerank", "input_order_kept", e)
         logger.warning("code.search rerank failed (%s); fused order kept", e)
         return units, 0
-    # The service fails open by handing back its input (a provider error, or a reply it could
-    # not parse — ~1.7% of calls). That is not a rerank: report it as none, so
+    # The service fails open by skipping the rerank (a provider error, or a reply it could not
+    # parse — ~1.7% of calls). That is not a rerank: report it as none, so
     # `inline_rerank_used` counts only orders the model actually produced.
-    ordered = ordered_count(candidates, reranked)
+    ordered = outcome.ordered_count
     if not ordered:
         return units, 0
-    reordered = [by_id[c.memory_key] for c in reranked if c.memory_key in by_id]
+    reordered = [by_id[c.memory_key] for c in outcome.ordered if c.memory_key in by_id]
     seen = {u.unit_id for u in reordered}
     reordered += [u for u in head if u.unit_id not in seen]
     return reordered + tail, ordered

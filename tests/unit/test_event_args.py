@@ -182,6 +182,27 @@ def test_the_copies_a_search_folded_are_counted_once():
     assert "out_dedupe_collapsed" not in none
 
 
+def test_the_knowledge_leg_s_reranker_reaches_the_ledger():
+    """Fails when a search does not record which reranker ordered its knowledge head or
+    why it was skipped, or records a reranker for a leg that names none."""
+
+    def answer(rerank: dict[str, Any] | None) -> dict[str, Any]:
+        legs = [{"leg": "memory"}, {"leg": "knowledge", "rerank": rerank}]
+        return {"knowledge": {"results": []}, "coverage": {"complete": True, "legs": legs}}
+
+    skipped = {"endpoint": "fixture", "state": "skipped", "reason": "timeout", "words": "x"}
+    for op in ("search.query", "knowledge.search"):
+        out = project_result(answer(skipped), op_name=op)
+        assert (out["out_rerank_endpoint"], out["out_rerank_state"]) == ("fixture", "skipped")
+        assert out["out_rerank_reason"] == "timeout"
+    applied = project_result(
+        answer({"endpoint": "builtin:local", "state": "applied"}), op_name="search.query"
+    )
+    assert applied["out_rerank_state"] == "applied" and "out_rerank_reason" not in applied
+    for result, op in ((answer(None), "search.query"), (answer(skipped), "memory.search")):
+        assert not [k for k in project_result(result, op_name=op) if k.startswith("out_rerank")]
+
+
 def test_bounded_entry_count():
     raw = {k: "x" for k in sorted(IDENTIFIER_KEYS)}
     raw.update({k: "y" for k in sorted(TEXT_KEYS)})
