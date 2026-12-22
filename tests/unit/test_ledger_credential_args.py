@@ -212,6 +212,43 @@ def test_the_row_of_a_dry_run_of_no_op_is_built_without_the_arguments_it_holds(
     assert rows[0] == rows[1] == rows[2] and "_sha256" in rows[0]
 
 
+def test_the_row_of_a_dry_run_of_a_dry_run_is_built_without_the_call_that_one_holds(
+    stored: Callable[[str, dict[str, Any]], dict[str, str]],
+) -> None:
+    """Fails when the row of a `policy.check` call that judges a `policy.check` call
+    changes with what that call holds under `args`: a third call, which no input model
+    reads, so its credential would be digested."""
+
+    def row(secret: str) -> dict[str, str]:
+        held = {"name": "eng", "credential": secret}
+        judged = {"operation": "knowledge.source.rotate", "args": held}
+        return stored("policy.check", {"operation": "policy.check", "args": judged})
+
+    short, longer = row(SHORT), row(LONG)
+    assert short == longer == stored("policy.check", {"operation": "policy.check"})
+    assert "_sha256" in short
+
+
+@pytest.mark.parametrize(
+    ("op_name", "field"), [("live.query", "handle"), ("org.sso.set", "issuer")]
+)
+def test_the_row_of_a_dry_run_of_an_op_that_keeps_no_payload_is_built_without_its_arguments(
+    stored: Callable[[str, dict[str, Any]], dict[str, str]], op_name: str, field: str
+) -> None:
+    """Fails when the row of a `policy.check` call changes with an argument of a call
+    whose own row keeps none of its arguments (`retains_no_payload`)."""
+    assert "_sha256" not in stored(op_name, {"org": "acme", field: "one"})
+    rows = [
+        stored("policy.check", {"org": "acme", "namespace": "team", "operation": op_name, **held})
+        for held in (
+            {"args": {"org": "acme", field: "one"}},
+            {"args": {"org": "acme", field: "two"}},
+            {},
+        )
+    ]
+    assert rows[0] == rows[1] == rows[2] and "_sha256" in rows[0]
+
+
 def test_the_policy_gate_judges_a_call_by_the_map_without_its_credential() -> None:
     """Fails when the context a rule's leaves read (`$args._sha256`) changes with the
     credential of the call the gate judges."""
@@ -376,16 +413,26 @@ def test_a_removal_that_fails_stores_no_digest(monkeypatch: pytest.MonkeyPatch) 
     assert project_args({"user": "x", "password": SHORT}, _Login) == {}
 
 
-def test_a_dry_run_whose_call_cannot_be_read_is_recorded_without_a_digest(
+def test_a_dry_run_whose_call_cannot_be_read_is_recorded_without_the_arguments_of_that_call(
     monkeypatch: pytest.MonkeyPatch, stored: Callable[[str, dict[str, Any]], dict[str, str]]
 ) -> None:
-    """Fails when the row of a `policy.check` call is not written, or holds a digest of
-    the call it judges, because the credentials could not be left out."""
-    monkeypatch.setattr(event_args, "without_credentials", _fails)
+    """Fails when the row of a `policy.check` call is not written, or is built with the
+    arguments of the call it judges, because their credentials could not be left out:
+    it is the row of the same call without them."""
     op_name, field, rest = _CALLS[0]
-    judged = {**rest, field: SHORT}
-    body = {"org": "acme", "namespace": "team", "operation": op_name, "args": judged}
-    assert "_sha256" not in stored("policy.check", body)
+    judged_model = OPERATIONS_BY_NAME[op_name].input_model
+    read = event_args.read_args
+
+    def read_unless_judged(raw: dict[Any, Any], model: type[BaseModel] | None) -> dict[Any, Any]:
+        if model is judged_model:
+            raise RuntimeError("no walk")
+        return read(raw, model)
+
+    monkeypatch.setattr(event_args, "read_args", read_unless_judged)
+    own = {"org": "acme", "namespace": "team", "operation": op_name}
+    row = stored("policy.check", {**own, "args": {**rest, field: SHORT}})
+    assert row["_sha256"] == project_args(own, PolicyCheckInput)["_sha256"]
+    assert row == stored("policy.check", own)
 
 
 def _calls(path: str, secret: str) -> list[dict[str, Any]]:

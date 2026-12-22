@@ -87,25 +87,28 @@ def carries_credential(model: Any) -> bool:
     return False
 
 
-def without_credentials(
-    model: Any, value: Any, maps: int = 0, *, keep: frozenset[str] = frozenset()
-) -> Any:
+def without_credentials(model: Any, value: Any, *, keep: frozenset[str] = frozenset()) -> Any:
     """`value`, what a call sent for `model`, without the fields marked as carrying a
     credential, at any depth, and without the keys that `model` and each model walked on
     the way to such a field do not declare: a credential sent under another name than the
     field's is left out too. `keep` names keys of `value` itself that stay though `model`
-    declares none of them. A list or tuple is read item by item and `maps` mappings value
-    by value. A value that is no object where one is read is left out, None in its place:
-    a call the model refuses can send the credential itself there. Any value is returned
-    as it is when `model` carries no credential."""
+    declares none of them. A value that is no object where one is read is left out, None
+    in its place: a call the model refuses can send the credential itself there. Any
+    value is returned as it is when `model` carries no credential."""
+    return _without(model, value, 0, keep)
+
+
+def _without(model: Any, value: Any, maps: int, keep: frozenset[str] = frozenset()) -> Any:
+    """`without_credentials` of a `value` that holds what `model` reads inside `maps`
+    mappings, read value by value; a list or tuple is read item by item."""
     if not carries_credential(model):
         return value
     if isinstance(value, list | tuple):
-        return [without_credentials(model, item, maps) for item in value]
+        return [_without(model, item, maps) for item in value]
     if not isinstance(value, dict):
         return None
     if maps:
-        return {key: without_credentials(model, item, maps - 1) for key, item in value.items()}
+        return {key: _without(model, item, maps - 1) for key, item in value.items()}
     marked, others, held = _fields(model)
     kept = {
         key: item
@@ -114,7 +117,7 @@ def without_credentials(
     }
     for key, below, sub in held:
         if key in kept:
-            kept[key] = without_credentials(sub, kept[key], below)
+            kept[key] = _without(sub, kept[key], below)
     return kept
 
 
