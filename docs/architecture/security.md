@@ -3580,10 +3580,10 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   vector leg of `tracker.similar` and `tracker.duplicate_check` and its catch-up, and the
   report's vector rank in `code.bisect_candidates`. The other legs answer, and the held
   leg is named unavailable: `tracker_unavailable` in a tracker answer's `legs`, which
-  makes a duplicate check `degraded`. A namespace's own classifier off the gateway sends no
-  key, so a restricted namespace's text reaches it only at a loopback or allowed host. A
-  hold is logged once a minute per host and scope, with the host, org and namespace, never
-  the URL's path or the text, and not at all under [private
+  makes a duplicate check's `epistemic` `degraded`. A namespace's own classifier off the
+  gateway sends no key, so a restricted namespace's text reaches it only at a loopback
+  or allowed host. A hold is logged once a minute per host and scope, with the host, org
+  and namespace, never the URL's path or the text, and not at all under [private
   work](live-broker.md#private-work) or later in a [marked
   request](live-broker.md#marked-requests).
 - **Health.** The `model_endpoint_insecure` problem
