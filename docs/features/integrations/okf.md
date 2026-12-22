@@ -196,8 +196,9 @@ already live, and counts and skips a self link (both ends one key), which `memor
 refuses (422 `SELF_LINK`). Concepts that land on the same row (with `--agent`, one key
 exported for several writers) are written once: the most recently updated wins.
 Re-sending an identical row would count as a reinforcement, which is why the import skips
-a concept the target already holds as the write would send it. A concept that a run sends
-and the target still does not hold that way is sent again on the next. Among them:
+a concept when the rows it read already hold what the write would send. A concept that a
+run sends and that the next run's reads still do not show that way is sent again. Among
+them:
 
 - a concept with `sources:`, which is written on every run because the reads the import
   makes do not return its source;
