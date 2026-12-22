@@ -59,7 +59,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> MemoryStore:
     """The canonical (writer-1) and its duplicate (writer-2), one key under two writers."""
     store = MemoryStore()
     wire_memory_store(monkeypatch, store)
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(store.get_by_id))
+    monkeypatch.setattr(lifecycle, "written_heads_by_ids", heads_from(store.get_by_id))
     monkeypatch.setattr(dedup_store, "get_by_id", store.get_by_id)  # clear_duplicate_tag
 
     async def key_head(input: MemoryRestoreInput, _ch: Any) -> dict[str, Any] | None:

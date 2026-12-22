@@ -350,7 +350,7 @@ async def test_the_real_store_reports_what_its_insert_wrote_before_the_mirror_fa
     async def mirror(*a, **k):
         raise RuntimeError("mirror down")
 
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(get_by_id))
+    monkeypatch.setattr(lifecycle, "written_heads_by_ids", heads_from(get_by_id))
     monkeypatch.setattr(lifecycle, "build_memory_version_row", _version_row)
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
@@ -409,7 +409,7 @@ async def test_a_retirement_a_later_write_overtook_is_not_reported_or_mirrored(m
     async def mirror(batch, *, ch=None, **_):
         mirrored.extend(r["memory_id"] for r in batch)
 
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(get_by_id))
+    monkeypatch.setattr(lifecycle, "written_heads_by_ids", heads_from(get_by_id))
     monkeypatch.setattr(lifecycle, "build_memory_version_row", _version_row)
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
@@ -436,7 +436,7 @@ async def test_the_real_store_reports_nothing_when_its_insert_fails(monkeypatch)
     async def insert(batch, *, ch=None, **callbacks):
         raise RuntimeError("insert down")
 
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(get_by_id))
+    monkeypatch.setattr(lifecycle, "written_heads_by_ids", heads_from(get_by_id))
     monkeypatch.setattr(lifecycle, "build_memory_version_row", lambda row, **o: dict(o))
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     tracker = ar.RetirementTracker()
@@ -936,7 +936,7 @@ async def test_an_unconfirmed_retirement_is_left_for_the_reconcile(monkeypatch) 
             cols = ("namespace", "agent", "user_id", "session_id", "memory_key")
             return [{**dict(zip(cols, k, strict=True)), "version": 1} for k in params["keys"]]
 
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(get_by_id))
+    monkeypatch.setattr(lifecycle, "written_heads_by_ids", heads_from(get_by_id))
     monkeypatch.setattr(lifecycle, "build_memory_version_row", _version_row)
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)

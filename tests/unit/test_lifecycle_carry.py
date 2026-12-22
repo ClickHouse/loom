@@ -50,7 +50,7 @@ def mirrored(monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[str], tuple[str
         calls.append(([str(r["memory_id"]) for r in rows], kw["carry"]))
         return len(rows)
 
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(_get))
+    monkeypatch.setattr(lifecycle, "written_heads_by_ids", heads_from(_get))
     monkeypatch.setattr(lifecycle, "insert_versions_over_heads", _insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", _mirror)
     return calls

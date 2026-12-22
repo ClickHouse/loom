@@ -21,6 +21,7 @@ from dataclasses import replace
 from typing import Any
 
 from server.auth.context import OrgScopeFilter
+from server.core.label_scope import LabelScope
 from server.core.naming import not_reserved_sql
 from server.core.tag_sql import TagFilter
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
@@ -1375,11 +1376,11 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
         "dim": len(SMALL_VEC),
         **fact_scope.peer_params(ew),
     }
+    label = LabelScope((NS,))
     for method in ("exact", "codes_first"):
-        await conflict_candidates.peer_candidates(ch, _peer, "", 50, method=method)
-    await ch.query_all(
-        conflict_candidates._PEER_ROWS_SQL, params={**_peer, "ids": [(AGENT, "-", "-", "k2")]}
-    )
+        await conflict_candidates.peer_candidates(ch, _peer, "", 50, label=label, method=method)
+    peer_rows = conflict_candidates.with_label(conflict_candidates._PEER_ROWS_SQL, label, _peer)
+    await ch.query_all(peer_rows, params={**_peer, "ids": [(AGENT, "-", "-", "k2")]})
     # A writer bounded to one user: its peers in its scope, others' pinned rows.
     one_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     await CF.nearest_peer_rows(ch, dict(_peer), one_user, write_scope=ew)

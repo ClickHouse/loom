@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.core.label_scope import LabelScope
 from server.memory.app import conflicts as cf
 from server.memory.domain import memory_stage
 from server.memory.domain.conflicts import ConflictResult
@@ -334,15 +335,14 @@ def test_the_peer_statement_computes_the_stage() -> None:
         f" ('o', 'n', 'a', 'u', 's', 'rule', 'preference', 'v', {RULE_TAGS}, 0,"
         " '22222222-2222-2222-2222-222222222222')"
     )
-    rows = clickhouse_local.run(
-        [clickhouse_local.ddl("memory"), insert],
-        conflict_candidates._PEER_ROWS_SQL,
-        {
-            "org": "o",
-            "ns": "n",
-            "mt": "preference",
-            "ids": [("a", "u", "s", "idea"), ("a", "u", "s", "rule")],
-        },
+    params: dict[str, Any] = {
+        "org": "o",
+        "mt": "preference",
+        "ids": [("a", "u", "s", "idea"), ("a", "u", "s", "rule")],
+    }
+    sql = conflict_candidates.with_label(
+        conflict_candidates._PEER_ROWS_SQL, LabelScope(("n",)), params
     )
+    rows = clickhouse_local.run([clickhouse_local.ddl("memory"), insert], sql, params)
     assert {r["memory_key"]: bool(r["undecided"]) for r in rows} == {"idea": True, "rule": False}
     assert memory_stage.UNDECIDED_SQL in conflict_candidates._PEER_ROWS_SQL

@@ -103,7 +103,8 @@ async def test_heads_for_identity_opens_the_wildcard_axes(fake: _PG) -> None:
     )
     assert list(heads) == ["k"]
     sql, args = fake.only()
-    assert args[2] == ["k"]  # a key with a NUL is in no head
+    assert args[1] == ["k"]  # a key with a NUL is in no head
+    assert args[2] == ["n"] and "(namespace = ANY($3::text[]))" in sql
     assert "agent =" not in sql and "AND user_id = $4 AND session_id = $5" in sql
     assert "IS DISTINCT FROM 'high'" in sql and "tombstoned_at' IS NULL" in sql
 
@@ -114,8 +115,8 @@ async def test_heads_for_identity_narrows_each_named_axis(fake: _PG) -> None:
         ("o", "n", "a", "u", "s"), ["k"], scope=WHOLE_NAMESPACE, retained_only=True
     )
     sql, args = fake.only()
-    assert args[3:] == ("a", "u", "s")
-    assert "AND agent = $4 AND user_id = $5 AND session_id = $6" in sql
+    assert args[2:] == ("a", "u", "s", ["n"])
+    assert "AND agent = $3 AND user_id = $4 AND session_id = $5" in sql
     assert "NOT (row->>'sensitivity' IS NOT DISTINCT FROM 'high'" in sql
 
 
@@ -251,14 +252,14 @@ async def test_head_by_key_under_the_wildcard_agent_keeps_a_named_user_and_sessi
 ) -> None:
     assert await pg_memory.head_by_key(("o", "n", "*", "u", "s", "k"), scope=OWN_USER) is None
     sql, args = fake.only()
-    assert args == ("o", "n", "k", "u", "s", "u") and "agent =" not in sql
-    assert "AND user_id = $4 AND session_id = $5" in sql
+    assert args == ("o", "k", "u", "s", ["n"], "u") and "agent =" not in sql
+    assert "AND user_id = $3 AND session_id = $4 AND (namespace = ANY($5::text[]))" in sql
     # '-' and '*' open the axis: the defaults read as before.
     for user, session in (("-", "-"), ("*", "*")):
         fake.calls.clear()
         await pg_memory.head_by_key(("o", "n", "*", user, session, "k"), scope=WHOLE_NAMESPACE)
         sql, args = fake.only()
-        assert args == ("o", "n", "k") and "user_id =" not in sql and "session_id =" not in sql
+        assert args == ("o", "k", ["n"]) and "user_id =" not in sql and "session_id =" not in sql
 
 
 @pytest.mark.asyncio
@@ -272,7 +273,7 @@ async def test_head_by_key_of_one_identity(fake: _PG) -> None:
     )
     assert head is not None and head["memory_key"] == "k"
     sql, args = fake.only()
-    assert args == ("o", "n", "k", "a", "u", "s")
+    assert args == ("o", "k", "a", "u", "s", ["n"])
     # tombstoned heads kept, expired ones left out
     assert "AND row->>'tombstoned_at' IS NULL" not in sql and "AND NOT" in sql
     assert await pg_memory.head_by_key(("o", "n", "a", "u", "s", NUL), scope=OWN_USER) is None
@@ -328,7 +329,7 @@ async def test_head_by_id_answers_none_for_an_id_it_cannot_hold(fake: _PG) -> No
     head = await pg_memory.head_by_id(mid, scope=OWN_USER, org="o", namespace="n")
     assert head is not None and str(head["memory_id"]) == mid
     _, args = fake.only()
-    assert args == (uuid.UUID(mid), "o", "n", "u")
+    assert args == (uuid.UUID(mid), "o", ["n"], "u")
 
 
 def _whole_head(mid: str) -> dict[str, Any]:
@@ -372,12 +373,12 @@ async def test_keys_by_ids_filter_every_namespace_before_the_pick(fake: _PG) -> 
     found = await pg_memory.keys_by_ids("o", ["n", NUL, "m"], [a], scope=OWN_SESSION)
     assert found == {("m", a): "k"}
     sql, args = fake.only()
-    assert args == ([uuid.UUID(a)], "o", ["n", "m"], "u", "s")
+    assert args == ([uuid.UUID(a)], "o", ["m", "n"], "u", "s")
     # The scope and the tombstone filter run before DISTINCT ON picks a copy of the id.
     assert sql == (
         "SELECT DISTINCT ON (namespace, memory_id) namespace, memory_id, memory_key "
         "FROM loom.memory_current c WHERE memory_id = ANY($1::uuid[]) AND org = $2 "
-        "AND namespace = ANY($3::text[]) AND user_id = $4 AND session_id = $5 "
+        "AND (namespace = ANY($3::text[])) AND user_id = $4 AND session_id = $5 "
         "AND row->>'tombstoned_at' IS NULL ORDER BY namespace, memory_id, version DESC"
     )
 
@@ -425,7 +426,8 @@ async def test_superseded_heads_read_each_row_on_its_exact_key(fake: _PG) -> Non
     assert list(zip(*args[:6], strict=True)) == [("o", *r) for r in sorted(set(_DUP_ROWS))]
     assert pg_memory._EXACT_KEYS in sql
     assert sql.endswith(
-        "WHERE c.row->>'tombstoned_at' IS NULL AND c.row->>'status' = 'superseded' AND user_id = $7"
+        "WHERE c.row->>'tombstoned_at' IS NULL AND c.row->>'status' = 'superseded'"
+        " AND (c.namespace = ANY($7::text[])) AND user_id = $8"
     )
 
 
@@ -459,9 +461,9 @@ async def test_live_versions_by_ids_reads_the_scoped_live_heads(fake: _PG) -> No
     # A lapsed `high` head is absent, as a read by id serves it to nobody.
     assert found == {a: 7}
     sql, args = fake.only()
-    assert args == ([uuid.UUID(a), uuid.UUID(b)], "o", "n", "u", "s")
+    assert args == ([uuid.UUID(a), uuid.UUID(b)], "o", ["n"], "u", "s")
     assert "SELECT DISTINCT ON (memory_id) memory_id, version," in sql
-    assert "WHERE memory_id = ANY($1::uuid[]) AND org = $2 AND namespace = $3" in sql
+    assert "WHERE memory_id = ANY($1::uuid[]) AND org = $2 AND (namespace = ANY($3::text[]))" in sql
     assert "AND user_id = $4 AND session_id = $5" in sql
     assert "tombstoned_at' IS NULL" in sql and "ORDER BY memory_id, version DESC" in sql
     assert "JOIN" not in sql  # only the version is read: no counter row
@@ -487,9 +489,16 @@ async def test_erased_ids_skip_what_cannot_be_stored(fake: _PG) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_namespaces_of_an_id_are_read_only_for_a_real_id(fake: _PG) -> None:
-    assert await pg_memory.namespaces_of_id("o", "not-a-uuid") == []
-    assert await pg_memory.namespaces_of_id(NUL, str(uuid.uuid4())) == []
+async def test_the_namespaces_of_an_id_are_read_only_for_a_real_id(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority the namespaces of an id come from its live heads: a
+    deleted head names none, a rejected or redacted one still does."""
+    from server.memory.store import reads
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert await reads.namespaces_of_id("o", "not-a-uuid", strong=False) == []
+    assert await reads.namespaces_of_id(NUL, str(uuid.uuid4()), strong=False) == []
     assert fake.calls == []
     mid = uuid.uuid4()
     fake.rows = [
@@ -499,7 +508,7 @@ async def test_the_namespaces_of_an_id_are_read_only_for_a_real_id(fake: _PG) ->
         _id_head("n3", mid, deleted_at="2026-02-03T04:05:06"),
         _id_head("n4", mid, head_status="rejected", redacted=True),
     ]
-    assert await pg_memory.namespaces_of_id("o", str(mid)) == ["n1", "n2", "n4"]
+    assert await reads.namespaces_of_id("o", str(mid), strong=False) == ["n1", "n2", "n4"]
     sql, args = fake.only()
     assert args == ("o", [mid])
     assert "FROM loom.memory_current WHERE org = $1 AND memory_id = ANY($2::uuid[])" in sql
@@ -513,6 +522,8 @@ def _id_head(namespace: str, memory_id: uuid.UUID, **over: Any) -> dict[str, Any
         "deleted_at": None,
         "head_status": "active",
         "redacted": False,
+        "reach_removed": [],
+        "label_set_id": 0,
     }
     return {**row, **over}
 

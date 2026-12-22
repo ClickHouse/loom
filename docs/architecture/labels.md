@@ -198,9 +198,25 @@ a shadow row; a member reads a labelled row by naming its namespace. A result ke
 later requests, such as a repository's document listing, is kept and served only while
 the request reads the plain filter (`LabelScope.plain`), so one reader's rows never serve
 another. A count kept once per namespace for all its readers, such as the document sets of
-a catalogue card, counts only rows that carry no entry. Write paths read every row, so
-each rewrite carries the row's label columns; so do a write's draft limits and its check
-that a row every reader of the namespace reads cites no one user's document.
+a catalogue card, counts only rows that carry no entry. Write paths that rewrite rows they
+already hold read every row, so each rewrite carries the row's label columns; so do a
+write's draft limits and its check that a row every reader of the namespace reads cites no
+one user's document.
+
+A keyed or by-id memory read takes the condition the same way. `get_by_key` and
+`get_by_id` name the namespaces alone (`key_sql`) in the `PREWHERE` and the whole
+condition in the `WHERE` after `FINAL`; a fetch by exact `(memory_id, version)` after a
+locate names the namespaces alone, since the located versions already passed the
+condition. A read that resolves versions with `argMax` selects the newest version's label
+columns under their own names (`NEWEST_LABEL`) and tests the condition in its `HAVING`.
+A history reads each version under the condition, so a hidden version is absent from it.
+A Postgres head read puts `where_pg` beside its other terms; a read that loads heads by
+id or by key and filters them in Python (`heads_by_ids`, `live_heads`, the conflict
+check's peer heads) applies `admits` to each head. The conflict check, the dedupe reads
+and the pinned-peer statement take the condition too, so a write is judged only against
+the rows its caller may read, and a hidden row reads as absent to the request. A write
+that holds the ids it rewrites reads them with `written_heads_by_ids`, which leaves no
+row out.
 
 A memory search computes the scope of each namespace it reads once
 (`retrieval.label.labelled`, held as `SearchQuery.label`), and every leg renders that one

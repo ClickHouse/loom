@@ -16,7 +16,7 @@ from fastapi import HTTPException
 
 from server.auth.context import current_auth
 from server.code.app.member_writes import assert_own_row
-from server.core import governance_journal, pg, request_work, tenant_slots
+from server.core import governance_journal, label_scope, pg, request_work, tenant_slots
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -297,11 +297,13 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     ).user_id
     params: dict[str, Any] = {
         "org": input.org,
-        "ns": input.namespace,
         "sid": session_id,
         "lo": max(0, idx - 1),
         "hi": idx + 1,
     }
+    # A chunk carries its memory row's label columns: one the request may not read is
+    # absent, as its row is.
+    names = await label_scope.where(params, org=input.org, targets=[input.namespace])
     user_pred = ""
     if bound is not None:
         user_pred = "AND user_id = {uid:String}"
@@ -312,7 +314,7 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
         SELECT chunk_index, content, parent_memory_key, embedding_dim
         FROM loom.memory_chunks FINAL
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {names}
           AND session_id = {{sid:String}}
           AND chunk_index BETWEEN {{lo:UInt32}} AND {{hi:UInt32}}
           {user_pred}

@@ -191,7 +191,7 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     def drop(_org: str, _ns: str, stage: str, reason: str, *, item: str, n: int) -> None:
         t.drops.append((stage, reason, item, n))
 
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads)
+    monkeypatch.setattr(lifecycle, "written_heads_by_ids", heads)
     monkeypatch.setattr(memory_repo, "heads_by_ids", read_heads)
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)

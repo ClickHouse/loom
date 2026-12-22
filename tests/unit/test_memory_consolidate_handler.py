@@ -334,7 +334,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, ch: _CH, llm: _LLM, *, guard: bool = 
         return _existing(mid, memory_key) if mid is not None else None
 
     ch_rows_by_id = ch.rows
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(_get_by_id))
+    monkeypatch.setattr(lifecycle, "written_heads_by_ids", heads_from(_get_by_id))
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
 
 

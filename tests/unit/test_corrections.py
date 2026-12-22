@@ -1578,7 +1578,8 @@ def test_the_live_versions_leave_out_a_deleted_row_and_one_past_its_retention() 
     assert found == {ids[0]: 7}
     ((sql, params),) = asked
     assert "FINAL" not in sql and "select_sequential_consistency = 1" in sql
-    assert (params["org"], params["ns"], params["ids"]) == (ORG, NS, ids)
+    assert (params["org"], params["lk_n"], params["ids"]) == (ORG, [NS], ids)
+    assert params["ls_t0"] == NS and "HAVING (namespace = {ls_t0:String})" in sql
 
 
 def test_the_live_versions_send_no_postgres_statement_on_clickhouse_alone(
