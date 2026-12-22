@@ -910,7 +910,8 @@ async def redact_version(
         # evidence: both lock modes refuse it.
         from server.memory.domain import lock as _lock
 
-        _lock.assert_unlocked(head, "delete", op="memory.redact")
+        hidden = await label_scope.hides(org, target.namespace, head)
+        _lock.assert_unlocked(head, "delete", op="memory.redact", hidden=hidden)
     # A lock on a profile key built from this memory refuses the redact before
     # anything is scrubbed, as a lock on the memory's own key does.
     profiles = await _profiles_built_from(org, target, memory_id, gated=gated)
@@ -1161,7 +1162,8 @@ async def _profiles_built_from(
             strong=True,
         )
         if gated:
-            _lock.assert_unlocked(p.head, "delete", op="memory.redact")
+            hidden = await label_scope.hides(org, target.namespace, p.head)
+            _lock.assert_unlocked(p.head, "delete", op="memory.redact", hidden=hidden)
     return profiles
 
 

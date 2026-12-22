@@ -101,14 +101,6 @@ def served_sha256(row: Any) -> str:
     return "" if row is None else served_content_sha256(row.value)
 
 
-async def _hidden(head: Any, input: MemorySetInput) -> bool:
-    """Whether the caller's label scope leaves out `head`, the key's head as a write read
-    it whatever its caller may read: a read by key answers such a head as missing."""
-    return head is not None and not label_scope.admits(
-        head, await label_scope.scope(input.org, [input.namespace])
-    )
-
-
 async def _guard_existing_row(
     existing: Any, input: MemorySetInput, retyped_from: str
 ) -> tuple[bool, MemorySetOutput | None]:
@@ -124,12 +116,13 @@ async def _guard_existing_row(
 
     A row the caller's label scope leaves out restates nothing, so a value that passes its
     lock or pin confirms none of its content: its lock refuses every value and its pin every
-    write that does not pin, and neither refusal names its id or its lock's details.
+    write that does not pin. No refusal over it names its author, kind or lock details; its
+    id is named, as the write that lands above it answers that id too.
     """
-    assert_own_row(existing, op="memory.set")  # a code-namespace member's own rows
     if existing is None:
         return False, None
-    hidden = await _hidden(existing, input)
+    hidden = await label_scope.hides(input.org, input.namespace, existing)
+    assert_own_row(existing, op="memory.set", hidden=hidden)  # a code-namespace member's rows
     existing_sha = getattr(existing, "content_sha256", "") or served_sha256(existing)
     restated = not hidden and _content_sha256(input.value) == existing_sha
     if not restated:
@@ -141,7 +134,7 @@ async def _guard_existing_row(
     if restated:
         input.pinned = True
         return restated, None
-    blocker = "" if hidden else str(getattr(existing, "memory_id", "") or "")
+    blocker = str(getattr(existing, "memory_id", "") or "")
     if input.dry_run:
         return restated, _pinned_dry_run_output(input, blocker, retyped_from)
     raise HTTPException(
@@ -154,7 +147,7 @@ async def _guard_existing_row(
                 "or memory.set with pinned=true (re-pins), or store the new fact under its own key."
             ),
             "pinned_blocker_id": blocker,
-            "peer_ids": [blocker] if blocker else [],
+            "peer_ids": [blocker],
             "memory_key": input.memory_key,
         },
     )
@@ -552,7 +545,7 @@ async def _set_check_if_match(w: _SetWrite) -> None:
             strong=True,
             scope=request_scope(),
         )
-    if await _hidden(existing, input):
+    if await label_scope.hides(input.org, input.namespace, existing):
         raise stale_hash_refusal(None, "")
     current_sha = served_sha256(existing)
     if current_sha != input.if_match_sha256:

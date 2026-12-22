@@ -509,6 +509,13 @@ async def kept_rows[R](org: str, namespace: str, rows: Iterable[R]) -> list[R]:
     return [row for row in rows if admits(row, held)]
 
 
+async def hides(org: str, namespace: str, row: Mapping[str, Any] | Any | None) -> bool:
+    """Whether the current request's scope of `namespace` leaves out `row`, a row of it that
+    a write read whatever its caller may read: a read answers such a row as missing, so a
+    refusal over it names nothing a read would not. False for no row."""
+    return row is not None and not await admits_row(org, namespace, row)
+
+
 async def where(
     params: dict[str, Any],
     *,

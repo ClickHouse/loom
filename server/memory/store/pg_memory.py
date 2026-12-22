@@ -4766,12 +4766,13 @@ async def update_key_candidates(
     user_id: str | None = None,
     session_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """At most ten live revision candidates, including expired heads, without values."""
+    """At most ten live revision candidates, including expired heads, without values; none
+    the request's label scope leaves out (`label_scope.where_pg`)."""
     if pg.unstorable((org, namespace, memory_key, agent or "", user_id or "", session_id or "")):
         return []  # no head holds what Postgres cannot store
-    args: list[Any] = [org, namespace, memory_key]
+    args: list[Any] = [org, memory_key]
     where = (
-        "org = $1 AND namespace = $2 AND memory_key = $3 "
+        "org = $1 AND memory_key = $2 "
         "AND row->>'tombstoned_at' IS NULL "
         "AND coalesce(row->>'status', 'active') IN ('active', 'duplicate', 'conflicted')"
     )
@@ -4779,6 +4780,7 @@ async def update_key_candidates(
         if value is not None:
             args.append(value)
             where += f" AND {column} = ${len(args)}"
+    where += " AND " + await label_scope.where_pg(args, org=org, targets=[namespace])
     where += pg_scope_and(scope, args)
     rows = await pg.fetch(
         "SELECT memory_id, agent, user_id, session_id, version, "

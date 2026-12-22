@@ -32,7 +32,7 @@ from server.memory.domain.search_types import RowKey
 from server.memory.store import Identity, conflict_candidates, dedup, history, pg_memory
 from server.memory.store import conflicts as conflicts_repo
 from server.memory.store import reads as memory_reads
-from server.memory.store.rows import version_over
+from server.memory.store.rows import _hydrate, version_over
 from server.memory.store.sql import with_label
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.memory_rows import CONTENT_KEY, projection_row, sealed
@@ -516,6 +516,15 @@ async def test_a_write_reads_the_head_whatever_its_caller_may_read(
     assert hiding == []
 
 
+_OWN = {"value": "old", "content_sha256": sha256_value("old")}
+_LOCK = {
+    "lock_mode": "read_only",
+    "lock_reason": "release freeze",
+    "locked_by": "human:alice",
+    "lock_until": datetime(2099, 1, 1),
+}
+
+
 @pytest.mark.parametrize("version, refusal", [(7, None), (6, "LOCKED")])
 async def test_a_redaction_is_refused_by_a_head_its_caller_cannot_read(
     hiding: list[tuple[str, tuple[str, ...]]],
@@ -525,15 +534,16 @@ async def test_a_redaction_is_refused_by_a_head_its_caller_cannot_read(
 ) -> None:
     """Fails when `memory.redact` reads the key's head through the caller's label scope: a
     head the scope leaves out would read as absent, so its live version would be scrubbed
-    and its lock would not refuse the scrub of an older one."""
+    and its lock would not refuse the scrub of an older one. Its 423 names none of the
+    lock's reason, locker or expiry, as memory.set's over such a head names none."""
     from server.memory.app import curation
     from server.memory.store.history import HistoryTarget
 
-    head = projection_row(
-        org=ORG, namespace=NS, agent="bot", memory_key="k", memory_id=MID, version=7
+    head = _hidden_head(**_LOCK) | {"lock_mode": "no_delete"}
+    ch = RecordingCH().on(
+        "FROM loom.memory FINAL",
+        lambda sql, _p: [] if "hasAny(reach_removed" in sql else [head],
     )
-    head |= {"reach_removed": [ENTRY], "lock_mode": "no_delete"}
-    ch = RecordingCH().on("FROM loom.memory FINAL", [head])
     monkeypatch.setattr(memory_reads, "_default_client", lambda: ch)
     target = HistoryTarget.from_row({**head, "version": version})
     if refusal is None:
@@ -542,11 +552,13 @@ async def test_a_redaction_is_refused_by_a_head_its_caller_cannot_read(
         )
         assert out.refused_head is True and out.redacted is False
     else:
-        with pytest.raises(Exception, match=refusal):
+        with pytest.raises(HTTPException) as refused:
             await curation.redact_version(
                 ORG, target, version, memory_id=MID, reason="r", redacted_by="t"
             )
-    assert hiding == []
+        detail = refused.value.detail
+        assert detail["code"] == refusal and detail["memory_id"] == MID
+        assert (detail["lock_reason"], detail["locked_by"], detail["lock_until"]) == ("", "", None)
 
 
 def _hidden_head(**cols: Any) -> dict[str, Any]:
@@ -733,22 +745,13 @@ async def test_a_hidden_heads_lock_and_pin_refuse_a_set(
     assert await _guard_existing_row(pinned, _set_input(pinned=True), "") == (False, None)
 
 
-_OWN = {"value": "old", "content_sha256": sha256_value("old")}
-_LOCK = {
-    "lock_mode": "read_only",
-    "lock_reason": "release freeze",
-    "locked_by": "human:alice",
-    "lock_until": datetime(2099, 1, 1),
-}
-
-
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
-async def test_a_hidden_heads_own_value_meets_its_lock_unnamed(
+async def test_a_hidden_heads_own_value_meets_its_lock_without_its_details(
     hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch, authority: str
 ) -> None:
     """Fails when a set of the value a head the caller cannot read holds passes its lock,
-    which would confirm the hidden content, or when the 423 names the head's id or its
-    lock's reason, locker or expiry."""
+    which would confirm the hidden content, or when the 423 names its lock's reason,
+    locker or expiry. It names the head's id, which a set that lands answers too."""
     from server.memory.app.write import _guard_existing_row
 
     readable = _hidden_head(**_OWN, **_LOCK) | {"reach_removed": []}
@@ -759,17 +762,18 @@ async def test_a_hidden_heads_own_value_meets_its_lock_unnamed(
         await _guard_existing_row(locked, _set_input("old"), "")
     detail = refused.value.detail
     assert refused.value.status_code == 423 and detail["lock_mode"] == "read_only"
-    assert [detail[f] for f in ("memory_id", "lock_reason", "locked_by")] == ["", "", ""]
+    assert [detail[f] for f in ("memory_id", "lock_reason", "locked_by")] == [MID, "", ""]
     assert detail["lock_until"] is None
     assert not any(s in detail["message"] for s in ("freeze", "alice", "2099"))
 
 
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
-async def test_a_hidden_heads_own_value_meets_its_pin_unnamed(
+async def test_a_hidden_heads_own_value_meets_its_pin(
     hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch, authority: str
 ) -> None:
     """Fails when a set of the value a pinned head the caller cannot read holds passes its
-    pin, or when the refusal, raised or answered to a dry run, names the head's id."""
+    pin. The refusal, raised or answered to a dry run, names the head's id, which a set
+    with pinned=true answers too."""
     from server.memory.app.write import _guard_existing_row
 
     pinned, _sql = await _set_reads(monkeypatch, authority, _hidden_head(**_OWN, pinned=1))
@@ -778,10 +782,118 @@ async def test_a_hidden_heads_own_value_meets_its_pin_unnamed(
         await _guard_existing_row(pinned, unpinned, "")
     detail = refused.value.detail
     assert detail["code"] == "PINNED_CONFLICT" and unpinned.pinned is False
-    assert (detail["pinned_blocker_id"], detail["peer_ids"]) == ("", [])
+    assert (detail["pinned_blocker_id"], detail["peer_ids"]) == (MID, [MID])
     restated, answer = await _guard_existing_row(pinned, _set_input("old", dry_run=True), "")
     assert restated is False and answer is not None
-    assert (answer.conflict_verdict, answer.memory_id) == ("rejected", "")
+    assert (answer.conflict_verdict, answer.memory_id) == ("rejected", MID)
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_a_member_refused_by_a_hidden_head_learns_none_of_its_author_or_kind(
+    hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """Fails when a code-namespace member's set over another principal's head that the
+    caller cannot read is refused naming the head's author or kind."""
+    from server.code.app import member_writes
+    from server.memory.app.write import _guard_existing_row
+
+    theirs = _hidden_head(actor="human:alice", memory_type="decision")
+    token = member_writes._member_write.set(True)
+    try:
+        for removed, named in (([], ("alice", "decision")), ([ENTRY], ("another member", "rule"))):
+            head, _sql = await _set_reads(
+                monkeypatch, authority, theirs | {"reach_removed": removed}
+            )
+            with pytest.raises(HTTPException) as refused:
+                await _guard_existing_row(head, _set_input(), "")
+            hint = refused.value.detail["hint"]
+            assert refused.value.status_code == 403 and (hint["author"], hint["kind"]) == named
+    finally:
+        member_writes._member_write.reset(token)
+    assert "alice" not in refused.value.detail["message"]
+
+
+async def _bulk_over(monkeypatch: pytest.MonkeyPatch, head: Any, **entry: Any) -> Any:
+    """The state of a `memory.bulk_set` of the value "old" under key k over `head` (a
+    `MemoryRow`), with `entry`'s other fields, once its steps are settled."""
+    import server.memory.store as memory_repo
+    from server.memory.api.models_bulk import MemoryBulkSetInput
+    from server.memory.app import blacklist_guard
+    from server.memory.app.bulk_rows import _bulk_build_rows, _BulkWriteState, settle_steps
+    from server.memory.app.bulk_set import _bulk_existing_lookup
+
+    async def no_match(**_kw: Any) -> None:
+        return None
+
+    async def live_rows(keys: list[tuple[str, ...]], **_kw: Any) -> dict[Any, Any]:
+        return dict.fromkeys(keys, head)
+
+    monkeypatch.setattr(blacklist_guard, "find_match", no_match)
+    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", live_rows)
+    batch = MemoryBulkSetInput(
+        org=ORG, namespace=NS, agent="bot", entries=[{"memory_key": "k", "value": "old", **entry}]
+    )
+    state = _BulkWriteState()
+    await _bulk_existing_lookup(None, batch, state)
+    await _bulk_build_rows(batch, state, {})
+    settle_steps(state)
+    return state
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+async def test_a_bulk_entry_of_a_hidden_heads_own_value_restates_nothing(
+    hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch, pinned: bool
+) -> None:
+    """Fails when `memory.bulk_set` takes an entry of the value a head the caller cannot
+    read holds for a restatement, by its skip gate or by the replay: it would write nothing
+    and reinforce the head, which confirms the hidden content. Over a readable head the
+    same entry is unchanged."""
+    from server.memory.app.bulk_rows import StepOutcome
+
+    cols = {**_OWN, "pinned": int(pinned)}
+    shown = _hydrate(_hidden_head(**cols) | {"reach_removed": []})
+    readable = await _bulk_over(monkeypatch, shown, pinned=pinned)
+    assert readable.skipped_unchanged == 1 and readable.restated_ids == [MID]
+    state = await _bulk_over(monkeypatch, _hydrate(_hidden_head(**cols)), pinned=pinned)
+    assert state.skipped_unchanged == 0 and state.restated_ids == []
+    (step,) = state.steps
+    assert step.outcome is StepOutcome.LAND and step.row["memory_id"] == MID
+
+
+async def test_a_hidden_heads_lock_and_pin_refuse_a_bulk_entry_of_its_own_value(
+    hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a bulk entry of the value a head the caller cannot read holds passes its
+    lock or its pin, as a restatement does."""
+    locked = await _bulk_over(monkeypatch, _hydrate(_hidden_head(**_OWN, **_LOCK)))
+    assert (locked.skipped_locked, locked.skipped_unchanged) == (["k"], 0)
+    pinned = await _bulk_over(monkeypatch, _hydrate(_hidden_head(**_OWN, pinned=1)))
+    assert pinned.skipped_pinned == ["k"] and pinned.skipped_unchanged == 0
+    assert pinned.results[0].pinned_blocker_id == MID
+
+
+async def test_an_update_by_key_reads_its_candidates_under_the_condition(
+    hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `memory.update` reads a key's candidates without the label condition: a
+    row the caller cannot read would make the key ambiguous and be named in the 409."""
+    from server.memory.api.models_crud import MemoryUpdateInput
+    from server.memory.app import update
+
+    ch = RecordingCH(strict=False)
+    await update.live_rows_for_key(MemoryUpdateInput(org=ORG, namespace=NS, memory_key="k"), ch)
+    assert TESTS in ch.calls[0].sql and "{ns:String}" not in ch.calls[0].sql
+    calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        calls.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    await pg_memory.update_key_candidates(ORG, NS, "k", scope=WHOLE_NAMESPACE)
+    ((sql, args),) = calls
+    assert "?|" in sql and [ENTRY] in args and [NS] in args
+    assert "namespace = $" not in sql.replace("namespace = ANY", "")
 
 
 async def test_a_plain_scope_selects_no_label_column() -> None:
