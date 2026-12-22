@@ -592,8 +592,8 @@ PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py \
 alone and scores that section's hits as an agent gets them: under the similarity floor,
 and with `literal` at that op's default unless the arm sets it. An arm sets only the knobs
 `search.query` takes, its floor `min_similarity` and `rerank` among them.
-`beir_knowledge.py` sends `collapse_sections: false` on `knowledge.search` and leaves
-`search.query` at its default.
+`beir_knowledge.py` sends `collapse_sections: false` on `knowledge.search` and leaves it
+at `search.query`'s default on that op.
 
 An arm that leaves `rerank` out reranks the section as the deployment does by default: the
 report counts the reranked answers in `reranked` and records the reranker in force
