@@ -89,14 +89,15 @@ def reserved_for_sso(namespace: str) -> bool:
 # A namespace's mirror: where its mirrored sources' documents live, each shown only to
 # a reader its store's permission list admits (docs/architecture/document-sources.md).
 # No token is admitted to a name of this form, and no org-wide scope reaches one.
-_MIRROR_FORM = "acl-[0-9a-f]{24}"
+MIRROR_PREFIX = "acl-"
+_MIRROR_FORM = MIRROR_PREFIX + "[0-9a-f]{24}"
 _MIRROR_NAME = re.compile(_MIRROR_FORM)
 MIRROR_REFUSED = "names of the form acl-<24 hex> are reserved for mirrors"
 
 
 def new_mirror_name() -> str:
     """A fresh mirror name, of the form `is_mirror_name` reads."""
-    return "acl-" + secrets.token_hex(12)
+    return MIRROR_PREFIX + secrets.token_hex(12)
 
 
 def is_mirror_name(namespace: str) -> bool:

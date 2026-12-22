@@ -42,8 +42,9 @@ class Rung:
         return self.name
 
 
-def _key(rung: Rung) -> tuple[int, float, float]:
-    """Rank, then the tighter rolling window or cache TTL is lower."""
+def rung_key(rung: Rung) -> tuple[int, float, float]:
+    """The ladder's order of `rung`: rank, then the tighter rolling window or cache TTL is
+    lower."""
     return (_RANK[rung.name], rung.days or math.inf, rung.ttl_s or math.inf)
 
 
@@ -75,7 +76,7 @@ def required(
     return tuple(alt | extra for alt in REQUIRES[rung])
 
 
-def _held(caps: Capabilities, data_set: DataSet) -> frozenset[Word]:
+def held(caps: Capabilities, data_set: DataSet) -> frozenset[Word]:
     """The words the data set declares and the source proved."""
     return frozenset(word for word in data_set.declared if caps.proven(word))
 
@@ -95,12 +96,12 @@ def provable(
 ) -> frozenset[RungName]:
     """The rungs whose words, in one alternative, are all declared by the data set and
     proven. `none` is always provable."""
-    held = _held(caps, data_set)
+    proven = held(caps, data_set)
     return frozenset(
         rung
         for rung in ORDER
         if any(
-            alt <= held
+            alt <= proven
             for alt in required(rung, team_namespace=team_namespace, permissioned=permissioned)
         )
     )
@@ -168,7 +169,7 @@ def mode_for(
     other two and reads as `none`, so it never serves more than the admin chose."""
     if admin is not None and admin.name not in _RANK:
         admin = Rung("none")
-    lowest = min((r for r in (capability, terms, admin) if r is not None), key=_key)
+    lowest = min((r for r in (capability, terms, admin) if r is not None), key=rung_key)
     if lowest.name in provable_rungs:
         return lowest
     below = [n for n in ORDER if _RANK[n] < _RANK[lowest.name] and n in provable_rungs]
@@ -189,9 +190,13 @@ def mode(
     capability = _ceiling(rungs)
     by_terms = terms_ceiling(terms)
     above = _RANK[capability.name] + 1
-    held = _held(caps, data_set)
     missing = (
-        _missing(ORDER[above], held, team_namespace=team_namespace, permissioned=permissioned)
+        _missing(
+            ORDER[above],
+            held(caps, data_set),
+            team_namespace=team_namespace,
+            permissioned=permissioned,
+        )
         if above < len(ORDER)
         else ()
     )
@@ -220,11 +225,15 @@ def check_choice(
     choice is therefore always provable and computes as itself."""
     if choice.name not in _RANK:  # a reserved rung on no step of the ladder
         raise ModeNotBuilt(f"{choice.name} is not built")
-    held = _held(caps, data_set)
-    missing = _missing(choice.name, held, team_namespace=team_namespace, permissioned=permissioned)
+    missing = _missing(
+        choice.name,
+        held(caps, data_set),
+        team_namespace=team_namespace,
+        permissioned=permissioned,
+    )
     if missing:
         raise RungUnproven(choice.name, missing)
-    if _key(choice) > _key(ceiling):
+    if rung_key(choice) > rung_key(ceiling):
         raise RungAboveCeiling(choice, ceiling)
 
 

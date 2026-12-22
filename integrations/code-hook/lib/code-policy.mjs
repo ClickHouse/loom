@@ -59,6 +59,7 @@ import {
   envSwitch,
   git,
   gitToplevel,
+  okBody,
   pathUnder,
   planeEnabled,
   postBoundedResult,
@@ -154,9 +155,6 @@ const LATE_ANSWER = Object.freeze({
 });
 /** Why a lookup gave no answer: none in time (status 0), else an error status. */
 const unanswered = (res) => (res.status === 0 ? INDEX_TIMEOUT : INDEX_ERROR);
-/** The reply body of a request that succeeded, else null. */
-const okBody = (res) =>
-  res.status >= 200 && res.status < 300 && res.body && typeof res.body === "object" ? res.body : null;
 // The call runs: no event, nothing to log.
 export const ALLOW = Object.freeze({ action: "allow", events: Object.freeze([]) });
 

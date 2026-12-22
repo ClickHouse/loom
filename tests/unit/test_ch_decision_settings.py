@@ -31,7 +31,7 @@ from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import include
 from server.erasure.domain.speaker_match import HashedPerson
-from server.erasure.store import census
+from server.erasure.store import census, speaker_code_rows
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
@@ -51,6 +51,7 @@ from server.knowledge.store import (
     source_controls,
     source_governance,
     source_retirements,
+    speaker_matches,
     transcribed_audio,
 )
 from server.knowledge.store import sources as source_store
@@ -64,7 +65,7 @@ from server.live.store import handles as live_handles
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
 from server.memory.app import decision_people_read, decision_versions_read
-from server.memory.store import MemoryRow, history
+from server.memory.store import MemoryRow, entity_records, history
 
 OFF = {"use_query_condition_cache": 0}
 
@@ -269,7 +270,8 @@ async def _access_explanation(client: _SettingsRecorder) -> None:
 
 
 async def _speaker_census(client: _SettingsRecorder) -> None:
-    """The speaker erasure's census of one decision the saga recorded."""
+    """The speaker erasure's census of one decision the saga recorded and of the code rows
+    of a person matched by an upstream id: the logins a step read before are read again."""
 
     async def recorded(kind: str, namespace: str | None, **_: Any) -> AsyncIterator[list[Item]]:
         if kind == "decision":
@@ -277,12 +279,19 @@ async def _speaker_census(client: _SettingsRecorder) -> None:
 
     run = SimpleNamespace(
         org="acme",
-        scope=SimpleNamespace(namespaces=()),
+        scope=SimpleNamespace(namespaces=("docs",)),
+        namespaces=(),
         recorded=recorded,
-        person=HashedPerson("acme", frozenset(), frozenset(), frozenset()),
+        person=HashedPerson(
+            "acme", frozenset(), frozenset(), frozenset(), uids=frozenset({"a" * 64})
+        ),
         principals={},
+        code_logins=("read-before",),
+        code_namespaces=lambda: ["docs"],
     )
+    run.logins = lambda: speaker_saga.SpeakerRun.logins(run)  # type: ignore[arg-type]
     await speaker_saga.speaker_residue(run)  # type: ignore[arg-type]
+    assert any("lowerUTF8(author) AS login" in sql for sql, _ in client.sent)
 
 
 async def _speaker_release(client: _SettingsRecorder) -> None:
@@ -413,6 +422,33 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "speaker erasure census": _speaker_census,
     "speaker release runner": _speaker_release,
+    # The person's code-host logins and the changes they authored, which decide the code
+    # rows a person erasure strips and the decisions read back from them it purges.
+    "speaker code logins": lambda c: speaker_code_rows.logins_of(
+        "acme",
+        ["docs"],
+        {"a" * 64},
+        prefix="p",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "speaker authored changes": lambda c: speaker_code_rows.authored_changes(
+        "acme",
+        "docs",
+        ["octo-ana"],
+        after=0,
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The copies below a gone passage's head, which decide `erased` or `already_removed`.
+    "speaker retained copies": lambda c: speaker_matches.retained_text(
+        "acme",
+        "docs",
+        {"doc://acme/meetings/planning": (2, 2)},
+        per=64,
+        cap=100,
+        total=1_000,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "hold release residue": _hold_release_residue,
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     # The grants a widening's confirm hashes.
@@ -628,6 +664,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "deleted item's link retraction": _deleted_item_retraction,
+    # The owners of a kind's keys decide which records an origin may write.
+    "entity record owners": lambda c: entity_records.owners(
+        "acme",
+        "team",
+        "service",
+        ["billing"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
     "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(
         "acme",
@@ -688,9 +732,14 @@ async def test_the_mirror_candidate_stream_keeps_the_condition_cache(
     client = _SettingsRecorder()
     monkeypatch.setattr(source_search.store, "get_client", lambda: client)
     monkeypatch.setattr(source_search.pg, "enabled", lambda: False)
+
+    async def admits_none(batch: list[Any], *, chunks: bool = False) -> list[Any]:
+        return []
+
     plan = SimpleNamespace(
         discovery_sources={("acl-mirror", "s1"): "docs"},
         discovery_reader=None,
+        check=admits_none,
         failed=False,
         unread=False,
     )

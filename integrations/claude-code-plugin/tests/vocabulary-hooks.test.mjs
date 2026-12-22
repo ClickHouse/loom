@@ -29,6 +29,10 @@ const SILENT = { code: 0, out: "", err: "" };
 const STATUS = Symbol("status");
 /** An answer with an HTTP status other than 200. */
 const reply = (status, body = {}) => ({ [STATUS]: status, body });
+/** The server's 403 to a token without the op's role, and to one whose grant check could
+ *  not read its store (`retryable`: the same request can pass once the store answers). */
+const FORBIDDEN = reply(403, { detail: { code: "AUTH_INSUFFICIENT", category: "auth", retryable: false } });
+const UNVERIFIED = reply(403, { detail: { code: "AUTH_INSUFFICIENT", category: "dependency", retryable: true } });
 /** The governed definition of `customer` as a pack prints a memory: its citation, then
  *  its text as a JSON string. */
 const definition = (text) => `- [${BY}] ${JSON.stringify(text)}`;
@@ -255,7 +259,49 @@ for (const [name, setup, text] of [
     assert.ok(told.includes(`${HEAD}\n- customer — A paying account.\n`), told);
     assert.deepEqual(box.seen(), [CUSTOMER_ID]);
   });
+
+  test(`a shadowed term's line is told when its definition was ${name} on an earlier prompt`, async (t) => {
+    const shadowed = [{ id: CUSTOMER_ID, by: BY, line: "customer — A paying account." }];
+    const linked = {
+      [BY]: [{ path: "src/accounts.py", name: "billing.accounts::Account", code_namespace: "code-app" }],
+    };
+    // Every pack prints the definition; the one for a prompt that names customer shadows it.
+    const box = await fixture(t, (url, body) =>
+      pack({
+        memories: { abstain: false, retrieval_confidence: 0.8, code_places: linked },
+        lines: [definition(text)],
+        cites: [BY],
+        vocabulary: { served_ids: [], shadowed: body.query.includes("customer") ? shadowed : [], matched: 1 },
+      }),
+    );
+    setup(box);
+    box.started({ vocabulary_manifest: MANIFEST });
+    const first = context(await box.prompt("why is the invoice total off?"));
+    assert.ok(first.includes(`[${BY}]`) && !first.includes(definition(text)), first);
+    // The recall has the definition as seen and prints nothing of it again.
+    const told = context(await box.prompt("why is the customer count off?"));
+    assert.ok(!told.includes(`[${BY}]`), told);
+    assert.ok(told.includes(`${HEAD}\n- customer — A paying account.\n`), told);
+    assert.deepEqual(box.seen(), [CUSTOMER_ID]);
+  });
 }
+
+test("a shadowed term's line is told after a compaction took the definition printed before it", async (t) => {
+  const shadowed = [{ id: CUSTOMER_ID, by: BY, line: "customer — A paying account." }];
+  const box = await fixture(t, (url, body) =>
+    pack({
+      lines: [definition("customer: a paying account (definition)")],
+      cites: [BY],
+      vocabulary: { served_ids: [], shadowed: body.query.includes("customer") ? shadowed : [], matched: 1 },
+    }),
+  );
+  box.started({ vocabulary_manifest: MANIFEST });
+  assert.match(context(await box.prompt("why is the invoice total off?")), /a paying account \(definition\)/);
+  assert.deepEqual(await box.start(FILE_HOOK, ["PreCompact"], {}), SILENT);
+  const told = context(await box.prompt("why is the customer count off?"));
+  assert.ok(!told.includes("(definition)"), told);
+  assert.ok(told.includes(`${HEAD}\n- customer — A paying account.\n`), told);
+});
 
 for (const [name, answer] of [
   ["a pack without the vocabulary meta", pack()],
@@ -321,6 +367,8 @@ test("a complete manifest never asks namespace.try_ontology, a cut one does", as
 for (const [name, answer] of [
   ["an answer of no entries", { matched: [], text: "", entries: 0 }],
   ["a server without the op", reply(404, { error: "not found" })],
+  ["a refused token", reply(401, { error: "AUTH_INVALID" })],
+  ["a token without the role", FORBIDDEN],
 ]) {
   test(`${name} removes the stub`, async (t) => {
     const box = await fixture(t, () => answer, { LOOM_PROMPT_RECALL: "off" });
@@ -332,11 +380,12 @@ for (const [name, answer] of [
   });
 }
 
-test("a prompt's terms are not held as told when the launcher stopped waiting for its answer", async (t) => {
-  // The recall's pack comes after the launcher's 50 ms: the block is never printed.
+test("a prompt's terms and records are not held when the launcher stopped waiting for its answer", async (t) => {
+  // The recall's pack, which gives a definition whole, comes after the launcher's 50 ms:
+  // nothing is printed.
   const box = await fixture(t, async () => {
     await sleep(400);
-    return pack();
+    return pack({ lines: [definition("customer: a paying account (definition)")], cites: [BY] });
   });
   box.started({ vocabulary_manifest: MANIFEST });
   const driver = path.join(box.tmp, "driver.mjs");
@@ -350,6 +399,7 @@ test("a prompt's terms are not held as told when the launcher stopped waiting fo
   assert.deepEqual(await box.start(driver, [], {}), { code: 0, out: "[null]", err: "" });
   assert.ok(box.has("prompt-recall"), "the hook ran on past the pack's answer");
   assert.deepEqual(box.seen(), []);
+  assert.equal(box.has("vocabulary-held"), false);
 });
 
 test("LOOM_VOCABULARY=off tells no term and sends no vocabulary field", async (t) => {
@@ -447,6 +497,34 @@ test("a 404 to the try op removes a stub's files, and beside a manifest is no an
   box.started(null);
   assert.deepEqual(await subagent(box), SILENT);
   assert.equal(box.has("vocabulary-match"), false);
+});
+
+for (const [who, ask] of [
+  ["prompt", (box) => box.prompt("why is the customer count off?")],
+  ["subagent", subagent],
+]) {
+  test(`a ${who}'s try refused for the token removes a cut manifest's files, and nothing asks again`, async (t) => {
+    const box = await fixture(t, () => FORBIDDEN, { LOOM_PROMPT_RECALL: "off" });
+    box.started({ vocabulary_manifest: { ...MANIFEST, complete: false } });
+    assert.deepEqual(await ask(box), SILENT);
+    assert.deepEqual([box.has("vocabulary-match"), box.has("vocabulary-paths")], [false, false]);
+    assert.deepEqual(await box.prompt("and the customer total?"), SILENT);
+    assert.deepEqual(await subagent(box), SILENT);
+    assert.equal(box.requests.length, 1, "no file, no request");
+  });
+}
+
+test("a try refused because the grant check could not run is no answer: the files stay, and the next prompt asks", async (t) => {
+  const box = await fixture(t, () => UNVERIFIED, { LOOM_PROMPT_RECALL: "off" });
+  box.started(null);
+  assert.deepEqual(await box.prompt("why is the customer count off?"), SILENT);
+  assert.equal(box.has("vocabulary-match"), true);
+  box.started({ vocabulary_manifest: { ...MANIFEST, complete: false } });
+  assert.deepEqual(await subagent(box), SILENT);
+  // The cut manifest is told what it matched on the machine.
+  assert.ok(context(await box.prompt("why is the customer count off?")).includes(`- ${CUSTOMER}\n`));
+  assert.deepEqual([box.has("vocabulary-match"), box.has("vocabulary-paths")], [true, true]);
+  assert.equal(box.requests.length, 3);
 });
 
 test("a subagent of a session without terms sends its recall as before", async (t) => {

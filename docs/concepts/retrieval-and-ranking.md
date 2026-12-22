@@ -151,22 +151,24 @@ server's CPU: it needs no key and sends no candidate text anywhere, so it is all
 behind a required inference gateway. Its aliases are `jina-v1-tiny`, the default
 (jina-reranker-v1-tiny-en), and `jina-v1-turbo` (jina-reranker-v1-turbo-en), both
 Apache-2.0; each reads at most 512 tokens of the query and a candidate's excerpt
-together. It scores the first 30 candidates of the pool, orders them by score (ties in
-fused order) and keeps the rest after them. A deployment serves the aliases
-`LOOM_LOCAL_RERANKERS` lists (`jina-v1-tiny` by default; empty turns it off), where the
-`local-embedder` extra is installed (the image and Loom Lite have it). A name the server
-cannot run (an alias it does not serve, or any alias without fastembed) is refused
-(422), as is a code or knowledge search default naming one at start. Its files are
-pinned by sha256, and only the image carries `jina-v1-tiny`. Any alias whose files are
-missing, `jina-v1-tiny` on Loom Lite and a source install and `jina-v1-turbo`
+together. It scores the first 30 candidates of the pool, or fewer when its time is short
+([a short head](../operations/deployment.md#providers)), orders the scored ones by score
+(ties in fused order) and keeps the rest after them in fused order. A deployment serves
+the aliases `LOOM_LOCAL_RERANKERS` lists (`jina-v1-tiny` by default; empty turns it
+off), where the `local-embedder` extra is installed (the image and Loom Lite have it). A
+name the server cannot run (an alias it does not serve, or any alias without fastembed)
+is refused (422), as is a code or knowledge search default naming one at start. Its
+files are pinned by sha256, and only the image carries `jina-v1-tiny`. Any alias whose
+files are missing, `jina-v1-tiny` on Loom Lite and a source install and `jina-v1-turbo`
 everywhere, is fetched from `huggingface.co` the first time a search names it, where its
 model directory is writable and the host is reachable; under the Helm chart's read-only
-root filesystem that takes a derived image or a writable directory ([local
-reranker](../operations/deployment.md#providers)). Searches keep their fused order until
-it lands. While a model loads, or when the process's one inference and its one wait
-leave a search no turn in time, it keeps its fused order and says so in `degraded`
-([local reranker turns](../architecture/llm-architecture.md#local-reranker-turns)). The
-query an inference reads is cut to its first 2,000 characters.
+root filesystem that takes a derived image or a writable directory
+([local reranker](../operations/deployment.md#providers)). Searches keep their fused
+order until it lands. While a model loads, or when the process's one inference and its
+one wait leave a search no turn in time, it keeps its fused order and says so in
+`degraded`
+([local reranker turns](../architecture/llm-architecture.md#local-reranker-turns)).
+The query an inference reads is cut to its first 2,000 characters.
 
 Pass `rerank` when the order of the pool matters more than one more call per search. To
 measure that on your own queries, run each query with `rerank` and with `rerank="none"`

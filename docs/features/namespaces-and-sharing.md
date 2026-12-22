@@ -2211,8 +2211,10 @@ paths, and infrastructure names (`…Config`, `…Client`, `…Error`, `Base…`
 are left out. Each definition drafts its name folded as vocabulary names compare
 ([team vocabulary](team-vocabulary.md#finding-a-term-by-name)): a `customers` table, a
 `Customer` Prisma model and a `Customer` message all draft `customer`, one draft whose
-members, at most 8 and at most 2 from one file, become its code refs. Drafts are ranked by
-their best member, schema types first and more used types higher, and the order is the
+members, at most 8 and at most 2 from one file, become its code refs. A draft ranks by
+its best member's weight times log2(2 + uses), the weight 3 for a schema type, 2 for a
+struct or record and 1 for a class, enum, type or interface, so a class used from enough
+places ranks above a table nothing uses; equal scores rank by name, so the order is the
 same on every read. A `.sql` file's tables are in the index only with
 `LOOM_CODE_SQL_STATEMENT_RECORDS` on ([code index](code-index/overview.md)).
 

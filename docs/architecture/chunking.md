@@ -187,7 +187,10 @@ the daily spend cap of the namespace the documents live in, failing closed: over
 or with the cap unread, it stops and exits 3, past the cap by at most one page's spend.
 The spend of a mirror's documents goes to the private ledger, as every private pass's
 does, and is held at the mirror's cap, which falls back to `default_daily_cost_cap_usd`
-as any namespace's does. A run on a mirror writes only its end row in
+as any namespace's does. A `--source` run is one turn of that source
+(`source_context.for_source`), as a sync turn is: its ledger rows carry the source's id
+and its statements the turn's, so the source's spend and `cost.summary`'s `source`
+dimension count it. A run on a mirror writes only its end row in
 `loom.worker_status`, which carries the state alone; any other writes a row as it starts,
 one about every minute and its end. A run that raises ends its row as `failed`, or
 `cancelled` when interrupted, with its counts and spend as they stood then.

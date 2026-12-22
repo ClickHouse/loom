@@ -151,7 +151,8 @@ def test_a_report_at_every_bound_fits_the_stored_bound() -> None:
 
 
 def _words(src: KnowledgeSource, detail: dict[str, Any], *, admin: bool = True) -> dict[str, Any]:
-    caps = conformance.capabilities_for(src, detail, admin=admin)
+    caps, _ = conformance.qualified(src, detail)
+    caps = caps if admin else conformance.shown(caps)
     return {
         word: (state.declared, state.proven, state.proven_at, state.reason)
         for word, state in caps.words.items()
@@ -168,7 +169,8 @@ def test_a_native_kind_reads_the_words_its_release_proves() -> None:
             assert words[word] == (True, False, None, "no_release_proof")
         else:
             assert words[word] == (False, False, None, "")
-    caps = conformance.capabilities_for(_native("linear"), {}, admin=True)
+    caps, report = conformance.qualified(_native("linear"), {})
+    assert report is None
     assert caps.spec_digest == native_digest("linear") == conformance.spec_digest(_native("linear"))
     # A report in a native source's state proves nothing more.
     assert _words(_native("notion"), _stored(_report(**_LIVE))) == _words(_native("notion"), {})

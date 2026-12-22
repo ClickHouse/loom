@@ -113,7 +113,7 @@ def test_the_review_moved_the_named_tables_into_the_census() -> None:
 # prefixed one (`end_address`, `op_address`) is an item's or an op's.
 _PERSON_ID = re.compile(
     r"(^|_)(emails?(_enc)?|account_id|members|member_ids|participants|assignees|author"
-    r"|author_id|author_login|login|platform_user_id|speaker|speaker_keys|person"
+    r"|author_id|author_login|login|platform_user_id|speaker|speaker_keys|person|person_keys"
     r"|requester|addressed_to)$"
     r"|^addresses?$"
 )
@@ -151,12 +151,9 @@ def test_every_table_with_a_person_identifier_is_classified() -> None:
     schema = {f"loom.{t}": columns(t) for t in tables()}
     assert not set(erasure_census.PERSON_ID_TABLES) - set(schema)
     assert _person_id_failures(schema, erasure_census.PERSON_ID_TABLES, _speaker_steps()) == []
-    # No person erasure step erases the code tables an upstream author's login names, so
-    # none is their census row's speaker step.
-    speaker = set(erasure_census.census_tables("speaker"))
+    # A person erasure reaches the code tables an upstream author's login names.
     for table in erasure_census.CODE_AUTHOR_TABLES:
-        assert erasure_census.PERSON_ID_TABLES[table].startswith("none: ")
-        assert table not in speaker
+        assert erasure_census.PERSON_ID_TABLES[table] == erasure_census.CODE_ROWS_STEP
 
 
 def test_a_new_table_with_a_person_identifier_fails_until_classified() -> None:

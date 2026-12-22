@@ -3797,6 +3797,27 @@
           "type": "number",
           "description": "Seconds one agents.connected answer per (org, namespace, window, caller) is reused: the sidebar badge asks every 30 s per tab and the answer is a 24 h scan of agent_events."
         },
+        "insights_doc_set_max_documents": {
+          "default": 10000,
+          "maximum": 50000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Most documents one set holds; a set with more is cut here and flagged (`truncated`, `cut.reason: \"cap\"`), and the statement still runs."
+        },
+        "insights_doc_set_resolve_timeout_s": {
+          "default": 5.0,
+          "maximum": 30.0,
+          "minimum": 0.5,
+          "type": "number",
+          "description": "Seconds the sets of one statement take to resolve; a set still resolving then joins the statement with what it holds, flagged (`truncated`, `cut.reason: \"deadline\"`)."
+        },
+        "insights_doc_sets_max": {
+          "default": 8,
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most named document sets one insights.query statement reads; a request with more is refused (422 limit_exceeded naming this setting)."
+        },
         "instance_bundle_retention_hours": {
           "default": 72,
           "maximum": 8760,
@@ -4044,6 +4065,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Seconds knowledge_document_purge waits, instead of its 600, after a pass that left due records: 16 batches done, the page cut, or the deadline share reached (1 to 600)."
+        },
+        "knowledge_entity_catalog_history_days": {
+          "default": 180,
+          "maximum": 3650,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days a retired entity record still resolves its address, 1 to 3,650; a record retired longer ago reads as absent."
         },
         "knowledge_gaps_enabled": {
           "default": false,
@@ -8441,6 +8469,20 @@
           "minimum": 0,
           "type": "integer",
           "description": "Vector rows (every memory_embeddings row of the namespace, about two a memory) past which a memory.search or memory.search_trace that reads the whole namespace answers 422 SCOPE_TOO_LARGE and a search with namespace_scope taken_up that reads its namespaces whole leaves a taken-up namespace unread; 0 = off. Separate from `namespace_scan_ceiling_rows`, which only flags writes and may be set lower."
+        },
+        "search_sources_max": {
+          "default": 32,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most source names, and most source kinds, one search filters by (`sources`, `kinds`); a request past it is refused naming this setting."
+        },
+        "search_top_k_max": {
+          "default": 100,
+          "maximum": 500,
+          "minimum": 10,
+          "type": "integer",
+          "description": "Most hits a search.query section or a knowledge.search returns; a request past it is refused naming this setting, and loom_search clamps it. Raise it past 100 only once every replica runs a build that knows it."
         },
         "search_trace_log_enabled": {
           "default": false,

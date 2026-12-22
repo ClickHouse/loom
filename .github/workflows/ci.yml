@@ -454,7 +454,7 @@ jobs:
 
   local-model:
     needs: validate-ref
-    name: local models (document windows under their tokenizers, no cache directory)
+    name: local models (document windows under their tokenizers, no cache directory, one reranker batch at a time)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # The local_model cases skip where the local embedder's libraries or a local model's

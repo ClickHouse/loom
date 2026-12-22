@@ -404,7 +404,9 @@ def administered(owned, monkeypatch):
     # it or, for a mirrored source, the platform admin role, tested in
     # test_catalog_admin.py, test_source_rate_views.py and test_knowledge_sources.py: none
     # here, so `grant` counts the owner and listing state checks alone.
-    monkeypatch.setattr(app.catalog_admin, "cards_of", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        app.catalog_admin, "cards_of", AsyncMock(return_value=app.catalog_admin.Cards())
+    )
     monkeypatch.setattr(app, "_fill_retirements", AsyncMock())
     monkeypatch.setattr(app, "_fill_rate", AsyncMock())
     monkeypatch.setattr(source_access.settings, "knowledge_mirrored_sources_enabled", True)

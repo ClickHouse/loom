@@ -117,6 +117,9 @@ Verdict = Literal["pass", "fail", "unresolved", "withheld"]
 VERDICTS: Final[tuple[Verdict, ...]] = get_args(Verdict)
 # A verdict of several parts is the worst of theirs, in this order (`worst`).
 WORST_FIRST: Final[tuple[Verdict, ...]] = ("withheld", "fail", "unresolved", "pass")
+# The exit code of a run by its gating comparison's verdict. 3 and not 1 for a gate with
+# no verdict: a caller tells "the comparison failed" from "the run could not say".
+GATE_EXIT: Final[dict[Verdict, int]] = {"pass": 0, "fail": 1, "unresolved": 3, "withheld": 3}
 # No gate runs under a judge whose measured Youden J is below this.
 JUDGE_J_FLOOR: Final = 0.6
 # n · margin² · J² for a paired binary non-inferiority test at a discordance
@@ -1119,6 +1122,7 @@ __all__ = [
     "DEFAULT_BAND_PP",
     "DEFAULT_FAILURE_LIMIT",
     "FEW_CLUSTERS",
+    "GATE_EXIT",
     "GATE_REPEATS",
     "GateResult",
     "JUDGE_J_FLOOR",
