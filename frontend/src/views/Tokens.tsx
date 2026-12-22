@@ -664,8 +664,8 @@ function TokenForm({
   );
 
   // Three groups: namespaces, collections and repositories. A collection is offered only
-  // where you hold a grant on it yourself, the one the mint accepts (not one you read
-  // through a parent, a group or everyone).
+  // where you hold a grant on it yourself (your `namespace.list_mine` rows), not one you
+  // read through a parent, a group or everyone.
   const eligibleNs = useMemo(
     () =>
       (mine ?? []).filter(

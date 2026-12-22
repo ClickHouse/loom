@@ -148,8 +148,10 @@ configuration. Another person's registration or a shared ingestion credential is
 never used for this leg.
 
 The optional `live` section contains hits marked `live=true`, with their provider,
-identifier, title and URL, at most `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_HITS`. Results are
-returned to the caller and never ingested or stored. Every registration searched, at
+identifier, title and URL, and the connected source each came from (`source`: its
+namespace and name), at most `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_HITS`. Results are returned to
+the caller and never ingested; only a reply cut to its budget stores the live hits it left
+out, as a short-lived live handle ([paging](#paging)). Every registration searched, at
 most `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_SOURCES`, runs at once as its own leg under one
 deadline (`LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S`); `live_deadline_ms` asks for a
 different one, clamped to `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_MAX_S` and reported in
@@ -403,6 +405,14 @@ An answer names the call that reads more in a `next`, which a client makes as it
   again under the caller's access at that time, in the order of the first answer, without running a search. A hit that
   changed or that the caller can no longer read is counted in `coverage.withheld.changed_since_page`
   ([parked continuation](../reference/read-envelope.md#parked-continuation)).
+- `cut.next_live`: the cut left out hits of the `live` section, which are served after every other section. They are
+  never parked: one live handle holds them, each under the namespace of its source, and `cut.next_live` is the
+  `live.query` call that pages it (`loom_query` on a `context` connection, through `loom_op` where that routes it). Live
+  hits continue through `cut.next_live` until the handle expires (`LOOM_LIVE_HANDLE_TTL_S`, 900 seconds by default), and
+  only the caller who made the cut reads it. A cut whose handle is not stored, past the org's handle bytes
+  (`LOOM_LIVE_HANDLE_MAX_BYTES_PER_ORG`), while the fleet is still upgrading, when the write fails, or when no hit's
+  source names a namespace the handle can file it under, keeps its counts with no `cut.next_live`, and its `degraded`
+  says so (`<op>: live_handle_unstored`) ([live queries](live-queries.md#handles-from-a-search)).
 - `memory.cut.next`: `memory.search` ranked more hits than the memory section served. Its page continues the home
   search alone (`sections: ["memory"]`) and counts its matches only.
 - `knowledge.cut.next`: a search [ordered by date](#an-empty-query-and-the-order-by-date) found more documents than

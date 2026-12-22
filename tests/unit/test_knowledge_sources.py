@@ -2083,12 +2083,16 @@ def test_check_refuses_a_worker_source_before_authorization(fake, monkeypatch):
 
 
 def test_the_call_ledger_keeps_no_credential() -> None:
-    # Only allow-listed argument names reach loom.agent_events (MCP and HTTP alike).
+    # Only allow-listed argument names reach loom.agent_events (MCP and HTTP alike), and
+    # the map is built through the op's input model: its digest covers no credential.
     from server.observability.event_args import IDENTIFIER_KEYS, TEXT_KEYS, project_args
 
     assert "credential" not in IDENTIFIER_KEYS | TEXT_KEYS
-    args = project_args(_add().model_dump())
+    body = _add().model_dump()
+    args = project_args(body, KnowledgeSourceAddInput)
     assert "credential" not in args and SECRET not in json.dumps(args)
+    assert "_sha256" in args
+    assert args == project_args({**body, "credential": "another"}, KnowledgeSourceAddInput)
 
 
 def test_rotate_refuses_a_source_removed_and_added_again_during_its_probe(

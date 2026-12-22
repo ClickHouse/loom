@@ -14397,6 +14397,188 @@ def test_a_narrowed_bot_reads_nothing_of_namespace_a(control_plane_url: str, see
             assert r.json()["detail"]["code"] == gone.json()["detail"]["code"], name
 
 
+def test_delegated_reach_through_a_group_ends_when_its_creator_leaves_the_group(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """End user `b` reads collection K only through group `g`. A token `b` makes for K,
+    through the mint every child token takes (`delegation.delegate`), is held to what `b`
+    reads: holding its own viewer grant on K, as a token reads a collection, it reads K's
+    canary. End user `c`, outside `g`, makes none for K and reads nothing of it. Once `b`
+    leaves `g`, the token's read of K answers as for a collection that does not exist."""
+    from fastapi import HTTPException
+
+    from server.auth import delegation
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+    from tests import end_user_issuer
+
+    if not end_user_issuer.configured():
+        pytest.skip("no test end-user issuer: run `python -m tests.end_user_issuer <dir>`")
+    org, tag = unique_org("leak-delegated-group"), uuid.uuid4().hex[:6]
+    k, gone, group = f"col-dg-{tag}", f"col-dg-{tag}-gone", f"g{tag}"
+    held_by, nonce, uri = f"sa:dg-{tag}", _canary(), f"doc/{tag}"
+    idp = mint_test_token(org=org, namespaces=["*"], roles=["org_admin"], subject="leak-idp")
+    scim = {"Authorization": f"Bearer {idp}"}
+
+    def owner(op: str, body: dict[str, Any]) -> None:
+        r = _post_as(control_plane_url, org, "owner", op, {"org": org, **body})
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        if op in ACL_OPS:
+            acl_change_adopted()
+
+    owner("collection.create", {"namespace": k})
+    made = httpx.post(
+        f"{control_plane_url}/scim/v2/Groups",
+        json={"externalId": group, "members": [{"value": "b"}]},
+        headers=scim,
+        timeout=30.0,
+    )
+    assert made.status_code == 201, made.text[:300]
+    acl_change_adopted()
+    for subject in (f"group:{group}", held_by):
+        owner("grants.create", {"namespace": k, "subject": subject, "role": "viewer"})
+    content = f"{nonce} quarterly renewal plan"
+    owner("knowledge.upsert", {"namespace": k, "source_uri": uri, "content": content})
+
+    def made_by(user: str) -> str:
+        """The token end user `user` makes for K, signed for `held_by`."""
+        parent = AuthInfo(
+            subject=f"user:{user}",
+            org=org,
+            namespaces=(),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+            impersonated_by=end_user_issuer.ISSUER,
+            read_scope="own_user",
+            read_user_id=user,
+            token_id=f"eu-{uuid.uuid4().hex}",
+            issued_at=int(time.time()),
+        )
+        child = _in_process.run(
+            lambda: delegation.delegate(
+                parent,
+                org=org,
+                requested={k: "viewer"},
+                scoped=True,
+                ttl_seconds=600,
+                is_service_account=True,
+            )
+        )
+        return child.mint(held_by)
+
+    def get(token: str, namespace: str) -> httpx.Response:
+        body = {"org": org, "namespace": namespace, "source_uri": uri}
+        return past_rate_limit_sync(lambda: _post(control_plane_url, token, "knowledge.get", body))
+
+    token = made_by("b")
+    read = get(token, k)
+    assert read.status_code == 200 and nonce in read.text, read.text[:300]
+
+    with pytest.raises(HTTPException) as refused:
+        made_by("c")
+    assert refused.value.status_code == 403
+    assert nonce not in json.dumps(refused.value.detail)
+    # The search asks with the canary's words, not its nonce, which an echo would repeat.
+    for op, extra in (
+        ("knowledge.get", {"source_uri": uri}),
+        ("knowledge.search", {"query": "quarterly renewal plan"}),
+    ):
+        r = _post_as(control_plane_url, org, "c", op, {"org": org, "namespace": k, **extra})
+        assert r.status_code in (200, 403) and nonce not in r.text, f"c {op}: {r.text[:300]}"
+
+    left = httpx.patch(
+        f"{control_plane_url}/scim/v2/Groups/{group}",
+        json={"Operations": [{"op": "remove", "path": 'members[value eq "b"]'}]},
+        headers=scim,
+        timeout=30.0,
+    )
+    assert left.status_code == 200, left.text[:300]
+    acl_change_adopted()
+    after, missing = get(token, k), get(token, gone)
+    assert nonce not in after.text
+    assert after.status_code == missing.status_code != 200, (after.text[:300], missing.text[:300])
+    assert after.json()["detail"]["code"] == missing.json()["detail"]["code"]
+
+
+def test_delegated_reach_of_a_public_grant_stops_at_its_collection(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Collection P, whose one grant is the public principal's at viewer, and P's child
+    collection each hold a canary. Person B, who holds no grant on either, makes a personal
+    token for P: it reads P's canary and writes nothing there. B makes none for P's child,
+    nor one that writes P, and no read with B's tokens returns the child's canary."""
+    from server.core import grant_cache
+    from server.core.ch import get_client
+
+    org, tag = unique_org("leak-delegated-public"), uuid.uuid4().hex[:6]
+    top, below = f"col-pub-{tag}", f"col-pub-{tag}-c"
+    maker, person, uri = f"maker-{tag}@example.com", f"b-{tag}@example.com", f"doc/{tag}"
+    nonces = {top: _canary(), below: _canary()}
+
+    def signed_in(subject: str, **kw: Any) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=["*"],
+                roles=["writer"],
+                subject=subject,
+                is_service_account=False,
+                session_id=uuid.uuid4().hex,
+                **kw,
+            )
+        )
+
+    def call(token: str, op: str, body: dict[str, Any]) -> httpx.Response:
+        sent = {"org": org, **body}
+        return past_rate_limit_sync(lambda: _post(control_plane_url, token, op, sent))
+
+    makers = signed_in(maker)
+    for body in ({"namespace": top}, {"namespace": below, "parent": top}):
+        r = call(makers, "collection.create", body)
+        assert r.status_code == 200, r.text[:300]
+        acl_change_adopted()
+    for namespace, nonce in nonces.items():
+        doc = {"namespace": namespace, "source_uri": uri, "content": f"{nonce} harbour minutes"}
+        r = call(makers, "knowledge.upsert", doc)
+        assert r.status_code == 200, r.text[:300]
+
+    async def opened() -> None:
+        # The row a confirmed public share writes, and the watermark move that drops every
+        # process's cached grants of the org.
+        await grant_rows(get_client(), [_grant_row(org, top, "public", "viewer", by=maker)])
+        await grant_cache.changed(org)
+
+    _in_process.run(opened)
+    acl_change_adopted()
+
+    sign_in = signed_in(person, first_party=True)
+
+    def personal(namespace: str, role: str | None = None) -> httpx.Response:
+        entry = {"namespace": namespace, **({"role": role} if role else {})}
+        body = {"name": f"pub-{uuid.uuid4().hex[:6]}", "namespaces": [entry], "ttl_days": 1}
+        with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+            return c.post(
+                "/v1/me/personal_tokens.create",
+                json=body,
+                headers={"Authorization": f"Bearer {sign_in}"},
+            )
+
+    minted = personal(top)
+    assert minted.status_code == 200, minted.text[:300]
+    token = str(minted.json()["token"])
+    read = call(token, "knowledge.get", {"namespace": top, "source_uri": uri})
+    assert read.status_code == 200 and nonces[top] in read.text, read.text[:300]
+    doc = {"namespace": top, "source_uri": f"{uri}-2", "content": "an attempted write"}
+    wrote = call(token, "knowledge.upsert", doc)
+    assert wrote.status_code == 403, wrote.text[:300]
+    for refused in (personal(top, "writer"), personal(below)):
+        assert refused.status_code == 403, refused.text[:300]
+        assert nonces[below] not in refused.text
+    for reader in (sign_in, token):
+        r = call(reader, "knowledge.get", {"namespace": below, "source_uri": uri})
+        assert nonces[below] not in r.text, r.text[:300]
+
+
 async def test_a_strict_bot_is_served_no_mirrored_copy_for_the_person(
     control_plane_url: str, mint_test_token: Any
 ) -> None:

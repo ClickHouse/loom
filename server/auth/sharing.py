@@ -8,8 +8,8 @@ ancestors decides, but the public principal's: its grant opens only the collecti
 it names, at most to read; nothing else does. A token's
 namespace claim or an org admin role reaches no collection, and a scoped or
 delegated token reaches one no further than its own claim (and its creator's
-role) there. A child only adds to what its parents grant: to narrow, it is
-detached.
+role, read as the creator's own requests read it) there. A child only adds to
+what its parents grant: to narrow, it is detached.
 
 A personal collection belongs to the one end user its name is derived from;
 it takes no grant and sits in no tree. A `col-` name that is in no tree (deleted,
@@ -202,10 +202,16 @@ async def _load_groups(org: str) -> dict[str, list[str]]:
     return out
 
 
+async def _held_by(org: str, subject: str) -> list[str]:
+    """Every grant subject `subject` holds with no token: its own, its groups', `everyone`
+    and `public`."""
+    return [subject, *await groups_of(org, subject), EVERYONE, PUBLIC]
+
+
 async def principals(auth: AuthorizationClaims, org: str) -> list[str]:
-    """Every grant subject this request holds: its own, its groups', its
-    agent's, `everyone` and `public` (the caller checked it may act in `org`)."""
-    out = [auth.subject, *await groups_of(org, auth.subject), EVERYONE, PUBLIC]
+    """Every grant subject this request holds: those its subject holds (`_held_by`) and
+    its agent (the caller checked it may act in `org`)."""
+    out = await _held_by(org, auth.subject)
     if auth.agent_principal:
         out.append(auth.agent_principal)
     return out
@@ -312,9 +318,7 @@ async def granted_role(org: str, subject: str, namespace: str) -> Role | None:
     collections = await tree(org)
     if namespace not in collections.parent:
         return None
-    maps, public = await _subject_maps(
-        org, [subject, *await groups_of(org, subject), EVERYONE, PUBLIC]
-    )
+    maps, public = await _subject_maps(org, await _held_by(org, subject))
     return _best(maps, collections.lineage(namespace), public)
 
 
@@ -342,9 +346,9 @@ async def roles(
         return out
     collections = await tree(org)
     maps, public = await _subject_maps(org, await principals(auth, org))
-    # Every creator holds the public principal as every caller does.
+    # A child reaches no further than its creator does through grants (`granted_role`).
     creator, creator_public = (
-        await _subject_maps(org, [auth.creator, PUBLIC]) if auth.creator else ([], [])
+        await _subject_maps(org, await _held_by(org, auth.creator)) if auth.creator else ([], [])
     )
     for ns in shared:
         if ns not in collections.parent:

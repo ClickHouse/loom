@@ -38,7 +38,8 @@ def test_identifiers_are_kept_verbatim_and_identity_is_not_duplicated():
             "memory_type": "preference",
             "top_k": 5,
             "pinned": True,
-        }
+        },
+        None,
     )
     assert out["memory_key"] == "prefs.editor"
     assert out["memory_type"] == "preference"
@@ -53,15 +54,15 @@ def test_the_position_a_continued_call_reads_from_is_kept():
     position it names, its `reply_offset` and `reply_item_offset`, which a count of a
     read's calls skips; the digest it is sent with is not kept."""
     sent = {"source_uri": "doc://a", "reply_offset": 0, "reply_item_offset": 7}
-    out = project_args({**sent, "reply_set": "a" * 32})
+    out = project_args({**sent, "reply_set": "a" * 32}, None)
     assert (out["reply_offset"], out["reply_item_offset"]) == ("0", "7")
     assert "reply_set" not in out
-    assert "reply_offset" not in project_args({"source_uri": "doc://a"})
+    assert "reply_offset" not in project_args({"source_uri": "doc://a"}, None)
 
 
 def test_free_text_is_digested_never_stored():
     value = "The user prefers vim keybindings and dark mode."
-    out = project_args({"memory_key": "k", "value": value, "query": "vim"})
+    out = project_args({"memory_key": "k", "value": value, "query": "vim"}, None)
     assert out["value"] == f"sha256:{_sha16(value)}/{len(value)}"
     assert out["query"] == f"sha256:{_sha16('vim')}/3"
     joined = json.dumps(out)
@@ -70,12 +71,12 @@ def test_free_text_is_digested_never_stored():
 
 
 def test_same_arguments_same_digest_regardless_of_key_order():
-    a = project_args({"memory_key": "k", "value": "v", "org": "o"})
-    b = project_args({"org": "o", "value": "v", "memory_key": "k"})
+    a = project_args({"memory_key": "k", "value": "v", "org": "o"}, None)
+    b = project_args({"org": "o", "value": "v", "memory_key": "k"}, None)
     assert a == b
     assert a["_sha256"] == b["_sha256"]
     # identity fields do not participate in the whole-call digest
-    c = project_args({"memory_key": "k", "value": "v", "org": "other"})
+    c = project_args({"memory_key": "k", "value": "v", "org": "other"}, None)
     assert c["_sha256"] == a["_sha256"]
 
 
@@ -86,13 +87,14 @@ def test_unknown_keys_and_nested_structures_are_dropped():
             "metadata": {"a": 1},
             "some_future_field": "x",
             "namespace_scope": {"mode": "all"},
-        }
+        },
+        None,
     )
     assert set(out) == {"_sha256", "memory_key"}
 
 
 def test_lists_of_scalars_join_and_truncate():
-    out = project_args({"tags": ["a", "b", "c"], "memory_ids": list(range(25))})
+    out = project_args({"tags": ["a", "b", "c"], "memory_ids": list(range(25))}, None)
     assert out["tags"] == "a,b,c"
     assert out["memory_ids"].endswith(",+5")
     assert out["memory_ids"].startswith("0,1,2,")
@@ -100,7 +102,7 @@ def test_lists_of_scalars_join_and_truncate():
 
 def test_long_identifier_is_clipped_and_digest_carries_text_length():
     long_key = "k" * 1000
-    out = project_args({"memory_key": long_key, "content": long_key})
+    out = project_args({"memory_key": long_key, "content": long_key}, None)
     assert len(out["memory_key"]) == 200
     assert out["memory_key"].endswith("…")
     assert out["content"].endswith("/1000")
@@ -109,7 +111,7 @@ def test_long_identifier_is_clipped_and_digest_carries_text_length():
 def test_dates_render_iso_and_messages_digest_as_json():
     when = datetime(2026, 9, 11, 20, 0, tzinfo=UTC)
     msgs = [{"role": "user", "content": "secret plans"}]
-    out = project_args({"valid_at": when, "messages": msgs})
+    out = project_args({"valid_at": when, "messages": msgs}, None)
     assert out["valid_at"] == when.isoformat()
     canon = json.dumps(msgs, sort_keys=True, separators=(",", ":"))
     assert out["messages"] == f"sha256:{_sha16(canon)}/{len(canon)}"
@@ -119,21 +121,23 @@ def test_dates_render_iso_and_messages_digest_as_json():
 def test_a_capture_held_for_review_is_projected():
     """Fails when the ledger cannot tell a capture held for its writer's review from one
     served at once: the share of held captures is read from `args['proposed']`."""
-    held = project_args({"session_id": "s1", "proposed": True, "messages": [{"content": "x"}]})
-    served = project_args({"session_id": "s1", "proposed": False})
+    held = project_args(
+        {"session_id": "s1", "proposed": True, "messages": [{"content": "x"}]}, None
+    )
+    served = project_args({"session_id": "s1", "proposed": False}, None)
     assert (held["proposed"], served["proposed"]) == ("true", "false")
 
 
 def test_garbage_input_never_raises():
-    assert project_args(None) == {}
-    assert project_args("not a dict") == {}
-    assert project_args({}) == {}
+    assert project_args(None, None) == {}
+    assert project_args("not a dict", None) == {}
+    assert project_args({}, None) == {}
 
     class Weird:
         def __str__(self):
             raise RuntimeError("boom")
 
-    out = project_args({"memory_key": Weird(), "value": Weird()})
+    out = project_args({"memory_key": Weird(), "value": Weird()}, None)
     assert isinstance(out, dict)
 
 
@@ -147,18 +151,19 @@ def test_a_source_filter_is_stored_as_its_count_and_the_order_verbatim():
             "kinds": ["web"],
             "order": "recent",
             "date": "created",
-        }
+        },
+        None,
     )
     assert (out["sources"], out["kinds"]) == ("2", "1")
     assert (out["order"], out["date"]) == ("recent", "created")
     assert "team-wiki" not in json.dumps(out)
-    assert "sources" not in project_args({"sources": "team-wiki"})
+    assert "sources" not in project_args({"sources": "team-wiki"}, None)
 
 
 def test_the_namespaces_a_search_names_are_stored_as_their_count():
     """Fails when a namespace a search named reaches the ledger: the caller may not read
     it, and a row that named it would tell that it was asked for."""
-    out = project_args({"query": "deploy", "namespaces": ["team", "acme-private"]})
+    out = project_args({"query": "deploy", "namespaces": ["team", "acme-private"]}, None)
     assert out["namespaces"] == "2"
     assert "acme-private" not in json.dumps(out)
 
@@ -167,7 +172,7 @@ def test_refs_to_exclude_are_stored_as_their_count_and_the_fold_switches_verbati
     """Fails when a memory key a search leaves out reaches the ledger, or whether copies
     fold is not recorded."""
     sent = {"exclude": ["prefs/editor", "doc:x"], "dedupe": False, "collapse_documents": True}
-    out = project_args({"query": "deploy", **sent})
+    out = project_args({"query": "deploy", **sent}, None)
     assert (out["exclude"], out["dedupe"], out["collapse_documents"]) == ("2", "false", "true")
     assert "prefs/editor" not in json.dumps(out)
 
@@ -175,7 +180,7 @@ def test_refs_to_exclude_are_stored_as_their_count_and_the_fold_switches_verbati
 def test_the_ranking_preferences_and_the_rewrite_switch_are_stored_as_sent():
     """Fails when a search's preferences or its rewrite switch, closed enums, are not
     recorded verbatim."""
-    out = project_args({"query": "deploy", "prefer": ["recent", "current"], "rewrite": "on"})
+    out = project_args({"query": "deploy", "prefer": ["recent", "current"], "rewrite": "on"}, None)
     assert (out["prefer"], out["rewrite"]) == ("recent,current", "on")
 
 
@@ -217,7 +222,7 @@ def test_the_knowledge_leg_s_reranker_reaches_the_ledger():
 def test_bounded_entry_count():
     raw = {k: "x" for k in sorted(IDENTIFIER_KEYS)}
     raw.update({k: "y" for k in sorted(TEXT_KEYS)})
-    out = project_args(raw)
+    out = project_args(raw, None)
     assert len(out) <= 32
 
 
@@ -463,7 +468,8 @@ def test_instructions_plan_offer_args_kept() -> None:
             "repo": "https://u:t@github.com/o/r.git",
             "target_path": "AGENTS.md",
             "limit": 10,
-        }
+        },
+        None,
     )
     assert out["count_only"] == "true"
     assert out["offer_shown_at"] == "1765500000"
@@ -472,7 +478,7 @@ def test_instructions_plan_offer_args_kept() -> None:
 
 def test_a_citation_checks_quotes_are_digested_never_stored() -> None:
     raw = _citation_check_args()
-    row = project_args(raw)
+    row = project_args(raw, None)
     payload = json.dumps(raw["citations"], sort_keys=True, separators=(",", ":"))
     assert row["citations"] == f"sha256:{_sha16(payload)}/{len(payload)}"
     assert "pinned" not in json.dumps(row)
@@ -488,14 +494,14 @@ def test_a_restricted_namespace_drops_the_citations_before_the_digest() -> None:
     nc._cache["acme"] = (1e12, frozenset({"kb"}))
     try:
         rows = [
-            project_args(redact_args(_citation_check_args(quote), "acme", "kb"))
+            project_args(redact_args(_citation_check_args(quote), "acme", "kb"), None)
             for quote in ("keeps every pinned row", "another quote entirely")
         ]
     finally:
         nc.reset()
     assert all("citations" not in row for row in rows)
     assert rows[0]["_sha256"] == rows[1]["_sha256"]
-    assert rows[0]["_sha256"] != project_args(_citation_check_args())["_sha256"]
+    assert rows[0]["_sha256"] != project_args(_citation_check_args(), None)["_sha256"]
 
 
 # --- the size of a context pack on its event row ---------------------------------------
@@ -600,7 +606,7 @@ def test_write_guard_is_projected() -> None:
     from server.knowledge.domain.write_outcome import DocumentCurrent
     from server.observability.event_args import project_result
 
-    args = project_args({"source_uri": "docs/a.md", "expected_revision": 6, "content": "x"})
+    args = project_args({"source_uri": "docs/a.md", "expected_revision": 6, "content": "x"}, None)
     assert (args["source_uri"], args["expected_revision"]) == ("docs/a.md", "6")
     current = DocumentCurrent(revision=7, content_sha256="s", actor="human:dana", written_at=None)
     answer = KnowledgeUpsertOutput(

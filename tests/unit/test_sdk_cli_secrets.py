@@ -383,7 +383,8 @@ def test_the_body_sent_is_the_ops_input_and_the_call_ledger_keeps_no_credential(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The server's call ledger (`loom.agent_events.args`) keeps the allow-listed
-    projection of the body a call sent: of the body these commands send, no credential."""
+    projection of the body a call sent, built through the op's input model: of the body
+    these commands send, no credential in an entry or under the digest."""
     server = wired(_server(_row(), _row()))
     monkeypatch.setenv("LIVE_PW", CANARY)
     assert _live(capsys, "add", "host=ch.example.com", "--credential-env", "LIVE_PW")[0] == 0
@@ -391,4 +392,7 @@ def test_the_body_sent_is_the_ops_input_and_the_call_ledger_keeps_no_credential(
     for op, model in ((ADD, LiveSourceAddInput), (ROTATE, LiveSourceRotateInput)):
         [body] = server.sent(op)
         assert model.model_validate(body).credential == CANARY
-        assert CANARY not in json.dumps(project_args(body))
+        args = project_args(body, model)
+        assert CANARY not in json.dumps(args) and "_sha256" in args
+        assert body["credential"] == CANARY
+        assert args == project_args({**body, "credential": "another"}, model)
