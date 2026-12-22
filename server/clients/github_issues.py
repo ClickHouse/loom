@@ -291,17 +291,18 @@ def _installed(raw: Any) -> InstalledRepo | None:
 
 
 async def installed_repositories(
-    inst: Installation, wanted: Collection[str] | None = None
+    inst: Installation, wanted: Collection[str] | None = None, *, pages: int = MAX_REPOSITORY_PAGES
 ) -> tuple[list[InstalledRepo], bool]:
-    """The repositories the installation can read, and whether that list is complete: every
-    page answered. With `wanted` (lower-cased `owner/name`), it stops once it named each
-    of them, or once more of its pages are left than names it has not reached, since a
-    `repository` lookup of each of those costs fewer requests. A rate limit and a refused
-    token raise; any other failure ends the list incomplete."""
+    """The repositories the installation can read, from at most `pages` of its pages, and
+    whether that list is complete: every page answered. With `wanted` (lower-cased
+    `owner/name`), it stops once it named each of them, or once more of its pages are left
+    than names it has not reached, since a `repository` lookup of each of those costs fewer
+    requests. A rate limit and a refused token raise; any other failure ends the list
+    incomplete."""
     found: list[InstalledRepo] = []
     missing = set(wanted) if wanted is not None else None
     url = f"{API}/installation/repositories?per_page={REPOSITORY_PAGE}"
-    for read in range(1, MAX_REPOSITORY_PAGES + 1):
+    for read in range(1, pages + 1):
         try:
             data, headers = await _send("GET", url, inst.token, "rest", "github repositories")
             if not isinstance(data, dict) or not isinstance(data.get("repositories"), list):

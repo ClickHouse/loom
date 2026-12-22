@@ -219,13 +219,12 @@ def _comment(node: Mapping[str, Any]) -> IssueComment:
 
 
 def ignore_lists(record: IssueRecord, item: Mapping[str, Any]) -> IgnoreLists:
-    """The repository item's ignore lists in the record's own spellings of the labels and
-    logins they name: the lists hold them lower-cased, and the composer matches whole and
-    in case."""
-    labels, issue_authors, commenters = (set(item.get(k) or ()) for k in IGNORE_LISTS)
+    """The composer's ignore lists for an issue `ignored` let through: the item's ignored
+    commenters, in the record's own spellings of their logins (the item holds them
+    lower-cased, and the composer matches whole and in case). Its labels and author were
+    checked before its comments were read, so the composer never drops the issue."""
+    commenters = set(item.get("ignore_comment_authors") or ())
     return IgnoreLists(
-        labels=frozenset(n for n in record.labels if n.lower() in labels),
-        issue_authors=frozenset({record.author} if record.author.lower() in issue_authors else ()),
         comment_authors=frozenset(
             c.author for c in record.comments if c.author.lower() in commenters
         ),

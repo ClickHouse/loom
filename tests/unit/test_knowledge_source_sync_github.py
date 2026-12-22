@@ -393,7 +393,8 @@ def test_an_issue_that_waits_holds_the_stamp_below_it_over_every_later_page(
     assert set(_upserted(world)) == {f"github://acme/api/issues/{n}" for n in (2, 3, 4)}
     state = _repositories(world)[API]
     assert state["stamp"] == "2026-01-01T00:09:00.000Z"  # at(10) less a minute
-    assert "listed_at" not in state and state.get("status") != "ok"
+    # Read, though its listing did not reach its end.
+    assert "listed_at" not in state and state["status"] == "ok"
     hub.requests.clear()
     world.upserts.clear()
     _sync()
@@ -401,6 +402,39 @@ def test_an_issue_that_waits_holds_the_stamp_below_it_over_every_later_page(
     assert list(_upserted(world)) == ["github://acme/api/issues/1"]
     state = _repositories(world)[API]
     assert state["status"] == "ok" and state["stamp"] == "2026-01-01T00:13:00.000Z"
+
+
+@pytest.mark.parametrize(
+    ("answer", "failed"),
+    [
+        (httpx.Response(503), ("no_access", "http_503")),
+        (
+            httpx.Response(403, headers={"x-ratelimit-remaining": "0", "retry-after": "120"}),
+            ("rate_limited", ""),
+        ),
+    ],
+)
+def test_a_repository_read_again_is_ok_while_one_of_its_issues_waits(
+    world: _World,
+    hub: FakeGitHub,
+    upstream_budgets: FakeBudgets,
+    answer: httpx.Response,
+    failed: tuple[str, str],
+) -> None:
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    hub.issue(API, 1, updated=10)
+    hub.comment(API, 1, body="Seen again.")
+    hub.queue(f"/repos/{API}/issues", answer)
+    _sync()
+    state = _repositories(world)[API]
+    assert (state["status"], state.get("status_reason", "")) == failed
+    upstream_budgets.advance(600)  # past the rate limit's pause
+    # The next turn reads it, though the issue's comments cannot be read yet.
+    hub.queue("/graphql", httpx.Response(502))
+    _sync()
+    state = _repositories(world)[API]
+    assert (state["status"], state["status_reason"], state["reset_at"]) == ("ok", "", "")
+    assert "listed_at" not in state and world.upserts == []
 
 
 def test_a_full_sync_request_lists_every_issue_once(world: _World, hub: FakeGitHub) -> None:
@@ -629,13 +663,15 @@ def test_a_page_past_the_byte_bound_is_asked_again_in_smaller_pages(
 
     world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
     for n in range(1, 31):
-        hub.issue(API, n, updated=n, body=f"Report {n}. " + "x" * 1000)
-    # 30 issues and 25 pass the bound, 5 do not.
-    monkeypatch.setattr(github_issues, "PAGE_MAX_BYTES", 20_000)
+        hub.issue(API, n, updated=n, body=f"Report {n}. " + "x" * 3000 if n <= 3 else "")
+    # Pages of the 30 issues and of the first 25 pass the bound, the first 5 do not, and
+    # neither do the 26 from the fifth on.
+    monkeypatch.setattr(github_issues, "PAGE_MAX_BYTES", 12_000)
     _sync()
     assert len(world.upserts) == 30
     sizes = [r.url.params["per_page"] for r in hub.requests if r.url.path.endswith("/issues")]
-    assert sizes[:3] == ["100", "25", "5"] and set(sizes[2:]) == {"5"}
+    # The page after the small one is asked whole again.
+    assert sizes == ["100", "25", "5", "100"]
     assert _repositories(world)[API]["status"] == "ok"
     # Past the smallest page, the repository is `no_access` and keeps its stamp.
     stamp = _repositories(world)[API]["stamp"]

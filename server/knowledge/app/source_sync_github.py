@@ -31,8 +31,9 @@ A repository the installation lists, or one GitHub answers the token for (a list
 stopped early can miss one), is read, unless it is private and no person attested that
 the namespace's readers are its audience. A rate limit and a refused credential end the
 turn; a repository the turn cannot read, or whose listing fails, is `no_access` with the
-reason in its state, fails the turn and keeps its stamp, and the others are read. A page
-past the client's byte bound is asked again in smaller pages first.
+reason in its state, fails the turn and keeps its stamp, and the others are read; one the
+turn reads is `ok` again. A page past the client's byte bound is asked again in smaller
+pages first, and the page after it in a full one.
 """
 
 from __future__ import annotations
@@ -241,7 +242,7 @@ async def _repository(
     ended = await _listing(src, inst, repo, stored, run, result, "stamp", started)
     if not ended:
         return ended is not None
-    state.update(status="ok", status_reason="", reset_at="", listed_at=started.isoformat())
+    state["listed_at"] = started.isoformat()
     if first := state.pop("first_listing_at", ""):
         _listed_whole(state, first)
         return True
@@ -312,10 +313,13 @@ async def _listing(
         # link pages by offset, and an issue changed since this page was asked moves to
         # the end of the order, so the link would pass over the issue after this page.
         # The link is followed only when this page reached no later change than the one
-        # before it, a run of changes in one second longer than a page.
+        # before it, a run of changes in one second longer than a page. A smaller page
+        # was asked for the request that passed the byte bound alone: the next one asks
+        # a full page again.
         newest_at = parse_iso_aware(page.newest)
         if newest_at is not None and (reached is None or newest_at > reached):
             since, url, reached = sync.stamp_of(newest_at - _PAGE_OVERLAP), "", newest_at
+            size = github_issues.PAGE_SIZES[0]
         else:
             url = page.next_url
 
@@ -373,11 +377,11 @@ async def _access(
     repo: _Repository,
     result: sync.TurnResult,
 ) -> bool | None:
-    """Whether the turn reads the repository: True, False (it is skipped this turn, `no_access`
-    with the reason, and the turn fails) or None (a rate limit or a refused credential ended
-    the turn). One the installation lists is read, and so is one GitHub answers the token
-    for, which a list that stopped early may have missed; a private one only once a person
-    attested it."""
+    """Whether the turn reads the repository: True (it is `ok` unless its listing fails),
+    False (it is skipped this turn, `no_access` with the reason, and the turn fails) or None
+    (a rate limit or a refused credential ended the turn). One the installation lists is
+    read, and so is one GitHub answers the token for, which a list that stopped early may
+    have missed; a private one only once a person attested it."""
     found = installed.get(repo.key)
     if found is None:
         try:
@@ -395,6 +399,8 @@ async def _access(
     # id: never one that turned private, or was made again, since.
     if found.private and found.repo_id not in github.attested_ids(src.kind_options):
         return _no_access(result, repo, "private_unattested")
+    # Read this turn: what an earlier turn's failure or rate limit said no longer holds.
+    repo.state.update(status="ok", status_reason="", reset_at="")
     return True
 
 
@@ -515,9 +521,7 @@ async def _write(
             return sync.wait(f, result, "comments_unread", sync.client_error(e))
     record = github.record_of(entry, nodes, repo.key)
     composed = compose_issue(record, github.ignore_lists(record, repo.item), store_kind="github")
-    if composed is None:
-        repo.counts["ignored_compose"] += 1
-        return "skipped"
+    assert composed is not None  # `ignore_lists` names commenters alone, which drop no issue
     unread = max(0, total - len(nodes))
     for reason, count in composed.dropped.items():
         repo.counts[f"dropped_{reason}"] += count

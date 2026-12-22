@@ -98,10 +98,6 @@ def rate_limit_answer(status: int, headers: Mapping[str, str], body: bytes) -> b
     return b"rate limit" in body[:500].lower()
 
 
-def _rate_limited(resp: Any) -> bool:
-    return rate_limit_answer(resp.status_code, resp.headers, resp.content)
-
-
 async def _get(url: str, token: str, params: dict[str, Any] | None = None) -> Any:
     """One GET's JSON body. Every failure is a `GitHubError` (a rate limit its
     `RateLimited` subclass): a timeout, a refused connection or a non-JSON
@@ -111,7 +107,7 @@ async def _get(url: str, token: str, params: dict[str, Any] | None = None) -> An
         resp = await get_client().get(url, headers=_headers(token), params=params)
     except httpx.RequestError as e:
         raise GitHubError(f"GET {url} -> {type(e).__name__}: {e}") from e
-    if _rate_limited(resp):
+    if rate_limit_answer(resp.status_code, resp.headers, resp.content):
         retry_after = resp.headers.get("Retry-After")
         if retry_after:
             raise RateLimited(f"rate limited ({resp.status_code}); retry after {retry_after}s")

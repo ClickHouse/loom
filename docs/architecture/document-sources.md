@@ -3988,12 +3988,15 @@ installation of a GitHub App that the deployment's operator creates and installs
   repository (`ignore_digest`), then lists that repository whole, so each issue is
   written again. An update that changes items asks for a plain sync, not a full one: an
   added repository is listed from its first issue, and one whose lists changed is listed
-  whole, by the turn itself. The probe checks every repository: one the installation
-  lists is read; one it does not list (a list that stopped early can miss one) is looked
-  up, and is read when GitHub answers it to the token, a private one as the
-  installation's, since the token reads no other. Any other refuses an add
-  `SOURCE_UNREACHABLE` with reason `repository_unreadable`, naming each repository in
-  `repositories`; a check answers `reachable: false`.
+  whole, by the turn itself. The probe checks every repository: it reads the
+  installation's list as a turn does, three pages at most, since each waits for the one
+  before at GitHub's documented rate, and one those pages name is read. The others are
+  looked up together, as one request's checks, so the probe answers within its bound
+  however many there are: one GitHub answers to the token is read, a private one as the
+  installation's, since the token reads no other. One GitHub refuses (a 404, or a 403
+  that is no rate limit) or answers moved refuses an add `SOURCE_UNREACHABLE` with
+  reason `repository_unreadable`, naming each such repository in `repositories`; a check
+  answers `reachable: false`.
 - **Documents.** Each issue, pull requests left out, is one `issue_thread` document at
   `github://<owner>/<repo>/issues/<number>`, titled `#<number> <title>` and linked to the
   issue's page, with its comments as turns (`kinds.issues.compose_issue`). Its
@@ -4004,9 +4007,10 @@ installation of a GitHub App that the deployment's operator creates and installs
   Comments are read only for an issue whose listing counts some, newest first in pages
   of 100, until the bodies read reach the document's byte bound or after 50 pages;
   the ones not read are counted as cut. A page of issues or comments over the client's
-  8 MiB bound is asked again in pages of 25, then 5 (`github_issues.PAGE_SIZES`): only a
-  page of 5 over it fails, the comments' issue given up as `too_large` and the
-  listing's repository `no_access` with reason `too_large`. An issue's revision is its
+  8 MiB bound is asked again in pages of 25, then 5 (`github_issues.PAGE_SIZES`), and
+  the listing's page after it in one of 100: only a page of 5 over it fails, the
+  comments' issue given up as `too_large` and the listing's repository `no_access` with
+  reason `too_large`. An issue's revision is its
   `updated_at`, so an edit that does not move it, as a comment's own edit may not,
   reaches the copy at the issue's next change.
 - **People.** Each author and commenter is a participant keyed by GitHub's numeric user
@@ -4076,7 +4080,8 @@ installation of a GitHub App that the deployment's operator creates and installs
   (`http_<status>` for GitHub's answer, `unreachable`, `too_large`, `bad_answer` for an
   answer that could not be read, or `private_unattested`): it keeps its stamp and
   copies, the others are read, and the turn fails naming it
-  (`no_access: <owner>/<name>`).
+  (`no_access: <owner>/<name>`). A later turn that reads it shows it `ok` again,
+  even while one of its issues waits.
 - **Rate limits.** Each request draws from the upstream budget by class (`rest`,
   `graphql`, `token`) before it is sent. A 403 or 429 that GitHub marks as a rate limit
   (no requests left, `retry-after`, or a message naming the limit, which

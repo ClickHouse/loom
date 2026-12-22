@@ -25,7 +25,9 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import sources as app
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.kinds import github
-from server.transport import mcp_op
+from server.operations.registry import OPERATIONS_BY_NAME
+from server.settings import settings
+from server.transport import arg_check, mcp_op
 from tests.unit.github_issues_fake import FakeGitHub, credential, pem
 from tests.unit.test_knowledge_source_slack import _World
 from tests.unit.test_knowledge_source_slack import world as world  # the fixture
@@ -153,11 +155,21 @@ def test_a_private_repository_needs_a_person_s_attestation(
     ]
     # Sent outside `kind_options`, it is no attestation.
     refused = _refusal(
-        app.handle_knowledge_source_add(
-            _add(key, API, SECRET, private_repositories_attested=True)  # type: ignore[arg-type]
-        )
+        app.handle_knowledge_source_add(_add(key, API, SECRET, private_repositories_attested=True))
     )
     assert refused["reason"] == "private_not_attested"
+
+
+def test_an_attestation_outside_kind_options_is_named_ignored_and_stores_nothing(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    sent = _add(key, private_repositories_attested=True)
+    args = sent.model_dump(exclude_unset=True) | {"private_repositories_attested": True}
+    op = OPERATIONS_BY_NAME["knowledge.source.add"]
+    assert arg_check.named_argument_error(op, args) is None
+    assert arg_check.ignored_block(op, args) == {"ignored_args": ["private_repositories_attested"]}
+    asyncio.run(app.handle_knowledge_source_add(sent))
+    assert "private_repositories_attested" not in _stored(world).kind_options
 
 
 def test_an_attestation_stores_when_and_what_it_covers(
@@ -338,6 +350,55 @@ def test_a_repository_the_installation_cannot_read_is_named(
     assert (refused["code"], refused["reason"]) == ("SOURCE_UNREACHABLE", "repository_unreadable")
     assert refused["repositories"] == ["other/hidden", "x/y"]
     assert world.store.rows == {}
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx.Response(301, headers={"location": "https://api.github.com/repositories/9"}),
+        httpx.Response(403, json={"message": "Resource not accessible by integration"}),
+    ],
+)
+def test_a_repository_github_refuses_or_names_moved_is_named_with_the_others(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any], answer: httpx.Response
+) -> None:
+    hub.queue("/repos/acme/old", answer)
+    refused = _refusal(app.handle_knowledge_source_add(_add(key, "acme/old", API, "x/y")))
+    assert (refused["code"], refused["reason"]) == ("SOURCE_UNREACHABLE", "repository_unreadable")
+    assert refused["repositories"] == ["acme/old", "x/y"]
+
+
+def test_a_lookup_github_does_not_answer_refuses_as_unreachable(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    hub.queue("/repos/acme/new", httpx.Response(503))
+    refused = _refusal(app.handle_knowledge_source_add(_add(key, "acme/new")))
+    assert refused["code"] == "SOURCE_UNREACHABLE" and "reason" not in refused
+    assert "http_503" in refused["message"] and world.store.rows == {}
+
+
+def test_a_probe_of_a_large_installation_answers_within_its_bound(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any], budget_waits: list[float]
+) -> None:
+    # 3,000 repositories come before the source's in the installation's list, and as many
+    # of the source's are outside it: read whole, or looked up one after another, at the
+    # documented rate they would take longer than the probe's bound.
+    for n in range(3000):
+        hub.repo(f"acme/repo-{n:04}")
+    inside = [f"zeta/svc-{n:02}" for n in range(20)]
+    outside = [f"other/lib-{n:02}" for n in range(20)]
+    for name in inside:
+        hub.repo(name)
+    for name in outside:
+        hub.repo(name, installed=False)
+    out = asyncio.run(app.handle_knowledge_source_add(_add(key, *inside, *outside, dry_run=True)))
+    # The pages read do not name them: each is looked up, and is no private one.
+    assert [(r.repository, r.installed) for r in out.probe.repositories] == [
+        (name, False) for name in (*inside, *outside)
+    ]
+    assert hub.paths().count("/installation/repositories") == 3
+    assert hub.paths().count("/repos/zeta/svc-00") == 1
+    assert sum(budget_waits) < float(settings.knowledge_source_probe_timeout_s)
 
 
 def test_check_answers_each_repository(

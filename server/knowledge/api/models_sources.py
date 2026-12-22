@@ -714,8 +714,9 @@ class KnowledgeSourceRepository(BaseModel):
     # A private repository's issues are read only once a person attests that the
     # namespace's readers are its intended audience.
     private: bool = False
-    # Whether it is the source's installation's: listed by it, or private, since the token
-    # reads no other private one. A public repository outside it is read too.
+    # Whether it is the source's installation's: named by the pages of the installation's
+    # list the probe read, or private, since the token reads no other private one. A public
+    # repository the list does not name is read too.
     installed: bool = False
 
 
@@ -726,9 +727,9 @@ class KnowledgeSourceRepositoryState(BaseModel):
 
     # owner/name, lower-cased.
     repository: str
-    # ok: its last listing reached its end; no_access: it could not be read (`reason`);
-    # rate_limited: GitHub limited the requests until `reset_at`; '' before a pass read
-    # it.
+    # ok: the last turn that reached it read it (an issue of it may still wait);
+    # no_access: it could not be read (`reason`); rate_limited: GitHub limited the
+    # requests until `reset_at`; '' before a pass read it.
     status: Literal["ok", "no_access", "rate_limited", ""] = ""
     # Why it is `no_access`: http_<status> for GitHub's answer, unreachable, too_large,
     # bad_answer (an answer that could not be read) or private_unattested; '' for `ok`.
