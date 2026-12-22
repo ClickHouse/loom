@@ -79,6 +79,9 @@ from server.knowledge.domain.mcp_worker_source import decode_worker_source
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.source_bindings import (
     NATIVE_ACCOUNT_BINDING,
+    SERVED_OR_MIRRORED_SLACK_ROW,
+    SERVED_ROW,
+    WIRE_KIND,
     WORKER_ACCOUNT_ROWS,
     WORKER_HISTORY,
     WORKER_RESTORE_ROWS,
@@ -1952,24 +1955,20 @@ async def sources_with_gap_above(
 
 def _served_states(*, mirrored_slack: bool = False) -> str:
     """The sync states of the org's sources shown to every reader of their namespace
-    (`domain.served`), after a statement's own `not_reserved_sql()` and scope terms. The
+    (`SERVED_ROW`), after a statement's own `not_reserved_sql()` and scope terms. The
     state of a removed source stays, so the registry's active row is joined in; a
     mirrored or worker source's is left out, and `_ACTIVE_NAMESPACE`, which each constant
     built from this appends, leaves out an inactive namespace's. With
     `mirrored_slack` also a shared Slack source whose copies sit in the namespace's
-    mirror, whose namespace row holds only codes and a waiting time, never a channel's id
-    or name. `pg_sources._served` repeats these filters for the Postgres reads: a filter
-    changed here changes there too."""
-    access = f"access = '{NAMESPACE_ACCESS}'"
-    if mirrored_slack:
-        access = f"({access} OR (access = '{MIRRORED_ACCESS}' AND source_kind = 'slack'))"
+    mirror (`SERVED_OR_MIRRORED_SLACK_ROW`), whose namespace row holds only codes and a
+    waiting time, never a channel's id or name. `pg_sources._served` repeats these
+    filters for the Postgres reads: a filter changed here changes there too."""
+    served = SERVED_OR_MIRRORED_SLACK_ROW if mirrored_slack else SERVED_ROW
     return f"""
   AND (namespace, state_key) IN (
       SELECT namespace, concat({{prefix:String}}, name)
       FROM {TABLE} FINAL
-      WHERE org = {{org:String}} AND active
-        AND {access} AND credential_mode = 'shared'
-        AND NOT {WORKER_HISTORY}
+      WHERE org = {{org:String}} AND active AND {served}
   )"""
 
 
@@ -2103,18 +2102,47 @@ class OrgScope(pg.Scope, Protocol):
     def params(self) -> Mapping[str, Any]: ...
 
 
-# An org's active sources past a (namespace, name) key, in that order, in the namespaces
-# `scope` admits, but for an inactive namespace's: the sorting key's prefix
-# `(org, namespace, name)`, so a page costs one range read whatever the org's size.
-def _org_page_sql(scope: str) -> str:
+# An org's active sources but for a mirror's and an inactive namespace's: what a page and
+# its totals read, before the caller's scope terms, on the sorting key's prefix `(org,
+# namespace, name)`. `pg_sources._ORG_ROWS` holds the same filters.
+_ORG_SOURCES = f"""org = {{org:String}} AND active
+  AND {not_reserved_sql()}{_ACTIVE_NAMESPACE}"""
+
+
+# Those sources in the namespaces `scope` admits past a (namespace, name) key, in that
+# order, of the kinds bound as `kinds` when `kinds` is set, so a page costs one range read
+# whatever the org's size.
+def _org_page_sql(scope: str, *, kinds: bool) -> str:
+    kind = f"\n  AND {WIRE_KIND} IN {{kinds:Array(String)}}" if kinds else ""
     return f"""
 SELECT {_COLUMNS}
 FROM {TABLE} FINAL
-WHERE org = {{org:String}} AND active
-  AND {not_reserved_sql()}{scope}{_ACTIVE_NAMESPACE}
-  AND (namespace, name) > ({{after_ns:String}}, {{after_name:String}})
+WHERE {_ORG_SOURCES}{scope}
+  AND (namespace, name) > ({{after_ns:String}}, {{after_name:String}}){kind}
 ORDER BY namespace, name
 LIMIT {{limit:UInt32}}
+"""
+
+
+# How many of those sources `scope` admits, and how many of them are shown to every reader
+# of their namespace and ended their last turn failing (`_failing_sources_sql`'s rule), in
+# one read of the registry: the failing sync states are a set.
+def _org_totals_sql(scope: str) -> str:
+    return f"""
+SELECT
+    count() AS sources,
+    countIf(
+        {SERVED_ROW}
+        AND (namespace, concat({{prefix:String}}, name)) IN (
+            SELECT namespace, state_key
+            FROM {STATE_TABLE} FINAL
+            WHERE org = {{org:String}}
+              AND startsWith(state_key, {{prefix:String}})
+              AND JSONExtractString(detail, 'status') NOT IN {{passed:Array(String)}}
+        )
+    ) AS failing
+FROM {TABLE} FINAL
+WHERE {_ORG_SOURCES}{scope}
 """
 
 
@@ -2124,26 +2152,60 @@ async def org_sources_page(
     after: tuple[str, str],
     *,
     limit: int,
+    kinds: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[KnowledgeSource]:
     """A page of the org's active sources in the namespaces `scope` admits (a
     `resolve_org_scope` filter on `namespace`), `limit` at most, ordered by (namespace,
-    name) after `after`; ("", "") starts at the first. Every mirror is out of every scope;
+    name) after `after`; ("", "") starts at the first. With `kinds`, only sources whose
+    listed kind (`domain.wire_kind`) is one of them. Every mirror is out of every scope;
     an inactive namespace's sources are left out."""
     if pg.enabled():
-        rows = await pg_sources.org_page(org, scope, after, limit=limit)
+        rows = await pg_sources.org_page(org, scope, after, limit=limit, kinds=kinds)
         return [_source(r) for r in rows]
     found = await (ch or _default_client()).query_all(
-        _org_page_sql(scope.where),
+        _org_page_sql(scope.where, kinds=bool(kinds)),
         params={
             **scope.params,
             "org": org,
             "after_ns": after[0],
             "after_name": after[1],
             "limit": limit,
+            **({"kinds": list(kinds)} if kinds else {}),
         },
     )
     return [_source(r) for r in found]
+
+
+class OrgTotals(NamedTuple):
+    # The org's active sources in the scope, on every page together.
+    sources: int
+    # Of those shown to every reader of their namespace, the ones whose last turn failed.
+    failing: int
+
+
+async def org_sources_totals(
+    org: str, scope: OrgScope, *, ch: _CHClient | None = None
+) -> OrgTotals:
+    """The totals of every page `org_sources_page` lists under `scope`, whatever their
+    kinds: the sources, and those `failing_sources` counts among them. In Postgres mode one
+    statement joins the registry to the sync heads, the scope's terms on the registry."""
+    if pg.enabled():
+        await pg_cursors.require_done(SYNC_STATE_COPY)
+        return OrgTotals(
+            *await pg_sources.org_totals(org, SYNC_STATE_CONSUMER, scope, passed=PASSED_STATUSES)
+        )
+    rows = await (ch or _default_client()).query_all(
+        _org_totals_sql(scope.where),
+        params={
+            **scope.params,
+            "org": org,
+            "prefix": STATE_KEY_PREFIX,
+            "passed": list(PASSED_STATUSES),
+        },
+    )
+    row = rows[0] if rows else {}
+    return OrgTotals(int(row.get("sources") or 0), int(row.get("failing") or 0))
 
 
 async def notice_waiting_sources(

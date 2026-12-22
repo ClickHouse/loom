@@ -127,6 +127,10 @@ CALLS: dict[str, Call] = {
         ORG, sample=3, scope="", scope_params={}, ch=ch
     ),
     "org_sources_page": lambda ch: sources.org_sources_page(ORG, MEMBER, ("", ""), limit=5, ch=ch),
+    "org_sources_page_kinds": lambda ch: sources.org_sources_page(
+        ORG, MEMBER, ("", ""), limit=5, kinds=["slack", "mcp"], ch=ch
+    ),
+    "org_sources_totals": lambda ch: sources.org_sources_totals(ORG, MEMBER, ch=ch),
     "notice_waiting_sources": lambda ch: sources.notice_waiting_sources(
         ORG, sample=3, cutoff="2026-01-02T03:04:05+00:00", scope="", scope_params={}, ch=ch
     ),
