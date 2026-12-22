@@ -575,10 +575,12 @@ def test_the_statement_binds_every_value() -> None:
         assert value in bound, value
     assert "k'y" in bound
     assert "FROM loom.memory_versions FINAL" in sql
-    # The aggregate and its narrow pass judge each version by its label columns; the
-    # keys the fence drops are named by the namespace's names alone.
-    assert sql.count("org = {org:String} AND (namespace = {ls_t0:String})") == 2
-    assert sql.count("namespace IN {lk_n:Array(String)}") == 2
+    # The aggregate, its narrow pass and the keys the fence drops read the namespace by
+    # its names alone; the aggregate judges by their label columns the version each bound
+    # resolves to, the deletes and the versions in the window.
+    assert sql.count("namespace IN {lk_n:Array(String)}") == 4
+    assert sql.count("(namespace = {ls_t0:String})") == 4
+    assert "HAVING versions_in_window > 0 AND after.4" in sql
     assert sql.count("has(tags, 'consolidated')") == 2
 
 

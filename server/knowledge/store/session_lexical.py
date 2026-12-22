@@ -127,7 +127,7 @@ def _label(f: TurnFilter) -> label_scope.LabelScope:
     if f.label is None:
         if label_scope.installed():
             raise RuntimeError("a read of recorded turns whose label scope was never loaded")
-        return label_scope.LabelScope(targets=targets)
+        return label_scope.plain(targets)
     if f.label.targets != targets:
         raise RuntimeError("a read of recorded turns under another set of namespaces' scope")
     return f.label

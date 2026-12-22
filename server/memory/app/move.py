@@ -45,7 +45,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
-from server.core import governance_journal, org_quota
+from server.core import governance_journal, label_scope, org_quota
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, LoomServerError, ValidationError
@@ -271,7 +271,8 @@ async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
 async def _keeps_chain(source: MemoryRow, ch: Any) -> bool:
     """Whether a row with no edge out of its key is moved with the marker: a row rests on
     the old key, or a marked move wrote the source. The marker is on that move's version
-    alone (a verify or a pin since drops it), so the source's history is read for it."""
+    alone (a verify or a pin since drops it), so the source's history is read for it,
+    every version of it, one a reader may not see too."""
     if moved_from(source.source_trace) is not None:
         return True
     org, namespace, key = source.org, source.namespace, source.memory_key
@@ -279,7 +280,13 @@ async def _keeps_chain(source: MemoryRow, ch: Any) -> bool:
     into, (versions, _) = await asyncio.gather(
         operator_edges.edges_into(org, namespace, [key], ch=ch),
         upstream_reads.ladder_versions(
-            org, namespace, [key], scope=WHOLE_NAMESPACE, states=False, ch=ch
+            org,
+            namespace,
+            [key],
+            scope=WHOLE_NAMESPACE,
+            label=label_scope.plain([namespace]),
+            states=False,
+            ch=ch,
         ),
     )
     mine = str(source.memory_id)
