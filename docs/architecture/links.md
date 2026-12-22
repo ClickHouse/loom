@@ -595,10 +595,12 @@ failed carry is logged and the move stands.
 
 A sync turn of a `gdrive`, `notion` or `recording` source, unless the source is mirrored
 or a worker source, reads the derivation records of the stored copies it compares
-(`behind`). A copy whose record is missing, at another revision, or neither `current`
-nor set aside after a derive that failed alone (below) is behind: when it is unchanged
-upstream, the turn derives it again from its stored text once its listing ends
-(`catch_up`), 100 copies at a time under their claims, with no fetch. The catch-up runs
+(`behind`). A copy whose record is missing or at another revision is behind, and so is
+one whose record is not `current` or was derived under another profile digest
+([profiles and trust](#profiles-and-trust)) unless it is set aside after a derive that
+failed alone (below): when it is unchanged upstream, the turn derives it again from its
+stored text once its listing ends (`catch_up`), 100 copies at a time under their
+claims, with no fetch. The catch-up runs
 after the turn's revalidation pass, on what the pass's bound leaves, so it never takes
 the bound from the source's own freshness, and it derives at most 2,000 copies a turn,
 so one source's backlog is bounded per turn. A wave whose claims are busy, and every
@@ -737,8 +739,11 @@ registry (`source_profile.validate`: a reserved id, a person rule while `person_
 is off, a template, an unknown or retired relation, ends the relation's types refuse, an
 attribute it does not define), audits `knowledge.source.profile_changed` with each rule's
 id and hash and no rule text, and writes the rows at the next version. A profile equal to
-the stored one writes nothing. Keys and kinds of a later build are kept as read. A
-governance drop of the source writes its profile rows removed with its rules.
+the stored one writes nothing. Keys and kinds of a later build are kept as read; a row
+of a kind this build runs that it cannot decode refuses an apply and a dry run (409
+`profile_unreadable`, naming the row), since a change merged over the defaults would
+drop what that row holds. A governance drop of the source writes its profile rows
+removed with its rules.
 
 **Derivation.** A derive reads the profiles of its wave's sources once (`for_sources`,
 one statement per namespace, kept for the sync pass), and each derivation record keeps
@@ -1104,10 +1109,12 @@ read from both tables of a pair, so a run that stopped between two deletes finds
 left on the retry. Another item's link that names an erased address stays: that item's
 own text states it.
 
-A person erasure (a `speaker` scope) binds none of these steps. Its
-`speaker.purge_versions` purge reaches the tables as any privacy purge does (below): a
-removed document's rows go from all eight, and below each rewritten head the keys its
-owner no longer asserts. The person's link ends, aliases, person facet values and
+A person erasure (a `speaker` scope) binds none of these steps. Its rewrite of a
+source's item is a write of the item, which derives it again from the rewritten text, so
+a link only the removed turns stated is tombstoned. Its `speaker.purge_versions` purge
+then reaches the tables as any privacy purge does (below): a removed document's rows go
+from all eight, and below each rewritten head the keys its owner no longer asserts. The
+person's link ends, aliases, person facet values and
 `person:` assertions go in a `user_id` erasure of the person.
 
 A legal hold keeps a held owner's rows. A link or alias row belongs to the item that

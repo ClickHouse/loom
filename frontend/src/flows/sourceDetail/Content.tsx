@@ -21,7 +21,7 @@ export function Content({ org, namespace, detail }: { org: string; namespace: st
     <div className="space-y-6">
       <HeldFiles org={org} namespace={namespace} detail={detail} />
       {/* A worker source's items are its worker's: it takes no profile. */}
-      {!isWorkerSource(detail) && <SourceProfileSection org={org} namespace={namespace} name={detail.name} />}
+      {!isWorkerSource(detail) && <SourceProfileSection org={org} namespace={namespace} detail={detail} />}
     </div>
   );
 }

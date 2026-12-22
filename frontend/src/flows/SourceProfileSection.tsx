@@ -3,12 +3,12 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Switch } from "@clickhouse/click-ui/Switch";
 import { inspectKnowledgeSource, previewSourceProfile, setSourceProfile } from "../api/knowledgeSources";
 import { Alert } from "../components/ui/Alert";
-import { Loading } from "../components/ui/Loading";
 import { SectionHeading } from "../components/ui/SectionHeading";
 import { ApiError, errorRequestId } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { fmtInt } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
+import type { KnowledgeSourceDetail } from "../lib/knowledgeSources";
 import {
   canonicalJson,
   changedKeys,
@@ -16,6 +16,7 @@ import {
   type ProfileAnswer,
   type ProfilePreview,
   type ProfileRule,
+  profileUnread,
   refusalField,
   refusedRow,
   type SourceProfile,
@@ -26,9 +27,12 @@ import {
 import { PROFILE_RULE_KINDS } from "./profileRuleKinds";
 import { ProfileRuleList } from "./ProfileRuleList";
 
-export const PROFILE_LOADING = "Loading the profile…";
 export const PROFILE_PREVIEWING = "Previewing up to 200 items…";
 export const PROFILE_UNSERVED = "This server does not run source profiles yet.";
+export const PROFILE_UNREAD = "This source's stored link profile could not be read.";
+
+/** The part of a source's inspect answer the section reads. */
+export type ProfileDetail = Pick<KnowledgeSourceDetail, "name" | "profile" | "degraded">;
 
 const SWITCHES = [
   {
@@ -128,16 +132,26 @@ function rowRefusals(error: unknown): Map<string, Map<number, string>> {
 
 /**
  * A source's link profile, for a namespace admin: the edge switches and a list per rule
- * key, edited as a copy of the stored profile. "Dry run" previews the keys that differ
- * from it; "Apply" writes exactly the body the last successful dry run previewed, and the
- * profile is read again after it.
+ * key, edited as a copy of the stored profile the dialog's inspect answer holds. "Dry
+ * run" previews the keys that differ from it; "Apply" writes exactly the body the last
+ * successful dry run previewed, and the profile is read again after it.
  */
-export function SourceProfileSection({ org, namespace, name }: { org: string; namespace: string; name: string }) {
+export function SourceProfileSection({
+  org,
+  namespace,
+  detail,
+}: {
+  org: string;
+  namespace: string;
+  detail: ProfileDetail;
+}) {
+  const { name } = detail;
   const headingId = useId();
-  const [loaded, setLoaded] = useState<SourceProfile | null | undefined>(undefined);
+  // The answer the editor edits: the dialog's, then the one read after each apply.
+  const [read, setRead] = useState<ProfileDetail>(detail);
   const [readError, setReadError] = useState<unknown>(null);
-  const [draft, setDraft] = useState<SourceProfile>({});
-  const [reads, setReads] = useState(0);
+  const [draft, setDraft] = useState<SourceProfile>(detail.profile ?? {});
+  const [applies, setApplies] = useState(0);
   const [busy, setBusy] = useState<"dry" | "apply" | null>(null);
   const [previewed, setPreviewed] = useState<{ body: string; preview: ProfilePreview } | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -145,22 +159,28 @@ export function SourceProfileSection({ org, namespace, name }: { org: string; na
 
   useAbortableEffect(
     async (signal, live) => {
+      // Inspect is the dialog's heavy read: only an apply asks for the new version.
+      if (applies === 0) return;
       try {
-        const detail = await inspectKnowledgeSource({ org, namespace }, name, { signal });
+        const fresh = await inspectKnowledgeSource({ org, namespace }, name, { signal });
         if (!live()) return;
-        setLoaded(detail.profile ?? null);
-        setDraft(detail.profile ?? {});
+        setRead(fresh);
+        setDraft(fresh.profile ?? {});
         setReadError(null);
       } catch (e) {
         if (live()) setReadError(e);
       }
     },
-    [org, namespace, name, reads],
+    [org, namespace, name, applies],
   );
 
   if (readError) return <Alert role="alert" state="danger" text={humanizeError(readError, { read: true })} />;
-  if (loaded === undefined) return <Loading label={PROFILE_LOADING} />;
-  if (loaded === null) return <p className="text-sm text-text-muted">{PROFILE_UNSERVED}</p>;
+  const loaded = read.profile;
+  if (!loaded) {
+    // A server that answers no profile, or one that could not read the stored one.
+    const line = profileUnread(read.degraded) ? PROFILE_UNREAD : PROFILE_UNSERVED;
+    return <p className="text-sm text-text-muted">{line}</p>;
+  }
 
   const body = changedKeys(loaded, draft);
   const bodyText = canonicalJson(body);
@@ -193,7 +213,7 @@ export function SourceProfileSection({ org, namespace, name }: { org: string; na
     try {
       setApplied(await setSourceProfile({ org, namespace }, name, body));
       setPreviewed(null);
-      setReads((n) => n + 1);
+      setApplies((n) => n + 1);
     } catch (e) {
       setError(e);
     } finally {

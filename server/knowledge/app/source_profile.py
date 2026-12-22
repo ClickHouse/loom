@@ -21,7 +21,7 @@ from typing import Any, Final
 
 from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import utc_now
-from server.core.errors import ValidationError
+from server.core.errors import PreconditionFailedError, ValidationError
 from server.identity.app.namespace_ontology import load_relations
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationIndex
@@ -48,6 +48,9 @@ from server.observability import audit
 log = logging.getLogger("loom.knowledge.source_profile")
 
 AUDIT_EVENT: Final = "knowledge.source.profile_changed"
+# The refusal of a profile change, on an add or an update, to a caller who is no
+# namespace admin.
+ADMIN_REASON: Final = "a namespace administrator changes a source's profile"
 # not a setting: the readable stored items one preview reads, from twice as many drawn
 PREVIEW_ITEMS: Final = 200
 # not a setting: the items one read and one plan of a preview take
@@ -123,6 +126,24 @@ async def read(src: KnowledgeSource) -> StoredProfile:
     """The source's profile (`for_sources`), the defaults at version 0 while none is
     stored."""
     return (await for_sources(src.org, [(src.namespace, src.name)]))[(src.namespace, src.name)]
+
+
+async def _stored(src: KnowledgeSource) -> tuple[list[dict[str, Any]], StoredProfile]:
+    """The source's live profile rows, read in order with the caller's last write, and
+    the profile they hold: what a change is merged over. A row that does not decode
+    refuses the change (409 `profile_unreadable`, naming the row): a later release wrote
+    it, and a change merged over the defaults would drop what it holds."""
+    with sequential_reads():
+        rows = (await read_profile_rows(src.org, src.namespace, [src.name]))[src.name]
+    try:
+        return rows, profiles.decode(rows)
+    except profiles.ProfileUnreadable as e:
+        raise PreconditionFailedError(
+            f"this server cannot read the stored profile row {e.row}; change the profile "
+            "from a server of the release that wrote it",
+            reason="profile_unreadable",
+            row=e.row,
+        ) from e
 
 
 # ---- checking ----
@@ -215,23 +236,19 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
     row first (each rule's kind, id, version, hash and length before and after; never a
     rule's text), then the rows of the kinds this build runs at one version, the trust
     rows dropped from the policy written removed. A merged profile equal to the stored
-    one writes nothing. Each item's links follow at the next sync pass, from its stored
-    text."""
+    one writes nothing, and a stored row this build cannot read refuses it (`_stored`).
+    Each item's links follow at the next sync pass, from its stored text."""
     # Imported here: the sources handlers import this module.
     from server.knowledge.app import sources as source_ops
 
-    await source_ops.require_source_admin(
-        src.org, src.namespace, "a namespace administrator changes a source's profile"
-    )
+    await source_ops.require_source_admin(src.org, src.namespace, ADMIN_REASON)
     await require_open()
     async with source_ops.sources_lease(src.org, src.namespace):
         # A source removed while this waited for the lease has its profile rows dropped:
         # none is written back for it, or for a later source of its name.
         src = await source_ops._fresh_under_lease(src, "knowledge.source.update")
         with query_tag("knowledge.source.profile"):
-            with sequential_reads():
-                rows = (await read_profile_rows(src.org, src.namespace, [src.name]))[src.name]
-            before = profiles.decode(rows)
+            rows, before = await _stored(src)
             p = profiles.merge(before.profile, sent)
             await validate_all(src.org, src.namespace, p)
             if profiles.digest(p) == profiles.digest(before.profile):
@@ -306,11 +323,11 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
     rewrite (a new authority, trust entry or attributes) and remove on up to
     PREVIEW_ITEMS stored items the caller may read, drawn in a stable order from twice as
     many (`sample_source_uris`). An item the caller may not read is neither listed nor
-    counted. The update op's gate admits a writer of the namespace: a writer previews
-    what an admin applies."""
+    counted, and a stored row this build cannot read refuses the preview (`_stored`).
+    The update op's gate admits a writer of the namespace: a writer previews what an
+    admin applies."""
     with query_tag("knowledge.source.profile"):
-        with sequential_reads():
-            before = await read(src)
+        _, before = await _stored(src)
         candidate = profiles.merge(before.profile, sent)
         await validate_all(src.org, src.namespace, candidate)
         rules = profiles.rule_changes(before.profile, candidate)

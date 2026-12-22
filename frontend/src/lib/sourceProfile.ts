@@ -127,6 +127,11 @@ export function unservedProfileKey(error: unknown): string | null {
   return null;
 }
 
+/** Whether an inspect answer's `degraded` says the source's stored profile could not be
+ *  read, which leaves `profile` out of it. */
+export const profileUnread = (degraded: readonly string[] | null | undefined) =>
+  !!degraded?.some((d) => /: profile_unread\b/.test(d));
+
 /** What the editor shows for a profile key the server does not run. */
 export const unservedKeyLine = (key: string) => `This server does not run profile.${key} yet`;
 export const unservedKeyRetry = (key: string) =>

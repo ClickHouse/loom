@@ -2052,11 +2052,11 @@ async def handle_knowledge_source_inspect(
 
 async def _fill_profile(src: KnowledgeSource, output: KnowledgeSourceInspectOutput) -> None:
     """The source's stored link profile and its version, as the profile file of
-    `update --profile-file` holds it. A stored row that does not decode leaves both out and
-    is noted: the rest of the answer stands."""
+    `update --profile-file` holds it. A stored row that does not decode, or a read that
+    fails, leaves both out and is noted: the rest of the answer stands."""
     try:
         stored = await source_profile.read(src)
-    except profiles.ProfileUnreadable as e:
+    except Exception as e:  # noqa: BLE001 — the link profile must not fail the source's inspect
         degradations.partial("knowledge.source.inspect", "profile_unread", e)
         return
     output.profile, output.profile_version = stored.profile, stored.version
@@ -2215,15 +2215,12 @@ async def _fill_retirements(
     )
 
 
-_PROFILE_ADMIN = "a namespace administrator changes a source's profile"
-
-
 async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
     if input.profile is None:
         return await _add(input)
     # Checked before the source is stored: a refused profile stores no source, so its
     # retry is no duplicate name. The apply after the store checks again under the lease.
-    await require_source_admin(input.org, input.namespace, _PROFILE_ADMIN)
+    await require_source_admin(input.org, input.namespace, source_profile.ADMIN_REASON)
     await source_profile.require_open()
     await source_profile.validate_all(
         input.org, input.namespace, profiles.merge(profiles.SourceProfile(), input.profile)

@@ -5,15 +5,19 @@ id, hash and length and never its text, and an unchanged one audits nothing; a r
 profile on an add stores no source and no rule row; a ticket that cites a change's
 address in two forms stores one link; a move writes `moved` aliases with the old copy's
 identity and a pending record, so the source's removal retracts them before the item is
-written; and a user's erasure leaves no link, end or alias row of the person.
+written; a user's erasure leaves no link, end or alias row of the person; and a speaker
+erasure, run by the server under test, leaves no row of any version of a link only the
+removed speaker's turn stated, while the other speaker's link stays live.
 
 A defect these fail on: a statement of `source_rules.profile_rows` that ClickHouse
 refuses or that misses a live row; an audit row that holds a template or a principal;
 a refused add that stores the source first; a stated link keyed by the form its text
 holds; a moved alias without the item's user, or one no record names; a person end the
-user's erasure misses. The ops' wire, a speaker's erasure and a mirrored source's
-preview are the unit tests' (`test_source_profile.py`, `test_declared_links.py`), with
-the stores stubbed. Skips without LOOM_CH_HOST."""
+user's erasure misses; a speaker rewrite that keeps a removed turn's link, or a purge
+that leaves its tombstone or an older version below the rewritten head. The ops' wire
+and a mirrored source's preview are the unit tests' (`test_source_profile.py`), with
+the stores stubbed. Skips without LOOM_CH_HOST; the speaker erasure also without
+LOOM_BASE_URL."""
 
 from __future__ import annotations
 
@@ -21,7 +25,9 @@ import json
 from collections.abc import Awaitable, Callable, Iterator
 from typing import Any
 
+import httpx
 import pytest
+from loom.erasure import speaker_request_from_preview
 
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
@@ -32,13 +38,16 @@ from server.knowledge.api.models_sources import KnowledgeSourceAddInput
 from server.knowledge.app import item_links_write, source_profile, sources
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.domain.addresses import canonical, person_address
+from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.source_profile import SourceProfile, merge
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import item_links as store
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
 from server.operations.base import Role
-from tests.integration._in_process import stores
+from tests.integration import _speakers
+from tests.integration._eventually import wait_until
+from tests.integration._in_process import run, stores
 from tests.integration._mirrored_copy import document
 from tests.integration._resources import unique_org
 from tests.integration._sources import seed_source
@@ -62,6 +71,17 @@ LINK_TABLES = (
     "loom.address_aliases",
     "loom.address_alias_owners",
 )
+# The columns of each link table that hold an address its row names.
+ADDRESS_COLUMNS = {
+    "loom.item_links": ("from_address", "to_address"),
+    "loom.item_link_ends": ("end_address", "other_address"),
+    "loom.address_aliases": ("canonical_address", "alias_address"),
+    "loom.address_alias_owners": ("canonical_address", "alias_address"),
+}
+ADA = Participant("Ada Park", "ada@acme.test", "zoom-ada")
+BO = Participant("Bo Lind", "bo@acme.test", "zoom-bo")
+PLAN = "https://docs.example.com/acme/plan"
+NOTES = "https://docs.example.com/acme/notes"
 
 
 @pytest.fixture
@@ -291,3 +311,73 @@ async def test_person_erasure_leaves_zero_link_residue(ch_client: Any, gate_open
     assert [r.to_address for r in owned[assigned].values()] == [person_address("Pat")]
     assert {t for t in LINK_TABLES if before.get(t)} == set(LINK_TABLES)
     assert {t: after[t] for t in LINK_TABLES if after.get(t)} == {}
+
+
+def _post(url: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+    r = httpx.post(
+        f"{url}/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"}, timeout=90
+    )
+    assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:500]}"
+    answer: dict[str, Any] = r.json()
+    return answer
+
+
+def _speaker_erased(url: str, token: str, org: str, email: str) -> dict[str, Any]:
+    """The speaker erasure of `email` in NS, requested from its preview: its status once
+    it ended."""
+    request = {"org": org, "namespaces": [NS], "identifiers": {"emails": [email]}}
+    answer = _post(url, token, "erasure.speaker_preview", request)
+    body = speaker_request_from_preview(
+        {"request": request, "answer": answer}, requester="ops@acme.test"
+    )
+    started = _post(url, token, "erasure.request", {"org": org, **body})
+    status: dict[str, Any] = {}
+
+    def ended() -> bool:
+        asked = {"org": org, "erasure_id": started["erasure_id"]}
+        status.update(_post(url, token, "erasure.status", asked))
+        return status.get("status") in ("completed", "failed", "abandoned")
+
+    # The census waits for writes that read the entries before the suppression step.
+    wait_until(ended, max_wait=420, interval=2, description="the speaker saga's end")
+    return status
+
+
+def _naming(ch_client: Any, org: str, address: str) -> dict[str, int]:
+    """Per link table, the rows of every version that name `address`."""
+    out = {}
+    for table, columns in ADDRESS_COLUMNS.items():
+        named = " OR ".join(f"{c} = {{address:String}}" for c in columns)
+        sql = f"SELECT count() FROM {table} WHERE org = {{org:String}} AND ({named})"
+        [(n,)] = ch_client.query(sql, parameters={"org": org, "address": address}).result_rows
+        out[table] = n
+    return out
+
+
+def test_speaker_erasure_leaves_no_link_from_removed_turns(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any, gate_open: None
+) -> None:
+    """A transcript of a source with the default profile, whose removed speaker's turn
+    states one URL and whose other speaker's turn states another. The speaker erasure's
+    rewrite derives the item again from its rewritten text, and its purge removes every
+    version below the new head of the link it no longer states."""
+    org = unique_org("profile-speaker")
+    weekly = _speakers.source(org, NS, "Weekly planning", "recording")
+    lines = [("Ada Park", f"The plan is at {PLAN}."), ("Bo Lind", f"The notes are at {NOTES}.")]
+
+    async def seed() -> str:
+        await sources_store.insert_source(weekly)
+        return await _speakers.meeting(weekly, "Weekly planning", lines, [ADA, BO])
+
+    async def stated(uri: str) -> list[str]:
+        owned = (await store.live_owned(org, NS, [uri]))[uri]
+        return sorted(r.to_address for r in owned.values() if not r.removed)
+
+    uri = run(seed)
+    assert run(lambda: stated(uri)) == sorted([canonical(PLAN), canonical(NOTES)])
+    admin = mint_test_token(org=org, namespaces=[NS], roles=["admin"], subject="ops")
+    status = _speaker_erased(control_plane_url, admin, org, ADA.email)
+    assert status["status"] == "completed", status
+    assert (status["residue_count"], status["turns_removed"]) == (0, 1), status
+    assert run(lambda: stated(uri)) == [canonical(NOTES)]
+    assert _naming(ch_client, org, canonical(PLAN)) == dict.fromkeys(LINK_TABLES, 0)

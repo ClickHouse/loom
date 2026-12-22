@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
+from pydantic import ValidationError as PydanticValidationError
 
 from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.item_links import RelationName
@@ -65,7 +66,12 @@ def trust_row_id(entry_id: str) -> str:
 
 class ProfileUnreadable(Exception):
     """A stored profile row that does not decode: nothing is derived under it, and a
-    retry reads the same row."""
+    retry reads the same row. `row` names it: its rule id, or the `trust` kind when each
+    entry decodes and the policy does not (more entries than this build takes)."""
+
+    def __init__(self, row: str, cause: str) -> None:
+        super().__init__(f"{row}: {cause}")
+        self.row = row
 
 
 class LinkFieldRule(ClosedModel):
@@ -314,26 +320,35 @@ def _value(row: Mapping[str, Any]) -> dict[str, Any]:
 def decode(rows: Sequence[Mapping[str, Any]]) -> StoredProfile:
     """The profile the live rows of one source hold: the defaults with none. Rows of a
     kind this build does not run are skipped; keys of the profile row it does not know go
-    to `extra`. ProfileUnreadable for a row that does not decode."""
+    to `extra`. ProfileUnreadable, naming the row, for a row that does not decode."""
     profile_row: Mapping[str, Any] | None = None
-    trust: list[tuple[int, dict[str, Any]]] = []
+    trust: list[tuple[int, TrustEntry]] = []
+    at = PROFILE_ROW_ID  # the row read when a decode fails
     try:
         for row in rows:
             kind = str(row.get("kind") or "")
             if kind == PROFILE_KIND and row.get("rule_id") == PROFILE_ROW_ID:
                 profile_row = row
             elif kind == TRUST_KIND:
+                at = str(row.get("rule_id") or "")
                 value = _value(row)
-                trust.append((int(value.pop("position", 0)), value))
+                trust.append((int(value.pop("position", 0)), TrustEntry.model_validate(value)))
         if profile_row is None and not trust:
             return StoredProfile(SourceProfile())
+        at = PROFILE_ROW_ID
         stored = _value(profile_row) if profile_row is not None else {}
         version = int(stored.get("profile_version") or 0)
         own = {k: stored.pop(k) for k in SourceProfile.model_fields if k in stored}
         extra = {k: v for k, v in stored.items() if k not in _ROW_KEYS}
-        entries = [value for _, value in sorted(trust, key=lambda pv: pv[0])]
-        profile = SourceProfile.model_validate({**own, "trust": entries})
+        entries = [entry for _, entry in sorted(trust, key=lambda pe: pe[0])]
+        try:
+            profile = SourceProfile.model_validate({**own, "trust": entries})
+        except PydanticValidationError as e:
+            # Each entry decoded alone: a refusal of `trust` is of the entries as one policy.
+            if any(err["loc"][:1] == ("trust",) for err in e.errors()):
+                at = TRUST_KIND
+            raise
     except (ValueError, TypeError) as e:  # a pydantic ValidationError is a ValueError
-        raise ProfileUnreadable(type(e).__name__) from e
+        raise ProfileUnreadable(at, type(e).__name__) from e
     row_version = int(profile_row.get("version") or 0) if profile_row is not None else 0
     return StoredProfile(profile, version, digest(profile), row_version, extra)

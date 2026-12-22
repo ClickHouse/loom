@@ -143,8 +143,8 @@ REVOCATION = "revocation"
 _INSPECT_HELP = (
     "Print one source: its settings, who reads its copies, its sync state, its "
     "assignment, its items and documents, its exclusion list, its transcripts' turn "
-    "times, its mined decisions and, to an admin of its namespace, its recent "
-    "retirements, its declared upstream rate, its budget and its link profile "
+    "times, its mined decisions, its link profile and, to an admin of its namespace, "
+    "its recent retirements, its declared upstream rate and its budget "
     "(knowledge.source.inspect). "
     "A value that is empty or "
     "0 prints no line. A list prints "
@@ -388,9 +388,10 @@ def _waiting_line(channel: dict[str, Any]) -> str:
 
 
 def _profile_block(out: dict[str, Any]) -> list[str]:
-    """An admin's link profile block: its version, a line per list key that holds rules
-    with their count, the edge switches, then where the whole profile is. Never a line of
-    the profile's own text. Nothing for an answer that holds no profile."""
+    """The link profile block of a source the server syncs: its version, a line per list
+    key that holds rules with their count, the edge switches, then where the whole
+    profile is. Never a line of the profile's own text. Nothing for an answer that holds
+    no profile."""
     profile = out.get("profile")
     if not isinstance(profile, dict):
         return []

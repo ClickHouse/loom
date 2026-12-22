@@ -98,7 +98,10 @@ to 2,000 a turn.
 
 A profile is written once every replica runs the link writers. Before that, an apply,
 and an add that carries a profile, are refused with `rollout_incomplete` (503,
-retryable); a dry run, which writes nothing, still answers.
+retryable); a dry run, which writes nothing, still answers. A server that cannot read a
+row of the stored profile, which a later release wrote, refuses both a dry run and an
+apply with `profile_unreadable` (409, naming the `row`): change the profile from a server
+of that release.
 
 ## On the dashboard
 

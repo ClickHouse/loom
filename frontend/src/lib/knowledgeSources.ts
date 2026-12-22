@@ -1042,12 +1042,15 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
   /** The `user:` targets of `reads_as` whose lookup failed, which admit no bot until a lookup
    *  answers; answered with `reads_as`, absent from an older server. */
   reads_as_unchecked?: string[] | null;
-  /** Its stored link profile with this server's defaults, answered to a namespace admin
-   *  for a source the server syncs; absent for anyone else, for a worker source and from
-   *  an older server. */
+  /** Its stored link profile with this server's defaults, answered for every source the
+   *  server syncs; absent for a worker source, when the stored profile could not be read
+   *  (`degraded` names `profile_unread`) and from an older server. */
   profile?: SourceProfile;
   /** The stored profile's version, 0 while none is stored; absent as `profile` is. */
   profile_version?: number;
+  /** What the server could not read for this answer, each `<op>: <effect> (<reason>)`.
+   *  Absent when it read everything, and from an older server. */
+  degraded?: string[];
 }
 
 export interface KnowledgeSourceList {

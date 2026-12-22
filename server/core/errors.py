@@ -985,6 +985,10 @@ class PreconditionFailedError(LoomServerError):
     (`public_base_url`, `oauth_issuer`), where a link would be a path no person can open:
     an operator sets one. `compliance.export` and its pack route answer it with `reason:
     "export_running"` while another export of the org streams: one runs per org at a time.
+    `knowledge.source.update` with `profile` answers it with `reason:
+    "profile_unreadable"` and the `row` of the source's stored link profile that this
+    server cannot read (a later release wrote it): nothing was written; preview and change
+    the profile from a server of that release.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 

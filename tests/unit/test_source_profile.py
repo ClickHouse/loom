@@ -20,6 +20,7 @@ from server.core.errors import (
     AuthInsufficientError,
     NotFoundError,
     OverloadedError,
+    PreconditionFailedError,
     ValidationError,
 )
 from server.identity.domain import relations
@@ -136,11 +137,30 @@ def test_an_unknown_profile_key_survives_and_an_unknown_kind_is_skipped() -> Non
     assert kind == "profile" and value["extractors"] == [{"default": "x"}]
 
 
-def test_a_row_that_does_not_decode_is_unreadable() -> None:
-    with pytest.raises(ProfileUnreadable):
+def test_a_row_that_does_not_decode_is_unreadable_and_named() -> None:
+    with pytest.raises(ProfileUnreadable) as e:
         profiles.decode([{"kind": "profile", "rule_id": "p_profile", "value": "[1]"}])
-    with pytest.raises(ProfileUnreadable):
+    assert e.value.row == "p_profile"
+    with pytest.raises(ProfileUnreadable) as e:
         profiles.decode([{"kind": "profile", "rule_id": "p_profile", "value": '{"links": 3}'}])
+    assert e.value.row == "p_profile"
+    rows = _rows(_profile(links=[FIXED_BY], trust=[OWN]))
+    bad = {"kind": "trust", "rule_id": "p_trust_x", "value": '{"id": "x", "position": 1}'}
+    with pytest.raises(ProfileUnreadable) as e:
+        profiles.decode([*rows, bad])  # an entry that matches nothing
+    assert e.value.row == "p_trust_x"
+    # Each entry decodes, the policy does not: more entries than this build takes.
+    many = [
+        {
+            "kind": "trust",
+            "rule_id": f"p_trust_t{i}",
+            "value": json.dumps({"id": f"t{i}", "rule": "r"}),
+        }
+        for i in range(profiles.TRUST_ENTRIES_MAX + 1)
+    ]
+    with pytest.raises(ProfileUnreadable) as e:
+        profiles.decode(many)
+    assert e.value.row == "trust"
 
 
 def test_the_audit_summary_holds_no_rule_text() -> None:
@@ -422,6 +442,21 @@ async def test_an_apply_that_waited_on_a_removal_writes_nothing(
     assert profile_world.rows == [] and profile_world.audits == []
 
 
+@pytest.mark.parametrize("call", [source_profile.apply, source_profile.preview])
+async def test_a_change_over_an_unreadable_row_is_refused_and_names_it(
+    profile_world: ProfileWorld, call: Any
+) -> None:
+    """A later release's row this build cannot decode: a change merged over the defaults
+    would drop it, so the change is refused before anything is read or written."""
+    profile_world.store(_profile(links=[FIXED_BY]), 1)
+    profile_world.rows[0]["value"] = json.dumps({"links": [{"id": "x", "to": "group"}]})
+    with pytest.raises(PreconditionFailedError) as e:
+        await call(SOURCE, _profile(trust=[OWN]))
+    assert e.value.extra["reason"] == "profile_unreadable"
+    assert e.value.extra["row"] == "p_profile" and "p_profile" in e.value.message
+    assert len(profile_world.inserts) == 0 and profile_world.audits == []
+
+
 async def test_a_failed_profile_read_raises_as_the_store_raised(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -453,6 +488,16 @@ async def test_inspect_answers_the_profile_and_notes_one_that_does_not_decode(
     await sources._fill_profile(SOURCE, unread)
     assert unread.profile is None and unread.profile_version is None
     assert noted == [("knowledge.source.inspect", "profile_unread")]
+
+    async def down(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        raise ConnectionError("store unavailable")
+
+    # A read that fails is noted the same way: the rest of the answer stands.
+    monkeypatch.setattr(rules_store, "profile_rows", down)
+    failed = KnowledgeSourceInspectOutput(name="tickets", kind="linear", namespace="eng")
+    await sources._fill_profile(SOURCE, failed)
+    assert failed.profile is None and failed.profile_version is None
+    assert noted[1:] == [("knowledge.source.inspect", "profile_unread")]
 
 
 def _ticket(uri: str, content: str, **metadata: Any) -> DocumentRow:

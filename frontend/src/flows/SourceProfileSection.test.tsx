@@ -6,7 +6,13 @@ import { ROLLOUT_LINE } from "../lib/errorWords";
 import type { ProfilePreview, SourceProfile } from "../lib/sourceProfile";
 import { axeViolations } from "../test/axe";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
-import { PROFILE_LOADING, PROFILE_PREVIEWING, SourceProfileSection } from "./SourceProfileSection";
+import {
+  PROFILE_PREVIEWING,
+  PROFILE_UNREAD,
+  PROFILE_UNSERVED,
+  type ProfileDetail,
+  SourceProfileSection,
+} from "./SourceProfileSection";
 
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), post: vi.fn() }));
 
@@ -49,10 +55,11 @@ const PREVIEW: ProfilePreview = {
 };
 
 type Answer = Record<string, unknown> | Error | Promise<Record<string, unknown>>;
+type Call = { path: string; body: Record<string, unknown> };
 
 /** Each call's path and body; inspect answers `profile`, an update the next of `updates`. */
 function server(profile: SourceProfile | undefined, ...updates: Answer[]) {
-  const calls: { path: string; body: Record<string, unknown> }[] = [];
+  const calls: Call[] = [];
   vi.mocked(post).mockImplementation(async (path: string, body: unknown) => {
     calls.push({ path, body: body as Record<string, unknown> });
     if (path === "/v1/knowledge.source.inspect") return { name: "tickets", ...(profile ? { profile } : {}) };
@@ -63,11 +70,14 @@ function server(profile: SourceProfile | undefined, ...updates: Answer[]) {
   return calls;
 }
 
-const updates = (calls: { path: string; body: Record<string, unknown> }[]) =>
-  calls.filter((c) => c.path === "/v1/knowledge.source.update").map((c) => c.body);
+const updates = (calls: Call[]) => calls.filter((c) => c.path === "/v1/knowledge.source.update").map((c) => c.body);
+const inspects = (calls: Call[]) => calls.filter((c) => c.path === "/v1/knowledge.source.inspect");
 
-const open = async () => {
-  const view = render(<SourceProfileSection org="acme" namespace="eng" name="tickets" />);
+/** The section as the dialog mounts it, over the dialog's inspect answer. */
+const section = (detail: ProfileDetail) => <SourceProfileSection org="acme" namespace="eng" detail={detail} />;
+
+const open = async (profile: SourceProfile = STORED) => {
+  const view = render(section({ name: "tickets", profile }));
   await screen.findByRole("heading", { name: "Link profile" });
   return view;
 };
@@ -86,16 +96,6 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("SourceProfileSection", () => {
-  it("shows the loading line until inspect answers", async () => {
-    let answer: (v: Record<string, unknown>) => void = () => {};
-    vi.mocked(post).mockImplementation(() => new Promise((resolve) => (answer = resolve)));
-    render(<SourceProfileSection org="acme" namespace="eng" name="tickets" />);
-    expect(await screen.findByText(PROFILE_LOADING)).toBeInTheDocument();
-    answer({ name: "tickets", profile: STORED });
-    expect(await screen.findByRole("heading", { name: "Link profile" })).toBeInTheDocument();
-    expect(screen.queryByText(PROFILE_LOADING)).not.toBeInTheDocument();
-  });
-
   it("enables Dry run once a key differs and Apply only after a successful dry run of that body", async () => {
     let finish: (v: Record<string, unknown>) => void = () => {};
     const pending = new Promise<Record<string, unknown>>((resolve) => (finish = resolve));
@@ -131,11 +131,15 @@ describe("SourceProfileSection", () => {
 
   it("sends only the list a field rule edit changed, then applies it and reads the profile again", async () => {
     const answer = { profile_version: 2, digest: "links=0123456789abcdef", changed: true };
-    const calls = server(STORED, { name: "tickets", preview: PREVIEW }, { name: "tickets", profile: answer });
+    const edited = { ...FIXED, relation: "references" };
+    const calls = server(
+      { ...STORED, links: [edited] },
+      { name: "tickets", preview: PREVIEW },
+      { name: "tickets", profile: answer },
+    );
     await open();
     await userEvent.click(screen.getByRole("button", { name: "Actions for fixed_by" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Edit" }));
-    const edited = { ...FIXED, relation: "references" };
     fireEvent.change(screen.getByRole("textbox", { name: "Rule JSON" }), { target: { value: JSON.stringify(edited) } });
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await userEvent.click(dryRun());
@@ -147,7 +151,10 @@ describe("SourceProfileSection", () => {
       { ...scope, profile: { links: [edited] }, dry_run: true },
       { ...scope, profile: { links: [edited] } },
     ]);
-    await waitFor(() => expect(calls.filter((c) => c.path === "/v1/knowledge.source.inspect")).toHaveLength(2));
+    // The dialog's answer seeded the editor: the apply's read is the only one, and the
+    // profile it answers is the one now edited, so nothing differs.
+    await waitFor(() => expect(inspects(calls)).toHaveLength(1));
+    await waitFor(() => expect(dryRun()).toBeDisabled());
   });
 
   it("renders the preview's rule changes, totals and links", async () => {
@@ -184,8 +191,8 @@ describe("SourceProfileSection", () => {
   it("shows a refusal's text, field and request id, and its text under the row it names", async () => {
     const text = "profile.links[1].relation: no relation is registered as fixes";
     const refused = refusal(422, "VALIDATION_FAILED", text, { field: "profile.links[1].relation" });
-    server({ ...STORED, links: [FIXED, { ...FIXED, id: "second", relation: "fixes" }] }, refused);
-    await open();
+    server(undefined, refused);
+    await open({ ...STORED, links: [FIXED, { ...FIXED, id: "second", relation: "fixes" }] });
     await userEvent.click(personEdges());
     await userEvent.click(dryRun());
     const alert = await screen.findByRole("alert");
@@ -222,11 +229,8 @@ describe("SourceProfileSection", () => {
   });
 
   it("shows a key the stored profile lacks read-only and never sends it", async () => {
-    const calls = server(
-      { link_edges: true, person_edges: false, links: [FIXED] },
-      { name: "tickets", preview: PREVIEW },
-    );
-    await open();
+    const calls = server(undefined, { name: "tickets", preview: PREVIEW });
+    await open({ link_edges: true, person_edges: false, links: [FIXED] });
     expect(screen.getByText("This server does not run profile.trust yet")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add rule to Trust" })).not.toBeInTheDocument();
     await userEvent.click(personEdges());
@@ -235,11 +239,16 @@ describe("SourceProfileSection", () => {
     expect(updates(calls)[0].profile).toEqual({ person_edges: true });
   });
 
-  it("says when the server answers no profile", async () => {
-    server(undefined);
-    render(<SourceProfileSection org="acme" namespace="eng" name="tickets" />);
-    expect(await screen.findByText("This server does not run source profiles yet.")).toBeInTheDocument();
+  it("says when the server answers no profile, and when it could not read the stored one", async () => {
+    const calls = server(undefined);
+    render(section({ name: "tickets" }));
+    expect(screen.getByText(PROFILE_UNSERVED)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Dry run" })).not.toBeInTheDocument();
+    cleanup();
+    render(section({ name: "tickets", degraded: ["knowledge.source.inspect: profile_unread (ProfileUnreadable)"] }));
+    expect(screen.getByText(PROFILE_UNREAD)).toBeInTheDocument();
+    expect(screen.queryByText(PROFILE_UNSERVED)).not.toBeInTheDocument();
+    expect(calls).toEqual([]);
   });
 
   it("passes axe at desktop and phone width", async () => {
