@@ -1829,7 +1829,7 @@ def test_a_document_set_by_the_canary_text_holds_no_document_of_namespace_a(
 
 
 @pytest.mark.lite_differs(_ANALYST_DIFFERS)
-def test_a_document_set_holds_a_mirrored_copy_only_for_a_reader_it_admits(
+async def test_a_document_set_holds_a_mirrored_copy_only_for_a_reader_it_admits(
     control_plane_url, mint_test_token
 ) -> None:
     """Fails when a document set holds, counts or reports a mirrored copy for a caller
@@ -1839,8 +1839,8 @@ def test_a_document_set_holds_a_mirrored_copy_only_for_a_reader_it_admits(
     mirror-only member under the address readers name, on a server that requires auth."""
     org, ns = unique_org("leak-doc-set-mirror"), f"team-{uuid.uuid4().hex[:6]}"
     nonce = _canary()
-    copy = asyncio.run(
-        _two_mirrored_copies(control_plane_url, org, ns, f"{nonce} minutes of the harbour board")
+    copy = await _two_mirrored_copies(
+        control_plane_url, org, ns, f"{nonce} minutes of the harbour board"
     )
     owner = mint_test_token(
         org=org,
