@@ -5,8 +5,8 @@
  * mapping / Rotate / Retire, and Edit audience for an admin of one of its private
  * namespaces. Adding one starts here too, for anyone signed in (not only a
  * repository's maintainer), when the deployment serves self-service. Reads the page's one
- * `tracker.source.list`, and for an admin of a namespace a tracker feeds, one
- * `credentials.list` for those trackers' stored credentials.
+ * `tracker.source.list`, and for an admin of a namespace a tracker feeds, those trackers'
+ * stored credentials (`credentials.list`, a call per hundred trackers).
  */
 import { lazy, Suspense, useState } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";

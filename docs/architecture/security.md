@@ -4254,13 +4254,15 @@ read-service connections, the bot keys, the delegations and the tracker sources.
 listed to the admins of its owning scope and of each namespace one of its uses names, cut
 to the reader's view (`server/identity/domain/credentials.py`): the deployment's to
 platform admins, the org's to its admins and platform admins, a namespace's to the admins
-whose view holds it. A bot key never reaches a namespace admin. A row the view leaves out
-is not counted, does not shorten a page and never names a cursor, and a view that cannot
-be told lists no namespace-owned row and shows no use. The store selects a value's first
-12 characters, whose creation time dates it, and the value itself only to tell which root
-verifies it (`sealed_root`, which decrypts nothing); neither leaves the handler. Each kind's
-removal is in the feature page's table, and the line on uses is the same bytes in every
-view.
+whose view holds it. A bot key never reaches a namespace admin, and its rows are not read
+for one. A call that names `holders` reads only those holders' rows, by each entry's
+namespace and name columns, and no row source whose rows name no holder. A row the view
+leaves out is not counted, does not shorten a page and never names a cursor, and a view
+that cannot be told lists no namespace-owned row and shows no use. The store selects a
+value's first 12 characters, whose creation time dates it, and the value itself only to
+tell which root verifies it (`sealed_root`, which decrypts nothing); neither leaves the
+handler. Each kind's removal is in the feature page's table, and the line on uses is the
+same bytes in every view.
 
 ## Invariants
 

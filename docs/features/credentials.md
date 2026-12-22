@@ -6,6 +6,12 @@ holder, verified scope, last verification, rotation age and uses. It never shows
 credential's plaintext or its stored text. Its age comes from the stored token's creation
 time and its root from which key verifies the token, and neither opens the value.
 
+The owner is the subject the credential's row names: a source's owner where it has one, a
+connected account's owner, the subject that registered a tracker source or a query-history
+registration, or the bot a key belongs to. For a repository, a push source or a live
+registration it is the last subject to write that row, which a change to the holder's
+other settings also moves.
+
 ## What is listed
 
 - **Sealed values.** Each value Loom seals at rest: a document source's credential, a push

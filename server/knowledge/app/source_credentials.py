@@ -11,7 +11,7 @@ is listed with an empty reference, never left out.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -89,13 +89,13 @@ def _profile(src: KnowledgeSource) -> Profile | None:
         return Profile(src.worker_subject, "")
 
 
-async def _active(org: str | None) -> list[KnowledgeSource]:
-    return await (store.all_active_sources() if org is None else store.active_sources_of(org))
-
-
-async def references(org: str | None) -> SourceReferences:
-    """The references and uses of `org`'s active sources, or of every org's with None."""
-    srcs = await _active(org)
+async def references(
+    org: str | None, *, named: Collection[tuple[str, str]] | None = None
+) -> SourceReferences:
+    """The references and uses of `org`'s active sources, or of every org's with None. With
+    `named`, of those (namespace, name) sources alone, and no account is read: a
+    connection's or an account's uses then hold only the named sources."""
+    srcs = await store.active_sources_of(org, named=named)
     by_org: dict[str, list[KnowledgeSource]] = defaultdict(list)
     for src in srcs:
         by_org[src.org].append(src)
@@ -107,7 +107,8 @@ async def references(org: str | None) -> SourceReferences:
     profiles: dict[tuple[str, str, str], Profile] = {}
     by_connection: dict[tuple[str, str], list[SourceUse]] = defaultdict(list)
     by_account: dict[tuple[str, str], list[SourceUse]] = defaultdict(list)
-    named: dict[tuple[str, str], tuple[str, int]] = {}
+    # The connections the worker sources' registrations name: (worker, generation).
+    configured: dict[tuple[str, str], tuple[str, int]] = {}
     for src in srcs:
         key = (src.org, src.namespace, src.name)
         use = SourceUse(
@@ -132,12 +133,12 @@ async def references(org: str | None) -> SourceReferences:
                 continue
             connection = (src.org, str(config.owner_connection_id))
             by_connection[connection].append(use)
-            named.setdefault(
+            configured.setdefault(
                 connection, (str(config.worker_id), int(config.owner_connection_generation))
             )
         elif src.credential_mode == "connected" and src.connection_id:
             by_account[(src.org, src.connection_id)].append(use)
-    accounts = await enrollment.active_accounts(org) if pg.enabled() else []
+    accounts = await enrollment.active_accounts(org) if pg.enabled() and named is None else []
     connections: dict[tuple[str, str], Connection] = {}
     for row in accounts:
         connection = (str(row["org"]), str(row["connection_id"]))
@@ -149,7 +150,7 @@ async def references(org: str | None) -> SourceReferences:
             str(row["subject"]),
             tuple(by_connection.get(connection, ())),
         )
-    for connection, (worker_id, generation) in named.items():
+    for connection, (worker_id, generation) in configured.items():
         if connection not in connections:
             connections[connection] = Connection(
                 *connection, worker_id, generation, "", tuple(by_connection[connection])

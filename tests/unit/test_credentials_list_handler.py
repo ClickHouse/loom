@@ -91,15 +91,19 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     state["hidden"] = {"r"}
 
     async def entry_page(
-        source: store.Source, *, org: str | None, after: Any, limit: int, **_: Any
+        source: store.Source, *, org: str | None, after: Any, limit: int, **kw: Any
     ) -> list[dict[str, Any]]:
+        state["named"][source.entry] = list(kw.get("named", ()))
         rows = [dict(r) for r in ROWS.get(source.entry, []) if org is None or r["org"] in (org, "")]
         if source.entry.owner_scope != "deployment" and org is not None:
             rows = [r for r in rows if r["org"] == org]
         rows = [r for r in rows if after is None or r["key"] > tuple(after)]
         return rows[:limit]
 
-    async def references(org: str | None) -> SourceReferences:
+    async def references(
+        org: str | None, *, named: frozenset[tuple[str, str]] | None = None
+    ) -> SourceReferences:
+        state["refs_named"].append(named)
         n_use = SourceUse("acme", "n", "notes", "notion", "connected", NOW - timedelta(hours=1))
         r_use = SourceUse("acme", "r", "plans", "notion", "connected", NOW - timedelta(minutes=5))
         p_use = SourceUse("acme", "r", "wiki", "mcp", "worker", None)
@@ -114,6 +118,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         )
 
     async def bots() -> list[dict[str, Any]]:
+        state["bots_read"] = True
         return [
             {
                 "name": "b",
@@ -136,7 +141,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             }
         ]
 
-    async def facts(org: str | None) -> list[Any]:
+    async def facts(org: str | None, names: Any = None) -> list[Any]:
         return [
             handler.tracker_sources.CredentialFacts(
                 org="acme",
@@ -158,7 +163,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["asked"].append(ns)
         return ns in state["admin_of"]
 
-    state.update(untold=False, asked=[], monkeypatch=monkeypatch)
+    state.update(
+        untold=False, asked=[], named={}, refs_named=[], bots_read=False, monkeypatch=monkeypatch
+    )
     sources = [store.Source(e, False) for e in STORED if e in ROWS]
     monkeypatch.setattr(handler.store, "sources", lambda: sources)
     monkeypatch.setattr(handler.store, "entry_page", entry_page)
@@ -224,6 +231,7 @@ async def test_a_namespace_admin_sees_its_namespaces_rows_and_no_bot_key(
     kinds = _kinds(out)
     assert ("source", "ro") in kinds and ("source", "ana") not in kinds
     assert all(c.kind != "bot_key" for c in out.credentials)
+    assert not world["bots_read"]  # never shown one, so the bot registry is not read
     assert all(c.owner != "unused" for c in out.credentials)
     quinn = next(c for c in out.credentials if c.owner == "quinn")
     assert [(u.namespace, u.name) for u in quinn.uses] == [("r", "plans")]
@@ -339,3 +347,26 @@ async def test_holders_keep_the_rows_that_name_them_in_view(world: dict[str, Any
     # A holder named only by a use outside the view finds nothing.
     hidden = await _list(holders=[{"kind": "source", "namespace": "r", "name": "plans"}])
     assert hidden.credentials == []
+
+
+async def test_a_holders_call_reads_the_named_holders_rows_alone(world: dict[str, Any]) -> None:
+    """Fails when a section's call reads every row of an entry, or a row source that names
+    no holder, or every source's uses when no row it reads lists them."""
+    _as(world, "writer")
+    world["admin_of"] = {"n"}
+    drive = {"kind": "source", "namespace": "n", "name": "drive"}
+    out = await _list(holders=[drive], kinds=["source", "push_source"])
+    assert [c.holder.name for c in out.credentials if c.holder] == ["drive"]
+    assert world["named"] == {SOURCE: [("n", "drive")]}
+    assert world["refs_named"] == [frozenset({("n", "drive")})]
+    assert not world["bots_read"]
+    # Every kind: the connected accounts, which list each source that uses them, need
+    # every source's uses; no deployment value, bot key or delegation is read.
+    world["named"], world["refs_named"] = {}, []
+    await _list(holders=[drive])
+    assert world["named"] == {SOURCE: [("n", "drive")], ACCOUNT: []}
+    assert world["refs_named"] == [None]
+    # A tracker source by its name alone.
+    world["named"] = {}
+    await _list(holders=[{"kind": "tracker_source", "name": "issues"}])
+    assert world["named"] == {TRACKER: [("", "issues")]}

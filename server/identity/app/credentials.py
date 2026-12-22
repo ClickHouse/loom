@@ -7,7 +7,9 @@ read-service connections, the bot keys, the delegations, and the tracker sources
 merged with its registered password). A page walks them from its cursor and keeps only
 what the caller is shown (`server.identity.domain.credentials.listed`), so a row the
 view leaves out never shortens a page, is never counted and never names a cursor. A
-sealed value is read only to tell which root opens it, and never leaves this module.
+`holders` call reads the named holders' rows alone, by their namespace and name, and skips
+every row source whose rows name no holder. A sealed value is read only to tell which root
+opens it, and never leaves this module.
 """
 
 from __future__ import annotations
@@ -97,6 +99,17 @@ _HOLDER_OF_KIND: Final[dict[CredentialKind, HolderKind]] = {
     "query_history_registration": "query_history_registration",
     "tracker_source": "tracker_source",
 }
+# The kinds whose rows name sources by their uses alone, and need every source's uses.
+_USED_BY_SOURCES: Final[frozenset[CredentialKind]] = frozenset(
+    {"connected_account", "read_service_connection"}
+)
+# The holder kind a row of each kind can name, as its own holder or by a use: a row of any
+# other kind names no holder, so a `holders` call never reads it.
+_NAMES_HOLDER: Final[dict[CredentialKind, HolderKind]] = {
+    **_HOLDER_OF_KIND,
+    "connected_account": "source",
+    "read_service_connection": "source",
+}
 # Rows of one registry entry read a statement at a time when a page needs every one.
 _REGISTRY_PAGE: Final = 500  # not a setting: a bound on one statement of a request
 _DEPLOYMENT_REFUSED: Final = "listing every org's credentials needs a platform admin"
@@ -157,14 +170,17 @@ def _admits_org_wide(ns: str, *, view: org_view.OrgWideView) -> bool:
 
 @dataclass
 class _Facts:
-    """What several row sources share, each read once a call and only when asked for."""
+    """What several row sources share, each read once a call and only when asked for.
+    `sources` names the (namespace, name) sources a `holders` call reads, when none of
+    its rows needs every source's uses; None reads every active source."""
 
     org: str | None
+    sources: frozenset[tuple[str, str]] | None = None
     _refs: source_credentials.SourceReferences | None = None
 
     async def refs(self) -> source_credentials.SourceReferences:
         if self._refs is None:
-            self._refs = await source_credentials.references(self.org)
+            self._refs = await source_credentials.references(self.org, named=self.sources)
         return self._refs
 
 
@@ -341,18 +357,22 @@ def _feed(fact: tracker_sources.CredentialFacts) -> Feed | None:
     )
 
 
-async def _tracker_rows(org: str | None) -> list[Row]:
-    """Each tracker source, merged on (org, name) with its registered password's row."""
+async def _tracker_rows(org: str | None, named: Sequence[tuple[str, str]]) -> list[Row]:
+    """Each tracker source, merged on (org, name) with its registered password's row; with
+    `named` ('', name) holders, those alone."""
     entry = next(s for s in store.sources() if s.entry.kind == "tracker_source")
     registered: dict[tuple[str, str], dict[str, Any]] = {}
     after: tuple[str, ...] | None = None
     while True:
-        page = await store.entry_page(entry, org=org, after=after, limit=_REGISTRY_PAGE)
+        page = await store.entry_page(
+            entry, org=org, after=after, limit=_REGISTRY_PAGE, named=named
+        )
         registered |= {(str(r["org"]), str(r["name"])): r for r in page}
         if len(page) < _REGISTRY_PAGE:
             break
         after = page[-1]["key"]
-    facts = {(f.org, f.name): f for f in await tracker_sources.credential_facts(org)}
+    names = {name for _, name in named} if named else None
+    facts = {(f.org, f.name): f for f in await tracker_sources.credential_facts(org, names)}
     out = []
     for key in sorted(set(registered) | set(facts)):
         raw, fact = registered.get(key), facts.get(key)
@@ -380,19 +400,32 @@ async def _tracker_rows(org: str | None) -> list[Row]:
     return out
 
 
+def _named_of(
+    source: _RowSource, holders: Iterable[tuple[HolderKind, str, str]]
+) -> list[tuple[str, str]]:
+    """The (namespace, name) of each holder a call names of the kind `source`'s rows are
+    created with; none for a row source whose rows have no holder."""
+    kind = _HOLDER_OF_KIND.get(source.kind)
+    return [] if kind is None else [(ns, name) for held, ns, name in holders if held == kind]
+
+
 async def _rows_from(
     source: _RowSource,
     after: Sequence[str] | None,
     *,
     chunk: int,
     org: str | None,
+    holders: frozenset[tuple[HolderKind, str, str]],
     facts: _Facts,
 ) -> AsyncIterator[list[Row]]:
-    """The rows of `source` past the key `after`, in key order, a chunk at a time."""
+    """The rows of `source` past the key `after`, in key order, a chunk at a time; for a
+    `holders` call, a registry entry's and the tracker sources' of the named holders alone,
+    read by name."""
+    named = _named_of(source, holders)
     if source.registry is not None:
         entry = source.registry
         while True:
-            page = await store.entry_page(entry, org=org, after=after, limit=chunk)
+            page = await store.entry_page(entry, org=org, after=after, limit=chunk, named=named)
             yield [await _registry_row(source.name, entry.entry, raw, facts) for raw in page]
             if len(page) < chunk:
                 return
@@ -402,7 +435,7 @@ async def _rows_from(
         CONNECTIONS.name: partial(_connection_rows, facts),
         BOTS.name: partial(_bot_rows, org),
         DELEGATIONS.name: partial(_delegation_rows, org),
-        TRACKERS.name: partial(_tracker_rows, org),
+        TRACKERS.name: partial(_tracker_rows, org, named),
     }
     rows = _after(await read[source.name](), after)
     for start in range(0, len(rows), chunk):
@@ -497,13 +530,25 @@ def _cursor(
     return at, cursor
 
 
-def _wanted(source: _RowSource, input: CredentialsListInput) -> bool:
-    """Whether `source` is read for this call: of a kind asked for, and holding no
-    deployment value unless the whole deployment's list is."""
+def _wanted(
+    source: _RowSource,
+    input: CredentialsListInput,
+    holders: frozenset[tuple[HolderKind, str, str]],
+    org_wide: bool,
+) -> bool:
+    """Whether `source` is read for this call: of a kind asked for, holding no deployment
+    value unless the whole deployment's list is, no bot key for a caller with no org-wide
+    view (which is never shown one), and for a `holders` call, a row source whose rows can
+    name one of its holders."""
     entry = source.registry.entry if source.registry is not None else None
     if entry is not None and entry.owner_scope == "deployment" and input.scope != "deployment":
         return False
-    return not input.kinds or source.kind in input.kinds
+    if input.kinds and source.kind not in input.kinds:
+        return False
+    if source.kind == "bot_key" and not org_wide:
+        return False
+    held = _NAMES_HOLDER.get(source.kind)
+    return not holders or any(kind == held for kind, _, _ in holders)
 
 
 async def handle_credentials_list(input: CredentialsListInput) -> CredentialsListOutput:
@@ -522,17 +567,22 @@ async def handle_credentials_list(input: CredentialsListInput) -> CredentialsLis
     now = utc_now()
     read_org = None if input.scope == "deployment" else org
     views = _Views(auth, platform)
-    facts = _Facts(read_org)
-    holders = {(h.kind, h.namespace, h.name) for h in input.holders}
+    holders = frozenset((h.kind, h.namespace, h.name) for h in input.holders)
+    org_wide = auth is None or authz.org_wide_admin(auth, org)
+    read = [s for s in sources[first:] if _wanted(s, input, holders, org_wide)]
+    # A `holders` call reads the uses of the sources it names alone, unless a row it reads
+    # lists every source that uses it.
+    named = None
+    if holders and not any(s.kind in _USED_BY_SOURCES for s in read):
+        named = frozenset((ns, name) for kind, ns, name in holders if kind == "source")
+    facts = _Facts(read_org, named)
     kept: list[tuple[str, tuple[str, ...], CredentialEntry]] = []
-    for source in sources[first:]:
+    for source in read:
         if len(kept) > input.limit:
             break
-        if not _wanted(source, input):
-            continue
         after = cursor.key if cursor is not None and source.name == cursor.source else None
         async for chunk in _rows_from(
-            source, after, chunk=input.limit + 1, org=read_org, facts=facts
+            source, after, chunk=input.limit + 1, org=read_org, holders=holders, facts=facts
         ):
             for row in chunk:
                 # A row naming none of the holders asked for even uncut is passed over

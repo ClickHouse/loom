@@ -634,8 +634,11 @@ class CredentialFacts:
     feed_read: bool
 
 
-async def credential_facts(org: str | None) -> list[CredentialFacts]:
-    """Each tracker source of `org`, or of every org with None, in (org, name) order."""
+async def credential_facts(
+    org: str | None, names: Collection[str] | None = None
+) -> list[CredentialFacts]:
+    """Each tracker source of `org`, or of every org with None, in (org, name) order; with
+    `names`, only the sources so named, whose feeds alone are read."""
     from server.tracker.app import registry_sources
     from server.tracker.domain import sources
 
@@ -643,7 +646,7 @@ async def credential_facts(org: str | None) -> list[CredentialFacts]:
     every = sources.endpoints().values() if org is None else sources.endpoints_for(org).values()
     by_org: dict[str, list[Any]] = {}
     for ep in every:
-        if ep.org and (org is None or ep.org == org):
+        if ep.org and (org is None or ep.org == org) and (names is None or ep.name in names):
             by_org.setdefault(ep.org, []).append(ep)
     fed: dict[str, list[str]] = {}
     for (entry_org, ns), entry in sources.namespace_entries().items():

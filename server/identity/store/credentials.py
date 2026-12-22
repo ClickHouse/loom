@@ -55,7 +55,9 @@ def _fixed_filters(entry: SealedColumn) -> list[str]:
     return [f for f in (entry.where, "active" if entry.clear_retired else "") if f]
 
 
-def _ch_statement(entry: SealedColumn, *, org: bool, after: bool, values: bool) -> str:
+def _ch_statement(
+    entry: SealedColumn, *, org: bool, after: bool, values: bool, named: bool = False
+) -> str:
     keys = [f"toString({k})" for k in entry.key]
     cols = [f"{k} AS k{i}" for i, k in enumerate(keys)]
     org_col = "''" if entry.owner_scope == "deployment" else "org"
@@ -76,6 +78,10 @@ def _ch_statement(entry: SealedColumn, *, org: bool, after: bool, values: bool) 
     where = [f"{entry.column} != ''", *_fixed_filters(entry)]
     if org:
         where.append("org = {org:String}")
+    if named and entry.namespace:
+        where.append(f"({entry.namespace}, {entry.name}) IN {{h:Array(Tuple(String, String))}}")
+    elif named:
+        where.append(f"{entry.name} IN {{h:Array(String)}}")
     if after:
         bound = ", ".join(f"{{a{i}:String}}" for i in range(len(keys)))
         where.append(f"tuple({', '.join(keys)}) > tuple({bound})")
@@ -85,7 +91,9 @@ def _ch_statement(entry: SealedColumn, *, org: bool, after: bool, values: bool) 
     )
 
 
-def _pg_statement(entry: SealedColumn, *, org: bool, after: bool, values: bool) -> str:
+def _pg_statement(
+    entry: SealedColumn, *, org: bool, after: bool, values: bool, named: bool = False
+) -> str:
     keys = [f"{k}::text" for k in entry.key]
     cols = [f"{k} AS k{i}" for i, k in enumerate(keys)]
     org_col = "''" if entry.owner_scope == "deployment" else "org"
@@ -108,6 +116,15 @@ def _pg_statement(entry: SealedColumn, *, org: bool, after: bool, values: bool) 
     if org:
         n += 1
         where.append(f"org = ${n}")
+    if named and entry.namespace:
+        n += 2
+        where.append(
+            f"({entry.namespace}, {entry.name}) IN "
+            f"(SELECT * FROM unnest(${n - 1}::text[], ${n}::text[]))"
+        )
+    elif named:
+        n += 1
+        where.append(f"{entry.name} = ANY(${n}::text[])")
     if after:
         bound = ", ".join(f"${n + 1 + i}" for i in range(len(keys)))
         n += len(keys)
@@ -125,22 +142,32 @@ async def entry_page(
     after: Sequence[str] | None,
     limit: int,
     values: bool = True,
+    named: Sequence[tuple[str, str]] = (),
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `limit` rows of the entry holding a value, in key order past `after`, of
-    `org` (every org's with None; a deployment value has no org). Each row's `key` is its
-    key columns as text."""
+    `org` (every org's with None; a deployment value has no org); with `named`, only the
+    rows of those (namespace, name) holders, by name alone in an entry with no namespace
+    column. Each row's `key` is its key columns as text."""
     entry = source.entry
     by_org = org is not None and entry.owner_scope != "deployment"
+    pairs = sorted(set(named))
+    names = [name for _, name in pairs]
+    shape = {"org": by_org, "after": after is not None, "values": values, "named": bool(pairs)}
     if source.on_pg:
-        sql = _pg_statement(entry, org=by_org, after=after is not None, values=values)
-        args = [*([org] if by_org else []), *(after or ()), limit]
+        sql = _pg_statement(entry, **shape)
+        held: list[list[str]] = []
+        if pairs:
+            held = [[ns for ns, _ in pairs], names] if entry.namespace else [names]
+        args = [*([org] if by_org else []), *held, *(after or ()), limit]
         rows = [dict(r) for r in await pg.fetch(sql, *args)]
     else:
-        sql = _ch_statement(entry, org=by_org, after=after is not None, values=values)
+        sql = _ch_statement(entry, **shape)
         params: dict[str, Any] = {"n": limit}
         if by_org:
             params["org"] = org
+        if pairs:
+            params["h"] = pairs if entry.namespace else names
         params |= {f"a{i}": v for i, v in enumerate(after or ())}
         rows = await (ch or _default_client()).query_all(sql, params=params)
     for row in rows:

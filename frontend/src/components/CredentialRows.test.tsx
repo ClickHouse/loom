@@ -3,7 +3,7 @@ import { listCredentials, type CredentialEntry, type CredentialsList } from "../
 import { ApiError } from "../lib/errors";
 import { REFERENCE_NOTE, REMOVAL_BY_KIND } from "../lib/credentialRemoval";
 import { cleanup, render, screen, within } from "../test/rtl";
-import { CredentialRows, CredentialTable } from "./CredentialRows";
+import { CredentialRows, CredentialTable, HOLDERS_PER_CALL } from "./CredentialRows";
 
 vi.mock("../api/credentials", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/credentials")>()),
@@ -182,6 +182,33 @@ describe("a section's credential rows", () => {
     expect(list).toHaveBeenCalledTimes(1);
     expect(list.mock.calls[0][0]).toBe("acme");
     expect(list.mock.calls[0][1]).toEqual({ holders, kinds: ["source", "push_source"], limit: 500 });
+  });
+
+  // Fails when a section names more holders in one call than the server takes, or drops
+  // the rows past a call's first page.
+  it("reads a hundred holders a call and follows each call to its last page", async () => {
+    const holders = Array.from({ length: HOLDERS_PER_CALL + 1 }, (_, i) => ({
+      kind: "query_history_registration" as const,
+      namespace: "team",
+      name: `q${i}`,
+    }));
+    const row = (id: string, owner: string) => entry({ credential_id: id, kind: "query_history_registration", owner });
+    list.mockImplementation(async (_org, query = {}) => {
+      if (query.holders?.length === 1) return answer([row("c", "cy@example.com")]);
+      return query.cursor
+        ? answer([row("b", "bo@example.com")])
+        : answer([row("a", "ana@example.com")], { next_cursor: "next-1" });
+    });
+    render(<CredentialRows org="acme" holders={holders} />);
+    expect(await screen.findByText("bo@example.com")).toBeInTheDocument();
+    expect(screen.getByText("ana@example.com")).toBeInTheDocument();
+    expect(screen.getByText("cy@example.com")).toBeInTheDocument();
+    const sent = list.mock.calls.map(([, query]) => [query?.holders?.length, query?.cursor]);
+    expect(sent).toEqual([
+      [HOLDERS_PER_CALL, undefined],
+      [1, undefined],
+      [HOLDERS_PER_CALL, "next-1"],
+    ]);
   });
 
   // Fails when the last holders' rows stay on screen while other holders are read.

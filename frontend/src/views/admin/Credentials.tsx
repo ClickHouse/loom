@@ -4,7 +4,7 @@
  * it goes. For org and platform admins; a platform admin also lists the whole deployment's.
  * Mounted only while its tab is open, so the Users page's first paint reads nothing more.
  */
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Select } from "@clickhouse/click-ui/Select";
@@ -39,6 +39,8 @@ export function Credentials({ org, whoami }: { org: string; whoami: WhoAmI | nul
   const [absent, setAbsent] = useState(false);
   const [more, setMore] = useState(false);
   const [reads, setReads] = useState(0);
+  // Counts the page-one reads: a later page belongs to the read it was asked in alone.
+  const read = useRef(0);
   const query = () => ({
     scope,
     kinds: kind === ALL ? [] : [kind as CredentialKind],
@@ -49,6 +51,7 @@ export function Credentials({ org, whoami }: { org: string; whoami: WhoAmI | nul
   // A change of control reads page one again.
   useAbortableEffect(
     (signal, live) => {
+      read.current += 1;
       setData(null);
       setError(null);
       listCredentials(org, query(), { signal }).then(
@@ -67,17 +70,18 @@ export function Credentials({ org, whoami }: { org: string; whoami: WhoAmI | nul
     [org, scope, kind, overdueOnly, reads],
   );
 
-  // The next rows are added only to the read their cursor came from: a change of control
-  // in the meantime replaced it.
+  // The next rows are added only to the read they were asked in: a change of control in
+  // the meantime started another, whose cursor can be the same text, since a cursor names
+  // the last row and not the filters.
   const loadMore = async () => {
     const sent = data?.next_cursor;
     if (!sent) return;
+    const asked = read.current;
     setMore(true);
     try {
       const out = await listCredentials(org, { ...query(), cursor: sent });
-      setData((cur) =>
-        cur && cur.next_cursor === sent ? { ...out, credentials: [...cur.credentials, ...out.credentials] } : cur,
-      );
+      if (read.current !== asked) return;
+      setData((cur) => (cur ? { ...out, credentials: [...cur.credentials, ...out.credentials] } : cur));
     } catch (e) {
       toastError("Loading more credentials failed", e, { read: true });
     } finally {

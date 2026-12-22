@@ -132,6 +132,8 @@ def test_a_values_seal_time_is_read_from_its_head_and_a_reseal_keeps_it(
     assert sealed_at("") is None
     assert sealed_at("not a token at all") is None
     assert sealed_at(base64.urlsafe_b64encode(b"\x00" * 9).decode()) is None
+    # A token's version byte, then a time past what a datetime holds.
+    assert sealed_at(base64.urlsafe_b64encode(b"\x80" + b"\xff" * 8).decode()) is None
 
 
 def test_the_root_is_the_first_whose_key_verifies_and_nothing_is_decrypted(

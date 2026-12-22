@@ -76,7 +76,11 @@ class CredentialEntry(BaseModel):
     owner_scope: OwnerScope = Field(description="The scope it was created in.")
     namespace: str = Field("", description="The owning namespace, for a namespace-owned row.")
     holder: CredentialHolder | None = Field(None, description="What it was created with.")
-    owner: str = Field("", description="The subject that stored it, or the bot it belongs to.")
+    owner: str = Field(
+        "",
+        description="The subject its row names, or the bot it belongs to; for a repository, a "
+        "push source or a live registration, the last subject to write that row.",
+    )
     held_by: HeldBy = Field(
         description="loom (sealed here), operator_secret_store (kept by the operator, "
         "listed by reference) or bot (Loom keeps only its public half)."

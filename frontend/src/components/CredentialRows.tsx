@@ -31,6 +31,9 @@ import {
 import { useStore, type View } from "../lib/state";
 
 const ABSENT = "—";
+// The holders one call may name (the server's cap) and the rows one page may hold.
+export const HOLDERS_PER_CALL = 100;
+const PAGE = 500;
 
 /** The credential kinds a holder's own row can be: what a namespace page asks for. */
 export const KINDS_OF_HOLDER: Record<HolderKind, CredentialKind[]> = {
@@ -210,8 +213,30 @@ function CredentialRow({ row, linkHolder }: { row: CredentialEntry; linkHolder: 
   );
 }
 
+/** Every row of `holders`, of their kinds alone: one call per hundred holders, in
+ *  parallel, each followed to its last page. Each row names one holder, so none comes
+ *  twice. */
+async function holderRows(org: string, holders: CredentialHolder[], signal: AbortSignal): Promise<CredentialsList> {
+  const kinds = [...new Set(holders.flatMap((h) => KINDS_OF_HOLDER[h.kind]))];
+  const calls: CredentialHolder[][] = [];
+  for (let i = 0; i < holders.length; i += HOLDERS_PER_CALL) calls.push(holders.slice(i, i + HOLDERS_PER_CALL));
+  const pages = await Promise.all(
+    calls.map(async (some) => {
+      const query = { holders: some, kinds, limit: PAGE };
+      let page = await listCredentials(org, query, { signal });
+      const rows = [...page.credentials];
+      while (page.next_cursor) {
+        page = await listCredentials(org, { ...query, cursor: page.next_cursor }, { signal });
+        rows.push(...page.credentials);
+      }
+      return { ...page, credentials: rows };
+    }),
+  );
+  return { ...pages[0], credentials: pages.flatMap((p) => p.credentials) };
+}
+
 /**
- * The rows of the holders one section lists, read in one call that asks for their kinds
+ * The rows of the holders one section lists, read by calls that ask for their kinds
  * alone, so no bot key or account reaches a namespace page. A server without the op shows
  * nothing; a refusal says so in one line.
  */
@@ -235,8 +260,7 @@ export function CredentialRows({
       setError(null);
       setAbsent(false);
       if (!org || holders.length === 0) return;
-      const kinds = [...new Set(holders.flatMap((h) => KINDS_OF_HOLDER[h.kind]))];
-      listCredentials(org, { holders, kinds, limit: 500 }, { signal }).then(
+      holderRows(org, holders, signal).then(
         (out) => {
           if (!live()) return;
           setData(out);

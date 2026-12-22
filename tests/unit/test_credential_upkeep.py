@@ -105,9 +105,17 @@ def test_a_reading_older_than_two_intervals_stops_reporting() -> None:
     credential_age.set_overdue({"source": 2}, at=100.0)
     assert credential_age.readings(now=100.0 + credential_age.FRESH_FOR_S - 1) == {"source": 2}
     assert credential_age.readings(now=100.0 + credential_age.FRESH_FOR_S) == {}
-    assert credential_age.FRESH_FOR_S == 2 * upkeep.INTERVAL_S
     credential_age.forget()
     assert credential_age.readings() == {}
+
+
+def test_a_reading_lasts_two_of_the_workers_registered_intervals() -> None:
+    """Fails when the registry's interval and the gauge's drift apart: the gauge would go
+    stale between passes and the alert's series would drop."""
+    from server.workers import registry
+
+    assert registry.worker_spec(upkeep.WORKER).interval_seconds == credential_age.INTERVAL_S
+    assert credential_age.FRESH_FOR_S == 2 * credential_age.INTERVAL_S
 
 
 def test_the_gauge_reports_by_kind_on_the_lease_holder_alone(

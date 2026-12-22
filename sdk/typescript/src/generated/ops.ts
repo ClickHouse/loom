@@ -5428,7 +5428,7 @@ export interface CredentialEntry {
   namespace?: string;
   /** What it was created with. */
   holder?: CredentialHolder | null;
-  /** The subject that stored it, or the bot it belongs to. */
+  /** The subject its row names, or the bot it belongs to; for a repository, a push source or a live registration, the last subject to write that row. */
   owner?: string;
   /** loom (sealed here), operator_secret_store (kept by the operator, listed by reference) or bot (Loom keeps only its public half). */
   held_by: "loom" | "operator_secret_store" | "bot";

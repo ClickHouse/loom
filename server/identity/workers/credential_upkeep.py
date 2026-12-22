@@ -25,7 +25,6 @@ from server.settings import settings
 from server.workers.status import record_pass
 
 WORKER: Final = "credential_upkeep"
-INTERVAL_S: Final = credential_age.INTERVAL_S
 _PAGE: Final = 5000  # not a setting: rows per statement of a background count
 
 

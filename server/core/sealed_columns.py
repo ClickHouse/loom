@@ -54,7 +54,7 @@ class SealedColumn:
     owner_scope: OwnerScope = "org"
     namespace: str = ""  # the column of the owning namespace (owner scope `namespace`)
     name: str = ""  # the column naming the holder: a source, repository or registration
-    owner: str = ""  # the column naming the subject that stored it
+    owner: str = ""  # the column naming a subject: the holder's owner, or the row's last writer
     age_from: str = ""  # the column whose time starts the rotation age; "" is the seal time
     verified_from: str = ""  # the column of the holder's last passing check; "" is none
     scope_from: str = ""  # the column of what the credential reaches, a string or an array

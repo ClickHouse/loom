@@ -674,15 +674,42 @@ async def all_active_sources(*, ch: _CHClient | None = None) -> list[KnowledgeSo
     return [_source(r) for r in rows]
 
 
-async def active_sources_of(org: str, *, ch: _CHClient | None = None) -> list[KnowledgeSource]:
-    """Every active source of one org, in (namespace, name) order, read on the sort
-    prefix `org`."""
+async def active_sources_of(
+    org: str | None,
+    *,
+    named: Collection[tuple[str, str]] | None = None,
+    ch: _CHClient | None = None,
+) -> list[KnowledgeSource]:
+    """The active sources of one org (read on the sort prefix `org`), or of every org with
+    None, in (org, namespace, name) order; with `named`, only those (namespace, name)
+    sources."""
+    if named is not None and not named:
+        return []
+    pairs = sorted(named or ())
+    where = ["active"]
     if pg.enabled():
-        return [_source(r) for r in await pg_sources.rows("org = $1 AND active", org)]
+        args: list[Any] = []
+        if org is not None:
+            args.append(org)
+            where.append(f"org = ${len(args)}")
+        if named is not None:
+            args += [[ns for ns, _ in pairs], [name for _, name in pairs]]
+            where.append(
+                f"(namespace, name) IN (SELECT * FROM unnest(${len(args) - 1}::text[], "
+                f"${len(args)}::text[]))"
+            )
+        return [_source(r) for r in await pg_sources.rows(" AND ".join(where), *args)]
+    params: dict[str, Any] = {}
+    if org is not None:
+        where.append("org = {org:String}")
+        params["org"] = org
+    if named is not None:
+        where.append("(namespace, name) IN {named:Array(Tuple(String, String))}")
+        params["named"] = pairs
     rows = await (ch or _default_client()).query_all(
-        f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}} AND active "
-        "ORDER BY namespace, name",
-        params={"org": org},
+        f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE {' AND '.join(where)} "
+        "ORDER BY org, namespace, name",
+        params=params,
     )
     return [_source(r) for r in rows]
 

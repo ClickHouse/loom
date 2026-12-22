@@ -106,7 +106,10 @@ def sealed_at(enc: str) -> datetime | None:
         return None
     if len(head) < 9 or head[0] != _VERSION:
         return None
-    return datetime.fromtimestamp(int.from_bytes(head[1:9], "big"), tz=UTC)
+    try:
+        return datetime.fromtimestamp(int.from_bytes(head[1:9], "big"), tz=UTC)
+    except (OverflowError, OSError, ValueError):
+        return None  # a time no token holds: past what a datetime can carry
 
 
 def sealed_root(purpose: str, enc: str) -> Root:

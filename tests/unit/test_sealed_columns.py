@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from functools import cache
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -146,3 +147,45 @@ def test_each_listed_entry_is_read_where_the_authority_keeps_it(
     assert {(e.table, e.column) for e in STORED_PG if e.listed} <= on_pg
     assert ("loom.knowledge_sources", "credential_enc") in on_pg
     assert len({(s.entry.table, s.entry.column) for s in read}) == len(read)
+
+
+@pytest.mark.parametrize("on_pg", [False, True], ids=["clickhouse", "postgres"])
+@pytest.mark.parametrize(
+    "entry", [e for e in (*STORED, *STORED_PG) if e.listed and e.name], ids=_label
+)
+async def test_a_holders_read_binds_the_named_holders_alone(
+    monkeypatch: pytest.MonkeyPatch, entry: SealedColumn, on_pg: bool
+) -> None:
+    """Fails when a section's read of a holder entry reads every row, or a bound shifts: each
+    holder by its namespace and name, or by name in an entry with no namespace column."""
+    from server.core import pg
+    from server.identity.store import credentials as store
+
+    seen: dict[str, Any] = {}
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        seen.update(sql=sql, args=args)
+        return []
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
+            seen.update(sql=sql, params=params)
+            return []
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    named = [("team", "wiki"), ("team", "drive"), ("team", "wiki")]
+    after = ("acme",) * len(entry.key)
+    source = store.Source(entry, on_pg)
+    await store.entry_page(source, org="acme", after=after, limit=5, named=named, ch=_CH())
+    names = ["drive", "wiki"]
+    if on_pg:
+        held = [["team", "team"], names] if entry.namespace else [names]
+        assert list(seen["args"]) == ["acme", *held, *after, 5]
+        bound = {int(n) for n in re.findall(r"\$(\d+)", seen["sql"])}
+        assert bound == set(range(1, len(seen["args"]) + 1))
+    else:
+        pairs = [("team", "drive"), ("team", "wiki")]
+        assert seen["params"]["h"] == (pairs if entry.namespace else names)
+        assert "{h:Array(" in seen["sql"]
+    await store.entry_page(source, org="acme", after=None, limit=5, ch=_CH())
+    assert "{h:" not in seen["sql"] and "unnest" not in seen["sql"]

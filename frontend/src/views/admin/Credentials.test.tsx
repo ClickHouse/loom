@@ -133,12 +133,14 @@ describe("Users → Credentials", () => {
     expect(list.mock.calls[1][1]).toMatchObject({ cursor: "next-1" });
   });
 
-  // Fails when a page of the old filter lands on the new filter's rows.
-  it("adds a late page only to the read its cursor came from", async () => {
+  // Fails when a page of the old filter lands on the new filter's rows, even when both
+  // reads' first pages end on the same row and so carry the same cursor.
+  it("adds a late page only to the read it was asked in", async () => {
     let release: (v: CredentialsList) => void = () => {};
     list.mockResolvedValueOnce(answer([row("a")], { next_cursor: "next-1" }));
     list.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
-    list.mockResolvedValueOnce(answer([{ ...row("r"), kind: "repository", owner: "ro@example.com" }]));
+    const repository = { ...row("r"), kind: "repository" as const, owner: "ro@example.com" };
+    list.mockResolvedValueOnce(answer([repository], { next_cursor: "next-1" }));
     render(<Credentials org="acme" whoami={who(["org_admin"])} />);
     await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
     await userEvent.click(screen.getByLabelText("Kind"));
