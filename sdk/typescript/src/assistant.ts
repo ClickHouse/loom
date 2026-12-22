@@ -73,6 +73,42 @@ export interface AssistantCitation {
   snippet: string;
   /** For sql: the digest of the statement the read ran. */
   sqlDigest: string;
+  /** For sql: the document sets the statement read, in name order. */
+  docSets: AssistantCitationDocSet[];
+}
+
+/** One document set a sql citation's statement read: every filter of the set as the op
+ *  applied it (empty or false when not sent), and what the answer reported the set held. */
+export interface AssistantCitationDocSet {
+  /** The statement read it as `docs_<name>`. */
+  name: string;
+  /** The literal text its documents hold (`contains`); '' for none. */
+  predicate: string;
+  /** True when `predicate` matched whole identifiers only. */
+  containsWhole: boolean;
+  /** The words its documents hold (`query`); '' for none. */
+  query: string;
+  /** With `query`: any word kept a document, or all of them. */
+  match: "any" | "all";
+  /** The tags its documents carry: one of them, or each with `tagsEvery`. */
+  tags: string[];
+  /** True when its documents carry every tag of `tags`. */
+  tagsEvery: boolean;
+  /** The address prefixes its documents start with (`uri_prefix`). */
+  prefix: string[];
+  /** The sources its documents came from; empty for all. */
+  sources: string[];
+  /** The kinds of source its documents came from; empty for all. */
+  kinds: string[];
+  /** The dates its documents fall between, ISO UTC ('' for no bound), by the `modified` or
+   *  `created` date; null for no date filter. */
+  window: { since: string; until: string; date: "modified" | "created" } | null;
+  /** How many documents it held. */
+  documents: number;
+  /** True when more documents matched than it held. */
+  truncated: boolean;
+  /** Why it held fewer: `cap` or `deadline`; '' when it held every match. */
+  cut: string;
 }
 
 /** How far an answer rests on what Loom holds: `supported`, `unsupported`, `unchecked` or
@@ -92,6 +128,9 @@ export interface AssistantStep {
   phase: string;
   /** One line of at most 80 characters, such as "Searching Issues, Wiki" or "A read failed". */
   label: string;
+  /** A SQL query's statement, one comment line per document set leading it; '' on any other
+   *  step and from an older server. */
+  statement: string;
 }
 
 /** The tokens of an answer's model turns, summed: input read uncached, output, input read
@@ -366,6 +405,16 @@ function parse(data: string): Record<string, unknown> | undefined {
   }
 }
 
+/** A text the server sent; '' for none. */
+function text(v: unknown): string {
+  return String(v ?? "");
+}
+
+/** The items of a list the server sent, as text; [] for anything else. */
+function texts(v: unknown): string[] {
+  return Array.isArray(v) ? v.map(String) : [];
+}
+
 /** A count the server sent, or 0 when it is not one. */
 function count(v: unknown): number {
   const n = Math.trunc(Number(v ?? 0));
@@ -385,7 +434,6 @@ function supportOf(v: unknown): AssistantSupport {
 
 /** One citation as the server sent it; a field an older server leaves out reads as empty. */
 function citationOf(c: Record<string, unknown>): AssistantCitation {
-  const text = (v: unknown) => String(v ?? "");
   return {
     kind: text(c.kind),
     text: text(c.text),
@@ -407,9 +455,37 @@ function citationOf(c: Record<string, unknown>): AssistantCitation {
     namespace: text(c.namespace),
     source: text(c.source),
     sourceKind: text(c.source_kind),
-    tags: Array.isArray(c.tags) ? c.tags.map(String) : [],
+    tags: texts(c.tags),
     snippet: text(c.snippet),
     sqlDigest: text(c.sql_digest),
+    docSets: (Array.isArray(c.doc_sets) ? c.doc_sets : []).filter(isObject).map(docSetOf),
+  };
+}
+
+/** One document set of a sql citation as the server sent it. */
+function docSetOf(d: Record<string, unknown>): AssistantCitationDocSet {
+  const window: AssistantCitationDocSet["window"] = isObject(d.window)
+    ? {
+        since: text(d.window.since),
+        until: text(d.window.until),
+        date: d.window.date === "created" ? "created" : "modified",
+      }
+    : null;
+  return {
+    name: text(d.name),
+    predicate: text(d.predicate),
+    containsWhole: d.contains_whole === true,
+    query: text(d.query),
+    match: d.match === "all" ? "all" : "any",
+    tags: texts(d.tags),
+    tagsEvery: d.tags_every === true,
+    prefix: texts(d.prefix),
+    sources: texts(d.sources),
+    kinds: texts(d.kinds),
+    window,
+    documents: count(d.documents),
+    truncated: d.truncated === true,
+    cut: text(d.cut),
   };
 }
 
@@ -462,6 +538,7 @@ function fold(event: Record<string, unknown>, answer: AssistantAnswer): string {
               durationMs: count(s.duration_ms),
               phase: String(s.phase ?? ""),
               label: s.label,
+              statement: typeof s.statement === "string" ? s.statement : "",
             },
           ]
         : [],

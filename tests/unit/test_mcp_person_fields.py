@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import pytest
 
-from server.operations.base import MCP_HIDDEN
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import arg_feedback, mcp_call, mcp_op
 from tests.unit.test_hidden_op_says_why import _source_call
@@ -99,6 +98,26 @@ def test_mcp_offers_no_scope_for_a_never_save_pattern() -> None:
 
     shown = listed[op.mcp_tool_name]["inputSchema"]["properties"]
 
+    row = next(r for r in mcp_op.catalog(op.name, limit=1000)["ops"] if r["op"] == op.name)
     assert "pattern" in shown and "scope" not in shown
     assert "scope" not in arg_feedback.optional_args(op)
-    assert op.input_model.model_fields["scope"].json_schema_extra == MCP_HIDDEN
+    assert "scope" not in row["optional"]
+
+
+def test_a_recording_config_that_states_the_notice_is_refused_over_mcp() -> None:
+    """Fails when an agent can store the statement that participants were told inside a
+    config, or when a config without it is held back as a person's field."""
+    op = OPERATIONS_BY_NAME["knowledge.source.update"]
+    people = {"provider": "zoom", "scope": "users", "users": ["ana@example.com"]}
+    stated = op.input_model(
+        org=ORG, namespace=NS, name="calls", config=people | {"participants_notified": True}
+    )
+
+    refused = mcp_call._person_field_refusal(1, op, stated, {}, "req-1")
+
+    assert refused is not None
+    shown = refused["result"]["structuredContent"]
+    assert (shown["code"], shown["fields"]) == ("OP_NOT_ON_MCP", ["participants_notified"])
+    assert "--participants-notified" in shown["instead"]
+    unstated = op.input_model(org=ORG, namespace=NS, name="calls", config=people)
+    assert mcp_call._person_field_refusal(1, op, unstated, {}, "req-1") is None

@@ -98,6 +98,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person proves their own email alias by signing in with it, from a form their
         # browser posts: a ticket in a chat proves nothing.
         "person.alias_confirm",
+        # Only the person approves a bot reading as them, signed in on the page the bot's
+        # link opens: an agent holding the link must not approve it.
+        "delegation.grant",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",
@@ -584,11 +587,13 @@ ASSISTANT_LIST_CAPS: dict[str, dict[str, int]] = {"namespace.worklist": {"kinds"
 # (`server.assistant.app.tools._INPUTS`): an op with a row offers and accepts exactly
 # these, forced and dropped arguments aside, and the op's own input model bounds each. A
 # document search offers its filters, so an answer can search one source, kind, tag,
-# folder or date range.
+# folder or date range; a SQL query offers named document sets, so an answer can count
+# documents by what their text holds, and no other op is sent them.
 ASSISTANT_OP_INPUTS: dict[str, frozenset[str]] = {
     "knowledge.search": frozenset(
         {"query", "top_k", "kinds", "sources", "tags", "uri_prefix", "since", "until", "date"}
     ),
+    "insights.query": frozenset({"sql", "limit", "doc_sets"}),
 }
 
 

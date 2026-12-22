@@ -384,4 +384,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         f"{NOT_YET_IN_DASHBOARD}: the Live tab under Library → Sources",
     ),
     {"live.query": AGENT_READ},
+    # ---- a bot reading as a person
+    {
+        "delegation.consent_link": f"{CLIENT_CALL}: a bot asks for a person's consent link",
+        "delegation.grant": f"{SERVER_PAGE}: the delegation authorization page (/oauth/delegate)",
+    },
 )

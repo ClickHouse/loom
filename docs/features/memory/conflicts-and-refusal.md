@@ -854,10 +854,10 @@ spellings.
 honour "never remember my home address" inside the conversation. Over MCP it adds a
 namespace's pattern only: a call with `scope` `org` or `global` answers `OP_NOT_ON_MCP`,
 and an administrator adds that pattern under Settings → Memory → Never save or with
-`loom guardrails never-save add "<pattern>" --namespace <ns> --scope org`. A token bounded
-to one
-user (`read_scope` `own_user` / `own_session`) gets `AUTH_INSUFFICIENT` on every
-`blacklist.*` op: a pattern refuses every user's writes in the namespace.
+`loom guardrails never-save add "<pattern>" --namespace <ns> --scope org` (or
+`--scope global`). A token bounded to one user (`read_scope` `own_user` / `own_session`)
+gets `AUTH_INSUFFICIENT` on every `blacklist.*` op: a pattern refuses every user's writes
+in the namespace.
 
 A regex is at most 256 characters, is RE2 syntax (no backreferences or lookaround, `\z`
 rather than `\Z`) and compiles to at most 300 RE2 instructions (a long non-ASCII literal

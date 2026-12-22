@@ -237,6 +237,7 @@ from server.knowledge.domain.sources import (
     slack_mirrored,
     source_key,
     source_tag,
+    stale_walk_keys,
     turn_lease_name,
 )
 from server.knowledge.store import document_purge, documents
@@ -3333,7 +3334,8 @@ async def _write_state(
     derived from the mirror's documents, so it goes under the mirror (`mirror_state`).
     A complete turn that served a request settles it (`_settle_request`). A source that
     holds no follow item as registered now keeps its follow keys cleared, whatever the
-    turn resolved (`slack_follow.clear_follow_state`)."""
+    turn resolved (`slack_follow.clear_follow_state`), and a recording source that lists
+    meeting ids now keeps no keys of a walk by scope (`stale_walk_keys`)."""
     asked = json_object(read.get("detail", "")).get("requested_at")
     async with source_ops.sources_lease(src.org, src.namespace, wait_s=wait_s):
         with sequential_reads():
@@ -3358,6 +3360,8 @@ async def _write_state(
         _record_turn(detail, turn, now)
         if unfollowed:
             slack_follow.clear_follow_state(detail)
+        for key in stale_walk_keys(fresh):
+            detail.pop(key, None)
         # With the turn's own stamp, on every turn: a reader is shown the reason of the
         # last turn alone (`sync_of`), and a turn that ran to its end writes it empty.
         detail["cut_reason"] = turn.cut_reason

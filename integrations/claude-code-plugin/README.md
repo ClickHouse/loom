@@ -49,7 +49,8 @@ clients](https://loom.clickhouse.com/docs/features/integrations/mcp-clients/).
 (save / revise / read / delete, the decision record, the eight code tools, the ranged
 read and the pre-edit context, bisect candidates, PR check, blast radius and rename
 plan, `loom_search`, `loom_op`), about 7k tokens per `tools/list` in the plugin's
-compact shapes, of which a session loads none up front; every other op runs through
+compact shapes, of which a session loads none up front
+([tool-schema footprint](../../docs/reference/mcp.md#tool-schema-footprint)); every other op runs through
 `loom_op {op, arguments}`, the duplicate check (`tracker.duplicate_check`) included.
 The entry leaves out two tools whose op a hook runs for the session:
 `loom_context_pack` (SessionStart and the prompt hook load the pack) and

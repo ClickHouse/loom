@@ -251,7 +251,11 @@ members only a mirror holds; `form` (below); and `resolve_ms`. A set holds at mo
 reads left out. The answer's `statement` is the SQL headed by one comment line per set,
 `-- doc_set <name>: <filters as JSON>`, and `sql_digest` is that statement's digest, so a
 citation names the sets as well as the SQL. Without `doc_sets`, the answer has no
-`statement`, and `sql_digest` is the digest of the SQL alone.
+`statement`, and `sql_digest` is the digest of the SQL alone. An assistant answer binds its
+citation of a statement to the call that returned it
+([citing a document-set statement](../architecture/assistant.md#citing-a-document-set-statement)),
+so `statement`, `sql_digest`, `columns`, `rows` and `truncated` keep their names and
+meaning.
 
 A set reaches the statement in one of two forms. Neither needs a grant:
 

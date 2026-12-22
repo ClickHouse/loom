@@ -3490,6 +3490,28 @@ describe("a source's retention", () => {
     );
   });
 
+  // Fails when a source that reads people's meetings, which the server refuses a check, is
+  // offered one from a check it ran while it listed meeting ids.
+  it("offers a source that reads people's meetings no Zoom check", async () => {
+    admin();
+    const stopped = {
+      state: "failed" as const,
+      checked: 0,
+      total: 1030,
+      missing_at_store: 0,
+      started_at: "2026-12-12T10:00:00Z",
+      finished_at: null,
+      usable_until: null,
+      error: "Zoom refused the token.",
+    };
+    const scoped = { provider: "zoom", scope: "users", users: ["ada@example.com"] };
+    sources.listKnowledgeSources.mockResolvedValue(listed({ store_check: stopped, config: scoped }));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const r = await row();
+    expect(r).not.toHaveTextContent("Zoom check stopped");
+    expect(within(r).queryByRole("button", { name: "Check again" })).toBeNull();
+  });
+
   // Fails when Save the retention settings again writes anything by itself (no build with
   // the dialog saves defaults the admin did not pick), or opens anything but Privacy and
   // retention… at its unreadable step.
