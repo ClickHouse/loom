@@ -6,8 +6,9 @@ synced page a fresh read re-reads from its source.
 it through a client that carries a namespace admin's person token (`as_admin`), so its
 operations serve: by default the parity source `team/parity`, whose one operation
 `count_by_service` takes two typed parameters (`tests/fixtures/live/spec_parity.json`).
-The SDK and the CLI reach the app through `_cli_in_process.answer_here`, each in a thread
-of its own, since each request it sends is answered on the test's loop.
+The SDK and the CLI reach the app through `_cli_in_process.answer_here` and `served_by`,
+each in a thread of its own (`in_thread`), since each request it sends is answered on the
+test's loop.
 
 `fresh_item` serves the application with a namespace whose page source holds one page,
 and the source's synced copy of it."""
@@ -49,9 +50,6 @@ _ERRORS = [
 CREDENTIAL = "read-only-source-credential"
 STORED = "The plan: the east wing opens on Monday, the west wing on Friday.\n" * 3
 STORED_REVISION = "2026-02-01T09:00:00.000Z"
-# The headers of the app's answer that describe its body as sent, which is passed on
-# decoded and whole.
-_SENT_AS = frozenset({"content-encoding", "content-length", "transfer-encoding"})
 
 
 @pytest_asyncio.fixture
@@ -140,22 +138,6 @@ async def registered(
     listed = await sent("live.source.list", {"org": org, "namespace": namespace})
     [row] = [r for r in listed["sources"] if r["name"] == name]
     return dict(row)
-
-
-def answered_here(
-    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bearer: str
-) -> None:
-    """Point the SDK and the CLI at `client` with `bearer` as their key."""
-    from tests.integration._cli_in_process import answer_here
-
-    async def answer(request: httpx.Request) -> httpx.Response:
-        r = await client.request(
-            request.method, request.url.path, content=request.content, headers=request.headers
-        )
-        headers = [(k, v) for k, v in r.headers.multi_items() if k.lower() not in _SENT_AS]
-        return httpx.Response(r.status_code, content=r.content, headers=headers)
-
-    answer_here(answer, monkeypatch, tmp_path, token=bearer)
 
 
 async def in_thread[T](call: Callable[[], Coroutine[Any, Any, T]]) -> T:

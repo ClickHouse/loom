@@ -19,6 +19,7 @@ from loom.cli_docs import (
     positive,
     refuse_not_applied,
 )
+from loom.cli_fields import token
 from loom.cli_holds import cause_words
 from loom.cli_output import (
     notes,
@@ -142,9 +143,7 @@ def row_lines(row: Mapping[str, Any], *, namespace: str, session: Sequence[str])
     out = [f"{head}  {words}{_decisions(row)}"]
     if reason in _NOTES:
         out.append(CLI_TEXT[_NOTES[reason]].format(source=source))
-    # JSON, as `remove` above, where the printer would escape a character of the address.
-    field = f"source_uri={uri}" if uri.isprintable() else "source_uri:=" + json.dumps(uri)
-    command = ["loom", "call", "knowledge.restore", field, *listed]
+    command = ["loom", "call", "knowledge.restore", token("source_uri", uri), *listed]
     out.append(CLI_TEXT["cli.deleted.restore"].format(command=printed_command(command, session)))
     return out
 

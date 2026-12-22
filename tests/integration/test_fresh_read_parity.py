@@ -14,14 +14,9 @@ import httpx
 import pytest
 
 from tests.integration import _catalog
+from tests.integration._cli_in_process import answer_here, served_by
 from tests.integration._resources import unique_org
-from tests.integration.fixtures_live import (
-    STORED,
-    STORED_REVISION,
-    answered_here,
-    fresh_item,
-    in_thread,
-)
+from tests.integration.fixtures_live import STORED, STORED_REVISION, fresh_item, in_thread
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
@@ -95,7 +90,7 @@ async def test_a_fresh_read_answers_alike_on_mcp_and_the_sdk(
     monkeypatch.setattr(notion, "page_blocks", page_blocks)
     async with fresh_item(mint_test_token, monkeypatch, org, ns) as (client, headers, uri):
         bearer = headers["Authorization"].removeprefix("Bearer ")
-        answered_here(client, monkeypatch, tmp_path, bearer)
+        answer_here(served_by(client), monkeypatch, tmp_path, token=bearer)
 
         same = await _both(client, bearer, org, ns, uri)
         assert _compared(same["mcp"]) == _compared(same["python"])

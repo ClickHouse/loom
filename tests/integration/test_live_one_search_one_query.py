@@ -2,8 +2,8 @@
 """An agent on the `context` listing gets current rows in two calls, through the real MCP
 endpoint in this process, against a registered source on the test's own ClickHouse: one
 `loom_search` finds the operation's catalogue hit, and its `next`, sent to `loom_query`
-as given, answers the seeded rows. The request ledger holds those two requests of the
-connection's agent and nothing else."""
+as given, answers the seeded rows. The request ledger holds the connection's handshake
+and those two requests of its agent, and nothing else."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.transport.mcp_primer import INITIALIZE_OP
 from tests.integration import _catalog
 from tests.integration._eventually import eventually
 from tests.integration._live_targets import LiveTargets, live_targets, token  # noqa: F401
@@ -80,9 +81,10 @@ async def test_one_search_and_one_query_answer_the_rows(
         ).result_rows
         return [row[0] for row in rows]
 
-    async def both() -> list[str] | None:
+    async def three() -> list[str] | None:
         ops = await operations()
-        return ops if len(ops) >= 2 else None
+        return ops if len(ops) >= 3 else None
 
-    landed = await eventually(both, description="the connection's two request rows land")
-    assert landed == ["search.query", "live.query"]
+    # The handshake files a row too: its instructions inline the viewer's profile.
+    landed = await eventually(three, description="the connection's three request rows land")
+    assert landed == [INITIALIZE_OP, "search.query", "live.query"]

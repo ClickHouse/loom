@@ -22,7 +22,7 @@ import httpx
 import pytest
 
 from tests.integration import _catalog, _in_process
-from tests.integration._cli_in_process import run_cli
+from tests.integration._cli_in_process import answer_here, run_cli, served_by
 from tests.integration._live_targets import LiveTargets, live_targets, post, token  # noqa: F401
 from tests.integration._resources import unique_org
 from tests.integration.fixtures_live import (  # noqa: F401 — fixture reuse
@@ -31,7 +31,6 @@ from tests.integration.fixtures_live import (  # noqa: F401 — fixture reuse
     NAMESPACE,
     OPERATION,
     PARAMS,
-    answered_here,
     as_admin,
     in_thread,
     live_app,
@@ -72,7 +71,9 @@ async def _surfaces(
     capsys: pytest.CaptureFixture[str],
 ) -> dict[str, tuple[dict[str, Any], str]]:
     """Each surface's answer to `calls` as `bearer`, and what it printed on standard
-    error; `loom live query` sends the calls as written with `--calls-json`."""
+    error; `loom live query` sends the calls as written with `--calls-json`. The SDK and
+    the CLI reach `app` through the forwarder the test set up (`served_by`), which sends
+    each request with the bearer it carries."""
     from loom import Agent
 
     body = {"org": org, "calls": calls}
@@ -81,7 +82,7 @@ async def _surfaces(
     assert r.status_code == 200, r.text[:800]
     out["http"] = (r.json(), "")
 
-    answered_here(app, monkeypatch, tmp_path, bearer)
+    monkeypatch.setenv("LOOM_API_KEY", bearer)  # the CLI's key
 
     def agent() -> Agent:
         return Agent(
@@ -159,6 +160,7 @@ async def test_every_surface_answers_the_same_rows_and_digest(
     from server.live.domain.receipts import result_digest
 
     org, address, viewer = await _parity_source(live_app, mint_test_token, live_targets)
+    answer_here(served_by(live_app), monkeypatch, tmp_path)
     calls = [{"id": "c0", "op": address, "params": PARAMS}]
     out = await _surfaces(live_app, org, NAMESPACE, viewer, calls, monkeypatch, tmp_path, capsys)
 
@@ -189,6 +191,7 @@ async def test_a_missing_parameter_gets_the_same_fix_on_every_surface(
     `param_invalid` and its rewrite, or `loom live query` leaves the rewrite's text off
     standard error, or the answer off standard output, or exits 0."""
     org, address, viewer = await _parity_source(live_app, mint_test_token, live_targets)
+    answer_here(served_by(live_app), monkeypatch, tmp_path)
     calls = [{"id": "c0", "op": address, "params": {"service": "api"}}]
     out = await _surfaces(live_app, org, NAMESPACE, viewer, calls, monkeypatch, tmp_path, capsys)
 
@@ -221,6 +224,7 @@ async def test_a_reader_of_another_namespace_or_org_reads_no_operation(
     anything but the answer of an address that names nothing, on any surface, or a close
     match from the namespace it cannot read."""
     org, address, viewer = await _parity_source(live_app, mint_test_token, live_targets)
+    answer_here(served_by(live_app), monkeypatch, tmp_path)
     calls = [{"id": "c0", "op": address, "params": PARAMS}]
     missing = [{"id": "c0", "op": f"{NAMESPACE}/{NAME}/no_such_op", "params": PARAMS}]
     other = unique_org("live-other")
@@ -269,7 +273,7 @@ async def test_a_server_without_the_op_leaves_the_sdk_and_the_cli_refused(
     viewer = token(mint_test_token, org, NAMESPACE, "viewer")
     address = f"{NAMESPACE}/{NAME}/{OPERATION}"
     async with _in_process.served(monkeypatch, without={"live.query"}) as older:
-        answered_here(older, monkeypatch, tmp_path, viewer)
+        answer_here(served_by(older), monkeypatch, tmp_path, token=viewer)
 
         async def live() -> dict[str, Any]:
             async with Agent(

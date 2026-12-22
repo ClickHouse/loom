@@ -278,6 +278,17 @@ def test_a_character_that_is_not_printable_is_printed_as_its_escape(
     assert parsed(printed[0]).body == {"source_uri": "drive://a\tb\x1b[2J.md"}
 
 
+def test_an_address_that_starts_with_at_is_restored_as_written(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the restore command prints such an address as `source_uri=@...`, which
+    `loom call` reads as the name of a file to send."""
+    [restore, *_] = _commands(wired, capsys, address="@drive/plan.md")
+    sent = "'source_uri:=\"@drive/plan.md\"'"
+    assert restore == f"loom call knowledge.restore {sent} --namespace team"
+    assert parsed(restore).body == {"source_uri": "@drive/plan.md"}
+
+
 def test_the_next_page_line_names_the_prefix_as_typed(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
