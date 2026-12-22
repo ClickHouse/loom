@@ -4750,7 +4750,8 @@ principal to its first namespace; any other change to the principal's roles is l
 `canary_reach` to report. Bot names are the deployment's: the principal a round made in
 an earlier `security_canary_org`, which has no key and no CI trust, moves to the current
 org, while a bot of the canary's name that someone made, which always has one, is never
-taken (`principal_in_other_org`).
+taken from another org (`principal_in_other_org`) nor used while it is active in
+`security_canary_org` (`principal_taken`), and `--remove` never disables it.
 
 A round mints its own tokens, held in memory and revoked when it ends: the probe token,
 with the roles the principal's token endpoint would issue; a setup token, writer on A and

@@ -5,7 +5,10 @@ background and returns (`server.insights.app.security_canary`); the round's leas
 one running in the deployment.
 
 Each pass reports the newest finished round, so the worker's row under Health > Workers
-shows its last result whether or not the pass started one.
+shows its last result whether or not the pass started one. An outcome holds strings and
+lists alone: `/v1/health` and `ops.health` show a worker's row to callers who are not
+platform admins with its numbers and flags kept (`shown_worker_row`), and how many checks
+passed, or that a round started, tells them whether the canary runs.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ def _report(found: app.Newest) -> dict[str, Any]:
     return {
         "last_round": found.round_id,
         "finished_at": found.ended_at.isoformat(),
-        "passed": len(out.passed),
+        "passed": list(out.passed),
         "failed": list(out.failed),
         "not_run": [check for check, _ in out.not_run],
     }
@@ -49,4 +52,4 @@ async def run_pass() -> dict[str, Any]:
         round_id, started = await app.start_or_attach(org)
     except app.OrgElsewhere:  # the org's state changed between the two reads
         return {"skipped": "org_not_taken", **last}
-    return {"round_id": round_id, "started": started, **last}
+    return {"started" if started else "attached": round_id, **last}

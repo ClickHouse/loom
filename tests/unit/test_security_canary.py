@@ -391,7 +391,7 @@ async def test_a_pass_before_the_interval_reports_the_last_round(pass_env) -> No
         "skipped": "not_due",
         "last_round": ROUND,
         "finished_at": (NOW - timedelta(hours=2) + timedelta(seconds=40)).isoformat(),
-        "passed": 1,
+        "passed": ["forged_token"],
         "failed": ["mirror_name"],
         "not_run": ["revoked_token"],
     }
@@ -399,15 +399,41 @@ async def test_a_pass_before_the_interval_reports_the_last_round(pass_env) -> No
 
 
 async def test_a_due_pass_starts_a_round(pass_env) -> None:
-    assert await worker.run_pass() == {"round_id": ROUND, "started": True}
+    assert await worker.run_pass() == {"started": ROUND}
     pass_env["latest"] = {
         "round_id": "f" * 32,
         "started_at": NOW - timedelta(days=2),
         "ended_at": NOW,
     }
     out = await worker.run_pass()
-    assert out["started"] is True and out["last_round"] == "f" * 32
+    assert out["started"] == ROUND and out["last_round"] == "f" * 32
     assert pass_env["started"] == 2
+
+
+async def test_a_pass_shows_callers_who_are_not_platform_admins_nothing(
+    pass_env, monkeypatch
+) -> None:
+    # `/v1/health` keeps an outcome's numbers and flags for anonymous callers: whether the
+    # canary runs, and how its checks went, is a platform admin's to read.
+    from server.workers.status import shown_worker_row
+
+    async def attach(org):
+        return ROUND, False
+
+    outcomes = [await worker.run_pass()]
+    monkeypatch.setattr(app, "start_or_attach", attach)
+    outcomes.append(await worker.run_pass())
+    pass_env["latest"] = {"round_id": ROUND, "started_at": NOW, "ended_at": NOW}
+    outcomes.append(await worker.run_pass())
+    assert [set(o) for o in outcomes] == [
+        {"started"},
+        {"attached"},
+        {"skipped", "last_round", "finished_at", "passed", "failed", "not_run"},
+    ]
+    for out in outcomes:
+        row = {"name": "security_canary", "last_outcome": out, "detail": json.dumps(out)}
+        shown = shown_worker_row(row)
+        assert (shown["last_outcome"], shown["detail"]) == ({}, "")
 
 
 async def test_a_busy_lease_attaches_to_the_running_round(monkeypatch) -> None:
@@ -880,7 +906,6 @@ async def test_a_name_holding_another_principals_data_is_never_used(ensure_env) 
     assert [m["namespace"] for m in ensure_env["made"]] == [A]
     ensure_env["rows"] = {A: {"tags": ["team"], "active": True}}
     assert await app.ensure(ORG) == f"namespace_taken:{A}"
-    assert (await app.readiness_check()).ok  # the canary is off
     assert ensure_env["bots"] == []
 
 
@@ -928,7 +953,16 @@ async def test_a_members_bot_of_the_canarys_name_is_never_taken(ensure_env) -> N
     for bot in (keyed, trusted, {**keyed, "active": False}):
         ensure_env["bot"] = bot
         assert await app.ensure(ORG) == "principal_in_other_org"
+    # In the canary org too, while it is active: its roles would mint the probe token.
+    for bot in (keyed, trusted):
+        ensure_env["bot"] = {**bot, "org": ORG}
+        assert await app.ensure(ORG) == "principal_taken"
     assert ensure_env["bots"] == []
+    # Disabled there, it becomes the principal, keyless (the alerts runbook's way out).
+    ensure_env["bot"] = {**keyed, "org": ORG, "active": False}
+    assert await app.ensure(ORG) == ""
+    ((bot, _, replace),) = ensure_env["bots"]
+    assert canary.own_principal(bot) and bot["ns_roles"] == [(A, "viewer")] and replace is True
 
 
 async def test_renamed_namespaces_move_the_principal_to_the_new_first(ensure_env) -> None:
@@ -945,29 +979,14 @@ async def test_renamed_namespaces_move_the_principal_to_the_new_first(ensure_env
     assert await app.ensure(ORG) == "" and ensure_env["bots"] == []
 
 
-async def test_a_grant_to_the_principal_leaves_the_namespace_the_canarys(
-    ensure_env, monkeypatch
-) -> None:
+async def test_a_grant_to_the_principal_leaves_the_namespace_the_canarys(ensure_env) -> None:
     # A widening for canary_reach to report, not a name someone else holds.
-    monkeypatch.setattr(settings, "security_canary_enabled", True)
-    monkeypatch.setattr(settings, "security_canary_org", ORG)
     ensure_env["rows"] = {A: OWN, B: OWN}
     ensure_env["bot"] = app._principal(ORG, A)
     ensure_env["grants"] = {B: [(canary.SUBJECT, "viewer")]}
     assert await app.ensure(ORG) == ""
-    assert (await app.readiness_check()).ok
     ensure_env["grants"] = {B: [(canary.SUBJECT, "viewer"), ("ana@example.com", "admin")]}
     assert await app.ensure(ORG) == f"namespace_taken:{B}"
-
-
-async def test_readiness_names_a_taken_canary_namespace(ensure_env, monkeypatch) -> None:
-    monkeypatch.setattr(settings, "security_canary_enabled", True)
-    monkeypatch.setattr(settings, "security_canary_org", ORG)
-    ensure_env["rows"] = {A: OWN}
-    ensure_env["in_use"] = {B}
-    found = await app.readiness_check()
-    assert not found.ok and found.reason == f"security_canary_namespace_taken: {B}"
-    assert ensure_env["made"] == []
 
 
 async def test_remove_touches_only_the_tagged_namespaces_of_the_canary_org(
@@ -1017,13 +1036,16 @@ async def test_remove_touches_only_the_tagged_namespaces_of_the_canary_org(
     out = await app.remove(ORG, "ops@example.com")
     assert (out.namespaces_removed, out.erasure_status) == ([], "failed")
     assert [d[0] for d in done] == ["take", "disable", "erase", "release"]
-    # A principal of the canary's name in another org, and no active namespace: nothing.
-    ensure_env["bot"] = app._principal("other-org", A)
+    # A principal of the canary's name in another org, a member's bot of that name in the
+    # canary org, and no active namespace: nothing.
     ensure_env["rows"] = {A: {**OWN, "active": False}}
-    done.clear()
-    out = await app.remove(ORG, "ops@example.com")
-    assert (out.principal_disabled, out.erasure_id) == (False, "")
-    assert [d[0] for d in done] == ["take", "release"]
+    keyed = {**app._principal(ORG, A), "public_keys": '{"keys": []}'}
+    for bot in (app._principal("other-org", A), keyed):
+        ensure_env["bot"] = bot
+        done.clear()
+        out = await app.remove(ORG, "ops@example.com")
+        assert (out.principal_disabled, out.erasure_id) == (False, "")
+        assert [d[0] for d in done] == ["take", "release"]
 
 
 def _free_lease(monkeypatch, done: list[Any]) -> None:
@@ -1225,7 +1247,7 @@ async def test_a_platform_admin_pages_the_canary_rows_by_their_key(monkeypatch) 
 async def test_an_org_admin_reads_one_empty_canary_page(monkeypatch) -> None:
     class _OrgAdmin:
         def has_role(self, role: Any) -> bool:
-            return role != sections.Role.PLATFORM_ADMIN
+            return role != sections.AuthRole.PLATFORM_ADMIN
 
     monkeypatch.setattr(sections, "current_auth", lambda: _OrgAdmin())
     monkeypatch.setattr(settings, "security_canary_org", ORG)

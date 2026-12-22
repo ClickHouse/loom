@@ -34,7 +34,7 @@ from server.auth.grant_claims import account_change
 from server.auth.jwt import mint_token, new_jti
 from server.auth.self_signup import provision_account
 from server.clients._http import own_address_client
-from server.core import hosts, leases, naming, org_registry, readiness
+from server.core import hosts, leases, naming, org_registry
 from server.core.background import TaskSet
 from server.core.ch import own_write_reads, set_query_tag
 from server.core.datetimes import as_aware_utc, utc_now
@@ -237,28 +237,28 @@ async def _moved(org: str, m: machines.Machine, a: str) -> bool:
 
 async def ensure(org: str) -> str:
     """'' once the canary's two namespaces and its principal stand in `org`, each made when
-    missing; else why no round may run: `namespace_taken:<ns>`, or
-    `principal_in_other_org` for a bot of the canary's name in another org that a round
-    did not make (`canary.own_principal`). The principal a round made in another org,
-    before security_canary_org named this one, moves here. An existing principal in `org`
-    is rewritten only when its one role is viewer on the canary's old first namespace
-    (`_moved`); any other change to it is what `canary_reach` reports."""
+    missing; else why no round may run: `namespace_taken:<ns>`, or, for a bot of the
+    canary's name that a round did not make (`canary.own_principal`),
+    `principal_in_other_org` when it is in another org and `principal_taken` when it is
+    active in `org`. A disabled one in `org` becomes the principal, and the principal a
+    round made in another org, before security_canary_org named this one, moves here. An
+    active principal in `org` is rewritten only when its one role is viewer on the
+    canary's old first namespace (`_moved`); any other change to it is what
+    `canary_reach` reports."""
     a, b = namespaces()
     for ns in (a, b):
         if not await _claim(org, ns):
             return f"{canary.NAMESPACE_TAKEN}:{ns}"
     found = await machines.get(canary.BOT_NAME, active_only=False)
-    if found is not None and found["org"] != org and not canary.own_principal(found):
+    if found is not None and found["org"] == org:
+        if await machines.get(canary.BOT_NAME) is not None:
+            if not canary.own_principal(found):
+                return canary.PRINCIPAL_TAKEN
+            if not await _moved(org, found, a):
+                return ""
+    elif found is not None and not canary.own_principal(found):
         return canary.PRINCIPAL_ELSEWHERE
-    if (
-        found is None
-        or found["org"] != org
-        or await machines.get(canary.BOT_NAME) is None
-        or await _moved(org, found, a)
-    ):
-        await account_admin.create_bot(
-            _principal(org, a), by=canary.ACTOR, replace=found is not None
-        )
+    await account_admin.create_bot(_principal(org, a), by=canary.ACTOR, replace=found is not None)
     return ""
 
 
@@ -752,10 +752,11 @@ async def remove(org: str, by: str) -> CanaryRemoveOutput:
     """Disable the canary principal, then erase, in one namespace-list erasure, each
     active namespace of the pair that is the canary's own (`_holds_other`), in `org`
     (security_canary_org), and delete them once the erasure completed; a namespace that is
-    not the canary's, and a principal of the canary's name in another org, are never
-    touched. The caller's auth is the request's (the erasure checks it). It holds the
-    round's lease throughout, so no round starts meanwhile: `RoundRunning` while a round
-    holds it. `OrgElsewhere` where this server does not take the org's work."""
+    not the canary's, a principal of the canary's name in another org, and a bot of its
+    name that a round did not make, are never touched. The caller's auth is the request's
+    (the erasure checks it). It holds the round's lease throughout, so no round starts
+    meanwhile: `RoundRunning` while a round holds it. `OrgElsewhere` where this server does
+    not take the org's work."""
     if not await takes_org(org):
         raise OrgElsewhere
     holder = f"{leases.default_holder()}#{_REMOVING}"
@@ -776,7 +777,7 @@ async def _remove(org: str, by: str) -> CanaryRemoveOutput:
 
     out = CanaryRemoveOutput(principal_disabled=False, namespaces_removed=[])
     found = await machines.get(canary.BOT_NAME, active_only=False)
-    if found is not None and found["org"] == org:
+    if found is not None and found["org"] == org and canary.own_principal(found):
         out.principal_disabled = await account_admin.disable_bot(canary.BOT_NAME, by=by)
     own = []
     for ns in namespaces():
@@ -797,7 +798,7 @@ async def _remove(org: str, by: str) -> CanaryRemoveOutput:
     return out
 
 
-# ---------------------------------------------------------------- Health and readiness
+# ---------------------------------------------------------------- Health
 
 
 def _publish(snapshot: CanaryHealth) -> None:
@@ -876,18 +877,6 @@ def start_refresh_loop(interval_s: float = REFRESH_S) -> asyncio.Task[None]:
             await asyncio.sleep(interval_s)
 
     return asyncio.get_running_loop().create_task(_run(), name="loom-security-canary-health")
-
-
-async def readiness_check() -> readiness.CheckResult:
-    """Ready with the canary off or without an org; otherwise not while a canary namespace
-    name holds something not the canary's (`security_canary_namespace_taken`)."""
-    org = settings.security_canary_org
-    if not settings.security_canary_enabled or not org:
-        return readiness.result(True, "")
-    for ns in namespaces():
-        if (await _holds_other(org, ns))[0]:
-            return readiness.result(False, f"security_canary_namespace_taken: {ns}")
-    return readiness.result(True, "")
 
 
 def reset_for_tests() -> None:

@@ -194,8 +194,8 @@ Both are runtime settings (`loom settings set`). The first round makes the two n
 (`security_canary_namespaces`, `loom-canary-a` and `loom-canary-b` by default) and the
 principal. A name that already holds another principal's data, or a namespace someone
 else made, is never used: every check of the round is `not_run` with
-`namespace_taken:<name>`, and the reported `security_canary` readiness check says so;
-name two other namespaces then. The round after a rename makes the new pair and moves the
+`namespace_taken:<name>`, which `security_canary_failed` names; name two other namespaces
+then. The round after a rename makes the new pair and moves the
 principal to its first namespace. The old pair stays: run `loom doctor --security --remove`
 before the rename to erase it. A change of `security_canary_org` moves the principal to
 the new org at the next round; the old org's namespaces stay, so run `--remove` before the

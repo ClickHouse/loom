@@ -63,6 +63,7 @@ AUTH_OFF: Final = "auth_off"
 BASE_URL_UNSET: Final = "public_base_url_unset"
 NAMESPACE_TAKEN: Final = "namespace_taken"
 PRINCIPAL_ELSEWHERE: Final = "principal_in_other_org"
+PRINCIPAL_TAKEN: Final = "principal_taken"
 NO_ROLES: Final = "no_roles"
 # The `reason` of the document screen's refusal of a write that holds a secret.
 SECRET_REFUSED: Final = "secret_refused"

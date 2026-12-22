@@ -268,7 +268,6 @@ async def test_auth_off_runs_no_check(served, monkeypatch) -> None:
 async def test_a_name_holding_another_principals_data_is_left_alone(
     served, monkeypatch, mint_test_token
 ) -> None:
-    from server.insights.app import security_canary
     from server.settings import settings
 
     org, client = served
@@ -276,13 +275,17 @@ async def test_a_name_holding_another_principals_data_is_left_alone(
     token = mint_test_token(
         org=org, namespaces=[other], roles=["writer"], subject="ana@example.com"
     )
-    body = {"org": org, "namespace": other, "memory_key": "plans", "value": "Ship on Friday."}
+    body = {
+        "org": org,
+        "namespace": other,
+        "agent": "-",
+        "memory_key": "plans",
+        "value": "Ship on Friday.",
+    }
     r = await client.post("/v1/memory.set", json=body, headers={"Authorization": f"Bearer {token}"})
     assert r.status_code == 200, r.text[:400]
     monkeypatch.setattr(settings, "security_canary_namespaces", f'["{A}", "{other}"]')
 
-    ready = await security_canary.readiness_check()
-    assert not ready.ok and ready.reason == f"security_canary_namespace_taken: {other}"
     results, _ = await _round(org)
     assert set(results.values()) == {("not_run", f"{canary.NAMESPACE_TAKEN}:{other}")}
     key = {"org": org, "namespace": other, "memory_key": "plans"}

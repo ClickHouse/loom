@@ -403,7 +403,6 @@ def test_boot_registers_every_check(monkeypatch) -> None:
         "config_drift",
         "sandbox",
         "model_work_gate",
-        "security_canary",
     }
     # The two ClickHouse reads and the sealing configuration gate startup; no Postgres
     # check is registered.

@@ -29,7 +29,7 @@ downloaded pack is outside Loom: no erasure reaches it.
 | `reads_summary.jsonl` | the [read receipts](./audit.md#read-receipts) `audit.reads` answers the caller, counted by day, namespace, operation, bot, leg and person, oldest first     |
 | `reads.jsonl`         | with `read_rows` (`--read-rows`) only: those receipts one per line, in each receipt table's key order                                                       |
 | `erasures.jsonl`      | each erasure `erasure.list` shows the caller, requested in the window, as `erasure.status` answers it, newest first                                         |
-| `canaries.jsonl`      | each [security canary](../../architecture/security.md#security-canary) check of rounds started in the window; empty in an org admin's pack                  |
+| `canaries.jsonl`      | each [security canary](../../architecture/security.md#security-canary) check of the rounds of `security_canary_org` in the window ([below](#canary-rows))   |
 | `manifest.json`       | the format, org, window, role and its scope sentence, the integrity sentence, each file's `name`, `sha256` and `bytes`, the signing key and the key history |
 | `manifest.sig`        | a signed note whose body is `loom-evidence-pack/1` and `sha256:<the manifest's SHA-256>`, signed by the audit key                                           |
 
@@ -39,6 +39,16 @@ JSON with sorted keys, keeping only the fields its section lists: no stored row 
 content hash or digest of an operation's input reaches a pack. Every zip entry carries
 the same timestamp, so two exports of the same rows differ only in the manifest's
 `created_at` and its signature.
+
+### Canary rows
+
+`canaries.jsonl` lists each check of the rounds that started in the window in the
+deployment's `security_canary_org`, whatever org the pack is of, to a platform admin
+alone: an org admin's pack holds none. The rows are read from the store of the server
+that exports the pack. On a cell deployment they live
+only on the cell that takes `security_canary_org`'s work, where the rounds run: a pack
+exported there holds the same rows for every org and platform admin of a window, and a
+pack exported on another cell holds none.
 
 ### What the caller's reads leave out
 

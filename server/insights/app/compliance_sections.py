@@ -17,13 +17,15 @@ from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing
 from typing import Any, Final, Protocol
 
+from server.auth.context import current_auth
+from server.auth.jwt import AuthInfo
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc
 from server.erasure.app import as_caller as erasures
 from server.insights.api.models_reads import ReceiptRow
 from server.insights.app.audit import org_wide_pages, org_wide_scope
 from server.insights.app.reads import reads_scope, receipt_row, whole_second
-from server.insights.domain.compliance import ROW_BYTES, Window
+from server.insights.domain.compliance import ROW_BYTES, PackRole, Window
 from server.insights.store import compliance as store
 from server.insights.store import receipts
 from server.insights.store import security_canary as canary_store
@@ -60,6 +62,12 @@ ALLOWLIST: Final[dict[str, frozenset[str]]] = {
 }
 # The nested maps of a name to a count of rows, kept with their integer values only.
 COUNT_MAPS: Final = frozenset(f"erasures.{name}" for name in erasures.COUNT_MAPS)
+
+
+def role_of(auth: AuthInfo | None) -> PackRole:
+    """The role a pack is written for: a platform admin's, or the auth-off single user's,
+    or an org admin's."""
+    return "platform_admin" if auth is None or auth.has_role(Role.PLATFORM_ADMIN) else "org_admin"
 
 
 def _nested(value: Any) -> bool:
@@ -274,19 +282,22 @@ class _Erasures:
 
 
 class _Canaries:
-    """The deployment's security canary rounds started in the window (those of
-    `security_canary_org`), in the table's key order, each page after the previous page's
-    last key: what a platform admin reads of the canary. An org admin's pack holds one
-    empty page, the same in every org admin's pack."""
+    """The deployment's security canary rounds started in the window, those of
+    `security_canary_org` whatever org the pack is of, in the table's key order, each page
+    after the previous page's last key: what a platform admin reads of the canary. An org
+    admin's pack holds one empty page, the same in every org admin's pack.
+
+    The rows are read from this server's store, which holds them only on the cell that
+    takes security_canary_org's work, where the rounds run: a pack exported on another
+    cell holds an empty page."""
 
     name = "canaries"
 
     @staticmethod
     def _org() -> str:
-        """The canary org whose rounds the caller reads: a platform admin's, or the
-        auth-off single user's, as the pack's role says; '' for anyone else."""
-        auth = current_auth()
-        if auth is not None and not auth.has_role(Role.PLATFORM_ADMIN):
+        """The canary org whose rounds the caller reads, as the pack's role says: the
+        platform admin's; '' for an org admin."""
+        if role_of(current_auth()) != "platform_admin":
             return ""
         return settings.security_canary_org
 

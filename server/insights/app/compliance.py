@@ -41,7 +41,7 @@ from server.insights.api.models_compliance import (
     SectionEstimate,
     StreamPlan,
 )
-from server.insights.app.compliance_sections import READERS
+from server.insights.app.compliance_sections import READERS, role_of
 from server.insights.domain.compliance import (
     COMPLIANCE_EXPORTS_MIGRATION,
     MANIFEST_SENTENCES,
@@ -54,7 +54,6 @@ from server.insights.domain.compliance import (
     readable_bytes,
 )
 from server.observability.metrics import record_compliance_export
-from server.operations.base import Role
 from server.settings import settings
 
 KEY_TEXT: Final = "The audit key could not be opened; no pack was exported."
@@ -106,12 +105,6 @@ def section_unavailable(section: str) -> BackendUnavailableError:
     )
     error.extra["section"] = section
     return error
-
-
-def role_of(auth: AuthInfo | None) -> PackRole:
-    """The role a pack is written for: a platform admin's, or the auth-off single user's,
-    or an org admin's."""
-    return "platform_admin" if auth is None or auth.has_role(Role.PLATFORM_ADMIN) else "org_admin"
 
 
 async def check_request(input: ComplianceExportInput, *, now: datetime) -> Window:

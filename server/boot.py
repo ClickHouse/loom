@@ -1974,7 +1974,6 @@ def register_readiness_checks(ch: Any) -> None:
         pg_profile,
         readiness,
     )
-    from server.insights.app import security_canary
     from server.memory.app import embedder_calibration
     from server.tracker.app import registry_sources
 
@@ -2023,10 +2022,6 @@ def register_readiness_checks(ch: Any) -> None:
         if settings.cell:
             readiness.register("cell_marker", cell_triggers.readiness_check)
     readiness.register("sandbox", sandbox.readiness_check)
-    # Reported, not required: a canary name another principal took stops rounds, not traffic.
-    readiness.register(
-        "security_canary", security_canary.readiness_check, required=False, ttl_s=60.0
-    )
     # Reported, not required: a provider rebuild closes the gate on every
     # replica at once, and an LB with no ready backend would cut off the
     # /v1/admin/models routes that finish it (the middleware keeps them open).

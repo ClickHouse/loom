@@ -103,17 +103,18 @@ afterEach(() => {
 });
 
 describe("Evidence pack: Check", () => {
-  it("sends every section without the read rows, and shows the estimate", async () => {
+  it("sends no sections for every section, without the read rows, and shows the estimate", async () => {
     render(<AuditEvidencePack org="acme" />);
     setDay("From", "2026-01-01");
     setDay("To", "2026-01-31");
     expect(exportButton()).toBeDisabled();
     await check();
+    // The server's default is every section it knows: a replica of an older build, which
+    // refuses a section it does not know, answers the default Check as well.
     expect(vi.mocked(compliancePlan).mock.calls[0][0]).toEqual({
       org: "acme",
       since: "2026-01-01T00:00:00.000Z",
       until: "2026-02-01T00:00:00.000Z",
-      sections: ["audit", "reads_summary", "erasures", "canaries"],
       read_rows: false,
     });
     const estimate = await screen.findByRole("region", { name: "Estimate" });
