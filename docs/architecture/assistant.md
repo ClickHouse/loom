@@ -212,6 +212,34 @@ as a search's own row does. They are counts and states: no source name or filter
 reaches the ledger. A failed answer's row counts the searches it made before it failed.
 A mirrored answer's row is marked and keeps none of them (`event_args.marked_request_args`).
 
+### What an abstention lists
+
+An answer whose support is `none`, an abstention, lists what it searched and each leg of
+its coverage it did not search, in every client that shows it:
+
+- `Searched: ` and the `searched` entries joined with `; `, since an entry joins its
+  sources with commas (its filters, in parentheses, it joins with `; `); no line when the
+  answer searched nothing, as a greeting does.
+- One `Not searched: <phrase>` line per leg, in coverage order, for each leg whose state
+  is neither `searched` nor `partial`, except a `skipped` leg the request narrowed away
+  (its reason is in `NARROWING_REASONS`) and a leg withheld from the reader (its reason is
+  `audience`): naming it would tell readers there is something they cannot read. The
+  reason `label`, which the server gives only a withheld count, is left out the same way,
+  so a leg that carries it is never named either.
+- The phrase is the one the coverage summary sentence names a leg with,
+  `<leg words> (<state words>[: <reason words>])`: `live:<name>` reads "live source
+  <name>", a leg with no words reads as its own name, a state or reason with no words adds
+  none, and with neither the parenthesis is left out.
+
+The words are the coverage vocabulary's
+([read envelope](read-envelope.md#one-model-for-every-coverage-block)), and the
+dashboard's rule (`frontend/src/lib/abstention.ts`) takes them from
+`frontend/src/lib/coverageWords.ts`, which `scripts/codegen/coverage_words.py` generates;
+no client declares one.
+[`tests/fixtures/abstention_lines.json`](../../tests/fixtures/abstention_lines.json) holds
+the cases, a scope in and its exact lines out, that every client's test reads, so a change
+to the rule or a word changes that file first.
+
 ### Steps
 
 Host context and model-selected tools have separate `origin` values in progress events.
@@ -972,7 +1000,9 @@ requires an approved maintenance window and a separately reviewed rollback plan.
 
 An answer from a build before `searched` and `coverage` carries neither, and the SDKs
 read them as empty and null; a ledger row such a build writes lacks the answer's facts
-([rule 609](rolling-upgrades.md)).
+([rule 609](rolling-upgrades.md)). Ask AI then lists no abstention lines, and a document
+citation without the display fields reads as its address, linked to the Library, with no
+month and year.
 
 The analyst's main profile is at version 11, whose statements start with the operator's
 profile. A build at version 10 never writes over it, so during the roll the inherited
