@@ -59,13 +59,16 @@ READER_ABSTAIN_TEXT = "Not enough information in memory to answer."
 
 def reader_instructions() -> str:
     """The synthesizer's system prompt plus the abstention rule an external
-    reader needs because it sits after no retrieval gate."""
+    reader needs because it sits after no retrieval gate, then the sentence that says what
+    the block's data markers mean (`prompt_fence.UNTRUSTED_NOTE`). The sentence rides with
+    every block, fenced or not, so nothing has to follow the block when it is rendered
+    again (`render_reader_block_again`)."""
     from server.memory.app.ask.prompts import _SYNTH_SYSTEM
 
     return (
         f"{_SYNTH_SYSTEM} If none of the memories supports an answer to the question, "
         f"or the question presumes something the memories contradict or never state, "
-        f"reply exactly: {READER_ABSTAIN_TEXT}"
+        f"reply exactly: {READER_ABSTAIN_TEXT} {prompt_fence.UNTRUSTED_NOTE}"
     )
 
 

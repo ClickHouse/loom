@@ -1122,6 +1122,7 @@ def _rendered(
         request_id=request_id,
         listing=lambda: mcp_listing(None, None),
         reads_by_address=lambda: True,
+        fenced_structured=False,
     )
     result = SimpleNamespace(model_dump=lambda: copy.deepcopy(payload))
     return asyncio.run(_search_answer(call, result))  # type: ignore[arg-type]

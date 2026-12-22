@@ -14,7 +14,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from server.memory.domain.prompt_fence import UNTRUSTED_TEXT_FIELDS
+from server.memory.domain.prompt_fence import UNTRUSTED_FIELDS_UNDER, UNTRUSTED_TEXT_FIELDS
 from server.transport.arg_check import asks_namespace
 
 
@@ -589,25 +589,79 @@ def _fenced_fields(node: Any) -> Iterator[Any]:
                 yield from _fenced_fields(value)
 
 
-def _fence_lengths(schema: Any, fenced_defs: set[str], *, fenced: bool = False) -> Any:
+def _properties(node: Any) -> Iterator[tuple[str, Any]]:
+    """Each property in `node`, at any depth, with its schema."""
+    if isinstance(node, list):
+        for value in node:
+            yield from _properties(value)
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            if key == "properties" and isinstance(value, dict):
+                for name, sub in value.items():
+                    yield name, sub
+                    yield from _properties(sub)
+            else:
+                yield from _properties(value)
+
+
+def _scoped_defs(schema: Any) -> dict[str, frozenset[str]]:
+    """Each `$defs` name the schema of a key of `prompt_fence.UNTRUSTED_FIELDS_UNDER`
+    points at, with the fields the MCP answer fences on the records held there."""
+    found: dict[str, frozenset[str]] = {}
+    for name, sub in _properties(schema):
+        for ref in _refs(sub) if name in UNTRUSTED_FIELDS_UNDER else ():
+            found[ref] = found.get(ref, frozenset()) | UNTRUSTED_FIELDS_UNDER[name]
+    return found
+
+
+def _fence_lengths(
+    schema: Any,
+    fenced_defs: set[str],
+    scoped_defs: dict[str, frozenset[str]],
+    *,
+    fenced: bool = False,
+    scoped: frozenset[str] = frozenset(),
+) -> Any:
     """`schema` with no `maxLength` on a field the MCP answer fences, at any depth
     (`prompt_fence.UNTRUSTED_TEXT_FIELDS`), nor on anything under one, the `$defs` it
     points at (`fenced_defs`) included, whose every string is fenced too: a fenced string
-    runs longer than the text it holds. `fenced` is true inside such a field."""
+    runs longer than the text it holds. `fenced` is true inside such a field. A record
+    held under a key of `prompt_fence.UNTRUSTED_FIELDS_UNDER` loses the bound of its
+    fields there too (`scoped`), inline or in a `$defs` entry the key points at
+    (`scoped_defs`)."""
     if isinstance(schema, list):
-        return [_fence_lengths(v, fenced_defs, fenced=fenced) for v in schema]
+        return [
+            _fence_lengths(v, fenced_defs, scoped_defs, fenced=fenced, scoped=scoped)
+            for v in schema
+        ]
     if not isinstance(schema, dict):
         return schema
     out: dict[str, Any] = {}
     for key, value in schema.items():
-        if key in ("properties", "$defs") and isinstance(value, dict):
-            names = UNTRUSTED_TEXT_FIELDS if key == "properties" else fenced_defs
+        if key == "properties" and isinstance(value, dict):
             out[key] = {
-                name: _fence_lengths(sub, fenced_defs, fenced=fenced or name in names)
+                name: _fence_lengths(
+                    sub,
+                    fenced_defs,
+                    scoped_defs,
+                    fenced=fenced or name in UNTRUSTED_TEXT_FIELDS or name in scoped,
+                    scoped=UNTRUSTED_FIELDS_UNDER.get(name, frozenset()),
+                )
+                for name, sub in value.items()
+            }
+        elif key == "$defs" and isinstance(value, dict):
+            out[key] = {
+                name: _fence_lengths(
+                    sub,
+                    fenced_defs,
+                    scoped_defs,
+                    fenced=fenced or name in fenced_defs,
+                    scoped=scoped_defs.get(name, frozenset()),
+                )
                 for name, sub in value.items()
             }
         elif not (fenced and key == "maxLength"):
-            out[key] = _fence_lengths(value, fenced_defs, fenced=fenced)
+            out[key] = _fence_lengths(value, fenced_defs, scoped_defs, fenced=fenced, scoped=scoped)
     return out
 
 
@@ -624,7 +678,8 @@ def full_descriptor(descriptor: dict[str, Any]) -> dict[str, Any]:
         if isinstance(defs, dict)
         else set()
     )
-    return {**descriptor, "outputSchema": _fence_lengths(schema, fenced_defs)}
+    fenced = _fence_lengths(schema, fenced_defs, _scoped_defs(schema))
+    return {**descriptor, "outputSchema": fenced}
 
 
 def apply_schema_profile(descriptors: list[dict[str, Any]], profile: str) -> list[dict[str, Any]]:
