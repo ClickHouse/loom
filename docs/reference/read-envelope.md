@@ -479,9 +479,10 @@ Any other read is cut as `items` in its largest top-level list, or as `ranges` i
 longest top-level text when that is larger, each measured on the uncut answer; the
 envelope's own fields are never cut. Its `next` replays the call from where the cut
 stopped ([continuing a cut answer](#continuing-a-cut-answer)), except on the ops that are
-never replayed, which are cut the same way and name no `next`. An answer that carries its
-own `cut` (`knowledge.catalog`) keeps its `reason`, and its `dropped` and `clipped` add the
-reply budget's.
+never replayed, which are cut the same way and whose `next` reads the answer the cut
+stored ([stored answers](#stored-answers)). An answer that carries its own `cut`
+(`knowledge.catalog`) keeps its `reason`, and its `dropped` and `clipped` add the reply
+budget's.
 
 A reply that does not fit with one item kept, whole or clipped, or one character of its
 text, and a `whole` reply over its budget, is refused `422 VALIDATION_FAILED` with
@@ -495,9 +496,11 @@ text, and a `whole` reply over its budget, is refused `422 VALIDATION_FAILED` wi
 | `next_step`       | What to do. Only a refusal bound by the call offers a larger `reply_chars`: a connection's value or the transport ceiling caps every call on its own. |
 
 Over MCP the refusal is an `isError` result with this body in `structuredContent`. A cut
-or refused reply records no read receipt for an item it leaves out, and the ledger row of
-the call records the budget (`args.reply_chars`) and the cut (`args.cut`, as
-`<reason>:<dropped>:<clipped>`).
+or refused reply records no read receipt for an item it leaves out, but a cut whose answer
+is stored for its `next` ([stored answers](#stored-answers)), and the ledger row of the
+call records the budget (`args.reply_chars`), the cut (`args.cut`, as
+`<reason>:<dropped>:<clipped>`) and, for a call that continues a cut, its position
+(`args.reply_offset`), which `skill.usage` and `knowledge.reads` count no call by.
 
 ### Parked continuation
 
@@ -596,14 +599,7 @@ what it left out in its own fields, and a connection that cannot call the op get
 stored is cut with no `next` too, and its `degraded` says so
 (`<op>: cut_next_dropped (<error kind>)`): no page reads the hits it left out, so run the
 search again. A `search.query` listed by date then keeps `knowledge.cut`, whose `next`
-still lists the documents after the page. The cut of an op that is never replayed names
-no `next` either: narrow the call instead.
-
-| Never replayed                                                                                                                                                                                                                                      | Why                                                                                                                                                                                                               |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.ask`, `memory.brief`, `code.ask`, `code.search`, `code.context_pack`, `code.bisect_candidates`, `tracker.duplicate_check`, `namespace.tune`, `decision.precedents`, `memory.demonstrate`, `context.pack`, `procedure.match`, `memory.stack` | Each call may ask a model, to answer, to expand a query, to rank or to draft, and `memory.ask` credits the memories it cites: a replay would pay, credit and answer again, and a ranking can differ on each page. |
-| `code.repo.remote_branches`, `tracker.source.inspect`                                                                                                                                                                                               | The call carries a credential, which a `next` would send back.                                                                                                                                                    |
-| `skill.check`, `memory.instructions_plan`                                                                                                                                                                                                           | The call is the content it checks, a skill's folder or a repository's instruction files, which a `next` would repeat on every page.                                                                               |
+still lists the documents after the page.
 
 Follow `next` as given until a reply carries none: every item is served once, and each
 character of a text once. A replay (below) reads on inside a clipped item, so each of its
@@ -627,6 +623,32 @@ each call counts anew (`age_s` of `ops.incidents`, `age_seconds` of `session.bri
 so a page of an unchanged answer serves the age as of its own call with no `set_changed`.
 A replay is answered under the caller's own token, so a `next` another caller sends
 answers that caller's result, with `set_changed` when it differs.
+
+#### Stored answers
+
+An op that is never replayed continues from the answer its cut stored, by the same three
+arguments: its handler runs once however many pages the answer takes.
+
+| Never replayed                                                                                                                                                                                                                                      | Why                                                                                                                                                                                                               |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.ask`, `memory.brief`, `code.ask`, `code.search`, `code.context_pack`, `code.bisect_candidates`, `tracker.duplicate_check`, `namespace.tune`, `decision.precedents`, `memory.demonstrate`, `context.pack`, `procedure.match`, `memory.stack` | Each call may ask a model, to answer, to expand a query, to rank or to draft, and `memory.ask` credits the memories it cites: a replay would pay, credit and answer again, and a ranking can differ on each page. |
+| `code.repo.remote_branches`, `tracker.source.inspect`                                                                                                                                                                                               | The call carries a credential, which a replay's `next` would send back. The `next` leaves out `access_token` and `password`.                                                                                      |
+| `skill.check`, `memory.instructions_plan`                                                                                                                                                                                                           | The call is the content it checks, a skill's folder or a repository's instruction files, which a replay's `next` would repeat on every page. The `next` leaves out `files`.                                       |
+
+The cut stores the answer for `search_page_ttl_s` (1,800 seconds by default), under the
+caller's org, namespace and identity, which the erasure of a namespace or a user covers,
+bound to the op and to the caller who asked. Its `next` is the call as sent, less the
+fields named above, with `reply_offset`, `reply_item_offset` when it clipped an item, and
+`reply_set`, which names the stored answer. That call passes the gates as any call does,
+and is then served the stored answer from its position, with no handler run: no page
+asks a model, uses a credential or reads the call's content again, and none says
+`set_changed`. The first page records a read receipt for every item of the answer, since
+its later pages serve the stored answer, at the revisions it carried, and record none. A
+first page whose answer cannot be stored is cut with no `next`, and its `degraded` says so
+(`<op>: cut_next_dropped (<error kind>)`). A call whose stored answer is unknown, not yet
+written, expired, of another op or stored for another caller is refused
+`422 VALIDATION_FAILED` with `detail.reason` `reply_not_stored`: send the `next` again in a
+moment, or call again without the continuation fields.
 
 An op's own cursor (`memory.search`'s `next_page`, another op's `next_cursor`) stays on a
 cut page and reads the page after the uncut answer: follow `cut.next` first, then the

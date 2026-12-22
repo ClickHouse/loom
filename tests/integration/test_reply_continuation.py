@@ -4,8 +4,9 @@ once and each character of a text once, and no page says its set changed, unless
 answers each call anew (`CHANGES_BETWEEN_CALLS`).
 
 This module is the one entry point for that rule. It walks every read op that continues
-by replaying the call from a position (`reply_offset`) on a seeded namespace, under a
-budget that cuts it, and reports the ops whose seeded answer is too small to cut. It
+from a position (`reply_offset`) on a seeded namespace, under a budget that cuts it, and
+reports the ops whose seeded answer is too small to cut: a replayed op answers each page
+by calling again, an op that answers anew reads the answer its first page stored. It
 walks the ops whose continuation is their own as named cases: `search.query` by
 relevance and by date, `knowledge.search` and `knowledge.get` (a read of today, and at a
 past time by characters or by passages). Of the replays, `knowledge.outline` serves its
@@ -40,9 +41,10 @@ from server.core.read_envelope import (
 from server.memory.app.search_pages import PAGE_EXPIRED_REASON
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS
-from server.operations.reply_shape import OFFSET, ReplyShape
+from server.operations.reply_shape import STORED, ReplyShape
 from server.transport.next_render import Listing, render_next
 from server.transport.reply_budget import CLIP_MARKER, HTTP_MEASURE, resolved_shape, shape_of
+from server.transport.stored_replies import NOT_STORED
 from tests.integration._eventually import wait_until
 from tests.integration._payloads import _Seed, _synth_payload
 from tests.integration._resources import past_rate_limit_sync, unique_org
@@ -53,7 +55,8 @@ MAX_PAGES = 40
 # How long an op's calls may take to answer alike: a write of the seed's lands in the
 # background, after the call that made it answered.
 SETTLE_S = 10.0
-# How long a parked page may take to be readable: a cut parks it by an unwaited insert.
+# How long a parked page or a stored answer may take to be readable: a cut parks or
+# stores it by an unwaited insert.
 PAGE_WAIT_S = 30.0
 # The listing a continuation is followed on over MCP: it routes every read through
 # `loom_op`.
@@ -253,18 +256,22 @@ def _keyed(list_field: str, key: str) -> Callable[[dict[str, Any]], list[Any]]:
     return lambda out: [hit[key] for hit in out.get(list_field) or []]
 
 
-# ------------------------------------------------------------- every op continued by replay
+# ---------------------------------------------------- every op continued from a position
 
 
 @dataclass
 class Walked:
-    """What the walk of every replayed op found, by op: the ops it cut and followed to
-    the end, and those it reports without gating."""
+    """What the walk of every op continued from a position found, by op: the ops it cut
+    and followed to the end, and those it reports without gating. `answered_anew` holds
+    the stored ops followed to the end whose pages serve an answer other than the walk's
+    uncut call: each call answers anew, and the pages read the answer their first call
+    stored."""
 
     cut: list[str] = field(default_factory=list)
     too_small: list[str] = field(default_factory=list)
     unanswered: dict[str, str] = field(default_factory=dict)
     changes_between_calls: list[str] = field(default_factory=list)
+    answered_anew: list[str] = field(default_factory=list)
     failures: dict[str, str] = field(default_factory=dict)
 
 
@@ -281,9 +288,16 @@ CHANGES_BETWEEN_CALLS = {
 }
 
 
-def _replayed_ops() -> list[Operation]:
-    """The read ops whose cut continues by replaying the call."""
-    return [op for op in ALL_OPERATIONS if (s := shape_of(op)) is not None and s.resume == OFFSET]
+def _positioned_ops() -> list[Operation]:
+    """The read ops whose cut continues from a position: by replaying the call, or from
+    the answer the cut stored."""
+    return [op for op in ALL_OPERATIONS if (s := shape_of(op)) is not None and s.by_position]
+
+
+def _stored(op: Operation) -> bool:
+    """Whether `op`'s cut continues from the answer it stored."""
+    shape = shape_of(op)
+    return shape is not None and shape.resume == STORED
 
 
 def _cut_shape(op: Operation, full: dict[str, Any]) -> ReplyShape:
@@ -352,13 +366,30 @@ def _budget_that_cuts(least: int, size: int) -> int | None:
     return size // 3 if least <= size // 3 else (least + size) // 2
 
 
+def _not_stored(r: httpx.Response) -> bool:
+    """Whether `r` refuses a continuation because the answer it reads is not stored yet."""
+    detail = r.json().get("detail") if r.status_code == 422 else None
+    return isinstance(detail, dict) and detail.get("reason") == NOT_STORED
+
+
+def _sent(t: Tenant, op: str, arguments: dict[str, Any]) -> httpx.Response:
+    """The answer to `arguments`, sent again while the answer a continuation reads is not
+    readable, for up to `PAGE_WAIT_S`: a cut stores it by an unwaited insert."""
+    deadline = time.monotonic() + PAGE_WAIT_S
+    r = t.send(op, arguments)
+    while _not_stored(r) and time.monotonic() < deadline:
+        time.sleep(0.2)
+        r = t.send(op, arguments)
+    return r
+
+
 def _follow(t: Tenant, op: str, body: dict[str, Any], budget: int) -> list[dict[str, Any]] | str:
     """Every page of `body` under `budget`, following each `cut.next` as given, or the
     first way a page breaks the continuation."""
     pages: list[dict[str, Any]] = []
     arguments = {**body, "reply_chars": budget}
     for _ in range(MAX_PAGES):
-        r = t.send(op, arguments)
+        r = _sent(t, op, arguments)
         if r.status_code != 200:
             return f"page {len(pages)} answered {r.status_code}: {r.text[:200]}"
         page = r.json()
@@ -421,7 +452,7 @@ def _walk_one(t: Tenant, op: Operation, seed: _Seed, walked: Walked) -> None:
     if full.get("cut") or full.get("truncated"):
         walked.unanswered[op.name] = "the uncut answer carries a cut of its own"
         return
-    if units != repeated and _same_items(units, repeated):
+    if units != repeated and _same_items(units, repeated) and not _stored(op):
         walked.failures[op.name] = "two calls answer the same items in another order"
         return
     refused = t.send(op.name, {**body, "reply_chars": 1})
@@ -433,7 +464,7 @@ def _walk_one(t: Tenant, op: Operation, seed: _Seed, walked: Walked) -> None:
     if budget is None:
         walked.too_small.append(op.name)
         return
-    if units != repeated:
+    if units != repeated and not _stored(op):
         if op.name in CHANGES_BETWEEN_CALLS:
             walked.changes_between_calls.append(op.name)
         else:
@@ -448,6 +479,9 @@ def _walk_one(t: Tenant, op: Operation, seed: _Seed, walked: Walked) -> None:
         walked.failures[op.name] = pages
         return
     served = _served(pages, shape)
+    if served != units and units != repeated:
+        walked.answered_anew.append(op.name)
+        return
     if served != units:
         walked.failures[op.name] = (
             f"{len(pages)} pages served {len(served.text)} of {len(units.text)} characters "
@@ -496,21 +530,23 @@ def seeded(tenant: Tenant) -> tuple[Tenant, _Seed]:
     return tenant, seed
 
 
-def test_every_read_op_continued_by_replay_serves_each_item_once(
+def test_every_read_op_continued_from_a_position_serves_each_item_once(
     seeded: tuple[Tenant, _Seed],
 ) -> None:
-    """Every read op whose cut continues by replaying the call is read uncut until two
-    calls in a row answer alike, then under a budget that cuts it, following `cut.next`
-    until a page names none. Fails when a cut names no continuation, a page says its set
-    changed, the pages serve an item or a character twice or never, two calls answer the
-    same items in another order (a tie the op's statement leaves open), or two calls still
-    answer different items once the seed's writes have landed. An op whose seeded answer
-    is too small to cut, that the seed cannot address, or that `CHANGES_BETWEEN_CALLS`
-    lists is reported and not gated."""
-    assert set(CHANGES_BETWEEN_CALLS) <= {op.name for op in _replayed_ops()}
+    """Every read op whose cut continues from a position, by replaying the call or from
+    the answer it stored, is read uncut until two calls in a row answer alike, then under
+    a budget that cuts it, following `cut.next` until a page names none. Fails when a cut
+    names no continuation, a page says its set changed, the pages serve an item or a
+    character twice or never, two calls answer the same items in another order (a tie the
+    op's statement leaves open), or two calls of a replayed op still answer different
+    items once the seed's writes have landed. An op whose seeded answer is too small to
+    cut, that the seed cannot address, or that `CHANGES_BETWEEN_CALLS` lists is reported
+    and not gated, and so is a stored op whose calls answer anew, once its pages are
+    followed to the end."""
+    assert set(CHANGES_BETWEEN_CALLS) <= {op.name for op in _positioned_ops() if not _stored(op)}
     t, seed = seeded
     walked = Walked()
-    for op in _replayed_ops():
+    for op in _positioned_ops():
         _walk_one(t, op, seed, walked)
     report = json.dumps(dataclasses.asdict(walked), indent=1, sort_keys=True)
     print(report)

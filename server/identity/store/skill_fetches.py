@@ -2,10 +2,11 @@
 
 One statement over the masked ledger rows (`MASKED_EVENTS`): the answered `skill.get`
 calls of one namespace in a window whose answer carried one of the hashes given, each
-from the time given for its hash. The rows are grouped so one report costs a bounded
-answer however many fetches the window holds: a group is one hash, session, principal,
-consumer and transport. No column holds skill text: the ledger keeps the hash a read
-answered, never the text.
+from the time given for its hash. A call that continues a cut reply (its `reply_offset`
+recorded) is a later page of a fetch already counted, not a fetch of its own. The rows
+are grouped so one report costs a bounded answer however many fetches the window holds: a
+group is one hash, session, principal, consumer and transport. No column holds skill
+text: the ledger keeps the hash a read answered, never the text.
 """
 
 from __future__ import annotations
@@ -29,7 +30,8 @@ FETCHES = (
     f"FROM {MASKED_EVENTS} "
     "WHERE org = {org:String} AND namespace = {ns:String} "
     "AND ts >= {since:DateTime64(3)} "
-    "AND operation = 'skill.get' AND kind != 'worker' AND success) "
+    "AND operation = 'skill.get' AND kind != 'worker' AND success "
+    "AND args['reply_offset'] = '') "
     "WHERE has({hashes:Array(String)}, content_sha256) "
     "AND ts >= arrayElement({published:Array(DateTime)}, "
     "indexOf({hashes:Array(String)}, content_sha256)) "

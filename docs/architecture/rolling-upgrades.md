@@ -335,8 +335,13 @@ in ClickHouse as before.
     the search again and answers its first hits; the SDKs raise `NotAppliedError`. A
     `memory.search` page parked by a cut is in the stored page format N-1 serves, but
     N-1 does not read its `reply_cut` key: it writes a `memory_served_daily` row for each
-    hit it serves from that page, which the first call already recorded. Nothing stored
-    needs undoing: the parked pages expire with their TTL.
+    hit it serves from that page, which the first call already recorded. The `next` of
+    an op that is never replayed reads the answer its cut stored, and it is named the
+    same way there, as N-1 runs the handler again from the start: a call that asks a
+    model asks again, and one whose `next` left out a credential or `files` answers
+    without them (`skill.check`, which N-1 requires `files` of, is refused 422). The
+    SDKs raise `NotAppliedError` for each. Nothing stored needs undoing: the parked pages
+    and stored answers expire with their TTL.
     `memory.set_from_messages`'s `proposed` and `expire_offered_before` do not hold on an
     N-1 replica, which names them in `ignored_args`, serves the capture's facts as before
     and expires nothing; an N-1 worker that replays a request N queued with them ignores

@@ -15,7 +15,7 @@ from server.assistant.app.tools import Receipt
 from server.assistant.domain import context, history
 from server.code.api.models_symbol import CodeSymbolInput
 from server.core.errors import AssistantUpstreamError, classified
-from server.core.read_envelope import RESUME_ARGS
+from server.core.read_envelope import RESUME_ARGS, ReplyBudget
 from server.llm import agent as model
 from server.llm.agent_bedrock import BedrockStream, converse_body
 from server.llm.agent_http import AnthropicStream, ChatCompletionsStream
@@ -23,6 +23,7 @@ from server.observability import cost_accumulator
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import mcp_call
+from server.transport.reply_budget import HTTP_MEASURE, fit_reply, shape_of
 
 
 @pytest.fixture
@@ -883,44 +884,50 @@ def test_the_model_reads_the_rest_of_any_cut_reply_by_its_position(
     assert {k: asked[1][k] for k in follow} == follow
 
 
-# Where a cut code read's `cut.next` reads on from.
-_CODE_POSITION = {"reply_offset": 3, "reply_set": "b" * 32}
-
-
 def _cut_code_read() -> tuple[dict[str, Any], dict[str, Any]]:
-    """The arguments of a cut `code.symbol` reply's `cut.next`, which repeat what the host
-    and the connection set on the call (the token budget, the code plane's namespace and
-    the memory home its lessons read), and that reply."""
+    """The arguments of a cut `code.symbol` reply's `cut.next` as the server builds them
+    from the call it continues, and that reply. They repeat what the host and the
+    connection set on the call (the token budget, the code plane's namespace and the memory
+    home its lessons read) and what the input's validators set (`namespaces`)."""
     bound = settings.assistant_max_tool_result_chars
-    follow = {
-        "name": "authorize_request",
-        "org": "org",
-        "namespace": "code-plane",
-        "lesson_namespaces": ["ns"],
-        "token_budget": bound // 8,
-        "consumer": "loom-assistant",
-        "reply_chars": bound,
-        **_CODE_POSITION,
-    }
-    first = {
-        "definitions": [{"name": "authorize_request", "body": "first"}],
-        "cut": {
-            "reason": "reply_budget",
-            "dropped": 3,
-            "next": {"tool": "loom_code_symbol", "arguments": follow},
-        },
-    }
-    return follow, first
+    sent = CodeSymbolInput.model_validate(
+        {
+            "name": "authorize_request",
+            "org": "org",
+            "namespace": "code-plane",
+            "lesson_namespaces": ["ns"],
+            "token_budget": bound // 8,
+            "consumer": "loom-assistant",
+            "reply_chars": bound,
+        }
+    )
+    op = OPERATIONS_BY_NAME["code.symbol"]
+    answer = {"definitions": [{"name": "authorize_request", "body": "b" * 300} for _ in range(4)]}
+    fitted = asyncio.run(
+        fit_reply(
+            answer,
+            ReplyBudget(chars=800, bound_by="call"),
+            op=op.name,
+            args=lambda: sent.model_dump(mode="json", exclude_unset=True),
+            shape=shape_of(op),
+            measure=HTTP_MEASURE,
+            render=lambda call: {"tool": op.mcp_tool_name, "arguments": call.arguments},
+        )
+    )
+    first = fitted.payload
+    return first["cut"]["next"]["arguments"], first
 
 
 def test_the_model_reads_the_rest_of_a_cut_code_read_by_its_position(
     offline: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the `cut.next` of a cut code read is refused as an input outside the
-    tool's schema or as a change of the answer's scope, or is sent on with what the host
-    and the connection set on the call in place of what they set again."""
+    tool's schema, one its input's validators set included, or as a change of the answer's
+    scope, or is sent on with what the host and the connection set on the call in place of
+    what they set again."""
     bound = settings.assistant_max_tool_result_chars
-    _, first = _cut_code_read()
+    follow, first = _cut_code_read()
+    assert "namespaces" in follow, "the validators' fields are in the arguments a next repeats"
     rest = {"definitions": [{"name": "authorize_request", "body": "rest"}]}
     asked: list[dict[str, Any]] = []
 
@@ -949,7 +956,9 @@ def test_the_model_reads_the_rest_of_a_cut_code_read_by_its_position(
     state, _ = run()
     assert state.turns == 3 and len(asked) == 2
     first_call, continued = asked
-    assert {k: continued[k] for k in _CODE_POSITION} == _CODE_POSITION
+    position = {k: follow[k] for k in RESUME_ARGS if k in follow}
+    assert {k: continued[k] for k in position} == position
+    assert continued["namespaces"] == follow["namespaces"]
     assert continued["token_budget"] == first_call["token_budget"] == bound // 8
     assert continued["reply_chars"] == bound
     assert not {"namespace", "lesson_namespaces"} & continued.keys()
@@ -961,19 +970,20 @@ def test_the_model_reads_the_rest_of_a_cut_code_read_by_its_position(
         ({"namespace": "other"}, "cannot change this answer's scope"),
         ({"lesson_namespaces": ["other"]}, "outside its bounded schema"),
         ({"token_budget": 1}, "outside its bounded schema"),
+        ({"namespaces": ["other"]}, "outside its bounded schema"),
     ],
-    ids=["namespace", "lesson-namespaces", "token-budget"],
+    ids=["namespace", "lesson-namespaces", "token-budget", "namespaces"],
 )
 def test_a_code_read_unlike_the_cut_next_a_reply_named_is_checked_as_sent(
     offline: list, monkeypatch: pytest.MonkeyPatch, changed: dict[str, Any], refusal: str
 ) -> None:
-    """Fails when what the host and the connection set on a code read is accepted from a
-    call other than the `cut.next` a reply named: another namespace changes the answer's
-    scope, and the others are no input the tool offers. The call names only the one field
-    it changes, so the check of that field is what refuses it."""
+    """Fails when what the host, the connection or the input's validators set on a code
+    read is accepted from a call other than the `cut.next` a reply named: another namespace
+    changes the answer's scope, and the others are no input the tool offers. The call names
+    only the one field it changes, so the check of that field is what refuses it."""
     follow, first = _cut_code_read()
-    host_set = {"namespace", "lesson_namespaces", "token_budget"}
-    sent = {k: v for k, v in follow.items() if k not in host_set} | changed
+    set_for_it = {"namespace", "lesson_namespaces", "token_budget", "namespaces"}
+    sent = {k: v for k, v in follow.items() if k not in set_for_it} | changed
 
     async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
         return first

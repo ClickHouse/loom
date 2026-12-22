@@ -18,7 +18,7 @@ from server.memory.api.models_common import IdentityName
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars, ReplyResume
+from server.operations.reply_shape import ReplyResume
 
 
 class ProcedureAddInput(BaseModel):
@@ -57,7 +57,7 @@ class ProcedureAddOutput(BaseModel):
     version: int
 
 
-class ProcedureMatchInput(ReplyChars, PerItemInput):
+class ProcedureMatchInput(ReplyResume, PerItemInput):
     org: str
     namespace: str
     agent: str = "*"  # default fan-out — procedures from any agent in scope

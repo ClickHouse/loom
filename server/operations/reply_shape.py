@@ -10,7 +10,9 @@ lowest of it, the connection's `?reply_chars=` and, over MCP, `mcp_reply_max_cha
 stopped. Only a `cut.next` sends them, so they are hidden from MCP listings and no SDK
 method takes them. A shape that resumes by `"offset"` replays the call with them: the
 handler answers as before, and the transport serves the answer from the position they
-name (`server.transport.reply_budget.fit_reply`).
+name (`server.transport.reply_budget.fit_reply`). A shape that resumes by `"stored"`
+stores the answer its cut was made from, and a call with them is served that answer from
+the position they name, with no handler run (`server.transport.stored_replies`).
 """
 
 from __future__ import annotations
@@ -42,6 +44,10 @@ ResumeHook = Callable[[Mapping[str, Any], Any, int], NextCall | None]
 # The call replayed with the `ReplyResume` fields: the transport serves the answer from
 # the position they name and names the next position in `cut.next`.
 OFFSET: Final = "offset"
+# As `OFFSET`, from the answer the first page was cut from, stored for the caller: an op
+# whose call a replay must not repeat (it asks a model, carries a credential or sends the
+# content it checks) runs its handler once however many pages its answer takes.
+STORED: Final = "stored"
 # The fields of an item a cut may clip: its text, never an address, a key or a reference,
 # which a clipped item must still carry whole.
 TEXT_FIELDS: Final = ("content", "content_excerpt", "value", "text", "body", "description")
@@ -66,9 +72,9 @@ class ReplyShape:
     # The input fields a refusal offers to make the reply smaller, each a field of the
     # op's input model.
     narrow: tuple[str, ...] = ()
-    # How a cut continues: the op's own hook, or `OFFSET`, a replay of the call that the
-    # op's input takes `ReplyResume` for.
-    resume: ResumeHook | Literal["offset"] | None = None
+    # How a cut continues: the op's own hook, or a call with the `ReplyResume` fields the
+    # op's input takes, served by `OFFSET` (a replay) or `STORED` (the stored answer).
+    resume: ResumeHook | Literal["offset", "stored"] | None = None
     # items: the top-level text fields that may lead, served by characters before the
     # items. An answer holds its text in one of them at most (a skill's `SKILL.md` is
     # `content` or `unserved_content`): the first that holds text leads (`lead_of`).
@@ -93,6 +99,15 @@ class ReplyShape:
     # of an answer continued by `OFFSET` leaves out, so a replay says `set_changed` only
     # when what it serves changed.
     per_call: tuple[str, ...] = ()
+    # `STORED`: the input fields its `cut.next` leaves out, which a page of the stored
+    # answer does not read: a credential, which a reply must not send back, or the content
+    # the call checks, which would take most of each page.
+    unsent: tuple[str, ...] = ()
+
+    @property
+    def by_position(self) -> bool:
+        """Whether a cut continues by the `ReplyResume` position, replayed or stored."""
+        return self.resume in (OFFSET, STORED)
 
     def lead_of(self, payload: Mapping[str, Any]) -> str | None:
         """The field of `payload` that leads: the first of `lead` that holds text there;
@@ -126,7 +141,8 @@ class ReplyResume(ReplyChars):
         default=None, ge=0, le=REPLY_OFFSET_MAX, json_schema_extra=MCP_HIDDEN
     )
     # Sent by a `cut.next`, never set by a caller: the digest of what the first page read,
-    # 32 hex characters, so a later page that reads something else says so in `set_changed`.
+    # 32 hex characters, so a later page that reads something else says so in `set_changed`;
+    # for an op that answers each call anew, the key of the answer the first page stored.
     reply_set: str | None = Field(
         default=None, pattern=r"^[0-9a-f]{32}$", json_schema_extra=MCP_HIDDEN
     )

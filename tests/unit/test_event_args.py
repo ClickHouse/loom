@@ -48,6 +48,15 @@ def test_identifiers_are_kept_verbatim_and_identity_is_not_duplicated():
     assert "_sha256" in out
 
 
+def test_the_position_a_continued_call_reads_from_is_kept():
+    """A call that continues a cut reply is told from the call it continues by its
+    `reply_offset`, which a count of a read's calls skips; the digest it is sent with is
+    not kept."""
+    out = project_args({"source_uri": "doc://a", "reply_offset": 3, "reply_set": "a" * 32})
+    assert out["reply_offset"] == "3" and "reply_set" not in out
+    assert "reply_offset" not in project_args({"source_uri": "doc://a"})
+
+
 def test_free_text_is_digested_never_stored():
     value = "The user prefers vim keybindings and dark mode."
     out = project_args({"memory_key": "k", "value": value, "query": "vim"})

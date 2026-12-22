@@ -626,6 +626,15 @@ async def test_a_budget_cut_parks_the_dropped_hits_with_what_a_page_checks(monke
 
 
 @pytest.mark.asyncio
+async def test_a_parked_next_sends_a_null_the_call_sent(monkeypatch) -> None:
+    """The parker's `next` repeats the call as `read_envelope.offset_next` does: what the
+    call set, a null included, and no field it left unset."""
+    call, _ = await _park(monkeypatch, cut_answer("a", "b"), 1, top_k=2, memory_type=None)
+    assert "memory_type" in call.arguments and call.arguments["memory_type"] is None
+    assert "explain" not in call.arguments
+
+
+@pytest.mark.asyncio
 async def test_the_parked_hits_are_served_through_the_cut_next(monkeypatch) -> None:
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app import search as h

@@ -1,11 +1,11 @@
 """Every read op takes `reply_chars` and has a reply shape the transport fits it by; the
 declared shapes name real input fields, a cut names a continuation (a parker's, the op's own
 hook, or the replay an `offset` shape and a `ReplyResume` input make) unless its op counts
-dropped rows (`NO_RESUME`), fits or pages itself (`FITS_ITSELF`, `PAGES_ITSELF`), is never
-replayed (`NOT_REPLAYED`: it answers anew, its call carries a credential or its call is as
-large as a page) or is never cut (`WHOLE_ONLY`), a relevance search never replays, no op that
-replays reaches a model call however many calls down, and the refusal words its next step by
-the bound that set the budget."""
+dropped rows (`NO_RESUME`), fits or pages itself (`FITS_ITSELF`, `PAGES_ITSELF`) or is never
+cut (`WHOLE_ONLY`); an op that is never replayed (`NOT_REPLAYED`: it answers anew, its call
+carries a credential or its call is as large as a page) continues from its stored answer, a
+relevance search never replays, no op that replays reaches a model call however many calls
+down, and the refusal words its next step by the bound that set the budget."""
 
 from __future__ import annotations
 
@@ -31,6 +31,7 @@ from server.operations.reply_shape import (
     NARROW_HINTS,
     OFFSET,
     REPLY_CHARS_WIRE_MAX,
+    STORED,
     ReplyResume,
 )
 from server.settings import Settings
@@ -72,7 +73,8 @@ PARKS_SOME = {
     ),
 }
 # The read ops whose call may ask a model, each with why: a replay would pay, record and
-# answer again, and a ranking the model sets can differ on each page.
+# answer again, and a ranking the model sets can differ on each page, so a cut continues
+# from the stored answer.
 _SEARCH_MAY_ASK = "a memory search, which may ask a model"
 ANSWERS_ANEW = {
     "memory.ask": "synthesizes its answer with a model and credits the memories it cites",
@@ -89,14 +91,16 @@ ANSWERS_ANEW = {
     "procedure.match": "ranks its procedures through a memory search, which may rerank",
     "memory.stack": "matches procedures on its `seed_query` through procedure.match",
 }
-# The read ops whose call carries a credential, each with why: a `next` repeats the call's
-# arguments, so the reply would send the credential back and each page would use it again.
+# The read ops whose call carries a credential, each with why: a replay's `next` repeats the
+# call's arguments, so the reply would send the credential back and each page would use it
+# again; a stored answer's `next` leaves it out.
 HOLDS_A_CREDENTIAL = {
     "code.repo.remote_branches": "its `access_token` reads a private remote",
     "tracker.source.inspect": "its `password` connects to the database it inspects",
 }
-# The read ops whose call is as large as a page, each with why: a `next` repeats the call's
-# arguments, which would take most of each page.
+# The read ops whose call is as large as a page, each with why: a replay's `next` repeats
+# the call's arguments, which would take most of each page; a stored answer's `next` leaves
+# them out.
 REPEATS_A_LARGE_CALL = {
     "skill.check": "its `files` are the folder it checks, up to 256 files",
     "memory.instructions_plan": (
@@ -105,7 +109,8 @@ REPEATS_A_LARGE_CALL = {
     ),
 }
 # The read ops whose call is never replayed: a cut of one falls where its reply is largest
-# and names no continuation, and its shape names the fields that narrow it.
+# and continues from the answer it stored (`STORED`), and its shape names the fields that
+# narrow it.
 NOT_REPLAYED = {**ANSWERS_ANEW, **HOLDS_A_CREDENTIAL, **REPEATS_A_LARGE_CALL}
 # The model clients: a call that reaches one asks a model. The reranker dispatcher calls
 # a reranking model, a provider's or a local one, under the fast posture too.
@@ -272,9 +277,13 @@ def test_only_the_listed_ops_are_served_whole():
         assert "reply_chars" in BY_NAME[name].input_model.model_fields, name
 
 
-def _resumes_by_offset(op) -> bool:
+def _resumes(op) -> object:
     shape = shape_of(op)
-    return shape is not None and shape.resume == OFFSET
+    return shape.resume if shape is not None else None
+
+
+def _resumes_by_offset(op) -> bool:
+    return _resumes(op) == OFFSET
 
 
 def test_a_cut_names_a_continuation_unless_its_op_is_listed_with_why():
@@ -283,8 +292,10 @@ def test_a_cut_names_a_continuation_unless_its_op_is_listed_with_why():
         op.name: op for op in ALL_OPERATIONS if op.reply_shape and callable(op.reply_shape.resume)
     }
     replayed = {op.name for op in ALL_OPERATIONS if _resumes_by_offset(op)}
-    listed = {*PARKERS, *PAGES_ITSELF, *FITS_ITSELF, *WHOLE_ONLY, *NOT_REPLAYED}
-    assert set(NO_RESUME) == fitted - set(hooked) - replayed - listed
+    stored = {op.name for op in ALL_OPERATIONS if _resumes(op) == STORED}
+    assert stored == set(NOT_REPLAYED)
+    listed = {*PARKERS, *PAGES_ITSELF, *FITS_ITSELF, *WHOLE_ONLY}
+    assert set(NO_RESUME) == fitted - set(hooked) - replayed - stored - listed
     assert set(NO_RESUME) == {n for n in fitted if shape_of(BY_NAME[n]).kind == "rows"}
     assert set(NO_RESUME.values()) == {"counts dropped rows"}
     assert all(PAGES_ITSELF.values()) and all(FITS_ITSELF.values()) and all(NOT_REPLAYED.values())
@@ -403,12 +414,12 @@ def test_every_narrow_name_is_an_input_field():
 
 
 def _offset_shape_problems(op) -> list[str]:
-    """What breaks the offset rule for `op`: an `offset` shape exactly when its input takes
-    `ReplyResume` (`knowledge.get`, which pages itself, takes it with no such shape), and
-    never on a relevance search."""
+    """What breaks the offset rule for `op`: a shape continued by position (`offset` or
+    `stored`) exactly when its input takes `ReplyResume` (`knowledge.get`, which pages
+    itself, takes it with no such shape), and never on a relevance search."""
     problems = []
     takes = issubclass(op.input_model, ReplyResume)
-    if takes != _resumes_by_offset(op) and op.name != "knowledge.get":
+    if takes != (_resumes(op) in (OFFSET, STORED)) and op.name != "knowledge.get":
         problems.append(f"{op.name}: offset shape and ReplyResume input disagree")
     if op.name in RELEVANCE_SEARCHES and (takes or _resumes_by_offset(op)):
         problems.append(f"{op.name}: a relevance search replays")
@@ -443,17 +454,25 @@ def _model_paths() -> dict[str, tuple[str, ...]]:
     return {op.name: found[op.handler] for op in ops if op.handler in found}
 
 
-def test_an_op_that_is_never_replayed_is_cut_with_no_continuation():
+def test_an_op_that_is_never_replayed_continues_from_its_stored_answer():
     """A replay runs the handler again with the call's arguments: an op whose call asks a
     model, carries a credential or is as large as a page is cut where its reply is largest
-    with no continuation, and takes none of the continuation fields."""
+    and continues from the answer its cut stored, by the continuation fields. Its `next`
+    leaves out a credential and the content its call checks (`ReplyShape.unsent`), each an
+    input field a call may leave out, and keeps the rest."""
+    large = {"skill.check": ("files",), "memory.instructions_plan": ("files",)}
     for name in NOT_REPLAYED:
         op = BY_NAME[name]
         shape = op.reply_shape
         assert shape is not None and shape.kind == "items" and not shape.paths, name
-        assert shape.resume is None and name not in PARKERS, name
+        assert shape.resume == STORED and name not in PARKERS, name
         assert shape.narrow or name in HOLDS_A_CREDENTIAL, name
-        assert not issubclass(op.input_model, ReplyResume), name
+        assert issubclass(op.input_model, ReplyResume), name
+        assert set(shape.unsent) == {*credential_fields(op.input_model), *large.get(name, ())}
+        fields = op.input_model.model_fields
+        assert all(not fields[f].is_required() for f in shape.unsent), name
+    unsent = {op.name for op in ALL_OPERATIONS if op.reply_shape and op.reply_shape.unsent}
+    assert unsent == {*HOLDS_A_CREDENTIAL, *large}
 
 
 def test_no_op_that_replays_reaches_a_model_call():
@@ -472,17 +491,23 @@ def test_each_call_the_model_scan_skips_is_one_the_caller_makes():
         assert inspect.unwrap(pkgutil.resolve_name(callee)) in made, caller
 
 
-def test_no_replayed_call_carries_a_credential():
-    """A `next` repeats every argument its call sent: an op whose input carries a
-    credential never replays, so no reply sends the credential back."""
+def test_no_continued_call_carries_a_credential():
+    """A replay's `next` repeats every argument its call sent: an op whose input carries a
+    credential never replays, and its stored answer's `next` leaves the credential out, so
+    no reply sends it back."""
     holding = {
         op.name
         for op in ALL_OPERATIONS
         if "reply_chars" in op.input_model.model_fields and credential_fields(op.input_model)
     }
     assert holding == set(HOLDS_A_CREDENTIAL)
-    replayed = [op for op in ALL_OPERATIONS if issubclass(op.input_model, ReplyResume)]
-    assert [op.name for op in replayed if credential_fields(op.input_model)] == []
+    continued = [op for op in ALL_OPERATIONS if issubclass(op.input_model, ReplyResume)]
+    sent = {
+        op.name: set(credential_fields(op.input_model)) - set(shape_of(op).unsent)
+        for op in continued
+    }
+    assert {name: fields for name, fields in sent.items() if fields} == {}
+    assert all(_resumes(BY_NAME[name]) == STORED for name in holding)
 
 
 def test_a_whole_op_takes_no_resume_fields():
@@ -536,7 +561,8 @@ def test_a_read_op_with_no_declared_shape_takes_the_measured_default():
         op.name for op in ALL_OPERATIONS if op.reply_shape and op.reply_shape.kind == "items"
     ]
     # A declared `items` shape names its paths, but that of an op that is never replayed,
-    # which is cut where its reply is largest, as the default is.
+    # which is cut where its reply is largest, as the default is, and continues from its
+    # stored answer.
     for name in declared_items:
         shape = BY_NAME[name].reply_shape
         assert shape is not None and (shape.paths or name in NOT_REPLAYED), name

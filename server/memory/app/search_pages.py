@@ -246,11 +246,11 @@ async def park_cut_hits(
     after the `first_page` it kept, as a page of their own under the input's identity, with
     every key a searched tail's page holds; the call that reads it. A page that cannot be
     stored raises: the fit cuts the reply with no `next`, saying so in `degraded`
-    (`reply_budget.CUT_NEXT_DROPPED`). The call is `input` as sent with the page's handle,
-    so the page serves every parked hit (`top_k`) shaped as the first answer was
-    (`bodies`). Each parked row keeps what a page's checks read: its identity, version and
-    chunk (`parked_row`). The page says it holds a cut's hits (`reply_cut`), which the
-    answer's call recorded as served."""
+    (`reply_budget.CUT_NEXT_DROPPED`). The call is `input` as sent, a null included as
+    `read_envelope.offset_next` keeps one, with the page's handle, so the page serves every
+    parked hit (`top_k`) shaped as the first answer was (`bodies`). Each parked row keeps
+    what a page's checks read: its identity, version and chunk (`parked_row`). The page
+    says it holds a cut's hits (`reply_cut`), which the answer's call recorded as served."""
     content = encode_page(
         query=input.query,
         top_k=int(input.top_k),
@@ -277,7 +277,7 @@ async def park_cut_hits(
         summary="memory.search reply budget cut",
     )
     sent = input.model_dump(mode="json", exclude_unset=True)
-    arguments = {k: v for k, v in sent.items() if v is not None and k != "page"}
+    arguments = {k: v for k, v in sent.items() if k != "page"}
     return NextCall(op="memory.search", arguments={**arguments, "page": make_handle(key, 0)})
 
 
@@ -356,10 +356,12 @@ async def store_page(
     content: str,
     ttl_s: int | None = None,
     summary: str = "memory.search ranked tail",
+    blob_key: str | None = None,
 ) -> str:
     """Park the encoded page, kept `ttl_s` seconds (`search_page_ttl_s` by default) and
-    described by `summary`; returns the blob key. Content-addressed, so an identical page
-    (a repeated search) is one row under the ReplacingMergeTree.
+    described by `summary`; returns the blob key, `blob_key` when given, else the content's
+    (`page_blob_key`). Content-addressed, so an identical page (a repeated search) is one
+    row under the ReplacingMergeTree.
 
     The insert is fire-and-forget (`async_insert=1`,
     `wait_for_async_insert=0`). The key is computed here, not by the write,
@@ -371,7 +373,7 @@ async def store_page(
     the search."""
     if ttl_s is None:
         ttl_s = settings.search_page_ttl_s
-    key = page_blob_key(content)
+    key = blob_key or page_blob_key(content)
     now = naive_utc_now()
     await ch.insert(
         "loom.context_blobs",

@@ -1058,7 +1058,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     chat document answers its `discussion`, with a page of turns when `include_turns`. The
     address of a catalogue card of the namespace the reader is shown answers the card
     (`catalog_fetch`); any other is a document's."""
-    from server.knowledge.app import catalog_fetch, past_time, source_access
+    from server.knowledge.app import catalog_fetch, source_access
 
     name = catalog_fetch.card_of(input)
     # The card is read before its refused fields are checked: an address that names no
@@ -1078,18 +1078,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     _check_chars(input)
     _check_machine(input, past=past)
     if past:  # marks describe the document now: a read of the past carries none
-        output = await past_time.get_past(input)
-        unit = _PAST_UNITS.get(output.as_recorded)
-        if unit is not None and input.reply_unit not in (None, unit):
-            # The document was written again between two pages and the answer changed
-            # form: the continuation counts nothing of it, so the read starts again.
-            output.set_changed = True
-            input = input.model_copy(update=dict.fromkeys(_CONTINUATION))
-        if unit == "chars":
-            _fit_page(output, input)
-        elif unit == "passages":
-            _fit_passages(output, input)
-        return output
+        return await _past_answer(input)
     key = (input.namespace, input.source_uri)
     # Beside the row's read: the namespace's own document is the usual answer.
     marks_task = asyncio.create_task(_marks(input.org, key))
@@ -1145,6 +1134,26 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         _drop(marks_task)
         _drop(rules_task)
         _drop(drafts_task)
+
+
+async def _past_answer(input: KnowledgeGetInput) -> KnowledgeGetOutput:
+    """The namespace's own document as recorded at `known_as_of` or `revision`
+    (`past_time.get_past`), paged by characters when that is its text and a passage at a
+    time when it is the passages of an earlier ingestion."""
+    from server.knowledge.app import past_time
+
+    output = await past_time.get_past(input)
+    unit = _PAST_UNITS.get(output.as_recorded)
+    if unit is not None and input.reply_unit not in (None, unit):
+        # The document was written again between two pages and the answer changed
+        # form: the continuation counts nothing of it, so the read starts again.
+        output.set_changed = True
+        input = input.model_copy(update=dict.fromkeys(_CONTINUATION))
+    if unit == "chars":
+        _fit_page(output, input)
+    elif unit == "passages":
+        _fit_passages(output, input)
+    return output
 
 
 async def _fetched(

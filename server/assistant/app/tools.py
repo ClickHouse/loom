@@ -184,16 +184,23 @@ class Tools:
                 "this answer cannot call that tool", reason="tool_outside_plan"
             )
         code = op.name.startswith("code.")
-        # A code read continued as a reply's `cut.next` named it is sent without what the
-        # host and the connection set on the call it continues, which they set again. Any
-        # other call naming one is checked as sent: another namespace changes the scope.
-        reset = _CODE_SET if code and _signature(name, raw) in self.handed else frozenset()
+        # A call a reply's `cut.next` named is sent with every argument it carries, which the
+        # server built from a call this answer made (what the input's validators set
+        # included), and a code read without what the host and the connection set on the
+        # call it continues, which they set again. Any other call is checked as sent: an
+        # argument outside the tool's schema is refused, and another namespace changes the
+        # scope.
+        handed = _signature(name, raw) in self.handed
+        reset = _CODE_SET if code and handed else frozenset()
         dropped = ASSISTANT_DROPPED_ARGS | reset
         hidden = {"org", "namespace", "consumer", *dropped, *ASSISTANT_FORCED_ARGS.get(op.name, {})}
         # An input the schema does not offer is outside the plan: copied text can name one
         # as readily as a tool.
         inputs = ASSISTANT_OP_INPUTS.get(op.name, _INPUTS)
-        if set(raw) - inputs - (_CONTINUED & op.input_model.model_fields.keys()) - hidden:
+        if (
+            not handed
+            and set(raw) - inputs - (_CONTINUED & op.input_model.model_fields.keys()) - hidden
+        ):
             raise AssistantUpstreamError(
                 "a tool requested an input outside its bounded schema", reason="tool_outside_plan"
             )

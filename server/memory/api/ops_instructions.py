@@ -13,7 +13,7 @@ from server.memory.api.models_instructions import (
 from server.memory.app.instructions import handle_instructions_sync, normalise_repo
 from server.memory.app.instructions_plan import handle_instructions_plan
 from server.operations.base import Operation, Role
-from server.operations.reply_shape import ReplyShape
+from server.operations.reply_shape import STORED, ReplyShape
 
 
 def _sync_audit_subject(
@@ -73,8 +73,10 @@ memory_instructions_plan = Operation(
     session_content=True,
     skip_namespace_authz=True,
     row_scoped=True,  # The handler authorizes each namespace it names
-    # Cut where the reply is largest, with no continuation: a `next` repeats the call's
-    # arguments, and this call's are the repository's instruction files, up to 8 of
-    # 256 KiB, whose lines a replay would embed again.
-    reply_shape=ReplyShape(kind="items", narrow=("count_only", "limit")),
+    # Cut where the reply is largest and continued from the stored answer, with a `next`
+    # that leaves out the repository's instruction files, up to 8 of 256 KiB, which would
+    # take most of each page and whose lines a replay would embed again.
+    reply_shape=ReplyShape(
+        kind="items", narrow=("count_only", "limit"), resume=STORED, unsent=("files",)
+    ),
 )

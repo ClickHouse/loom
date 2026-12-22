@@ -149,6 +149,9 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "mid_model",
         "mid_routes",
         "offset",
+        # The position a call that continues a cut reply reads from, which only a
+        # `cut.next` sends: a count of a read's calls counts the first page alone.
+        "reply_offset",
         "char_limit",
         "ttl_seconds",
         "weight",
