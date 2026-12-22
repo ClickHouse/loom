@@ -39,7 +39,10 @@ the copy, codes first: the clusters nearest the query and the fresh tier, or the
 copy as one cluster while the namespace has no serving centroids. A probe set whose rows
 would pass the scan threshold is clamped (`ivf.clamp`), and the answer's `applied` names
 it. The keyed read of the hits is the index read's. A failed statement, or a page short
-of rows the probed clusters still held, is answered by the scan.
+of rows the probed clusters still held, is answered by the scan. An `ivf` namespace the
+scan ranks is named with its reason, as an `hnsw` one is: its copy is not complete
+(`building`), it holds a withheld copy (`filtered`), its clustered read failed in the
+last `INDEX_SKIP_SECONDS` (`failed`), or the request reads no index.
 
 A process keeps the namespaces it skips in memory and can lose them: the next read of
 a broken index fails again and is answered by the scan.
@@ -78,7 +81,6 @@ from server.knowledge.store import vector_index as repo
 from server.observability import degradations
 from server.settings import settings
 
-COPY_SLOT = methods.slot("copy", "documents")
 # The setting a clamped probe set names, and what the answer's `applied` names: the
 # clustered read's probes, which no input field sets.
 CLAMP_SETTING = thresholds.setting("documents")
@@ -149,7 +151,8 @@ class Plan(NamedTuple):
 
     # The namespaces read through their index.
     indexed: tuple[str, ...]
-    # The namespaces whose method is `hnsw` that the scan ranks, each with the reason.
+    # The namespaces whose method is `hnsw` or `ivf` that the scan ranks, each with the
+    # reason.
     skipped: dict[str, str]
     # The index rows the builds counted when they vouched for the indexes read.
     rows: int = 0
@@ -196,17 +199,17 @@ def _request_refusal(q: search.HybridSearchQuery) -> str:
 
 async def plan(q: search.HybridSearchQuery, ch: search._CHClient) -> Plan:
     """Which of the request's namespaces the vector leg reads through their index or
-    their clusters, and why it scans the others whose method is `hnsw`. A namespace
-    with neither method is in none. With no state to read, no namespace has either."""
+    their clusters, and why it scans the others whose method is `hnsw` or `ivf`. A
+    namespace with neither method is in none. With no state to read, no namespace has
+    either."""
     asked = await index_state.indexed_namespaces(DOCUMENT_INDEX, q.org)
     asked = asked.intersection(q.namespaces)
-    copied = await _copy_ready(q, asked)
-    if not asked and not copied:
+    served = await _served_ivf(q, asked)
+    if not asked and not served:
         return Plan((), {})
     refusal = _request_refusal(q)
     if refusal:
-        refused = [*sorted(asked), *await _clustered(q, copied, set())]
-        return Plan((), dict.fromkeys(refused, refusal))
+        return Plan((), dict.fromkeys([*sorted(asked), *served], refusal))
     # The term that leaves withheld documents out, and the label condition's removals, are
     # filters on the rows an index returned: the namespaces they name, a withheld copy's, a
     # native source's withheld past its deletion bound or one whose rows the label
@@ -216,13 +219,13 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient) -> Plan:
     label = await label_scope.scope(q.org, q.namespaces)
     narrowed = set(held.namespaces)
     narrowed.update(namespace for namespace in q.namespaces if label.leaves_out(namespace))
-    clustered = await _clustered(q, copied, narrowed)
+    clustered, skipped = await _clustered(q, served, narrowed)
     if not asked:
-        return Plan((), {}, ivf=clustered)
+        return Plan((), skipped, ivf=clustered)
     verified = await index_state.verified_states(DOCUMENT_INDEX, q.org)
     if verified is None:
-        return Plan((), dict.fromkeys(sorted(asked), vi.SKIP_UNVERIFIED), ivf=clustered)
-    skipped: dict[str, str] = {}
+        skipped |= dict.fromkeys(sorted(asked), vi.SKIP_UNVERIFIED)
+        return Plan((), skipped, ivf=clustered)
     indexed: list[str] = []
     # The state read for the search says which namespaces have the method now.
     for namespace in dict.fromkeys(ns for ns in q.namespaces if verified.indexed(ns)):
@@ -244,32 +247,40 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient) -> Plan:
     return Plan(tuple(indexed), skipped, rows, clustered)
 
 
-async def _copy_ready(q: search.HybridSearchQuery, indexed: AbstractSet[str]) -> list[str]:
-    """The request's namespaces outside `indexed` whose coded copy is complete, by the
-    org's cached state."""
-    values = await index_state.slot_values(DOCUMENT_INDEX, q.org)
-    if not values:
+async def _served_ivf(q: search.HybridSearchQuery, indexed: AbstractSet[str]) -> list[str]:
+    """The request's namespaces outside `indexed` served as `ivf`, by the org's cached
+    state; none when it cannot be read."""
+    if await index_state.slot_values(DOCUMENT_INDEX, q.org) is None:
         return []
-    return [
-        ns
-        for ns in dict.fromkeys(q.namespaces)
-        if ns not in indexed and values.get((ns, COPY_SLOT)) == vi.READY
-    ]
-
-
-async def _clustered(
-    q: search.HybridSearchQuery, copied: list[str], narrowed: set[str]
-) -> tuple[str, ...]:
-    """Those of `copied` read through their clusters: served as `ivf`, holding no
-    withheld copy, and whose clustered read this process does not skip."""
     out = []
-    for namespace in copied:
-        if namespace in narrowed or _skipped(q.org, namespace):
+    for namespace in dict.fromkeys(q.namespaces):
+        if namespace in indexed:
             continue
         state = await methods.method_for(q.org, namespace, "documents", spec=DOCUMENT_INDEX)
         if state.serving == vi.IVF:
             out.append(namespace)
-    return tuple(out)
+    return out
+
+
+async def _clustered(
+    q: search.HybridSearchQuery, served: list[str], narrowed: set[str]
+) -> tuple[tuple[str, ...], dict[str, str]]:
+    """Those of `served` read through their clusters, and why the scan ranks each other
+    one: its coded copy is not complete (`building`), it holds a withheld copy
+    (`filtered`), or this process skips its clustered read after a failure (`failed`)."""
+    values = await index_state.slot_values(DOCUMENT_INDEX, q.org) or {}
+    clustered: list[str] = []
+    skipped: dict[str, str] = {}
+    for namespace in served:
+        if values.get((namespace, methods.COPY_SLOT)) != vi.READY:
+            skipped[namespace] = vi.SKIP_BUILDING
+        elif namespace in narrowed:
+            skipped[namespace] = vi.SKIP_FILTERED
+        elif _skipped(q.org, namespace):
+            skipped[namespace] = vi.SKIP_FAILED
+        else:
+            clustered.append(namespace)
+    return tuple(clustered), skipped
 
 
 async def default_search_skip(

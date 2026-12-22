@@ -30,7 +30,7 @@ from server.memory.domain.vector_index import INDEX_SPECS
 
 # The rows a publication empties: what names an `ivf` scope's centroid generation, and
 # its coded copy's completeness.
-IVF_SLOTS = (methods.slot("generation", "documents"), methods.slot("copy", "documents"))
+IVF_SLOTS = (methods.GENERATION_SLOT, methods.COPY_SLOT)
 
 _INDEX_RESET_ACTOR = "process:embedding-rebuild"
 

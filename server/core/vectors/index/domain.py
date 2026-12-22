@@ -134,8 +134,10 @@ BACKFILLING: Final = "backfilling"
 PHASE_TRAIN: Final = "train"
 PHASE_REWRITE: Final = "rewrite"
 PHASE_VERIFY: Final = "verify"
-# Why a build failed, in its `detail`.
+# Why a build failed, in its `detail`: its recall check stayed below its floor, or an
+# `ivf` build waited too long for ClickHouse to apply the deletes of the rows it moved.
 RECALL_CHECK_FAILED: Final = "recall_check_failed"
+DELETES_UNAPPLIED: Final = "deletes_unapplied"
 # The reason a build of the release before this one gave a build it wrote as failed
 # for the index cache: this release reads such a row as held.
 CACHE_TOO_SMALL: Final = "cache_too_small"

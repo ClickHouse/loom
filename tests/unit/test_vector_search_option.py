@@ -855,7 +855,7 @@ async def test_an_ivf_namespace_reports_its_serving_generation(world: _World) ->
         "recall": 0.97,
         "recall_strict": 0.96,
     }
-    world.generation = [{"slot": "generation", "value": "3", "detail": served}]
+    world.generation = [{"slot": "generation", "value": "3:a1", "detail": served}]
     block = (await _status()).ivf
     assert block is not None
     assert (block.generation, block.clusters, block.probes, block.codes_multiplier) == (
@@ -866,6 +866,31 @@ async def test_an_ivf_namespace_reports_its_serving_generation(world: _World) ->
     )
     assert (block.fresh_rows, block.checked_recall, block.checked_recall_strict) == (12, 0.97, 0.96)
     assert block.detail == ""
+
+
+@pytest.mark.parametrize(
+    ("build", "detail", "said"),
+    [
+        (
+            vi.FAILED,
+            {"reason": vi.RECALL_CHECK_FAILED},
+            rules.IVF_FAILED_DETAIL[vi.RECALL_CHECK_FAILED],
+        ),
+        (vi.FAILED, {"reason": vi.DELETES_UNAPPLIED}, "unapplied for an hour"),
+        (vi.VERIFYING, {"unapplied_deletes": 1200}, "apply 1,200 deletes"),
+        (vi.CLUSTERING, {"unapplied_deletes": 8}, "apply 8 deletes"),
+        (vi.CLUSTERING, {}, ""),
+    ],
+)
+async def test_an_ivf_build_says_why_it_failed_or_what_it_waits_for(
+    world: _World, build: str, detail: dict[str, Any], said: str
+) -> None:
+    world.row.update(
+        method=vi.IVF, build=build, build_detail=json.dumps({"method": vi.IVF, **detail})
+    )
+    block = (await _status()).ivf
+    assert block is not None and block.phase == build
+    assert said in block.detail and bool(block.detail) == bool(said)
 
 
 async def test_a_namespace_of_another_method_has_no_ivf_block(world: _World) -> None:

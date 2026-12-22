@@ -24,7 +24,7 @@ Pure: no I/O.
 from __future__ import annotations
 
 import time
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, NamedTuple
 
@@ -132,8 +132,16 @@ def unit_rows(vectors: np.ndarray) -> np.ndarray:
     return out / np.where(norms > 0, norms, 1.0)
 
 
+def _going_on() -> None:
+    """The `stop` of a training no caller can stop."""
+
+
 def _seed(
-    sample: np.ndarray, clusters: int, rng: np.random.Generator, deadline: float
+    sample: np.ndarray,
+    clusters: int,
+    rng: np.random.Generator,
+    deadline: float,
+    stop: Callable[[], None],
 ) -> np.ndarray:
     """k-means++ seeds from a random subset of `sample`; once `deadline` passes, the
     seeds still missing are random rows of the subset."""
@@ -144,6 +152,7 @@ def _seed(
     # Squared distance of unit rows: 2 - 2 cos.
     nearest = np.maximum(0.0, 2.0 - 2.0 * (pool @ pool[chosen[0]]))
     while len(chosen) < min(clusters, len(pool)) and time.monotonic() < deadline:
+        stop()
         total = float(nearest.sum())
         pick = (
             int(rng.choice(len(pool), p=nearest / total))
@@ -198,6 +207,7 @@ def train(
     deadline: float,
     batch: int = BATCH,
     iters: int = ITERATIONS,
+    stop: Callable[[], None] = _going_on,
 ) -> Trained:
     """Unit centroids of `sample` (float16 or float32 rows), by k-means++ seeds picked
     within half the time left before `deadline` (`time.monotonic()`), then mini-batch
@@ -206,18 +216,21 @@ def train(
     time, so a training always gives centroids: a step's cost is bounded, BATCH rows
     against at most TRAIN_SAMPLE_BYTES' worth of centroids. When the steps leave time
     for it before `deadline`, at their own pace, a last exact step makes each centroid
-    the mean of the sample rows nearest it. Deterministic for a seed, the seeds picked,
-    the steps run and whether the exact step ran."""
+    the mean of the sample rows nearest it. `stop` runs before each seed, step and
+    batch of the exact step, and raises to end the training: a worker's pass stopping.
+    Deterministic for a seed, the seeds picked, the steps run and whether the exact step
+    ran."""
     if clusters < 1 or len(sample) == 0:
         raise ValueError("training needs a cluster and a row")
     rng = np.random.default_rng(seed)
     began = time.monotonic()
-    centroids = _seed(sample, clusters, rng, began + max(0.0, deadline - began) / 2)
+    centroids = _seed(sample, clusters, rng, began + max(0.0, deadline - began) / 2, stop)
     counts = np.zeros(clusters, dtype=np.int64)
     steps = 0
     n = len(sample)
     stepped = time.monotonic()
     while steps < iters and (not steps or time.monotonic() < deadline):
+        stop()
         rows = unit_rows(sample[rng.choice(n, size=min(batch, n), replace=False)])
         labels, cosines = _nearest(rows, centroids)
         sums, taken = _sums(rows, labels, clusters)
@@ -235,15 +248,18 @@ def train(
     pace = (time.monotonic() - stepped) / steps
     if time.monotonic() + pace * -(-n // batch) > deadline:
         return Trained(centroids, counts, steps)
-    return Trained(*_exact_means(sample, centroids), steps)
+    return Trained(*_exact_means(sample, centroids, stop), steps)
 
 
-def _exact_means(sample: np.ndarray, centroids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _exact_means(
+    sample: np.ndarray, centroids: np.ndarray, stop: Callable[[], None]
+) -> tuple[np.ndarray, np.ndarray]:
     """Each centroid moved to the mean of the sample rows nearest it, as unit rows, and
     how many rows that is; a centroid no row is nearest keeps its place."""
     totals = np.zeros_like(centroids)
     counts = np.zeros(len(centroids), dtype=np.int64)
     for at in range(0, len(sample), BATCH):
+        stop()
         rows = unit_rows(sample[at : at + BATCH])
         labels, _ = _nearest(rows, centroids)
         sums, taken = _sums(rows, labels, len(centroids))

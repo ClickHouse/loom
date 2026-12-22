@@ -38,19 +38,20 @@ groups:
           summary: "{{ $labels.index }} has had builds queued for a build slot for 6 hours"
           description: "Builds past vector_index_builds_in_flight, or vector_index_builds_in_flight_per_org for their org, wait as queued, and their namespaces' searches scan until they are built."
           runbook_url: __RUNBOOK_URL__#loomvectorbuildsqueued
-      # A build wrote `failed` for its recall check in the last hour: its namespace's
-      # searches scan its chunks (an `ivf` namespace's whole coded copy, codes first)
-      # until it is built again. Each process exports its own count from 0, so a restart
-      # reads as no failure.
+      # A build wrote `failed` in the last hour, for its recall check or, an `ivf` build,
+      # for the deletes of its rewrite left unapplied: its namespace's searches scan its
+      # chunks (an `ivf` namespace's whole coded copy, codes first) until it is built
+      # again. Each process exports its own count from 0, so a restart reads as no
+      # failure.
       - alert: LoomVectorBuildFailed
         expr: |
-          max by (index) (increase(loom_vector_index_failed_builds_total{job="__JOB__",reason="recall_check_failed"}[1h])) > 0
+          max by (index, reason) (increase(loom_vector_index_failed_builds_total{job="__JOB__"}[1h])) > 0
         labels:
           severity: warning
           job: __JOB__
         annotations:
-          summary: "A {{ $labels.index }} build failed its recall check"
-          description: "A vector index or clustered copy build fell below its recall floor against the exact scan on its namespace's own chunks. The namespace's searches scan its chunks instead (an ivf namespace's whole coded copy); its status names the namespace and the recall."
+          summary: "A {{ $labels.index }} build failed: {{ $labels.reason }}"
+          description: "A vector index or clustered copy build failed: below its recall floor against the exact scan on its namespace's own chunks (recall_check_failed), or with the deletes of the rows its rewrite moved left unapplied by ClickHouse for an hour (deletes_unapplied). The namespace's searches scan its chunks instead (an ivf namespace's whole coded copy); its status names the namespace and why its build failed."
           runbook_url: __RUNBOOK_URL__#loomvectorbuildfailed
       # Once a replica holds a namespace's graphs, a read misses only on a part a merge or
       # an insert made since; a replica that cannot hold them misses on every part a read

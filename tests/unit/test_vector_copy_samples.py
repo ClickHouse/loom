@@ -8,9 +8,10 @@ A defect these fail on: a vector whose values land in another row, or past a chu
 end; a row of another width read as one of the layout's; a sample that holds the floats
 of its response as Python objects or keeps more rows than asked; a rewrite batch that
 reads the copy from its start; a rewrite that loses a row's set or label columns; a
-batch's moved rows deleted in more than one statement, or by a delete system.mutations
-does not name by its namespace's tag; and a generation read back in another order or
-with another value.
+group of moved rows deleted in more than one statement, cut short of its bound or past
+it, or by a delete system.mutations does not name by its namespace's tag; a recall
+sample that keeps the rows first in key order of those it picked; and a generation read
+back in another order or with another value.
 """
 
 from __future__ import annotations
@@ -279,7 +280,7 @@ async def test_a_rewrite_batch_reads_from_its_cursor_in_key_order(tmp_path: Path
     assert read <= 4 * 256
 
 
-async def test_a_rewrite_batchs_moved_rows_go_in_one_statement() -> None:
+async def test_a_groups_moved_rows_go_in_one_statement() -> None:
     sent: list[tuple[str, dict[str, Any], bool]] = []
 
     class _Client:
@@ -301,3 +302,50 @@ async def test_a_rewrite_batchs_moved_rows_go_in_one_statement() -> None:
     bound = [k for name, v in params.items() if name.startswith("keys") for k in v]
     assert bound == keys
     assert sum(ch_params.rendered_width(k) for k in keys) <= copy_repo.REWRITE_DELETE_BYTES
+
+
+def test_moved_rows_are_grouped_full_up_to_a_deletes_bound() -> None:
+    """Each group but the last is as many keys as the bound holds; none is past it."""
+    keys = [(0, 0, f"doc://{'x' * 80}/{i:06d}", 0, 1) for i in range(12_000)]
+    width = ch_params.rendered_width(keys[0])
+
+    groups = copy_repo.rewrite_groups(keys)
+
+    assert [k for g in groups for k in g] == keys and len(groups) > 2
+    full = (copy_repo.REWRITE_DELETE_BYTES - 2) // width
+    assert [len(g) for g in groups[:-1]] == [full] * (len(groups) - 1)
+    assert 0 < len(groups[-1]) <= full
+    assert copy_repo.rewrite_groups([]) == []
+
+
+@local
+async def test_a_recall_sample_keeps_the_rows_of_the_smallest_hashes_it_picked(
+    tmp_path: Path,
+) -> None:
+    """Twice as many rows are picked as kept: those kept are spread over the picked
+    rows, not the first of them in key order."""
+    kept = KeptCH(tmp_path, *SETUP)
+    await kept.execute(
+        "INSERT INTO loom.chunk_ivf (org, namespace, embedding_model, set_id, cid, source_uri, "
+        "chunk_idx, doc_version, embedding) SELECT 'acme', 'docs', 'm1', 0, 0, "
+        "concat('doc://', leftPad(toString(number), 6, '0')), 0, 1, "
+        "arrayWithConstant(3072, toFloat32(0.5)) FROM numbers(2000)"
+    )
+    seed, vectors = 7, 30
+    picked = [
+        r["source_uri"]
+        for r in await kept.query_all(
+            "SELECT source_uri FROM loom.chunk_ivf WHERE cityHash64(source_uri, chunk_idx, "
+            "doc_version, {seed:UInt64}) % 2000 < {take:UInt64} ORDER BY source_uri",
+            {"seed": seed, "take": 2 * vectors},
+        )
+    ]
+
+    sample = await copy_repo.recall_sample(
+        ORG, NS, model=MODEL, vectors=vectors, of=2000, seed=seed, ch=kept
+    )
+
+    uris = sorted(key[0] for key, _ in sample)
+    assert len(uris) == vectors and set(uris) <= set(picked)
+    # spread over what was picked: some of the last quarter in key order is kept
+    assert uris != picked[:vectors] and uris[-1] >= picked[3 * len(picked) // 4]

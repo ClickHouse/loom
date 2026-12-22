@@ -19,6 +19,7 @@ from typing import Any, Final
 import numpy as np
 
 from server.core import ch_stream
+from server.core.ch import CHClient, get_client
 from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client
 
@@ -109,11 +110,11 @@ async def read_generation(
     *,
     model: str,
     generation: int,
-    ch: Any = None,
+    ch: CHClient | None = None,
 ) -> Generation | None:
     """The generation of `model`; None when the table holds none of it. Its centroids
     are read off the response straight into a float32 matrix."""
-    client = ch or _default_client()
+    client = ch or get_client()
     params = {**_scope(org, namespace, cls, scope), "model": model, "g": generation}
     shape = await client.query_one(GENERATION_SHAPE, params)
     count, dim = int((shape or {}).get("n") or 0), int((shape or {}).get("dim") or 0)

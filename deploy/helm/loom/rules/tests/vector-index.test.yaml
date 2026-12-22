@@ -145,9 +145,10 @@ tests:
               severity: warning
               job: loom/loom.loom
               index: chunk_vectors
+              reason: recall_check_failed
             exp_annotations:
-              summary: "A chunk_vectors build failed its recall check"
-              description: "A vector index or clustered copy build fell below its recall floor against the exact scan on its namespace's own chunks. The namespace's searches scan its chunks instead (an ivf namespace's whole coded copy); its status names the namespace and the recall."
+              summary: "A chunk_vectors build failed: recall_check_failed"
+              description: "A vector index or clustered copy build failed: below its recall floor against the exact scan on its namespace's own chunks (recall_check_failed), or with the deletes of the rows its rewrite moved left unapplied by ClickHouse for an hour (deletes_unapplied). The namespace's searches scan its chunks instead (an ivf namespace's whole coded copy); its status names the namespace and why its build failed."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorbuildfailed
       - eval_time: 80m
         alertname: LoomVectorBuildFailed
@@ -155,3 +156,23 @@ tests:
       - eval_time: 105m
         alertname: LoomVectorBuildFailed
         exp_alerts: []
+  - name: an ivf build whose rewrite's deletes stay unapplied fires under its own reason
+    interval: 1m
+    input_series:
+      - series: loom_vector_index_failed_builds_total{job="loom/loom.loom",instance="loom-workers-0:7",index="chunk_vectors",reason="recall_check_failed"}
+        values: 0x30
+      - series: loom_vector_index_failed_builds_total{job="loom/loom.loom",instance="loom-workers-0:7",index="chunk_vectors",reason="deletes_unapplied"}
+        values: 0x10 1x20
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomVectorBuildFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              index: chunk_vectors
+              reason: deletes_unapplied
+            exp_annotations:
+              summary: "A chunk_vectors build failed: deletes_unapplied"
+              description: "A vector index or clustered copy build failed: below its recall floor against the exact scan on its namespace's own chunks (recall_check_failed), or with the deletes of the rows its rewrite moved left unapplied by ClickHouse for an hour (deletes_unapplied). The namespace's searches scan its chunks instead (an ivf namespace's whole coded copy); its status names the namespace and why its build failed."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorbuildfailed

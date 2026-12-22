@@ -238,9 +238,18 @@ async def test_a_clustered_batch_carries_each_rows_cluster_and_band(
 def test_a_clustered_batch_holds_about_its_row_bound_and_one_address_at_least() -> None:
     bound = fill.FILL_ROWS_CLUSTERED
     found = [("a", bound - 10), ("b", 10), ("c", 1), ("d", 1)]
-    assert fill._batch_uris(found, clustered=True) == ["a", "b"]
-    assert fill._batch_uris([("big", bound * 3), ("b", 1)], clustered=True) == ["big"]
-    assert fill._batch_uris(found, clustered=False) == ["a", "b", "c", "d"]
+    assert fill._batch_uris(found, rows=bound) == ["a", "b"]
+    assert fill._batch_uris([("big", bound * 3), ("b", 1)], rows=bound) == ["big"]
+    assert fill._batch_uris(found, rows=0) == ["a", "b", "c", "d"]
+
+
+def test_a_batch_of_wide_vectors_holds_fewer_rows() -> None:
+    """A batch's vectors are Python floats until its insert: past 1,024 values a
+    vector, a batch holds as many values as 4,096 rows of 1,024."""
+    assert fill.batch_rows(256) == fill.batch_rows(1_024) == fill.FILL_ROWS_CLUSTERED
+    assert fill.batch_rows(3_072) == 1_365
+    assert fill.batch_rows(3_072) * 3_072 <= fill.BATCH_VALUES
+    assert fill.batch_rows(10**7) == 1
 
 
 async def test_a_batch_its_before_refuses_copies_nothing(world: Any) -> None:

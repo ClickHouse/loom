@@ -406,7 +406,7 @@ _BUILDS: Any = None
 # reader's thread.
 _FAILED: Counter[tuple[str, str]] = Counter()
 _FAILED_LOCK = threading.Lock()
-_FAIL_REASONS = (vi.RECALL_CHECK_FAILED,)
+_FAIL_REASONS = (vi.RECALL_CHECK_FAILED, vi.DELETES_UNAPPLIED)
 
 
 def failed_builds() -> dict[tuple[str, str], int]:

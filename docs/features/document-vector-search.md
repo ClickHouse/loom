@@ -263,11 +263,12 @@ The status's `ivf` block holds the serving `generation` (0 while the copy is rea
 cluster), `clusters`, `clusters_capped_by` (`router` or `sample_memory` when the
 clusters are fewer than the rows ask for), `probes`, `codes_multiplier`, `fresh_rows`,
 the last check's `checked_recall` and `checked_recall_strict` (ties not counted), the
-build's `phase` and a `detail` sentence when the copy is read as one cluster. The
-command prints it on one line:
+build's `phase` and a `detail` sentence when the copy is read as one cluster, when the
+build failed, or while it waits for ClickHouse to apply the deletes of the rows it
+moved. The command prints it on one line:
 
 ```text
-ivf: generation 3, 240 clusters, probes 64, multiplier 50, recall 0.981 (strict 0.975), fresh tier 1,200 rows.
+ivf: generation 3, 240 clusters, probes 64, multiplier 50, recall 0.981 (strict 0.975), fresh tier 1,200 rows; build ready.
 ```
 
 An erasure of a user rebuilds the centroids of each clustered namespace it touched from

@@ -111,7 +111,8 @@ class VectorIvfStatus(BaseModel):
     checked_recall_strict: float | None = None
     # clustering, verifying, ready, failed, queued, or '' before the build begins.
     phase: str = ""
-    # One sentence on why the copy is read as one cluster; '' otherwise.
+    # One sentence on why the copy is read as one cluster, why the build failed or what
+    # it waits for; '' otherwise.
     detail: str = ""
 
 

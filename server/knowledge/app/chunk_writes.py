@@ -79,9 +79,6 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-# The slot that holds the state of a namespace's document copy: present once its copy
-# has been started, `ready` once the copy holds a row for each chunk row with a vector.
-_COPY_SLOT = methods.slot("copy", "documents")
 # Set once this process has seen every live replica at the copy's migration: from then
 # on a write that cannot confirm it refuses instead of leaving a chunk out of the copy.
 _copy_seen_open = False
@@ -93,9 +90,11 @@ _own_read: tuple[float, list[dict[str, Any]]] = (-math.inf, [])
 
 
 async def _copy_slot(org: str, namespace: str) -> str | None:
-    """The namespace's copy slot value, '' for none; None when the state cannot be read."""
+    """The namespace's copy slot value: present once its copy has been started, `ready`
+    once the copy holds a row for each chunk row with a vector; '' for none, None when
+    the state cannot be read."""
     values = await index_state.slot_values(DOCUMENT_INDEX, org)
-    return None if values is None else values.get((namespace, _COPY_SLOT), "")
+    return None if values is None else values.get((namespace, methods.COPY_SLOT), "")
 
 
 async def _replicas_at_copy() -> bool:

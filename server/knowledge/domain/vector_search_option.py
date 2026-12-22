@@ -113,9 +113,22 @@ DETAIL: Final[dict[str, str]] = {
 ONE_CLUSTER_DETAIL: Final = (
     "Read as one cluster until it holds {rows} rows ({setting}); it clusters then on its own."
 )
-IVF_RECALL_DETAIL: Final = (
-    "The clusters failed the recall check on this namespace's own chunks. Searches read "
-    "its coded copy as one cluster."
+# Why an `ivf` namespace's build failed, by the reason its `build` row names.
+IVF_FAILED_DETAIL: Final[dict[str, str]] = {
+    vi.RECALL_CHECK_FAILED: (
+        "The clusters failed the recall check on this namespace's own chunks. Searches "
+        "read its coded copy as one cluster."
+    ),
+    vi.DELETES_UNAPPLIED: (
+        "ClickHouse left the deletes of the rows the build moved into their clusters "
+        "unapplied for an hour; system.mutations says why. Searches read its coded copy "
+        "as one cluster."
+    ),
+}
+# What an `ivf` build waits for while ClickHouse applies the deletes of the rows it
+# moved; `{n}` is how many were unapplied when it began to wait.
+IVF_DELETES_DETAIL: Final = (
+    "The build waits for ClickHouse to apply {n} deletes of the rows it moved into their clusters."
 )
 
 # A held build whose row names no setting: one the release before this one wrote as

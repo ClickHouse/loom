@@ -143,6 +143,13 @@ def slot(kind: SlotKind, cls: VectorClass, scope: str = "") -> str:
     return f"{kind}/{cls}/{scope}"
 
 
+# The namespace-wide rows of a document namespace's `ivf` method: the centroid
+# generation its reads route by, its coded copy's fill and the band its copy rows take.
+GENERATION_SLOT: Final = slot("generation", "documents")
+COPY_SLOT: Final = slot("copy", "documents")
+TABLE_SLOT: Final = slot("table", "documents")
+
+
 def scan_method(table: str, column: str = "embedding") -> Scan:
     """`codes_first` when the column carries a Quantized codec, from the last probe of
     the columns, or from `CODED_TABLES` before any probe; else `exact`."""
@@ -270,7 +277,16 @@ async def method_for(
     )
 
 
+def generation_value(generation: int, token: str) -> str:
+    """The value of a `generation` row that names `generation`: its number, `:`, and a
+    token of the serve that wrote it. An erased namespace numbers its generations from 1
+    again, and the token keeps a reader that loaded the generation before the erasure
+    from taking it for the new one."""
+    return f"{generation}:{token}"
+
+
 def generation_of(value: str) -> int:
-    """The centroid generation a `generation` row's value names; 0 (the copy read as one
-    cluster) for none or a value that is not one."""
-    return int(value) if value.isdigit() else 0
+    """The centroid generation a `generation` row's value names (`generation_value`); 0
+    (the copy read as one cluster) for none or a value that is not one."""
+    number = value.partition(":")[0]
+    return int(number) if number.isdigit() else 0

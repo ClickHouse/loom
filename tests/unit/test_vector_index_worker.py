@@ -923,7 +923,8 @@ async def test_a_held_build_is_no_failure(ch: _CH) -> None:
     assert ch.state().build == vi.HELD
     assert counts[recall] == before.get(recall, 0)
     assert {reason for index, reason in counts if index == DOCUMENT_INDEX.index_name} == {
-        vi.RECALL_CHECK_FAILED
+        vi.RECALL_CHECK_FAILED,
+        vi.DELETES_UNAPPLIED,
     }
 
 

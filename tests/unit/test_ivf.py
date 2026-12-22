@@ -3,8 +3,8 @@ assignment, routing, the probe clamp, the cluster count and the retrain's means;
 band allocation over a fake `system.parts` (`budget.allocate_band`).
 
 A defect these fail on: a training that differs between runs of one seed, ignores its
-deadline, runs its exact step past it, lets its seeds take the time of its steps or
-gives no centroids at all, a centroid that is not unit length, a row assigned to
+deadline, runs its exact step past it, lets its seeds take the time of its steps,
+gives no centroids at all or goes on once its stop raises, a centroid that is not unit length, a row assigned to
 another blob's cluster, a route that is not nearest first, a clamp that drops the
 nearest probe or keeps one past the threshold, a read that leaves out the fresh tier or
 an emptied cluster, a cluster count past either cap, a retrain that moves a cluster's
@@ -66,10 +66,10 @@ def test_the_seeds_take_half_the_time_left_and_a_step_follows_however_long_they_
     real = ivf._seed
     given: list[float] = []
 
-    def seed(sample: np.ndarray, clusters: int, rng: Any, deadline: float) -> np.ndarray:
+    def seed(sample: np.ndarray, clusters: int, rng: Any, deadline: float, stop: Any) -> np.ndarray:
         given.append(deadline)
         clock.t = deadline + 60.0
-        return real(sample, clusters, rng, deadline)
+        return real(sample, clusters, rng, deadline, stop)
 
     monkeypatch.setattr(ivf, "_seed", seed)
     trained = ivf.train(rows, 20, seed=1, deadline=110.0)
@@ -78,6 +78,35 @@ def test_the_seeds_take_half_the_time_left_and_a_step_follows_however_long_they_
     # a deadline already passed gives the seeds no time
     assert ivf.train(rows, 20, seed=1, deadline=50.0).steps == 1
     assert given[-1] == clock.t - 60.0
+
+
+class _Stopped(Exception):
+    pass
+
+
+@pytest.mark.parametrize("calls", [1, 19, 20, 29, 30, None])
+def test_a_training_ends_when_its_stop_raises(calls: int | None) -> None:
+    """The stop is asked before each seed but the first, each step and each batch of
+    the exact step: 19, 10 and 1 here. Raising on its `calls`th ask ends the training
+    there; a stop that never raises is asked 30 times."""
+    rows, _ = _blobs()
+    asked = 0
+
+    def stop() -> None:
+        nonlocal asked
+        asked += 1
+        if asked == calls:
+            raise _Stopped
+
+    def train() -> ivf.Trained:
+        return ivf.train(rows, 20, seed=7, deadline=time.monotonic() + 60, iters=10, stop=stop)
+
+    if calls is None:
+        assert train().steps == 10 and asked == 30
+        return
+    with pytest.raises(_Stopped):
+        train()
+    assert asked == calls
 
 
 def test_the_exact_step_runs_only_when_it_ends_before_the_deadline(

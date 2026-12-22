@@ -6,7 +6,8 @@ that prints the index's time without its recall, a reference line invented where
 benchmark has no row, a method outside the closed set sent to the server, a
 `set --json` that words the answer or drops a field of it, a `--json` that turns a
 dry run into a write, a status that leaves out a vector class's default, and an `ivf`
-line that fails on a generation whose cluster count is not recorded.
+line that fails on a generation whose cluster count is not recorded or that the feature
+page shows otherwise.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -23,6 +25,7 @@ from server.cli import knowledge_vector_search as cli
 from tests.unit.cli_notes import NOTED, NOTES
 
 Call = tuple[str, dict[str, Any]]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def _answer(**over: Any) -> dict[str, Any]:
@@ -364,17 +367,26 @@ def _ivf_block(**over: Any) -> dict[str, Any]:
         "fresh_rows": 1_200,
         "checked_recall": 0.981,
         "checked_recall_strict": 0.975,
-        "phase": "",
+        "phase": "ready",
         "detail": "",
     }
     return block | over
 
 
 def test_the_ivf_line_names_what_the_generation_records() -> None:
-    assert cli._ivf({"ivf": _ivf_block()}) == [
+    # the line the feature page shows, as a ready namespace's status gives it
+    page = (ROOT / "docs/features/document-vector-search.md").read_text()
+    [line] = cli._ivf({"ivf": _ivf_block()})
+    assert line == (
         "ivf: generation 3, 240 clusters, probes 64, multiplier 50, recall 0.981 "
-        "(strict 0.975), fresh tier 1,200 rows."
-    ]
+        "(strict 0.975), fresh tier 1,200 rows; build ready."
+    )
+    assert f"\n{line}\n" in page
+    # a build that waits says what for
+    waiting = _ivf_block(phase="verifying", detail="The build waits for ClickHouse.")
+    assert cli._ivf({"ivf": waiting})[0].endswith(
+        "; build verifying. The build waits for ClickHouse."
+    )
     # a generation whose detail records no cluster count names none
     unrecorded = _ivf_block(clusters=None, checked_recall=None, phase="clustering")
     assert cli._ivf({"ivf": unrecorded}) == [

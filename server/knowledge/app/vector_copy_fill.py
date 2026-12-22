@@ -42,7 +42,6 @@ from server.knowledge.domain import vector_copy
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_copy as copy_repo
 
-COPY_SLOT: Final = methods.slot("copy", "documents")
 # Addresses one batch reads, at most: fewer when their names pass one parameter's bytes
 # (`ch_params.fitting`).
 # not a setting: it bounds the statement's IN list.
@@ -50,6 +49,11 @@ FILL_URIS_MAX: Final = 1_000
 # The rows of a clustered batch, about, read into the process. not a setting: it bounds
 # a batch's memory.
 FILL_ROWS_CLUSTERED: Final = 4_096
+# The vector values a clustered batch holds at most: each is a Python float until the
+# batch's insert, so a batch of 3,072-value vectors holds a third of the rows
+# (`batch_rows`).
+# not a setting: with FILL_ROWS_CLUSTERED it bounds a batch's memory, about 128 MiB.
+BATCH_VALUES: Final = 4_096 * 1_024
 # How long after a clustered batch begins its insert may still start: the batch's
 # statements then end inside the fill limit an erasure waits out
 # (`vi.FILL_TIME_LIMIT_SECONDS`). not a setting: derived from that limit
@@ -57,6 +61,12 @@ INSERT_BY_SECONDS: Final = copy_repo.FILL_SECONDS / 2
 PHASE_WALK: Final = "walk"
 PHASE_SETTLE: Final = "settle"
 PHASE_CATCH_UP: Final = "catch_up"
+
+
+def batch_rows(dim: int) -> int:
+    """The rows of a clustered fill or rewrite batch of `dim`-value vectors:
+    FILL_ROWS_CLUSTERED, fewer where they would hold more than BATCH_VALUES values."""
+    return max(1, min(FILL_ROWS_CLUSTERED, BATCH_VALUES // max(dim, 1)))
 
 
 def settle_ms() -> int:
@@ -68,7 +78,9 @@ def settle_ms() -> int:
 async def copy_state(org: str, namespace: str) -> tuple[str, dict[str, Any], int]:
     """The namespace's `copy/documents` row, read now: its value ('' with none), its
     detail and its age in milliseconds."""
-    rows = await index_state.read_slots(DOCUMENT_INDEX, [COPY_SLOT], org=org, namespace=namespace)
+    rows = await index_state.read_slots(
+        DOCUMENT_INDEX, [methods.COPY_SLOT], org=org, namespace=namespace
+    )
     if not rows:
         return "", {}, 0
     return str(rows[0]["value"]), rows[0]["detail"], int(rows[0]["age_ms"])
@@ -81,7 +93,7 @@ async def _write(
         DOCUMENT_INDEX,
         org,
         namespace,
-        COPY_SLOT,
+        methods.COPY_SLOT,
         value,
         detail=json.dumps(detail, sort_keys=True),
         keep=() if start else (vi.STARTED_AT,),
@@ -158,7 +170,8 @@ async def walk(
         if not found:
             passed_last = True
             break
-        uris = ch_params.fitting(_batch_uris(found, clustered=cents is not None))
+        rows = 0 if cents is None else batch_rows(cents.matrix.shape[1])
+        uris = ch_params.fitting(_batch_uris(found, rows=rows))
         if not await before():
             return "waiting"
         copied = await _batch(org, namespace, uris, model=model, cents=cents, count=catching_up)
@@ -189,16 +202,16 @@ async def walk(
     return vi.BACKFILLING
 
 
-def _batch_uris(found: list[tuple[str, int]], *, clustered: bool) -> list[str]:
-    """The addresses of one batch, in order: every one found, or for a clustered batch
-    the first ones that hold about FILL_ROWS_CLUSTERED rows, one at least."""
-    if not clustered:
+def _batch_uris(found: list[tuple[str, int]], *, rows: int) -> list[str]:
+    """The addresses of one batch, in order: every one found for an unclustered batch
+    (`rows` 0), else the first ones that hold about `rows` rows, one at least."""
+    if not rows:
         return [uri for uri, _ in found]
     out: list[str] = []
-    rows = 0
+    held = 0
     for uri, n in found:
-        if out and rows + n > FILL_ROWS_CLUSTERED:
+        if out and held + n > rows:
             break
         out.append(uri)
-        rows += n
+        held += n
     return out

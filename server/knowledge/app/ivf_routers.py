@@ -1,13 +1,15 @@
 """The centroids a document namespace's `ivf` reads route by and its writers assign by:
 the serving generation its `generation` state row names, loaded once per (namespace,
-model, generation) and kept in this process.
+model, row value) and kept in this process.
 
 A generation is written whole and never changed, so a loaded one stays right for as
 long as the row names it; the row is read from the org's cached state
-(`STATE_CACHE_SECONDS`). A loaded one is still kept only ROUTER_CACHE_SECONDS: an
-erasure of a namespace deletes its state rows with its generations, and its next build
-numbers from 1 again. The concurrent reads and writes of a namespace that miss share
-one load, which reads the centroids off the response straight into a matrix.
+(`STATE_CACHE_SECONDS`). The row's value carries a token of the serve that wrote it
+(`methods.generation_value`), so the generation 1 of a namespace erased and clustered
+again is another key than the one loaded before the erasure. A loaded one is kept
+ROUTER_CACHE_SECONDS, so a generation no read routes by any more leaves the process.
+The concurrent reads and writes of a namespace that miss share one load, which reads
+the centroids off the response straight into a matrix.
 
 With no serving generation, with every index turned off for the deployment (the memory
 budget at 0) or when the row or the centroids cannot be read, there are no centroids: a
@@ -32,7 +34,6 @@ from server.knowledge.store import vector_centroids
 
 log = logging.getLogger(__name__)
 
-GENERATION_SLOT: Final = methods.slot("generation", "documents")
 # How long a loaded generation is kept since its load.
 # not a setting: a load reads one generation's rows, and the state row says which one
 # serves.
@@ -40,11 +41,14 @@ ROUTER_CACHE_SECONDS: Final = 600.0
 # How long a failed load is remembered.
 # not a setting: it bounds how often a failing store is read again.
 _UNREAD_SECONDS: Final = 5.0
-# The centroids this process keeps, in bytes: 32,768 centroids of 3,072 dimensions take
-# 400 MiB. not a setting: a process memory bound
+# The centroids this process keeps, in bytes. A generation holds at most
+# TRAIN_SAMPLE_BYTES / 2 / SAMPLE_PER_CLUSTER float32 values (`ivf.clusters_for` caps
+# its clusters times their dimensions there), about 27 MiB, so this holds 38 of the
+# largest. not a setting: a process memory bound
 ROUTER_CACHE_BYTES: Final = 1 << 30
 
-Key = tuple[str, str, str, int]
+# (org, namespace, model, the `generation` row's value)
+Key = tuple[str, str, str, str]
 
 _routers: TtlCache[Key, ivf.Centroids | None] = TtlCache(
     ROUTER_CACHE_SECONDS,
@@ -61,13 +65,11 @@ def reset_cache() -> None:
     _routers.clear()
 
 
-async def serving_generation(org: str, namespace: str) -> int:
-    """The generation the namespace's `generation` row names, from the org's cached
-    state; 0 with none, or when the state cannot be read."""
+async def serving_value(org: str, namespace: str) -> str:
+    """The value of the namespace's `generation` row, from the org's cached state; ''
+    with none, or when the state cannot be read."""
     values = await index_state.slot_values(DOCUMENT_INDEX, org)
-    return (
-        0 if values is None else methods.generation_of(values.get((namespace, GENERATION_SLOT), ""))
-    )
+    return "" if values is None else values.get((namespace, methods.GENERATION_SLOT), "")
 
 
 async def centroids(org: str, namespace: str, model: str) -> ivf.Centroids | None:
@@ -75,10 +77,10 @@ async def centroids(org: str, namespace: str, model: str) -> ivf.Centroids | Non
     into the process's cache; None with none to route by."""
     if budget.switched_off():
         return None
-    generation = await serving_generation(org, namespace)
-    if not generation:
+    value = await serving_value(org, namespace)
+    if not methods.generation_of(value):
         return None
-    key = (org, namespace, model, generation)
+    key = (org, namespace, model, value)
     held = _routers.get(key, MISS)
     if held is not MISS:
         return held
@@ -88,10 +90,10 @@ async def centroids(org: str, namespace: str, model: str) -> ivf.Centroids | Non
 async def _cached_load(key: Key) -> ivf.Centroids | None:
     """`_load` of the key, kept in the cache; a load that fails is remembered as none
     for a few seconds."""
-    org, namespace, model, generation = key
+    org, namespace, model, value = key
     started_at = _routers.generation
     try:
-        found = await _load(org, namespace, model, generation)
+        found = await _load(org, namespace, model, value)
     except Exception as e:  # noqa: BLE001 — unread centroids read the copy as one cluster
         log.warning(
             "ivf centroids of %s unread; read as one cluster: %s",
@@ -104,15 +106,16 @@ async def _cached_load(key: Key) -> ivf.Centroids | None:
     return found
 
 
-async def _load(org: str, namespace: str, model: str, generation: int) -> ivf.Centroids | None:
-    """The generation's centroids, with the band, fresh tier, probes and multiplier its
-    `generation` row recorded while the row names it; with the settings' once the row
-    names another (`centroids_of` of no detail). None when the table holds none of
-    `model`."""
+async def _load(org: str, namespace: str, model: str, value: str) -> ivf.Centroids | None:
+    """The centroids of the generation the `generation` row's `value` names, with the
+    band, fresh tier, probes and multiplier the row recorded while it holds that value;
+    with the settings' once it holds another (`centroids_of` of no detail). None when
+    the table holds none of `model`."""
+    generation = methods.generation_of(value)
     rows = await index_state.read_slots(
-        DOCUMENT_INDEX, [GENERATION_SLOT], org=org, namespace=namespace
+        DOCUMENT_INDEX, [methods.GENERATION_SLOT], org=org, namespace=namespace
     )
-    names = bool(rows) and methods.generation_of(str(rows[0]["value"])) == generation
+    names = bool(rows) and str(rows[0]["value"]) == value
     detail = rows[0]["detail"] if names else {}
     held = await vector_centroids.read_generation(
         org, namespace, "documents", "", model=model, generation=generation

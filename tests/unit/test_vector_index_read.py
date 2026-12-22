@@ -983,8 +983,9 @@ async def test_a_failed_clustered_read_is_scanned_and_skipped_for_a_while(
         clustered=[_candidate("doc://k", 0.1, namespace="kb")],
         scan=[_scanned("doc://k", 0.3, "kb")],
     )
-    await _search(_q(namespaces=("kb",)), ch)
+    _hits, report = await _search(_q(namespaces=("kb",)), ch)
     assert "clustered" not in ch.kinds()
+    assert report.vector_index_skipped() == [("kb", vi.SKIP_FAILED)]
     clock.advance(vi.INDEX_SKIP_SECONDS + 1)
     await _search(_q(namespaces=("kb",)), ch)
     assert "clustered" in ch.kinds()
@@ -993,12 +994,14 @@ async def test_a_failed_clustered_read_is_scanned_and_skipped_for_a_while(
 async def test_a_copy_not_yet_complete_or_a_refused_request_is_scanned(
     clock: ManualClock,
 ) -> None:
+    """Each `ivf` namespace the scan ranks is named with its reason, as an `hnsw` one
+    is."""
     _hold()
     _hold_clustered("kb", copy=vi.BACKFILLING)
     ch = _CH(scan=[_scanned("doc://k", 0.3, "kb")])
     _hits, report = await _search(_q(namespaces=("kb",)), ch)
     assert ch.kinds() == ["scan"] and report.ranked == {"kb": vi.BRUTE_FORCE}
-    assert report.vector_index_skipped() == []
+    assert report.vector_index_skipped() == [("kb", vi.SKIP_BUILDING)]
 
     _hold()
     _hold_clustered("kb")
@@ -1006,6 +1009,34 @@ async def test_a_copy_not_yet_complete_or_a_refused_request_is_scanned(
     _hits, report = await _search(_q(namespaces=("kb",), brute_force=True), ch)
     assert ch.kinds() == ["scan"]
     assert report.vector_index_skipped() == [("kb", vi.SKIP_REQUESTED)]
+
+
+async def test_a_clustered_namespace_with_a_withheld_source_is_scanned_and_named_filtered(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The term that leaves a withheld copy out would cut a clustered page short as it
+    cuts a graph's: the scan ranks that namespace, `filtered`, and the one beside it
+    with nothing withheld keeps its clustered read."""
+    from server.knowledge.app import copy_freshness
+
+    async def withheld(org: str, namespaces: Any, *, ch: Any = None) -> copy_freshness.Withheld:
+        return copy_freshness.Withheld(unread=frozenset({"kb"}))
+
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    _hold()
+    _hold_clustered("kb", "wiki")
+    ch = _CH(
+        clustered=[_candidate("doc://w", 0.2, namespace="wiki")],
+        scan=[_scanned("doc://k", 0.3, "kb")],
+    )
+
+    hits, report = await _search(_q(namespaces=("kb", "wiki")), ch)
+
+    assert {(h.namespace, h.source_uri) for h in hits} == {("kb", "doc://k"), ("wiki", "doc://w")}
+    assert report.vector_index_skipped() == [("kb", vi.SKIP_FILTERED)]
+    assert report.ranked == {"kb": vi.BRUTE_FORCE, "wiki": vi.IVF}
+    assert ch.of("clustered")[1]["nss"] == ["wiki"]
+    assert ch.of("scan")[1]["nss"] == ["kb"]
 
 
 def test_the_reference_names_every_reason_and_method() -> None:

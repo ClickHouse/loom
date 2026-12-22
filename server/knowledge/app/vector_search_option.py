@@ -57,7 +57,7 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusInput,
     VectorSearchStatusOutput,
 )
-from server.knowledge.app import ivf_routers, vector_index_read, vector_ivf_build
+from server.knowledge.app import vector_index_read, vector_ivf_build
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
@@ -239,10 +239,11 @@ async def _status(org: str, namespace: str, index: vi.IndexState) -> dict[str, A
 
 async def _ivf(org: str, namespace: str, index: vi.IndexState) -> VectorIvfStatus:
     """The clusters of a namespace whose method is `ivf`: its serving generation, as its
-    `generation` row records it, and its build's phase. A row of another method's build
-    is no phase of it."""
+    `generation` row records it, and its build's phase, with a sentence on why it is
+    read as one cluster, why its build failed or what it waits for. A row of another
+    method's build is no phase of it."""
     rows = await index_state.read_slots(
-        DOCUMENT_INDEX, [ivf_routers.GENERATION_SLOT], org=org, namespace=namespace
+        DOCUMENT_INDEX, [methods.GENERATION_SLOT], org=org, namespace=namespace
     )
     generation = methods.generation_of(str(rows[0]["value"])) if rows else 0
     served = rows[0]["detail"] if generation else {}
@@ -253,8 +254,10 @@ async def _ivf(org: str, namespace: str, index: vi.IndexState) -> VectorIvfStatu
         detail = rules.ONE_CLUSTER_DETAIL.format(
             rows=f"{thresholds.scan_rows('documents'):,}", setting=thresholds.setting("documents")
         )
-    elif phase == vi.FAILED and built.get("reason") == vi.RECALL_CHECK_FAILED:
-        detail = rules.IVF_RECALL_DETAIL
+    elif phase == vi.FAILED:
+        detail = rules.IVF_FAILED_DETAIL.get(str(built.get("reason") or ""), "")
+    elif phase in (vi.CLUSTERING, vi.VERIFYING) and built.get(vector_ivf_build.WAITING):
+        detail = rules.IVF_DELETES_DETAIL.format(n=f"{int(built[vector_ivf_build.WAITING]):,}")
     checked = served or built
     return VectorIvfStatus(
         generation=generation,
