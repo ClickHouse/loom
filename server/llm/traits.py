@@ -67,8 +67,9 @@ CACHE_TTL_FIELD: Final = "cache_control.ttl"
 
 # Re-sends one attempt of the OpenAI, local and Anthropic clients and of the bench judge
 # may spend, of any kind and in any mix: a refusal, a starved 400, a cut reply, or a
-# second cut reply after a 400 rebuilt the request.
-MAX_RESENDS = 5  # not a setting: four refusals and a cut reply's re-send
+# second cut reply after a 400 rebuilt the request: four refusals and a cut reply's re-send.
+# not a setting: bench.judges.MAX_BILLED_REPLIES and the pinned judge fingerprints derive from it
+MAX_RESENDS = 5
 
 _PARTIAL_STOPS = frozenset(
     {

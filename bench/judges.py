@@ -105,8 +105,8 @@ async def achat(
         def build() -> dict[str, Any]:
             return _anthropic._payload(model, system, prompt, max_tokens, 0.0)
 
-        def learn(model_name: str, resp: httpx.Response, sent: dict[str, Any]) -> bool:
-            return _anthropic._refusal(model_name, resp, sent) is not None
+        def learn(resp: httpx.Response, sent: dict[str, Any]) -> bool:
+            return _anthropic._refusal(model, resp, sent) is not None
 
         def resend(resp: httpx.Response, sent: dict[str, Any]) -> dict[str, Any] | None:
             return None  # the Messages API stops at the cap; it sends no starved 400
@@ -145,8 +145,8 @@ async def achat(
         def build() -> dict[str, Any]:
             return wire.payload(model, call)
 
-        def learn(model_name: str, resp: httpx.Response, sent: dict[str, Any]) -> bool:
-            return _openai.learn_from_refusal(wire, model_name, resp, sent)
+        def learn(resp: httpx.Response, sent: dict[str, Any]) -> bool:
+            return _openai.learn_from_refusal(wire, model, resp, sent)
 
         def resend(resp: httpx.Response, sent: dict[str, Any]) -> dict[str, Any] | None:
             return _openai.resend_starved(wire, model, max_tokens, resp, sent)
@@ -182,7 +182,7 @@ async def achat(
     for _ in range(traits.MAX_RESENDS):
         if (again := resend(r, payload)) is not None:
             payload = again
-        elif learn(model, r, payload):
+        elif learn(r, payload):
             payload = build()
         else:
             reply = take(r)
