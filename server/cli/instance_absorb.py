@@ -319,10 +319,10 @@ def absorb(request: Request, say: Say = print, stop: Callable[[], bool] = lambda
     if not done:
         if set(orgs) != set(held_there):
             _refuse_beside_whole(checked)
-        _refuse_beside_named(checked, orgs)
+        _refuse_beside_named(checked, orgs, own=absorb_id)
     copied = pg_side is not None and pg_side.copied(absorb_id)
     _check_pass(request, copied)
-    owed = _preflight(request, checked, orgs, done, copied, say)
+    owed = _preflight(request, checked, orgs, done, copied, say, own=absorb_id)
     copy = _Landing(checked, orgs, absorb_id, landed, fence)
     left = copy.orgs_left(done, copied)
     if request.dry_run:
@@ -498,13 +498,13 @@ def _refuse_beside_whole(checked: _Checked) -> None:
         )
 
 
-def _refuse_beside_named(checked: _Checked, orgs: list[str], *, own: str = "") -> None:
+def _refuse_beside_named(checked: _Checked, orgs: list[str], *, own: str) -> None:
     """Refuse orgs new to the absorb, each on a first pass and then any the source took on
     since, once an absorb of some of them from the same source was begun here under another
     record, landed or not: the pass would copy them again, and `_target_checks` refuses the
     rows that absorb copied as held here, toward a merge that absorb's next pass deletes.
     Each such absorb goes on with its own --org, and the orgs none of them brought come by
-    theirs. `own`: the pass's own record, left out once the pass wrote it."""
+    theirs. `own`: the pass's own record key, whose claim is left out."""
     from server.cli import consolidate_ch as cc
 
     (dst, target), source = checked.here, checked.there[1]
@@ -582,14 +582,15 @@ def _begun_elsewhere_advice(merge: str, *, postgres: bool, resuming: bool) -> st
     if postgres:
         return (
             "Under the Postgres authority an absorb brings every org its source holds, which "
-            f"that source cannot let go: merge the source's orgs instead, with {merge} and an "
-            "--org for each of its other orgs, or once that absorb landed, these into its orgs"
+            f"that source cannot let go: merge the source's orgs instead, these with {merge} "
+            "or, once that absorb landed, into its orgs, and each of the others with an --org"
         )
     if resuming:
         return (
             f"The source took these on since this absorb began: bring them under other names "
-            f"with {merge}, or once that absorb landed into its orgs, then delete them on the "
-            "source with org.delete and run this absorb again"
+            f"with {merge} or, once that absorb landed, into its orgs. Then on the source "
+            "suspend each with org.update, delete it with org.delete, immediate and with a "
+            "reason, and run this absorb again once org.get reads it deleted"
         )
     return (
         f"Bring these under other names with {merge}, and the others with --org; to add "
@@ -688,10 +689,12 @@ def _preflight(
     done: Mapping[Any, Any],
     copied: bool,
     say: Say,
+    *,
+    own: str,
 ) -> dict[str, int]:
     """The checks before a copy, then its plan: what the source's Postgres still owes.
-    `done` holds what earlier passes recorded, and `copied` says whether one's Postgres
-    copy committed here."""
+    `done` holds what earlier passes recorded, `copied` says whether one's Postgres copy
+    committed here, and `own` is the absorb's record key, whose claim is its own."""
     from server.cli import consolidate_ch as cc
 
     (src, source), (dst, target), side = checked.there, checked.here, checked.pg_side
@@ -701,7 +704,7 @@ def _preflight(
     # would then delete as its own.
     fresh = sorted(set(orgs) - set(cc.recorded_orgs(done))) if resuming else orgs
     if resuming and fresh:
-        _refuse_beside_named(checked, fresh)
+        _refuse_beside_named(checked, fresh, own=own)
     # Before the rows held here, whose refusal advises a merge that absorb would delete.
     _refuse_begun_elsewhere(checked, fresh, resuming=resuming)
     _target_checks(dst, target.database, checked.telemetry.here, fresh)
@@ -874,45 +877,50 @@ class _Landing:
             )
 
     def _track_orgs(self, done: Mapping[Any, Any], committed: bool, say: Say) -> None:
-        """Keep the absorb's record of the orgs it copied rows of here (`ORGS_RECORD`), and
-        delete what earlier passes copied of an org the source no longer holds, which a
-        pass of every org it holds left behind otherwise: the org never landed here, so
-        those rows, the objects they name in this deployment's bucket and the state this
-        deployment's workers derived from them are the absorb's alone. An org new to the
-        record is checked again once recorded (`_check_recorded`). Once the Postgres copy
-        committed, the orgs are served here and any change of them refuses, an org taken on
-        included, before a unit copies a row of it."""
+        """Claim the absorb's orgs (`ORGS_CLAIM`), check those new to its record again,
+        record them once checked (`ORGS_RECORD`), and delete what earlier passes copied of an
+        org the source no longer holds, which a pass of every org it holds left behind
+        otherwise: the org never landed here, so those rows, the objects they name in this
+        deployment's bucket and the state this deployment's workers derived from them are
+        the absorb's alone. The claim holds every org the record names, so it is written
+        before the record grows and after it shrinks. Once the Postgres copy committed, the
+        orgs are served here and any change of them refuses, an org taken on included,
+        before a unit copies a row of it."""
         from server.cli import consolidate_ch as cc
         from server.core import object_store as objects
 
         (dst, target), orgs = self.here, self.orgs
+        database = target.database
         before = cc.recorded_orgs(done)
         left = self.orgs_left(done, committed)
+        claimed = cc.claim_orgs(dst, database, self.absorb_id, [*before, *orgs])
         if new := sorted(set(orgs) - set(before)):
-            resuming = cc.ORGS_RECORD in done
-            cc.record_orgs(dst, target.database, self.absorb_id, [*before, *orgs])
+            begun = cc.ORGS_RECORD in done
             try:
-                _check_recorded(self.checked, new, self.absorb_id, resuming=resuming)
+                _check_recorded(self.checked, new, self.absorb_id, resuming=begun)
             except BaseException:
-                # The record as it was, whatever stopped the check: a record naming orgs no
-                # check passed would leave them unchecked by the next pass, and on a first
-                # pass any record reads as a pass begun (`done`, `_refuse_beside_whole`).
-                if resuming:
-                    cc.record_orgs(dst, target.database, self.absorb_id, before)
+                # The claim back to the record, whatever stopped the check. Should that
+                # write fail too, the claim still refuses others the new orgs, and the
+                # next pass checks them again: no record names them, and only the record
+                # says what a pass may delete as its own.
+                if begun:
+                    cc.claim_orgs(dst, database, self.absorb_id, before, after=claimed)
                 else:
-                    cc.forget_orgs(dst, target.database, self.absorb_id)
+                    cc.forget_claim(dst, database, self.absorb_id)
                 raise
+            cc.record_orgs(dst, database, self.absorb_id, [*before, *orgs])
         if not left:
             return
         # The objects first: a run that stops after them finds the rows naming them again.
         here = absorb_objects.here()
-        copies = cc.copied_objects(dst, target.database, left, here.root) if here else []
+        copies = cc.copied_objects(dst, database, left, here.root) if here else []
         asyncio.run(objects.delete_locations(copies))
-        dropped = cc.drop_orgs(dst, target.database, left)
+        dropped = cc.drop_orgs(dst, database, left)
         if sli := self.telemetry.here:
             dropped |= {f"{sli}.{t}": n for t, n in cc.drop_orgs(dst, sli, left).items()}
         state = self.side.drop_worker_state(left) if self.side is not None else 0
-        cc.record_orgs(dst, target.database, self.absorb_id, orgs)
+        cc.record_orgs(dst, database, self.absorb_id, orgs)
+        cc.claim_orgs(dst, database, self.absorb_id, orgs, after=claimed)
         say(
             f"  {', '.join(left)} left the source since an earlier pass; deleted what was "
             f"copied of them here: {sum(dropped.values()):,} rows, {len(copies):,} objects in "
@@ -960,6 +968,24 @@ def _refuse_held_here(held: dict[str, int]) -> None:
             + ", ".join(f"{t} {n:,}" for t, n in sorted(held.items())[:5])
             + "): an absorb lands orgs that are new here"
         )
+
+
+def _on_one(dsn: str, password: str | None, whose: str, work: Any) -> Any:
+    """`work` run on one connection to the Postgres at `dsn`, closed after; refused, naming
+    `whose` Postgres it is, when that Postgres cannot be reached."""
+    from server.cli import move_pg
+
+    async def go() -> Any:
+        conn = await move_pg.connect(dsn, password=password)
+        try:
+            return await work(conn)
+        finally:
+            await conn.close()
+
+    try:
+        return asyncio.run(go())
+    except OSError as e:
+        raise AbsorbRefused(f"{whose} could not be reached: {e}") from None
 
 
 @dataclass(frozen=True)
@@ -1017,19 +1043,11 @@ class _PgSide:
 
     def _on_source(self, work: Any) -> Any:
         """`work` run on a connection to the source's Postgres alone."""
-        from server.cli import move_pg
+        return _on_one(str(self.dsn), self.password, "the source's Postgres", work)
 
-        async def go() -> Any:
-            conn = await move_pg.connect(str(self.dsn), password=self.password)
-            try:
-                return await work(conn)
-            finally:
-                await conn.close()
-
-        try:
-            return asyncio.run(go())
-        except OSError as e:
-            raise AbsorbRefused(f"the source's Postgres could not be reached: {e}") from None
+    def _on_here(self, work: Any) -> Any:
+        """`work` run on a connection to this deployment's Postgres alone."""
+        return _on_one(self.here, None, "this deployment's Postgres", work)
 
     def orgs(self) -> list[str]:
         """Every org the source's Postgres holds namespaces of."""
@@ -1064,33 +1082,18 @@ class _PgSide:
     def copied(self, absorb_id: str) -> bool:
         """Whether the absorb's Postgres copy committed on this deployment's Postgres."""
         from server.cli import consolidate_pg as cp
-        from server.cli import move_pg
 
-        async def go() -> bool:
-            here = await move_pg.connect(self.here)
-            try:
-                return await cp.copied(here, absorb_id) is not None
-            finally:
-                await here.close()
+        async def work(here: Any) -> bool:
+            return await cp.copied(here, absorb_id) is not None
 
-        try:
-            return asyncio.run(go())
-        except OSError as e:
-            raise AbsorbRefused(f"this deployment's Postgres could not be reached: {e}") from None
+        got: bool = self._on_here(work)
+        return got
 
     def drop_worker_state(self, orgs: list[str]) -> int:
         """Delete the vector state this deployment's workers wrote of `orgs`."""
         from server.cli import consolidate_pg as cp
-        from server.cli import move_pg
 
-        async def go() -> int:
-            here = await move_pg.connect(self.here)
-            try:
-                return await cp.drop_worker_state(here, orgs)
-            finally:
-                await here.close()
-
-        n: int = asyncio.run(go())
+        n: int = self._on_here(lambda here: cp.drop_worker_state(here, orgs))
         return n
 
     def ledgers(self) -> tuple[list[str], list[str]]:
@@ -1121,21 +1124,8 @@ class _PgSide:
     def refuse_held(self, orgs: list[str]) -> None:
         """Refuse `orgs` that this Postgres holds rows of, read from it alone."""
         from server.cli import consolidate_pg as cp
-        from server.cli import move_pg
 
-        async def go() -> dict[str, int]:
-            here = await move_pg.connect(self.here)
-            try:
-                held: dict[str, int] = await cp.held(here, orgs)
-                return held
-            finally:
-                await here.close()
-
-        try:
-            held = asyncio.run(go())
-        except OSError as e:
-            raise AbsorbRefused(f"this deployment's Postgres could not be reached: {e}") from None
-        _refuse_held_here(held)
+        _refuse_held_here(self._on_here(lambda here: cp.held(here, orgs)))
 
     def plan(self, orgs: list[str], live: bool, copied: bool) -> dict[str, int]:
         """Print what the Postgres copy brings, or that an earlier run's committed, and what

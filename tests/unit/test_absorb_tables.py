@@ -936,15 +936,36 @@ def test_a_run_of_every_org_of_a_source_that_holds_none_and_no_absorb_of_all_ref
 
 
 class _Recorder:
-    """This deployment's ClickHouse as an absorb's org record and deletes see it."""
+    """This deployment's ClickHouse as an absorb's org claim and record, and its deletes,
+    see it: each write, `claim` or `orgs`, with the orgs it names."""
 
     def __init__(self, done: dict[tuple[str, str], cc.Done]) -> None:
         self.done = done
-        self.records: list[list[str]] = []
+        self.records: list[tuple[str, list[str]]] = []
 
     def insert(self, table: str, rows: list[list[Any]], **kw: Any) -> None:
-        assert table == "loom.move_partitions" and rows[0][1:3] == ["", "orgs"]
-        self.records.append(json.loads(rows[0][3]))
+        assert table == "loom.move_partitions" and rows[0][1] == ""
+        self.records.append((rows[0][2], json.loads(rows[0][3])))
+
+
+def test_a_claim_is_versioned_after_the_one_it_replaces() -> None:
+    """A claim written to replace another is versioned a millisecond after it, whatever
+    the clock reads: `move_partitions` keeps a row's latest version, and of two equal ones
+    either may stay, the claim a refused check put back or the one it replaced."""
+    rows: list[list[Any]] = []
+
+    class Here:
+        def insert(self, table: str, data: list[list[Any]], **kw: Any) -> None:
+            rows.append(data[0])
+
+    first = cc.claim_orgs(Here(), "loom", "absorb:d:*", ["acme", "sandbox"])
+    assert first.microsecond % 1000 == 0 and rows[-1][6] == first
+    assert cc.claim_orgs(Here(), "loom", "absorb:d:*", ["acme"], after=first) > first
+    ahead = first + timedelta(seconds=5)
+    back = cc.claim_orgs(Here(), "loom", "absorb:d:*", ["acme"], after=ahead)
+    assert back == ahead + timedelta(milliseconds=1) and rows[-1][6] == back
+    assert rows[-1][:4] == ["absorb:d:*", "", "claim", '["acme"]']
+    assert datetime.now(UTC) < back
 
 
 @pytest.mark.parametrize("committed", [False, True])
@@ -1003,15 +1024,21 @@ def test_an_org_that_left_the_source_between_passes_takes_what_was_copied_of_it(
         ):
             landing._track_orgs(done, True, lines.append)
         assert (dst.records, deleted) == ([], [])
-        # The same orgs as the copy's pass a rerun through.
+        # The same orgs as the copy's pass a rerun through, claimed as they were.
         landing.orgs = ["acme", "globex"]
         landing._track_orgs(done, True, lines.append)
-        assert (dst.records, deleted, lines) == ([], [], [])
+        assert (dst.records, deleted, lines) == ([("claim", ["acme", "globex"])], [], [])
         return
     landing._track_orgs(done, False, lines.append)
-    # The new org is recorded before a row of it lands, and checked again once recorded;
-    # the one that left goes from the record after its rows.
-    assert dst.records == [["acme", "globex", "initech"], ["acme", "initech"]]
+    # The new org is claimed before a row of it lands, checked again once claimed, and
+    # recorded once checked; the one that left goes from the record after its rows, then
+    # from the claim.
+    assert dst.records == [
+        ("claim", ["acme", "globex", "initech"]),
+        ("orgs", ["acme", "globex", "initech"]),
+        ("orgs", ["acme", "initech"]),
+        ("claim", ["acme", "initech"]),
+    ]
     assert checks == [(["initech"], "absorb:d1:*", True)]
     assert deleted == [
         ("named", ["globex"], "s3://central/loom"),
@@ -1024,12 +1051,12 @@ def test_an_org_that_left_the_source_between_passes_takes_what_was_copied_of_it(
         "  globex left the source since an earlier pass; deleted what was copied of them "
         "here: 8 rows, 1 objects in this deployment's bucket, 1 vector state rows"
     ]
-    # A later pass with the same orgs writes nothing.
+    # A later pass with the same orgs claims them as they were, and records nothing.
     dst.records.clear()
     landing._track_orgs(
         {cc.ORGS_RECORD: cc.Done(json.dumps(["acme", "initech"]), 2, 0)}, False, lines.append
     )
-    assert dst.records == []
+    assert dst.records == [("claim", ["acme", "initech"])]
 
 
 def test_the_orgs_a_source_holds_are_read_once_its_version_matches(
@@ -1686,17 +1713,17 @@ class _KeptClient:
 def test_a_first_pass_another_deployment_s_record_refuses_leaves_no_record(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """d2's absorb recorded sandbox here between the checks of a first pass of every org
-    of d's source and that pass's record. The pass, which reads d2's record once its own is
+    """d2's absorb claimed sandbox here between the checks of a first pass of every org of
+    d's source and that pass's claim. The pass, which reads d2's claim once its own is
     written, deletes its own and refuses: no absorb of d's whole source reads as begun, so
     a run of some of its orgs is not sent to it. Once d2's absorb landed it names nothing
-    here, and the pass records its orgs."""
+    here, and the pass claims and records its orgs."""
     kept = KeptCH(
         tmp_path,
         ddl("move_partitions"),
         ddl("deployment_moves"),
         "INSERT INTO loom.move_partitions (move_id, table_name, partition_id, source_parts) "
-        """VALUES ('absorb:d2:sandbox', '', 'orgs', '["sandbox"]')""",
+        """VALUES ('absorb:d2:sandbox', '', 'claim', '["sandbox"]')""",
         "INSERT INTO loom.deployment_moves (move_id, role, source, state, updated_at) VALUES "
         "('absorb:d2:sandbox', 'target', 'http://team-b:8123/loom', 'copying', "
         "'2030-01-01 00:00:00')",
@@ -1727,14 +1754,18 @@ def test_a_first_pass_another_deployment_s_record_refuses_leaves_no_record(
     assert absorbs_here.unlanded_in(client, "loom") == []
     landing._track_orgs({}, False, lambda line: None)
     assert cc.recorded_orgs(cc.recorded(client, "loom", "absorb:d:*")) == ["acme", "sandbox"]
+    own = absorbs_here.Unlanded("absorb:d:*", ("acme", "sandbox"), "")
+    assert absorbs_here.unlanded_in(client, "loom") == [own]
+    # The claim is no unit of what the passes recorded.
+    assert set(cc.recorded(client, "loom", "absorb:d:*")) == {cc.ORGS_RECORD}
 
 
 def test_the_reads_that_decide_an_org_is_new_here_see_what_other_replicas_took(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An absorb's check once its record is written must see another absorb's record and
-    the rows an import wrote through another replica, and so must the server's read of the
-    absorbs not landed."""
+    """An absorb's check once its claim is written must see another absorb's claim and the
+    rows an import wrote through another replica, and so must the server's read of the
+    absorbs not landed. Each decides, so none reads through the query condition cache."""
     from server.core import ch
 
     sent: list[dict[str, Any]] = []
@@ -1756,4 +1787,5 @@ def test_the_reads_that_decide_an_org_is_new_here_see_what_other_replicas_took(
     cc.begun_absorbs(client, "loom", absorbs_here.ABSORB_PREFIX)
     absorbs_here.unlanded_in(client, "loom")
     assert len(sent) == 6 and all(s["select_sequential_consistency"] == 1 for s in sent)
+    assert all(s.items() >= ch.decision_settings().items() for s in sent)
     assert asyncio.run(absorbs_here.unlanded(Server(), ["acme"])) == {}

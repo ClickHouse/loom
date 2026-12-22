@@ -14506,7 +14506,7 @@ in ClickHouse as before.
      pass refuses while a replica runs below 344 or no heartbeat is read, and is run again
      after the rollout: it lands the orgs' bots with their flags (rule 598), which a build
      before them leaves out of a bot's tokens. A `--live` pass runs while N-1 serves, and
-     N-1's `org.create`, sign-up and import worker do not read an absorb's record of the
+     N-1's `org.create`, sign-up and import worker do not read an absorb's claim of the
      orgs it brings (`server/core/absorbs_here.py`): they take such an org, and the
      absorb's next pass deletes what they wrote, so no import, merge, org create or
      sign-up names the orgs of an absorb under way while a rollout runs. N's boot refuses

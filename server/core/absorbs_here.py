@@ -1,11 +1,11 @@
 """The absorbs begun in this deployment that have not landed (`loom instance absorb`). An
-absorb records the orgs it brings in `loom.move_partitions` before it copies a row of
-them, and until its cutover lands (its `loom.deployment_moves` row as target reads
-`moved`) each of its passes deletes those orgs' rows here as its own copies. A row of one
-of those orgs that anything else writes here is deleted by its next pass, so an import
-into one, an org created or signed up under one's name and another absorb of one refuse
-(docs/architecture/deployment-moves.md). The absorb's own checks and the server's read
-them with the one statement below."""
+absorb claims the orgs it brings in `loom.move_partitions` before it checks them and
+copies a row of them, and until its cutover lands (its `loom.deployment_moves` row as
+target reads `moved`) each of its passes deletes those orgs' rows here as its own copies.
+A row of one of those orgs that anything else writes here is deleted by its next pass, so
+an import into one, an org created or signed up under one's name and another absorb of
+one refuse (docs/architecture/deployment-moves.md). The absorb's own checks and the
+server's read the claims with the one statement below."""
 
 from __future__ import annotations
 
@@ -19,15 +19,17 @@ from server.core.ch_names import quote
 # The start of every absorb's record key: `absorb:<source deployment id>:<orgs>`.
 ABSORB_PREFIX = "absorb:"
 # The row of an absorb's record in `move_partitions` that lists, as JSON in `source_parts`,
-# the orgs its passes copied rows of here: table '' names no table.
-ORGS_RECORD = ("", "orgs")
-_PARAMS = {"prefix": ABSORB_PREFIX, "t": ORGS_RECORD[0], "i": ORGS_RECORD[1]}
+# the orgs it claims here: each pass writes it before it checks an org new to it, and
+# keeps it to the orgs whose checks passed (`consolidate_ch.ORGS_RECORD`) once they ran.
+# Table '' names no table.
+ORGS_CLAIM = ("", "claim")
+_PARAMS = {"prefix": ABSORB_PREFIX, "t": ORGS_CLAIM[0], "i": ORGS_CLAIM[1]}
 
 
 @dataclass(frozen=True)
 class Unlanded:
-    """An absorb begun here and not landed: its record key, the orgs its record names, and
-    the source's address as its pass recorded it (no password; '' before a pass wrote it)."""
+    """An absorb begun here and not landed: its record key, the orgs it claims, and the
+    source's address as its pass recorded it (no password; '' before a pass wrote it)."""
 
     key: str
     orgs: tuple[str, ...]
@@ -66,16 +68,16 @@ def unlanded_in(client: Any, database: str) -> list[Unlanded]:
     """The absorbs of `database` not landed, read through a `clickhouse_connect` client: an
     absorb's checks, run against the database its operator names. Each read sees what
     another replica took (exact on SharedMergeTree and on one server), as an absorb's check
-    once its record is written must see another absorb's record."""
+    once its claim is written must see another absorb's claim."""
     settings = {**decision_settings(), "select_sequential_consistency": 1}
     rows = client.query(_statement(database), parameters=_PARAMS, settings=settings)
     return [_parsed(*row) for row in rows.result_rows]
 
 
 async def unlanded(ch: Any, orgs: list[str]) -> dict[str, tuple[str, str]]:
-    """Each of `orgs` an absorb begun here and not landed names, with the id of the
+    """Each of `orgs` an absorb begun here and not landed claims, with the id of the
     deployment it comes from and that deployment's address as the absorb recorded it. Read
-    with sequential consistency, so a record another replica took is seen."""
+    with sequential consistency, so a claim another replica took is seen."""
     if not orgs:
         return {}
     with sequential_reads():

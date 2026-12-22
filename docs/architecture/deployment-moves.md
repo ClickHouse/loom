@@ -248,48 +248,54 @@ instead of replacing:
   of the source's own backups and are read in its commit order: a back-dated row would
   land behind this deployment's reads, and a restore here holds none of the orgs' rows
   from before the absorb. A KeeperMap table holds only leases and is skipped.
-- **Appending.** The orgs are new here: a first pass refuses one this deployment holds
-  an account, namespace or memory of (`held_orgs`), or rows of in any table the absorb
+- **Appending.** The orgs are new here: a first pass refuses one this deployment holds an
+  account, namespace or memory of (`held_orgs`), or rows of in any table the absorb
   copies, the SLI roll-up's included (`held_rows`, such as a ledger row of a token minted
   here for it), as the Postgres side refuses its rows (`consolidate_pg.held`). A later
   pass refuses the same of each org new to the absorb's record, one the source took on
-  since, before the record names it, and one another absorb of the source began here
+  since, before the claim names it, and one another absorb of the source began here
   (`_refuse_beside_named`): each pass deletes the orgs' rows in the units it copies as its
   own (`instance_absorb._preflight`). Every pass also refuses an org new to its record
-  that an absorb from another deployment names in its record here and has not landed
-  (`_refuse_begun_elsewhere`): that absorb records an org before its first rows land, and
+  that an absorb from another deployment claims here and has not landed
+  (`_refuse_begun_elsewhere`): that absorb claims an org before its first rows land, and
   until it lands each of its passes deletes the org's rows here, those of an org of the
   same name another absorb landed meanwhile included. Once it landed, the org's rows are
   held here, refused as above. The refusal names that absorb's source. Under the
-  ClickHouse authority it offers `loom instance merge --from-env <source settings file>
---org <org>=<another name>`, which keeps two teams' orgs of one name apart, with the
-  source's other orgs by `--org`; an org the source took on after a `*` absorb began is
-  merged so and deleted on the source with `org.delete`, as that absorb's next pass takes
-  every org the source holds. Under the Postgres authority an absorb brings every org its
-  source holds, and that source, with no org directory, lets none go: the refusal offers a
-  merge of every org instead, and once an absorb began, an org its source takes on whose
-  name another absorb brings keeps it from landing, so such a source takes on no org (no
-  token is minted for a new one) while an absorb of it runs. A pass runs these checks
-  again once its record names the orgs (`_check_recorded`), and on finding another
-  absorb's record, or rows an import or a merge wrote since, puts its record back as it
-  was (none on a first pass), whatever stopped the check, and refuses, so of two absorbs
-  that checked at once at most one copies. The checks read with sequential consistency,
-  exact on SharedMergeTree and on one server; on a self-managed ReplicatedMergeTree
-  cluster a replica can miss a record no quorum wrote (`loom doctor`'s
-  `replica_consistency` line). An import or a merge into such an org, and an org created
-  or signed up under its name, are refused as well (`server/core/absorbs_here.py`). Two
-  cases are not: an import or a create that checked before the record and writes after the
-  pass's second check, and N-1, serving beside N while a rollout runs a `--live` pass,
-  whose `org.create`, sign-up and import worker read no absorb's record: no import, merge,
-  org create or sign-up names the orgs of an absorb under way. Rows of orgs new here
-  collide with none: ids are random, every content key starts with `org`, and accounts are
-  rows of their org. Each source partition's rows of the orgs are read into a staging copy
-  of this deployment's table, checked there against the source's by count and row-hash sum
-  (the source's part set unchanged across the read and the check; a collapsing engine's
-  rows copied a part at a time in block order and read with `FINAL` alike, as in a move),
-  and attached with `ATTACH PARTITION … FROM`, which appends parts beside the other orgs'
-  and fires no materialized view; the views' own tables are copied as tables. A table the
-  two sides partition differently (a deployment moved to ClickHouse and Postgres keeps the
+  ClickHouse authority it offers
+  `loom instance merge --from-env <source settings file> --org <org>=<another name>`,
+  which keeps two teams' orgs of one name apart, with the source's other orgs by `--org`;
+  an org the source took on after a `*` absorb began is merged so and deleted on the
+  source (suspended with `org.update`, then `org.delete` with `immediate` and a reason,
+  until `org.get` reads it `deleted`), as that absorb's next pass takes every org the
+  source holds. Under the Postgres authority an absorb brings every org its source holds,
+  and that source, with no org directory, lets none go: the refusal offers a merge of
+  every org instead, and once an absorb began, an org its source takes on whose name
+  another absorb brings keeps it from landing, so such a source takes on no org (no token
+  is minted for a new one) while an absorb of it runs. A pass claims the orgs before it
+  checks them (`ORGS_CLAIM`, which the checks of other absorbs, imports and creates read),
+  runs these checks again once its claim names them (`_check_recorded`), and records them
+  only once they passed (`ORGS_RECORD`). On finding another absorb's claim, or rows an
+  import or a merge wrote since, or on any other failure of the check, it puts its claim
+  back as it was (none on a first pass) and stops, so of two absorbs that checked at once
+  at most one copies. Should that write fail too, the claim still keeps the orgs from
+  others, and since no record names them, the next pass checks them again and no pass
+  deletes their rows as its own. The checks read with sequential consistency, exact on
+  SharedMergeTree and on one server; on a self-managed ReplicatedMergeTree cluster a
+  replica can miss a claim no quorum wrote (`loom doctor`'s `replica_consistency` line).
+  An import or a merge into such an org, and an org created or signed up under its name,
+  are refused as well (`server/core/absorbs_here.py`). Two cases are not: an import or a
+  create that checked before the claim and writes after the pass's second check, and N-1,
+  serving beside N while a rollout runs a `--live` pass, whose `org.create`, sign-up and
+  import worker read no absorb's claim: no import, merge, org create or sign-up names the
+  orgs of an absorb under way. Rows of orgs new here collide with none: ids are random,
+  every content key starts with `org`, and accounts are rows of their org. Each source
+  partition's rows of the orgs are read into a staging copy of this deployment's table,
+  checked there against the source's by count and row-hash sum (the source's part set
+  unchanged across the read and the check; a collapsing engine's rows copied a part at a
+  time in block order and read with `FINAL` alike, as in a move), and attached with
+  `ATTACH PARTITION … FROM`, which appends parts beside the other orgs' and fires no
+  materialized view; the views' own tables are copied as tables. A table the two sides
+  partition differently (a deployment moved to ClickHouse and Postgres keeps the
   partitions a deployment created under Postgres lacks) is one unit, over the source
   partitions that hold the orgs' rows: its record, the part set its read is checked by and
   its verdict after the commit leave out the partitions of other orgs' rows alone, so
@@ -363,40 +369,40 @@ instead of replacing:
   and the orgs it brings otherwise. An org the source takes on between passes leaves `*`
   the same: that run's digest differs, so each partition is judged by its tally over the
   run's orgs, and one holding the new org's rows is copied again. The record also holds
-  the orgs whose rows its passes copied here (`ORGS_RECORD`, written before a new org's
-  first row lands). An org the source no longer holds at a later pass, deleted there
-  between passes, never landed here, so what earlier passes copied of it is the absorb's
-  alone: the pass deletes the objects in this deployment's bucket its rows name, then its
-  rows in every table the absorb copies, then under the Postgres authority the vector
-  state this deployment's workers derived from them, and records the orgs without it. A
-  run that names such an org keys the record its first pass keyed and leaves the org out
-  of the pass; only a first pass refuses an org the source does not hold. A run of an
-  absorb that did not land, none of whose orgs the source holds now, copies nothing and
-  deletes what was copied of them, refusing once nothing of them is left here; a run of
-  every org while the source holds none takes the `*` absorb begun here
-  (`instance_absorb._orgs_of_whole`), which then fences the source it landed from, or
-  deletes what it copied. A run whose own
-  key no pass recorded takes the one begun absorb it is a run of: it names only orgs that
-  absorb copied, and each of those the source still holds, and for `*` every org the
-  source holds. So the run of the remaining orgs, which the refusal beside a begun absorb
-  asks for, goes on with it, and one of `*`'s orgs alone, while the source holds others,
-  is still refused. A run of a landed absorb answers for the orgs it brought, deleted on
-  the source since or not, and an org it names that the source let go before it landed is
-  none the source took on. Once the Postgres copy committed, any change of the orgs
-  refuses instead, an org the source took on included, before a unit copies a row of it.
-  Once a `*` absorb has begun, a first run of some of its orgs is refused until it lands,
-  as it would copy them twice; once an absorb of some orgs has begun, a first run of any
-  of them under another record, or of every org the source holds, is refused for the same
-  reason, naming that absorb's `--org` and those of the orgs no absorb brought. A run of
-  some orgs whose source has let its other orgs go since names every org the source holds:
-  it resumes the record of those orgs, landed or not, unless a `*` absorb was begun that
-  has not landed or that brought one of them. Under the ClickHouse authority such a run
-  also keys its own record when a landed `*` absorb brought none of its orgs: the source,
+  the orgs whose checks its passes passed, whose rows they copy here (`ORGS_RECORD`,
+  written after the claim and the checks, before a new org's first row lands). An org the
+  source no longer holds at a later pass, deleted there between passes, never landed here,
+  so what earlier passes copied of it is the absorb's alone: the pass deletes the objects
+  in this deployment's bucket its rows name, then its rows in every table the absorb
+  copies, then under the Postgres authority the vector state this deployment's workers
+  derived from them, and records the orgs without it. A run that names such an org keys
+  the record its first pass keyed and leaves the org out of the pass; only a first pass
+  refuses an org the source does not hold. A run of an absorb that did not land, none of
+  whose orgs the source holds now, copies nothing and deletes what was copied of them,
+  refusing once nothing of them is left here; a run of every org while the source holds
+  none takes the `*` absorb begun here (`instance_absorb._orgs_of_whole`), which then
+  fences the source it landed from, or deletes what it copied. A run whose own key no pass
+  recorded takes the one begun absorb it is a run of: it names only orgs that absorb
+  copied, and each of those the source still holds, and for `*` every org the source
+  holds. So the run of the remaining orgs, which the refusal beside a begun absorb asks
+  for, goes on with it, and one of `*`'s orgs alone, while the source holds others, is
+  still refused. A run of a landed absorb answers for the orgs it brought, deleted on the
+  source since or not, and an org it names that the source let go before it landed is none
+  the source took on. Once the Postgres copy committed, any change of the orgs refuses
+  instead, an org the source took on included, before a unit copies a row of it. Once a
+  `*` absorb has begun, a first run of some of its orgs is refused until it lands, as it
+  would copy them twice; once an absorb of some orgs has begun, a first run of any of them
+  under another record, or of every org the source holds, is refused for the same reason,
+  naming that absorb's `--org` and those of the orgs no absorb brought. A run of some orgs
+  whose source has let its other orgs go since names every org the source holds: it
+  resumes the record of those orgs, landed or not, unless a `*` absorb was begun that has
+  not landed or that brought one of them. Under the ClickHouse authority such a run also
+  keys its own record when a landed `*` absorb brought none of its orgs: the source,
   released, took them on and let that absorb's orgs go. Under the Postgres authority an
   absorb takes the whole source once, and such an org comes by a merge. A later run copies
   again only a partition whose parts or tally changed, after deleting the orgs' rows the
   earlier pass attached there (an org held nothing here when it joined, and while the
-  record names it no other absorb, import, merge or org create takes it but in the cases
+  claim names it no other absorb, import, merge or org create takes it but in the cases
   **Appending** names, so those rows are the absorb's own). Under the ClickHouse authority
   an org with no directory row here serves as its tokens claim, so a token for the orgs
   used here between passes would write rows that the next copy of their unit deletes: the

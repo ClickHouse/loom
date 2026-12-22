@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from server.cli import absorb_objects, move_ch
@@ -73,8 +73,13 @@ IDENTITY_LAST: tuple[str, ...] = (
     "namespaces",
     "org_directory",
 )
-# The row of an absorb's record that lists the orgs its passes copied rows of here.
-ORGS_RECORD = absorbs_here.ORGS_RECORD
+# The row of an absorb's record that lists, as JSON in `source_parts`, the orgs whose checks
+# its passes passed: those it copies rows of here, and whose copies a pass deletes once the
+# source let them go. Table '' names no table.
+ORGS_RECORD = ("", "orgs")
+# The row of an absorb's record that claims the orgs it brings, which other absorbs, imports
+# and org creates refuse (`server/core/absorbs_here.py`); never a unit of `recorded`.
+ORGS_CLAIM = absorbs_here.ORGS_CLAIM
 # The crawl approval names the source's scope and signing authority: the source is
 # approved again here, so the value is cleared.
 CLEARED: Mapping[tuple[str, str], str] = {
@@ -208,10 +213,14 @@ def org_tally(
 
 
 # The reads that decide whether an org is new here, which see what another replica took:
-# an absorb's check once its record is written must see another absorb's record and the
+# an absorb's check once its claim is written must see another absorb's claim and the
 # rows an import wrote. Exact on SharedMergeTree and on one server; a ReplicatedMergeTree
 # replica waits only for inserts written with a quorum.
-FRESH_READS: Mapping[str, Any] = {**move_ch.READ_SETTINGS, "select_sequential_consistency": 1}
+FRESH_READS: Mapping[str, Any] = {
+    **move_ch.READ_SETTINGS,
+    **ch.decision_settings(),
+    "select_sequential_consistency": 1,
+}
 
 
 def held_orgs(client: Any, database: str, orgs: Sequence[str]) -> dict[str, int]:
@@ -967,30 +976,55 @@ class Done:
 
 
 def recorded_orgs(done: Mapping[tuple[str, str], Done]) -> list[str]:
-    """The orgs an absorb's passes copied rows of here, from its record (`ORGS_RECORD`)."""
+    """The orgs whose checks an absorb's passes passed, from its record (`ORGS_RECORD`)."""
     held = done.get(ORGS_RECORD)
     return [str(o) for o in json.loads(held.parts)] if held else []
 
 
 def begun_absorbs(client: Any, database: str, prefix: str) -> dict[str, list[str]]:
-    """The absorbs here whose record key starts with `prefix`, each with the orgs its
-    passes copied rows of (`ORGS_RECORD`), which its first pass writes before a copy."""
+    """The absorbs here whose record key starts with `prefix`, each with the orgs it claims
+    (`ORGS_CLAIM`), which a pass writes before it checks them and copies a row of them."""
     rows = client.query(
         f"SELECT move_id, source_parts FROM {move_ch.quoted(database)}.{move_ch.PARTITIONS_TABLE} "
         "FINAL WHERE startsWith(move_id, {p:String}) AND table_name = {t:String} "
         "AND partition_id = {i:String}",
-        parameters={"p": prefix, "t": ORGS_RECORD[0], "i": ORGS_RECORD[1]},
+        parameters={"p": prefix, "t": ORGS_CLAIM[0], "i": ORGS_CLAIM[1]},
         settings=dict(FRESH_READS),
     ).result_rows
     return {str(m): [str(o) for o in json.loads(s)] for m, s in rows}
 
 
 def record_orgs(dst: Any, database: str, absorb_id: str, orgs: Iterable[str]) -> None:
-    """Write the absorb's record of the orgs it copied rows of here."""
+    """Write the absorb's record of the orgs whose checks its passes passed."""
+    _write_orgs(dst, database, absorb_id, ORGS_RECORD, orgs, None)
+
+
+def claim_orgs(
+    dst: Any, database: str, absorb_id: str, orgs: Iterable[str], *, after: datetime | None = None
+) -> datetime:
+    """Write the absorb's claim of `orgs`, versioned after the claim written at `after`, so
+    it replaces that one however close the two writes came; the version it wrote."""
+    return _write_orgs(dst, database, absorb_id, ORGS_CLAIM, orgs, after)
+
+
+def _write_orgs(
+    dst: Any,
+    database: str,
+    absorb_id: str,
+    key: tuple[str, str],
+    orgs: Iterable[str],
+    after: datetime | None,
+) -> datetime:
+    """One orgs row of an absorb's record. `copied_at` is the row's version, kept to the
+    milliseconds the column holds: the later of now and a millisecond after `after`."""
     names = sorted(set(orgs))
+    now = datetime.now(UTC)
+    at = now.replace(microsecond=now.microsecond // 1000 * 1000)
+    if after is not None:
+        at = max(at, after + timedelta(milliseconds=1))
     dst.insert(
         f"{database}.{move_ch.PARTITIONS_TABLE}",
-        [[absorb_id, *ORGS_RECORD, json.dumps(names), len(names), 0, datetime.now(UTC)]],
+        [[absorb_id, *key, json.dumps(names), len(names), 0, at]],
         column_names=[
             "move_id",
             "table_name",
@@ -1002,26 +1036,33 @@ def record_orgs(dst: Any, database: str, absorb_id: str, orgs: Iterable[str]) ->
         ],
         settings={"async_insert": 0},
     )
+    return at
 
 
-def forget_orgs(dst: Any, database: str, absorb_id: str) -> None:
-    """Delete the absorb's record of its orgs, which a first pass refused after writing it
-    leaves: a record that names no org still reads as a pass begun."""
+def forget_claim(dst: Any, database: str, absorb_id: str) -> None:
+    """Delete the absorb's claim, which a first pass refused after writing it leaves: no
+    record names an org it checked, and the claim would refuse others the orgs."""
     dst.command(
         f"DELETE FROM {move_ch.quoted(database)}.{move_ch.PARTITIONS_TABLE} WHERE move_id = "
         "{m:String} AND table_name = {t:String} AND partition_id = {i:String}",
-        parameters={"m": absorb_id, "t": ORGS_RECORD[0], "i": ORGS_RECORD[1]},
+        parameters={"m": absorb_id, "t": ORGS_CLAIM[0], "i": ORGS_CLAIM[1]},
         settings={"lightweight_deletes_sync": 2},
     )
 
 
 def recorded(client: Any, database: str, absorb_id: str) -> dict[tuple[str, str], Done]:
+    """What the absorb's passes recorded: each unit they copied, and the orgs whose checks
+    passed (`ORGS_RECORD`); empty until a pass's checks passed. The claim is no unit."""
     rows = client.query(
         f"SELECT table_name, partition_id, source_parts, rows, checksum FROM "
         f"{move_ch.quoted(database)}.{move_ch.PARTITIONS_TABLE} FINAL WHERE move_id = {{m:String}}",
         parameters={"m": absorb_id},
     ).result_rows
-    return {(str(t), str(p)): Done(str(s), int(n), int(c)) for t, p, s, n, c in rows}
+    return {
+        (str(t), str(p)): Done(str(s), int(n), int(c))
+        for t, p, s, n, c in rows
+        if (str(t), str(p)) != ORGS_CLAIM
+    }
 
 
 def record(

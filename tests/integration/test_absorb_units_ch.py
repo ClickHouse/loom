@@ -569,16 +569,19 @@ def test_a_first_pass_refuses_orgs_with_rows_here_in_any_table_it_copies(
 def test_the_absorbs_begun_from_a_source_are_read_by_their_record_key(
     stores: tuple[move_ch.Endpoint, move_ch.Endpoint],
 ) -> None:
-    """`begun_absorbs` reads the orgs record of each absorb from one source, as its last
-    pass wrote it, and no other source's or record's: what a pass of every org the source
-    holds asks before it would copy an org of one again."""
+    """`begun_absorbs` reads the claim of each absorb from one source, as its last pass
+    wrote it, and no other source's claim, record or unit: what a pass of every org the
+    source holds asks before it would copy an org of one again. A claim written right
+    after another replaces it, however close the two writes came."""
     _, here = stores
     dst = move_ch.connect(here)
     assert cc.begun_absorbs(dst, here.database, "absorb:d1:") == {}
-    cc.record_orgs(dst, here.database, "absorb:d1:acme", ["acme"])
-    cc.record_orgs(dst, here.database, "absorb:d1:beta,gamma", ["gamma", "beta"])
-    cc.record_orgs(dst, here.database, "absorb:d10:acme", ["acme"])
-    cc.record_orgs(dst, here.database, "absorb:d1:acme", [])  # acme left the source since
+    at = cc.claim_orgs(dst, here.database, "absorb:d1:acme", ["acme"])
+    cc.claim_orgs(dst, here.database, "absorb:d1:beta,gamma", ["gamma", "beta"])
+    cc.claim_orgs(dst, here.database, "absorb:d10:acme", ["acme"])
+    cc.record_orgs(dst, here.database, "absorb:d1:delta", ["delta"])
+    # acme left the source since: its claim goes, versioned after the one it replaces.
+    assert cc.claim_orgs(dst, here.database, "absorb:d1:acme", [], after=at) > at
     dst.insert(
         f"{here.database}.move_partitions",
         [["absorb:d1:zeta", "memory_events", "202601", "p1", 3, 7, datetime.now()]],
