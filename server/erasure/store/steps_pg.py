@@ -1101,16 +1101,15 @@ async def unsettled_originals_at(
     holds that ClickHouse does not store yet. Beside a legal hold a user's erasure keeps
     them at the address of a held head not yet published (`steps_held._stored_at`)."""
     # No delivery holds an org, a namespace or an address Postgres cannot store.
-    pairs = [a for a in addresses if not pg.unstorable(list(a))]
-    if not pg.enabled() or pg.unstorable(org) or not pairs:
+    pairs = _storable_pairs(addresses)
+    if not pg.enabled() or pg.unstorable(org) or not pairs[0]:
         return []
     rows = await pg.fetch(
         f"SELECT DISTINCT namespace, sha FROM loom.knowledge_deliveries, {OWED_SHAS} AS sha "
         "WHERE org = $1 AND NOT settled AND (namespace, source_uri) IN "
         "(SELECT * FROM unnest($2::text[], $3::text[]))",
         org,
-        [ns for ns, _ in pairs],
-        [uri for _, uri in pairs],
+        *pairs,
     )
     return [dict(r) for r in rows]
 
