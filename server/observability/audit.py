@@ -379,6 +379,13 @@ def named(value: Any) -> Any:
     return _kept(value)
 
 
+def named_if(value: Any, matched: bool) -> Any:
+    """`named(value)` for a name a call sent that `matched` something stored, else None,
+    with no hash and no length: text that named nothing can be a pasted secret, and an
+    unkeyed hash of a short secret confirms a guess of it."""
+    return named(value) if matched else None
+
+
 def named_url(value: Any) -> Any:
     """A URL a subject names in clear (a key URL, an identity provider's issuer): as
     `named` keeps it when it holds no userinfo, query or fragment. Those can carry a

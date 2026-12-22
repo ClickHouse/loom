@@ -1,7 +1,7 @@
 """What the audit rows of the org's identity ops and of a live source's removal record:
-the configuration the call changed, in clear; the call's outcome; never a secret; a person,
-an address and text a delete typed that named nothing stored, only as a digest.
-`loom.audit_log` outlives an erasure."""
+the configuration the call changed, in clear; the call's outcome; never a secret; a person
+and an address only as a digest; a name the call sent that matched nothing stored as null,
+with no hash and no length. `loom.audit_log` outlives an erasure."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from server.identity.api.models_org_sso import (
     OrgSsoConnection,
     OrgSsoDeleteInput,
     OrgSsoDeleteOutput,
+    OrgSsoSetInput,
     OrgSsoSetOutput,
 )
 from server.live.api.models_sources import LiveSourceRemoveOutput
@@ -43,6 +44,8 @@ ADDRESS = "robin@other.example"
 VERIFIED_AT = "2030-01-02T03:04:05+00:00"
 # Text a delete's caller typed where the name of something stored goes: a pasted token.
 TYPED = f"pasted-{SECRET}"
+# A SCIM token's secret body, which reads as a token id.
+TOKEN_BODY = "5ec0" * 16
 
 # What a row says of the call's outcome: one of these keys.
 OUTCOME = {"changed", "created", "deleted", "removed", "revoked"}
@@ -86,9 +89,10 @@ def _cut(text: str) -> dict[str, Any]:
     return {"text": kept, **audit.digest(text)}
 
 
-def _deleting(issuer: str, client_id: str) -> OrgSsoDeleteInput:
-    """A delete's input as its handler leaves it once the store removed the connection."""
-    asked = OrgSsoDeleteInput(org="acme", connection_id=CONNECTION)
+def _deleting(issuer: str, client_id: str, typed: str = CONNECTION) -> OrgSsoDeleteInput:
+    """A delete's input as its handler leaves it once the store removed the connection,
+    whose id the call `typed`."""
+    asked = OrgSsoDeleteInput(org="acme", connection_id=typed)
     asked._removed = (issuer, client_id)
     return asked
 
@@ -128,10 +132,18 @@ def _connection(**written: Any) -> OrgSsoConnection:
     return OrgSsoConnection(**fields | written)
 
 
-def _connections(connection: OrgSsoConnection) -> OrgSsoSetOutput:
+def _connecting(sent: dict[str, Any], **written: Any) -> OrgSsoSetInput:
+    """A set's input as its handler leaves it once its statement wrote the connection."""
+    asked = OrgSsoSetInput(**{"org": "acme"} | sent)
+    asked._written = _connection(**written)
+    return asked
+
+
+def _connections(*listed: OrgSsoConnection) -> OrgSsoSetOutput:
+    """The org's connections as a set answers them: those `listed`."""
     return OrgSsoSetOutput(
         org="acme",
-        connections=[connection],
+        connections=list(listed),
         takes_effect_within_s=30.0,
         connection_id=CONNECTION,
     )
@@ -165,6 +177,12 @@ _KEYED_ROW = {"jwks_url": _cut("https://keys.acme.example/jwks.json")}
 LISTED = ["acme.example", "acme.example.", "bücher.example", ADDRESS, "d" * 300]
 _LISTED_ROW = ["acme.example", "acme.example.", "bücher.example", audit.digest(ADDRESS)]
 _LISTED_ROW.append(audit.digest("d" * 300))
+# What a call that creates a connection sends, and the row of a set that created it.
+_CONNECT = {"issuer": IDP, "client_id": CLIENT, "client_secret": SECRET}
+_CONNECT |= {"admin_group": "loom-admins"}
+_CONNECTED_ROW = _connection().model_dump(mode="json") | {"secret_changed": True, "created": True}
+# A connection as a set that switched it off wrote it.
+_OFF = {"enabled": False, "serving": False, "version": 2}
 
 # One row per call: the op, what was sent, the answer and the subject its row stores.
 CASES = [
@@ -219,37 +237,46 @@ CASES = [
         "org.issuers.delete",
         {"org": "acme", "issuer": TYPED},
         OrgIssuersDeleteOutput(deleted=False, takes_effect_within_s=30.0),
-        {"org": "acme", "issuer": audit.digest(TYPED), "deleted": False},
+        {"org": "acme", "issuer": None, "deleted": False},
         id="no issuer to delete, under the text the call typed",
     ),
     pytest.param(
         "org.sso.set",
-        {
-            "org": "acme",
-            "issuer": IDP,
-            "client_id": CLIENT,
-            "client_secret": SECRET,
-            "admin_group": "loom-admins",
-        },
+        _connecting(_CONNECT),
         _connections(_connection()),
-        _connection().model_dump(mode="json") | {"secret_changed": True, "created": True},
+        _CONNECTED_ROW,
         id="a connection created",
     ),
     pytest.param(
         "org.sso.set",
-        {"org": "acme", "connection_id": CONNECTION, "enabled": False},
-        _connections(_connection(enabled=False, serving=False, version=2)),
-        _connection(enabled=False, serving=False, version=2).model_dump(mode="json")
-        | {"secret_changed": False, "created": False},
+        _connecting({"connection_id": CONNECTION, "enabled": False}, **_OFF),
+        _connections(_connection(**_OFF)),
+        _connection(**_OFF).model_dump(mode="json") | {"secret_changed": False, "created": False},
         id="a connection changed",
     ),
     pytest.param(
         "org.sso.set",
-        {"org": "acme", "connection_id": CONNECTION, "email_domains": LISTED},
+        _connecting(
+            {"connection_id": CONNECTION, "email_domains": LISTED}, email_domains=LISTED, version=3
+        ),
         _connections(_connection(email_domains=LISTED, version=3)),
         _connection(version=3).model_dump(mode="json")
         | {"email_domains": _LISTED_ROW, "secret_changed": False, "created": False},
         id="email domains, and entries that are none",
+    ),
+    pytest.param(
+        "org.sso.set",
+        _connecting(_CONNECT),
+        _connections(_connection(**_OFF)),
+        _CONNECTED_ROW,
+        id="a connection created, which the answer lists as a later set left it",
+    ),
+    pytest.param(
+        "org.sso.set",
+        _connecting(_CONNECT),
+        _connections(),
+        _CONNECTED_ROW,
+        id="a connection created, and deleted before the answer was read",
     ),
     pytest.param(
         "org.sso.delete",
@@ -261,9 +288,17 @@ CASES = [
     ),
     pytest.param(
         "org.sso.delete",
+        _deleting(IDP, CLIENT, typed=CONNECTION.replace("-", "").upper()),
+        OrgSsoDeleteOutput(deleted=True, takes_effect_within_s=30.0),
+        {"org": "acme", "connection_id": CONNECTION, "deleted": True, "client_id": CLIENT}
+        | {"issuer": IDP},
+        id="a connection deleted under another spelling of its id",
+    ),
+    pytest.param(
+        "org.sso.delete",
         {"org": "acme", "connection_id": TYPED},
         OrgSsoDeleteOutput(deleted=False, takes_effect_within_s=30.0),
-        {"org": "acme", "connection_id": audit.digest(TYPED), "deleted": False},
+        {"org": "acme", "connection_id": None, "deleted": False},
         id="no connection to delete, under the text the call typed",
     ),
     pytest.param(
@@ -284,7 +319,7 @@ CASES = [
         "org.domain.remove",
         {"org": "acme", "domain": "example.com"},
         OrgDomainRemoveOutput(org="acme", domain="example.com", removed=False),
-        {"org": "acme", "domain": "example.com", "removed": False},
+        {"org": "acme", "domain": None, "removed": False},
         id="no domain to remove",
     ),
     pytest.param(
@@ -322,8 +357,15 @@ CASES = [
         "live.source.remove",
         _SOURCE | {"apply": True},
         _removal(**_NOTHING),
-        _SOURCE | _NOTHING,
+        _SOURCE | _NOTHING | {"name": None},
         id="no source to remove",
+    ),
+    pytest.param(
+        "live.source.remove",
+        _SOURCE | {"apply": True},
+        _removal(**_NOTHING | {"cards_kept": 1}),
+        _SOURCE | _NOTHING | {"cards_kept": 1},
+        id="the one card under a name no source holds, kept",
     ),
     pytest.param(
         "live.source.remove",
@@ -348,10 +390,24 @@ CASES = [
     ),
     pytest.param(
         "org.scim.revoke",
+        {"org": "acme", "token_id": TOKEN_BODY},
+        OrgScimRevokeOutput(revoked=0),
+        {"org": "acme", "token_id": None, "revoked": 0},
+        id="no token to revoke, under a token's body pasted as its id",
+    ),
+    pytest.param(
+        "org.scim.revoke",
+        {"org": "acme", "token_id": ""},
+        OrgScimRevokeOutput(revoked=2),
+        {"org": "acme", "token_id": "", "revoked": 2},
+        id="every token of the org revoked",
+    ),
+    pytest.param(
+        "org.scim.revoke",
         {"org": "acme", "token_id": ""},
         OrgScimRevokeOutput(revoked=0),
         {"org": "acme", "token_id": "", "revoked": 0},
-        id="no token to revoke",
+        id="every token of an org that holds none",
     ),
 ]
 
@@ -368,13 +424,18 @@ def test_no_row_holds_a_secret_a_person_or_an_address_in_clear(
     name: str, sent: Sent, answer: BaseModel, stored: dict[str, Any]
 ) -> None:
     text = json.dumps(_subject(name, sent, answer)).lower()
-    assert not [held for held in (SECRET, PERSON, ADDRESS) if held.lower() in text]
+    assert not [held for held in (SECRET, PERSON, ADDRESS, TOKEN_BODY) if held.lower() in text]
 
 
-def test_a_set_no_handler_ran_on_names_the_issuer_as_a_digest_and_nothing_as_written() -> None:
+def test_the_row_of_a_set_no_handler_ran_on_holds_the_org_alone() -> None:
+    # Nothing says what the call wrote: the row names nothing the call sent and nothing
+    # the answer lists.
     sent = {"org": "acme", "issuer": ISSUER, "jwks_url": KEYED_JWKS, "audiences": ["loom"]}
+    sent |= {"required_claims": {"azp": SECRET}}
     stored = _subject("org.issuers.set", sent, _issuers(_issuer(jwks_url=KEYED_JWKS)))
-    assert stored == {"org": "acme", "issuer": audit.digest(ISSUER), "required_claims": None}
+    assert stored == {"org": "acme"}
+    stored = _subject("org.sso.set", {"org": "acme"} | _CONNECT, _connections(_connection()))
+    assert stored == {"org": "acme"}
 
 
 def test_a_row_holds_no_token_and_no_source_credential() -> None:
@@ -408,10 +469,11 @@ def test_a_value_past_the_bound_is_its_beginning_and_the_digest_of_the_whole() -
     assert gone["issuer"]["text"] == other["issuer"]["text"]
     # A sign-in connection's issuer and client id, in a set's row and in a delete's.
     long_idp, long_client = "https://idp.acme.example/" + "t" * 900, "c" * 400
-    made = _connections(_connection(issuer=long_idp, client_id=long_client))
+    held = {"issuer": long_idp, "client_id": long_client}
+    made = _connections(_connection(**held))
     removed = OrgSsoDeleteOutput(deleted=True, takes_effect_within_s=30.0)
     for row in (
-        _subject("org.sso.set", {"org": "acme", "connection_id": CONNECTION}, made),
+        _subject("org.sso.set", _connecting({"connection_id": CONNECTION}, **held), made),
         _subject("org.sso.delete", _deleting(long_idp, long_client), removed),
     ):
         assert (row["issuer"], row["client_id"]) == (_cut(long_idp), _cut(long_client))

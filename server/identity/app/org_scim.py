@@ -22,6 +22,7 @@ from server.identity.api.models_org_scim import (
     OrgScimRevokeOutput,
 )
 from server.identity.app.org_admin import one_org, own_authority
+from server.observability import audit
 
 
 def _require_postgres() -> None:
@@ -69,7 +70,15 @@ def issue_audit_subject(input: OrgScimIssueInput, output: Any) -> dict[str, Any]
 
 
 def revoke_audit_subject(input: OrgScimRevokeInput, output: Any) -> dict[str, Any]:
-    """What org.scim.revoke's audit row records: the org, the id it named, in clear as the
-    issue's row records it, '' for every token of the org, and how many live tokens the
-    call revoked, 0 when none was live."""
-    return {"org": input.org, "token_id": input.token_id, "revoked": output.get("revoked")}
+    """What org.scim.revoke's audit row records: the org, how many live tokens the call
+    revoked, 0 when none was live, and the id it named: in clear, as the issue's row
+    records it, when the call revoked that token, '' for every token of the org, else null
+    (`audit.named_if`). A token's secret body reads as an id, so an id that revoked
+    nothing can be one pasted there."""
+    revoked = output.get("revoked")
+    matched = not input.token_id or (revoked or 0) >= 1
+    return {
+        "org": input.org,
+        "token_id": audit.named_if(input.token_id, matched),
+        "revoked": revoked,
+    }

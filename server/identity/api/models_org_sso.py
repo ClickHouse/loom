@@ -74,6 +74,8 @@ class OrgSsoSetInput(BaseModel):
             "is enabled."
         ),
     )
+    # Not on the wire: the connection as the set's own statement wrote it, for its audit row.
+    _written: OrgSsoConnection | None = PrivateAttr(default=None)
 
 
 class OrgSsoConnection(BaseModel):

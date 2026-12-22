@@ -108,17 +108,21 @@ async def test_a_token_is_answered_once_stored_as_its_hash_and_revoked(tokens: _
     second = await org_scim.handle_issue(body)
     revoke = org_scim.handle_revoke
     one = OrgScimRevokeInput(org="acme", token_id=issued.token_id)
-    # The revoke's audit row names the id in clear, as the issue's does, so the two match,
-    # and how many live tokens the call revoked: none for a repeat.
+    # The audit row of the revoke that revoked the token names its id in clear, as the
+    # issue's does, so the two match. A repeat revokes none, and its row holds null for
+    # the id: text that named no live token of the org.
     assert OPERATIONS_BY_NAME["org.scim.revoke"].audit_subject is org_scim.revoke_audit_subject
-    for revoked in (1, 0):
+    for row in ({**audited, "revoked": 1}, {"org": "acme", "token_id": None, "revoked": 0}):
         answer = (await revoke(one)).model_dump()
-        assert answer == {"revoked": revoked}
-        assert org_scim.revoke_audit_subject(one, answer) == {**audited, "revoked": revoked}
+        assert answer == {"revoked": row["revoked"]}
+        assert org_scim.revoke_audit_subject(one, answer) == row
     assert tokens.rows[("acme", second.token_id)]
     # Another org's revoke reaches none of this org's tokens; an empty id revokes them all.
     assert (await revoke(OrgScimRevokeInput(org="beta"))).revoked == 0
-    assert (await revoke(OrgScimRevokeInput(org="acme"))).revoked == 1
+    every = OrgScimRevokeInput(org="acme")
+    answer = (await revoke(every)).model_dump()
+    assert answer == {"revoked": 1}
+    assert org_scim.revoke_audit_subject(every, answer) == {**answer, "org": "acme", "token_id": ""}
     assert not any(tokens.rows.values())
 
 

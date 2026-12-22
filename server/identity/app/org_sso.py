@@ -13,6 +13,7 @@ sealed at rest and never answered or logged.
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from server.auth import org_connections
@@ -122,6 +123,8 @@ async def handle_set(input: OrgSsoSetInput) -> OrgSsoSetOutput:
         ) from None
     if written is None:
         raise NotFoundError(f"the org has no connection {input.connection_id!r}")
+    # For the audit row, as the answer lists a connection. No refusal: the check above passed.
+    input._written = _view(written, "")
     out = await answer_after_write(_output(org))
     return OrgSsoSetOutput(**dict(out), connection_id=written.connection_id)
 
@@ -156,36 +159,41 @@ def _domains(stored: list[Any]) -> list[Any]:
     ]
 
 
-def set_audit_subject(input: OrgSsoSetInput, output: Any) -> dict[str, Any]:
-    """What org.sso.set's audit row records: the connection the answer names, as it lists
-    it, so the id a create made and each field's value, set, kept or defaulted, with the
-    issuer, the client id and the email domains in clear and bounded; `created`, false for
-    a change of a stored connection; never the secret, which no answer holds."""
-    connection_id = output["connection_id"]
-    outcome = {"secret_changed": bool(input.client_secret), "created": not input.connection_id}
-    written = next((c for c in output["connections"] if c["connection_id"] == connection_id), None)
-    if written is None:  # deleted again before the answer was read
-        return {"connection_id": connection_id, **outcome}
+def set_audit_subject(input: OrgSsoSetInput, _response: Any) -> dict[str, Any]:
+    """What org.sso.set's audit row records: the connection as the call's own statement
+    wrote it, which `handle_set` keeps on the input as the answer lists a connection; the
+    answer is read after the commit and can list a later change, or nothing once a delete
+    landed. So the id a create made and each field's value, set, kept or defaulted, with
+    the issuer, the client id and the email domains in clear and bounded; `secret_changed`;
+    `created`, false for a change of a stored connection; never the secret, which the
+    connection kept does not hold. The org alone on an input no handler ran on, which no
+    transport builds a row from: nothing says what the call wrote."""
+    written = input._written
+    if written is None:
+        return {"org": input.org}
     return {
-        **written,
-        "issuer": audit.named_url(written["issuer"]),
-        "client_id": audit.named(written["client_id"]),
-        "email_domains": _domains(written["email_domains"]),
-        **outcome,
+        **written.model_dump(mode="json"),
+        "issuer": audit.named_url(written.issuer),
+        "client_id": audit.named(written.client_id),
+        "email_domains": _domains(written.email_domains),
+        "secret_changed": bool(input.client_secret),
+        "created": not input.connection_id,
     }
 
 
 def delete_audit_subject(input: OrgSsoDeleteInput, output: Any) -> dict[str, Any]:
     """What org.sso.delete's audit row records: whether the org had the connection the call
     named, and the id, the issuer and the client id of the one removed, in clear, the last
-    two of which the answer does not hold. An id that named no connection is text the
-    caller typed (the input admits any 64 characters), which the row holds as a digest."""
+    two of which the answer does not hold. The id is in its canonical spelling, as the
+    set's row holds it: the store reads an upper-case or dashless spelling as the same id.
+    An id that named no connection is null, as every name that matched nothing is
+    (`audit.named_if`): it is text the caller typed (the input admits any 64 characters)."""
     subject = {"org": input.org, "deleted": output.get("deleted")}
     if input._removed is None:
-        return subject | {"connection_id": audit.digest(input.connection_id)}
+        return subject | {"connection_id": None}
     issuer, client_id = input._removed
     return subject | {
-        "connection_id": input.connection_id,
+        "connection_id": str(uuid.UUID(input.connection_id)),
         "issuer": audit.named_url(issuer),
         "client_id": audit.named(client_id),
     }

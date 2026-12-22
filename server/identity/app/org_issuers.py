@@ -74,23 +74,21 @@ async def _require_enforced() -> None:
     await machines.require_fleet(get_client(), org_issuers.ISSUER_CONDITIONS_MIGRATION)
 
 
-def set_audit_subject(input: OrgIssuersSetInput, response: Any) -> dict[str, Any]:
+def set_audit_subject(input: OrgIssuersSetInput, _response: Any) -> dict[str, Any]:
     """What org.issuers.set's audit row records: the issuer as the call's own statement
     wrote it, which `handle_set` keeps on the input; the answer is read after the commit
     and can list a later change. So its key URL, audiences, switch and version, sent or
     kept, in clear (`audit.named`: they are configuration, no secret), the key URL without
     the userinfo and the query that can hold a credential (`audit.named_url`); `created`,
     false for a change of a stored issuer; and the names of the required claims the call
-    sent, never their values. On an input no handler ran on, the issuer is a digest:
-    nothing says the org has it."""
-    subject = {
-        "org": input.org,
-        "required_claims": None if input.required_claims is None else sorted(input.required_claims),
-    }
+    sent, never their values. The org alone on an input no handler ran on, which no
+    transport builds a row from: nothing says what the call wrote."""
     written = input._written
     if written is None:
-        return subject | {"issuer": audit.digest(input.issuer)}
-    return subject | {
+        return {"org": input.org}
+    return {
+        "org": input.org,
+        "required_claims": None if input.required_claims is None else sorted(input.required_claims),
         "issuer": audit.named(written.issuer),
         "jwks_url": audit.named_url(written.jwks_url),
         "audiences": [audit.named(a) for a in written.audiences],
@@ -102,12 +100,12 @@ def set_audit_subject(input: OrgIssuersSetInput, response: Any) -> dict[str, Any
 
 def delete_audit_subject(input: OrgIssuersDeleteInput, response: Any) -> dict[str, Any]:
     """What org.issuers.delete's audit row records: whether the org had the issuer the call
-    named, and that issuer in clear when the call deleted it (`audit.named`). An issuer the
-    org did not have is text the caller typed, which the row holds as a digest."""
+    named, and that issuer in clear when the call deleted it, else null: an issuer the org
+    did not have is text the caller typed (`audit.named_if`)."""
     deleted = response.get("deleted")
     return {
         "org": input.org,
-        "issuer": audit.named(input.issuer) if deleted is True else audit.digest(input.issuer),
+        "issuer": audit.named_if(input.issuer, deleted is True),
         "deleted": deleted,
     }
 
