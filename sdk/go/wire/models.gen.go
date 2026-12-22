@@ -435,6 +435,7 @@ type AssistantAskInput struct {
 	Question       string              `json:"question"`
 	History        *[]AssistantMessage `json:"history,omitempty"`
 	AnswerChars    Optional[int64]     `json:"answer_chars,omitempty"`
+	TurnKey        Optional[string]    `json:"turn_key,omitempty"`
 	IncludePerItem json.RawMessage     `json:"include_per_item,omitempty"`
 }
 
@@ -485,17 +486,18 @@ type AssistantCitation struct {
 
 // AssistantCompletion is a model used by Loom operations.
 type AssistantCompletion struct {
-	CostUsd    *float64       `json:"cost_usd"`
-	CostStatus string         `json:"cost_status"`
-	DurationMs int64          `json:"duration_ms"`
-	QueueMs    int64          `json:"queue_ms"`
-	Usage      AssistantUsage `json:"usage"`
-	Steps      int64          `json:"steps"`
-	ToolCalls  int64          `json:"tool_calls"`
-	RunID      string         `json:"run_id"`
-	Model      string         `json:"model"`
-	RequestID  string         `json:"request_id"`
-	Outcome    string         `json:"outcome"`
+	CostUsd        *float64       `json:"cost_usd"`
+	CostStatus     string         `json:"cost_status"`
+	DurationMs     int64          `json:"duration_ms"`
+	QueueMs        int64          `json:"queue_ms"`
+	Usage          AssistantUsage `json:"usage"`
+	Steps          int64          `json:"steps"`
+	ToolCalls      int64          `json:"tool_calls"`
+	RunID          string         `json:"run_id"`
+	Model          string         `json:"model"`
+	RequestID      string         `json:"request_id"`
+	TurnKeyChecked Optional[bool] `json:"turn_key_checked,omitempty"`
+	Outcome        string         `json:"outcome"`
 }
 
 // AssistantMessage is a model used by Loom operations.

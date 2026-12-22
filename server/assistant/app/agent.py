@@ -29,9 +29,14 @@ from server.observability import cost_accumulator, genai, provider_budget
 from server.settings import settings
 
 
+def new_run_id() -> str:
+    """A fresh answer id, `assistant-` and 32 hex digits: its tool calls' `run_id`."""
+    return "assistant-" + uuid.uuid4().hex
+
+
 @dataclass
 class State:
-    run_id: str = field(default_factory=lambda: "assistant-" + uuid.uuid4().hex)
+    run_id: str = field(default_factory=new_run_id)
     receipts: list[Receipt] = field(default_factory=list)
     # What the answer has done so far, as a person follows it: a step per tool call, and
     # the host's own (`runtime._stream`).

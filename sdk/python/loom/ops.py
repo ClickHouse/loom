@@ -8809,6 +8809,7 @@ class AssistantAskInput(TypedDict, total=False):
     question: Required[str]
     history: NotRequired[list["AssistantMessage"]]
     answer_chars: NotRequired[Optional[int]]
+    turn_key: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -8823,6 +8824,7 @@ class AssistantAskBody(TypedDict, total=False):
     question: Required[str]
     history: NotRequired[list["AssistantMessage"]]
     answer_chars: NotRequired[Optional[int]]
+    turn_key: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -9086,6 +9088,7 @@ class AssistantCompletion(TypedDict, total=False):
     run_id: Required[str]
     model: Required[str]
     request_id: Required[str]
+    turn_key_checked: NotRequired[Optional[bool]]
     outcome: Required[Literal["ok", "ok_partial", "ok_unsupported", "no_answer", "needs_choice"]]
 
 

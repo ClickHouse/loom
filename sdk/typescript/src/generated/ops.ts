@@ -98,6 +98,8 @@ export interface AssistantAskInput {
   history?: AssistantMessage[];
   /** About how many characters (not bytes) the answer should be, a hint the model is told and never a cut; none by default. */
   answer_chars?: number | null;
+  /** A client key for this question, 1-128 of A-Z, a-z, 0-9, '.', '_', ':' and '-'. A second request with the key while its answer runs, or within the turn-key windo */
+  turn_key?: string | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -312,6 +314,8 @@ export interface AssistantCompletion {
   model: string;
   /** The request's id, as its response header echoes it. */
   request_id: string;
+  /** Whether the request's turn key was checked against the answers running and completed under it: false when the check could not run and the answer ran anyway; nul */
+  turn_key_checked?: boolean | null;
   /** What a client does with the answer: ok, ok_partial, ok_unsupported, no_answer or needs_choice, in the vocabulary of an error's detail.outcome. */
   outcome: "ok" | "ok_partial" | "ok_unsupported" | "no_answer" | "needs_choice";
 }

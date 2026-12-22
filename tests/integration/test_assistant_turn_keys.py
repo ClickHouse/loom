@@ -1,0 +1,163 @@
+"""A turn key against a live server: while an answer with a key runs, and for the
+setting's window after it completes, a request with the same key from the same caller is
+refused with a 409 that names the first answer's run id, on the chat route and through
+the Python SDK. Another caller's same key runs, and a key out of shape is the caller's
+422.
+
+The answers run only where `LOOM_TEST_ASSISTANT_OFFLINE=1` states that the server's
+assistant answers with its offline provider (`LOOM_ASSISTANT_PROVIDER=fake`), as
+`test_assistant_options.py` runs.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+import pytest
+from loom import Agent, AnswerAlreadyStarted
+
+from tests.integration._eventually import acl_change_adopted_async
+from tests.integration._resources import past_rate_limit, unique_org
+
+pytestmark = pytest.mark.asyncio
+
+ROUTE = "/v1/assistant/chat/completions"
+OFFLINE_SWITCH = "LOOM_TEST_ASSISTANT_OFFLINE"
+# Longer than the longest an answer may run: the assistant refuses a token that would
+# expire before its answer could.
+TOKEN_TTL_S = 2 * 3600
+QUESTION = [{"role": "user", "content": "What changed this week?"}]
+
+
+def _offline_only() -> None:
+    if os.environ.get(OFFLINE_SWITCH) != "1":
+        pytest.skip(
+            f"asks the assistant a question: set {OFFLINE_SWITCH}=1 for a server whose "
+            "assistant answers with its offline provider (LOOM_ASSISTANT_PROVIDER=fake)"
+        )
+
+
+class _Askers:
+    """Two viewers of a fresh namespace, each granted it, who ask the assistant."""
+
+    SUBJECTS = ("viewer", "viewer-2")
+
+    def __init__(self, client: httpx.AsyncClient, mint_test_token: Callable[..., str]) -> None:
+        self.client = client
+        self.org, self.ns = unique_org("asst-turns"), f"notes-{uuid.uuid4().hex[:6]}"
+        self.tokens = {
+            subject: mint_test_token(
+                org=self.org,
+                namespaces=[self.ns],
+                roles=["viewer"],
+                subject=subject,
+                ttl_seconds=TOKEN_TTL_S,
+            )
+            for subject in self.SUBJECTS
+        }
+        self.admin = mint_test_token(
+            org=self.org, namespaces=["*"], roles=["org_admin", "admin"], subject="ops"
+        )
+
+    async def granted(self) -> None:
+        """An answer reads under a token delegated from its asker's, which is capped by the
+        asker's grant on the namespace."""
+        for subject in self.SUBJECTS:
+            body = {"org": self.org, "namespace": self.ns, "subject": subject, "role": "viewer"}
+            granted = await past_rate_limit(
+                lambda body=body: self.client.post(
+                    "/v1/grants.create",
+                    json=body,
+                    headers={"Authorization": f"Bearer {self.admin}"},
+                )
+            )
+            assert granted.status_code == 200, granted.text
+        await acl_change_adopted_async()
+
+    def request(self, turn_key: str, *, streamed: bool, subject: str = "viewer") -> dict[str, Any]:
+        return {
+            "json": {"messages": QUESTION, "stream": streamed, "loom": {"turn_key": turn_key}},
+            "headers": {
+                "Authorization": f"Bearer {self.tokens[subject]}",
+                "X-Loom-Namespace": self.ns,
+            },
+        }
+
+    async def whole(self, turn_key: str, *, subject: str = "viewer") -> httpx.Response:
+        sent = self.request(turn_key, streamed=False, subject=subject)
+        return await past_rate_limit(lambda: self.client.post(ROUTE, **sent))
+
+
+def _refused(response: httpx.Response) -> dict[str, Any]:
+    assert response.status_code == 409, response.text
+    assert not response.headers["content-type"].startswith("text/event-stream")
+    detail = response.json()["detail"]
+    assert (detail["code"], detail["outcome"]) == ("ANSWER_ALREADY_STARTED", "duplicate")
+    return detail
+
+
+async def test_a_turn_key_runs_one_answer_and_refuses_its_repeats(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    _offline_only()
+    key = f"turn-{uuid.uuid4().hex}"
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=180.0) as client:
+        askers = _Askers(client, mint_test_token)
+        await askers.granted()
+
+        async with client.stream("POST", ROUTE, **askers.request(key, streamed=True)) as first:
+            assert first.status_code == 200, await first.aread()
+            frames = first.aiter_lines()
+            run_id = ""
+            async for line in frames:
+                if line.startswith("data:"):
+                    run_id = json.loads(line[5:])["id"]
+                    break
+            assert run_id
+            # The offline provider may finish before the repeat arrives.
+            during = _refused(await askers.whole(key))
+            assert during["reason"] in ("running", "completed")
+            assert during["run_id"] == run_id
+            rest = [line[5:].strip() async for line in frames if line.startswith("data:")]
+        assert rest[-1] == "[DONE]", f"the stream did not end: {rest[-3:]}"
+        done = json.loads(rest[-2])
+        assert done["object"] == "loom.done"
+        assert done["completion"]["turn_key_checked"] is True
+
+        after = _refused(await askers.whole(key))
+        assert (after["reason"], after["run_id"]) == ("completed", run_id)
+
+        async with Agent(
+            org=askers.org,
+            namespace=askers.ns,
+            agent="asker",
+            base_url=control_plane_url,
+            api_key=askers.tokens["viewer"],
+        ) as agent:
+            with pytest.raises(AnswerAlreadyStarted) as raised:
+                await agent.assistant.ask(QUESTION[0]["content"], turn_key=key)
+        assert (raised.value.reason, raised.value.run_id) == ("completed", run_id)
+
+        other = await askers.whole(key, subject="viewer-2")
+        assert other.status_code == 200, other.text
+        assert other.json()["id"] != run_id
+        assert other.json()["completion"]["turn_key_checked"] is True
+
+
+async def test_a_turn_key_out_of_shape_is_the_callers_422(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    _offline_only()
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as client:
+        askers = _Askers(client, mint_test_token)
+        await askers.granted()
+        refused = await askers.whole("a b")
+    assert refused.status_code == 422, refused.text
+    detail = refused.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("VALIDATION_FAILED", "turn_key_invalid")

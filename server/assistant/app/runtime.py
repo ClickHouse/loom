@@ -37,6 +37,7 @@ from server.assistant.app import (
     ledger_facts,
     outcomes,
     service,
+    turn_keys,
 )
 from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
 from server.assistant.domain.searched import coverage_union, searched
@@ -119,10 +120,19 @@ class Ticket:
     # The `perf_counter()` the answer opened at, the end of `open_answer`, which its first
     # step's time counts from.
     opened: float = field(default_factory=time.perf_counter)
+    # The answer's id, minted when it opens: its turn key's lease names it.
+    run_id: str = field(default_factory=agent.new_run_id)
+    # Its request's turn key (`turn_keys.claim`); a claim of no key by default.
+    turn: turn_keys.TurnClaim = field(default_factory=turn_keys.TurnClaim, repr=False)
 
     def release(self) -> None:
         """Give the answer's slot back; a second call does nothing."""
         _give_back(self.org, self.namespace, self.slot)
+
+    async def end_turn(self) -> None:
+        """Release the turn key without a marker; after the answer completed, or a
+        second time, it does nothing."""
+        await turn_keys.settle(self.turn, completed=False, run_id=self.run_id)
 
 
 @dataclass
@@ -442,13 +452,36 @@ def _take_slot(org: str, namespace: str) -> int:
     return slot
 
 
-async def open_answer(auth: AuthInfo, org: str, namespace: str) -> Ticket:
-    """After `authorize` and the caller's rate-limit buckets: the org's vector-scan
-    admission, the cost refusals, the answer's slot, its token and its asker line, run
-    before anything streams, so a refused request is an HTTP error and pays for no line.
-    The stream gives the slot back; so does `Ticket.release` on a refusal after this."""
+async def open_answer(
+    auth: AuthInfo, org: str, namespace: str, *, turn_key: str | None = None
+) -> Ticket:
+    """After `authorize` and the caller's rate-limit buckets: the claim of the request's
+    `turn_key` (`turn_keys.claim`), the org's vector-scan admission, the cost refusals,
+    the answer's slot, its token and its asker line, run before anything streams, so a
+    refused request is an HTTP error and pays for no line. A duplicate is refused first,
+    before anything is spent. The stream gives the slot back; so does `Ticket.release` on
+    a refusal after this, and `Ticket.end_turn` releases the key."""
     # Taken before the mirror marking hides the bag (`request_work.current`).
     work = request_work.current()
+    run_id = agent.new_run_id()
+    turn = await turn_keys.claim(auth, org, turn_key=turn_key, run_id=run_id)
+    try:
+        return await _admitted(auth, org, namespace, work, run_id=run_id, turn=turn)
+    except BaseException:
+        await turn_keys.settle(turn, completed=False, run_id=run_id)
+        raise
+
+
+async def _admitted(
+    auth: AuthInfo,
+    org: str,
+    namespace: str,
+    work: request_work.RequestWork | None,
+    *,
+    run_id: str,
+    turn: turn_keys.TurnClaim,
+) -> Ticket:
+    """`open_answer` once its turn key is claimed."""
     # Its memory scans come from tool calls after model calls: admitted now or refused
     # before any spend, never partway through the answer.
     tenant_slots.admit_vector_scans(org)
@@ -475,6 +508,8 @@ async def open_answer(auth: AuthInfo, org: str, namespace: str) -> Ticket:
         reads_mirrors,
         work,
         received=request_work.request_began(),
+        run_id=run_id,
+        turn=turn,
     )
 
 
@@ -586,7 +621,8 @@ async def _stream(
     options: AskOptions,
 ) -> AsyncGenerator[bytes]:
     state = agent.State(
-        ends=asyncio.get_running_loop().time() + float(settings.assistant_answer_ttl_s)
+        run_id=ticket.run_id,
+        ends=asyncio.get_running_loop().time() + float(settings.assistant_answer_ttl_s),
     )
     answer.state, answer.run_id = state, state.run_id
     set_ledger_run(state.run_id)
@@ -670,6 +706,8 @@ async def _stream(
             searched=answer.searched,
             coverage=answer.coverage,
             completion=answer.completion,
+            turn_key_checked=ticket.turn.checked,
+            turn_key_state=ticket.turn.state,
         )
 
 
@@ -677,12 +715,16 @@ async def _ended(ticket: Ticket, answer: Answer, *, live: bool) -> AsyncGenerato
     """The stream's last events once the native runtime's ended: `loom.text_done` (`live`
     only), the checks' `loom.citations`, `loom.done` with the answer's completion and the
     request's options it did not read (`ignored_args`), then `[DONE]`. A refusal in the
-    checks ends the stream with its error event instead, and no completion."""
+    checks ends the stream with its error event instead, and no completion. The turn key's
+    marker is written before `loom.citations` goes out: a client that leaves once it read
+    the answer's end finds the answer completed when it asks again."""
     try:
         if live:
             yield _event("loom.text_done", answer.run_id)
-        yield await _checked(ticket, answer)
-        done = completion.build(answer)
+        checked = await _checked(ticket, answer)
+        done = completion.build(answer, turn_key_checked=ticket.turn.checked)
+        await turn_keys.settle(ticket.turn, completed=True, run_id=answer.run_id)
+        yield checked
         answer.completion = done
         metrics.record_assistant_cost_status(done.cost_status)
         log.debug(
@@ -760,7 +802,7 @@ async def ask(
     """One whole answer, for `assistant.ask`, under the request's `options` and id."""
     kept = admitted_messages(messages)
     await authorize(auth, org, namespace)
-    ticket = await open_answer(auth, org, namespace)
+    ticket = await open_answer(auth, org, namespace, turn_key=options.turn_key)
     answer = Answer(mirrored=ticket.mirrored, request_id=request_id)
     with request_tail.publication_group() as publication:
         try:
@@ -769,6 +811,8 @@ async def ask(
         finally:
             # A failed charge also releases the slot; a second release does nothing.
             ticket.release()
+            # A completed answer's key keeps its marker; any other is released.
+            await ticket.end_turn()
         publication.commit()
     return answer
 

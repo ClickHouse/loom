@@ -13063,6 +13063,8 @@ pub struct AssistantCompletion {
     pub run_id: String,
     pub model: String,
     pub request_id: String,
+    #[serde(default = "default_assistant_completion_turn_key_checked")]
+    pub turn_key_checked: Option<bool>,
     pub outcome: AssistantCompletionOutcome,
 }
 
@@ -13148,6 +13150,12 @@ pub struct AssistantAskInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub turn_key: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl AssistantAskInput {
@@ -13158,6 +13166,7 @@ impl AssistantAskInput {
             question: question.into(),
             history: None,
             answer_chars: None,
+            turn_key: None,
             include_per_item: None,
         }
     }
@@ -13179,6 +13188,14 @@ impl AssistantAskInput {
     }
     pub fn answer_chars_null(mut self) -> Self {
         self.answer_chars = Some(None);
+        self
+    }
+    pub fn turn_key(mut self, turn_key: impl Into<String>) -> Self {
+        self.turn_key = Some(Some(turn_key.into()));
+        self
+    }
+    pub fn turn_key_null(mut self) -> Self {
+        self.turn_key = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -133508,6 +133525,9 @@ fn default_assistant_ask_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_assistant_usage_reasoning() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_assistant_completion_turn_key_checked() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_assistant_ask_output_completion() -> Option<AssistantCompletion> {

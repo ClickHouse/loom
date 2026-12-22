@@ -790,6 +790,113 @@ async def _pg_store(
         note(operation, "store_failed")
 
 
+# ---- completed-answer markers ---------------------------------------------------
+
+# A marker is a row under a scoped key whose operation is never replayed (the generic
+# gate never reads its key): it records that the request's answer completed, as a run id
+# and a state, never question or answer text. It is filed under the org and subject as
+# every row is, so an erasure of either deletes it, and it lives `ttl_s`, at most `TTL`.
+_PG_MARKER_READ = (
+    "SELECT response_body, expires_at < now() AS expired FROM loom.idempotency "
+    "WHERE org = $1 AND key_hash = $2 AND state = 'done'"
+)
+# Written plain, then sealed under the answer key of the day its row was stamped, as a
+# stored answer is (`_pg_store`); the row and its seal commit together.
+_PG_MARKER_UPSERT = (
+    "INSERT INTO loom.idempotency (org, key_hash, subject, operation, request_digest, state, "
+    "status_code, response_headers, created_at, expires_at) "
+    "VALUES ($1, $2, $3, $4, '', 'done', $5, '{}'::jsonb, clock_timestamp(), "
+    "now() + make_interval(secs => $6)) "
+    "ON CONFLICT (org, key_hash) DO UPDATE SET subject = EXCLUDED.subject, "
+    "operation = EXCLUDED.operation, request_digest = '', state = 'done', "
+    "status_code = EXCLUDED.status_code, response_body = NULL, response_headers = '{}'::jsonb, "
+    "row_namespace = NULL, handler_checks = NULL, lease_until = NULL, "
+    "created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at"
+)
+_PG_MARKER_SEAL = "UPDATE loom.idempotency SET response_body = $3 WHERE org = $1 AND key_hash = $2"
+
+
+async def read_marker(owner: Scope) -> dict[str, Any] | None:
+    """The marker under `owner`'s key: its body, None when there is none, it expired, or
+    an erasure took the key it was sealed under. Raises when the store cannot answer: the
+    caller decides what that means."""
+    if pg.enabled():
+        claim = (owner.org, owner.key)
+        async with pg.connection() as conn:
+            row = await conn.fetchrow(_PG_MARKER_READ, *claim)
+            if row is None or row["expired"]:
+                return None
+            body = row["response_body"]
+            if _sealed(body):
+                answer_key = (await _answer_keys(conn, [claim])).get(claim)
+                if answer_key is None:
+                    return None
+                try:
+                    body = unseal_content(body[SEALED], answer_key)
+                except InvalidTag:
+                    return None
+        return body if isinstance(body, dict) else None
+    # A marker another replica wrote a moment ago; `_stored` is a decision read.
+    with own_write_reads():
+        row = await _stored(owner.key)
+    if row is None:
+        return None
+    expires_at = row["expires_at"]
+    if isinstance(expires_at, datetime) and expires_at < naive_utc_now():
+        return None
+    body = json.loads(_to_str(row["response_body"]) or "null")
+    return body if isinstance(body, dict) else None
+
+
+async def record_marker(
+    owner: Scope, body: dict[str, Any], *, operation: str, status_code: int, ttl_s: int
+) -> None:
+    """Write `body` as the marker under `owner`'s key for `ttl_s` seconds (at most `TTL`),
+    acknowledged before it returns, so `read_marker` on any replica sees it. Raises when
+    it is not written: while an erasure fences the org's keys, or when the store fails."""
+    ttl = min(timedelta(seconds=ttl_s), TTL)
+    if pg.enabled():
+        claim = (owner.org, owner.key)
+        async with pg.transaction() as conn:
+            # An erasure's fence holds the lock alone: a marker written past it would
+            # outlive the erasure.
+            if not await pg.try_claim_lock(conn, owner.org):
+                raise BackendUnavailableError("an erasure holds the org's idempotency keys")
+            await conn.execute(
+                _PG_MARKER_UPSERT,
+                *claim,
+                owner.subject,
+                operation,
+                status_code,
+                ttl.total_seconds(),
+            )
+            answer_key = (await answer_keys_for(conn, [claim]))[claim]
+            await conn.execute(_PG_MARKER_SEAL, *claim, _seal_answer(body, answer_key))
+        return
+    now = naive_utc_now()
+    await get_client().insert(
+        "loom.idempotency",
+        [
+            {
+                "idempotency_key": owner.key,
+                "org": owner.org,
+                "subject": owner.subject,
+                "body_hash": "",
+                "operation": operation,
+                "status_code": status_code,
+                "response_body": json.dumps(body, sort_keys=True),
+                "response_headers": "{}",
+                "row_namespace": "",
+                "handler_checks": {},
+                "created_at": now,
+                "expires_at": now + ttl,
+            }
+        ],
+        # Acknowledged once stored, not once buffered: a replica's read must find it.
+        settings={"async_insert": 0, "wait_for_async_insert": 1},
+    )
+
+
 async def sweep_expired(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:
     """Delete up to `limit` idempotency keys past their retention, oldest first from `after`
     (the retention worker's cursor; None: the head of the index): a retry with one of them

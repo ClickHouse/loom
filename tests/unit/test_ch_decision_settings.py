@@ -607,6 +607,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "idempotency replay": lambda c: idempotency._stored("key-1"),
+    "turn key marker read": lambda c: idempotency.read_marker(
+        idempotency.Scope(key="key-1", org="acme", subject="alice")
+    ),
     "transcription quota read": lambda c: transcribed_audio.seconds_today(
         "acme",
         "docs",

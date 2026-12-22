@@ -1401,6 +1401,11 @@ settings:
   # prompt prefix to the provider's cache to begin its response; 0 sends at once. [live]
   # assistant_prompt_cache_wait_s: 10.0
 
+  # Seconds a completed answer's turn key keeps refusing a repeat of its question, at
+  # most the idempotency store's 24 h row lifetime, so its marker expires with the row.
+  # [live]
+  # assistant_turn_key_window_s: 3600
+
   # The online answer judge's input token budget, which its fingerprint names
   # (`answer_judge.fingerprint_in_force`). [live]
   # answer_judge_max_input_tokens: 32000

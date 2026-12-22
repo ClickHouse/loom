@@ -104,6 +104,9 @@ class AssistantSettings(BaseModel):
     # Seconds an answer's first model call waits, at most, for the answer writing the same
     # prompt prefix to the provider's cache to begin its response; 0 sends at once.
     assistant_prompt_cache_wait_s: Annotated[float, LIVE] = Field(default=10.0, ge=0, le=60)
+    # Seconds a completed answer's turn key keeps refusing a repeat of its question, at
+    # most the idempotency store's 24 h row lifetime, so its marker expires with the row.
+    assistant_turn_key_window_s: Annotated[int, LIVE] = Field(default=3600, ge=60, le=86400)
     # The online answer judge's input token budget, which its fingerprint names
     # (`answer_judge.fingerprint_in_force`).
     answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(

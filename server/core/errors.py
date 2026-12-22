@@ -2162,6 +2162,25 @@ class AssistantUpstreamError(LoomServerError):
             super().__init__(message, reason=reason, retry_after_s=5)
 
 
+class AnswerAlreadyStartedError(LoomServerError):
+    """An answer with this request's turn key is running (`detail.reason` `running`) or
+    completed within the turn-key window (`completed`), on any replica; `detail.run_id`
+    names that answer ('' when the server cannot tell). Nothing ran and nothing was spent:
+    use that answer rather than asking again (docs/architecture/assistant.md, "Turn
+    keys")."""
+
+    code = "ANSWER_ALREADY_STARTED"
+    status_code = 409
+
+    def __init__(self, *, reason: Literal["running", "completed"], run_id: str) -> None:
+        message = (
+            "an answer with this turn key is running"
+            if reason == "running"
+            else "an answer with this turn key completed"
+        )
+        super().__init__(message, reason=reason, run_id=run_id)
+
+
 # How a caller acts on an error without knowing its code: `category` says whose move it
 # is, `retryable` whether resending the same request unchanged can succeed later (after
 # `retry_after_s` when the error names one). The status decides unless the code is listed;
@@ -2215,6 +2234,8 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "IMPORT_IN_PROGRESS": ("capacity", False),
     "ASSISTANT_UNAVAILABLE": ("configuration", False),
     "ASSISTANT_UPSTREAM_FAILED": ("dependency", True),
+    # The same key answers the same way until its window ends: use the run id.
+    "ANSWER_ALREADY_STARTED": ("input", False),
     "GATEWAY_REQUIRED": ("configuration", False),
     "MODEL_ENDPOINT_INSECURE": ("configuration", False),
     "EGRESS_REFUSED": ("configuration", False),

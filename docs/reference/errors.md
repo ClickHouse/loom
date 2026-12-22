@@ -429,6 +429,10 @@ Raised in `server/memory/app/update.py`.
 
 HTTP 503, raised as `server.core.errors.AnalysisUnavailableError`. `insights.query` cannot run on this replica: the probe each process runs on an interval found, or a statement's login met, the analyst ClickHouse user missing, wider than the allowlist, or refusing… Category `configuration`, retryable: no.
 
+#### `ANSWER_ALREADY_STARTED`
+
+HTTP 409, raised as `server.core.errors.AnswerAlreadyStartedError`. An answer with this request's turn key is running (`detail.reason` `running`) or completed within the turn-key window (`completed`), on any replica; `detail.run_id` names that answer ('' when the… Category `input`, retryable: no.
+
 #### `ARCHIVE_KIND_UNSUPPORTED`
 
 Raised in `server/knowledge/app/archive_import.py`.

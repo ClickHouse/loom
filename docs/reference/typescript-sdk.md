@@ -282,7 +282,7 @@ const status = await loom.knowledge.ingestFile({
 
 ### The assistant
 
-`loom.assistant.stream({ namespace, question, history, answerChars, signal,
+`loom.assistant.stream({ namespace, question, history, answerChars, turnKey, signal,
 readTimeoutMs })` asks the Loom assistant through `POST /v1/assistant/chat/completions` as
 the client's token and yields `{ type: "text", text }` for each piece of the answer, then
 one `{ type: "answer", answer }` with its `runId`, usage and the citations the server
@@ -306,10 +306,15 @@ reported one
 ([what an answer searched](../architecture/assistant.md#what-an-answer-searched); `[]` and
 `null` from an older server), and `completion`, how it ran (`AssistantCompletion`:
 `costUsd`, null when unknown and never 0 for unknown, `costStatus`, `durationMs`,
-`queueMs`, `usage`, `steps`, `toolCalls`, `runId`, `model`, `requestId` and `outcome`;
+`queueMs`, `usage`, `steps`, `toolCalls`, `runId`, `model`, `requestId`, `outcome` and
+`turnKeyChecked`;
 [how an answer ran](../architecture/assistant.md#how-an-answer-ran); `null` from an older
 server). `answerChars` asks for about that many characters, a hint the model is told, sent
-in the body's `loom` object; `ignoredArgs` names the options the server did not read. A
+in the body's `loom` object; `ignoredArgs` names the options the server did not read. `turnKey`
+names the question (1 to 128 letters, digits, `.`, `_`, `:` or `-`): a repeat with the
+same key while that answer runs, or after it completed, throws `AnswerAlreadyStarted`
+with `reason` (`running` or `completed`) and the first answer's `runId`
+([turn keys](../architecture/assistant.md#turn-keys)). A
 server that predates options sends no completion, so with `completion` null they may not
 have been read. The live `loom.step` events, `loom.text_done` and any other `loom.*`
 event, such as one a newer server sends, are skipped, and `loom.done` is read into
@@ -611,6 +616,7 @@ The subclass follows the HTTP status (`errorFromResponse`):
 | `NotFound`             | 404                                                                                                                                                                                                                     |
 | `IdempotentConflict`   | 409 with code `IDEMPOTENT_CONFLICT`; a subclass of `PreconditionFailed`                                                                                                                                                 |
 | `WrongCell`            | 409 with code `WRONG_CELL`: the org lives in another cell and nothing was written; `org` and `cell` (or `""`) name them, and the router's `GET /cells/lookup` gives the cell's host; a subclass of `PreconditionFailed` |
+| `AnswerAlreadyStarted` | 409 with code `ANSWER_ALREADY_STARTED`: an answer with the request's turn key runs or completed; `reason` (`running` or `completed`) and `runId` name it; a subclass of `PreconditionFailed`                            |
 | `PreconditionFailed`   | any other 409 (including `PINNED_CONFLICT`: check `code`) but `OVERRIDE_NOT_STORED` (a `LoomError`), 412                                                                                                                |
 | `Locked`               | 423 (code `LOCKED`): nothing was stored; `reason`, `repo` and `repoPath` name a mirrored document's file to edit and commit, `refusedAction` a locked memory's act                                                      |
 | `RateLimited`          | 429 past the pacing budget; `retryAfterS` is the server's hint                                                                                                                                                          |
