@@ -74,8 +74,9 @@ class Definition:
     # what the judge reads of it: every declaration its fingerprint covers, each under the
     # conditions that select it (`Prints.shown`)
     shown: str = ""
-    # the prints of its heads, of its text but docstrings, and of its own statements with
-    # each member as a placeholder ('' for a leaf): `Prints.signature`, `doc_blind`, `own`
+    # the prints of its heads, of its text with each docstring's text left empty, and of
+    # its own statements with each member as a placeholder ('' for a leaf):
+    # `Prints.signature`, `doc_blind`, `own`
     sig_hash: str = ""
     doc_blind_hash: str = ""
     own_hash: str = ""

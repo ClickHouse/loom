@@ -250,7 +250,7 @@ def test_the_refs_own_print_moves_with_a_member_added_or_a_statement_of_its_own(
         "string-added-after-a-method",
     ],
 )
-def test_a_docstring_edit_leaves_the_refs_own_print_and_moves_the_stored_one(
+def test_a_string_statement_edit_leaves_the_refs_own_print_and_moves_the_stored_one(
     src: str, old: str, new: str
 ) -> None:
     """Memory links and document anchors store `own_hash`, which keeps a class's string

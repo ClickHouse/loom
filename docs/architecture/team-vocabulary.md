@@ -89,7 +89,7 @@ A Renamed ref, or a Missing one removed unchanged, was last checked at its basel
 
 ### The quiet-change rule
 
-When the engine decides a definition changed, `ontology_refs.material_change` decides whether the change is material, over five prints of the definition at the baseline and now: `sig` (its head, name-blind), `doc_blind` (its text without comments and with a docstring's text blanked), `own` (a container's text without comments, each member reduced to a placeholder and a Python class's string statements left out: `docless_own_hash`), `body` and `members_sig` (a container's direct members, each its bare name and head, in source order).
+When the engine decides a definition changed, `ontology_refs.material_change` decides whether the change is material, over five prints of the definition at the baseline and now: `sig` (its head, name-blind), `doc_blind` (its text without comments and with a docstring's text blanked), `own` (a container's text without comments: where the language has a grammar, each member reduced to a placeholder and a Python class's string statements left out, `docless_own_hash`; where it has none, each direct child written as its name and head), `body` and `members_sig` (a container's direct members, each its bare name and head, in source order).
 
 | Definition                                                     | Changed when                          | Quiet when                                             |
 | -------------------------------------------------------------- | ------------------------------------- | ------------------------------------------------------ |

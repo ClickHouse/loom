@@ -343,11 +343,12 @@ class Member(NamedTuple):
 
 class Prints(NamedTuple):
     """A definition's fingerprints, and the text the judge reads of it. `signature`,
-    `doc_blind` and `own` print its declarations' heads, its text but docstrings, and its
-    own statements with each member as a placeholder ('' for a leaf); `members` holds a
-    container's (member name, member fingerprint), source order, overloads joined;
-    `member_heads` its declarations' `Member.member_heads`, one after another; `head`
-    and `docless_own` its declarations' `Member.head` and `Member.docless_own`."""
+    `doc_blind` and `own` print its declarations' heads, its text with each docstring's
+    text left empty, and its own statements with each member as a placeholder ('' for a
+    leaf); `members` holds a container's (member name, member fingerprint), source order,
+    overloads joined; `member_heads` its declarations' `Member.member_heads`, one after
+    another; `head` and `docless_own` its declarations' `Member.head` and
+    `Member.docless_own`."""
 
     body: str
     shape: Shape
