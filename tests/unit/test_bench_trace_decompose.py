@@ -626,6 +626,67 @@ def test_a_question_takes_the_first_cohort_rule_any_of_its_spans_matches(tmp_pat
     assert records["q-first-evidence"]["calls"] == 3
 
 
+DECISIONS = FIXTURES / "cohorts_decisions.json"
+
+
+def test_the_shipped_pattern_puts_decision_questions_in_their_own_cohort(tmp_path: Path) -> None:
+    pattern = td.load_cohorts(DECISIONS).cohorts[0].question_pattern
+    assert pattern is not None and pattern.pattern == td.DECISION_QUESTION_PATTERN
+    code, report, records = run(tmp_path, "decision_questions.otlp.json", cohorts=DECISIONS)
+    assert code == td.EXIT_OK
+    assert {q: r["cohort"] for q, r in records.items()} == {
+        "q-owner": td.DECISION_QUESTIONS,  # asked in gen_ai.input.messages
+        "q-events": td.DECISION_QUESTIONS,  # asked in gen_ai.user.message events alone
+        "q-incident": "general",  # its earliest generation span asks for a summary
+        "q-silent": "general",  # no user message: no pattern matches it
+        "q-attribute": "general",  # its first user message asks nothing
+    }
+    assert report["cohorts"][td.DECISION_QUESTIONS]["questions"] == 2
+
+
+def test_a_text_attribute_reads_the_question_from_that_attribute_alone(tmp_path: Path) -> None:
+    spec = json.loads(DECISIONS.read_text())
+    spec["cohorts"][0]["text_attribute"] = "app.question"
+    cohorts = _write(tmp_path, "cohorts.json", spec)
+    _, _, records = run(tmp_path, "decision_questions.otlp.json", cohorts=cohorts)
+    assert records["q-attribute"]["cohort"] == td.DECISION_QUESTIONS
+    # A span without the attribute never matches, whatever its messages ask.
+    assert records["q-owner"]["cohort"] == "general"
+
+
+def test_a_rule_needs_both_its_attribute_and_its_pattern_to_hold(tmp_path: Path) -> None:
+    spec = json.loads(DECISIONS.read_text())
+    spec["cohorts"][0].update(attribute="service.name", equals="agent-b")
+    _, _, records = run(
+        tmp_path, "decision_questions.otlp.json", cohorts=_write(tmp_path, "c", spec)
+    )
+    assert {r["cohort"] for r in records.values()} == {"general"}
+
+
+def test_no_question_text_outlives_the_parse(tmp_path: Path) -> None:
+    spans = td.read_spans(
+        [FIXTURES / "decision_questions.otlp.json"], td.load_cohorts(DECISIONS), {}
+    )
+    asked = ("release checklist", "the incident", "retention window", "follow-up")
+    assert not [text for text in asked if text in repr(spans)]
+    run(tmp_path, "decision_questions.otlp.json", cohorts=DECISIONS)
+    written = "".join(p.read_text() for p in (tmp_path / "out").iterdir())
+    assert not [text for text in asked if text in written]
+
+
+def test_a_question_pattern_that_does_not_compile_stops_the_run_naming_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spec = json.loads(DECISIONS.read_text())
+    spec["cohorts"][0]["question_pattern"] = "(who owns"
+    cohorts = _write(tmp_path, "cohorts.json", spec)
+    code, report, _ = run(tmp_path, "decision_questions.otlp.json", cohorts=cohorts)
+    assert code == td.EXIT_SETUP and not report
+    assert capsys.readouterr().err == (
+        f"cohort file {cohorts}: cohorts[0].question_pattern does not compile\n"
+    )
+
+
 def test_failed_statements_are_classed_and_re_issues_counted_within_the_window(
     tmp_path: Path,
 ) -> None:
@@ -881,6 +942,21 @@ Edit = Callable[[dict[str, Any]], None]
             "query_log.cohrt is not a query_log field",
         ),
         (
+            "cohorts.json",
+            lambda d: d["cohorts"][1].update(question_pattern="x" * 201),
+            "cohorts[1].question_pattern must be a regular expression of 1 to 200 characters",
+        ),
+        (
+            "cohorts.json",
+            lambda d: d["cohorts"][1].update(text_attribute="app.question"),
+            "cohorts[1].text_attribute needs a question_pattern",
+        ),
+        (
+            "cohorts.json",
+            lambda d: d["cohorts"].append({"name": "cohort-c"}),
+            "cohorts[2] needs an attribute or a question_pattern",
+        ),
+        (
             "integration_map.json",
             lambda d: d.update(holdbak_attribute="holdback"),
             "holdbak_attribute is not an integration map field",
@@ -897,6 +973,9 @@ Edit = Callable[[dict[str, Any]], None]
         "ttl-object",
         "rule-typo",
         "query-log-typo",
+        "pattern-too-long",
+        "text-attribute-without-pattern",
+        "rule-without-test",
         "map-typo",
         "integration-typo",
     ],

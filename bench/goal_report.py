@@ -12,10 +12,11 @@ exceptions. It writes report.md and report.json:
                (the gate's verdict), cost-of-pass, upstream calls, selection errors and
                Loom-side cost; each ablation arm's tokens against B, and the share of
                tokens and time the levers can address
-  verdicts     one cost and one time sentence for each guarded main cohort; after a
-               cutover, the held-back comparison the cutover guard reads beside the
-               replay's bounds
-  run          the triggers a replay can measure, and the lint findings
+  verdicts     one cost and one time sentence for each guarded main cohort and each
+               goal cohort the plan names; after a cutover, the held-back comparison the
+               cutover guard reads beside the replay's bounds
+  run          the triggers a replay can measure, whether the decision fields on hits
+               raise tokens per question outside the goal cohorts, and the lint findings
 
 The lint turns every verdict that breaks the decision rule into `withheld`, naming the
 rule, and the command exits 1. `--check` regenerates the report and fails on any byte
@@ -79,6 +80,7 @@ from bench.goal_records import (
     WorkerCost,
     load_manifest,
 )
+from bench.trace_decompose import DECISION_QUESTIONS
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -124,6 +126,8 @@ NAMES: Final[Mapping[str, str]] = {
     "batched_query_saving": "batched-query saving",
     "table_default_quality": "table-default quality",
 }
+# cohort -> printed name, for the cohorts the methodology names; any other prints as is.
+COHORT_NAMES: Final[Mapping[str, str]] = {DECISION_QUESTIONS: "decision questions"}
 
 # not a setting: the sentences docs/benchmarks/methodology.md states, chosen in order.
 COST_SENTENCES: Final = (
@@ -147,6 +151,7 @@ A0, A5, B, AA = "a0", "a5", "b", "aa"
 BASELINE_ARMS: Final = (A0, A5)  # the per-system arms B is compared with: no Loom-side cost
 ADDRESSABLE_ARMS: Final = ("b_snippet", "b_rank", "b_fanout")  # the levers the share reads
 TABLE_ARM: Final = "b_table"
+DECISION_FIELDS_ARM: Final = "b_decision_fields"  # B without the decision fields on hits
 BATCHED_TAG: Final = "batched_queries"  # the plan's tag of an arm that batches its queries
 IDENTITY_SKIPS: Final = ("skipped:identity", "skipped:owner")  # live legs skipped for identity
 
@@ -646,6 +651,8 @@ def _unscored(
     if proof is not None and not proof.proved:
         return {"no_score": "proof failed"}
     if ablation and proof is not None and not _interpretable(proof):
+        if proof.guard_refused_share is None:  # a lever its proof could not measure
+            return {"no_score": "; ".join(proof.notes)}
         return {"not_interpretable": proof.guard_refused_share}
     if view is None:
         return _not_measured(f"{arm} did not run")
@@ -894,12 +901,14 @@ def _cohort(
     j: float | None,
     live: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """One cohort's section. `outside` says why it is not a main cohort, '' when it is."""
+    """One cohort's section. `outside` says why it is not a main cohort, '' when it is; a
+    goal cohort the plan names is gated outside them too."""
     units = plan.units if plan else comp.units if comp else 0
+    goal = m.plan is not None and name in m.plan.goal_cohorts
     not_gated = ""
     if m.step.kind == "baseline":
         not_gated = "a baseline gives no verdict"
-    elif outside:
+    elif outside and not goal:
         not_gated = outside
     elif units < RULES.min_units:
         not_gated = f"{units} units, below {RULES.min_units}"
@@ -909,6 +918,7 @@ def _cohort(
         "answer_app": plan is not None and not plan.guarded,
         "can_split_traffic": plan is not None and plan.can_split_traffic,
         "main": not outside,
+        "goal": goal,
         "units": units,
         "gated": not not_gated,
         "not_gated": not_gated,
@@ -964,7 +974,7 @@ def _cohort(
         else _addressable(comp, b, arms, c["attribution"])
     )
     if m.step.kind == "after_cutover":
-        if plan.guarded and c["main"]:
+        if plan.guarded and _verdict_cohort(c):
             c["held_back"] = held_back_comparison(m, name)
         c["after_cutover"] = _after_cutover(m, name, comp, live)
     if c["gated"]:
@@ -982,6 +992,43 @@ def _cohort(
             verdicts["cost"] = {"sentence": cost, "text": COST_SENTENCES[cost - 1]}
             verdicts["time"] = {"sentence": time, "text": TIME_SENTENCES[time - 1]}
     return c
+
+
+def _verdict_cohort(c: Mapping[str, Any]) -> bool:
+    """A cohort the decision rule gives verdicts: a main cohort, or a goal cohort."""
+    return bool(c["main"] or c["goal"])
+
+
+def _decision_fields(m: Manifest) -> dict[str, Any] | None:
+    """B against the arm without the decision fields on hits, on tokens per question over
+    the general cohort: the plan's cohorts outside its goal cohorts where both arms
+    scored. By the cutover guard's rule, the fields raise tokens unless the upper bound
+    of B over the arm is below 1. None for a baseline or a plan that runs no such arm."""
+    plan = m.plan
+    if plan is None or m.step.kind == "baseline" or DECISION_FIELDS_ARM not in plan.arms:
+        return None
+    general = [
+        c.cohort
+        for c in plan.cohorts
+        if c.cohort not in plan.goal_cohorts
+        and all(
+            (p := m.proofs.get((c.cohort, arm))) is not None and p.proved and _interpretable(p)
+            for arm in (B, DECISION_FIELDS_ARM)
+        )
+    ]
+    if not general:
+        return _not_measured(
+            f"no cohort outside the goal cohorts where B and {DECISION_FIELDS_ARM} scored"
+        )
+
+    def arm(name: str) -> _Arm:
+        rows = [r for r in m.rows if r.arm == name and r.cohort in general]
+        return _arm(rows, [m.proofs[c, name] for c in general], pooled=True)
+
+    cell = _log_ratio(_pairs(arm(DECISION_FIELDS_ARM), arm(B), _tokens), "zero_tokens")
+    if "ub" in cell:
+        cell["raises_tokens"] = cell["ub"] >= 1
+    return {"cohorts": general, **cell}
 
 
 def _arm_figures(arm: _Arm) -> dict[str, Any]:
@@ -1135,6 +1182,7 @@ def compute(m: Manifest) -> dict[str, Any]:
         "cohorts": cohorts,
         "deployment": _deployment(m) if m.step.kind == "after_cutover" else None,
         "modelled": _modelled(m, cohorts),
+        "decision_fields": _decision_fields(m),
         "lint": [],
     }
     report["triggers"] = [
@@ -1695,7 +1743,7 @@ def _cohort_findings(
     if "cost" in verdicts and not c["guarded"]:
         error("guard_missing", "a cost verdict for a cohort that is not guarded", "cost")
     if c.get("gated") and c["guarded"] and "cost" not in verdicts:
-        error("guard_missing", "a guarded main cohort has no cost verdict", "cost")
+        error("guard_missing", "a gated guarded cohort has no cost verdict", "cost")
     if "cost" in verdicts and (missing := [k for k, ub in guard_bounds(c).items() if ub is None]):
         labels = [
             f"held-back {NAMES[k[10:]]}" if k.startswith("held_back_") else NAMES[k]
@@ -1764,7 +1812,7 @@ def _cohort_findings(
             )
         elif "units" in held and min(held["units"].values()) == 0:
             error("no_held_back", "an arm of the held-back window has no unit", "cost")
-    if comp is not None and c["main"]:
+    if comp is not None and _verdict_cohort(c):
         problems = [
             f"{len(spans)} {what} ({', '.join(n for n, _, _ in spans)})"
             for what, spans in (("models", comp.models), ("prompt versions", comp.prompt_versions))
@@ -1775,7 +1823,7 @@ def _cohort_findings(
         if problems:
             error("window_change", "the decomposition window holds " + "; ".join(problems))
 
-    if c["main"] and c["guarded"] and c["units"] < RULES.min_units:
+    if _verdict_cohort(c) and c["guarded"] and c["units"] < RULES.min_units:
         out.append(
             Finding(
                 "cohort_small",
@@ -2040,14 +2088,18 @@ def _verdict_text(verdict: Mapping[str, Any]) -> str:
     return f"{verdict['verdict']}: {verdict['reason']}"
 
 
+def _cohort_name(name: str) -> str:
+    return COHORT_NAMES.get(name, name)
+
+
 def _cohort_lines(c: Mapping[str, Any], kind: str) -> list[str]:
-    lines = [f"## {c['cohort']}", ""]
+    lines = [f"## {_cohort_name(c['cohort'])}", ""]
     status = "gated" if c["gated"] else f"reported, not gated ({c['not_gated']})"
     role = "guarded" if c["guarded"] else "answer app" if c["answer_app"] else "not in the plan"
     lines += [f"Status: {status}; {role}.", ""]
     for arm, figures in c["arm_figures"].items():
         lines += _arm_lines(arm, figures)
-    if kind == "after_cutover" and c["guarded"] and c["main"]:  # the cutover's headline
+    if kind == "after_cutover" and c["guarded"] and _verdict_cohort(c):  # the cutover's headline
         lines += _held_back_lines(c["held_back"])
     if not c["pairs"]:
         return lines
@@ -2082,6 +2134,21 @@ def _cohort_lines(c: Mapping[str, Any], kind: str) -> list[str]:
             )
             lines.append(f"- {label}: {_verdict_text(verdict)}")
         lines.append("")
+    return lines
+
+
+def _decision_fields_lines(cell: Mapping[str, Any]) -> list[str]:
+    general = ", ".join(map(_cohort_name, cell.get("cohorts") or ()))
+    over = f" ({general})" if general else ""
+    lines = [
+        "## Decision fields on hits",
+        "",
+        f"B vs {DECISION_FIELDS_ARM}, {NAMES['tokens']} on the general cohort{over}: "
+        f"{_cell(cell)}.",
+        "",
+    ]
+    if cell.get("raises_tokens"):
+        lines += [f"Decision fields on hits raise {NAMES['tokens']} on the general cohort.", ""]
     return lines
 
 
@@ -2280,15 +2347,16 @@ def render_markdown(r: Mapping[str, Any]) -> str:
     ]
     cohorts = r["cohorts"]
     lines += _table(
-        ("Cohort", "Spend share", "Traffic share", "Units", "Guarded", "Main", "Status"),
+        ("Cohort", "Spend share", "Traffic share", "Units", "Guarded", "Main", "Goal", "Status"),
         (
             (
-                c["cohort"],
+                _cohort_name(c["cohort"]),
                 _pct(c["spend_share"]),
                 _pct(c["traffic_share"]),
                 str(c["units"]),
                 "yes" if c["guarded"] else "no",
                 "yes" if c["main"] else "no",
+                "yes" if c["goal"] else "no",
                 "gated" if c["gated"] else f"reported, not gated ({c['not_gated']})",
             )
             for c in cohorts
@@ -2309,7 +2377,7 @@ def render_markdown(r: Mapping[str, Any]) -> str:
         ),
         (
             (
-                c["cohort"],
+                _cohort_name(c["cohort"]),
                 f"{d['window_start'][:10]} to {d['window_end'][:10]}",
                 _number(q["tokens"]),
                 _number(q["definitions"]),
@@ -2326,11 +2394,16 @@ def render_markdown(r: Mapping[str, Any]) -> str:
     lines += ["", "## Lever caps", ""]
     lines += _table(
         ("Cohort", NAMES["definitions"], "tool results", "history", "output", "tool time"),
-        ((c["cohort"], *(_pct(v) for v in c["lever_caps"].values())) for c in decomposed),
+        (
+            (_cohort_name(c["cohort"]), *(_pct(v) for v in c["lever_caps"].values()))
+            for c in decomposed
+        ),
     )
     lines.append("")
     for c in cohorts:
         lines += _cohort_lines(c, step["kind"])
+    if r["decision_fields"] is not None:
+        lines += _decision_fields_lines(r["decision_fields"])
     if r["deployment"] is not None:
         lines += _deployment_lines(r["deployment"])
     lines += ["## Modelled, not results", "", *([f"- {x}" for x in r["modelled"]] or ["None."]), ""]

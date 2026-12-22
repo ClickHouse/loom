@@ -20,9 +20,10 @@ import httpx
 import pytest
 
 from bench import read_surface as rs
-from bench.ablation_proofs import NO_VECTOR_LEGS, prove_lever
+from bench.ablation_proofs import NO_DECISION_FIELDS, NO_VECTOR_LEGS, prove_lever
 from bench.agent_arms import (
     ABLATIONS,
+    DECISION_PEOPLE_FIELDS,
     SNIPPET_PAGES_MAX,
     McpDispatcher,
     McpSession,
@@ -556,6 +557,83 @@ def test_whole_records_the_loop_cuts_to_its_result_cap_break_the_trial(
     assert rs.broken_reason(result) == broken
 
 
+# ---------------------------------------------------------------- decision fields
+
+QUOTE = {
+    "source_title": "Release planning",
+    "speaker": "Alex Doe",
+    "said_at": "2026-12-01T10:00:00Z",
+}
+PEOPLE = {
+    "decision_maker": "Alex Doe",
+    "decision_maker_basis": "stated",
+    "decision_maker_address": "entity:person/alex",
+    "owner": "Release team",
+    "owner_basis": "field",
+    "owner_address": "entity:team/release",
+    "due": "2026-12-20",
+    "due_basis": "stated",
+}
+DECISION = {
+    "memory_key": "decision:release-freeze",
+    "memory_type": "decision",
+    "content_excerpt": "Freeze releases during the migration.",
+    "origin": "meeting",
+    "quote": QUOTE,
+    **PEOPLE,
+}
+NOTE = {"memory_key": "note:freeze", "memory_type": "semantic", "content_excerpt": "Freeze."}
+# A catalogue card has an owner of its own: it is no decision.
+CARD = {"name": "release-notes", "kind": "source", "owner": "namespace"}
+
+
+def _decisions(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    """A search answer with a decision hit beside other hits, and a precedent read whose
+    rows are decisions with no `memory_type`, each read anew as a session parses it."""
+    if tool == "loom_op":
+        row = {k: v for k, v in DECISION.items() if k != "memory_type"}
+        answer: dict[str, Any] = {"precedents": [row], "embedding_model": "model-e"}
+    else:
+        answer = {
+            "memory": {"results": [DECISION, NOTE]},
+            "catalog": {"results": [CARD]},
+            "coverage": {"complete": True, "legs": []},
+        }
+    return cast(dict[str, Any], json.loads(json.dumps(answer)))
+
+
+PRECEDENTS: tuple[str, dict[str, Any]] = (
+    "loom_op",
+    {"op": "decision.precedents", "arguments": {"query": "release freeze"}},
+)
+
+
+def test_the_decision_fields_arm_removes_each_decision_hits_people_fields() -> None:
+    dispatcher = _dispatcher("b_decision_fields", Server(_decisions))
+    outcome = _call(dispatcher, "loom_search", {"query": "release freeze"})
+    read = json.loads(str(outcome.text))
+    assert read["memory"]["results"] == [
+        {k: v for k, v in DECISION.items() if k not in PEOPLE},
+        NOTE,
+    ]
+    # Said by stays as the quote's speaker, and the origin with it.
+    assert read["memory"]["results"][0]["quote"] == QUOTE
+    assert read["catalog"]["results"] == [CARD]
+    assert outcome.trace["fields_removed"] == len(DECISION_PEOPLE_FIELDS) == len(PEOPLE)
+    outcome = _call(dispatcher, *PRECEDENTS, call_id="toolu_2")
+    assert outcome.op == "decision.precedents" and outcome.trace["fields_removed"] == len(PEOPLE)
+    assert not PEOPLE.keys() & json.loads(str(outcome.text))["precedents"][0].keys()
+
+
+@pytest.mark.parametrize("arm", [None, *(a for a in ABLATIONS if a != "b_decision_fields")])
+def test_no_other_arm_removes_a_decision_field(arm: str | None) -> None:
+    dispatcher = _dispatcher(arm, Server(_decisions))
+    for n, (tool, args) in enumerate([("loom_search", {"query": "release freeze"}), PRECEDENTS]):
+        outcome = _call(dispatcher, tool, args, f"toolu_{n}")
+        assert "fields_removed" not in outcome.trace
+        assert str(outcome.text).count('"owner_address"') == 1
+
+
 # ---------------------------------------------------------------- the proofs
 
 COHORT = CohortPlan(
@@ -689,6 +767,7 @@ LACKS = "written by a build that does not record it"
     ("arm", "calls", "edit", "reason"),
     [
         ("b_rank", [SEARCH], lambda t, ledger: (t, {}), "no ledger row"),
+        ("b_decision_fields", [SEARCH], lambda t, ledger: (t, {}), "no ledger row"),
         (
             "b_rank",
             [SEARCH],
@@ -891,6 +970,20 @@ def test_a_guard_that_refused_over_five_percent_of_trials_is_not_interpretable(
     assert proof.proved and proof.interpretable is interpretable
     # A call the guard answered is no refused write.
     assert proof.counted_apart["writes_refused"] == 0
+
+
+def test_the_decision_fields_arm_is_proved_where_a_decision_hit_lost_its_fields() -> None:
+    trial, ledger = _run_calls("b_decision_fields", [SEARCH, PRECEDENTS], _decisions)
+    proved, failures, proof = _prove("b_decision_fields", trial, ledger)
+    assert (proved, failures, proof.interpretable, proof.notes) == (True, [], True, ())
+    assert [c.fields_removed for c in trial.calls] == [len(PEOPLE), len(PEOPLE)]
+
+
+def test_the_decision_fields_arm_with_no_field_to_remove_is_not_measured() -> None:
+    trial, ledger = _run_calls("b_decision_fields", [SEARCH])
+    lever = prove_lever("b_decision_fields", cohort=COHORT, trials=[trial], ledger=ledger)
+    assert lever.failures == () and not lever.interpretable
+    assert lever.notes == (NO_DECISION_FIELDS,)
 
 
 def test_a_trial_the_judge_failed_on_is_still_proved() -> None:

@@ -19,6 +19,7 @@ import pytest
 from bench import _gate
 from bench import goal_report as gr
 from bench import trace_decompose as td
+from bench.ablation_proofs import NO_DECISION_FIELDS
 from bench.goal_records import ClassRecall, Manifest, Row, load_manifest
 from tests.unit import _goal_report_world as gw
 
@@ -273,13 +274,29 @@ def test_a_calibration_file_it_cannot_read_is_refused_naming_the_file_once(
 # ---------------------------------------------------------------- verdict sentences
 
 
+B_C = dataclasses.replace(gw.B, tokens=0.75)
+
+
+def every_lever(**arms: gw.ArmShape) -> dict[str, gw.ArmShape]:
+    """A B that costs a quarter less than an A5 as dear as A0, with every lever's arm,
+    and `arms` beside them."""
+    return {
+        "a0": gw.A0,
+        "a5": dataclasses.replace(gw.A5, tokens=1.0),
+        "b": B_C,
+        "b_snippet": dataclasses.replace(B_C, tokens=1.0),
+        "b_rank": dataclasses.replace(B_C, calls=5),
+        "b_fanout": dataclasses.replace(B_C, time=1.0),
+        **arms,
+    }
+
+
 def sentence_world() -> gw.World:
     """Four guarded main cohorts of 309 judged questions each, the judged set a gate at
     7 points needs under judge J 0.9. cohort-a's B answers a third wrongly; cohort-b's B
     spends more tokens than A0 and is slower than A5; cohort-c's B costs a quarter less
     than an A5 as dear as A0, with every lever's arm; cohort-d's B costs about A5's and
     takes A5's time."""
-    b_c = dataclasses.replace(gw.B, tokens=0.75)
     return gw.replay_world(
         gw.Cohort("cohort-a", 309, wrong=tuple(range(0, 309, 3))),
         gw.Cohort(
@@ -287,18 +304,7 @@ def sentence_world() -> gw.World:
             309,
             shapes={**gw.SHAPES, "b": dataclasses.replace(gw.B, tokens=1.2, time=1.0)},
         ),
-        gw.Cohort(
-            "cohort-c",
-            309,
-            shapes={
-                "a0": gw.A0,
-                "a5": dataclasses.replace(gw.A5, tokens=1.0),
-                "b": b_c,
-                "b_snippet": dataclasses.replace(b_c, tokens=1.0),
-                "b_rank": dataclasses.replace(b_c, calls=5),
-                "b_fanout": dataclasses.replace(b_c, time=1.0),
-            },
-        ),
+        gw.Cohort("cohort-c", 309, shapes=every_lever()),
         gw.Cohort(
             "cohort-d",
             309,
@@ -486,11 +492,91 @@ def test_a_guarded_cohort_under_30_units_is_reported_not_gated_with_a_notice(
     r = run(tmp_path, w, capsys)
     assert r.code == 0
     assert (
-        "| cohort-b | 20.0% | 22.2% | 29 | yes | yes | reported, not gated (29 units, below 30) |"
+        "| cohort-b | 20.0% | 22.2% | 29 | yes | yes | no | reported, not gated (29 units, below 30) |"
         in r.md
     )
     assert r.cohort("cohort-b")["verdicts"] == {}
     assert r.err == "notice cohort_small [cohort-b]: 29 units, below 30: reported, not gated\n"
+
+
+DECISIONS = td.DECISION_QUESTIONS
+STRIPPED = gr.DECISION_FIELDS_ARM
+
+
+def goal_world(decision_units: int = 309, stripped_tokens: float = 0.7) -> gw.World:
+    """A general cohort carrying nine tenths of the spend beside the decision questions,
+    which the plan names a goal cohort; both ran every lever's arm and the arm without
+    the decision fields, at `stripped_tokens` of A0's tokens against B's 0.75."""
+    shapes = every_lever(**{STRIPPED: dataclasses.replace(B_C, tokens=stripped_tokens)})
+    w = gw.replay_world(
+        gw.Cohort("cohort-a", 309, shapes=shapes), gw.Cohort(DECISIONS, decision_units, shapes)
+    )
+    w.section("cohort-a")["spend_share"] = 0.9
+    w.section(DECISIONS)["spend_share"] = 0.1
+    w.plan["goal_cohorts"] = [DECISIONS]
+    return w
+
+
+def test_a_goal_cohort_outside_the_main_cohorts_takes_its_cost_and_time_verdicts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    r = run(tmp_path, goal_world(), capsys)
+    assert (r.code, r.err) == (0, "")
+    c = r.cohort(DECISIONS)
+    assert (c["main"], c["goal"], c["gated"]) == (False, True, True)
+    assert {"cost", "time"} <= c["verdicts"].keys()
+    assert "| decision questions | 10.0% | 50.0% | 309 | yes | no | yes | gated |" in r.md
+    assert "\n## decision questions\n\nStatus: gated; guarded.\n" in r.md
+
+    w = goal_world()
+    w.plan["goal_cohorts"] = []
+    c = cohort_of(gr.compute(manifest_of(tmp_path, w)), DECISIONS)
+    assert (c["goal"], c["not_gated"], c["verdicts"]) == (False, "outside the main cohorts", {})
+
+
+def test_a_goal_cohort_under_30_units_is_reported_not_gated_with_a_notice(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    r = run(tmp_path, goal_world(decision_units=20), capsys)
+    assert r.code == 0
+    c = r.cohort(DECISIONS)
+    assert (c["gated"], c["not_gated"], c["verdicts"]) == (False, "20 units, below 30", {})
+    assert r.err == f"notice cohort_small [{DECISIONS}]: 20 units, below 30: reported, not gated\n"
+
+
+@pytest.mark.parametrize(("stripped_tokens", "raises"), [(0.7, True), (0.8, False)])
+def test_decision_fields_raise_tokens_unless_the_upper_bound_of_b_over_the_arm_is_below_1(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], stripped_tokens: float, raises: bool
+) -> None:
+    r = run(tmp_path, goal_world(stripped_tokens=stripped_tokens), capsys)
+    cell = r.report["decision_fields"]
+    # The general cohort leaves the goal cohort out.
+    assert cell["cohorts"] == ["cohort-a"] and cell["n"] == 309
+    assert cell["raises_tokens"] is raises and (cell["ub"] >= 1) is raises
+    line = f"B vs {STRIPPED}, tokens per question on the general cohort (cohort-a): "
+    assert "\n## Decision fields on hits\n" in r.md and line in r.md
+    sentence = "Decision fields on hits raise tokens per question on the general cohort."
+    assert (sentence in r.md) is raises
+
+    w = goal_world(stripped_tokens=stripped_tokens)
+    w.plan["goal_cohorts"] = []
+    pooled = gr.compute(manifest_of(tmp_path, w))["decision_fields"]
+    assert pooled["cohorts"] == ["cohort-a", DECISIONS] and pooled["n"] == 2 * 309
+
+
+def test_decision_fields_no_hit_carried_are_not_measured(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    w = goal_world()
+    w.set_proof("cohort-a", STRIPPED, interpretable=False, notes=(NO_DECISION_FIELDS,))
+    r = run(tmp_path, w, capsys)
+    assert r.cohort("cohort-a")["attribution"][STRIPPED] == {"no_score": NO_DECISION_FIELDS}
+    assert r.report["decision_fields"] == {
+        "not_measured": f"no cohort outside the goal cohorts where B and {STRIPPED} scored"
+    }
+    assert f"no score: {NO_DECISION_FIELDS}" in r.md
+    assert "on hits raise" not in r.md
+    assert gr.compute(manifest_of(tmp_path, gw.world()))["decision_fields"] is None
 
 
 # ---------------------------------------------------------------- lint

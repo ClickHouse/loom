@@ -17,7 +17,9 @@ add, which the hook runner gets by running the hooks themselves.
 An ablation arm is a Loom arm with one lever of the read surface off (`ABLATIONS`): its
 `McpDispatcher` sets the arm's switch on every call it forwards (`apply_switch`), the
 fan-out arm's refuses a call that would fan out on the server and offers a listing
-without it (`fanout_off_listing`), and the snippet arm's reads each document hit whole.
+without it (`fanout_off_listing`), the snippet arm's reads each document hit whole, and
+the decision-fields arm's removes each decision hit's people fields
+(`strip_decision_people`).
 
 A replayed arm calls a cohort's own per-system tools, and `RecordedDispatcher` answers
 them from recordings taken at one snapshot: a request the recordings lack fails.
@@ -38,7 +40,7 @@ import signal
 import time
 import unicodedata
 from collections import Counter
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -672,12 +674,14 @@ async def fetch_listing(session: McpSession) -> Listing:
 class Ablation:
     """A Loom arm with one lever of the read surface off: the switch its dispatcher sets
     on every call it forwards, field by value, whether it refuses a call that fans out on
-    the server, and whether it replaces each document hit's snippet by the whole record.
+    the server, whether it replaces each document hit's snippet by the whole record, and
+    whether it removes each decision hit's people fields before the model reads the reply.
     A reply whose `ignored_args` names a switched field fails the arm's proof."""
 
     switch: Mapping[str, Any]
     fanout_guard: bool = False
     whole_records: bool = False
+    strip_decision_people: bool = False
 
 
 # The answer fields the evidence arm asks for, beside those every read always returns.
@@ -688,6 +692,7 @@ ABLATIONS: Final[Mapping[str, Ablation]] = {
     "b_evidence": Ablation({"fields": MINIMAL_FIELDS}),
     "b_snippet": Ablation({}, whole_records=True),
     "b_fanout": Ablation({}, fanout_guard=True),
+    "b_decision_fields": Ablation({}, strip_decision_people=True),
 }
 # The names `fields` takes on each op that keeps answer fields: a search's hit fields and
 # a document read's answer fields. A `live.query` call's `fields` names its operation's
@@ -824,6 +829,52 @@ def fanout_off_listing(descriptors: Sequence[Mapping[str, Any]]) -> list[dict[st
     return tools
 
 
+# A decision's people fields as a hit serves them: who made it, who owns it and when it is
+# due, each with how it is known and the person's address. Who said it is the speaker of
+# the hit's quote, which stays.
+DECISION_PEOPLE_FIELDS: Final = (
+    "decision_maker",
+    "decision_maker_basis",
+    "decision_maker_address",
+    "owner",
+    "owner_basis",
+    "owner_address",
+    "due",
+    "due_basis",
+)
+# The reply list of a decision read whose every row is a decision, by op.
+DECISION_ROWS: Final[Mapping[str, str]] = {"decision.precedents": "precedents"}
+
+
+def strip_decision_people(op_name: str, structured: Mapping[str, Any]) -> int:
+    """Removes every `DECISION_PEOPLE_FIELDS` name from each decision hit of a reply, in
+    place, and returns how many it removed. A decision hit is an object at any depth
+    whose `memory_type` is `decision`, or a row of a decision read's list
+    (`DECISION_ROWS`); any other object, a hit's quote and origin included, stays."""
+    hits = [o for o in _objects(structured) if o.get("memory_type") == "decision"]
+    rows = structured.get(DECISION_ROWS[op_name]) if op_name in DECISION_ROWS else None
+    if isinstance(rows, list):
+        hits += [r for r in rows if isinstance(r, dict)]
+    removed = 0
+    for hit in hits:
+        for name in DECISION_PEOPLE_FIELDS:
+            if name in hit:
+                del hit[name]
+                removed += 1
+    return removed
+
+
+def _objects(value: Any) -> Iterator[dict[str, Any]]:
+    """Every object a JSON value holds, itself first."""
+    if isinstance(value, dict):
+        yield value
+        for inner in value.values():
+            yield from _objects(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            yield from _objects(inner)
+
+
 # not a setting: a bench guard
 SNIPPET_HITS_MAX: Final = 50  # the document hits one call's whole records are read for
 # not a setting: a bench guard
@@ -913,7 +964,8 @@ class McpDispatcher:
     `<tool_use id>.x<k>.p<n>`, `k` the record's number: the trace lists each page
     (`sub_calls`) and each record with the hits it served (`expanded`), and a read that
     crosses a bound or fails names why in `expansion_broken`, leaving the answer as
-    served."""
+    served. With `strip_decision_people`, each decision hit of a reply loses its people
+    fields before the model reads it, and the trace counts them (`fields_removed`)."""
 
     def __init__(
         self,
@@ -934,10 +986,15 @@ class McpDispatcher:
         outcome, structured = await self._send(
             name.removeprefix(claude_code()["tool_prefix"]), args, call_id
         )
-        expand = self.ablation is not None and self.ablation.whole_records
-        if not expand or outcome.is_error or not isinstance(structured, dict):
+        ablation = self.ablation
+        if ablation is None or outcome.is_error or not isinstance(structured, dict):
             return outcome
-        section = document_section(outcome.op, structured)
+        if ablation.strip_decision_people and (
+            removed := strip_decision_people(outcome.op, structured)
+        ):
+            outcome.trace["fields_removed"] = removed
+            outcome.text = as_claude_code_json(structured)
+        section = document_section(outcome.op, structured) if ablation.whole_records else None
         if section is None:
             return outcome
         hits = document_hits(section)

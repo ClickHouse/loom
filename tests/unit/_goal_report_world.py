@@ -261,6 +261,7 @@ def plan(cohorts: dict[str, dict[str, Any]], arms: Sequence[str]) -> dict[str, A
         "system_prompt_sha256": sha("system"),
         "arms": list(arms),
         "arm_tags": {},
+        "goal_cohorts": [],
         "trials": TRIALS,
         "hold_out_share": 0.2,
         "gate": {"margin_pp": 7.0, "judge_j": 0.9, "repeats": TRIALS, "time_sd_log_ratio": 0.1},

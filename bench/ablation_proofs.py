@@ -7,7 +7,10 @@ lever's own failures: a row of another op than its call, a reply whose `ignored_
 names a switched field, a failed row whose refusal named a field the runner set, and the
 arm's predicate over each successful row's `args`. A row of an op the switch reaches that
 lacks the key the predicate reads fails, naming the key: a build that does not record it
-cannot prove the arm. Pure: it reads the records it is given.
+cannot prove the arm. The decision-fields arm sets no switch and the server sees no
+change: its predicate reads the fields the runner removed from each reply
+(`CallTrace.fields_removed`), and with none removed its numbers are not measured. Pure: it
+reads the records it is given.
 """
 
 from __future__ import annotations
@@ -36,13 +39,15 @@ SEARCH_OPS: Final = frozenset({"search.query", "knowledge.search"})
 # notes, the fifth field the reason the leg was skipped, `-` for a leg that ran.
 VECTOR_LEGS: Final = "out_vector_legs"
 NO_VECTOR_LEGS: Final = "vector legs not recorded by this build"
+NO_DECISION_FIELDS: Final = "not measured: no decision hit carried the fields"
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class Lever:
     """What an ablation arm's proof adds to B's: its failures, as `Proof.failures` words
     them, the share of trials the fan-out guard refused (None for another arm), whether
-    the arm's numbers can be read, and notes on what the ledger did not record."""
+    the arm's numbers can be read, and notes on what the ledger or the replies did not
+    show."""
 
     failures: tuple[str, ...]
     guard_refused_share: float | None
@@ -104,11 +109,16 @@ def prove_lever(
     share = None
     if ablation.fanout_guard and trials:
         share = sum(any(c.guard_refused for c in t.calls) for t in trials) / len(trials)
+    # The arm differs from B only where a reply's decision hit carried a people field.
+    measured = not ablation.strip_decision_people or any(
+        c.forwarded and c.fields_removed for t in checked for c in t.calls
+    )
+    notes = (NO_VECTOR_LEGS,) if arm == "b_rank" and not vectors else ()
     return Lever(
         failures=tuple(failures),
         guard_refused_share=share,
-        interpretable=share is None or share <= RULES.guard_refused_max,
-        notes=(NO_VECTOR_LEGS,) if arm == "b_rank" and not vectors else (),
+        interpretable=measured and (share is None or share <= RULES.guard_refused_max),
+        notes=notes if measured else (*notes, NO_DECISION_FIELDS),
     )
 
 

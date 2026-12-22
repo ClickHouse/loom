@@ -150,11 +150,24 @@ prints `errors(excluded)`). `quality.py` aborts on any HTTP failure.
 
 `trace_decompose.py` measures what an agent spends to find what it reads, from the
 OpenTelemetry GenAI spans the agent exports, with no server and no credential. A cohort
-file assigns each question to a cohort by a span attribute, and every measure is reported
-per cohort ([guide](../guides/measure-agent-read-cost.md)). A generation call is a span
-whose operation is `chat`, `text_completion` or `generate_content`, or one that names no
+file assigns each question to a cohort by a span attribute, a pattern over the question's
+first user message, or both, and every measure is reported per cohort
+([guide](../guides/measure-agent-read-cost.md)). A generation call is a span whose
+operation is `chat`, `text_completion` or `generate_content`, or one that names no
 operation and carries usage. An `embeddings` or `invoke_agent` span carries usage too,
 and counting it would add a call, or the run's whole usage, a second time.
+
+**Decision questions.** A rule's `question_pattern` is matched, ignoring case, against the
+first user message of the question's first generation call: its `gen_ai.input.messages`,
+else its `gen_ai.user.message` events, or the span attribute the rule's `text_attribute`
+names. The text is read while the span is parsed, and only whether each rule matched is
+kept. A question whose first generation call has no user message never matches a pattern.
+The shipped pattern (`DECISION_QUESTION_PATTERN` in `bench/trace_decompose.py`) finds
+questions about what was decided, who owns or decided something, and when or how it
+changed; `bench/fixtures/spans/cohorts_decisions.json` puts them in the
+`decision_questions` cohort, ahead of the general cohort. The measured-goal report prints
+that cohort as "decision questions", and a plan that names it a goal cohort gets its cost
+and time verdicts.
 
 **Tokens per question.** Each generation call's input splits, in prompt order, into tool
 definitions, the system prompt, the history messages and the tool results; whatever input
@@ -666,21 +679,22 @@ Loom (endpoint query, headers and tool-name prefix), the Loom listing its client
 the listing it mounts at cutover, its per-system tools with their kinds (read, write or
 lookup), and the recordings that serve them. The arms:
 
-| Arm          | Tools                                                                                                                                                                              |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `a0`         | The per-system tools as deployed, served from recordings                                                                                                                           |
-| `a5`         | `a0` with the client's techniques: tool search over at most 5 main tools, a parallel-call instruction and a programmatic reduce path, each recorded or named omitted with a reason |
-| `b`          | The cohort's recorded Loom listing plus the per-system write and lookup tools it keeps (its residual tools), with the same techniques as `a5`                                      |
-| `aa`         | `b` again on 20% of the items, to measure the noise band                                                                                                                           |
-| `b_rank`     | `b` with every search and ask ranked lexically (`search_mode: lexical`)                                                                                                            |
-| `b_table`    | `b` with every search and live query answered as a table (`format: table`)                                                                                                         |
-| `b_evidence` | `b` with each read keeping only the title and content of its answers (`fields`)                                                                                                    |
-| `b_snippet`  | `b` with each document hit's snippet replaced by the whole record                                                                                                                  |
-| `b_fanout`   | `b` without server-side fan-out: no `live` or `live_deadline_ms` on `loom_search`, one call per `loom_query`, and a guard that refuses `live`, `live_sources` and a second call    |
+| Arm                 | Tools                                                                                                                                                                                                                         |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `a0`                | The per-system tools as deployed, served from recordings                                                                                                                                                                      |
+| `a5`                | `a0` with the client's techniques: tool search over at most 5 main tools, a parallel-call instruction and a programmatic reduce path, each recorded or named omitted with a reason                                            |
+| `b`                 | The cohort's recorded Loom listing plus the per-system write and lookup tools it keeps (its residual tools), with the same techniques as `a5`                                                                                 |
+| `aa`                | `b` again on 20% of the items, to measure the noise band                                                                                                                                                                      |
+| `b_rank`            | `b` with every search and ask ranked lexically (`search_mode: lexical`)                                                                                                                                                       |
+| `b_table`           | `b` with every search and live query answered as a table (`format: table`)                                                                                                                                                    |
+| `b_evidence`        | `b` with each read keeping only the title and content of its answers (`fields`)                                                                                                                                               |
+| `b_snippet`         | `b` with each document hit's snippet replaced by the whole record                                                                                                                                                             |
+| `b_fanout`          | `b` without server-side fan-out: no `live` or `live_deadline_ms` on `loom_search`, one call per `loom_query`, and a guard that refuses `live`, `live_sources` and a second call                                               |
+| `b_decision_fields` | `b` with each decision hit's people fields removed before the model reads the reply: who made it, who owns it and when it is due, each with its basis and address. The hit's quote, its speaker included, and its origin stay |
 
 Every arm reads one system prompt, then its tool-surface text: the cohort's description
 of its per-system tools for `a0` and `a5`, the listing's instructions for `b`, `aa` and
-the ablation arms (the five `b_` arms). Every arm but `a0` adds the parallel-call
+the ablation arms (the six `b_` arms). Every arm but `a0` adds the parallel-call
 instruction where the cohort records one. An ablation arm offers `b`'s tools, but for
 `b_fanout`'s listing, so the model never sees a switch.
 
@@ -717,7 +731,8 @@ A/A sample, the arms and trials, the margin, the judge (the `longmemeval` judge 
 cutover and per-system listings, the residual tools, arm B's tools and which of them are
 offered before a tool search, the surface text, the recordings file, the A5 record, the
 hash of each arm's system prompt, the hashes of `b_fanout`'s listing and tools, and the
-number of planned items. The instruction is pinned by its hash and length, not its text.
+number of planned items, and its goal cohorts (`--goal-cohorts`), each a cohort of the
+cohort file. The instruction is pinned by its hash and length, not its text.
 
 **Refusals.** `plan` writes no plan, and `check` lets no run start, while any of these
 holds. Every line prints together, and the exit code is 2.
@@ -735,6 +750,7 @@ holds. Every line prints together, and the exit code is 2.
 - A judge J below 0.6.
 - `b_fanout` planned on a cohort whose recorded listing has no `live` on `loom_search` or
   no `calls` on `loom_query`.
+- A goal cohort the cohort file lacks.
 - At `check` only: a plan flag given with another value than the plan's; any entry that
   comes out otherwise when the plan is composed again from its own arguments at this
   checkout and on these inputs (a hand edit, or a changed prompt, price, item, listing,
@@ -816,13 +832,14 @@ when:
 - the arm's rule fails on a successful row;
 - no Loom call of the arm reached the server, as when every trial is a broken run.
 
-| Arm          | Every row shows                                                                                                                                                                                                                                    |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `b_rank`     | `search_mode` `lexical` on each call of an op that takes it. Where the build records vector legs (`out_vector_legs`), each one is skipped and every row that read documents records them; where no row does, the proof notes it                    |
-| `b_table`    | `format` `table` on each search, and `out_format` `table` on each live query, or empty when no call returned rows                                                                                                                                  |
-| `b_evidence` | `fields` holding the names the runner sent for the op                                                                                                                                                                                              |
-| `b_snippet`  | For each record read whole: one runner call and one row per page, page spans that run on from 0 without a gap (`out_char_start`, `out_char_end`), a last page that is `out_complete` at the record's `out_body_total`, and as many characters read |
-| `b_fanout`   | No live leg in a search's `out_coverage_legs` other than a skipped one and no list the ledger cut (`+N`), no `live_sources` on a document search, at most one call per live query (`out_calls`), and each trial's listing hash the plan's          |
+| Arm                 | Every row shows                                                                                                                                                                                                                                                             |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `b_rank`            | `search_mode` `lexical` on each call of an op that takes it. Where the build records vector legs (`out_vector_legs`), each one is skipped and every row that read documents records them; where no row does, the proof notes it                                             |
+| `b_table`           | `format` `table` on each search, and `out_format` `table` on each live query, or empty when no call returned rows                                                                                                                                                           |
+| `b_evidence`        | `fields` holding the names the runner sent for the op                                                                                                                                                                                                                       |
+| `b_snippet`         | For each record read whole: one runner call and one row per page, page spans that run on from 0 without a gap (`out_char_start`, `out_char_end`), a last page that is `out_complete` at the record's `out_body_total`, and as many characters read                          |
+| `b_fanout`          | No live leg in a search's `out_coverage_legs` other than a skipped one and no list the ledger cut (`+N`), no `live_sources` on a document search, at most one call per live query (`out_calls`), and each trial's listing hash the plan's                                   |
+| `b_decision_fields` | Nothing beyond `b`'s checks: the server sees no change. The arm's numbers are read only when a forwarded call removed a field (`fields_removed` on its trace); with none, the proof notes `not measured: no decision hit carried the fields` and the report prints no score |
 
 `b_fanout`'s guard answers a search that sets `live`, a document search that names
 `live_sources`, or a live query of more than one call, with a refusal that names the
@@ -874,8 +891,10 @@ and the p50 and p95 of each time. It prints no B column, no verdict and no sente
 
 **Cohorts.** The plan says whether a cohort is guarded (a cohort the cutover guard
 holds) or an answer app. The main cohorts are the fewest that carry 80% of the
-decomposition's spend, and there are none while a cohort's spend is unknown. A main
-cohort with fewer than 30 units is reported and not gated.
+decomposition's spend, and there are none while a cohort's spend is unknown. A goal
+cohort the plan names is gated whatever its spend share, such as the decision questions,
+which carry little spend. A main or goal cohort with fewer than 30 units is reported and
+not gated.
 
 **Statistics.** Each measure compares B with A0 and with A5 over the questions both arms
 answered, with a 95% interval from a bootstrap over the items' clusters. A question
@@ -926,9 +945,16 @@ weighted as
 `tool_results · compaction + (output + history) · turn_cut + index_tool_time · critical_cut`.
 It is not measured unless all three arms ran, proved and are interpretable.
 
-**Verdict sentences.** Each gated guarded main cohort gets the first cost sentence that
-applies and one time sentence; upper bounds decide, and a point estimate decides nothing.
-An answer app gets the answer-quality verdict against A0 and no sentence.
+**Decision fields on hits.** When the plan runs `b_decision_fields`, the report compares
+B with it on tokens per question over the general cohort: the plan's cohorts outside its
+goal cohorts where both arms proved and are interpretable, pooled. By the cutover guard's
+rule, the fields raise tokens unless the upper bound of B over the arm is below 1, and
+then the report prints "Decision fields on hits raise tokens per question on the general
+cohort."
+
+**Verdict sentences.** Each gated guarded main or goal cohort gets the first cost sentence
+that applies and one time sentence; upper bounds decide, and a point estimate decides
+nothing. An answer app gets the answer-quality verdict against A0 and no sentence.
 
 | Cost | Sentence                                                                                                                                                                                                                                                 |
 | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -989,11 +1015,11 @@ as well, so a hand edit is named by the rule it breaks.
 | `cutover_without_exception`  | A recorded cutover of a cohort whose guard failed, without an owner exception that carries figures.                                               |
 | `decomposition_stale`        | A verdict on a decomposition window that ended more than 14 days before the step.                                                                 |
 | `no_held_back`               | After a cutover, a gated guarded cohort that can split its traffic without a held-back window, or with an arm of no unit.                         |
-| `window_change`              | A main cohort's window holding more than one model or prompt version, or recording none.                                                          |
+| `window_change`              | A main or goal cohort's window holding more than one model or prompt version, or recording none.                                                  |
 | `baseline_missing`           | Cost sentence 3 or 4 without a stored baseline report dated before the step.                                                                      |
 | `addressable_exceeded`       | Cost sentence 3 with a tokens-per-question cut beyond the addressable share, or with the share not measured.                                      |
 | `proof_failed`               | A score printed for an arm whose proof failed.                                                                                                    |
-| `cohort_small`               | Notice: a guarded main cohort, or a held-back arm, under 30 units, reported and not gated.                                                        |
+| `cohort_small`               | Notice: a guarded main or goal cohort, or a held-back arm, under 30 units, reported and not gated.                                                |
 
 **Triggers.** Each reads met, not met or not measurable, with its figure:
 
