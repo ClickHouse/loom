@@ -1,4 +1,5 @@
-"""A toolset value as the server's MCP listing names it (`server/operations/toolsets.py`)."""
+"""A toolset value as the server's MCP listing names it (`server/operations/toolsets.py`),
+held with the TypeScript SDK's copy to `sdk/testdata/toolset_vectors.json`."""
 
 from __future__ import annotations
 

@@ -14687,10 +14687,15 @@ in ClickHouse as before.
      `loom_op` routes writes and a tool called by name is served by the token's role. N
      refuses all three on `context`. The read-only routing holds once every replica runs
      N: an operator who relies on it finishes the upgrade before handing out `context`
-     connections. A `LOOM_MCP_TOOLSET=context` default is set after the upgrade too,
-     since N-1 reads it as unknown and lists `core`. Nothing is written, so a rollback
-     leaves nothing behind. `tests/unit/test_mcp_context_toolset.py` checks N's side;
-     the mixed-version gate does not check this rule.
+     connections. The setups that N's token dialog and `loom token create --toolset`
+     hand out to anyone whose request N serves are not the operator's to hold back: one
+     made during the upgrade lists write tools on each request N-1 serves, where its
+     writes stay within the token's grants as on any URL, and lists the read tools alone
+     once every replica runs N, with the same URL. A `LOOM_MCP_TOOLSET=context` default
+     is set after the upgrade too, since N-1 reads it as unknown and lists `core`.
+     Nothing is written, so a rollback leaves nothing behind.
+     `tests/unit/test_mcp_context_toolset.py` checks N's side; the mixed-version gate
+     does not check this rule.
 
 652. **A document read from its source now** (no migration; wire change). N's
      `knowledge.get` takes `fresh`, and each document it serves then answers `fresh` or

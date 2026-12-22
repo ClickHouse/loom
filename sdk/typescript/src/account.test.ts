@@ -1,20 +1,18 @@
 import { describe, expect, it } from "vitest";
-import {
-  type AccountClient,
-  type CreateTokenOptions,
-  type GrantRole,
-  TOKEN_NOT_APPLIED,
-  type TokenClientSetup,
-  type TokenCreated,
-  type TokenNamespace,
-  type TokenRevoked,
-  type TokenRow,
+import type {
+  AccountClient,
+  CreateTokenOptions,
+  GrantRole,
+  TokenClientSetup,
+  TokenCreated,
+  TokenNamespace,
+  TokenRevoked,
+  TokenRow,
 } from "./account.js";
 import { Agent } from "./agent.js";
 import { LoomClient } from "./client.js";
 import { NotAppliedError, PreconditionFailed } from "./errors.js";
 import type { TokenProvider } from "./machine.js";
-import { canonicalToolset } from "./toolsets.js";
 import { Transport, type TransportOptions } from "./transport.js";
 
 interface Sent {
@@ -122,26 +120,25 @@ describe("AccountClient", () => {
     expect(sent[1].body).toEqual({ namespaces: ["app"], ttl_days: 90 });
   });
 
-  it("an answer without the toolset echo throws NotAppliedError holding the minted token", async () => {
-    const { loom, sent } = client(() => json({ token: "jwt", name: "reader", mcp_url: "http://x/mcp" }));
+  it.each([
+    ["absent", { token: "jwt", name: "reader", mcp_url: "http://x/mcp" }],
+    ["null", { token: "jwt", toolset: null }],
+  ])("an answer whose toolset echo is %s throws NotAppliedError holding the minted token", async (_, answer) => {
+    const { loom, sent } = client(() => json(answer));
     const err = await loom.account.createToken(["docs"], { toolset: "context" }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(NotAppliedError);
     const e = err as NotAppliedError;
     // The literal tests/unit/test_sdk_cli.py asserts too.
-    expect(TOKEN_NOT_APPLIED).toBe(
-      "token create: this server does not support toolset; it stored the write without it",
-    );
-    expect(e.message).toBe(TOKEN_NOT_APPLIED);
+    expect(e.message).toBe("token create: this server does not support toolset; it stored the write without it");
     expect([e.fields, e.stored, e.retryable]).toEqual([["toolset"], true, false]);
-    expect(e.answer?.token).toBe("jwt");
+    expect(e.answer).toEqual(answer);
     expect(sent).toHaveLength(1);
   });
 
-  it("names a toolset as the server does", () => {
-    expect(canonicalToolset("Coding Context")).toBe("coding+context");
-    expect(canonicalToolset("core+context,core")).toBe("core+context");
-    expect(canonicalToolset("coding  +context")).toBe("coding+context");
-    expect(canonicalToolset("")).toBe("");
+  it("takes any toolset the answer names, since the server judges the name", async () => {
+    const { loom } = client(() => json({ token: "jwt", toolset: "context+coding" }));
+    const out = await loom.account.createToken(["docs"], { toolset: "coding+context" });
+    expect(out.toolset).toBe("context+coding");
   });
 
   it("lists through a GET with the bearer and no body", async () => {

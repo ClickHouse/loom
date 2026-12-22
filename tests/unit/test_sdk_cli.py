@@ -827,32 +827,46 @@ def test_a_mint_that_drops_the_toolset_prints_the_token_then_says_so(wire, capsy
     assert "try again" not in err
 
 
-def test_create_token_raises_not_applied_with_the_minted_answer(wire) -> None:
-    """Fails when an answer without the toolset echo returns as if applied, or when the
-    error loses the token, which no later call shows again."""
-    from loom.account import TOKEN_NOT_APPLIED
+@pytest.mark.parametrize("body", [{"token": "jwt", "toolset": None}, {"token": "jwt"}])
+def test_create_token_raises_not_applied_with_the_minted_answer(wire, body: dict[str, Any]) -> None:
+    """Fails when an answer whose toolset echo is null or absent returns as if applied, or
+    when the error loses the token, which no later call shows again."""
     from loom.errors import NotAppliedError
 
-    wire.body = {"token": "jwt", "toolset": None}
+    wire.body = body
 
     async def go() -> NotAppliedError:
         agent = Agent("acme", "support", "t", base_url="http://loom.test", api_key="k")
         try:
             with pytest.raises(NotAppliedError) as e:
                 await agent.account.create_token(["docs"], toolset="context", personal=True)
-            # The literal sdk/typescript/src/account.test.ts asserts too.
-            assert TOKEN_NOT_APPLIED == (
-                "token create: this server does not support toolset; it stored the write without it"
-            )
             return e.value
         finally:
             await agent.close()
 
     err = asyncio.run(go())
-    assert str(err) == TOKEN_NOT_APPLIED
-    assert (err.fields, err.stored, err.answer) == (("toolset",), True, wire.body)
+    # The literal sdk/typescript/src/account.test.ts asserts too.
+    assert str(err) == (
+        "token create: this server does not support toolset; it stored the write without it"
+    )
+    assert (err.fields, err.stored, err.answer) == (("toolset",), True, body)
     assert not err.retryable
     assert wire.seen[0][1] == "/v1/me/personal_tokens.create"
+
+
+def test_create_token_takes_any_toolset_the_answer_names(wire) -> None:
+    """Fails when an answer that names the listing in a spelling of its own raises: the
+    server judges the name, and an echo shows that it applied it."""
+    wire.body = {"token": "jwt", "toolset": "context+coding"}
+
+    async def go() -> dict[str, Any]:
+        agent = Agent("acme", "support", "t", base_url="http://loom.test", api_key="k")
+        try:
+            return await agent.account.create_token(["docs"], toolset="coding+context")
+        finally:
+            await agent.close()
+
+    assert asyncio.run(go()) == wire.body
 
 
 def test_token_create_personal_refused_for_its_sign_in_names_loom_login(wire, capsys) -> None:
@@ -883,19 +897,6 @@ def test_a_toolset_flag_blank_or_too_long_exits_2_and_sends_nothing(
         cli.main(["token", "create", "--toolset", toolset])
     assert e.value.code == 2 and wire.seen == []
     assert "toolset name of 1 to 64 characters" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize(
-    "value", ["context", "Coding Context", "core+context,core", "coding  +context", "nope", ""]
-)
-def test_the_sdk_names_a_toolset_as_the_server_does(value: str) -> None:
-    from loom._toolsets import TOOLSET_MAX_CHARS, canonical_toolset
-
-    from server.identity.app.me_service_accounts import TOOLSET_MAX_CHARS as SERVER_MAX
-    from server.operations import toolsets
-
-    assert canonical_toolset(value) == toolsets.canonical_toolset(value)
-    assert TOOLSET_MAX_CHARS == SERVER_MAX
 
 
 def _sent(wire: _Wire, *argv: str) -> Any:

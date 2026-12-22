@@ -9,13 +9,8 @@
  *     // ci.token is shown once; loom.account.revokeToken("ci") ends it
  */
 
-import { NotAppliedError } from "./errors.js";
-import { canonicalToolset } from "./toolsets.js";
+import { notAppliedError } from "./not-applied.js";
 import type { CallOptions, Transport } from "./transport.js";
-
-/** A server a release behind mints the token and leaves `toolset` out of its answer. The
- *  token stands, so the words are those of a write stored without a field. */
-export const TOKEN_NOT_APPLIED = "token create: this server does not support toolset; it stored the write without it";
 
 /** The role a token is granted on a namespace. */
 export type GrantRole = "viewer" | "writer" | "admin";
@@ -148,8 +143,10 @@ export class AccountClient {
     if (options.toolset !== undefined) body.toolset = options.toolset;
     const route = options.personal ? "me/personal_tokens.create" : "me/service_accounts.create";
     const answer = await this.transport.post<TokenCreated>(route, body, opts);
-    if (options.toolset !== undefined && answer.toolset !== canonicalToolset(options.toolset)) {
-      throw new NotAppliedError(TOKEN_NOT_APPLIED, ["toolset"], true, { answer: { ...answer } });
+    // A server a release behind mints the token and leaves `toolset` out: the token stands,
+    // and the error hands it back.
+    if (options.toolset !== undefined && answer.toolset == null) {
+      throw notAppliedError("token create", ["toolset"], true, { answer: { ...answer } });
     }
     return answer;
   }

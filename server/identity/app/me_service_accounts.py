@@ -42,7 +42,7 @@ from server.identity.app.restricted_access import note_restricted_grants
 from server.identity.app.token_clients import client_configs
 from server.identity.app.token_saves_to import asked_saves_to, saves_to_target
 from server.operations.base import GRANT_ROLES, Role, grant_rank
-from server.operations.toolsets import canonical_toolset, is_toolset
+from server.operations.toolsets import TOOLSET_MAX_CHARS, canonical_toolset, is_toolset
 from server.settings import settings
 
 router = APIRouter()
@@ -130,10 +130,6 @@ def _requested_roles(payload: dict[str, object]) -> dict[str, str | None]:
 
 def _invalid(message: str) -> HTTPException:
     return HTTPException(status_code=422, detail={"code": "VALIDATION_FAILED", "message": message})
-
-
-# The longest `toolset` a mint takes: a union of every curated roster is shorter.
-TOOLSET_MAX_CHARS = 64
 
 
 def _asked_toolset(raw: object) -> str:

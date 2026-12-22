@@ -11,19 +11,12 @@ me = await agent.account.create_token(["app"], toolset="coding+context", persona
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from loom._toolsets import canonical_toolset
-from loom.errors import NotAppliedError
+from loom._not_applied import not_applied_error
 
 if TYPE_CHECKING:
     from loom.agent import Agent
-
-# A server a release behind mints the token and leaves `toolset` out of its answer. The
-# token stands, so the words are those of a write stored without a field.
-TOKEN_NOT_APPLIED: Final = (
-    "token create: this server does not support toolset; it stored the write without it"
-)
 
 
 class AccountClient:
@@ -83,8 +76,10 @@ class AccountClient:
             body["toolset"] = toolset
         route = "/v1/me/personal_tokens.create" if personal else "/v1/me/service_accounts.create"
         answer = await self._post(route, body)
-        if toolset is not None and answer.get("toolset") != canonical_toolset(toolset):
-            raise NotAppliedError(TOKEN_NOT_APPLIED, ("toolset",), stored=True, answer=answer)
+        # A server a release behind mints the token and leaves `toolset` out: the token
+        # stands, and the error hands it back.
+        if toolset is not None and answer.get("toolset") is None:
+            raise not_applied_error("token create", ("toolset",), stored=True, answer=answer)
         return answer
 
     async def revoke_token(self, name: str) -> dict[str, Any]:
