@@ -27,9 +27,7 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   boost on every run. A concept with `sources:` is the exception: it is written on every
   run, because the reads the import makes do not return the source it links to. So is a
   concept the target merges into another key's row: each run sends it again and reinforces
-  that row, and the last line counts it as merged. A concept whose text was deleted at
-  the target is sent again on every run too: the target refuses it, nothing is written,
-  and the last line counts it as refused by a previous deletion.
+  that row, and the last line counts it as merged.
 - **One `memory.set` per new or changed concept**, through the conflict, blacklist and
   audit checks of any other write, with the token as its actor. A row the source marked
   `derived` or `external` keeps that class; every other row is stored as `imported`,
@@ -55,27 +53,21 @@ A concept refused because a
 key is one of the failed, and the line adds the count:
 `2 failed (2 refused by a required suite)`. Each prints the suite and the content hash to
 record passing results under; the next sync then writes it.
-The public Loom refuses a text that was deleted there, whoever deleted it: a writer's
-`memory.delete`, `memory.delete_version` or `memory.clear`, an erasure, or this job's own
-prune of a copy whose key left the bundle. The refusal is permanent and does not say who
-deleted the text: the [audit rows](../features/observability/audit.md) of those
-operations name the caller. A concept with such a text is not written again, and that
-includes one a prune removed that returns to the private namespace with the same text,
-and one whose key changes there while its text does not: the run prunes the copy under
-the old key, and its write under the new key is refused.
-Each run prints `skipped` with its file and the line counts it apart from the failed,
-`0 failed, 1 refused by a previous deletion`, until the row leaves the private
-namespace or its text changes there.
+A concept whose text was deleted at the public Loom is not written and is not one of the
+failed: the run prints `skipped <path>: refused by a previous deletion`, the line counts
+it apart, `0 failed, 1 refused by a previous deletion`, and with nothing else wrong the
+run exits 0. A prune leads to it too, for a concept that returns or a key renamed at the
+source:
+[a text deleted at the target](../features/integrations/okf.md#a-text-deleted-at-the-target).
 When an answer names fields the server did not apply, or a part it could not read, the
 export and the import each end with one line for each distinct list of fields and one
 for each part on standard error, with the number of calls that carried it:
 `not applied by the server: <field>, ... (in <n> calls)` or
 `degraded: <entry> (in <n> calls)`.
 Exit 1 means the target could not be read or a write, link, retraction, delete, evidence
-batch or `--verify` failed. A concept refused by a previous deletion is not a failed
-write: a run with nothing else wrong exits 0. Exit 2 means the import refused before any
-request: a lint finding, a prune guard, a path that is not a directory, a missing
-`--agent`, a token that names no org with no `--org`, or an agent's run without a token.
+batch or `--verify` failed; exit 2 means the import refused before any request: a lint
+finding, a prune guard, a path that is not a directory, a missing `--agent`, a token that
+names no org with no `--org`, or an agent's run without a token.
 
 ## Guards
 
@@ -127,8 +119,7 @@ request: a lint finding, a prune guard, a path that is not a directory, a missin
 - The import runs only when the export exited 0 (`sh -e`), and each run writes its bundle
   to a fresh `emptyDir`, so a bundle left by an earlier run is never imported.
 - `--dry-run` lists what would be written, deleted and retracted, after the same checks,
-  and writes nothing. It sends no write, so every preview lists a concept whose text was
-  deleted at the target among those it would write: only the write meets the refusal.
+  and writes nothing.
 - `concurrencyPolicy: Forbid` keeps two runs from interleaving.
 
 There is no cap on how many rows one run may prune. A source namespace that loses most of
@@ -139,20 +130,15 @@ delete the copies on the public Loom with `memory.delete`, or through erasure wh
 content must go.
 
 Pruning is permanent content refusal. A later bundle or `memory.restore` cannot republish
-the removed value: a run whose bundle carries it again names the file, counts it as
-refused by a previous deletion and, with nothing else wrong, exits 0. Review the
-prune preview before applying it.
+the removed value. Review the prune preview before applying it.
 
 ## What a run costs
 
 A run that finds nothing to change sends only reads. Each key read of a `sensitivity: high`
 row is audited (`memory.sensitive_read`), so with high rows under the import's identity a
 quiet run still adds one audit row per high row on each side that reads it by key. A
-concept whose text was deleted at the target is the exception: each run sends its
-`memory.set`, which the public Loom runs up to the check that refuses it. For a
-searchable row that is the embedding of the value, taken from the embedding cache while
-it holds the text, and a search for its peers, on every run; no memory row is written.
-For a namespace of N rows:
+concept refused by a previous deletion also sends its `memory.set` on every run, and the
+public Loom embeds a searchable text before it refuses it. For a namespace of N rows:
 
 | Side                 | Requests                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -181,32 +181,10 @@ A row no import wrote that Loom changed after the export (its `updated_at` later
 file's `loom.updated_at`) is not written, so the import does not undo that change: it
 names the file and exits 1. Keep any edit of that file, export again (the export rewrites
 it) and re-apply the edit. A supersession, a conflict flag or a verification leaves
-`updated_at` as it was, so it does not count.
-
-A row rejected after the export is not among the live rows, so the import writes it
-again, active: reject it where the bundle comes from too, or remove its file.
-
-A concept whose text was deleted at the target is not written again. The target refuses a
-text that was deleted there, whoever deleted it: a writer's `memory.delete`,
-`memory.delete_version` or `memory.clear`, an erasure, or a pruning import's own removal
-of a copy whose key left the bundle. It answers the write 422 with `reason: "forgotten"`.
-The refusal is permanent
-([delete is not erase](../memory/retention-and-erasure.md#delete-is-not-erase)) and does
-not say who deleted the text: the [audit rows](../observability/audit.md) of those
-operations name the caller. A deletion is a decision, not a failure of the run: the import
-prints `skipped`, the file and the reason, counts the concept in the last line as "refused
-by a previous deletion", apart from the failed, and exits 0 when nothing else failed. So a
-concept that a prune removed and that returns to the bundle with the same text is not
-written: every run names and counts it the same way. Neither is a concept whose key
-changed where the bundle comes from while its text did not: the run prunes the copy under
-the old key, and its write under the new key is refused. Each run sends the file's
-`memory.set` again and is refused, until the file leaves the bundle or its text changes
-where the bundle comes from; a text that still contains the deleted one is refused too.
-`--dry-run` sends no write, so it lists such a file among the rows it would write.
-
-That count covers concepts only. A raw chunk that holds the deleted text is refused too,
-and with it the whole `memory.import_evidence` call that carries it: the import counts
-each chunk of that call as failed and exits 1. `--no-evidence` leaves the evidence out.
+`updated_at` as it was, so it does not count. A rejected row can return as active on
+import. Reject it at the source too, or remove its file. A concept whose text was deleted
+at the target is skipped, not failed:
+[a text deleted at the target](#a-text-deleted-at-the-target).
 
 A row an import wrote (an `okf:` trace) is the bundle's copy: the next import puts the
 file back over an edit made to it in Loom that keeps the trace (the dashboard's edit,
@@ -218,14 +196,14 @@ already live, and counts and skips a self link (both ends one key), which `memor
 refuses (422 `SELF_LINK`). Concepts that land on the same row (with `--agent`, one key
 exported for several writers) are written once: the most recently updated wins.
 Re-sending an identical row would count as a reinforcement, so importing the same bundle
-twice writes no concept or edge the second time, except a concept with `sources:`, which
+twice sends no write the second time, except a concept with `sources:`, which
 is written on every run because the reads the import makes do not return its source, a
 concept the target merges into another key, which is sent again on every run and
-reinforces that row (counted as merged), and a concept whose text was deleted at the
-target, which is sent again on every run and not written.
-The last line counts the target rows written,
-unchanged, merged and failed, and those refused by a previous deletion, which are
-not among the failed. A concept the target refuses because a [required regression
+reinforces that row (counted as merged), and a concept whose
+[text was deleted at the target](#a-text-deleted-at-the-target), which is sent again on
+every run and refused. The last line counts the target rows written, unchanged, merged
+and failed, and the concepts refused by a previous deletion. A concept the target refuses
+because a [required regression
 suite](../../architecture/regression-suites.md#a-batch-write) covers its key prints its
 path, the suite and the content hash to record results under; it is counted as failed,
 and the last line adds how many were "refused by a required suite".
@@ -266,6 +244,32 @@ and a target too old to know the op deletes nothing. A bundle written over an ol
 without removing its files no longer matches its digest; a complete export removes
 them. [Copying a namespace to another Loom](../../operations/okf-sync.md) runs export and
 import on a schedule.
+
+### A text deleted at the target
+
+The target refuses a text that was deleted there. The refusal is permanent
+([delete is not erase](../memory/retention-and-erasure.md#delete-is-not-erase)) and does
+not say who deleted the text. [Memory consent](../../architecture/memory-consent.md)
+lists the removals that record it and how a later text is compared.
+
+The import does not count the refused concept as failed. It prints
+`skipped <path>: refused by a previous deletion`, counts it apart in the last line
+(`0 failed, 1 refused by a previous deletion`) and exits 0 when nothing else failed. Each
+run sends the write again, until the file leaves the bundle or its text changes.
+
+A prune is such a deletion, so an import with `--prune` can meet the refusal when nobody
+deleted anything at the target:
+
+- A concept a prune removed returns to the bundle with the same text.
+- A key is renamed at the source and its text is not: the run prunes the copy under the
+  old key, and the write under the new key is refused.
+
+`--dry-run` shows neither, because it sends no write: it lists the concept among the rows
+it would write, and the old copy of a renamed key among the rows it would delete.
+
+A raw chunk that holds the deleted text is refused too, and with it the whole
+`memory.import_evidence` call that carries it: the import counts every chunk of that call
+as failed and exits 1. `--no-evidence` leaves the evidence out.
 
 ### Links that left the bundle
 
