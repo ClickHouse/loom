@@ -1598,6 +1598,100 @@ def test_a_failed_write_exits_1(
     assert _run(root, "--prune") == 1
 
 
+def _refuses_the_text(loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    """From now on a memory.set of `value` raises what the client raises for the server's
+    refusal of a text deleted there, which names nobody."""
+    from server.memory.store import refusals
+
+    detail = refusals._refused().to_detail()
+    line = f"memory.set → HTTP 422 {detail['code']}: {detail['message']}"
+    serve = loom.post
+
+    async def post(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op == "memory.set" and body["value"] == value:
+            loom.calls.append((op, body))
+            raise cli_okf._OpRefused(line, json.dumps({"detail": detail}).encode())
+        return await serve(op, body)
+
+    monkeypatch.setattr(loom, "post", post)
+
+
+def _deleted_at_the_target(loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch, key: str) -> None:
+    """The import's copy of `key` is deleted at the target, by a delete of any kind or an
+    erasure: the row goes and its text is refused."""
+    _refuses_the_text(loom, monkeypatch, loom.rows.pop(("okf-sync", "-", key))["value"])
+
+
+_SKIPPED_A = "  skipped semantic/a.md: refused by a previous deletion"
+
+
+def test_a_pruned_copy_whose_text_returns_is_named_and_counted_and_fails_no_run(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a concept that the import's own prune removed, and that returns to the
+    bundle with the same text, makes a run exit 1, is not named, is counted as failed or
+    as written, or gets a row: the target refuses a pruned copy's text as any deleted one."""
+    both = [_entry("a"), _entry("b")]
+    assert _run(_bundle(tmp_path / "1" / "b", both), "--prune") == 0
+    text = loom.rows[("okf-sync", "-", "a")]["value"]
+    assert _run(_bundle(tmp_path / "2" / "b", [_entry("b")]), "--prune") == 0
+    assert [b["memory_key"] for op, b in loom.calls if op == "memory.delete_version"] == ["a"]
+    _refuses_the_text(loom, monkeypatch, text)
+    root = _bundle(tmp_path / "3" / "b", both)
+    for _ in range(2):
+        capsys.readouterr()
+        assert _run(root, "--prune") == 0
+        printed = capsys.readouterr()
+        assert printed.err == "" and _SKIPPED_A in printed.out.splitlines()
+        counts = "0 written, 1 unchanged, 0 failed, 1 refused by a previous deletion ("
+        assert f"2 rows from the bundle into acme/dst: {counts}" in printed.out
+        assert ", 0 pruned" in printed.out
+        assert [key for (_agent, _session, key) in loom.rows] == ["b"]
+
+
+def test_a_dry_run_lists_a_deleted_copy_among_the_rows_it_would_write(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a dry run sends the write of a concept that holds no live row, which
+    alone meets the target's refusal, or leaves it out of the rows it would write."""
+    root = _bundle(tmp_path / "b", [_entry("a"), _entry("b")])
+    assert _run(root) == 0
+    _deleted_at_the_target(loom, monkeypatch, "a")
+    loom.calls.clear()
+    capsys.readouterr()
+    assert _run(root, "--dry-run") == 0
+    printed = capsys.readouterr()
+    assert loom.writes() == [] and printed.err == ""
+    assert "  semantic/a.md → semantic:a " in printed.out
+    assert "dry run: 1 of 2 rows (1 unchanged)" in printed.out
+
+
+def test_a_deleted_copy_beside_a_failed_write_exits_1_and_counts_both(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a run that could not write a concept exits 0 because another one was
+    refused by a previous deletion, or when its last line leaves either count out."""
+    assert _run(_bundle(tmp_path / "1" / "b", [_entry("a")])) == 0
+    _failing(loom, monkeypatch, "memory.set")
+    _deleted_at_the_target(loom, monkeypatch, "a")
+    capsys.readouterr()
+    assert _run(_bundle(tmp_path / "2" / "b", [_entry("a"), _entry("new")])) == 1
+    printed = capsys.readouterr()
+    assert printed.err.splitlines() == ["  ✗ semantic/new.md: memory.set → 503"]
+    assert _SKIPPED_A in printed.out.splitlines()
+    counts = "0 written, 0 unchanged, 1 failed, 1 refused by a previous deletion ("
+    assert f"2 rows from the bundle into acme/dst: {counts}" in printed.out
+
+
 def test_a_failed_evidence_batch_exits_1_and_stays_out_of_the_row_count(
     tmp_path: Path,
     loom: _FakeLoom,

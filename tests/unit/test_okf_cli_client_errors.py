@@ -235,6 +235,74 @@ async def test_a_write_over_an_accepted_fact_is_counted_apart(
     assert ", 2 failed (1 refused by a required suite, 1 over an accepted fact) (" in out
 
 
+async def test_text_deleted_at_the_target_is_counted_apart_from_the_failures(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a concept the target refuses because its text was deleted there, as the
+    server itself raises that refusal, is counted as failed, is printed without its path
+    or as an error, stops the import of the concepts after it, or is missing from the
+    summary; or when a 422 with another reason, with no reason, or of a blacklist pattern
+    whose own reason reads `forgotten`, is counted as that decision."""
+    import json
+
+    from server.memory.domain import okf_bundle
+    from server.memory.store import refusals
+
+    def _detail(code: str, **named: str) -> dict[str, Any]:
+        return {"detail": {"code": code, "message": "refused", **named}}
+
+    answers = {
+        # What memory.set raises for a value a delete or an erasure removed.
+        "deleted": {"detail": refusals._refused().to_detail()},
+        "too-long": _detail("VALIDATION_FAILED", reason="value_too_long"),
+        "unnamed": _detail("VALIDATION_FAILED"),
+        # A blacklist pattern's reason is its author's own words.
+        "blacklisted": _detail("BLACKLISTED", reason="forgotten"),
+    }
+
+    def _handler(req: httpx.Request) -> httpx.Response:
+        answer = answers.get(json.loads(req.content)["memory_key"])
+        if answer:
+            return httpx.Response(422, json=answer)
+        return httpx.Response(200, json={"conflict_verdict": "clear"})
+
+    def _planned(memory_key: str) -> tuple[okf_bundle.Concept, dict[str, Any]]:
+        concept = okf_bundle.Concept(id=f"ops/{memory_key}", type="note", title="", description="")
+        payload = {"memory_key": memory_key, "memory_type": "semantic"}
+        payload |= {"agent": "okf-sync", "user_id": "-", "session_id": "-"}
+        return concept, {**payload, "tags": []}
+
+    async def _imported(*keys: str) -> Any:
+        c = _client(_handler)
+        try:
+            return await okf._import_concepts(c, "o", args, [_planned(k) for k in keys], {}, [])
+        finally:
+            await c.close()
+
+    args = argparse.Namespace(dry_run=False, verify=False, namespace="n", org="o", no_links=True)
+    args.prune = False
+    skipped = "  skipped ops/deleted.md: refused by a previous deletion\n"
+    n = await _imported("deleted", "coffee")
+    assert (n["forgotten"], n["failed"], n["written"]) == (1, 0, 1)
+    printed = capsys.readouterr()
+    assert (printed.out, printed.err) == (skipped, "")
+    okf._print_import_summary(n, args, 2, 0, 0, prune_skipped=False, waiting=[])
+    counts = "1 written, 0 unchanged, 0 failed, 1 refused by a previous deletion ("
+    assert f"2 rows from the bundle into o/n: {counts}" in capsys.readouterr().out
+
+    n = await _imported("too-long", "deleted", "unnamed", "blacklisted", "coffee")
+    assert (n["forgotten"], n["failed"], n["written"]) == (1, 3, 1)
+    printed = capsys.readouterr()
+    assert printed.out == skipped
+    assert printed.err.splitlines() == [
+        "  ✗ ops/too-long.md: memory.set → HTTP 422 VALIDATION_FAILED: refused",
+        "  ✗ ops/unnamed.md: memory.set → HTTP 422 VALIDATION_FAILED: refused",
+        "  ✗ ops/blacklisted.md: memory.set → HTTP 422 BLACKLISTED: refused",
+    ]
+    okf._print_import_summary(n, args, 5, 0, 0, prune_skipped=False, waiting=[])
+    assert ", 3 failed, 1 refused by a previous deletion (" in capsys.readouterr().out
+
+
 def _signed_in_client(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, accepts: set[str]
 ) -> tuple[okf._Client, list[str]]:
