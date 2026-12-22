@@ -145,8 +145,12 @@ def test_the_refusal_names_the_form_and_each_namespace_of_it() -> None:
 
     with pytest.raises(RuntimeError) as refused:
         prechecks.PRECHECKS[CHECK](cast("Client", Held()))
-    assert str(refused.value).startswith(naming.SHADOW_REFUSED)
-    assert "'o/x~derived' (memory)" in str(refused.value)
+    said = str(refused.value)
+    assert said.startswith(naming.SHADOW_REFUSED)
+    assert "'o/x~derived' (memory)" in said
+    # The name is an ordinary namespace's: what it holds is moved before it is erased.
+    moved = "With the build before this one, move what each holds to a namespace of another name"
+    assert f"{moved}, then erase what each holds (erasure.request)" in said
 
 
 def _server(*rows: str) -> Client:

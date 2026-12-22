@@ -167,8 +167,8 @@ would erase it too ([rolling upgrades](rolling-upgrades.md), rule 595).
 During an upgrade a build that does not know the columns writes version rows without
 them. No build writes a label yet, so those rows lose nothing. Before any build writes a
 label or a default label, every live build carries the columns and reads the settings
-(`label_scope.LABEL_READER_MIGRATION`), so an older build answers a namespace with a
-default label as missing instead of serving it.
+(`label_scope.LABEL_READER_MIGRATION`), so an older build refuses a namespace with a
+default label instead of serving it.
 
 `ops.capabilities` and `GET /v1/whoami` answer `write_labels: "pending"`: this
 deployment labels no write yet.

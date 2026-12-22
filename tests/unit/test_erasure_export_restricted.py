@@ -165,9 +165,9 @@ async def test_a_subject_export_leaves_out_a_repository_an_org_admins_reach_does
 async def test_an_export_leaves_out_a_namespace_with_a_default_label(
     signed_in: bool, scope_type: str, scope_value: str, exports, monkeypatch
 ) -> None:
-    """The gate reads a namespace whose settings carry a default label as missing, and only
-    a namespace export signed in names it to the gate: every other export, and every export
-    with auth off, leaves its rows out by name."""
+    """The gate refuses a namespace whose settings carry a default label to every caller,
+    and only a namespace export signed in names it to the gate: every other export, and
+    every export with auth off, leaves its rows out by name."""
     from server.auth import namespace_labels
     from server.core import grant_cache
 

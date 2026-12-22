@@ -846,7 +846,8 @@ no request reaches such a namespace, and an erasure of the name before `~derived
 too. Migration 332 therefore refuses to run while a namespace of the form is registered or
 holds live rows in ClickHouse, and names up to ten of them with their tables. With the
 previous build, move what each holds to a namespace of another name, erase it
-(`erasure.request`) and delete it (`namespace.delete`), then migrate again
+(`erasure.request`), remove its code repository (`code.repo.remove`) and delete it
+(`namespace.delete`), then migrate again
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 595).
 
 Migration 348 adds the label columns to the head and dependent tables and creates the

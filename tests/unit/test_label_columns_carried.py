@@ -542,11 +542,52 @@ def test_a_chunk_takes_the_dependent_columns_of_the_document_it_is_cut_from() ->
 # --- records, briefs and reports ------------------------------------------------------
 
 
-def test_a_record_close_and_restamp_copy_the_label() -> None:
-    for sql in (records._COPY_ACTIVE_RECORDS, record_rewrites._RESTAMP):
-        into, select = sql.split("SELECT", 1)
-        for column in label_scope.HEAD_COLUMNS:
-            assert column in into and column in select.split("FROM", 1)[0], column
+_RECORD = "00000000-0000-0000-0000-0000000000a1"
+
+
+async def _record(kept: KeptCH) -> dict[str, Any]:
+    (row,) = await kept.query_all("SELECT * FROM loom.memory_records FINAL")
+    return dict(row)
+
+
+@_LOCAL
+async def test_a_record_close_and_restamp_carry_the_label_of_the_record_they_rewrite(
+    tmp_path: Path,
+) -> None:
+    """Both copy the stored row column by column: run on the production table, every
+    column lands in its own place, the label columns included."""
+    kept = KeptCH(tmp_path, ddl("memory_records"))
+    key = ("o", "n", "decision", "k")
+    stored = {
+        "record_id": _RECORD,
+        "org": "o",
+        "namespace": "n",
+        "schema_name": "decision",
+        "memory_key": "k",
+        "identity_agent": "a",
+        "record_json": '{"outcome": "Blue-green"}',
+        "version": 2,
+        "created_at": NOW,
+        "updated_at": NOW,
+        **LABEL,
+    }
+    await kept.insert("loom.memory_records", [stored])
+
+    await records.supersede_active_record(*key, close_at=NOW, version=3, now=NOW, ch=kept)
+    closed = await _record(kept)
+    assert (closed["status"], int(closed["version"]), closed["valid_to"]) == ("superseded", 3, NOW)
+    assert (closed["identity_agent"], closed["record_json"]) == ("a", stored["record_json"])
+    assert _labels(closed) == LABEL
+
+    again = record_rewrites.Restamp('{"outcome": "Canary"}', "active", None, None)
+    landed = await record_rewrites.restamp(
+        *key, {_RECORD: again}, {_RECORD: 3}, version=4, now=NOW, whole=True, ch=kept
+    )
+    assert landed == {_RECORD}
+    restamped = await _record(kept)
+    assert (restamped["status"], int(restamped["version"])) == ("active", 4)
+    assert (restamped["record_json"], restamped["valid_to"]) == (again.record_json, None)
+    assert _labels(restamped) == LABEL
 
 
 async def test_a_record_restamp_writes_its_field_rows_with_the_records_label(

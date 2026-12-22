@@ -20,7 +20,7 @@ from typing import Any, Final
 
 # The migration that adds the columns and the label state tables
 # (schemas/migrations/348_label_state.sql). A default label is written only once every live
-# build reads it: this build answers a namespace that has one as missing.
+# build reads it: this build's gate refuses a namespace that has one to every caller.
 LABEL_READER_MIGRATION: Final = 348
 
 # The head tables: those a write that stores content writes.

@@ -91,7 +91,10 @@ async def facts(org: str, names: Iterable[str]) -> Mapping[str, NamespaceLabelFa
     namespace with no row. Raises `LabelStateUnavailable` when the org's state cannot be
     read."""
     asked = list(dict.fromkeys(names))
+    # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
     reads: tuple[Coroutine[Any, Any, Any], ...] = (_state(org), _incarnations(org, asked))
+    state: _OrgState
+    incarnations: dict[str, int]
     state, incarnations = await gather_or_cancel(*reads)
     out: dict[str, NamespaceLabelFacts] = {}
     for name in asked:
@@ -102,8 +105,8 @@ async def facts(org: str, names: Iterable[str]) -> Mapping[str, NamespaceLabelFa
 
 
 async def hidden_names(org: str) -> list[str]:
-    """The org's namespaces whose settings carry a default label, sorted: every request
-    reads them as missing. Raises `LabelStateUnavailable` when unread."""
+    """The org's namespaces whose settings carry a default label, sorted: the gate refuses
+    them to every caller. Raises `LabelStateUnavailable` when unread."""
     return sorted((await _state(org)).hidden)
 
 
@@ -118,9 +121,9 @@ async def filter_reach(
 ) -> None:
     """The label step of the gate (the last of `authz._check_authorized_claims`): refuse a
     namespace whose settings carry a default label in the words of a name the caller's
-    claim does not cover, for every caller and with auth off. One cached value per org; never a read
-    per namespace. An org-level check (`-`, `*`) names no namespace that holds a setting,
-    so it reads nothing."""
+    claim does not cover, for every caller and with auth off. One cached value per org;
+    never a read per namespace. An org-level check (`-`, `*`) names no namespace that
+    holds a setting, so it reads nothing."""
     if not org or not namespace or namespace in _ORG_LEVEL:
         return
     if namespace not in (await _state(org)).hidden:

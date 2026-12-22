@@ -532,8 +532,8 @@ def refuse_labelled(row: Mapping[str, Any], org: str, ns: str, kind: str) -> Non
 
 async def refuse_label_settings(selected: Mapping[str, Sequence[str]]) -> None:
     """A selected namespace with label settings refuses the export: the bundle carries no
-    setting, so the target would serve a namespace with a default label, which the source
-    answers as missing, to every reader."""
+    setting, so the target would serve to every reader a namespace with a default label,
+    which the source's gate refuses to every caller."""
     for org, names in selected.items():
         configured = set(await namespace_labels.configured_names(org))
         if held := [ns for ns in names if ns in configured]:

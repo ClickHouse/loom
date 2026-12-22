@@ -5,7 +5,8 @@ knowledge.search and knowledge.get in the words of a name their claim does not c
 answer a token of the same subject that names only another namespace gets for a name that
 does not exist. memory.get_by_id answers its row as an id that never existed;
 namespace.list_mine and a search across the caller's namespaces leave it out. With auth
-off the gate refuses it as a namespace it cannot access.
+off the gate refuses it as a namespace it cannot access, and memory.get_by_id still answers
+its row as an id that never existed.
 
 The setting is written in this process (`namespace_labels.put_settings`, which moves the
 org's watermark): no op sets one yet. Skips without LOOM_BASE_URL and LOOM_CH_HOST.
@@ -110,7 +111,7 @@ def _same_refusal(hidden: httpx.Response, absent: httpx.Response, seed: _Seed) -
     assert got["message"].replace(seed.hidden, seed.absent) == want["message"], hidden.text[:300]
 
 
-def _missing_by_id(base: str, token: str, seed: _Seed) -> None:
+def _missing_by_id(base: str, token: str | None, seed: _Seed) -> None:
     """The hidden row's id answers as an id that never existed."""
     held = _call(base, token, "memory.get_by_id", {"org": seed.org, "memory_id": seed.memory_id})
     never = _call(
@@ -229,9 +230,7 @@ def test_with_auth_off_the_namespace_cannot_be_accessed(
         assert detail["code"] == "AUTH_INSUFFICIENT", f"{op}: {r.text[:300]}"
         assert authz._missing_words(None, Role.VIEWER, org, seed.hidden) in detail["message"]
         assert seed.word not in r.text, f"{op}: {r.text[:300]}"
-    held = _call(base, None, "memory.get_by_id", {"org": org, "memory_id": seed.memory_id})
-    assert held.status_code in (200, 403, 404), held.text[:300]
-    assert seed.word not in held.text, held.text[:300]
+    _missing_by_id(base, None, seed)
     _label(org, seed.hidden, [])
     got = _ok(base, None, "memory.get", _body(seed, "memory.get", seed.hidden))
     assert got["found"] is True
