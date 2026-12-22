@@ -362,7 +362,7 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   the call, so a stored answer never reaches another principal; its key also holds the
   end user the token is pinned to, so it never reaches another end user of the same
   subject. A stored answer is served once the caller holds each role the first call's
-  handler was admitted at on a namespace, and that of a call addressed by a row's id
+  handler recorded on a namespace, and that of a call addressed by a row's id
   once the caller also holds the op's role on the namespace that held the row;
   otherwise the call runs as one sent with no key ([Idempotency](#idempotency)). A
   replayed call judged in its handler is served from the stored answer and asks no rule.
@@ -728,7 +728,8 @@ however often it is sent with its key:
 - A stored answer records each namespace the call's handler was admitted on by the
   gate's check, with the role, beside the namespace the role gate checks: the pattern's
   namespace of `blacklist.sweep`, `from_namespace` of `skill.fork`, the name
-  `namespace.register` registers. A retry gets the stored answer while its caller holds
+  `namespace.register` updates as its admin or registers under a namespace-scoped
+  token. A retry gets the stored answer while its caller holds
   each recorded role there. Otherwise the call runs as one sent with no key: the handler
   answers, with no `X-Idempotent-Replay`, and the stored answer stays for a caller who
   holds them. A retry of `tracker.source.remove` that runs this way answers
@@ -738,6 +739,14 @@ however often it is sent with its key:
   handler was admitted on more than 32 such namespaces stores no answer, so its retry
   runs: a retry of `code.repo.remove_all` past the bound answers `NOT_A_REPO` once the
   named branch is retired, and a client reads that as done.
+- An admission that is not the gate's check of a role on a namespace records nothing,
+  and a retry is served the stored answer without it: an org-wide or platform role, a
+  role map or a write claim the handler reads from the token itself, and the owner a
+  first write named, whom `namespace.register` lets complete the registration while
+  nobody else holds a grant there. A retry of that completion, or of its dry run, gets
+  the stored answer also once someone else holds a grant there or the namespace names
+  another owner, and writes nothing
+  ([row-scoped operations](../architecture/security.md#row-scoped-operations)).
 - The stored answer of a call addressed by a row's id (`memory.update_by_id`,
   `memory.apply_everywhere`, `memory.verify`, `memory.redact`, `blacklist.remove`,
   `decision.review`) records the namespace that held the row. A retry gets it once
@@ -749,7 +758,9 @@ however often it is sent with its key:
 - A `read` op and an op of kind `idempotent, no replay` or `write, no replay` store no
   answer: a call repeated with one key runs again, and a reused key is never a
   conflict. `GET /v1/operations` and `ops.capabilities` name each op's `replays`: false
-  for these ops.
+  for these ops. A `write, no replay` op is not made safe to resend by a key: its
+  handler answers a repeat, as `grants.accept_invite` answers its accepter the role they
+  hold now.
 
 The TypeScript SDK sends a fresh key with every call of an idempotent op that is
 not read-only. The Python SDK sends one with every op call, except a call of a

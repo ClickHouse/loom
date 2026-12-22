@@ -12,7 +12,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 Accept an invitation link as the signed-in person.
 
-`POST /v1/grants.accept_invite` · MCP `loom_grants_accept_invite` · role `viewer` · write · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/grants.accept_invite` · MCP `loom_grants_accept_invite` · role `viewer` · write, no replay · audited · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

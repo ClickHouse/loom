@@ -331,7 +331,9 @@ and the link could not be reopened, or it was lowered or revoked since. So is a 
 that lands while the first accept's grant is still being written, as the grant runs in
 that request right after the spend: the server has no request deadline to tell a grant
 still running from one that is gone. The dashboard sends one accept per link at a time,
-so its own second press never lands there.
+so its own second press never lands there. The op keeps no stored answer
+(`replays=False`), so a repeat sent with the first call's idempotency key is answered by
+these rules too.
 
 An invitation never outlasts its maker's admin. Its maker is the account the admin
 rests on: the caller, or a delegated token's creator, whose live grant holds the token to

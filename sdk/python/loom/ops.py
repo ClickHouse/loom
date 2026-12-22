@@ -3016,6 +3016,7 @@ OPS: dict[str, OpSpec] = {
         150,
         True,
         False,
+        replays=False,
     ),
     "grants.approve": OpSpec(
         "grants.approve",

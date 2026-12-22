@@ -4,8 +4,9 @@ A keyed call of any op that is not read-only stores its answer for a resend unde
 same key, so an op whose answer must not be stored declares `replays=False`: a resend
 runs it again. These are the writes whose answer carries an invite link, a token, a
 pending challenge, a source worker's work or budget share, a read under the caller's
-access now, other orgs' rows, or a status that asks the caller to retry, and two admin
-reads that are idempotent but keep no replay for the same reasons.
+access now, the role the caller holds now, other orgs' rows, or a status that asks the
+caller to retry, and two admin reads that are idempotent but keep no replay for the same
+reasons.
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ NO_REPLAY_WRITES = {
     "knowledge.source.worker.put": "work a source worker holds, kept out of every store",
     "knowledge.source.worker.renew": "a share of an upstream budget that ends within seconds",
     "grants.invite": "an invite link",
+    "grants.accept_invite": "the role its caller holds now",
     "org.scim.issue": "a token, kept out of every store",
     "assistant.ask": "a read under the caller's access now",
     "instance.export": "other orgs' rows",

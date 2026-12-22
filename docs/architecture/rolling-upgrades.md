@@ -13407,6 +13407,25 @@ in ClickHouse as before.
      `tests/unit/test_sdk_assistant_client.py` check that an answer from an older server
      reads as empty and null, and the mixed-version gate does not check this rule.
 
+610. **An accepted invitation keeps no stored answer** (no migration; wire change: the
+     op's `replays` in `GET /v1/operations` and `ops.capabilities`). N declares
+     `grants.accept_invite` `replays=False`: it neither stores the answer of a keyed call
+     nor reads one, so a repeat of the key runs the handler, which answers the accepter
+     the role they hold now while it is at least the link's, and 404 otherwise. N-1
+     stores the answer for 24 hours and serves it to the same caller with
+     `X-Idempotent-Replay: true`. A call is answered by the build of the replica it
+     reaches: while both serve, a repeat that reaches an N-1 replica is served the
+     answer N-1 stored for the key, and one that reaches N runs. N takes no in-progress
+     claim for the op, so a duplicate that reaches N while the first call runs is
+     answered by the handler, as used until the first call's grant has landed, where
+     N-1 answers 503 `IDEMPOTENT_IN_PROGRESS`; a key reused with another body runs on N
+     and is 409 `IDEMPOTENT_CONFLICT` on N-1. No SDK resends the op after a timeout on
+     either build, as it is not idempotent. An answer N-1 stored expires unread once
+     every replica runs N, and a rollback needs no step.
+     `tests/unit/test_replay_handler_checks.py` and
+     `tests/unit/test_idempotency_no_replay_ops.py` check N's side, and the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
