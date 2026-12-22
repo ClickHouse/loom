@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -26,7 +27,7 @@ from server.knowledge.app import report_refs
 from server.knowledge.store import conversations
 from server.knowledge.store import reports as reports_store
 from server.memory.api.models_records import MemoryRecordQueryInput
-from server.memory.app import snapshot_rows
+from server.memory.app import kind_records, snapshot_rows
 from server.memory.store import (
     pg_memory,
     pg_records,
@@ -270,6 +271,44 @@ async def test_a_postgres_record_head_whose_writer_row_is_hidden_is_left_out(
     await reads()
     assert len(sent) == 3
     assert not any("NOT EXISTS" in sql or "reach_removed" in sql for sql, _ in sent)
+
+
+async def test_the_postgres_heads_the_upstream_ladder_is_checked_against_take_the_condition(
+    hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ladder lists no version of an identity whose head the scope hides. Fails when the
+    Postgres heads it is checked against keep that head, which reads the identity as
+    lagging for good, or keep a namespace term of their own."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    await pg_memory.head_versions_at_keys(ORG, NS, ["k"], scope=WHOLE_NAMESPACE)
+    ((sql, args),) = sent
+    assert "(row->'reach_removed') ?|" in sql and [ENTRY] in args
+    assert "namespace = $2" not in sql and hiding == [(ORG, (NS,))]
+
+
+async def test_a_record_whose_writer_row_is_hidden_reads_as_headless(
+    hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The decision reads serve a record's writer's row beside it. Fails when a row the
+    scope hides is served, or when a record write no longer reads it."""
+
+    async def rows(idents: list[Any]) -> dict[Any, Any]:
+        return {
+            i: SimpleNamespace(namespace=NS, memory_key=i[5], reach_removed=removed)
+            for i, removed in zip(idents, ([ENTRY], []), strict=True)
+        }
+
+    monkeypatch.setattr(kind_records, "request_scope", lambda: WHOLE_NAMESPACE)
+    monkeypatch.setattr(kind_records, "memory_rows_by_identity_keys", rows)
+    recs = {key: {"_identity": ("a", "-", "-")} for key in ("hidden", "shown")}
+    assert list(await kind_records.writer_heads(ORG, NS, recs)) == ["shown"]
+    assert list(await kind_records.held_writer_heads(ORG, NS, recs)) == ["hidden", "shown"]
 
 
 async def test_a_report_get_answers_a_hidden_report_as_missing(

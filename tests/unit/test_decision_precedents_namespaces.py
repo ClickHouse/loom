@@ -46,7 +46,7 @@ def searched(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return [
             {
                 "memory_key": key,
-                "rid": f"rid-{params['ns']}-{key}",
+                "rid": f"rid-{params['ls_t0']}-{key}",
                 "record_json": json.dumps({"category": "deploy", "scenario": key, "outcome": "o"}),
                 "valid_at": None,
                 "created_at": datetime(2026, 1, 1),

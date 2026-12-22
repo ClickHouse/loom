@@ -68,6 +68,10 @@ _ERASURE_PLAN = (
     "a speaker erasure's preview and plan, or the attribution opt-out's rewrite of stored "
     "meeting maps: each covers every row of its scope, whatever a reader may see"
 )
+_SERVED_HEADS = (
+    "reads the heads of rows a serving read already admitted, to check the revision that "
+    "read served or add its trust and review fields: it brings in no row the read left out"
+)
 _PG_REPORT = (
     "a Postgres report head holds no label column, so there is nothing to test; the "
     "ClickHouse read of the same report takes the condition"
@@ -192,7 +196,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.pg_working_memory:write",
             "server.memory.store.proposals:capture_queue",
             "server.memory.store.proposals:rejected_by",
-            "server.memory.store.reads:_head_columns",
             "server.memory.store.reads:_session_writers",
             "server.memory.store.reads:clickhouse_head_versions",
             "server.memory.store.reads:copy_hashes",
@@ -533,6 +536,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _BACKGROUND,
     ),
     "server.memory.store.usage:newest_key_ids": _USAGE_LEDGER,
+    "server.memory.store.reads:_head_columns": _SERVED_HEADS,
     "server.memory.store.graph_support:support_sql": _GUARD,
     **dict.fromkeys(
         (

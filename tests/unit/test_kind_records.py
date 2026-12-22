@@ -100,7 +100,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def kinds_open() -> bool:
         return True
 
-    async def writer_heads(org: str, ns: str, recs: dict[str, Any]) -> dict[str, Any]:
+    async def held_writer_heads(org: str, ns: str, recs: dict[str, Any]) -> dict[str, Any]:
         w.head_reads += [(rec["_identity"], sequential_reads_active()) for rec in recs.values()]
         return {} if w.head is None else {key: w.head for key in recs}
 
@@ -190,7 +190,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return []
 
     monkeypatch.setattr(kind_records, "kinds_open", kinds_open)
-    monkeypatch.setattr(kind_records, "writer_heads", writer_heads)
+    monkeypatch.setattr(kind_records, "held_writer_heads", held_writer_heads)
     monkeypatch.setattr(upstream_settle, "check_edges", check_edges)
     monkeypatch.setattr(kind_records, "ensure_kind_schema", nothing)
     monkeypatch.setattr(kind_records, "checked_text", checked_text)

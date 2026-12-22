@@ -121,7 +121,7 @@ async def _top_row(input: Any) -> dict[str, Any] | None:
     """The block's newest row, a tombstone included: a write stamps its version above
     it, so a tombstone from a writer whose clock runs ahead cannot hide the write. The
     read sees the caller's own last write. Under the Postgres authority, the block's row,
-    which no tombstone replaces."""
+    which no tombstone replaces, or None for one the request's label scope leaves out."""
     if pg.enabled():
         return await pg_working_memory.get(_row_identity(input), input.block_key)
     with own_write_reads():
@@ -150,11 +150,14 @@ async def handle_working_memory_get(
     if not _in_read_scope(input):
         return WorkingMemoryGetOutput(found=False, block_key=input.block_key)
     row = _live(await _top_row(input))
-    # A block the request's label scope leaves out reads as missing.
-    if row is None or not label_scope.admits(
-        {**row, "namespace": input.namespace},
-        await label_scope.scope(input.org, [input.namespace]),
-    ):
+    # A block the request's label scope leaves out reads as missing. The ClickHouse read
+    # is the writes' and reads every row, so the check is made here; the Postgres read
+    # (`pg_working_memory.get`) has made it and returns no label column.
+    if row is not None and not pg.enabled():
+        label = await label_scope.scope(input.org, [input.namespace])
+        if not label_scope.admits({**row, "namespace": input.namespace}, label):
+            row = None
+    if row is None:
         return WorkingMemoryGetOutput(found=False, block_key=input.block_key)
     content = str(row.get("content") or "")
     char_limit = int(row.get("char_limit") or DEFAULT_CHAR_LIMIT)
