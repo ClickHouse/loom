@@ -995,6 +995,17 @@ def record_orgs(dst: Any, database: str, absorb_id: str, orgs: Iterable[str]) ->
     )
 
 
+def forget_orgs(dst: Any, database: str, absorb_id: str) -> None:
+    """Delete the absorb's record of its orgs, which a first pass refused after writing it
+    leaves: a record that names no org still reads as a pass begun."""
+    dst.command(
+        f"DELETE FROM {move_ch.quoted(database)}.{move_ch.PARTITIONS_TABLE} WHERE move_id = "
+        "{m:String} AND table_name = {t:String} AND partition_id = {i:String}",
+        parameters={"m": absorb_id, "t": ORGS_RECORD[0], "i": ORGS_RECORD[1]},
+        settings={"lightweight_deletes_sync": 2},
+    )
+
+
 def recorded(client: Any, database: str, absorb_id: str) -> dict[tuple[str, str], Done]:
     rows = client.query(
         f"SELECT table_name, partition_id, source_parts, rows, checksum FROM "

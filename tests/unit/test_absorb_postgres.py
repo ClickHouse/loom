@@ -444,6 +444,7 @@ def test_a_pass_under_the_postgres_authority_lands_the_originals_after_its_copy(
         side=object() if postgres else None,  # type: ignore[arg-type]
         fence=object(),  # type: ignore[arg-type]
         telemetry=ia._Telemetry("team_telemetry", "loom_telemetry"),
+        checked=None,  # type: ignore[arg-type]
     )
     request = ia.Request(clickhouse="http://source:8123", live=True, dry_run=False)
     lines: list[str] = []

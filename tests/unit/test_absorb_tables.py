@@ -4,6 +4,7 @@ keyed across orgs would let a copied row replace another org's, so each one is n
 from __future__ import annotations
 
 import argparse
+import asyncio
 import dataclasses
 import json
 import re
@@ -18,8 +19,9 @@ from server.cli import absorb_objects, instance_absorb, move_ch
 from server.cli import consolidate_ch as cc
 from server.cli import consolidate_pg as cp
 from server.cli.secrets import SEALED
+from server.core import absorbs_here
 from server.identity.store.deployment_moves import MOVE_COLUMNS
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, migration_client
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, migration_client
 
 SCHEMA = Path(__file__).resolve().parents[2] / "schemas" / "schema.sql"
 # Org tables keyed across orgs whose rows an absorb may still append: why each is safe.
@@ -940,11 +942,6 @@ class _Recorder:
         assert table == "loom.move_partitions" and rows[0][1:3] == ["", "orgs"]
         self.records.append(json.loads(rows[0][3]))
 
-    def query(self, sql: str, parameters: Any = None) -> Any:
-        """No absorb from another deployment is recorded here."""
-        assert "startsWith(move_id" in sql
-        return argparse.Namespace(result_rows=[])
-
 
 @pytest.mark.parametrize("committed", [False, True])
 def test_an_org_that_left_the_source_between_passes_takes_what_was_copied_of_it(
@@ -988,6 +985,11 @@ def test_an_org_that_left_the_source_between_passes_takes_what_was_copied_of_it(
         side=Side(),  # type: ignore[arg-type]
         fence=None,  # type: ignore[arg-type]
         telemetry=instance_absorb._Telemetry(None, "loom_telemetry"),
+        checked=None,  # type: ignore[arg-type]
+    )
+    checks: list[tuple[list[str], str]] = []
+    monkeypatch.setattr(
+        instance_absorb, "_check_recorded", lambda c, orgs, own: checks.append((orgs, own))
     )
     lines: list[str] = []
     if committed:
@@ -1003,8 +1005,10 @@ def test_an_org_that_left_the_source_between_passes_takes_what_was_copied_of_it(
         assert (dst.records, deleted, lines) == ([], [], [])
         return
     landing._track_orgs(done, False, lines.append)
-    # The new org is recorded before a row of it lands, the one that left after its rows go.
+    # The new org is recorded before a row of it lands, and checked again once recorded;
+    # the one that left goes from the record after its rows.
     assert dst.records == [["acme", "globex", "initech"], ["acme", "initech"]]
+    assert checks == [(["initech"], "absorb:d1:*")]
     assert deleted == [
         ("named", ["globex"], "s3://central/loom"),
         ("objects", ["s3://c/o"]),
@@ -1653,3 +1657,79 @@ def test_the_plan_names_the_sealed_tables_the_absorb_copies(
     instance_absorb._plan(None, source, ["acme"], request, False, lines.append, sli=None)
     (held,) = [line for line in lines if "without the source's root secret" in line]
     assert held.endswith("the credentials in knowledge_sources")
+
+
+class _KeptClient:
+    """A `clickhouse_connect` client's `query`, `command` and `insert` over a `KeptCH`."""
+
+    def __init__(self, kept: KeptCH) -> None:
+        self.kept = kept
+
+    def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
+        rows = asyncio.run(self.kept.query_all(sql, parameters or {}, settings=settings))
+        return argparse.Namespace(result_rows=[tuple(r.values()) for r in rows])
+
+    def command(self, sql: str, parameters: Any = None, settings: Any = None) -> None:
+        asyncio.run(self.kept.execute(sql, parameters or {}))
+
+    def insert(self, table: str, rows: list[list[Any]], column_names: list[str], **_: Any) -> None:
+        asyncio.run(
+            self.kept.insert(table, [dict(zip(column_names, r, strict=True)) for r in rows])
+        )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_a_first_pass_another_deployment_s_record_refuses_leaves_no_record(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """d2's absorb recorded sandbox here between the checks of a first pass of every org
+    of d's source and that pass's record. The pass, which reads d2's record once its own is
+    written, deletes its own and refuses: no absorb of d's whole source reads as begun, so
+    a run of some of its orgs is not sent to it. Once d2's absorb landed it names nothing
+    here, and the pass records its orgs."""
+    kept = KeptCH(
+        tmp_path,
+        ddl("move_partitions"),
+        ddl("deployment_moves"),
+        "INSERT INTO loom.move_partitions (move_id, table_name, partition_id, source_parts) "
+        """VALUES ('absorb:d2:sandbox', '', 'orgs', '["sandbox"]')""",
+        "INSERT INTO loom.deployment_moves (move_id, role, source, state, updated_at) VALUES "
+        "('absorb:d2:sandbox', 'target', 'http://team-b:8123/loom', 'copying', "
+        "'2030-01-01 00:00:00')",
+    )
+    client = _KeptClient(kept)
+    monkeypatch.setattr(instance_absorb, "_target_checks", lambda *args: None)
+    endpoint = move_ch.Endpoint("team-a", "loom", lambda: None, "server")
+    checked = instance_absorb._Checked(
+        (object(), endpoint),
+        (client, endpoint),
+        None,
+        "d",
+        ["acme", "sandbox"],
+        instance_absorb._Telemetry(None, None),
+    )
+    landing = instance_absorb._Landing(
+        checked.there,
+        checked.here,
+        ["acme", "sandbox"],
+        "absorb:d:*",
+        None,
+        None,
+        None,  # type: ignore[arg-type]
+        checked.telemetry,
+        checked,
+    )
+    with pytest.raises(instance_absorb.AbsorbRefused, match="names sandbox from deployment d2"):
+        landing._track_orgs({}, False, lambda line: None)
+    assert cc.recorded(client, "loom", "absorb:d:*") == {}
+    instance_absorb._refuse_beside_whole(checked)
+    d2 = absorbs_here.Unlanded("absorb:d2:sandbox", ("sandbox",), "http://team-b:8123/loom")
+    assert absorbs_here.unlanded_in(client, "loom") == [d2] and d2.deployment == "d2"
+    kept.create(
+        "INSERT INTO loom.deployment_moves (move_id, role, source, state, updated_at) VALUES "
+        "('absorb:d2:sandbox', 'target', 'http://team-b:8123/loom', 'moved', "
+        "'2030-01-01 00:01:00')"
+    )
+    assert absorbs_here.unlanded_in(client, "loom") == []
+    landing._track_orgs({}, False, lambda line: None)
+    assert cc.recorded_orgs(cc.recorded(client, "loom", "absorb:d:*")) == ["acme", "sandbox"]

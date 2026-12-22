@@ -14076,7 +14076,11 @@ in ClickHouse as before.
      source stopped, and an absorb runs its last pass so. `loom instance absorb`'s last
      pass refuses while a replica runs below 337 or no heartbeat is read, and is run again
      after the rollout: it lands the orgs' bots with their flags (rule 598), which a build
-     before them leaves out of a bot's tokens. N's boot refuses stores a move recorded as
+     before them leaves out of a bot's tokens. A `--live` pass runs while N-1 serves, and
+     N-1's `org.create`, sign-up and import worker do not read an absorb's record of the
+     orgs it brings (`server/core/absorbs_here.py`): they take such an org, and the
+     absorb's next pass deletes what they wrote, so no import, merge or org create names
+     the orgs of an absorb under way while a rollout runs. N's boot refuses stores a move recorded as
      moved (`server/core/moved_away.py`); a build before N does not read that record, so a
      moved deployment's old stores stay stopped. A source an absorb fenced whole stays
      fenced only while it runs N or later: a build before N does not read the record that

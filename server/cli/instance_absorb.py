@@ -324,7 +324,15 @@ def absorb(request: Request, say: Say = print, stop: Callable[[], bool] = lambda
     _check_pass(request, copied)
     owed = _preflight(request, checked, orgs, done, copied, say)
     copy = _Landing(
-        (src, source), (dst, target), orgs, absorb_id, landed, pg_side, fence, checked.telemetry
+        (src, source),
+        (dst, target),
+        orgs,
+        absorb_id,
+        landed,
+        pg_side,
+        fence,
+        checked.telemetry,
+        checked,
     )
     left = copy.orgs_left(done, copied)
     if request.dry_run:
@@ -369,7 +377,7 @@ def _drop_left(
     side = checked.pg_side
     committed = side is not None and side.copied(absorb_id)
     copy = _Landing(
-        checked.there, checked.here, [], absorb_id, None, side, fence, checked.telemetry
+        checked.there, checked.here, [], absorb_id, None, side, fence, checked.telemetry, checked
     )
     left = copy.orgs_left(done, committed) if done else []
     if not left:
@@ -502,19 +510,23 @@ def _refuse_beside_whole(checked: _Checked) -> None:
         )
 
 
-def _refuse_beside_named(checked: _Checked, orgs: list[str]) -> None:
+def _refuse_beside_named(checked: _Checked, orgs: list[str], *, own: str = "") -> None:
     """Refuse orgs new to the absorb, each on a first pass and then any the source took on
     since, once an absorb of some of them from the same source was begun here under another
     record, landed or not: the pass would copy them again, and `_target_checks` refuses the
     rows that absorb copied as held here, toward a merge that absorb's next pass deletes.
     Each such absorb goes on with its own --org, and the orgs none of them brought come by
-    theirs."""
+    theirs. `own`: the pass's own record, left out once the pass wrote it."""
     from server.cli import consolidate_ch as cc
 
     (dst, target), source = checked.here, checked.there[1]
     database = target.database
     prefix = _key_prefix(checked.deployment_id)
-    begun = {k: o for k, o in cc.begun_absorbs(dst, database, prefix).items() if set(o) & set(orgs)}
+    begun = {
+        k: o
+        for k, o in cc.begun_absorbs(dst, database, prefix).items()
+        if k != own and set(o) & set(orgs)
+    }
     if not begun:
         return
     steps = [
@@ -532,7 +544,7 @@ def _refuse_beside_named(checked: _Checked, orgs: list[str]) -> None:
     )
 
 
-def _refuse_begun_elsewhere(here: tuple[Any, Any], deployment_id: str, orgs: list[str]) -> None:
+def _refuse_begun_elsewhere(checked: _Checked, orgs: list[str]) -> None:
     """Refuse orgs new to the absorb that an absorb from another deployment names in its
     record here and has not landed. That absorb records an org before the org's first rows
     land, and until it lands each of its passes deletes the org's rows here, in every unit
@@ -540,19 +552,12 @@ def _refuse_begun_elsewhere(here: tuple[Any, Any], deployment_id: str, orgs: lis
     meanwhile. Once it landed it deletes nothing, and the org's rows are held here
     (`_target_checks`). The refusal names each such absorb's source, and leads with the
     merge under other names, which keeps two teams' orgs of one name apart."""
-    from server.cli import consolidate_ch as cc
-
-    dst, target = here
-    database, ours = target.database, _key_prefix(deployment_id)
+    dst, target = checked.here
+    ours = _key_prefix(checked.deployment_id)
     begun: dict[tuple[str, str], set[str]] = {}
-    for key, named in cc.begun_absorbs(dst, database, absorbs_here.ABSORB_PREFIX).items():
-        if key.startswith(ours) or not (taken := set(named) & set(orgs)):
-            continue
-        row = _move_row(dst, database, key, "target")
-        if row is not None and row["state"] == "moved":
-            continue
-        where = absorbs_here.deployment_of(key), str(row["source"]) if row else ""
-        begun.setdefault(where, set()).update(taken)
+    for absorb in absorbs_here.unlanded_in(dst, target.database):
+        if not absorb.key.startswith(ours) and (taken := set(absorb.orgs) & set(orgs)):
+            begun.setdefault((absorb.deployment, absorb.source), set()).update(taken)
     if not begun:
         return
     which = "; ".join(
@@ -560,12 +565,33 @@ def _refuse_begun_elsewhere(here: tuple[Any, Any], deployment_id: str, orgs: lis
         for (d, s), o in sorted(begun.items())
     )
     renamed = " ".join(f"--org {o}=<another name>" for o in sorted(set().union(*begun.values())))
+    merge = f"`loom instance merge --from-env <the source's settings file> {renamed}`"
+    how = (
+        "Under the Postgres authority an absorb brings every org the source holds: bring "
+        f"these under other names with {merge} and delete them on the source before this "
+        "absorb, or merge every org of the source"
+        if checked.pg_side is not None
+        else f"Bring these under other names with {merge}, and the others with --org"
+    )
     raise AbsorbRefused(
         f"an absorb begun here and not landed names {which}: each of its passes deletes the "
-        "rows of its orgs here as its own copies. Bring these under other names with "
-        f"`loom instance merge {renamed}`; to add them to that absorb's orgs instead, let "
-        "it land first"
+        f"rows of its orgs here as its own copies. {how}; to add them to that absorb's orgs "
+        "instead, let it land first"
     )
+
+
+def _check_recorded(checked: _Checked, orgs: list[str], own: str) -> None:
+    """The checks of the orgs new to an absorb (`_preflight`), again once the pass's record
+    `own` names them: another absorb that recorded one, or an import or a merge that wrote
+    rows of one, since this pass checked is seen here. An absorb or an import that checks
+    later sees this record and refuses (`absorbs_here`), so of two that checked at once at
+    most one copies."""
+    dst, target = checked.here
+    _refuse_beside_named(checked, orgs, own=own)
+    _refuse_begun_elsewhere(checked, orgs)
+    _target_checks(dst, target.database, checked.telemetry.here, orgs)
+    if checked.pg_side is not None:
+        checked.pg_side.refuse_held(orgs)
 
 
 def _landed(dst: Any, database: str, key: str) -> bool:
@@ -660,7 +686,7 @@ def _preflight(
     if resuming and fresh:
         _refuse_beside_named(checked, fresh)
     # Before the rows held here, whose refusal advises a merge that absorb would delete.
-    _refuse_begun_elsewhere(checked.here, checked.deployment_id, fresh)
+    _refuse_begun_elsewhere(checked, fresh)
     _target_checks(dst, target.database, checked.telemetry.here, fresh)
     _refuse_custom_retention(src, source.database, orgs, side)
     _refuse_unrevoked(checked, orgs)
@@ -706,6 +732,7 @@ class _Landing:
     side: _PgSide | None
     fence: _Fence
     telemetry: _Telemetry
+    checked: _Checked
 
     def run(
         self,
@@ -746,9 +773,11 @@ class _Landing:
             a.commit = lambda: self._revocations(say, a.held)
         if not request.live:
             self._settle(say, stop)
+        # The record of the orgs and its check first: a pass the check refuses writes no
+        # move row here.
+        self._track_orgs(done, committed, say)
         row = self._row(request, source, target)
         _record_move(dst, target.database, row, say)
-        self._track_orgs(done, committed, say)
         try:
             sli = cc.absorb_telemetry(a, self.telemetry.pair())
             report = cc.absorb_all(a)
@@ -818,9 +847,10 @@ class _Landing:
         delete what earlier passes copied of an org the source no longer holds, which a
         pass of every org it holds left behind otherwise: the org never landed here, so
         those rows, the objects they name in this deployment's bucket and the state this
-        deployment's workers derived from them are the absorb's alone. Once the Postgres
-        copy committed, the orgs are served here and any change of them refuses, an org
-        taken on included, before a unit copies a row of it."""
+        deployment's workers derived from them are the absorb's alone. An org new to the
+        record is checked again once recorded (`_check_recorded`). Once the Postgres copy
+        committed, the orgs are served here and any change of them refuses, an org taken on
+        included, before a unit copies a row of it."""
         from server.cli import consolidate_ch as cc
         from server.core import object_store as objects
 
@@ -829,13 +859,15 @@ class _Landing:
         left = self.orgs_left(done, committed)
         if new := sorted(set(orgs) - set(before)):
             cc.record_orgs(dst, target.database, self.absorb_id, [*before, *orgs])
-            # Again once the record names them: an absorb from another deployment that
-            # recorded one between this pass's check and this record is seen here, so of
-            # two such absorbs the later to record refuses, or both do, and neither copies.
             try:
-                _refuse_begun_elsewhere(self.here, absorbs_here.deployment_of(self.absorb_id), new)
+                _check_recorded(self.checked, new, self.absorb_id)
             except AbsorbRefused:
-                cc.record_orgs(dst, target.database, self.absorb_id, before)
+                # The record as it was: none on a first pass, which a record of no org
+                # would make a pass begun (`done`, `_refuse_beside_whole`).
+                if before:
+                    cc.record_orgs(dst, target.database, self.absorb_id, before)
+                else:
+                    cc.forget_orgs(dst, target.database, self.absorb_id)
                 raise
         if not left:
             return
@@ -884,6 +916,17 @@ class _Landing:
             "updated_at": datetime.now(UTC),
             "actor": request.actor,
         }
+
+
+def _refuse_held_here(held: dict[str, int]) -> None:
+    """Refuse orgs new to the absorb that this Postgres holds rows of (`held`, table ->
+    rows)."""
+    if held:
+        raise AbsorbRefused(
+            "this deployment's Postgres already holds rows of these orgs ("
+            + ", ".join(f"{t} {n:,}" for t, n in sorted(held.items())[:5])
+            + "): an absorb lands orgs that are new here"
+        )
 
 
 @dataclass(frozen=True)
@@ -1029,8 +1072,8 @@ class _PgSide:
 
     def check(self, orgs: list[str], fresh: list[str]) -> tuple[int, dict[str, str]]:
         """Refuse the orgs new to the absorb (`fresh`) that this Postgres holds rows of;
-        return how many of the source's Postgres rows of `orgs` name objects in its bucket
-        (originals and context offloads), and one object under each root."""
+        return how many of the source's Postgres rows of `orgs` name objects in its bucket,
+        and under each root one object a pass copies, '' for none (`bucket_objects`)."""
         from server.cli import consolidate_pg as cp
 
         async def work(src: Any, here: Any) -> tuple[tuple[int, dict[str, str]], dict[str, int]]:
@@ -1038,14 +1081,19 @@ class _PgSide:
             return await cp.bucket_objects(src, orgs), held
 
         found, held = self._run(work)
-        if held:
-            raise AbsorbRefused(
-                "this deployment's Postgres already holds rows of these orgs ("
-                + ", ".join(f"{t} {n:,}" for t, n in sorted(held.items())[:5])
-                + "): an absorb lands orgs that are new here"
-            )
+        _refuse_held_here(held)
         objects: tuple[int, dict[str, str]] = found
         return objects
+
+    def refuse_held(self, orgs: list[str]) -> None:
+        """Refuse `orgs` that this Postgres holds rows of."""
+        from server.cli import consolidate_pg as cp
+
+        async def work(_src: Any, here: Any) -> dict[str, int]:
+            held: dict[str, int] = await cp.held(here, orgs)
+            return held
+
+        _refuse_held_here(self._run(work))
 
     def plan(self, orgs: list[str], live: bool, copied: bool) -> dict[str, int]:
         """Print what the Postgres copy brings, or that an earlier run's committed, and what

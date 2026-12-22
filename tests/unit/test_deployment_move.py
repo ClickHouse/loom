@@ -932,7 +932,7 @@ def _landing() -> Any:
     source = move_ch.server_endpoint(ServerAddress("h", 8123, "loom", "", False, "team_a"))
     return ia._Landing(
         ("src", source), ("dst", source), ["acme"], "absorb:d:*", None, None, None,  # type: ignore[arg-type]
-        ia._Telemetry("team_a_telemetry", "loom_telemetry"),
+        ia._Telemetry("team_a_telemetry", "loom_telemetry"), None,  # type: ignore[arg-type]
     )  # fmt: skip
 
 

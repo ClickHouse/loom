@@ -261,23 +261,31 @@ instead of replacing:
   until it lands each of its passes deletes the org's rows here, those of an org of the
   same name another absorb landed meanwhile included. Once it landed, the org's rows are
   held here, refused as above. The refusal names that absorb's source and offers
-  `loom instance merge --org <org>=<another name>`, which keeps two teams' orgs of one
-  name apart. A pass checks again once its record names the orgs, and on finding another
-  absorb's record writes its own back and refuses, so of two absorbs that checked at once
-  at most one copies. An import or a merge into such an org, and an org created under its
-  name, are refused as well (`server/core/absorbs_here.py`). So their
-  rows collide with none: ids are random, every content key starts with `org`, and
-  accounts are rows of their org. Each source partition's rows of the orgs are read
-  into a staging copy of this deployment's table, checked there against the source's by
-  count and row-hash sum (the source's part set unchanged across the read and the check;
-  a collapsing engine's rows copied a part at a time in block order and read with `FINAL`
-  alike, as in a move), and attached with `ATTACH PARTITION … FROM`, which appends parts
-  beside the other orgs' and fires no materialized view; the views' own tables are copied
-  as tables. A table the two sides partition differently (a deployment moved to
-  ClickHouse and Postgres keeps the partitions a deployment created under Postgres lacks)
-  is one unit, over the source partitions that hold the orgs' rows: its record, the part
-  set its read is checked by and its verdict after the commit leave out the partitions of
-  other orgs' rows alone, so their writes neither keep a pass reading nor refuse it.
+  `loom instance merge --from-env <source settings file> --org <org>=<another name>`,
+  which keeps two teams' orgs of one name apart; under the Postgres authority, where an
+  absorb brings every org its source holds, the org merged so is deleted on the source
+  before the absorb. A pass runs these checks again once its record names the orgs
+  (`_check_recorded`), and on finding another absorb's record, or rows an import or a
+  merge wrote since, puts its record back as it was (none on a first pass) and refuses, so
+  of two absorbs that checked at once at most one copies. An import or a merge into such
+  an org, and an org created or signed up under its name, are refused as well
+  (`server/core/absorbs_here.py`). Two cases are not: an import or a create that checked
+  before the record and writes after the pass's second check, and N-1, serving beside N
+  while a rollout runs a `--live` pass, whose `org.create`, sign-up and import worker read
+  no absorb's record: the operator runs no import, merge or org create into the orgs of
+  an absorb under way. So their rows collide with none: ids are random, every content key
+  starts with `org`, and accounts are rows of their org. Each source partition's rows of
+  the orgs are read into a staging copy of this deployment's table, checked there against
+  the source's by count and row-hash sum (the source's part set unchanged across the read
+  and the check; a collapsing engine's rows copied a part at a time in block order and
+  read with `FINAL` alike, as in a move), and attached with `ATTACH PARTITION … FROM`,
+  which appends parts beside the other orgs' and fires no materialized view; the views'
+  own tables are copied as tables. A table the two sides partition differently (a
+  deployment moved to ClickHouse and Postgres keeps the partitions a deployment created
+  under Postgres lacks) is one unit, over the source partitions that hold the orgs' rows:
+  its record, the part set its read is checked by and its verdict after the commit leave
+  out the partitions of other orgs' rows alone, so their writes neither keep a pass
+  reading nor refuse it.
 - **Roll-ups.** A refreshable view folds its source tables into its own table past a
   watermark, and the absorb copies both. Most keep the watermark in a sentinel row of org
   `''`, which no absorb copies; one that reads it as the largest value across every org's
@@ -379,20 +387,21 @@ instead of replacing:
   released, took them on and let that absorb's orgs go. Under the Postgres authority an
   absorb takes the whole source once, and such an org comes by a merge. A later run copies
   again only a partition whose parts or tally changed, after deleting the orgs' rows the
-  earlier pass attached there (an org held nothing here when it joined, and no other
-  absorb, import, merge or org create takes it while the record names it, so those rows
-  are the absorb's own). Under the ClickHouse authority an org with no directory row
-  here serves as its tokens claim, so a token for the orgs used here between passes would
-  write rows that the next copy of their unit deletes: the plan of a pass while the source
-  serves says to use none until the last run lands. A pass while the source serves
-  (`--live`) holds back the identity tables (`IDENTITY_LAST`), so nobody signs in to an
-  org still landing; the last pass, with the source stopped, attaches them and records the
-  absorb in this deployment's `deployment_moves` (state `moved`). A later run of the same
-  absorb reads that row and copies nothing: a copy then would bring the source's fence
-  along. A run of every org the source holds that finds a landed `*` absorb refuses the
-  orgs it did not bring, which the source took on since (a released source serves again),
-  naming them; each comes by its own run with `--org`, or, under the Postgres authority,
-  where an absorb takes the whole source, by `loom instance merge`.
+  earlier pass attached there (an org held nothing here when it joined, and while the
+  record names it no other absorb, import, merge or org create takes it but in the cases
+  **Appending** names, so those rows are the absorb's own). Under the ClickHouse authority
+  an org with no directory row here serves as its tokens claim, so a token for the orgs
+  used here between passes would write rows that the next copy of their unit deletes: the
+  plan of a pass while the source serves says to use none until the last run lands. A pass
+  while the source serves (`--live`) holds back the identity tables (`IDENTITY_LAST`), so
+  nobody signs in to an org still landing; the last pass, with the source stopped,
+  attaches them and records the absorb in this deployment's `deployment_moves` (state
+  `moved`). A later run of the same absorb reads that row and copies nothing: a copy then
+  would bring the source's fence along. A run of every org the source holds that finds a
+  landed `*` absorb refuses the orgs it did not bring, which the source took on since (a
+  released source serves again), naming them; each comes by its own run with `--org`, or,
+  under the Postgres authority, where an absorb takes the whole source, by `loom instance
+  merge`.
 - **Fencing the source.** Once no active org of the source is left, the source's
   `deployment_moves` takes the row a move writes (role `source`, state `moved`), and its
   boot refuses. When it keeps other orgs, the absorbed ones are suspended in its own org
