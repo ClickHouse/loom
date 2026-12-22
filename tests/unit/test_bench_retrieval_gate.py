@@ -151,6 +151,26 @@ def test_a_field_arm_one_report_names_no_value_for_is_refused(
         gate(*pair, arm_field=arm)
 
 
+@pytest.mark.parametrize(
+    ("arm", "one", "other"),
+    [
+        pytest.param("min_similarity", 0, 0.3, id="floor-zero"),
+        pytest.param("narrow_spans", False, True, id="false"),
+        pytest.param("prefer", [], ["recent"], id="empty-list"),
+    ],
+)
+def test_a_falsy_value_a_report_names_is_an_arm(arm: str, one: Any, other: Any) -> None:
+    """Fails when a value a report named is refused for being falsy: `min_similarity` 0
+    turns the floor off, `narrow_spans` false and `prefer` [] are values of their own, and
+    each pair is judged."""
+    (verdict,) = gate(
+        _report(_scores(300, 0.5), params={arm: one}),
+        _report(_scores(300, 0.5), params={arm: other}),
+        arm_field=arm,
+    )
+    assert verdict.verdict == "pass"
+
+
 WEIGHTS = "search_fusion_weights"
 
 
