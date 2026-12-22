@@ -15,8 +15,8 @@ as these read it), or baselined at head when their baseline cannot be printed ag
 flagged row keeps its flag, its next change judged against the text it was last checked
 at when that was its baseline's, whose fingerprint it takes under new rules, and read as
 a new change when that text has left the mirror too), while a change behind them is still
-found, also when the backlog outlasts a slice. A class docstring and a method body edited
-in one pass are quiet together, as each is alone."""
+found, also when the backlog outlasts a slice. A class docstring added, removed or edited
+and a method body edited in one pass are quiet together, as each is alone."""
 
 from __future__ import annotations
 
@@ -56,6 +56,7 @@ ACCOUNT = '''class Account:
         self.owner = owner
         return True
 '''
+UNDOCUMENTED_ACCOUNT = ACCOUNT.replace('    """A billing account."""\n\n', "")
 CUSTOMER_PROTO = """syntax = "proto3";
 
 message Customer {
@@ -320,16 +321,26 @@ async def test_a_method_body_or_docstring_edit_in_a_referenced_class_is_quiet(
     assert (row["shown_state"], result.quiet) == ("current", 1)
 
 
+@pytest.mark.parametrize(
+    ("was", "documented"),
+    [
+        (ACCOUNT, ACCOUNT.replace("A billing account.", "An account billed monthly.")),
+        (ACCOUNT, UNDOCUMENTED_ACCOUNT),
+        (UNDOCUMENTED_ACCOUNT, ACCOUNT),
+    ],
+    ids=["text-edited", "removed", "added"],
+)
 @pytest.mark.parametrize("split", [False, True], ids=["one-commit", "two-commits"])
 async def test_a_docstring_and_a_method_body_edited_in_one_pass_are_quiet(
-    table: RefsTable, repo: _Repo, split: bool
+    table: RefsTable, repo: _Repo, was: str, documented: str, split: bool
 ) -> None:
-    """The class docstring edit moves only the own print a memory link stores, the body
-    edit only the docstring-blind print; the follow compares the baseline with the head
-    alone, so both land together whether one commit or two make them."""
-    c0 = repo.commit({"a.py": ACCOUNT})
+    """An edit of the class docstring's text moves only the own print a memory link
+    stores, the body edit only the docstring-blind print; the follow compares the baseline
+    with the head alone, so both land together whether one commit or two make them. A
+    docstring added or removed moves both of those prints, and the own print the ref
+    compares leaves it out all the same."""
+    c0 = repo.commit({"a.py": was})
     await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
-    documented = ACCOUNT.replace("A billing account.", "An account billed monthly.")
     if split:
         repo.commit({"a.py": documented})
     head = repo.commit({"a.py": documented.replace("return True", "return bool(owner)")})
@@ -338,19 +349,27 @@ async def test_a_docstring_and_a_method_body_edited_in_one_pass_are_quiet(
     assert (row["baseline_commit"], result.quiet, result.flagged) == (head, 1, 0)
 
 
+@pytest.mark.parametrize(
+    "edited",
+    [
+        ACCOUNT.replace("A billing account.", "One.").replace("return True", "return 1"),
+        UNDOCUMENTED_ACCOUNT,
+    ],
+    ids=["text-and-body-edited", "removed"],
+)
 async def test_a_class_flagged_by_its_docstring_under_prints_version_3_reads_current(
-    table: RefsTable, repo: _Repo, monkeypatch: pytest.MonkeyPatch
+    table: RefsTable, repo: _Repo, monkeypatch: pytest.MonkeyPatch, edited: str
 ) -> None:
-    """Version 3 compared a class's own print with its docstring's text in it, so a
-    docstring and a method body edited in one pass read as a members change with the same
-    members before and now. `settle_owed` prints the row again and clears the flag."""
+    """Version 3 compared a class's own print with its docstring in it, so a docstring
+    and a method body edited in one pass, or a docstring removed, read as a members change
+    with the same members before and now. `settle_owed` prints the row again and clears
+    the flag."""
 
     def version_3(file: Any, d: Definition, def_kind: str) -> Prints:
         members = d.members_sig if def_kind == "container" else ""
         return Prints(d.head_hash, d.doc_blind_hash, d.own_hash, d.body_hash, members)
 
     c0 = repo.commit({"a.py": ACCOUNT})
-    edited = ACCOUNT.replace("A billing account.", "One.").replace("return True", "return 1")
     with monkeypatch.context() as v3:
         v3.setattr(follow, "prints_of", version_3)
         await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")

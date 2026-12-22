@@ -940,8 +940,8 @@ def test_the_head_print_is_the_signature_print_beside_go(path: str) -> None:
 
 @pytest.mark.parametrize("path", sorted(_CONTAINERS))
 def test_the_refs_own_print_is_the_own_print_without_a_python_docstring(path: str) -> None:
-    """Only a Python docstring's text is left out of the own print a vocabulary ref
-    compares: in these files and their edits it is the own print links and anchors store."""
+    """Only a Python docstring is left out of the own print a vocabulary ref compares:
+    in these files and their edits it is the own print links and anchors store."""
     from server.code.app.memory_links import file_definitions
 
     defs = [d for text in _edited(path) for d in file_definitions(path, text.encode())]

@@ -90,7 +90,7 @@ class Definition:
     # but for a Go type, whose `sig_hash` covers the fields or methods it lists
     head_hash: str = ""
     # the print of its own statements as a vocabulary ref compares them
-    # (`Prints.doc_blind_own`): `own_hash` with docstrings left empty
+    # (`Prints.doc_blind_own`): `own_hash` with its docstring statement left out
     doc_blind_own_hash: str = ""
 
 

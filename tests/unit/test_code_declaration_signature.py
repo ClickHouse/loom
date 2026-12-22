@@ -2,12 +2,13 @@
 a document anchor what kind of change its code took: a body edit keeps the head, a
 parameter or a base changes it, a docstring edit leaves the docstring-blind print, and a
 member's edit leaves its container's own print while its member print moves. The own
-print a vocabulary ref compares also leaves a docstring edit.
+print a vocabulary ref compares also leaves a class docstring added, removed or edited.
 
 A defect these fail on: a body edit read as a signature change (or the reverse), a
 comment, layout or rename that changes the head, a docstring edit that marks a section,
-a container whose own print moves with every member, a class docstring edit that moves
-a vocabulary ref's own print or leaves a memory link's, a constructor read as a
+a container whose own print moves with every member, a class docstring added, removed or
+edited that moves a vocabulary ref's own print, an edit of its text that leaves a memory
+link's, a string statement after it read as a docstring, a constructor read as a
 container, an inline Rust module read as a leaf, and an unparsed declaration of a name
 whose edit leaves the name's head and docstring-blind prints."""
 
@@ -193,11 +194,13 @@ def test_a_rust_modules_member_edit_keeps_its_own_print() -> None:
 
 
 # a class with a docstring, a statement of its own and a member: the own print a
-# vocabulary ref compares (`doc_blind_own_hash`) leaves the docstring's text out
+# vocabulary ref compares (`doc_blind_own_hash`) leaves the docstring out
 _DOCUMENTED = (
     'class Invoice(Base):\n    """Bills."""\n    register(1)\n\n'
     "    def total(self):\n        return 1\n"
 )
+# the same with its docstring right before its member
+_MEMBER_FIRST = _DOCUMENTED.replace("    register(1)\n", "")
 
 
 @pytest.mark.parametrize(
@@ -205,6 +208,7 @@ _DOCUMENTED = (
     [
         ("register(1)", "register(2)"),  # a statement of its own
         ("return 1\n", "return 1\n\n    def tax(self):\n        return 0\n"),  # a member added
+        ("register(1)", 'register(1)\n    """Registered."""'),  # a string after it: no docstring
     ],
 )
 def test_the_refs_own_print_moves_with_a_member_added_or_a_statement_of_its_own(
@@ -215,12 +219,24 @@ def test_the_refs_own_print_moves_with_a_member_added_or_a_statement_of_its_own(
     assert was.doc_blind_own_hash and was.doc_blind_own_hash != now.doc_blind_own_hash
 
 
-def test_a_docstring_edit_leaves_the_refs_own_print_and_moves_the_stored_one() -> None:
-    """Memory links and document anchors store `own_hash`, which keeps a docstring's text;
-    a vocabulary ref compares `doc_blind_own_hash`, which a docstring edit leaves, as it
-    leaves `doc_blind_hash`."""
-    was = _one("a.py", _DOCUMENTED, "a::Invoice")
-    now = _one("a.py", _DOCUMENTED.replace("Bills.", "Bills monthly."), "a::Invoice")
+@pytest.mark.parametrize(
+    ("src", "old", "new"),
+    [
+        (_DOCUMENTED, "Bills.", "Bills monthly."),
+        (_DOCUMENTED, '    """Bills."""\n', ""),
+        (_MEMBER_FIRST, '    """Bills."""\n', ""),
+    ],
+    ids=["text-edited", "removed-before-a-statement", "removed-before-a-member"],
+)
+def test_a_docstring_edit_leaves_the_refs_own_print_and_moves_the_stored_one(
+    src: str, old: str, new: str
+) -> None:
+    """Memory links and document anchors store `own_hash`, which keeps the class
+    docstring; a vocabulary ref compares `doc_blind_own_hash`, which leaves it out, so an
+    edit of its text leaves it as it leaves `doc_blind_hash`, and so does removing it (or,
+    the other way round, adding it), whatever comes after it."""
+    was = _one("a.py", src, "a::Invoice")
+    now = _one("a.py", src.replace(old, new), "a::Invoice")
     assert was.doc_blind_own_hash == now.doc_blind_own_hash
     assert was.own_hash != now.own_hash
 
@@ -279,7 +295,7 @@ def test_the_refs_own_print_changes_only_with_prints_version() -> None:
         fingerprint_version().split("-")[0],
         PRINTS_VERSION,
         cls.doc_blind_own_hash[:16],
-    ) == ("9", 4, "1713a6072e886669"), (
+    ) == ("9", 4, "0d97acefe8e5360b"), (
         "doc_blind_own_hash changed: bump PRINTS_VERSION in"
         " server/code/domain/symbol_prints.py and re-pin"
     )
