@@ -421,7 +421,7 @@ def test_the_journal_files() -> None:
         "343_upstream_disabled_gate.sql",
         "344_audit_keys.sql",
         "345_github_source_gate.sql",
-        "345_audience_gate.sql",
+        "346_audience_gate.sql",
     ]
 
 

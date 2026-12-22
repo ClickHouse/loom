@@ -254,7 +254,7 @@ async def test_under_postgres_a_spelling_tied_in_one_org_is_not_tied_in_another(
 # ── the public principal ──────────────────────────────────────────────────
 
 # The audience gate's statements: ClickHouse's, and the Postgres head's.
-_GATE = REPO_ROOT / "schemas/migrations/345_audience_gate.sql"
+_GATE = REPO_ROOT / "schemas/migrations/346_audience_gate.sql"
 _PG_GATE = REPO_ROOT / "schemas/pg_migrations/150_audience_gate.sql"
 
 

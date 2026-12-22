@@ -14961,15 +14961,15 @@ in ClickHouse as before.
      serves `insights.query` only once it opens the analyst secrets N sealed
      (`Scenario.analysis_across`).
 
-657. **A content read is narrowed to the audience it names once every process does**
-     (`345_audience_gate.sql` and `pg_migrations/150_audience_gate.sql`;
+659. **A content read is narrowed to the audience it names once every process does**
+     (`346_audience_gate.sql` and `pg_migrations/150_audience_gate.sql`;
      `reach.AUDIENCE_MIGRATION`). N takes `audience` on every content op, the
      `X-Loom-Audience` header on the op endpoint and `GET /v1/knowledge.download`, and a
      token's `aud_principal` claim; it serves only what both the caller and the audience
      read and echoes the audience in the answer. N-1 names the field in `ignored_args`,
      reads neither the header nor the claim, and answers for the caller alone with no
      echo, so `ops.capabilities.audience` reads `pending` until `machines.fleet_at` says
-     every live process runs migration 345, then `enforced`; N-1's `ops.capabilities` and
+     every live process runs migration 346, then `enforced`; N-1's `ops.capabilities` and
      `/v1/whoami` carry no `audience` key, which a client reads as `pending`. A client that
      posts an answer to an audience waits for `enforced` or checks the echo. No build mints
      a token with the claim in this release, since N-1 would serve it for its subject
@@ -15162,7 +15162,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   header is served by a base build without the audience gate for the caller alone, with
   no echo and the field in `ignored_args`, while this build narrows it, refuses the
   namespace as one that does not exist and reports `audience: pending`
-  (`audience_across`, rule 657; skipped where the base build has the gate);
+  (`audience_across`, rule 659; skipped where the base build has the gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and
