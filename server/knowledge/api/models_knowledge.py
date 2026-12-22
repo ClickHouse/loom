@@ -27,6 +27,7 @@ from pydantic import (
 from server.code.domain.index.remote import RepoReference
 from server.core.content_tag import CONTENT
 from server.core.evidence import Alternate, Evidence, FetchEvidence, FoldReason, SyncedFrom
+from server.core.ifc import EvidenceClass
 from server.core.input_bounds import ClosedModel
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import (
@@ -105,6 +106,7 @@ from server.knowledge.domain.hidden_text import Served
 from server.knowledge.domain.hit_folding import CopyKey, CopyRank
 from server.knowledge.domain.lifecycle import LifecycleOption
 from server.knowledge.domain.media import MAX_TERM_CHARS, MAX_VOCABULARY, TranscribedBy
+from server.knowledge.domain.provenance import DeclaredAuthorKind, MachineAuthored
 from server.knowledge.domain.source_fields import MAX_DATE_CHARS, MAX_LINK_CHARS
 from server.knowledge.domain.text_owner import TextOwner
 from server.knowledge.domain.transcript_upload import (
@@ -195,6 +197,13 @@ class KnowledgeAddInput(PerItemInput):
     # wrote it from other content), `external` (fetched: a page, a tool's
     # result) or `imported`. The server decides every other class.
     source_class: str | None = None
+    # Declare the text machine-written, `bot` or `agent`; '' lets Loom decide from the
+    # writer.
+    author_kind: DeclaredAuthorKind = ""
+    # How the writer knows the text: `firsthand`, `reported` by someone else, or
+    # `inferred`; '' is unknown. Unset (null), a write that keeps the document's text
+    # keeps its class, and new text stores ''.
+    evidence_class: EvidenceClass | None = None
     # Store only over this live revision, the `revision` knowledge.get answered: 0 stores
     # only when no document is live at `source_uri`, another number only when the live
     # revision is that number. A mismatch stores nothing and answers `outcome: conflict`
@@ -404,6 +413,8 @@ class _SearchHit(Evidence):
             data.pop("glossary_name", None)  # only a hit the glossary added carries it
         if not self.hidden_spans:
             data.pop("hidden_spans", None)
+        if not self.author_kind:
+            data.pop("author_kind", None)
         if not self.alternates:
             data.pop("alternates", None)  # only a hit copies folded into carries it
         return data
@@ -468,6 +479,8 @@ class _SearchHit(Evidence):
     agent: str = "-"
     session_id: str = "-"
     source_class: str = ""
+    # Who wrote the passage: `person`, `bot` or `agent`; left out when unknown.
+    author_kind: str = ""
     # The document revision this chunk was written as and the document's format (`sql`,
     # `markdown`, ...; '' for text a caller extracted), as the chunk records them: a
     # citation names the revision it read. 0 and '' for a chunk written before they were
@@ -772,6 +785,9 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput):
     # their rank, `down_rank` multiplies their score by the namespace's factor,
     # `exclude_archived` leaves them out and counts them in coverage.
     lifecycle: LifecycleOption = "include"
+    # Passages bots or agents wrote: `demote` (the default) ranks them after the rest,
+    # `include` ranks them as any other, `exclude` leaves them out.
+    machine_authored: MachineAuthored = "demote"
     # Hidden text
     # Also return text the original file hid (white text, hidden runs, invisible PDF
     # text), each hit saying why. A person's token over HTTP only; refused to agents and
@@ -1009,6 +1025,11 @@ class _KnowledgeBulkEntry(BaseModel):
     change_note: str = Field(default="", max_length=NOTE_CHARS_MAX)
     # As `knowledge.add`'s: the content_sha256 of your open draft of this document.
     expected_draft_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    # As `knowledge.add`'s: `bot` or `agent` declares this entry's text machine-written.
+    author_kind: DeclaredAuthorKind = ""
+    # As `knowledge.add`'s: how the writer knows this entry's text; unset keeps the
+    # document's class over the same text.
+    evidence_class: EvidenceClass | None = None
     access: AccessListIn | None = Field(
         None,
         description="An access list, refused with the whole call (422 VALIDATION_FAILED, "
@@ -1223,6 +1244,10 @@ class KnowledgeGetInput(ReplyResume, PerItemInput):
     # The `discussion.next_turns_cursor` of the page before, to read the next 200 turns;
     # needs include_turns. Unset reads the first page.
     turns_cursor: str | None = Field(default=None, max_length=TURNS_CURSOR_CHARS)
+    # Text bots or agents wrote: `exclude` leaves out a meeting or chat document's turns
+    # they wrote, and the text of a document one of them wrote, at the current revision
+    # only; `demote` (the default) and `include` serve the whole document.
+    machine_authored: MachineAuthored = "demote"
 
     # Agent drafts
 
@@ -1490,6 +1515,8 @@ class KnowledgeGetOutput(FetchEvidence):
                 data.pop(name, None)
         if not self.bidi_controls:
             data.pop("bidi_controls", None)
+        if not self.machine_omitted:
+            data.pop("machine_omitted", None)
         # The hold fields ride only on an answer to a namespace admin.
         return omit_none(data, ("on_hold", "hold_ids"))
 
@@ -1521,6 +1548,14 @@ class KnowledgeGetOutput(FetchEvidence):
     doc_id: str | None = None
     # The source's revision (1, 2, ... per source_uri); 0 for a document no write numbered.
     revision: int | None = None
+    # Where the text came from: `asserted` (a writer's own), `derived`, `external` (read
+    # from an upstream) or `imported` (copied from a source); '' before it was kept.
+    source_class: str | None = None
+    # Who wrote the text: `person`, `bot` or `agent`; '' when unknown.
+    author_kind: str | None = None
+    # How its writer knows the text: `firsthand`, `reported` or `inferred`; '' when
+    # unknown.
+    evidence_class: str | None = None
     # For a file Loom extracted (knowledge.ingest): the format it was extracted as.
     format: str | None = None
     # For an extracted file: the extractor's parser and version that read it.
@@ -1633,6 +1668,9 @@ class KnowledgeGetOutput(FetchEvidence):
     # The bidirectional control characters `content` holds, kept as written: they can
     # make text read in another order than it is stored. Absent at 0.
     bidi_controls: int = 0
+    # With machine_authored `exclude`: the turns bots or agents wrote left out of
+    # `content`, or 1 when one of them wrote the whole document. Absent at 0.
+    machine_omitted: int = 0
     # The document's meeting or chat fields: kind, topic, participants, links, time
     # precision and, with include_turns, a page of turns; null for any other document, on
     # a read at a past time, and when its turn map could not be read on a read without
@@ -2069,8 +2107,8 @@ class KnowledgeRestoreOutput(BaseModel):
     # the caller may read it; "" otherwise.
     moved_to: str = ""
     # With reason `purged`: what removed it: retention, store_deleted, rule,
-    # channel_change, optout, erasure, credential_revoked, source_removed or
-    # rolling_expired (the copy reached the end of its source's rolling window); ""
+    # channel_change, optout, erasure, credential_revoked, source_removed, rolling_expired
+    # (the copy reached the end of its source's rolling window) or excluded_author; ""
     # otherwise.
     purge_cause: Literal[
         "",
@@ -2083,6 +2121,7 @@ class KnowledgeRestoreOutput(BaseModel):
         "credential_revoked",
         "source_removed",
         "rolling_expired",
+        "excluded_author",
     ] = ""
     # With reason `purged`: when it was purged, or when it was removed while its purge is
     # still to run (UTC); null otherwise.

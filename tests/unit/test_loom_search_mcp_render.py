@@ -771,11 +771,12 @@ _DISPUTE_READ = " (every claim: memory.definitions.disputes)"
 
 
 def _disputed_payload(
-    *, block: bool, both_hits: bool = False, incomplete: bool = False
+    *, block: bool, both_hits: bool = False, incomplete: bool = False, claim_class: str = ""
 ) -> dict[str, Any]:
     """A `search.query` payload whose first memory hit is a definition another live
     definition disputes, with `definition/b` a hit of its own under `both_hits`.
-    `incomplete` is what each dispute object reads."""
+    `incomplete` is what each dispute object reads, `claim_class` the `source_class` of
+    each other claim."""
     from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
     from server.memory.app.ask.reader_render import render_reader_block
     from server.memory.domain.use_guidance import (
@@ -803,6 +804,7 @@ def _disputed_payload(
             term="Active User",
             applies_to={},
             body=body,
+            source_class=claim_class,
         )
         detail = DefinitionDisputeDetail(
             state="suspected",

@@ -378,20 +378,21 @@ def _merge_output(
     the copies of the hits it saw; a hit sharing what a hit the other search saw shares
     with its copies (`base_seen`, `extra_seen`: each search's `_seen_copies`) is left out
     here, and not replaced: each search cut its page to `top_k` before the merge, so the
-    page can hold fewer."""
-    from server.knowledge.app.knowledge_search import literal_first, noise_last
+    page can hold fewer. The passages bots or agents wrote are ordered by
+    `machine_authored` (`machine_order`) before the cut, as each search ordered its own."""
+    from server.knowledge.app.knowledge_search import literal_first, machine_order, noise_last
 
     own = hit_copies.drop_seen(base.results, (), extra_seen) if extra_seen else base.results
     extra = hit_copies.drop_seen(extra, (), base_seen) if base_seen else extra
     if not extra and len(own) == len(base.results):
         return base, base.results
-    top_k = max(1, int(input.top_k))
-    merged = merge_hits(own, extra) if extra else own
+    top_k, mode = max(1, int(input.top_k)), input.machine_authored
+    merged = machine_order(merge_hits(own, extra), mode) if extra else own
     if extra and base.reranked_by:
         # Scores select repository hits; the base reranker's order stays intact.
         listed = {_key(h) for h in own}
         repo = [h for h in merged[:top_k] if _key(h) not in listed]
-        page = literal_first(noise_last([*own[: top_k - len(repo)], *repo]))
+        page = machine_order(literal_first(noise_last([*own[: top_k - len(repo)], *repo])), mode)
         on_page = {id(h) for h in page}
         merged = [*page, *(h for h in merged if id(h) not in on_page)]
     results, sources = hit_copies.serve_joined(input, merged)

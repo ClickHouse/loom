@@ -146,10 +146,12 @@ class ChunkHit:
     score: float = 0.0
     # When the chunk's document was written; None from a source without it.
     ingested_at: datetime | None = None
-    # The document's provenance: the agent and session that wrote it, its class.
+    # The document's provenance: the agent and session that wrote it, its class, and
+    # who wrote the chunk's text ('' unknown, person, bot or agent).
     agent: str = "-"
     session_id: str = "-"
     source_class: str = ""
+    author_kind: str = ""
     # The chunk's stored context (title, description, breadcrumb), for a reranker.
     context: str = ""
     # The document revision and format the chunk was written as; for an extracted
@@ -431,6 +433,7 @@ class _Provenance(TypedDict):
     agent: str
     session_id: str
     source_class: str
+    author_kind: str
 
 
 def _provenance(row: dict[str, Any]) -> _Provenance:
@@ -438,6 +441,7 @@ def _provenance(row: dict[str, Any]) -> _Provenance:
         "agent": str(row.get("agent") or "-"),
         "session_id": str(row.get("session_id") or "-"),
         "source_class": str(row.get("source_class") or ""),
+        "author_kind": str(row.get("author_kind") or ""),
     }
 
 

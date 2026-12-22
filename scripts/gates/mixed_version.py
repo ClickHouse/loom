@@ -68,6 +68,10 @@ Then it writes from each build and reads from the other, and checks:
 - while N-1 serves, N refuses `knowledge_source_max_documents` above 200,000 with a 409
   `fleet_not_ready` and stores nothing, and stores it once N-1 stops (skipped where N-1
   carries the document bound's gate migration);
+- while N-1 serves, a document and a memory N writes with an evidence class store no
+  author kind and no class, N-1 reads both and writes over them, and N reads N-1's
+  text with neither; once N-1 stops, N stores its writer's kind and the class, and N-1,
+  started again, reads that text (skipped where N-1 carries the provenance migration);
 - N reports `bot_flags: pending`; N-1 registers a bot on N's schema (a refusal fails the
   gate), N lists it with every flag at its default and an empty label, the token each
   build issues it is served by the other, and N replaces it, as N refuses a replace only
@@ -288,6 +292,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a file: this checkout's server, not an installed one
     sys.path.insert(0, str(ROOT))
 
+from server.auth.machines import FLEET_CACHE_S  # noqa: E402
 from server.core.sql_literal import sql_string  # noqa: E402
 from server.insights.domain import analysis as boundary  # noqa: E402
 from server.knowledge.domain import assigned_source  # noqa: E402
@@ -756,6 +761,7 @@ class Scenario:
         self.egress_enforce_waits_for_the_fleet()
         self.egress_implicit_off_waits_for_the_fleet()
         self.document_bound_waits_for_the_fleet()
+        self.provenance_waits_for_the_fleet()
         self.access_lists_wait_for_the_fleet()
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
@@ -1859,6 +1865,89 @@ class Scenario:
         finally:
             self.call("N", "admin/settings.set", {"name": name, "clear": True}, operator)
             base.start()
+
+    def provenance_waits_for_the_fleet(self) -> None:
+        """While N-1 serves, N stores a document's text and a memory with no author kind
+        and no evidence class, the class its writer declared included: N-1 rewrites a
+        Postgres head and a memory row without keys it does not know. N-1 reads both and
+        writes over them, and N reads N-1's text with neither. Once N-1 stops, N stores the
+        gate token's kind, `agent`, and the declared class; N-1, started again for the
+        cases after this one, reads that text. Skipped where N-1 carries the migration."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_provenance_columns.sql")):
+            print("  skip  provenance: N-1 stores author kinds and evidence classes")
+            return
+        scope = {"org": self.org, "namespace": "mixed-provenance"}
+        token = mint(self.org, scope["namespace"])
+        doc = {**scope, "source_uri": "handbook/ferry-times.md"}
+        key = {**scope, "agent": "gate", "memory_key": "facts/ferry"}
+
+        def write(build: str, text: str) -> None:
+            body = {**doc, "content": text, "evidence_class": "firsthand"}
+            self.call(build, "knowledge.upsert", body, token)
+            body = {**key, "value": text, "evidence_class": "firsthand"}
+            self.call(build, "memory.set", body, token)
+
+        def read(build: str) -> tuple[str, str, str, str, str]:
+            """The document's text, kind and class, and the memory's value and class."""
+            got = self.call(build, "knowledge.get", doc, token)
+            out = self.call(build, "memory.get", key, token)
+            memory = dict(out.get("memory") or out)
+            return (
+                str(got.get("content") or ""),
+                str(got.get("author_kind") or ""),
+                str(got.get("evidence_class") or ""),
+                str(memory.get("value") or ""),
+                str(memory.get("evidence_class") or ""),
+            )
+
+        n_text, base_text = "The ferry leaves at seven.", "The ferry leaves at eight."
+        try:
+            write("N", n_text)
+            self.check(
+                read("N") == (n_text, "", "", n_text, ""),
+                "N stores no author kind and no evidence class while N-1 serves",
+            )
+            self.check(
+                read("N-1")[::3] == (n_text, n_text), "N-1 reads what N wrote before the gate"
+            )
+            write("N-1", base_text)
+            self.check(
+                read("N") == (base_text, "", "", base_text, ""),
+                "N reads the text N-1 wrote over N's with no kind and no class",
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build reads and writes text before the provenance gate")
+            return
+        base = self.builds["N-1"]
+        base.stop()
+        after, attempt = "", 0
+        try:
+            # N keeps its answer on the fleet for FLEET_CACHE_S after it reads it.
+            deadline = time.monotonic() + REOPEN_WAIT_S + FLEET_CACHE_S
+            while True:
+                # New text each time: a write that keeps the text keeps what the row holds.
+                attempt += 1
+                after = f"The ferry leaves at nine, write {attempt}."
+                write("N", after)
+                if read("N")[1] or time.monotonic() > deadline:
+                    break
+                time.sleep(2)  # until N reads a fleet without N-1
+            self.check(
+                read("N") == (after, "agent", "firsthand", after, "firsthand"),
+                "N stores its writer's kind and the class once N-1 has stopped",
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N writes provenance once N-1 has stopped")
+        finally:
+            base.start()
+        try:
+            self.check(read("N-1")[::3] == (after, after), "N-1 reads what N wrote past the gate")
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N-1 reads what N wrote past the gate")
 
     def bot_rows_across(self) -> None:
         """A bot N-1 registers reads on N as an unflagged bot, the token each build issues

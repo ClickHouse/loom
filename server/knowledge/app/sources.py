@@ -53,7 +53,7 @@ from server.auth.sharing import is_collection
 from server.auth.single_user import acting_subject
 from server.clients._checked_access import Credential
 from server.code.domain.index.remote import written_ref
-from server.core import ch, governance_journal, leases, pg, request_work, rmt_carry
+from server.core import ch, governance_journal, ifc, leases, pg, request_work, rmt_carry
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import sequential_reads
 from server.core.ch_errors import retry_may_pass
@@ -2008,21 +2008,41 @@ async def _add_shared(
     )
     if input.dry_run:
         return out
+    await _land_add(src, controls, rules, card_sent, initial, private=bool(private))
+    catalog_admin.start_index(src)
+    return out
+
+
+async def _land_add(
+    src: KnowledgeSource,
+    controls: tuple[controls_domain.Controls, str] | None,
+    rules: list[Rule],
+    card_sent: dict[str, Any],
+    initial: dict[str, Any],
+    *,
+    private: bool,
+) -> None:
+    """Writes the checked new source `src` under its namespace's sources lease: its
+    state, controls, rules and card before its row goes active, once the checks the
+    probe ran outside the lease hold again. `initial` is its first state detail."""
+    from server.knowledge.app import slack_sources  # it imports this module
+
+    org, namespace, name = src.org, src.namespace, src.name
     # Made before the lease, which making it takes: a mirrored source's channels start
     # under the mirror, so no channel's name is written in the namespace row.
     mirror = await _mirror_for_add(src)
-    async with sources_lease(input.org, input.namespace):
+    async with sources_lease(org, namespace):
         # Under the lease nothing else writes this namespace's sources, so the checks
         # hold until the insert: the probe took seconds and ran outside it.
         # A namespace deleted during the probe (code.repo.remove deletes its own) has
         # retired its sources under this lease; the add must not land after it.
         with sequential_reads():
-            await _require_source_namespace(input.org, input.namespace)
-            await _require_no_erasure(input.org, input.namespace)
-        await _require_free(input.org, input.namespace, name)
-        if kind == "slack":
+            await _require_source_namespace(org, namespace)
+            await _require_no_erasure(org, namespace)
+        await _require_free(org, namespace, name)
+        if src.kind == "slack":
             await slack_sources.require_one_audience(
-                input.org, input.namespace, config["team_id"], private=bool(private), name=name
+                org, namespace, src.config["team_id"], private=private, name=name
             )
         card_changes = await catalog_admin.add_card_changes(src, card_sent) if card_sent else {}
         # A new source starts with a full listing, never on the stamp an earlier
@@ -2030,16 +2050,11 @@ async def _add_shared(
         # starts with its channels' entries and the copy of its config.
         if mirror:
             await store.write_state(
-                input.org,
-                mirror,
-                src.source_id,
-                source_id=src.source_id,
-                state_value="",
-                detail=initial,
+                org, mirror, src.source_id, source_id=src.source_id, state_value="", detail=initial
             )
         await store.write_state(
-            input.org,
-            input.namespace,
+            org,
+            namespace,
             name,
             source_id=src.source_id,
             state_value="",
@@ -2050,8 +2065,6 @@ async def _add_shared(
         if card_changes:
             await catalog_admin.insert_add_card(src, card_changes)
         await store.insert_source(src)
-    catalog_admin.start_index(src)
-    return out
 
 
 async def _mirror_for_add(src: KnowledgeSource) -> str:
@@ -2622,29 +2635,36 @@ async def _update(
     )
 
 
-_SCREENING_FIELDS = frozenset({"secret_policy", "secret_allow_patterns"})
+_SCREENING_FIELDS = frozenset({"secret_policy", "secret_allow_patterns", "exclude_authors"})
 
 
 async def _set_screening(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
-    """Set the source's secret policy and allow patterns, for a namespace administrator,
-    sent with no other change, once every live replica screens with them (503
-    `rollout_incomplete` before: an older build's controls write would drop them). Each
-    pattern compiles under RE2's bound (422 naming what RE2 refused). Written into the
+    """Set the source's secret policy, allow patterns and excluded authors (a chat source's
+    alone: 422 for another kind), for a namespace administrator, sent with no other change,
+    once every live replica screens with them and, for the authors, stores author kinds
+    (503 `rollout_incomplete` before: an older build's controls write would drop them).
+    Each pattern compiles under RE2's bound (422 naming what RE2 refused). Written into the
     source's controls under the sources lease, its other controls carried; a value the
     source already holds writes nothing."""
     from server.knowledge.app import source_controls  # it imports this module
 
     if other := sorted(catalog_admin.sent_fields(input) - _SCREENING_FIELDS):
         raise ValidationError(
-            "secret_policy and secret_allow_patterns are set in their own call: send them "
-            f"without {', '.join(other)}",
+            "secret_policy, secret_allow_patterns and exclude_authors are set in their own "
+            f"call: send them without {', '.join(other)}",
             reason="screening_alone",
         )
     await _require_source_admin(input.org, input.namespace)
+    # After the role check: the refusal names the source's kind.
+    authors = None if input.exclude_authors is None else tuple(input.exclude_authors)
+    if authors is not None and src.kind not in controls_domain.AUTHORED_KINDS:
+        raise BadConfigError("exclude_authors applies to a chat source", reason="exclude_authors")
     await source_controls.require_controls_fleet()
     await screening.require_open()
+    if authors is not None:
+        await machines.require_fleet(ch.get_client(), ifc.PROVENANCE_MIGRATION)
     patterns = None if input.secret_allow_patterns is None else tuple(input.secret_allow_patterns)
     for p in patterns or ():
         compile_caller_regex(p, match_only=True, max_mem=screening.ALLOW_PATTERN_MAX_MEM)
@@ -2656,6 +2676,7 @@ async def _set_screening(
             now,
             secret_policy=now.secret_policy if input.secret_policy is None else input.secret_policy,
             secret_allow_patterns=now.secret_allow_patterns if patterns is None else patterns,
+            exclude_authors=now.exclude_authors if authors is None else authors,
         )
         if after != now:
             await source_controls.write_controls(
@@ -4379,13 +4400,16 @@ def _card_audit(input: KnowledgeSourceAddInput | KnowledgeSourceUpdateInput) -> 
 
 
 def _screening_audit(input: KnowledgeSourceUpdateInput) -> dict[str, Any]:
-    """The secret policy a call set and how many allow patterns, never the patterns: an
-    identifier a pattern names may be one the source's documents hold."""
+    """The secret policy a call set and how many allow patterns and excluded authors,
+    never the patterns or the ids: an identifier a pattern names may be one the source's
+    documents hold, and an author id names a person."""
     out: dict[str, Any] = {}
     if input.secret_policy is not None:
         out["secret_policy"] = input.secret_policy
     if input.secret_allow_patterns is not None:
         out["secret_allow_pattern_count"] = len(input.secret_allow_patterns)
+    if input.exclude_authors is not None:
+        out["exclude_author_count"] = len(input.exclude_authors)
     return out
 
 

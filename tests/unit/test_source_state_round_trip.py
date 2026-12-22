@@ -52,8 +52,8 @@ CARRIES: dict[tuple[str, str, int], str] = {
 }
 # The calls that start a new detail, and why that is right.
 RESETS: dict[tuple[str, str, int], str] = {
-    ("knowledge/app/sources.py", "_add_shared", 0): "a new registration is a new spec",
-    ("knowledge/app/sources.py", "_add_shared", 1): "a new registration is a new spec; a "
+    ("knowledge/app/sources.py", "_land_add", 0): "a new registration is a new spec",
+    ("knowledge/app/sources.py", "_land_add", 1): "a new registration is a new spec; a "
     "member-access slack source's namespace row starts empty, its channels under the mirror",
     ("knowledge/app/assigned_sources.py", "handle_knowledge_source_worker_assign", 0): "a new "
     "assignment is a new spec",
