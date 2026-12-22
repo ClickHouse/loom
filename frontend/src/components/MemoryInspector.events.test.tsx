@@ -1243,6 +1243,46 @@ describe("MemoryInspector recheck due", () => {
       expect(screen.getByLabelText("Memory value")).toHaveValue("PR #4127 merged; the release is unblocked");
     });
 
+  // A save clicked while a Verify is still out passes the click's check; its own read then
+  // finds another row of the key.
+  for (const [found, other] of [
+    ["of another writer", { memory_id: "m-2", agent: "codex" }],
+    ["of another writer under the same id", { agent: "codex" }],
+    ["of the same writer under a new id", { memory_id: "m-2" }],
+  ] as const)
+    it(`refuses a save queued behind a Verify whose read finds another row of the key ${found}`, async () => {
+      const shown: MemoryDetail = {
+        ...DUE,
+        verification: "none",
+        verified_by: "",
+        verified_at: null,
+        tags: ["release"],
+      };
+      await openDrawer(shown);
+      const row = serve(shown);
+      await userEvent.click(within(due()).getByRole("button", { name: "Edit" }));
+      const box = screen.getByLabelText("Memory value");
+      await userEvent.clear(box);
+      await userEvent.type(box, "PR #4127 merged; the release is unblocked");
+      const attest = row.holdVerify();
+      await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+      await userEvent.click(
+        within(await screen.findByRole("menu", { name: "More actions" })).getByRole("menuitem", { name: "Verify" }),
+      );
+      await waitFor(() => expect(api.verifyMemory).toHaveBeenCalledTimes(1));
+      await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+      row.change({ ...other });
+      attest();
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith(
+          "This memory changed since it was opened. Check the current content, then try again.",
+          "info",
+        ),
+      );
+      expect(api.setMemory).not.toHaveBeenCalled();
+      expect(screen.getByLabelText("Memory value")).toHaveValue("PR #4127 merged; the release is unblocked");
+    });
+
   it("refuses a save while the drawer shows another writer's row, though the edited row reads as it was", async () => {
     const shown: MemoryDetail = { ...DUE, verification: "none", verified_by: "", verified_at: null, tags: ["release"] };
     await openDrawer(shown);

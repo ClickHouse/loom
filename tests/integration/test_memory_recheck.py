@@ -316,8 +316,13 @@ async def test_a_moved_key_and_the_startup_pack_keep_the_recheck_time(ns: _Ns) -
     before = await ns.get(DUE)
     assert before["recheck_due"] is True
 
-    pack = await ns.call("context.pack", agent="w", query="")
-    line = next(x for x in pack["rendered"].splitlines() if DUE in x)
+    async def packed() -> str | None:
+        # Under the Postgres authority the pack reads ClickHouse, which the pin reaches when
+        # its delivery lands.
+        pack = await ns.call("context.pack", agent="w", query="")
+        return next((x for x in pack["rendered"].splitlines() if DUE in x), None)
+
+    line = await eventually(packed, description="the pinned row packed")
     assert "recheck_due=true" in line
 
     moved = "vendor/acme_rate_limit"
@@ -366,12 +371,15 @@ async def test_a_memory_set_passage_reads_the_live_heads_of_its_key(
     text = "observed event. " * 110 + "The root cause of bug 109741 was a race."
     await ns.call("memory.set", memory_key=key, value=text, recheck_at=_at(days=-1))
     await ns.call("memory.set", memory_key=key, value=text, agent="x")
-    await ns.call("memory.set", memory_key="incident/other", value=text, agent="x")
+    other = "The release checklist lists each step to sign off. " * 40
+    await ns.call("memory.set", memory_key="incident/other", value=other, agent="x")
 
     async with process_stores(control_plane_url):
-        heads = await key_recheck_heads(ORG, ns.ns, [key], scope=WHOLE_NAMESPACE)
-        assert sorted(h["recheck_at"] is not None for h in heads) == [False, True]
-        assert {h["memory_key"] for h in heads} == {key}
+        heads = await key_recheck_heads(ORG, ns.ns, [key, "incident/other"], scope=WHOLE_NAMESPACE)
+        of_key = [h for h in heads if h["memory_key"] == key]
+        # The head with a recheck time comes first.
+        assert [h["recheck_at"] is not None for h in of_key] == [True, False]
+        assert [h["memory_key"] for h in heads].count("incident/other") == 1
         (own,) = await key_recheck_heads(ORG, ns.ns, [key], scope=WHOLE_NAMESPACE, agent="w")
         assert own["recheck_at"] is not None and own["status"] == "active"
         await ns.call("memory.delete", memory_key=key)
