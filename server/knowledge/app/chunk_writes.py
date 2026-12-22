@@ -217,7 +217,9 @@ async def reset_after_erasure(org: str, namespace: str) -> None:
     try:
         rows = await _state_without_index(org, namespace)
         if rows is not None and not index_domain.drop_to_come(rows, namespace):
-            # The erasure this write raced recorded the removal of what it left.
+            # The namespace has no index, so no search reads these partitions. An erasure
+            # the write raced recorded their removal; a caller that could not read the
+            # waiting erasures only presumes one.
             with governance_journal.not_journalled("erasure.fence"):
                 await saga_steps.drop_chunk_vectors_without_index(org, namespace)
             if await _state_without_index(org, namespace) is not None:
