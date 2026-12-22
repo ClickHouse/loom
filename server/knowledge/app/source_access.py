@@ -214,7 +214,9 @@ class ReadPlan:
                 emails=reader.emails if reader else frozenset(),
                 domains=reader.domains if reader else frozenset(),
             )
-        keys = ["anyone"] + ["group"] * any(m.groups for m in self.mappings.values())
+        keys = ["anyone"]
+        if any(m.groups for m in self.mappings.values()):
+            keys.append("group")
         emails = sorted({e for m in self.mappings.values() for e in m.emails})
         return keys + (["email_unicode", *("e:" + e for e in emails)] if emails else [])
 

@@ -16,7 +16,8 @@ the mean overlap of their cited sets (Jaccard, over the questions both answered)
 document in a namespace outside the bot token's roles fails the run. The report goes to
 `--out` as `bot-parity.json`. Exit codes: 0 the report is written and no bot answer cites
 outside its roles; 1 one does, or a bot token's roles could not be read; 2 bad flags or
-input.
+input. Every question declares session protection (`X-Loom-Session-Protection: v1`): an
+answer reads mirrored copies only for a client that does.
 """
 
 from __future__ import annotations
@@ -35,6 +36,8 @@ from bench._http import post
 
 CALLERS = ("person", "bot", "delegated")
 BOTS = ("bot", "delegated")
+# Without it no caller's answer cites a mirrored copy, and every pair agrees on none.
+PROTECTED = {"X-Loom-Session-Protection": "v1"}
 
 
 def _questions(path: Path, namespace: str) -> list[dict[str, str]]:
@@ -66,7 +69,14 @@ def _ask(client: httpx.Client, server: str, token: str, org: str, q: dict[str, s
     and the error's type when no response came back."""
     body = {"org": org, "namespace": q["namespace"], "question": q["question"]}
     try:
-        answer = post(client, f"{server}/v1/assistant.ask", body, token=token, timeout_s=300)
+        answer = post(
+            client,
+            f"{server}/v1/assistant.ask",
+            body,
+            token=token,
+            headers=PROTECTED,
+            timeout_s=300,
+        )
     except httpx.HTTPStatusError as e:
         return {"status": e.response.status_code, "cited": []}
     except httpx.HTTPError as e:

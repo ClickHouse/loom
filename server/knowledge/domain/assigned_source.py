@@ -436,7 +436,7 @@ def with_reads_as(row: KnowledgeSource, mapping: dict[str, tuple[str, ...]]) -> 
     """The assigned row `row` with its `reads_as` mapping set to `mapping`, in its field and
     in its stored options, which hold the key only when it maps a label. The rest of the
     history stays as stored: the worker format reads no option."""
-    return replace(_with_option(row, READS_AS, mapping), reads_as=mapping)
+    return replace(_with_option(row, READS_AS, mapping), reads_as=mapping, reads_as_unread=False)
 
 
 def _with_option(row: KnowledgeSource, key: str, value: Any) -> KnowledgeSource:

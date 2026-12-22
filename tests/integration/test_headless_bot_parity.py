@@ -5,8 +5,9 @@ person. Fetch, search and listing agree for each caller: the bot's own token rea
 copies whose lists name a principal its label maps to, and never a copy whose list names
 only the person; its delegation token reads exactly what the person reads, within the
 bot's roles; no answer of either names a namespace outside the bot's roles; and every
-token the bot holds introspects to roles within them. What the assistant answers each
-caller is compared by `bench/bot_parity_replay.py`, on request only."""
+token the bot holds introspects to roles within them. An assistant answer reads under a
+token minted from its caller's, and that token reads what its caller reads. What a model
+answers each caller is compared by `bench/bot_parity_replay.py`, on request only."""
 
 from __future__ import annotations
 
@@ -23,14 +24,20 @@ import pytest_asyncio
 from server.core.ch import set_query_tag
 from server.knowledge.domain.access_list import AccessList, to_json
 from tests.integration import _in_process, _mirrored_copy
-from tests.integration._resources import grant_rows, register_rows
-from tests.integration.test_delegation_consent import RETURN, World, _namespace, _now, _op
-from tests.integration.test_delegation_consent import world as world
-from tests.integration.test_delegation_tokens import (
+from tests.integration._delegation import (
     FRONT_DOOR,
+    RETURN,
+    World,
+    add_grant,
+    add_namespace,
+    call_op,
+    stored_now,
+)
+from tests.integration._delegation import world as world  # the fixture
+from tests.integration._resources import register_rows
+from tests.integration.test_delegation_tokens import (
     ISSUER,
     _approved_code,
-    _assertion,
     _grant_ada,
     _operator,
     _redeem,
@@ -91,7 +98,7 @@ class Parity:
 
     w: World
     bot: str
-    key: bytes
+    key: str
     outside: str
     words: dict[str, dict[str, str]] = field(default_factory=dict)
 
@@ -165,24 +172,14 @@ async def parity(world: World) -> Parity:
         "redirect_uris": [RETURN],
         "reads_as": [LABEL],
     }
-    made = await _op(w, _operator(w), "admin/bots.create", body)
+    made = await call_op(w, _operator(w), "admin/bots.create", body)
     assert made.status_code == 200, made.text[:400]
-    p = Parity(w, bot, str(made.json()["private_key_pem"]).encode(), f"plans-{bot}")
-    await _namespace(w.ch, w.org, p.outside, classification="standard")
+    p = Parity(w, bot, str(made.json()["private_key_pem"]), f"plans-{bot}")
+    w.keys[bot] = p.key  # the consent page's link is asked for with the bot's own token
+    await add_namespace(w.ch, w.org, p.outside, classification="standard")
     await _grant_ada(w, w.ordinary)
     # A restricted namespace admits a bot only on a direct grant to its own subject.
-    grant = {
-        "org": w.org,
-        "namespace": w.restricted,
-        "subject": f"sa:{bot}",
-        "role": "viewer",
-        "granted_at": _now(),
-        "granted_by": "owner@example.com",
-        "revoked_at": None,
-        "version": 1,
-        "status": "active",
-    }
-    await grant_rows(w.ch, [grant])
+    await add_grant(w.ch, w.org, w.restricted, f"sa:{bot}", "viewer")
     # ada's verified email, which her copies' lists name.
     verified = {
         "org": w.org,
@@ -193,8 +190,8 @@ async def parity(world: World) -> Parity:
         "description": "",
         "active": True,
         "visibility": "private",
-        "created_at": _now(),
-        "updated_at": _now(),
+        "created_at": stored_now(),
+        "updated_at": stored_now(),
     }
     await register_rows(w.ch, [verified])
     person, service = AccessList(emails=(w.ada,)), AccessList(emails=(SERVICE,))
@@ -215,7 +212,7 @@ async def parity(world: World) -> Parity:
         )
         mapping = {LABEL: [f"user:{SERVICE}", f"group:{GROUP}"]}
         body = {"org": w.org, "namespace": namespace, "name": "drive", "reads_as": mapping}
-        mapped = await _op(w, str(admin), "knowledge.source.update", body)
+        mapped = await call_op(w, str(admin), "knowledge.source.update", body)
         assert mapped.status_code == 200, mapped.text[:400]
         assert mapped.json()["labels_without_bot"] == []
     return p
@@ -223,15 +220,7 @@ async def parity(world: World) -> Parity:
 
 async def _own_token(p: Parity) -> str:
     """The bot's own token, for a proof signed with its key."""
-    form = {
-        "grant_type": "client_credentials",
-        "client_id": p.bot,
-        "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-        "client_assertion": _assertion(p.bot, p.key),
-    }
-    r = await p.w.client.post("/oauth/token", data=form)
-    assert r.status_code == 200, r.text[:400]
-    return str(r.json()["access_token"])
+    return await p.w.bot_token(p.bot)
 
 
 async def _delegated_token(p: Parity) -> str:
@@ -263,7 +252,7 @@ async def _seen(p: Parity, token: str, namespace: str) -> Seen:
     answers: list[httpx.Response] = []
 
     async def call(op: str, body: dict[str, Any]) -> httpx.Response:
-        r = await _op(p.w, token, op, {**scope, **body})
+        r = await call_op(p.w, token, op, {**scope, **body})
         answers.append(r)
         return r
 
@@ -309,6 +298,41 @@ async def test_the_bots_own_token_reads_what_its_label_maps_and_its_delegation_w
         for r in outside.answers:
             assert r.status_code != 200, r.text[:300]
             assert not any(word in r.text for word in p.words[p.outside].values()), r.text[:300]
+
+
+async def _answer_token(token: str, namespace: str) -> str:
+    """The token an answer to a question asked with `token` on `namespace` reads under, as
+    `assistant.ask` mints it for a client that declares session protection
+    (`runtime.answer_token`). Every tool call of the answer runs with it, so what it reads
+    is what the answer can cite."""
+    from server.assistant.app import runtime
+    from server.auth.jwt import authenticate_token
+    from server.auth.session_protection import request_declaration
+
+    caller = await authenticate_token(token)
+    with request_declaration({"headers": [(b"x-loom-session-protection", b"v1")]}):
+        return await runtime.answer_token(caller, caller.org, namespace, mirrored=True)
+
+
+async def test_each_callers_answer_reads_what_the_caller_reads(parity: Parity) -> None:
+    from server.core import grant_cache
+
+    p, w = parity, parity.w
+    ordinary = p.words[w.ordinary]
+    # An answer's token is delegated within its caller's grant on the namespace, which the
+    # bot's roles alone are not: the bot holds a direct one there too.
+    await add_grant(w.ch, w.org, w.ordinary, f"sa:{p.bot}", "viewer")
+    grant_cache.clear()
+    callers = {
+        "own": (await _own_token(p), {ordinary["service"], ordinary["group"]}),
+        "delegated": (await _delegated_token(p), {ordinary["person"], ordinary["group"]}),
+        "person": (w.session(w.ada), {ordinary["person"], ordinary["group"]}),
+    }
+    for caller, (token, words) in callers.items():
+        answer = await _answer_token(token, w.ordinary)
+        seen = await _seen(p, answer, w.ordinary)
+        # The bot's own answer reads through the label's mapping, never ada's own copy.
+        assert seen.words == words, (caller, seen.by_read)
 
 
 async def test_every_token_the_bot_holds_introspects_within_its_roles(parity: Parity) -> None:

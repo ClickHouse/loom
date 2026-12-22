@@ -314,6 +314,9 @@ class KnowledgeSource:
     # copy whose list names a principal mapped to one of its labels. Stored under READS_AS
     # in the row's options only when it maps a label, a worker row's in its history bytes.
     reads_as: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # Whether the row's stored mapping does not read, so `reads_as` maps nothing; never
+    # stored. A mapping written over it replaces it, `{}` included.
+    reads_as_unread: bool = False
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -894,6 +897,7 @@ def retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
         secret_enc="",
         pending_delete=pending_delete,
         reads_as={},
+        reads_as_unread=False,
     )
     history = src.worker_history
     if history is not None and READS_AS in json_object(history.options_json):
@@ -1663,9 +1667,9 @@ __all__ = [
     "parse_config",
     "parse_include",
     "parse_items",
+    "parse_reads_as",
     "private_access",
     "private_slack",
-    "parse_reads_as",
     "prompt_not_before",
     "revoked_clock_cleared",
     "revoked_purge_at",

@@ -2846,7 +2846,8 @@ async def _set_reads_as(
 ) -> KnowledgeSourceUpdateOutput:
     """Set the source's `reads_as` mapping, sent with no other change, for a namespace
     administrator: on a mirrored source shared by the namespace or assigned to a worker
-    subject, under the sources lease; a mapping the source holds writes nothing. A source
+    subject, under the sources lease; a mapping the source holds writes nothing, but any
+    mapping replaces a stored one that does not read, so `{}` clears it too. A source
     assigned to a worker keeps it in its stored options (`assigned_sources.set_reads_as`),
     a native one in its row's. The answer names each label no active bot of the org
     declares, so a typo is told at once; the mapping is stored either way, since a bot may
@@ -2861,13 +2862,15 @@ async def _set_reads_as(
     async with sources_lease(input.org, input.namespace):
         fresh = await _fresh_under_lease(src, "knowledge.source.update")
         _require_mappable(fresh)
-        if fresh.reads_as != mapping:
+        if fresh.reads_as != mapping or fresh.reads_as_unread:
             if domain.is_assigned(fresh):
                 from server.knowledge.app.assigned_sources import set_reads_as
 
                 await set_reads_as(fresh, mapping)
             else:
-                await store.insert_source(dataclasses.replace(fresh, reads_as=mapping))
+                await store.insert_source(
+                    dataclasses.replace(fresh, reads_as=mapping, reads_as_unread=False)
+                )
     return KnowledgeSourceUpdateOutput(
         name=fresh.name,
         reads_as={label: list(named) for label, named in mapping.items()},

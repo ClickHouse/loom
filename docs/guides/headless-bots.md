@@ -572,7 +572,9 @@ read more:
   namespace's admins.
 
 The bot's own token then reads a copy of that source whose list names a mapped email or
-a mapped group, within the bot's roles: a namespace it holds no role on is never read. A
+a mapped group, within the bot's roles: a namespace it holds no role on is never read. The
+assistant's answer to a question the bot asks on that token (`assistant.ask`) reads the
+same copies. A
 mapped group admits while the source's last read of the group is within
 `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, whoever its members are; a group removed
 upstream admits nothing once the source reads it again. A source assigned to a worker

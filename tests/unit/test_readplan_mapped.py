@@ -1,9 +1,9 @@
 """A bot reading mirrored copies on its own token reads a copy whose list names a
 principal a namespace administrator mapped one of the bot's labels to, on the copy's
-source, and nothing else; a delegated or acting-for token, and a person's, reads no bot
-row, and only a bot whose row declares a label reads the registry's options. The
-registry, the mirrors, the copies, the memberships, the bot rows and the clock are
-fakes."""
+source, and nothing else, and so does the assistant's answer to a question asked on that
+token; a delegated or acting-for token, and a person's, reads no bot row, and only a bot
+whose row declares a label reads the registry's options. The registry, the mirrors, the
+copies, the memberships, the bot rows and the clock are fakes."""
 
 from __future__ import annotations
 
@@ -247,6 +247,9 @@ async def test_an_unread_bot_row_reads_no_copy_and_says_the_mirror_is_unread(wor
     "changes",
     [
         {"creator": "ann@example.com", "parents": ("t1",)},
+        # A token the bot made from its own, and a claim whose token names another creator.
+        {"creator": "sa:triage", "parents": ("t1",)},
+        {"creator": "ann@example.com", "parents": ("t1",), "reads_as_bot": True},
         {"impersonated_by": "sa:host"},
         {"act": "sa:host"},
         {"read_user_id": "ann@example.com"},
@@ -296,6 +299,86 @@ async def test_a_bot_reader_names_its_subject_and_the_labels_of_its_row(world):
     assert bot_name(world.auth) == "triage"
     assert await bot_reader(world.auth, "acme") == BotReader("sa:triage", ("support",))
     assert await bot_reader(world.auth, "other") is None  # no bot of that org
+
+
+CONSENT = "c" * 32
+# The bot's delegation token for lee, as the consent exchange mints it.
+DELEGATION: dict[str, Any] = {
+    "subject": "lee",
+    "is_service_account": False,
+    "creator": "lee",
+    "reads_as_creator": True,
+    "act": "sa:triage",
+    "delegation_id": CONSENT,
+    "parents": (CONSENT,),
+    "parent_subjects": ("sa:triage",),
+    "parent_iats": (0,),
+    "ceiling_bound": True,
+}
+
+
+@pytest.mark.parametrize(
+    ("caller", "as_bot"),
+    [
+        ({}, True),
+        (DELEGATION, False),
+        ({"subject": "lee", "impersonated_by": "sa:triage"}, False),
+        (
+            {
+                "creator": "sa:triage",
+                "parents": ("t0",),
+                "parent_subjects": ("sa:triage",),
+                "parent_iats": (0,),
+            },
+            False,
+        ),
+        ({"is_service_account": False, "subject": "lee", "session_id": "s1"}, False),
+    ],
+    ids=["own_token", "delegation", "acting_for", "made_from_own", "person"],
+)
+async def test_an_answer_reads_through_the_mapping_only_for_the_bots_own_token(
+    world, monkeypatch, caller, as_bot
+):
+    """Fails when the assistant's answer to a bot asking on its own token reads no copy
+    that token reads through its source's mapping, or when the answer of any other caller
+    reads through one: an answer reads as the token it was asked on."""
+    from server.assistant.app import runtime
+    from server.auth.delegation import Delegated
+    from server.auth.jwt import verify_token
+    from server.auth.session_protection import request_declaration
+
+    async def delegate(auth: AuthInfo, **_: Any) -> Delegated:
+        return Delegated(
+            org="acme",
+            namespaces=["docs"],
+            roles=["viewer"],
+            ns_roles=None,
+            write_namespaces=None,
+            read_scope="",
+            read_user_id="",
+            ttl_seconds=60,
+            parents=[*auth.parents, auth.token_id],
+            parent_subjects=[*auth.parent_subjects, auth.subject],
+            parent_iats=[*auth.parent_iats, 0],
+            creator=auth.creator or auth.subject,
+            is_service_account=auth.is_service_account,
+            ceiling_bound=auth.ceiling_bound,
+            act=auth.act,
+            delegation_id=auth.delegation_id,
+        )
+
+    monkeypatch.setattr(runtime, "delegate", delegate)
+    caller_auth = _bot_auth(token_id="t1", **caller)
+    with request_declaration({"headers": [(b"x-loom-session-protection", b"v1")]}):
+        token = await runtime.answer_token(caller_auth, "acme", "docs", mirrored=True)
+    world.auth = verify_token(token)
+    assert world.auth.reads_as_bot is as_bot
+    assert bot_name(world.auth) == ("triage" if as_bot else "")
+    if as_bot:
+        assert await _admitted(candidate(), candidate(OTHER_SID)) == ["gdrive:file#" + SID]
+    else:
+        plan = await app.prepare("acme", ["docs"])
+        assert plan.bot is None and world.bot_rows == []
 
 
 async def test_discovery_keys_follow_the_reader(world):

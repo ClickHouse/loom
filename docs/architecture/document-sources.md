@@ -2942,8 +2942,10 @@ A token reads as one person, for both the `owner` entry and the emails, or as no
   reads as the person;
 - the assistant's answer token, delegated from the caller's for that answer alone,
   carries a reads-as claim that the bridge sets at delegation to the person the caller's
-  token reads as, or to nobody, and reads as that; the check never infers it from the
-  token's `jti` or consumer, and no token delegated from it reads as anyone;
+  token reads as, or to nobody, and reads as that; asked on a registered bot's own token
+  (next), it carries `reads_as_bot` instead and reads through the bot's mappings as that
+  token does; the check never infers either from the token's `jti` or consumer, and no
+  token delegated from it reads as anyone;
 - a registered bot's own token (`sa:<name>`, no agent's, acting for nobody, made from no
   other token, on a server that requires sign-in) reads as the principals a source's
   `reads_as` mapping names for the identity labels the bot's row declares (below), on
@@ -4342,6 +4344,10 @@ statements and census keys against these, and its tests pin each one:
   beats into the same `loom.instances` reports a schema version below the migration that
   adds the columns, or no heartbeat has been read, as rule 49 of
   [rolling upgrades](rolling-upgrades.md) does for a source's items.
+- **A bot reads through no mapping on N-1.** N-1 ignores `reads_as` on
+  `knowledge.source.update` and names it in `ignored_args`, its rewrite of a shared
+  source drops the stored mapping, and it ignores an answer token's `reads_as_bot` claim:
+  there a bot and the answers to its own token read as nobody, which reads less.
 - **Rollback and restores.** N-1 has no mirror leg, but its gate admits a wildcard admin
   token that names a mirror, its org-wide reads (insights, usage, cost, the analytics
   export) include `acl-` rows, and nothing on N-1 ages the lists. N reports the

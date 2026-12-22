@@ -17,6 +17,7 @@ from server.cli._ch import reads, revokes, run_connected
 
 def register_bot_cli(sub: Any) -> None:
     from server.auth import machines, oauth
+    from server.core.principals import READS_AS_MAX_LABELS
 
     p_bot = sub.add_parser(
         "bot", help="Bots and CI jobs that sign in with a key or their CI's identity."
@@ -144,7 +145,7 @@ def register_bot_cli(sub: Any) -> None:
         default=[],
         metavar="LABEL",
         help="An identity label a namespace admin may map, on a mirrored source, to "
-        "principals its lists name (repeatable, at most 16)",
+        f"principals its lists name (repeatable, at most {READS_AS_MAX_LABELS})",
     )
     p_create.add_argument(
         "--replace",

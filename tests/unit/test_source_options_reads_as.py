@@ -7,10 +7,12 @@ built and read back with no store."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import json
 import re
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -89,14 +91,43 @@ def test_a_native_row_keeps_its_mapping_beside_its_other_options() -> None:
     assert READS_AS not in store._raw_columns(_native())["options_json"]
 
 
-def test_a_row_whose_mapping_does_not_read_maps_nothing(caplog: pytest.LogCaptureFixture) -> None:
+def _unread_row() -> dict[str, Any]:
+    """A native row whose stored mapping no longer parses."""
     row = store._row(_native(), store._raw_columns(_native()))
     row["options_json"] = json.dumps({READS_AS: {"support": ["team:eng"]}})
-    assert store._source(row).reads_as == {}
-    assert store._source(row).reads_as == {}
+    return row
+
+
+def test_a_row_whose_mapping_does_not_read_maps_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    row = _unread_row()
+    assert store._source(row).reads_as == {} and store._source(row).reads_as_unread
+    assert not store._source(store._row(_native(), store._raw_columns(_native()))).reads_as_unread
     # Logged once per source within the hour, never with the principals it holds.
     said = [r.getMessage() for r in caplog.records if "reads_as" in r.getMessage()]
     assert len(said) == 1 and "team:eng" not in said[0]
+
+
+def test_an_empty_mapping_clears_a_stored_one_that_does_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `{}` leaves a stored mapping that does not read in place: it decodes as
+    no mapping, so a comparison alone writes nothing, and the source keeps the value until
+    it is retired."""
+    written: list[KnowledgeSource] = []
+    monkeypatch.setattr(source_ops, "_require_source_admin", AsyncMock())
+    monkeypatch.setattr(source_ops, "sources_lease", lambda org, ns: contextlib.nullcontext())
+    monkeypatch.setattr(source_ops, "_fresh_under_lease", AsyncMock(side_effect=lambda s, op: s))
+    monkeypatch.setattr(source_ops.store, "insert_source", AsyncMock(side_effect=written.append))
+    sent = KnowledgeSourceUpdateInput(org="acme", namespace="docs", name="drive", reads_as={})
+
+    held = store._source(_unread_row())
+    asyncio.run(source_ops._set_reads_as(held, sent, {}))
+    (cleared,) = written
+    columns = store._raw_columns(cleared)
+    assert READS_AS not in columns["options_json"]
+    # Read back, it holds no mapping, and `{}` writes nothing more.
+    asyncio.run(source_ops._set_reads_as(store._source(store._row(cleared, columns)), sent, {}))
+    assert written == [cleared]
 
 
 def _assigned(**changes: Any) -> KnowledgeSource:

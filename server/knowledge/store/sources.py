@@ -354,53 +354,35 @@ def _kind_options(native: dict[str, Any]) -> dict[str, Any]:
     return dict(stored) if isinstance(stored, dict) else {}
 
 
-# The sources whose stored rate_budget did not read, each logged once an hour: every list,
-# turn and card reads the row again.
-_UNREAD_RATE_BUDGETS: TtlCache[str, bool] = TtlCache(
-    3600.0, name="knowledge.unread_rate_budgets", maxsize=1024
+# The (option, source id) pairs whose stored value did not read, each logged once an hour:
+# every list, turn, card and read plan reads the row again.
+_UNREAD_OPTIONS: TtlCache[tuple[str, str], bool] = TtlCache(
+    3600.0, name="knowledge.unread_source_options", maxsize=1024
 )
+
+
+def _unread_option(row: dict[str, Any], option: str, consequence: str) -> None:
+    """Log that `row`'s stored `option` does not read, and what that leaves, once an hour
+    per source; never the value."""
+    key = (option, str(row.get("source_id") or ""))
+    if key not in _UNREAD_OPTIONS:
+        _UNREAD_OPTIONS.put(key, True)
+        log.warning(
+            "knowledge source %s/%s: its stored %s does not read; %s",
+            log_value(str(row.get("namespace") or "")),
+            log_value(str(row.get("name") or "")),
+            option,
+            consequence,
+        )
 
 
 def _rate_budget(row: dict[str, Any], native: dict[str, Any]) -> dict[str, Any]:
     """A native row's declared rate as stored; one that does not read back is none, so no
     draw runs at a rate nobody declared, and inspect answers none."""
     found = rate_budget.parsed(native.get("rate_budget"))
-    if found is not None:
-        return found
-    source_id = str(row.get("source_id") or "")
-    if source_id not in _UNREAD_RATE_BUDGETS:
-        _UNREAD_RATE_BUDGETS.put(source_id, True)
-        log.warning(
-            "knowledge source %s/%s: its stored rate_budget does not read; none applies",
-            log_value(str(row.get("namespace") or "")),
-            log_value(str(row.get("name") or "")),
-        )
-    return {}
-
-
-# The sources whose stored reads_as mapping did not read, each logged once an hour: every
-# list, turn and read plan reads the row again.
-_UNREAD_MAPPINGS: TtlCache[str, bool] = TtlCache(
-    3600.0, name="knowledge.unread_reads_as", maxsize=1024
-)
-
-
-def _reads_as(row: dict[str, Any], stored: dict[str, Any]) -> dict[str, tuple[str, ...]]:
-    """A row's `reads_as` mapping, from its `stored` options: a native row's own or a
-    worker row's history options, the same column. One that does not read back maps
-    nothing, so no bot reads through it."""
-    found = stored_reads_as(stored)
-    if found is not None:
-        return found
-    source_id = str(row.get("source_id") or "")
-    if source_id not in _UNREAD_MAPPINGS:
-        _UNREAD_MAPPINGS.put(source_id, True)
-        log.warning(
-            "knowledge source %s/%s: its stored reads_as does not read; it maps nothing",
-            log_value(str(row.get("namespace") or "")),
-            log_value(str(row.get("name") or "")),
-        )
-    return {}
+    if found is None:
+        _unread_option(row, "rate_budget", "none applies")
+    return found or {}
 
 
 def _source(row: dict[str, Any]) -> KnowledgeSource:
@@ -427,6 +409,10 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
     # Parsed once: the discovery switch and the mapping are read from a worker row's too.
     stored = json_object(str(row.get("options_json") or ""))
     native = stored if history is None else {}
+    # A mapping that does not read back maps nothing, so no bot reads through it.
+    mapping = stored_reads_as(stored)
+    if mapping is None:
+        _unread_option(row, READS_AS, "it maps nothing")
     return KnowledgeSource(
         org=str(row.get("org") or ""),
         namespace=str(row.get("namespace") or ""),
@@ -457,7 +443,8 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         rate_budget=_rate_budget(row, native),
         # Every mode keeps it in the same column, a worker row in its history bytes.
         discover_org_wide=discovers_org_wide(stored),
-        reads_as=_reads_as(row, stored),
+        reads_as=mapping or {},
+        reads_as_unread=mapping is None,
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),

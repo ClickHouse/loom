@@ -52,23 +52,25 @@ class BotReader:
 def bot_name(auth: AuthInfo | None) -> str:
     """The name of the bot whose labels `auth` would read mirrored lists through: an
     `sa:<name>` subject (no agent's) on its own token, which acts for nobody, names no end
-    user, was made from no other token and reads as no person (`reader_subject`), on a
-    deployment that requires sign-in; '' for every other credential. Reads nothing: the
-    token cannot tell a bot from another service account (a self-signup agent's or one
-    minted from the CLI), so whether an active bot holds the name is its row's answer
-    (`bot_reader`)."""
+    user, was made from no other token and reads as no person (`reader_subject`), or the
+    answer token the assistant minted from such a token (`reads_as_bot`), on a deployment
+    that requires sign-in; '' for every other credential. Reads nothing: the token cannot
+    tell a bot from another service account (a self-signup agent's or one minted from the
+    CLI), so whether an active bot holds the name is its row's answer (`bot_reader`)."""
     if (
         auth is None
         or not settings.auth_actually_required()
         or not auth.is_service_account
         or auth.impersonated_by
-        or auth.creator
-        or auth.parents
         or auth.act
         or auth.agent_principal
         or auth.read_user_id
         or reader_subject(auth)
     ):
+        return ""
+    # Of the tokens made from another, only that answer reads as the bot: it names the bot
+    # its creator, and the assistant signs the claim only into an answer of the bot's own.
+    if (auth.creator or auth.parents) and not (auth.reads_as_bot and auth.creator == auth.subject):
         return ""
     name = auth.subject.removeprefix(SERVICE_ACCOUNT)
     return name if name != auth.subject and ":" not in name else ""
