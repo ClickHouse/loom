@@ -319,9 +319,8 @@ async def _similar_legs(
             name, coro, ns=input.namespace, status=status, errors=errors, timings=timings
         )
 
-    # Every leg runs to its end; then a held model call (`customer.HOLDS`) is the
-    # request's answer, rather than a degraded one without the vector leg, except one held
-    # for its endpoint, which `_guarded` turned into the leg's own outage.
+    # Every leg runs to its end; then a switch hold (`customer.HOLDS`) is the request's
+    # answer, not a degraded one.
     results = await asyncio.gather(
         leg("lexical", lexical()),
         leg("frames", frames()),
@@ -576,6 +575,9 @@ async def _vector_catch_up(src: Any, repo: Any, org: str, ns: str, *, kinds: lis
             closed_days=ei.window_days_by_kind(),
             body_chars=int(settings.tracker_embed_body_chars),
         )
+    except ModelEndpointInsecure as e:  # held unsent, and logged where it is held
+        degradations.partial("tracker", "vector_fresh_dropped", e)
+        return ei.CatchUp(status="tracker_unavailable")
     except Exception as e:  # noqa: BLE001 — the table's answer stands
         degradations.partial("tracker", "vector_fresh_dropped", e)
         logger.info("tracker.similar/vector catch-up on %s failed: %s: %s", ns, type(e).__name__, e)

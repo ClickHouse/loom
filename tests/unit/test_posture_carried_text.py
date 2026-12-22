@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import Callable
 from datetime import datetime
 from types import SimpleNamespace
@@ -245,11 +246,11 @@ def _vector_dropped(notes: list[str]) -> bool:
 
 
 async def test_the_tracker_catch_up_is_judged_by_the_tracker_it_embeds(
-    embedder, sent, monkeypatch
+    embedder, sent, monkeypatch, caplog
 ) -> None:
     """tracker.similar's and the duplicate check's vector leg embeds the items changed
     since the pass, which a code namespace's binding makes another tracker than the
-    request's namespace; held, the table's answer stands."""
+    request's namespace; held, the table's answer stands, with no log line of its own."""
     from server.tracker.app import embed_index, similar
 
     class _Cursor:
@@ -258,9 +259,13 @@ async def test_the_tracker_catch_up_is_judged_by_the_tracker_it_embeds(
 
     monkeypatch.setattr(embed_index, "cursor_state", lambda: _Cursor())
     with customer.for_org(ORG, namespace="code-open"), degradations.unit():
-        held = await similar._vector_catch_up(_Changed(), _Index(), ORG, "secret", kinds=["issue"])
+        with caplog.at_level(logging.INFO, logger=similar.logger.name):
+            held = await similar._vector_catch_up(
+                _Changed(), _Index(), ORG, "secret", kinds=["issue"]
+            )
         assert (held.status, held.embedded, sent) == ("tracker_unavailable", 0, [])
         assert _held_note("tracker: vector_fresh_dropped")
+        assert [r for r in caplog.records if r.name == similar.logger.name] == []
         went = await similar._vector_catch_up(_Changed(), _Index(), ORG, "qa-open", kinds=["issue"])
     assert (went.status, went.embedded) == ("served", 1)
     assert _texts(sent) == ["crash in qa-open\nthe trace"]
