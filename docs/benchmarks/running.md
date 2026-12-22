@@ -560,6 +560,9 @@ deployment default. A run ends when its answers contradict what the arm sent:
 - an answer that names a field the arm sent in `ignored_args`, or in `applied` as served
   otherwise (such as `rewrite` on a deployment that turned the leg off).
 
+On either op, a reranked answer whose knowledge leg names no reranker in force also ends the
+run: that server does not report what the harness checks.
+
 A search reranked with `builtin:openai` calls the server's `llm_model` once. The named
 namespace is kept: the ingest prints the `loom namespaces-gc` command that erases it.
 
@@ -580,9 +583,10 @@ between the two runs under equal `params` (`--arm-setting search_fusion_weights`
 setting arm needs each run to record the setting's value in force (`--setting`, with an
 admin token), and the gate refuses two runs that record one value or none, so a change
 that never reached the server cannot pass. Start each run once
-`LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` has passed since `loom settings set`: until then
-a replica that has not read the change serves the previous value. A run of the default
-reranker fails on such an answer; a run of any other setting cannot tell. The gate also
+`LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` and a second more have passed since
+`loom settings set`: a replica re-reads the settings one interval after its previous
+re-read ends, and serves the previous value until then. A run of the default reranker
+fails on such an answer; a run of any other setting cannot tell. The gate also
 refuses, before it asks for a missing record, a setting arm it knows the two runs cannot
 measure:
 
@@ -620,7 +624,7 @@ PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/b
   --namespace beir-scifact --phase search --setting search_fusion_weights \
   --out /tmp/beir_baseline.json
 loom settings set search_fusion_weights '{"lexical": 1.2}'
-sleep 10  # LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS at its default: by then every replica has read the change
+sleep 11  # LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS at its default, and a second for the re-read
 PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
   --namespace beir-scifact --phase search --setting search_fusion_weights \
   --out /tmp/beir_weights.json

@@ -472,10 +472,11 @@ def search_hits(post: SyncPost, op: Op, body: dict[str, Any]) -> Hits:
     `first` or `none`; none run under `literal: "off"` or for a query that names no
     identifier. The reranker in force is the endpoint of that leg's `rerank`, which the
     leg carries whether the reranker was applied or skipped, and leaves out when none was
-    in force. An answer that ignored an argument or served one it was sent otherwise
-    (`applied`, such as `rewrite` on a deployment that turned it off), a section that
-    failed, was cut off or was skipped, and literal passes that failed (`dropped`) fail the
-    run: the arm did not run as sent."""
+    in force. A reranked answer whose leg names no reranker fails the run: that server does
+    not report what the harness checks. An answer that ignored an argument or served one it
+    was sent otherwise (`applied`, such as `rewrite` on a deployment that turned it off), a
+    section that failed, was cut off or was skipped, and literal passes that failed
+    (`dropped`) fail the run: the arm did not run as sent."""
     if op == "search.query":
         body = {**body, "sections": ["knowledge"]}
     # The full view: the summary one may cut the leg to its state, `literal` with it.
@@ -492,9 +493,16 @@ def search_hits(post: SyncPost, op: Op, body: dict[str, Any]) -> Hits:
     literal = leg.get("literal")
     if literal == "dropped":
         raise SystemExit("the literal passes failed on a query: the arm did not run as sent")
+    reranker = (leg.get("rerank") or {}).get("endpoint", "")
+    if answer.get("reranked_by") and not reranker:
+        raise SystemExit(
+            f"an answer was reranked by {answer['reranked_by']!r}, though the knowledge leg of"
+            " its coverage names no reranker in force: the harness needs a server that"
+            " reports it there"
+        )
     return Hits(
         answer["results"],
-        (leg.get("rerank") or {}).get("endpoint", ""),
+        reranker,
         bool(answer.get("reranked_by")),
         literal in ("first", "none"),
     )

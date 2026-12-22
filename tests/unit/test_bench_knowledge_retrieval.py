@@ -482,6 +482,22 @@ def test_an_arm_that_leaves_rerank_out_pins_none() -> None:
         search(lambda path, body: answer, "o", "n", queries, {})
 
 
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+def test_a_reranked_answer_whose_leg_names_no_reranker_fails(op: str) -> None:
+    """Fails when a reranked answer whose knowledge leg of coverage names no reranker in
+    force is read as an answer under none: the server does not report what the arm is
+    checked against, so every rerank arm would fail as if its answers ran under none."""
+    queries = [
+        {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
+    ]
+    hit = {"source_uri": "a.md", "content": "y", "similarity": 0.5, "lexical_score": 1.0}
+    answer = answer_under([hit], query=op == "search.query")
+    section = answer["knowledge"] if op == "search.query" else answer
+    section["reranked_by"] = "builtin:openai"
+    with pytest.raises(SystemExit, match="^an answer was reranked by 'builtin:openai', though"):
+        search(lambda path, body: answer, "o", "n", queries, {"rerank": "builtin:openai"}, op)
+
+
 def test_a_recorded_setting_is_the_value_in_force_of_that_name_alone() -> None:
     """Fails when a report records the value of another setting the name prefixes, or
     records nothing for a setting the server lacks instead of refusing the run."""
