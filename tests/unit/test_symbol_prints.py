@@ -14,6 +14,9 @@ counted as the container's, or a comment that shifts the lines after it."""
 
 from __future__ import annotations
 
+import re
+import time
+
 import pytest
 
 from server.code.app.memory_links import file_at
@@ -21,8 +24,12 @@ from server.code.domain.anchor import language
 from server.code.domain.anchor_state import fingerprint
 from server.code.domain.extract.lang_detect import LANG_BY_EXTENSION
 from server.code.domain.symbol_prints import (
+    _FREE_SPACING,
+    COMMENT_SYNTAX,
     PRINTS_VERSION,
     Prints,
+    _printed,
+    _strings,
     clean,
     clean_lines,
     symbol_prints,
@@ -284,6 +291,40 @@ def test_a_rename_moves_only_the_text_as_written(
     """A definition the follow finds under another name reads renamed: its name is in no
     print but its text's own, so nothing the quiet-change rule compares moves."""
     assert _moved(path, old, new, renamed=renamed) == _TEXT
+
+
+def _backtracking_layout(language: str) -> re.Pattern[str]:
+    """`_LAYOUT[language]` with its whitespace runs free to start anywhere: the slow form
+    whose output the layout pass is held to."""
+    operator = r"[-+*/%=<>!&|^~?.]"
+    return re.compile(
+        f"(?P<kept>{_strings(COMMENT_SYNTAX[language])}|(?<={operator})\\s+(?={operator}))"
+        r"|(?<![\w\s])\s+|\s+(?![\w\s])"
+    )
+
+
+@pytest.mark.parametrize("path", sorted(p for p in _FILES if language(p) in _FREE_SPACING))
+def test_the_layout_pass_prints_what_its_backtracking_form_prints(path: str) -> None:
+    """Each file above and each of its edits prints as the backtracking form prints it.
+    The two differ only in a run after a string that its line ended, which already ends
+    in whitespace, so the fold makes them one."""
+    lang, src = language(path), _FILES[path][1]
+    reference = _backtracking_layout(lang)
+    for text in [src, *(src.replace(old, new) for p, old, new, _ in _EDITS if p == path)]:
+        expected = " ".join(reference.sub(lambda m: m.group("kept") or "", text).split())
+        assert _printed(text, None, lang) == expected
+
+
+def test_a_long_whitespace_run_prints_in_linear_time() -> None:
+    """A run between two words is matched by no alternative of the layout pass, and one
+    free to start inside it read the rest of it again from each of its characters: about
+    a second for 8,000 spaces, hours for 200,000."""
+    src = "CREATE TABLE orders (\n  id" + " " * 200_000 + "INT,\n  total INT\n);\n"
+    fa = file_at("db/w.sql", src.encode())
+    (table,) = [d for d in fa.defs if d.kind == "table"]
+    started = time.monotonic()
+    symbol_prints(table, fa.defs, fa.lines, "sql")
+    assert time.monotonic() - started < 1.0
 
 
 def test_a_lane_without_a_comment_syntax_moves_its_text_on_a_comment_edit() -> None:

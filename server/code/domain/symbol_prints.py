@@ -147,11 +147,14 @@ _SCANNERS: Final = {language: _scanner(s) for language, s in COMMENT_SYNTAX.item
 _OPERATOR = r"[-+*/%=<>!&|^~?.]"
 # over the lines before they are folded, so a string ends at its line: what is kept (a
 # string, whitespace between two operator characters), else whitespace with punctuation
-# on either side of it
+# on either side of it. Each whitespace alternative matches a run only from its first
+# character (`(?<=`/`(?<!` before a possessive `\s++`): one free to start inside a run
+# would read the rest of it again from each of its characters, quadratic in a run
+# between two words, which none of them drops
 _LAYOUT: Final = {
     language: re.compile(
-        f"(?P<kept>{_strings(COMMENT_SYNTAX[language])}|(?<={_OPERATOR})\\s+(?={_OPERATOR}))"
-        r"|(?<![\w\s])\s+|\s+(?![\w\s])"
+        f"(?P<kept>{_strings(COMMENT_SYNTAX[language])}|(?<={_OPERATOR})\\s++(?={_OPERATOR}))"
+        r"|(?<![\w\s])\s++|(?<!\s)\s++(?![\w\s])"
     )
     for language in _FREE_SPACING
 }
