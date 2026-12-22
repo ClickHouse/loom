@@ -647,24 +647,38 @@ def test_usage_errors_exit_2() -> None:
 def test_a_calibration_the_gate_cannot_read_is_a_usage_error_naming_the_flag_once(
     capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    no_tpr = tmp_path / "calibration.json"
-    no_tpr.write_text('{"fpr": 0.1, "n_pos": 50, "n_neg": 50}', encoding="utf-8")
-    empty = tmp_path / "empty.json"
-    empty.write_text("", encoding="utf-8")
+    def file(name: str, text: str) -> Path:
+        f = tmp_path / name
+        f.write_text(text, encoding="utf-8")
+        return f
+
+    no_tpr = file("no_tpr.json", '{"fpr": 0.1, "n_pos": 50, "n_neg": 50}')
+    null_tpr = file("null_tpr.json", '{"tpr": null, "fpr": 0.1, "n_pos": 50, "n_neg": 50}')
+    array = file("array.json", "[]")
+    huge = file("huge.json", '{"tpr": 0.9, "fpr": 0.1, "n_pos": 1e999, "n_neg": 50}')
+    empty = file("empty.json", "")
+    # A file the parser cannot read is named, with the fields it wants.
+    unread = "cannot be read as a calibration file (tpr, fpr, n_pos, n_neg):"
     for spec, why in (
         ("0.9,0.1", "'0.9,0.1' is neither a file nor tpr,fpr,n_pos,n_neg"),
         ("nope", "'nope' is neither a file nor tpr,fpr,n_pos,n_neg"),
         ("0.9,x,50,50", "could not convert string to float: 'x'"),
-        (str(no_tpr), f"{no_tpr} has no 'tpr' field"),
-        (str(empty), f"{empty} is not JSON: Expecting value: line 1 column 1 (char 0)"),
-        (str(tmp_path), f"Is a directory: '{tmp_path}'"),
+        (str(no_tpr), f"{no_tpr} {unread} 'tpr'"),
+        (
+            str(null_tpr),
+            f"{null_tpr} {unread} float() argument must be a string or a real number, "
+            "not 'NoneType'",
+        ),
+        (str(array), f"{array} {unread} list indices must be integers or slices, not str"),
+        (str(huge), f"{huge} {unread} cannot convert float infinity to integer"),
+        (str(empty), f"{empty} {unread} Expecting value: line 1 column 1 (char 0)"),
+        (str(tmp_path), f"{tmp_path} {unread} [Errno 21] Is a directory: '{tmp_path}'"),
     ):
         with pytest.raises(SystemExit) as e:
             cli.main(["--dry", "--judge-calibration", spec])
         assert e.value.code == 2
         said = capsys.readouterr().err.splitlines()[-1]
-        assert said.startswith("bench.vocabulary_delivery: error: --judge-calibration: ")
-        assert said.endswith(why)
+        assert said == f"bench.vocabulary_delivery: error: --judge-calibration: {why}"
         # One flag name and no exception class in a usage message.
         assert said.count("--judge-calibration") == 1 and "Error" not in said
 

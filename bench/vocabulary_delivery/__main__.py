@@ -313,11 +313,7 @@ def main(argv: list[str] | None = None) -> int:
     # value it cannot read is refused before the run.
     try:
         parse_calibration(args.judge_calibration)
-    except KeyError as e:
-        p.error(f"--judge-calibration: {args.judge_calibration} has no {e} field")
-    except json.JSONDecodeError as e:
-        p.error(f"--judge-calibration: {args.judge_calibration} is not JSON: {e}")
-    except (ValueError, TypeError, OSError) as e:
+    except ValueError as e:
         p.error(f"--judge-calibration: {e}")
     fixture = load_fixture()
     if args.prepare_repo:

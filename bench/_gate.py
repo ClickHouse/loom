@@ -294,23 +294,30 @@ class JudgeCalibration:
 def parse_calibration(spec: str) -> JudgeCalibration | None:
     """`--judge-calibration`: '' = off; a JSON file written by
     `bench/judge_calibration.py` ({tpr, fpr, n_pos, n_neg, judge_model});
-    or an inline `tpr,fpr,n_pos,n_neg`."""
+    or an inline `tpr,fpr,n_pos,n_neg`. A spec it cannot read raises a `ValueError`
+    that names the value, not the flag: a caller that read the flag names it."""
     s = (spec or "").strip()
     if not s:
         return None
     p = Path(s)
     if p.exists():
-        obj = json.loads(p.read_text())
-        return JudgeCalibration(
-            tpr=float(obj["tpr"]),
-            fpr=float(obj["fpr"]),
-            n_pos=int(obj["n_pos"]),
-            n_neg=int(obj["n_neg"]),
-            judge_model=str(obj.get("judge_model", "")),
-        )
+        # Python's own text for a directory, a JSON array, a missing or null field or an
+        # `n_pos` of 1e999 names neither the file nor the fields it wants.
+        try:
+            obj = json.loads(p.read_text())
+            return JudgeCalibration(
+                tpr=float(obj["tpr"]),
+                fpr=float(obj["fpr"]),
+                n_pos=int(obj["n_pos"]),
+                n_neg=int(obj["n_neg"]),
+                judge_model=str(obj.get("judge_model", "")),
+            )
+        except (OSError, KeyError, TypeError, ValueError, OverflowError) as e:
+            raise ValueError(
+                f"{s} cannot be read as a calibration file (tpr, fpr, n_pos, n_neg): {e}"
+            ) from e
     parts = [x.strip() for x in s.split(",")]
     if len(parts) != 4:
-        # The value, not the flag: each caller names where the spec came from.
         raise ValueError(f"{s!r} is neither a file nor tpr,fpr,n_pos,n_neg")
     return JudgeCalibration(float(parts[0]), float(parts[1]), int(parts[2]), int(parts[3]))
 
