@@ -1997,9 +1997,9 @@ def test_a_removal_its_own_checks_refuse_is_not_named(
 # relation fields is refused `relation_unreadable`, so no refusal names
 # `loom ontology set rates` or `loom ontology retire rates`. The refusal of the alias `cites`
 # that `Citation` stores names no fix on `rates`. That of the name `Rate`, which folds as
-# `rates`, says to retire `rates` by sending all seven relation fields, as an edit keeps the
-# name; that of the name `Cites` says to send them leaving out both aliases, which frees
-# `Cites`.
+# `rates`, says to retire `rates` by sending all seven relation fields, its description and
+# its cardinality, which replace the stored ones, as an edit keeps the name; that of the name
+# `Cites` says to send them leaving out both aliases, which frees `Cites`.
 UNREADABLE_RATES = _stored("rates", authority_class="absolute", aliases=["cites", "cite"])
 CITATION_HELD_BY_UNREADABLE = (
     "Not registered: Citation would serve its stored alias cites, which is already an alias "
@@ -2010,12 +2010,14 @@ CITATION_HELD_BY_UNREADABLE = (
 CITES_NAME_HELD_BY_UNREADABLE = (
     "Not registered: Cites is already an alias of relation rates, whose stored relation "
     "fields this server cannot read; register another name, or send all seven relation "
-    "fields of rates, which replace the stored ones, with `aliases` leaving out cites, cite."
+    "fields of rates, its description and its cardinality, which replace the stored ones, "
+    "with `aliases` leaving out cites, cite."
 )
 RATE_NAME_HELD_BY_UNREADABLE = (
     "Not registered: Rate matches the same words as relation rates, whose stored relation "
     "fields this server cannot read; register another name, or retire rates by sending all "
-    "seven relation fields with `status: tombstoned`, which replace the stored ones."
+    "seven relation fields, its description and its cardinality, which replace the stored "
+    "ones, with `status: tombstoned`."
 )
 HELD_BY_UNREADABLE = {"other_kind": "relation_verb", "other": "rates"}
 RATE_TERM: dict[str, Any] = {"kind": "entity_type", "name": "Rate"}
@@ -2058,85 +2060,166 @@ async def test_an_alias_refusal_names_no_removal_from_a_relation_this_build_cann
     assert refused.value.message == CITATION_HELD_BY_UNREADABLE
 
 
-def _seed_held(name: str, alias: str) -> str:
+def _seed_held(name: str, alias: str, seed: str = "related_to") -> str:
     """The refusal of the name `name`, which folds as the alias `alias` of `references`, a
-    relation this build cannot read that would follow the seed with no relation field."""
+    relation this build cannot read that would follow the seed with no relation field: the
+    seed serves `seed`, which refuses that write or the term again."""
     return (
         f"Not registered: {name} is already an alias of relation references, whose stored "
         "relation fields this server cannot read; register another name, or send all seven "
-        "relation fields of references, which replace the stored ones, with another relation "
-        f"field or alias set and `aliases` leaving out {alias}: with none set, references "
-        "would follow the seed relation, which serves related_to."
+        "relation fields of references, its description and its cardinality, which replace "
+        "the stored ones, with another relation field or alias set and `aliases` leaving out "
+        f"{alias}: with none set, references would follow the seed relation, which serves "
+        f"{seed}."
     )
 
 
-# `references`, a seed relation's name, as a later build may store it with an alias the name
-# of a term folds as: `related_to` for `RelatedTo`, or `cites` for `Cites`, whose alias
-# `related to` folds as the seed's `related_to`.
+# `references`, a seed relation's name, as a later build may store it: with an alias the
+# name of a term folds as, `related_to` for `RelatedTo` or `cites` for `Cites`, whose alias
+# `related to` folds as the seed's `related_to`; or with no alias. `foo` spells the seed's
+# `related_to` as its inverse, as a relation registered while `references` stored fields of
+# its own can.
 REFERENCES_RELATED_TO = _stored("references", authority_class="absolute", aliases=["related_to"])
 REFERENCES_CITES = _stored("references", authority_class="absolute", aliases=["cites"])
+UNREADABLE_REFERENCES = _stored("references", authority_class="absolute")
+STORED_FOO = _stored("foo", inverse="related_to")
 CITES_RELATED_TO: dict[str, Any] = {**CITES_TERM, "aliases": ["related to"]}
+REFERENCES_TERM: dict[str, Any] = {"kind": "entity_type", "name": "References"}
+HELD_BY_RELATED_TO = "related_to, already the name of entity type RelatedTo"
+SPELLED_BY_FOO = "related_to, already a spelling of the relation foo"
+REFERENCES_SPELLED_BY_FOO = (
+    "Not registered: References matches the same words as relation references, whose stored "
+    "relation fields this server cannot read; register another name, or retire references by "
+    "sending all seven relation fields, its description and its cardinality, which replace "
+    "the stored ones, with a relation field set and `status: tombstoned`: with none set, "
+    f"references would follow the seed relation, which serves {SPELLED_BY_FOO}."
+)
 
 
 # The seven relation fields replace the stored ones, so the write each refusal names, sent
-# to the relation this build cannot read, frees the term: `rates` with no alias frees
-# `Cites`, and retired frees `Rate`, as an edit keeps the name; `references` with `inverse`
-# set no longer follows the seed, which serves `related_to`.
+# to the relation this build cannot read after the terms `accepted`, frees the term: `rates`
+# with no alias frees `Cites`, and retired frees `Rate`, as an edit keeps the name;
+# `references` with `inverse` set no longer follows the seed, whose `related_to` folds as a
+# word of the term, is the name of `RelatedTo` or is spelled by `foo`.
 @pytest.mark.parametrize(
-    ("row", "term", "message", "named"),
+    ("rows", "accepted", "term", "message", "named"),
     [
-        (UNREADABLE_RATES, CITES_TERM, CITES_NAME_HELD_BY_UNREADABLE, {}),
-        (UNREADABLE_RATES, RATE_TERM, RATE_NAME_HELD_BY_UNREADABLE, {"status": "tombstoned"}),
-        (REFERENCES_RELATED_TO, RELATED_TO, _seed_held("RelatedTo", "related_to"), KEEP_INVERSE),
-        (REFERENCES_CITES, CITES_RELATED_TO, _seed_held("Cites", "cites"), KEEP_INVERSE),
+        ([UNREADABLE_RATES], [], CITES_TERM, CITES_NAME_HELD_BY_UNREADABLE, {}),
+        (
+            [UNREADABLE_RATES],
+            [],
+            RATE_TERM,
+            RATE_NAME_HELD_BY_UNREADABLE,
+            {"status": "tombstoned"},
+        ),
+        (
+            [REFERENCES_RELATED_TO],
+            [],
+            RELATED_TO,
+            _seed_held("RelatedTo", "related_to"),
+            KEEP_INVERSE,
+        ),
+        ([REFERENCES_CITES], [], CITES_RELATED_TO, _seed_held("Cites", "cites"), KEEP_INVERSE),
+        (
+            [REFERENCES_CITES],
+            [RELATED_TO],
+            CITES_TERM,
+            _seed_held("Cites", "cites", HELD_BY_RELATED_TO),
+            KEEP_INVERSE,
+        ),
+        (
+            [REFERENCES_CITES, STORED_FOO],
+            [],
+            CITES_TERM,
+            _seed_held("Cites", "cites", SPELLED_BY_FOO),
+            KEEP_INVERSE,
+        ),
+        (
+            [UNREADABLE_REFERENCES, STORED_FOO],
+            [],
+            REFERENCES_TERM,
+            REFERENCES_SPELLED_BY_FOO,
+            {"status": "tombstoned", **KEEP_INVERSE},
+        ),
     ],
 )
 async def test_the_write_a_refusal_names_on_a_relation_this_build_cannot_read_frees_the_name(
     table: Ontology,
     fleet: list[int],
     clock: list[datetime],
-    row: dict[str, Any],
+    rows: list[dict[str, Any]],
+    accepted: list[dict[str, Any]],
     term: dict[str, Any],
     message: str,
     named: dict[str, Any],
 ) -> None:
-    await table.ch.insert("loom.namespace_ontology", [row])
+    await table.ch.insert("loom.namespace_ontology", rows)
+    for fields in accepted:
+        await _register(**fields)
     with pytest.raises(ValidationError) as refused:
         await _register(**term)
     assert refused.value.message == message
-    await _register(name=row["name"], **{**SEED_DEFAULTS, **named})
+    await _register(name=rows[0]["name"], **{**SEED_DEFAULTS, **named})
     assert (await _register(**term)).registered
 
 
-# Short of that write, the seven fields leave the term refused for the reason it had, by
-# the relation they make readable: `cite` left in holds `Cites`; an edit keeps the name
-# `rates`, which holds `Rate`; with no relation field set, `references` follows the seed,
-# which serves `related_to`.
+# Short of that write, the seven fields leave the term refused for the reason it had: by the
+# relation they make readable, as `cite` left in holds `Cites`, an edit keeps the name
+# `rates`, which holds `Rate`, and with no relation field set `references` follows the seed,
+# which serves `related_to`; or, refused for `short` where `RelatedTo` holds `related_to` or
+# `foo` spells it, by the relation this build cannot read.
 @pytest.mark.parametrize(
-    ("row", "term", "kept", "reason"),
+    ("rows", "accepted", "term", "kept", "reason", "short"),
     [
-        (UNREADABLE_RATES, CITES_TERM, {"aliases": ["cite"]}, "alias_taken"),
-        (UNREADABLE_RATES, RATE_TERM, {}, "name_taken"),
-        (REFERENCES_RELATED_TO, RELATED_TO, {}, "alias_taken"),
-        (REFERENCES_CITES, CITES_RELATED_TO, {}, "alias_taken"),
+        ([UNREADABLE_RATES], [], CITES_TERM, {"aliases": ["cite"]}, "alias_taken", None),
+        ([UNREADABLE_RATES], [], RATE_TERM, {}, "name_taken", None),
+        ([REFERENCES_RELATED_TO], [], RELATED_TO, {}, "alias_taken", None),
+        ([REFERENCES_CITES], [], CITES_RELATED_TO, {}, "alias_taken", None),
+        ([REFERENCES_CITES], [RELATED_TO], CITES_TERM, {}, "alias_taken", "alias_taken"),
+        (
+            [REFERENCES_CITES, STORED_FOO],
+            [],
+            CITES_TERM,
+            {},
+            "alias_taken",
+            "relation_alias_conflict",
+        ),
+        (
+            [UNREADABLE_REFERENCES, STORED_FOO],
+            [],
+            REFERENCES_TERM,
+            {"status": "tombstoned"},
+            "name_taken",
+            "relation_alias_conflict",
+        ),
     ],
 )
 async def test_seven_fields_short_of_the_named_write_leave_the_name_refused_for_its_reason(
     table: Ontology,
     fleet: list[int],
     clock: list[datetime],
-    row: dict[str, Any],
+    rows: list[dict[str, Any]],
+    accepted: list[dict[str, Any]],
     term: dict[str, Any],
     kept: dict[str, Any],
     reason: str,
+    short: str | None,
 ) -> None:
-    await table.ch.insert("loom.namespace_ontology", [row])
+    await table.ch.insert("loom.namespace_ontology", rows)
+    for fields in accepted:
+        await _register(**fields)
     with pytest.raises(ValidationError) as unread:
         await _register(**term)
-    await _register(name=row["name"], **{**SEED_DEFAULTS, **kept})
+    write = {"name": rows[0]["name"], **SEED_DEFAULTS, **kept}
+    if short is None:
+        await _register(**write)
+    else:
+        with pytest.raises(ValidationError) as refused_write:
+            await _register(**write)
+        assert refused_write.value.extra["reason"] == short
     with pytest.raises(ValidationError) as refused:
         await _register(**term)
-    detail = (reason, row["name"])
+    detail = (reason, rows[0]["name"])
     assert (unread.value.extra["reason"], unread.value.extra["other"]) == detail
     assert (refused.value.extra["reason"], refused.value.extra["other"]) == detail
 
