@@ -1573,6 +1573,11 @@ settings:
   # platform_admin). False: each op's own role decides. [restart]
   # code_self_service_platform_admin_only: false
 
+  # Directories a path given to code.repo.add may sit under on a single-user server:
+  # comma-separated, absolute or `~/`, the outer of nested ones kept; empty refuses all.
+  # [restart]
+  # code_local_roots: ""
+
   # Where the code ingest worker clones a self-service entry's bare mirror (one per
   # repository of an org, shared by its branches) and keeps its compiler-tier checkout
   # (one per entry). [restart]
@@ -3667,6 +3672,15 @@ settings:
   # `locator.authors_total` counts them all. [live]
   # knowledge_hit_authors_max: 20
 
+  # The most documents, 1 to 200, one knowledge.get names in `items`; a call naming more
+  # is refused with 422 `limit_exceeded`, which names this setting. [live]
+  # knowledge_fetch_max_items: 20
+
+  # The most documents, 1 to 50, one knowledge.get with `fresh` reads from their
+  # sources; a call naming more is refused with 422 `limit_exceeded`, which names this
+  # setting. [live]
+  # knowledge_fetch_fresh_max_items: 10
+
   # The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived
   # source's or namespace's hit score by; a namespace's archived_down_rank_factor
   # overrides it for its hits. [live]
@@ -4172,6 +4186,34 @@ settings:
   # knowledge_source_probe_timeout_s. [live]
   # source_probe_timeout_s: 120.0
 
+  # Mode advice on a catalogue card: a live data set with at least this many live legs a
+  # day over the window is advised to move to index when its legs are slow or limited.
+  # [live]
+  # knowledge_mode_advice_promote_reads_per_day: 50.0
+
+  # Slow: the p95 of its legs' time is above this share of the default leg deadline
+  # (knowledge_live_search_timeout_s). [live]
+  # knowledge_mode_advice_latency_share: 0.5
+
+  # Limited: more than this share of its legs were rate limited upstream. [live]
+  # knowledge_mode_advice_rate_limited_share: 0.01
+
+  # A live data set at least this share of whose legs repeat a call within its
+  # permission lag bound is advised to move to a cache. [live]
+  # knowledge_mode_advice_cache_repeat_share: 0.3
+
+  # Advised to move to live: an indexed or rolling data set read fewer times a week than
+  # this over a whole window, whose sync cost is at least
+  # knowledge_mode_advice_demote_min_cost_usd. [live]
+  # knowledge_mode_advice_demote_reads_per_week: 1.0
+
+  # US dollars of embedding and extraction spend over the window that make a seldom-read
+  # data set's copies worth dropping. [live]
+  # knowledge_mode_advice_demote_min_cost_usd: 5.0
+
+  # Days of reads, legs and spend each day's mode advice is computed from. [live]
+  # knowledge_mode_advice_window_days: 30
+
   # The knowledge_source_sync worker: pulls each registered document source's changed
   # files into its namespace's documents. Off by default: it needs each source's
   # credential, spends embedding calls on every changed document and model calls mining
@@ -4305,11 +4347,17 @@ settings:
   # interval. [restart]
   # knowledge_store_check_behind_interval_seconds: 15
 
-  # Documents one pass fetches, writes, retires or mines for decisions across the
-  # namespace sources; the rest wait for the next pass. Also the documents the turns a
-  # sync request starts may fetch, write or retire in one sync interval, all of them
-  # together. [live]
-  # knowledge_source_sync_documents_per_pass: 40
+  # Documents one sync turn fetches, writes or retires, at most (unchanged listed
+  # documents do not count); the turn then ends with cut_reason `documents` and its next
+  # turn goes on. Every turn has its own, and so has a pass's retirement of removed
+  # sources and its decision mining. Also the documents the turns sync requests start
+  # may handle in one sync interval, all of them together. [live]
+  # knowledge_source_sync_documents_per_turn: 500
+
+  # Sync turns one process runs at once. The sync worker runs on every workers pod under
+  # the Postgres authority, and on the leader alone otherwise; a source never runs two.
+  # [live]
+  # knowledge_source_sync_concurrency: 4
 
   # Seconds after a source's turn finished before a sync request may start its next one;
   # a request made sooner starts when they have passed. A change notification's request
@@ -4317,7 +4365,7 @@ settings:
   # knowledge_source_sync_request_gap_seconds: 120
 
   # Documents one pass fetches, writes and retires for the mirrored sources, apart from
-  # the namespace sources' per-pass bound, so a mirror's size never takes their share.
+  # the namespace sources' per-turn bound, so a mirror's size never takes their share.
   # [live]
   # knowledge_source_mirror_documents_per_pass: 40
 
@@ -4604,20 +4652,25 @@ settings:
   # server/operations/toolsets.py plus loom_search, loom_activate and loom_op (none on
   # "assistant", nor where "coding" lists the code tools alone); on every toolset but
   # "assistant" this is visibility only and every op stays callable by name over MCP and
-  # /v1/*, except that loom_op on "readonly" routes read ops only. "core"      —
-  # (default) _MCP_CORE_OPS (+ _MCP_CODE_CORE_OPS when mcp_code_tools is on). "coding"
-  # — _MCP_CODING_OPS + _MCP_CODE_CORE_OPS; the plugin selects it per request with
+  # /v1/*, except that loom_op on "readonly" and "context" routes read ops only, and
+  # "context" refuses a direct call of any other op too. "core"      — (default)
+  # _MCP_CORE_OPS (+ _MCP_CODE_CORE_OPS when mcp_code_tools is on). "coding"    —
+  # _MCP_CODING_OPS + _MCP_CODE_CORE_OPS; the plugin selects it per request with
   # `?toolset=coding`. A connection bound to a repository lists the code tools alone
   # when its URL carries `schema_profile=compact`. "tracker", "tasks" — the tracker
   # plane and the task inbox rosters. "atomic"    — CRUD + scratchpad + run ledger
   # (_MCP_ATOMIC_OPS), policy-shaped descriptions. "readonly"  — the "all" listing
   # without the tools whose readOnlyHint is false; loom_op routes read ops only.
-  # "assistant" — MCP_ASSISTANT_OPS only, and only those are callable on a connection
-  # that resolves to it. Not a server-wide read-only switch: a request naming another
-  # toolset gets it, and the token is the boundary. "all"       — the stable ops plus
-  # the experimental ops the core or atomic roster lists; the other experimental ops
-  # stay callable by name, and _MCP_HIDDEN_OPS are never listed, the two upload ops
-  # under mcp_code_upload_tools aside. An unknown value is "core". [restart]
+  # "context"   — the typed read tools loom_search and loom_fetch, each with its fixed
+  # set of options, and loom_op, which routes read ops only. It joins any curated
+  # roster: "core+context" and "coding+context" keep their other part's tools and route
+  # writes by role. "assistant" — MCP_ASSISTANT_OPS only, and only those are callable on
+  # a connection that resolves to it. Not a server-wide read-only switch: a request
+  # naming another toolset gets it, and the token is the boundary. "all"       — the
+  # stable ops plus the experimental ops the core or atomic roster lists; the other
+  # experimental ops stay callable by name, and _MCP_HIDDEN_OPS are never listed, the
+  # two upload ops under mcp_code_upload_tools aside. An unknown value is "core".
+  # [restart]
   # mcp_toolset: "core"
 
   # tools/list schema profile: "standard" (curated prose + inputSchema), "full" (+
@@ -6264,16 +6317,9 @@ settings:
   # caller, of the caller's own rows for a narrowed one; fail-open. 0 = off. [live]
   # memory_search_query_spelling_max_words: 6
 
-  # Body length (chars) for bodies="excerpt" (the MCP search default); a decision or
-  # constraint row keeps its stored excerpt. [live]
+  # Body length (chars) for bodies="excerpt"; a decision or constraint row keeps its
+  # stored excerpt. [live]
   # memory_search_excerpt_chars: 200
-
-  # Above this top_k a search that pinned no `bodies` serves excerpts, and per-hit
-  # explanation / score_components ride only under `explain: true`. Keys, order and
-  # scores are unchanged. 0 = never. Deprecated: the next minor release removes this
-  # setting; a search that pins no `bodies` then serves the write-time clip at every
-  # `top_k`, and an unset `explain` is off at every `top_k`. [live]
-  # memory_search_excerpt_bodies_k: 15
 
   # Seconds loom_search's read of the scoped repository's decisions may take; a slower
   # read adds nothing and the memory section serves the home search alone. [live]

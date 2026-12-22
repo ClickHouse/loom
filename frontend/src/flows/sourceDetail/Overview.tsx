@@ -61,6 +61,7 @@ export function Overview({
   namespace,
   detail,
   view,
+  version,
   excludeButton,
   onEditCard,
   onShowDocuments,
@@ -69,6 +70,9 @@ export function Overview({
   namespace: string;
   detail: KnowledgeSourceDetail;
   view: DetailView;
+  /** Moves each time the details read the source again: the card's clocks and tier are
+   *  read again with them. */
+  version: number;
   excludeButton?: (uri: string, title: string) => ReactNode;
   onEditCard?: () => void;
   /** Lists an assigned source's documents where the dialog was opened; absent where no
@@ -97,7 +101,14 @@ export function Overview({
   const copyAge = rolling ? rollingAgeLine(detail) : "";
   return (
     <div className="space-y-4">
-      <CardBlock org={org} namespace={namespace} name={detail.name} card={detail.card} onEdit={onEditCard} />
+      <CardBlock
+        org={org}
+        namespace={namespace}
+        name={detail.name}
+        card={detail.card}
+        version={version}
+        onEdit={onEditCard}
+      />
       {detail.kind === "recording" && detail.participants === "unavailable" && (
         <p className="text-sm">{participantsUnavailableLine(detail.missing_scope ?? "")}</p>
       )}

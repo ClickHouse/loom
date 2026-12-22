@@ -586,6 +586,22 @@
    }
   ]
  ],
+ "read_removal_marks": [
+  [
+   "query_all",
+   "SELECT namespace, state_key, JSONExtractRaw(detail, 'removal') AS mark FROM loom.code_index_state FINAL WHERE org = {org:String} AND (namespace, state_key) IN {keys:Array(Tuple(String, String))}",
+   "",
+   {
+    "keys": [
+     [
+      "team",
+      "knowledge_source:docs"
+     ]
+    ],
+    "org": "acme"
+   }
+  ]
+ ],
  "sources_changed_since": [
   [
    "query_all",

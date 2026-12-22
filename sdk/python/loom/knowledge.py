@@ -267,6 +267,71 @@ def _span(
     return body
 
 
+# What the last page of a read says of the pages as a whole, how the read ended, and the
+# span it ends at.
+_LAST_PAGE_FIELDS = ("complete", "evidence", "truncated", "cut", "set_changed", "range")
+# What an answer says of how it was served, which a caller reads on standard error.
+_NOTE_FIELDS = ("degraded", "ignored_args")
+
+
+def _join_pages(pages: list[dict[str, Any]]) -> dict[str, Any]:
+    """One answer of a document read a page at a time (`pages`, in order): the first
+    page's, as an item of a read of several is served, its `content` every page's joined
+    with nothing between, its `range` from the first page's start to the last page's end
+    (none when the last page names none: its text was cut), and the passages and controls
+    of every page, each passage at its offset in the joined `content`. As a read of the
+    whole document serves them, `hidden_passages` is left out when the pages leave it out
+    (`fields`), and `bidi_controls` when it is 0. The last page says whether the pages
+    cover the whole text (`complete`) and how the read ended (`truncated`, `cut`);
+    `set_changed` is true when any page read another version of the text than the
+    first. The first page's `fresh` or `fresh_unavailable` stands: a later page does not
+    read the source again."""
+    if len(pages) == 1:
+        return pages[0]
+    contents = [str(page.get("content") or "") for page in pages]
+    passages: list[dict[str, Any]] = []
+    at = 0
+    for page, content in zip(pages, contents, strict=True):
+        for p in page.get("hidden_passages") or []:
+            passages.append({**p, "start": p["start"] + at, "end": p["end"] + at})
+        at += len(content)
+    first, last = pages[0], pages[-1]
+    joined = {
+        **first,
+        **{key: last.get(key) for key in _LAST_PAGE_FIELDS if key in first or key in last},
+        "content": "".join(contents),
+    }
+    if "hidden_passages" in first:
+        joined["hidden_passages"] = passages
+    controls = sum(int(page.get("bidi_controls") or 0) for page in pages)
+    if controls:
+        joined["bidi_controls"] = controls
+    if any(page.get("set_changed") for page in pages):
+        joined["set_changed"] = True
+    start, end = first.get("range"), last.get("range")
+    if start and end:
+        joined["range"] = {
+            **end,
+            **{k: start[k] for k in ("char_start", "line_start") if k in start},
+        }
+    return joined
+
+
+def _notes_of(answers: list[dict[str, Any]]) -> dict[str, Any]:
+    """The notes of every one of `answers`, as one answer holds them: each `degraded`
+    entry and `ignored_args` name once, in the order met, with each name's guess
+    (`did_you_mean`)."""
+    notes: dict[str, Any] = {}
+    for key in _NOTE_FIELDS:
+        entries = dict.fromkeys(entry for answer in answers for entry in answer.get(key) or ())
+        if entries:
+            notes[key] = list(entries)
+    guesses = {k: v for answer in answers for k, v in (answer.get("did_you_mean") or {}).items()}
+    if guesses:
+        notes["did_you_mean"] = guesses
+    return notes
+
+
 def _decisions(decisions: list[str] | None) -> dict[str, list[str]]:
     """The `decisions` of a text write, sent only when it names a key, so a write without
     them carries no field a server a release behind would name in `ignored_args`: `[]`
@@ -538,6 +603,7 @@ class KnowledgeClient:
         draft_id: str | None = None,
         machine_authored: MachineAuthored = "demote",
         fields: list[str] | None = None,
+        fresh: bool = False,
     ) -> dict[str, Any] | None:
         """Fetch a single document by source_uri. Returns None when missing, unless a
         live document replaces the address (a rename) or you hold an open draft there (a
@@ -602,13 +668,25 @@ class KnowledgeClient:
         continues (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`,
         `set_changed`). An unknown name is refused (`ValidationError`, reason
         `unknown_field`); without `content` the answer covers the whole span. A server a
-        release behind names `fields` in `ignored_args` and answers every field."""
+        release behind names `fields` in `ignored_args` and answers every field.
+
+        `fresh=True` also reads the document from its source now, through the source's
+        own credential: the answer's `fresh` holds what the source holds now (`read_at`,
+        `changed`, `state`, `revision`, `title`, `permalink`; never its text), or
+        `fresh_unavailable` says why it was not read (`no_binding` for a document no
+        source sync wrote, `rate_limited`, ...); the stored copy is served either way, and
+        nothing the source returns is stored. A page's `cut.next` does not read the
+        source again. A mirrored copy you can no longer open at its source answers as a
+        missing document. The server refuses `fresh` with `known_as_of` or `revision`.
+        Raises `NotAppliedError` when the server that answered does not know `fresh`."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
         payload.update(_span(chars, lines, reply_chars))
         if fields is not None:
             payload["fields"] = list(fields)
+        if fresh:
+            payload["fresh"] = True
         if known_as_of is not None:
             payload["known_as_of"] = (
                 known_as_of.isoformat() if isinstance(known_as_of, datetime) else known_as_of
@@ -645,6 +723,7 @@ class KnowledgeClient:
         include_hidden: bool = False,
         include_superseded: bool = False,
         fields: list[str] | None = None,
+        fresh: bool = False,
     ) -> AsyncGenerator[dict[str, Any], None]:
         """Every page of a read of the document, in order: the first answer as `get`
         answers it with these fields (one with `found: False` too), then the answer of
@@ -663,7 +742,8 @@ class KnowledgeClient:
         `NotAppliedError` when the server that answered does not know a field a page
         sent, as a server a release behind answers a continuation, so a read never serves
         its first page again. `fields` projects every page as `get` does, and each
-        `cut.next` carries it on."""
+        `cut.next` carries it on. `fresh=True` reads the document from its source with the
+        first page, as `get` does; a later page does not read it again."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
@@ -672,14 +752,91 @@ class KnowledgeClient:
             payload["fields"] = list(fields)
         if include_hidden:
             payload["include_hidden"] = True
+        if fresh:
+            payload["fresh"] = True
         answer = await self._agent.transport.post("/v1/knowledge.get", payload)
         yield answer
         async for page in self._follow(answer):
             yield page
 
+    async def get_many(
+        self,
+        items: list[Mapping[str, Any]],
+        *,
+        fields: list[str] | None = None,
+        reply_chars: int | None = None,
+        include_hidden: bool = False,
+        include_superseded: bool = False,
+        fresh: bool = False,
+    ) -> dict[str, Any]:
+        """Fetch several documents in one answer. Each of `items` names one:
+        `{"source_uri": ...}`, with its `namespace` (the agent's by default) and `lines`
+        or `chars` as `get` takes them, as a mapping. The answer's `items` hold every
+        document in the order named, each with `found` and the `namespace` it was read
+        in: an address that holds no document and one in a namespace you cannot read both
+        answer `found: False`, so a missing item says nothing of who may read it.
+
+        Every item is read whole, or to the end of its range: while the server defers
+        items past the reply budget, the answer's `cut.next` is posted as given, and an
+        item served a page at a time is read on by its own `cut.next` and returned as one
+        answer, its pages' `content` joined and its `range` spanning them; one whose last
+        page is not `complete` says so, and one whose pages read two versions of the text
+        says `set_changed`. An item the server deferred with no `cut.next` that reads it
+        stays `deferred: True`, after every item read, and the answer says
+        `truncated: True` with that answer's `cut`. The answer's `degraded` and
+        `ignored_args` gather those of every answer the server sent. `reply_chars` bounds
+        each answer the server sends; without it an answer over HTTP holds every item
+        whole. `fields` keeps only those fields of each item, as `get` does, and
+        `include_hidden` and `include_superseded` apply to every item.
+
+        The server bounds how many documents one call names (`knowledge_fetch_max_items`,
+        20 unless an admin changed it): more is refused (`ValidationError`, reason
+        `limit_exceeded`). A server a release behind refuses the call
+        (`ValidationError`), as it needs `source_uri`.
+
+        `fresh=True` reads each document served from its source too, as `get` does: each
+        item holds `fresh` or `fresh_unavailable`, read with its first page. The server
+        reads at most `knowledge_fetch_fresh_max_items` documents (10 unless an admin
+        changed it) from their sources in one call: more is refused (`ValidationError`,
+        reason `limit_exceeded`)."""
+        payload = self._scope()
+        payload["items"] = [dict(item) for item in items]
+        if fields is not None:
+            payload["fields"] = list(fields)
+        if reply_chars is not None:
+            payload["reply_chars"] = reply_chars
+        if include_hidden:
+            payload["include_hidden"] = True
+        if include_superseded:
+            payload["include_superseded"] = True
+        if fresh:
+            payload["fresh"] = True
+        first = await self._agent.transport.post("/v1/knowledge.get", payload)
+        # The deferred items first, then the pages of each item served in part.
+        answers = [first, *[answer async for answer in self._follow(first)]]
+        posted = list(answers)
+        whole: list[dict[str, Any]] = []
+        for answer in answers:
+            for item in answer.get("items") or []:
+                if not item.get("deferred"):
+                    pages = [page async for page in self._follow(item)]
+                    posted += pages
+                    whole.append(_join_pages([item, *pages]))
+        # The last answer names no `cut.next`: the items it deferred stay unread.
+        last = answers[-1]
+        left = [item for item in last.get("items") or [] if item.get("deferred")]
+        return {
+            **first,
+            **_notes_of(posted),
+            "found": any(item.get("found") for item in whole),
+            "items": [*whole, *left],
+            "truncated": bool(left),
+            "cut": last.get("cut") if left else None,
+        }
+
     async def _follow(self, answer: dict[str, Any]) -> AsyncGenerator[dict[str, Any], None]:
-        """The answers that read on from `answer`: each page's `cut.next` posted to its op
-        with the call's org, its arguments unchanged, until a page names none."""
+        """The answers that read on from `answer`: each answer's `cut.next` posted to its op
+        with the call's org, its arguments unchanged, until an answer names none."""
         while (call := (answer.get("cut") or {}).get("next")) is not None:
             body = {**self._scope(), **call["arguments"]}
             answer = await self._agent.transport.post(f"/v1/{call['op']}", body)

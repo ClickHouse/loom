@@ -28,6 +28,7 @@ from server.cli.code_run import (
     _note,
     _refresh_lease_lost,
     _repo_cfg,
+    _require_remote_read,
     code_command,
 )
 from server.code.app.index.edge_pass import EDGES_OWED_KEY, FIRST_INDEX, edge_source, owed_reason
@@ -1292,12 +1293,14 @@ async def _backfill_head(git_dir: str, cfg: Any, args: argparse.Namespace) -> st
     if pinned:
         return await gitrepo.resolve_commit(git_dir, pinned)
     if not getattr(args, "no_fetch", False):
+        await _require_remote_read(cfg)
         await gitrepo.fetch(
             git_dir,
             cfg.git_remote,
             cfg.git_branch,
             token=cfg.github_token,
             proxy_identity=cfg.git_proxy_identity,
+            by_path=gitrepo.is_path_entry(cfg),
         )
     return await gitrepo.head_sha(git_dir, cfg.git_branch)
 
