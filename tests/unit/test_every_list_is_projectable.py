@@ -44,18 +44,19 @@ UNPROJECTED: dict[str, str] = {
     "HelpSearchInput": "at most ten short hits of the shipped docs, read whole",
     "CollectionListInput": "four short fields per collection; a page is read whole",
     "CellBlacklistGlobalListInput": (
-        "a cell operator's at most 50 global patterns a page, each of at most 4096 characters"
-        " with its reason and author cut to their shown length"
+        "a cell operator's at most 50 global patterns a page, each of at most 4096 characters,"
+        " its reason cut at 512 characters and its author at 256"
     ),
     "CellSettingsHistoryInput": (
         "a cell operator's at most 50 changes of one setting, each value cut at 2048 characters"
     ),
     "ConsolidationsListInput": (
-        "sixteen fields per consolidation run (ids, keys, model, counts), never a memory's text"
+        "at most 500 runs a page, sixteen fields each (ids, keys, model, counts), never a"
+        " memory's text"
     ),
     "InboxListInput": (
-        "at most 500 inboxes, each its settings of short fields, the longest a description of"
-        " at most 2000 characters"
+        "at most 500 inboxes, each its settings: a description of at most 2000 characters,"
+        " a webhook URL of at most 2048 and at most 200 posters"
     ),
     "MemoryHistoryInput": "one key's revisions, read whole to audit its timeline",
     "SessionBriefListInput": (
@@ -125,9 +126,9 @@ PROJECTED = {
 
 
 def _list_inputs() -> dict[str, type[BaseModel]]:
-    """{class name: model} for each list-shaped input model a wire model module defines.
-    Its fields are read from the model, whatever its bases: an inherited `limit` counts,
-    and so does `fields` in any spelling."""
+    """{class name: model} for each list-shaped input model a wire model module defines,
+    whatever its bases; the test reads `limit` and `fields` from `model_fields`, so an
+    inherited field counts and `fields` of any type does."""
     pat = re.compile(r"\w*(?:List|Threads|Repos|History|Search)\w*Input")
     out: dict[str, type[BaseModel]] = {}
     for path in _wire_model_files():
