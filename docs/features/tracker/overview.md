@@ -404,13 +404,14 @@ Thresholds, legs, judge, rerank, bisect scope and test-signal settings are in th
   read timed out, lost its connection or met an upstream 5xx runs once more inside the
   op's latency budget; with too little left, `leg_status` says `retry_skipped_budget`. A
   failure only an operator's change ends is not retried: a Loom error of category
-  `configuration` in the [errors reference](../../reference/errors.md#error-codes) other
-  than the endpoint hold above, such as `GATEWAY_REQUIRED` or `EGRESS_REFUSED` on the
-  vector leg's embedding, or the embedding provider's refusal of the deployment's key
-  (401) or model (404), which is `PROVIDER_REFUSED`. Its `leg_status` gives the reason
-  `configuration` with the error code in its message, and the weekly refit stops at the
-  first such replay with the status `held` and stores nothing. The provider's 403 is not
-  one of them: a proxy in front of the provider can answer one text's content with a 403.
+  `configuration` in the [errors reference](../../reference/errors.md#error-codes), such
+  as `GATEWAY_REQUIRED` or `EGRESS_REFUSED` on the vector leg's embedding, or the
+  embedding provider's refusal of the deployment's key (401) or model (404), which is
+  `PROVIDER_REFUSED`. Its `leg_status` gives the reason `configuration` (the endpoint
+  hold above keeps `model_endpoint_insecure`) with the error code in its message, and
+  the weekly refit stops at the first such replay with the status `held` and stores
+  nothing. The provider's 403 is not one of them: a proxy in front of the provider can
+  answer one text's content with a 403.
 - **A template answers `not_provided` for what a source lacks.** A `tracker.answer`
   template answers `not_provided`, never `empty`, naming each input it decides on that
   the source lacks or fills with a default, such as the file list `prs_touching` reads. A
