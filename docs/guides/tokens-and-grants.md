@@ -549,12 +549,41 @@ and a delegated token reads a collection only when its claim lists it. _Only wha
 choose_ lists three groups: **Namespaces**, **Collections** and **Repositories
 (read-only)**. A collection is offered by its title and the collections it sits in
 (`Documents › Papers`, its `col-…` name in its tooltip), and only where the person holds a
-grant on it directly, the grant the mint accepts; one read through a parent, a group or
-everyone is not offered. **Saves memories to** never lists a collection.
+grant on it directly; one read through a parent, a group or everyone is not offered.
+**Saves memories to** never lists a collection.
 
 Blank names become `token-<day>-<hex>`. Every token the person made is listed with what it
 reads and, when it records one, where it saves, and revoking it there ends it in every
 tool at once; a collection there is named by its title.
+
+### Toolset
+
+The setups a new token comes with mount an MCP listing, its toolset
+([choosing a toolset](../features/integrations/mcp-clients.md#choosing-a-toolset)). The
+**Toolset** choice of the dialog that shows a new token, under **Connect**, sets it for the
+setup shown, and `loom token create --toolset` and `create_token(toolset=...)` for the
+answer's `mcp_url` and `clients`:
+
+| Choice                             | `?toolset=`      | The client lists                                                                         |
+| ---------------------------------- | ---------------- | ---------------------------------------------------------------------------------------- |
+| Client default                     | none             | the `coding` tools in a coding agent, the server's default listing in any other client   |
+| Read only (`context`)              | `context`        | `loom_search`, `loom_fetch`, `loom_query` and `loom_op`, which serve reads only over MCP |
+| Memory and read (`core+context`)   | `core+context`   | the `core` memory tools beside the read tools                                            |
+| Coding and read (`coding+context`) | `coding+context` | the `coding` tools beside the read tools                                                 |
+
+A toolset is a setup, not a grant: it is not stored with the token, and the token's grants
+are the same on any URL, so another choice never needs a new token. The dashboard keeps the
+last choice for the next token and does not send it with the mint. A mint that names one
+gets it back as `toolset`, in the spelling the listing uses (`Coding context` is
+`coding+context`); a name that is no listing is a 422 and makes no token. A server a release
+behind makes the token without it and answers no `toolset`: `loom token create` prints the
+token, then `not applied by this server: toolset`, and exits 1, and the SDKs raise
+`NotAppliedError` with the token in its `answer`. Add `?toolset=<name>` to that token's MCP
+URL by hand.
+
+The Claude Code plugin's step keeps the coding tools it is built for: it takes Client
+default or Coding and read, and installs the plugin on the `coding` toolset under any other
+choice, which still applies to the `claude mcp add` command below it.
 
 ## Delegated tokens
 
@@ -575,10 +604,13 @@ what was asked for, cut to what the caller's token allows and to the caller's li
   `admin/token.mint` at most three `roles` entries. `loom mint-token` trims each name
   and refuses `-` with exit 2;
 - on each named namespace, at most the person's live grant; a namespace without one is
-  refused (403 naming it). A per-namespace child of a sign-in token (or of a flat
-  `loom mint-token` token) takes that grant, as the gate admits the token there on its
-  grant alone. A flat child, a child of a delegated or per-namespace token, and a child on
-  a restricted namespace also stay inside the caller's token role there;
+  refused (403 naming it). On a collection that grant is the one the person reads it by:
+  their own, a group's or `everyone`'s, on the collection or on one above it, or a
+  `public` grant on the collection itself at `viewer`. A per-namespace child of a sign-in
+  token (or of a flat `loom mint-token` token) takes that grant, as the gate admits the
+  token there on its grant alone. A flat child, a child of a delegated or per-namespace
+  token, and a child on a restricted namespace also stay inside the caller's token role
+  there;
 - `*` only from a sign-in token or a delegated `*` token, and it means "wherever the person
   holds a grant", at the caller's token role; from a narrower token it becomes that token's
   own namespace list, at the lowest role the narrower token holds on it (a role per
@@ -653,6 +685,25 @@ It names one namespace with the `writer` role, the caller administers that names
 server requires sign-in, and a captured token cannot issue another; a token it delegates
 carries no origin. A token whose `capture_origin` claim names another integration, or that
 is not a service account's, is refused.
+
+### My coding agent token
+
+A **My coding agent** token acts as you, for your own coding agent on any machine: its
+sessions count as yours, as when you sign in, and it reads mirrored documents as you
+([reader identity](#personal-agent-reader-identity)). Make one from **Settings → Tokens**
+(the **Credential type** of the **New token** form), with `loom token create --personal`
+after `loom login`, or with `create_token(personal=True)` on the session `loom.login()`
+stores. A token from `LOOM_API_KEY`, a file or a `/me#token=` link cannot make one.
+
+Its code reads follow the rule of every [delegated token](#delegated-tokens): it reads
+every repository the org may read, and any other repository you joined whatever
+namespaces it lists. A restricted repository is read only when the token names it, as
+every restricted namespace is.
+
+```bash
+loom login
+loom token create --personal --toolset coding+context --namespace app --namespace app-notes
+```
 
 ### Personal-agent reader identity
 
@@ -860,7 +911,10 @@ classification cannot be read, access is denied.
   unlike the memberships `admin.users` leaves out, a registration is the operator's
   configuration and admits no bot there by itself. `/v1/admin/bots.list` lists a platform
   admin the bots of the orgs that admit it, and `loom bot list` an operator on the host
-  the bots of every org.
+  the bots of every org. An org admin's `/v1/admin/bots.list` lists its own org's bots
+  with each role, mapping and use cut to its view, so a restricted namespace it cannot
+  read is not named; the dashboard reads a bot's delegations from `delegation.list`
+  (scope `org`), cut the same way.
 - `LOOM_RESTRICTED_SERVE=false` refuses every restricted read while ingest continues.
 
 > **Warning:** `loom mint-token` signs locally and is not checked against grants. Whoever
@@ -1045,19 +1099,29 @@ another org grants nothing there.
 A [bot](../operations/sso.md#bots-and-ci) can be registered with a flag that narrows
 every token it gets, at `loom bot create` or `/v1/admin/bots.create`:
 
-| Flag                             | API field                             | What the bot's token may do                                                                                                                                                                                                                                                                                                                     |
-| -------------------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--read-only`                    | `read_only`                           | Hold every role at viewer on each namespace it is registered on, whatever role the registration names: every call that needs writer or above is refused, a repository member's own team-rule write included. A call open to a viewer that records something, such as a seen-marker or a removal request, is still served.                       |
-| `--grants-only [viewer\|writer]` | `grants_only`, `grants_only_max_role` | Call `grants.list`, `grants.create` and `grants.revoke` and nothing else. It grants and revokes for persons only (an account or `user:<id>`), at most the role named (default `viewer`), and never takes or lowers a wider grant. Its reads are answered as for a namespace that does not exist; every other call is refused 403 `grants_only`. |
-| `--acting-for strict`            | `acting_for: strict`                  | Act for a person only within what that person may read (below). The default is `attribution`.                                                                                                                                                                                                                                                   |
+| Flag                             | API field                             | What the bot's token may do                                                                                                                                                                                                                                                                                                                                                                        |
+| -------------------------------- | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--read-only`                    | `read_only`                           | Hold every role at viewer on each namespace it is registered on, whatever role the registration names: every call that needs writer or above is refused, a repository member's own team-rule write included. A call open to a viewer that records something, such as a seen-marker or a removal request, is still served.                                                                          |
+| `--grants-only [viewer\|writer]` | `grants_only`, `grants_only_max_role` | Call `grants.list`, `grants.create` and `grants.revoke` and nothing else. It grants and revokes for persons only (an account or `user:<id>`), at most the role named (default `viewer`), and never takes or lowers a wider grant. Its reads are answered as for a namespace that does not exist; every other call is refused 403 `grants_only`.                                                    |
+| `--acting-for strict`            | `acting_for: strict`                  | Act for a person only within what that person may read (below). The default is `attribution`.                                                                                                                                                                                                                                                                                                      |
+| `--require-audience`             | `require_audience`                    | Name who will read the answer on every call that answers content (a write such as `memory.set` included), by the `audience` argument, the `X-Loom-Audience` header or a token bound to an audience ([reading for an audience](./audience-scoped-retrieval.md)). One that names none is refused 400 `audience_required`, and the watch stream, which takes no audience, 403 `audience_unsupported`. |
 
 A bot is read-only or grants-only, not both, and a platform-admin bot takes none of them.
 A grants-only bot reads no content, so it cannot also read as consenting people
 (`--delegation consented`, [below](#letting-a-bot-read-as-a-person)).
 The flags are set only once every replica enforces them: until then `ops.capabilities`
 and `/v1/whoami` report `bot_flags: pending`, and a registration that sets one is refused
-(422, or exit 2 from the CLI) naming the migration every replica must run. The bot's flags
+(422, or exit 2 from the CLI) naming the migration every replica must run.
+`--require-audience` waits for a later migration of its own, named the same way. The bot's flags
 show in `loom bot list`, `/v1/admin/bots.list` and the bot's own `/v1/whoami`.
+
+A bot can also be registered with audience groups, `--audience-groups <group>`
+(`audience_groups`), repeatable, up to 64 `group:<id>` principals: the groups whose members
+it may check with its own token (`identity.members_in`,
+[choosing an audience](./audience-scoped-retrieval.md#choosing-an-audience)). They narrow
+nothing and are never in a token: each call reads them from the bot's row, so a
+registration that sets them waits for no migration. Neither a platform-admin bot nor an
+`--agent-claim` trust takes audience groups.
 
 A change of flags is a replace (`--replace`, `replace: true`), which ends the bot's earlier
 tokens, its delegation tokens included. A replace names every flag the bot keeps: one that
@@ -1084,10 +1148,14 @@ namespace, so the bot reads only what that person may read, within its own roles
 revoked grant ends it at the next grant read. The one exception is a code repository open
 to the whole org: inside the bot's roles, its read needs no grant, as for anyone in the
 org. A namespace outside either answers as one that does not exist, with no hint about
-joining it, and mirrored sources read as for no one. `/v1/whoami` with the header reports
+joining it, and mirrored sources read as for no one. `/v1/whoami` with the header, or
+`loom whoami --on-behalf-of <subject>` with the bot's token, reports `act` (the bot),
 `acting_for_mode` (`attribution` or `strict`) and `ceiling`, the roles that bound every
-call. A strict bot must also be listed in `LOOM_TRUSTED_CALLERS` to act for anyone;
-`loom bot create` warns when it is not.
+call, and `holds_own_grant`: whether the person holds a grant of their own (not through a
+group, `everyone` or a public grant) of at least viewer on a namespace of the caller's
+token, or on a collection above one; null when it cannot be read. It names none of the
+person's groups or grants. A strict bot must also be listed in `LOOM_TRUSTED_CALLERS` to
+act for anyone; `loom bot create` warns when it is not.
 
 ## Act for a service's end users
 

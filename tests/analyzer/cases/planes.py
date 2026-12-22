@@ -3031,12 +3031,13 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     documents per source tag and the namespace's own retention; what a release lets run
     (its groups, their addresses, those another hold keeps) and the erasures it lets
     finish (per erasure, and the addresses another hold keeps), the waiting deletions per
-    hold and per document, the erasures waiting per hold and the one each document waits
-    on, a source's held documents, the release leg's reads of hold versions and its delete
-    of a scrubbed hold's older versions, and the two reads the record of the holds is kept
-    level by: the recorded holds ClickHouse lacks or holds at an older version, and a page
-    of the walk that records them; and a document purge's read of the originals the stored
-    versions of held documents name, cut to the purge's hashes."""
+    hold and per document and those at a draft's document targets, the erasures waiting
+    per hold and the one each document waits on, a source's held documents, the release
+    leg's reads of hold versions and its delete of a scrubbed hold's older versions, and
+    the two reads the record of the holds is kept level by: the recorded holds ClickHouse
+    lacks or holds at an older version, and a page of the walk that records them; and a
+    document purge's read of the originals the stored versions of held documents name, cut
+    to the purge's hashes."""
     from server.knowledge.store import legal_holds as store
 
     other = "n2"
@@ -3079,6 +3080,8 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.waiting_erasure_of(ORG, [NS, other], ["kb://a.md", "kb://b.md"], ch=ch)
     await store.deferred_counts(ORG, [NS, other], ch=ch)
     await store.deferred_on_document_targets(ORG, [NS, other], ch=ch)
+    at = [(NS, "kb://a.md"), (other, "kb://b.md")]
+    await store.deferred_at(ORG, at, cause="credential_revoked", ch=ch)
     await store.deferred_causes(ORG, NS, ["0" * 64], ch=ch)
     await store.held_count_of_source(ORG, NS, "weekly", ch=ch)
     await store.holds_versions([(ORG, NS), (ORG, other)], ch=ch)

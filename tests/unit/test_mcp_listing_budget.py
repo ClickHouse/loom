@@ -793,16 +793,16 @@ COMPACT_CEILING = 4_034
 CORE_CEILING = 5_300
 CORE_CODE_CEILING = 8_769
 
-# The `context` listing: `loom_search` and `loom_fetch`, each with its fixed set of options
-# and its WHAT / WHEN / WHEN NOT / RETURNS / LIMITS / EXAMPLE text, and `loom_op` with the
-# read-surface text. It may reach 3,500 tokens, with `loom_search` at most 1,600,
-# `loom_fetch` 650 and `loom_op` 350, and keeps 900 of them for a third typed read tool, so
-# its working ceiling stays at or under 2,600 until that tool is listed. On a connection
-# that joins it to another roster, `loom_search` carries the union of both schemas, at most
+# The `context` listing: `loom_search`, `loom_fetch` and `loom_query`, each with its fixed
+# set of options and its WHAT / WHEN / WHEN NOT / RETURNS / LIMITS / EXAMPLE text, and
+# `loom_op` with the read-surface text. It may reach 3,500 tokens, with `loom_search` at
+# most 1,600, `loom_fetch` 650, `loom_query` 900 and `loom_op` 350. On a connection that
+# joins it to another roster, `loom_search` carries the union of both schemas, at most
 # 1,800, and the listing may reach its parent's ceiling less the parent's own `loom_search`
 # and `loom_op` (1,242 and 223 tokens on core, 877 and 216 on coding), plus the whole
-# context listing and 200 for the union. The texts measure `loom_search` at 1,228 tokens on
-# `context` and 1,541 on `core+context`, `loom_fetch` at 635 and `loom_op` at 230 and 228.
+# context listing and 200 for the union. The texts measure `loom_search` at 1,232 tokens on
+# `context` and 1,544 on `core+context`, `loom_fetch` at 635, `loom_query` at 872 and
+# `loom_op` at 230 and 228.
 CONTEXT_CEILING_END = 3_500
 CONTEXT_SEARCH_END = 1_600
 CONTEXT_FETCH_END = 650
@@ -812,20 +812,22 @@ UNION_SEARCH_END = 1_800
 CORE_CONTEXT_END = CORE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
 CORE_CODE_CONTEXT_END = CORE_CODE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
 CODING_CONTEXT_END = CODING_CEILING_END - 877 - 216 + CONTEXT_CEILING_END + 200
-CONTEXT_CEILING = 2_120
-CORE_CONTEXT_CEILING = 6_220
-CORE_CODE_CONTEXT_CEILING = 9_690
-CODING_CONTEXT_CEILING = 11_710
+CONTEXT_CEILING = 3_000
+CORE_CONTEXT_CEILING = 7_100
+CORE_CODE_CONTEXT_CEILING = 10_570
+CODING_CONTEXT_CEILING = 12_590
 # The `coding+context` listing of a plugin that loads on demand, with no repository
-# header: the `coding` plugin listing, `loom_fetch` and the `context` texts in the compact
-# shapes, measured at 8,109 tokens.
-CODING_CONTEXT_PLUGIN_CEILING = 8_130
+# header: the `coding` plugin listing, `loom_fetch`, `loom_query` and the `context` texts
+# in the compact shapes, measured at 8,845 tokens.
+CODING_CONTEXT_PLUGIN_CEILING = 8_870
 
 
 def test_the_working_ceilings_stay_within_the_end_state():
     assert CODING_CEILING <= CODING_CEILING_END
     assert COMPACT_CEILING <= COMPACT_CEILING_END
-    assert CONTEXT_CEILING <= CONTEXT_CEILING_END - CONTEXT_QUERY_END
+    assert CONTEXT_CEILING <= CONTEXT_CEILING_END
+    tool_ends = CONTEXT_SEARCH_END + CONTEXT_FETCH_END + CONTEXT_QUERY_END + CONTEXT_OP_END
+    assert tool_ends == CONTEXT_CEILING_END
     assert CORE_CONTEXT_CEILING <= CORE_CONTEXT_END
     assert CORE_CODE_CONTEXT_CEILING <= CORE_CODE_CONTEXT_END
     assert CODING_CONTEXT_CEILING <= CODING_CONTEXT_END
@@ -848,7 +850,18 @@ def test_a_listing_with_context_stays_within_its_budget(toolset: str, code: bool
     search_end = CONTEXT_SEARCH_END if toolset == "context" else UNION_SEARCH_END
     assert _tok(tools["loom_search"]) <= search_end
     assert _tok(tools["loom_fetch"]) <= CONTEXT_FETCH_END
+    assert _tok(tools["loom_query"]) <= CONTEXT_QUERY_END
     assert _tok(tools["loom_op"]) <= CONTEXT_OP_END
+
+
+@pytest.mark.parametrize("profile", [None, "compact", "plugin"])
+def test_the_context_listing_shows_its_tools_in_roster_order(profile: str | None):
+    """`context` lists its typed tools in the roster's order, then `loom_op`, on every
+    profile a client may name."""
+    from server.transport.mcp_context import CONTEXT_TOOL_ORDER
+
+    assert CONTEXT_TOOL_ORDER == ("loom_search", "loom_fetch", "loom_query", "loom_op")
+    assert [t["name"] for t in _listing("context", False, profile)] == list(CONTEXT_TOOL_ORDER)
 
 
 def test_listing_budget_chars_over_four():
@@ -1054,13 +1067,15 @@ def _plugin_listing(toolset: str) -> list[dict]:
 
 def test_a_coding_context_plugin_listing_is_measured():
     """A plugin connection on `coding+context` lists every tool of the `coding` plugin
-    listing and every `context` tool once, no `loom_activate`, within its ceiling."""
+    listing and every `context` tool once, no `loom_activate`, within its ceiling, with
+    `loom_query` within its own."""
     tools = _plugin_listing("coding+context")  # `listed_tools` refuses a repeated name
-    names = {t["name"] for t in tools}
+    by_name = {t["name"]: t for t in tools}
     coding = {t["name"] for t in _plugin_listing("coding")}
-    assert names == coding | {"loom_search", "loom_fetch", "loom_op"}
-    assert "loom_activate" not in names
+    assert set(by_name) == coding | {"loom_search", "loom_fetch", "loom_query", "loom_op"}
+    assert "loom_activate" not in by_name
     assert _tok({"tools": tools}) <= CODING_CONTEXT_PLUGIN_CEILING
+    assert _tok(by_name["loom_query"]) <= CONTEXT_QUERY_END
 
 
 def test_the_default_plugin_listing_is_unchanged():

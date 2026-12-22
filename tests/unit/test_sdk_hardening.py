@@ -44,6 +44,7 @@ from loom.transport import (
     check_header_value,
     parse_retry_after,
     retry_after_from,
+    runtime_ident,
     unreachable_error,
 )
 
@@ -1319,6 +1320,54 @@ async def test_a_header_a_request_can_carry_is_sent_as_given_by_a_call_and_by_a_
         await send(t, {name: value})
     await t.close()
     assert [(as_bytes(name), as_bytes(value)) in req.headers.raw for req in sent] == [True, True]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Authorization", "authorization", "AUTHORIZATION", b"authorization"],
+    ids=["as written", "lower case", "upper case", "bytes"],
+)
+async def test_a_stream_refuses_an_authorization_header_in_any_letter_case(
+    name: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when an `Authorization` header a stream is given is sent, which would replace
+    the transport's credential, raises another error than the SDK's refusal, or when a
+    text of the refusal or a log record holds its value."""
+    given = {"X-Team": "made-up-team", name: "Bearer made-up-token-0002"}
+    said = await _refusal(_ENTRIES["headers of a stream"], given, caplog)
+    assert said == (
+        f"{_STREAM_PATH}: not sent: headers cannot carry a credential: the transport sends it"
+    )
+
+
+async def test_a_stream_sends_its_own_headers_over_a_callers_of_the_same_name() -> None:
+    """Fails when a header a stream is given replaces, in any letter case or named in
+    bytes, one the transport sends itself (the credential, the SDK's identity, `Accept`,
+    the request id) or goes beside it, or when a header of another name is not sent."""
+    sent: list[httpx.Request] = []
+    t = _recording(sent)
+    given = {
+        "User-Agent": "made-up-agent",
+        "x-loom-sdk": "made-up-sdk",
+        "X-LOOM-RUNTIME": "made-up-runtime",
+        b"accept": "made-up/type",
+        "X-Request-Id": "made-up-id",
+        "X-Loom-Audience": "group:ops",
+    }
+    await _in_stream_headers(t, given)
+    await t.close()
+    headers = sent[0].headers
+    own = ("Authorization", "User-Agent", "X-Loom-SDK", "X-Loom-Runtime", "Accept")
+    assert [headers.get_list(name) for name in own] == [
+        [f"Bearer {_OWN_KEY}"],
+        [SDK_IDENT],
+        [SDK_IDENT],
+        [runtime_ident()],
+        ["text/event-stream"],
+    ]
+    [request_id] = headers.get_list("X-Request-Id")
+    assert re.fullmatch(r"[0-9a-f-]{36}", request_id)
+    assert headers.get_list("X-Loom-Audience") == ["group:ops"]
 
 
 # ---- identifying headers and the response envelope ----------------------

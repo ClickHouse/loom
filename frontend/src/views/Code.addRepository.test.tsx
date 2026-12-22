@@ -6,14 +6,20 @@
  * The one user of a single-user server may name a checkout on the server's disk instead of
  * a remote: the form sends the path as typed, asks for no token and shows the server's
  * refusal; for anyone else a path stays a value the form does not take.
+ * Under Advanced, a name stands in the namespace of each index in place of the repository's
+ * own: sent only when filled, and checked against the server's rule before the call. A
+ * refusal for a branch already indexed or a namespace already taken reads true of both.
+ * The Add branch dialog says what the branch takes from the entry it is added from.
  */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { CodeRepoSummary } from "../api/code";
 import { ApiError } from "../lib/errors";
+import { buildCodeFacet } from "../lib/repositoryCard";
 import { axeViolations } from "../test/axe";
-import { AddRepositoryDialog, sandboxProblem } from "./Code";
+import { AddBranchDialog, AddRepositoryDialog, sandboxProblem } from "./Code";
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
@@ -25,7 +31,10 @@ vi.mock("../api", async (importOriginal) => {
     isSingleUser: vi.fn(() => false),
   };
 });
-vi.mock("../components/Toast", () => ({ toast: vi.fn() }));
+vi.mock("../components/Toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../components/Toast")>()),
+  toast: vi.fn(),
+}));
 
 import { addCodeRepo, isSingleUser, remoteBranches } from "../api";
 import { toast } from "../components/Toast";
@@ -719,6 +728,374 @@ describe("Add repository — a checkout on a single-user server", () => {
     fireEvent.click(findBranches());
     expect(await screen.findByRole("button", { name: "Search the remote" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Search all branches" })).toBeNull();
+  });
+});
+
+describe("Add repository — a name for the index's namespace", () => {
+  const NAME_HINT =
+    "Each branch's index gets the namespace code-<name>, or code-<name>-<branch> for a branch other than main or master, cut at 63 characters.";
+  const NAME_RULE = "Lowercase letters, digits and single hyphens between them, at most 56 characters.";
+  const nameField = () => screen.getByLabelText("Index name");
+  const openAdvanced = () => fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  const typeName = (value: string) => fireEvent.change(nameField(), { target: { value } });
+  const sentBody = (call = 0) => vi.mocked(addCodeRepo).mock.calls[call][1];
+
+  beforeEach(() => {
+    vi.mocked(addCodeRepo).mockReset();
+    vi.mocked(remoteBranches).mockReset();
+    vi.mocked(toast).mockClear();
+  });
+  afterEach(() => {
+    cleanup();
+    vi.mocked(isSingleUser).mockReturnValue(false);
+  });
+
+  it("sends no name while the field is empty", async () => {
+    vi.mocked(addCodeRepo).mockResolvedValueOnce(added());
+    mount();
+    await fillRepo();
+    openAdvanced();
+    expect(nameField()).toHaveValue("");
+    fireEvent.click(addButton());
+    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
+    expect(sentBody()).not.toHaveProperty("name");
+    expect(toast).toHaveBeenCalledWith(
+      "Added acme/app — 1 branch indexing within two minutes; you maintain them",
+      "ok",
+    );
+  });
+
+  it("sends a filled name, less the whitespace around it, for every branch chosen, and says the namespace it gave", async () => {
+    vi.mocked(remoteBranches).mockResolvedValueOnce(REMOTE);
+    vi.mocked(addCodeRepo).mockResolvedValueOnce({
+      ...added(),
+      namespace: "code-team-app",
+      also: [{ branch: "26.8", namespace: "code-team-app-26-8", remote_head: "b" }],
+    });
+    mount();
+    await fillRepo();
+    fireEvent.click(findBranches());
+    fireEvent.click(await screen.findByRole("button", { name: /26\.8/ }));
+    openAdvanced();
+    typeName("  team-app ");
+    expect(nameField()).not.toBeInvalid();
+    fireEvent.click(screen.getByRole("button", { name: "Add 2 branches" }));
+    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
+    // One name for the call: the server names each branch's namespace with it.
+    expect(sentBody()).toMatchObject({ repo: "acme/app", branch: "master", branches: ["26.8"], name: "team-app" });
+    expect(toast).toHaveBeenCalledWith(
+      "Added acme/app as code-team-app — 2 branches indexing within two minutes; you maintain them",
+      "ok",
+    );
+  });
+
+  it("ties the hint to the field, and says what an empty field means for a remote", async () => {
+    mount();
+    await fillRepo();
+    openAdvanced();
+    expect(nameField()).toHaveAccessibleDescription(`${NAME_HINT} Empty means the repository's own name.`);
+    expect(await axeViolations(screen.getByRole("dialog"))).toEqual([]);
+  });
+
+  it.each([
+    ["an upper-case letter", "Team"],
+    ["an underscore", "team_app"],
+    ["a hyphen at the start", "-team"],
+    ["two hyphens together", "team--app"],
+    ["two hyphens at the end", "team--"],
+    ["57 characters", "a".repeat(57)],
+    ["a hyphen at the end with no room for a next part", `${"a".repeat(55)}-`],
+  ])("refuses %s before the call, under the field", async (_what, value) => {
+    mount();
+    await fillRepo();
+    openAdvanced();
+    typeName(value);
+    expect(nameField()).toBeInvalid();
+    // The rule is the field's own error, read after its hint.
+    expect(nameField()).toHaveAccessibleDescription(`${NAME_HINT} Empty means the repository's own name. ${NAME_RULE}`);
+    expect(addButton()).toBeDisabled();
+    // The form's own guard: a submit event that reaches it sends nothing either.
+    fireEvent.submit(nameField());
+    await act(async () => {});
+    expect(addCodeRepo).not.toHaveBeenCalled();
+    expect(await axeViolations(screen.getByRole("dialog"))).toEqual([]);
+  });
+
+  // `team-` is on the way to `team-widgets`: the rule would be shown at every hyphen typed.
+  it.each([
+    ["a short part", "team-"],
+    // 55 with the hyphen: one more character fits.
+    ["54 characters", `${"a".repeat(54)}-`],
+  ])("shows no rule while a hyphen after %s waits for its next part, and still holds the add", async (_what, value) => {
+    vi.mocked(addCodeRepo).mockResolvedValueOnce(added());
+    mount();
+    await fillRepo();
+    openAdvanced();
+    typeName(value);
+    expect(nameField()).not.toBeInvalid();
+    expect(screen.queryByText(NAME_RULE)).toBeNull();
+    expect(nameField()).toHaveAccessibleDescription(`${NAME_HINT} Empty means the repository's own name.`);
+    // The server refuses a name that ends in a hyphen: it is not sent.
+    expect(addButton()).toBeDisabled();
+    fireEvent.submit(nameField());
+    await act(async () => {});
+    expect(addCodeRepo).not.toHaveBeenCalled();
+    typeName(`${value}w`);
+    expect(addButton()).toBeEnabled();
+    fireEvent.click(addButton());
+    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
+    expect(sentBody()).toMatchObject({ name: `${value}w` });
+  });
+
+  // Left there, the waiting hyphen is all the form has: the rule says what holds the add.
+  it.each([
+    ["the field is left", () => fireEvent.blur(nameField())],
+    ["Enter is pressed in it", () => fireEvent.keyDown(nameField(), { key: "Enter" })],
+  ])("shows the rule for a waiting hyphen once %s, and hides it at the next change", async (_when, finish) => {
+    mount();
+    await fillRepo();
+    openAdvanced();
+    typeName("team-");
+    expect(screen.queryByText(NAME_RULE)).toBeNull();
+    finish();
+    expect(nameField()).toBeInvalid();
+    expect(nameField()).toHaveAccessibleDescription(`${NAME_HINT} Empty means the repository's own name. ${NAME_RULE}`);
+    expect(addButton()).toBeDisabled();
+    expect(await axeViolations(screen.getByRole("dialog"))).toEqual([]);
+    // Typed on, the text can still become a name: the rule goes, the add stays held.
+    typeName("team-wid-");
+    expect(nameField()).not.toBeInvalid();
+    expect(screen.queryByText(NAME_RULE)).toBeNull();
+    expect(addButton()).toBeDisabled();
+    expect(addCodeRepo).not.toHaveBeenCalled();
+    // A name the server takes shows no rule, however the field is finished with.
+    typeName("team-wid");
+    finish();
+    expect(nameField()).not.toBeInvalid();
+    expect(screen.queryByText(NAME_RULE)).toBeNull();
+    expect(addButton()).toBeEnabled();
+  });
+
+  // Typed, as a person does it: the key that shows a refused name its rule is also the one
+  // that asks for the add.
+  it("sends the form at Enter in the field when the name is one the server takes", async () => {
+    // Leaving the Repository field asks the remote for its branches.
+    vi.mocked(remoteBranches).mockResolvedValue(REMOTE);
+    vi.mocked(addCodeRepo).mockResolvedValueOnce(added());
+    const user = userEvent.setup();
+    mount();
+    await fillRepo();
+    await user.click(screen.getByRole("button", { name: "Advanced" }));
+    await user.type(nameField(), "team-wid{Enter}");
+    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
+    expect(sentBody()).toMatchObject({ name: "team-wid" });
+  });
+
+  it("takes 56 characters, and a refused name that is corrected", async () => {
+    vi.mocked(addCodeRepo).mockResolvedValueOnce(added());
+    mount();
+    await fillRepo();
+    openAdvanced();
+    typeName("Team");
+    expect(screen.getByText(NAME_RULE)).toBeTruthy();
+    typeName("a".repeat(56));
+    expect(screen.queryByText(NAME_RULE)).toBeNull();
+    expect(nameField()).not.toBeInvalid();
+    fireEvent.click(addButton());
+    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
+    expect(sentBody()).toMatchObject({ name: "a".repeat(56) });
+  });
+
+  // Typed and clicked, as a person does it: the click on the toggle is what leaves the field.
+  it("keeps Advanced open while its name is refused, and the click that leaves the field puts the rule on screen", async () => {
+    // Leaving the Repository field asks the remote for its branches.
+    vi.mocked(remoteBranches).mockResolvedValue(REMOTE);
+    const user = userEvent.setup();
+    mount();
+    await fillRepo();
+    const advanced = screen.getByRole("button", { name: "Advanced" });
+    await user.click(advanced);
+    await user.type(nameField(), "team-");
+    expect(nameField()).toHaveFocus();
+    expect(screen.queryByText(NAME_RULE)).toBeNull();
+    await user.click(advanced);
+    expect(advanced).toHaveAttribute("aria-expanded", "true");
+    expect(nameField()).toBeInvalid();
+    expect(screen.getByText(NAME_RULE)).toBeTruthy();
+    // The hyphen taken back, the name stands and the section closes.
+    await user.type(nameField(), "{Backspace}");
+    expect(screen.queryByText(NAME_RULE)).toBeNull();
+    await user.click(advanced);
+    expect(advanced).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByLabelText("Index name")).toBeNull();
+    // Closed, the section keeps what was typed.
+    await user.click(advanced);
+    expect(nameField()).toHaveValue("team");
+  });
+
+  it("a path takes a name as a remote does, and its hint names the folder", async () => {
+    vi.mocked(isSingleUser).mockReturnValue(true);
+    vi.mocked(addCodeRepo).mockResolvedValueOnce({
+      ...added(),
+      repo: "local/0123456789/widgets",
+      namespace: "code-team-widgets",
+      join_policy: "approval",
+    });
+    mount();
+    await fillRepo(PATH);
+    openAdvanced();
+    expect(nameField()).toHaveAccessibleDescription(`${NAME_HINT} Empty means the name of the checkout's folder.`);
+    typeName("team-widgets");
+    fireEvent.click(addButton());
+    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
+    expect(sentBody()).toMatchObject({ repo: PATH, branch: "", access_token: "", name: "team-widgets" });
+    expect(toast).toHaveBeenCalledWith(
+      "Added local/0123456789/widgets as code-team-widgets — 1 branch indexing within two minutes; you maintain them",
+      "ok",
+    );
+  });
+
+  it("says so when a server one release behind did not take the name", async () => {
+    vi.mocked(addCodeRepo).mockResolvedValueOnce({ ...added(), namespace: "code-app", ignored_args: ["name"] });
+    const { onAdded } = mount();
+    await fillRepo();
+    openAdvanced();
+    typeName("team-app");
+    fireEvent.click(addButton());
+    await waitFor(() => expect(onAdded).toHaveBeenCalledTimes(1));
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(toast).toHaveBeenCalledWith(
+      "Added acme/app as code-app — 1 branch indexing within two minutes; you maintain them. This server did not take the name team-app: it is one release behind.",
+      "info",
+      { durationMs: expect.any(Number) },
+    );
+  });
+
+  it("leaves the toast as it is when no name was sent, whatever the answer says was ignored", async () => {
+    vi.mocked(addCodeRepo).mockResolvedValueOnce({ ...added(), ignored_args: ["name"] });
+    const { onAdded } = mount();
+    await fillRepo();
+    fireEvent.click(addButton());
+    await waitFor(() => expect(onAdded).toHaveBeenCalledTimes(1));
+    expect(toast).toHaveBeenCalledWith(
+      "Added acme/app — 1 branch indexing within two minutes; you maintain them",
+      "ok",
+    );
+  });
+
+  // `REPO_EXISTS` carries both reasons; the lead-in is true of each, and the server's
+  // sentence for a taken namespace ends with the way through.
+  it.each([
+    ["the branch is indexed", "acme/app @ master is already indexed here; join it instead"],
+    [
+      "the namespace is taken",
+      "the namespace code-app that acme/app @ master would get is taken in this org; give the index another name",
+    ],
+  ])("a refusal because %s reads Not added, then the server's words", async (_why, message) => {
+    vi.mocked(addCodeRepo).mockRejectedValueOnce(refused("REPO_EXISTS", message));
+    const { onAdded } = mount();
+    await fillRepo();
+    fireEvent.click(addButton());
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(`Not added: ${message}.`);
+    expect(onAdded).not.toHaveBeenCalled();
+    // No token step: the remote did not refuse.
+    expect(tokenField()).toBeNull();
+    expect(addButton()).toBeEnabled();
+  });
+});
+
+describe("Add branch — what the branch takes from its entry", () => {
+  const entry = (over: Partial<CodeRepoSummary> = {}): CodeRepoSummary => ({
+    org: "dev",
+    namespace: "code-app",
+    repo: "acme/app",
+    branch: "master",
+    git_head: "abc",
+    clone_head: "abc",
+    fast_tier_lag: 0,
+    scip_lag: 0,
+    scip_py_lag: 0,
+    indexed_at: "",
+    last_refresh_at: "",
+    counts: {},
+    provider: "github",
+    source: "registry",
+    join_policy: "open",
+    classification: "standard",
+    my_status: "member",
+    my_role: "admin",
+    ...over,
+  });
+  const described = (rows: CodeRepoSummary[]) => {
+    render(<AddBranchDialog group={buildCodeFacet(rows[0].repo, rows)} onOpenChange={vi.fn()} onAdded={vi.fn()} />);
+    return screen.getByRole("dialog");
+  };
+  const START = "Same repository, another branch, its own index.";
+  const TOKEN = "its path rules and its access token, if it stores one; you maintain it.";
+  afterEach(cleanup);
+
+  it("an open entry added by its remote: the open rule, the path rules and a token it may store", () => {
+    expect(described([entry()])).toHaveAccessibleDescription(
+      `${START} It takes this entry's join rule (open), ${TOKEN}`,
+    );
+  });
+
+  it("a restricted entry: the restriction and approval, whatever rule its row shows short of closed", () => {
+    const words = `${START} It is restricted, as this entry is, and takes its join rule (approval), ${TOKEN}`;
+    expect(described([entry({ classification: "restricted", join_policy: "approval" })])).toHaveAccessibleDescription(
+      words,
+    );
+    cleanup();
+    // The server registers no restricted branch open.
+    expect(described([entry({ classification: "restricted", join_policy: "open" })])).toHaveAccessibleDescription(
+      words,
+    );
+  });
+
+  it("an entry added by path: approval, and no token", () => {
+    expect(
+      described([
+        entry({
+          repo: "local/0123456789/widgets",
+          namespace: "code-widgets",
+          provider: "git",
+          join_policy: "approval",
+        }),
+      ]),
+    ).toHaveAccessibleDescription(
+      `${START} It takes this entry's join rule (approval) and its path rules, and is read from the same checkout with no token; you maintain it.`,
+    );
+  });
+
+  it("an operator's entry that is named as a path entry is not one: its token clause stays", () => {
+    expect(
+      described([entry({ repo: "local/0123456789/widgets", source: "config", join_policy: "approval" })]),
+    ).toHaveAccessibleDescription(`${START} It takes this entry's join rule (approval), ${TOKEN}`);
+  });
+
+  it("a closed entry gives a closed branch, restricted or not", () => {
+    expect(described([entry({ join_policy: "closed" })])).toHaveAccessibleDescription(
+      `${START} It takes this entry's join rule (closed), ${TOKEN}`,
+    );
+    cleanup();
+    expect(described([entry({ join_policy: "closed", classification: "restricted" })])).toHaveAccessibleDescription(
+      `${START} It is restricted, as this entry is, and takes its join rule (closed), ${TOKEN}`,
+    );
+  });
+
+  it("reads the entry the branch is added from, not the repository's other branches", () => {
+    // The caller maintains the restricted branch alone: the add is made from it.
+    const open = entry({ my_role: "viewer" });
+    const restricted = entry({
+      namespace: "code-app-26-8",
+      branch: "26.8",
+      classification: "restricted",
+      join_policy: "approval",
+    });
+    expect(described([open, restricted])).toHaveAccessibleDescription(
+      `${START} It is restricted, as this entry is, and takes its join rule (approval), ${TOKEN}`,
+    );
   });
 });
 

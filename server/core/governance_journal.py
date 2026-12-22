@@ -258,6 +258,14 @@ _PATHS: dict[str, PathRule] = {
     # rewrite that masks it, and the older versions of the value's row, which hold it
     # sealed; recorded by the document's address hash and the item id.
     "knowledge.source.held": _removal(_DOCUMENT_PURGE),
+    # The read receipts of the copies of a rolling source whose credential was revoked,
+    # by the copies' addresses or the source's id, in both receipt stores of each
+    # namespace that files them; recorded by the source and the addresses' hashes. Run by
+    # the source governance worker's revocation leg, and by its release leg for a copy a
+    # hold kept.
+    "knowledge.revocation_receipts": _removal(
+        frozenset({"loom.read_receipts", "loom.read_receipts_private"}), "worker"
+    ),
     "conversation.unsave": _removal(
         frozenset(
             {"loom.conversations", "loom.conversation_embeddings", "pg:loom.conversation_states"}

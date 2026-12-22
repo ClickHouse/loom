@@ -98,6 +98,13 @@ class NamespaceDirectory(Protocol):
         """The configured code-plane entries of `org` classified restricted. No I/O."""
         ...
 
+    async def org_readable_code_namespaces(self, org: str) -> set[str]:
+        """The configured code-plane entries of `org` that anyone in the org reads:
+        org-readable (`authz.is_org_readable_code_namespace`) and restricted by neither the
+        entry nor its directory row (`is_restricted`, which the gate asks first). Raises
+        `ClassificationUnavailable` like `is_restricted`."""
+        ...
+
     async def trunk_of(self, org: str, namespace: str) -> str:
         """The trunk whose readers read the repository branch `namespace`; '' when it
         does not take them, and while some live process runs a build that applies no

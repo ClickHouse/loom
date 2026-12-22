@@ -115,6 +115,13 @@ class AssistantSettings(BaseModel):
     # fence included, cut at a line break with a note when longer; 0, or a bound too small
     # to hold the heading and the fence, leaves the guide out.
     assistant_guide_chars: Annotated[int, LIVE] = Field(default=8000, ge=0, le=32000)
+    # Share of each hard answer budget (model steps, tool calls, tokens, context, cost,
+    # time) past which the answer is asked to finish from the evidence it holds; the
+    # budgets themselves still end it.
+    assistant_wrap_up_share: Annotated[float, LIVE] = Field(default=0.8, ge=0.5, le=0.95)
+    # Share of assistant_max_context_bytes the caller's earlier messages may fill, counted
+    # in UTF-8 bytes; a request's history_budget_chars may only lower it.
+    assistant_history_share: Annotated[float, LIVE] = Field(default=0.3, ge=0.05, le=0.8)
     # The online answer judge's input token budget, which its fingerprint names
     # (`answer_judge.fingerprint_in_force`).
     answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(
@@ -1033,6 +1040,9 @@ class AuthSettings(BaseModel):
     # link, which the bot shows the person, at most half of auth_delegation_max_days;
     # 0 sends none.
     auth_delegation_renew_notice_days: Annotated[int, LIVE] = Field(default=7, ge=0, le=30)
+    # Membership checks one caller may make: a burst of this many, then this many a minute, split
+    # across server copies (at least one each); past it 429. An unreadable limiter refuses.
+    identity_members_in_per_minute: Annotated[int, LIVE] = Field(default=60, ge=1, le=6000)
 
     # ---- timeouts, budgets and caches ----
     # Seconds a machine issuer's discovery document (its JWKS URL) is cached.
@@ -3740,6 +3750,11 @@ class KnowledgeSettings(BaseModel):
     # Most aliases (extra email addresses an org admin enters for a person) one person holds,
     # pending and verified together; an alias past it is refused.
     knowledge_identity_alias_max_per_person: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
+    # Groups of one person counted for an audience that names them; past it no group grant
+    # counts, only what the person's own grants and everyone's admit.
+    knowledge_identity_max_groups_per_reader: Annotated[int, LIVE] = Field(
+        default=2000, ge=1, le=100_000
+    )
     # Maximum team and member rows read for one project's complete permission list.
     # A larger list refuses publication rather than granting from a partial page.
     knowledge_source_acl_max_entries: int = Field(default=10000, ge=1)
@@ -3777,6 +3792,9 @@ class KnowledgeSettings(BaseModel):
     # at once (what a released legal hold let go beyond one pass's share); a pass with
     # nothing left waits the worker's 900 s interval.
     knowledge_source_governance_behind_interval_seconds: int = Field(default=30, ge=1)
+    # Seconds from learning that a rolling source's credential was revoked until its copies
+    # are purged; the floor covers one governance interval, one pass and the purge's deletes.
+    rolling_revocation_purge_s: Annotated[int, LIVE] = Field(default=3600, ge=1800, le=86400)
     # Seconds the store check waits after a pass that left checking to do (a check or a
     # follow-mode sweep not finished); a pass with nothing left waits the worker's 300 s
     # interval.
@@ -4180,10 +4198,11 @@ class McpSettings(BaseModel):
     #                 policy-shaped descriptions.
     #   "readonly"  — the "all" listing without the tools whose readOnlyHint is false;
     #                 loom_op routes read ops only.
-    #   "context"   — the typed read tools loom_search and loom_fetch, each with its fixed
-    #                 set of options, and loom_op, which routes read ops only. It joins
-    #                 any curated roster: "core+context" and "coding+context" keep their
-    #                 other part's tools and route writes by role.
+    #   "context"   — the typed read tools loom_search, loom_fetch and loom_query, each
+    #                 with its fixed set of options, and loom_op, which routes read ops
+    #                 only. It joins any curated roster: "core+context" and
+    #                 "coding+context" keep their other part's tools and route writes by
+    #                 role.
     #   "assistant" — MCP_ASSISTANT_OPS only, and only those are callable on a connection
     #                 that resolves to it. Not a server-wide read-only switch: a request
     #                 naming another toolset gets it, and the token is the boundary.
@@ -5671,7 +5690,8 @@ class MemorySearchSettings(BaseModel):
     # roll-ups alone (up to ~70 s behind a write).
     memory_search_bm25_live_tail: Annotated[bool, LIVE] = True
     # Seconds a parked page stays readable: a `paging=true` memory search's ranked tail,
-    # or the hits a reply budget cut from a search. A page past it answers `page_expired`.
+    # or the hits a reply budget cut from a search. A page past it answers `page_expired`,
+    # and so does an `audit.reads` continuation this long after its page was served.
     search_page_ttl_s: Annotated[int, LIVE] = Field(default=1800, ge=60, le=86_400)
 
     # Entity-boost candidate shape (server/memory/app/search/ann_entity_boosts.py).
@@ -8967,6 +8987,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # over the deployed qualification).
     "assistant.ask": 30000,
     "audit.list": 200,
+    # A page of read receipts: the narrow columns of the months its window touches, and
+    # the wide columns of the rows it returns.
+    "audit.reads": 2000,
     "blacklist.add": 50,
     "blacklist.list": 80,
     "blacklist.remove": 80,
@@ -9361,6 +9384,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # and 1,460 ms, at a statement p99 of 40 to 43 ms. Priced as statements times the
     # statement p99: 74 at 42 ms, about 3,100 ms.
     "hypothesis.record": 3100,
+    # The bot's row from its memo, one to three directory statements for the whole list
+    # (the persons' accounts and the verified aliases at their addresses, the admission of
+    # an alias found, then the other verified emails of the handles found), and the
+    # group's members among the persons' spellings, from the org's cached group map (one
+    # read of the group's member rows under Postgres): no write. Priced as statements times
+    # a 40 ms statement p99: five at most, a cold memo and group map included, 200 ms. The
+    # other 100 ms covers a list at its 1,000-person bound, whose directory statements
+    # each match that many keys. Not measured.
+    "identity.members_in": 300,
     "inbox.list": 800,
     "inbox.policy_list": 800,
     "inbox.policy_set": 800,

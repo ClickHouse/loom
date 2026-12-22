@@ -124,9 +124,9 @@ DESCRIPTIONS = {
     "knowledge.search": (
         "Search this namespace's documents; each hit carries the `source_uri`, `section` "
         "and `revision` a document citation names; `sources` takes only a name a hit's "
-        "`synced_from.name` gave, as the search refuses any other, which ends the answer; "
-        "a `repo_file` hit (`repo:<id>`) names no source and no kind, so narrow to its "
-        "repository with `uri_prefix` `repo-doc:<id>:`."
+        "`synced_from.name` gave: the search refuses any other and names the readable "
+        "sources nearest to it; a `repo_file` hit (`repo:<id>`) names no source and no "
+        "kind, so narrow to its repository with `uri_prefix` `repo-doc:<id>:`."
     ),
     "knowledge.get": (
         "Read one document by its `source_uri`, with the `revision` a document citation names."
@@ -135,8 +135,8 @@ DESCRIPTIONS = {
         "Search this namespace's documents and memories in one call; each `knowledge` hit "
         "carries the `source_uri`, `section` and `revision` a document citation names, and "
         "each `memory` hit the `memory_key` and `version` a memory citation names; `sources` "
-        "takes only a name a hit's `synced_from.name` gave, as the search refuses any other, "
-        "which ends the answer."
+        "takes only a name a hit's `synced_from.name` gave: the search refuses any other and "
+        "names the readable sources nearest to it."
     ),
     "help.search": (
         "Search this build's Loom documentation; each hit names its page `path`, its "

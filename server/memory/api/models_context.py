@@ -22,7 +22,7 @@ from pydantic import (
 from server.code.domain.event_coverage import EventCoverage, OutOfDateGap
 from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
-from server.core.read_envelope import Applied, Coverage
+from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Coverage
 from server.identity.api.models_vocabulary import VocabularyManifest
 from server.identity.domain.vocabulary_match import MATCH_TEXT_CHARS
 from server.knowledge.api.models_discussion import DiscussionHit
@@ -36,7 +36,7 @@ from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars
 
 
-class ContextPackInput(_Identity, ReplyChars, PerItemInput):
+class ContextPackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # The user the pack reads for; "-" reads every user in the memories, profile,
     # procedures, runs and other_namespaces sections, and the rows filed under no user
     # in the stack and working-memory sections.
@@ -276,7 +276,7 @@ class ContextDiscussion(BaseModel):
     )
 
 
-class ContextPackOutput(BaseModel):
+class ContextPackOutput(AudienceEcho):
     # The (namespace, memory_key) of each stored row whose item line `rendered` still
     # holds, which the op records as served to the agent. Private, never on the wire.
     _served_rows: list[tuple[str, str]] = PrivateAttr(default_factory=list)

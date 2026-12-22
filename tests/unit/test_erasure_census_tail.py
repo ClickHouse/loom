@@ -1775,10 +1775,12 @@ async def test_completed_since_counts_and_rewrites_the_postgres_heads_naming_the
     ClickHouse's versions alone, so a head or an owed row that names the user is neither
     reported nor, with `resume`, rewritten; when it counts or rewrites them through the
     pages of a held namespace and not under the held documents' addresses; when it reads
-    those addresses or the saga's wait rows for them more than once, under other
-    spellings than the command's or through another client; when ClickHouse's rewrite
-    leaves `beside_holds`; or when the line's `rewrote` leaves the values rewritten in
-    Postgres out. Without `resume` nothing is rewritten."""
+    those addresses or the saga's wait rows for them at another time than once before
+    the first count and, with `resume`, once before the rewrites, under other spellings
+    than the command's or through another client; when ClickHouse's rewrite reads the
+    holds or the directory itself, or runs under another held scope than the one the
+    Postgres filter is built from; or when the line's `rewrote` leaves the values
+    rewritten in Postgres out. Without `resume` nothing is rewritten."""
     from datetime import datetime
 
     from server.cli import hygiene
@@ -1840,8 +1842,7 @@ async def test_completed_since_counts_and_rewrites_the_postgres_heads_naming_the
         yield  # pragma: no cover
 
     async def of_the_directory(_org, _user):
-        # `beside_holds` reads these for the hold filter of ClickHouse's rewrite.
-        return ["from the directory"]
+        raise AssertionError("the command hands its own spellings to both rewrites")
 
     monkeypatch.setattr(steps_pg.pg, "enabled", lambda: True)
     monkeypatch.setattr(living_steps, "count_document_people_before", no_versions)
@@ -1860,9 +1861,8 @@ async def test_completed_since_counts_and_rewrites_the_postgres_heads_naming_the
     out = capsys.readouterr().out
     counted = ("pg count", "o", spellings, since, ("", ""), by_address)
     # The held addresses of the Postgres rows, the saga's wait rows for them and the
-    # held documents ClickHouse still names the user on before the census: read once,
-    # under the command's spellings and through its client, for the count, the rewrite
-    # and the recount.
+    # held documents ClickHouse still names the user on before the census: read under
+    # the command's spellings and through its client, once before the first count.
     for_postgres = [
         ("holders", client),
         ("scope", spellings, client),
@@ -1886,12 +1886,226 @@ async def test_completed_since_counts_and_rewrites_the_postgres_heads_naming_the
         ("ch", "o", spellings, since, step, exclusion),
         counted,
     ]
-    # `beside_holds` reads the holds once more, for ClickHouse's rewrite.
-    for_clickhouse = [("holders", client), ("scope", ["from the directory"], client)]
-    assert hold_reads == [*for_postgres, counted_at, *for_clickhouse, counted_at]
+    # The held scope, the wait rows and the named versions are read once more, before the
+    # rewrites, for both stores and the recount. The stand-in of `held_scope` stands for
+    # its read of the held namespaces too.
+    assert hold_reads == [*for_postgres, counted_at, *for_postgres[1:], counted_at]
     # The two values rewritten in Postgres, and none of ClickHouse's versions.
     assert "documents naming the user before the census: rewrote 2; left 1" in out
     assert erasure_mutations.current_saga() == ("", "")
+
+
+_NAMED_BY = ["ana", "ana@acme.example"]
+
+
+def _name_rewrite(
+    monkeypatch, scopes: list[Any], *, authority: bool = True, owed: tuple[int, ...] = (2, 1)
+) -> tuple[list[Any], list[Any], Any]:
+    """Stand-ins for the re-verify's name rewrite beside holds. `scopes`: what each read
+    of the held scope answers, in order, an error raised. `owed`: what each count of the
+    Postgres rows answers. ClickHouse still names the user at every held address asked,
+    and no wait row names one. Answers the statements run, each with the legal-hold
+    filter it ran under, the hold reads, and the command's client. A read of the
+    directory fails the case: the command hands its spellings on."""
+    from server.erasure.store import hold_waits as wait_store
+    from server.erasure.store import steps_held, steps_pg
+
+    answers, counts = iter(scopes), iter(owed)
+    steps: list[Any] = []
+    reads: list[Any] = []
+
+    def statement(name: str, answer: Any) -> Any:
+        async def run(*_a: Any, **_k: Any) -> Any:
+            steps.append((name, erasure_mutations.current_doc_filter()))
+            return answer()
+
+        return run
+
+    async def no_versions(org, folded, *, verified_at, kept=(), ch=None):
+        reads.append(("count", list(kept)))
+        return 0
+
+    async def holders(*_a, ch=None):
+        reads.append(("holders", ch))
+        return ["team"], {}
+
+    async def held_scope(*_a, spellings, ch=None, **_k):
+        reads.append(("scope", list(spellings), ch))
+        if isinstance(answer := next(answers), Exception):
+            raise answer
+        return answer
+
+    async def waiting_addresses(org, erasure_id, addresses, *, ch=None):
+        reads.append(("waits", list(addresses), ch))
+        return set()
+
+    async def named(org, folded, addresses, *, before, ch=None):
+        reads.append(("named", list(addresses), ch))
+        return set(addresses)
+
+    async def no_directory(_org, _user):
+        raise AssertionError("the command hands its own spellings to both rewrites")
+
+    monkeypatch.setattr(steps_pg.pg, "enabled", lambda: authority)
+    monkeypatch.setattr(living_steps, "count_document_people_before", no_versions)
+    monkeypatch.setattr(living_steps, "held_documents_naming_before", named)
+    monkeypatch.setattr(living_steps, "scrub_document_people", statement("ch", lambda: 0))
+    monkeypatch.setattr(
+        steps_pg, "count_pg_document_people", statement("pg count", lambda: next(counts))
+    )
+    monkeypatch.setattr(
+        steps_pg, "scrub_pg_document_people", statement("pg", lambda: steps_pg.ScrubbedHeads(2, []))
+    )
+    monkeypatch.setattr(steps_held, "scope_holders", holders)
+    monkeypatch.setattr(steps_held, "held_scope", held_scope)
+    monkeypatch.setattr(wait_store, "waiting_addresses", waiting_addresses)
+    monkeypatch.setattr(saga_steps, "folded_spellings", no_directory)
+    return steps, reads, object()
+
+
+async def _rewrite_names(client: Any) -> int:
+    """`--completed-since --resume` for the name rewrite of ana's completed saga."""
+    from server.cli import hygiene
+
+    row = {"org": "acme", "id": "c1"}
+    cut = datetime(2026, 10, 17, 8, 0)
+    return await hygiene._document_people_left(
+        client, row, "user_id", "ana", _NAMED_BY, cut, resume=True
+    )
+
+
+def _held_at(*uris: str, also: tuple[str, ...] = ()) -> Any:
+    """A held scope of team's documents at `uris`, and its filter by address when
+    ClickHouse still names the user at each. `also`: other namespaces the read holds."""
+    from server.erasure.domain.held_scope import HeldScope
+
+    held = HeldScope(
+        namespaces=("team", *also),
+        docs=tuple(("team", uri, "plans") for uri in uris),
+        doc_keys=tuple(range(11, 11 + len(uris))),
+    )
+    return held, held.by_address({("team", uri) for uri in uris})
+
+
+@pytest.mark.legal_holds
+async def test_completed_since_rewrites_both_stores_and_recounts_beside_one_read_of_the_holds(
+    monkeypatch,
+) -> None:
+    """Fails when, with `resume`, the Postgres rewrite, ClickHouse's rewrite and the
+    recount of one saga run beside different reads of the user's held documents: the
+    read made before the rewrites answers the filter by address of the Postgres rewrite
+    and of the recount, and the exclusion of ClickHouse's rewrite. The first count runs
+    under its own read, made before it."""
+    from server.erasure.store import steps_held
+
+    (first, one), (second, both) = _held_at("docs://held"), _held_at("docs://held", "docs://late")
+    steps, reads, client = _name_rewrite(monkeypatch, [first, second])
+    assert await _rewrite_names(client) == 1
+    assert steps == [
+        ("pg count", one),
+        ("pg", both),
+        ("ch", steps_held.exclusion(second)),
+        ("pg count", both),
+    ]
+    # ClickHouse's count takes off the versions at the addresses of the filter it runs
+    # beside: the first read's, then the second's.
+    assert [r[1] for r in reads if r[0] == "count"] == [list(one.docs), list(both.docs)]
+
+
+@pytest.mark.legal_holds
+async def test_completed_since_hands_the_pages_of_clickhouses_rewrite_the_scope_it_read(
+    monkeypatch,
+) -> None:
+    """Fails when, with more held documents than one filter binds, ClickHouse's rewrite
+    runs outside another held scope than the one the Postgres filter is built from, or
+    its pages are read under another scope, under other spellings than the command's or
+    through another client."""
+    from server.erasure.domain.held_scope import DocFilter
+    from server.erasure.store import steps_held
+
+    # The second read holds a namespace the first does not: their `outside` runs differ.
+    first, one = _held_at("docs://held")
+    second, both = _held_at("docs://held", "docs://late", also=("legal",))
+    assert first.outside() != second.outside()
+    steps, _reads, client = _name_rewrite(monkeypatch, [first, second])
+    page = DocFilter(mode="include", doc_keys=((21,),), docs=(("team", "docs://free"),))
+    paged: list[Any] = []
+
+    async def pages(_org, _scope_type, _scope, held, *, user_id="", spellings=(), ch=None):
+        paged.append((held, list(spellings), ch))
+        yield page
+
+    monkeypatch.setattr(steps_held, "exclusion", lambda _held: None)
+    monkeypatch.setattr(steps_held, "erasable_pages", pages)
+    assert await _rewrite_names(client) == 1
+    assert steps == [
+        ("pg count", one),
+        ("pg", both),
+        ("ch", second.outside()),
+        ("ch", page),
+        ("pg count", both),
+    ]
+    assert paged == [(second, _NAMED_BY, client)]
+
+
+@pytest.mark.legal_holds
+async def test_completed_since_without_the_postgres_authority_reads_the_held_scope_once(
+    monkeypatch,
+) -> None:
+    """Fails when, without the Postgres authority, the name rewrite reads a wait row or
+    a named version, reads the held scope at another time than once before the rewrite,
+    under other spellings than the command's or through another client, or runs
+    ClickHouse's rewrite under another filter than that scope's exclusion."""
+    from server.erasure.store import steps_held
+
+    held, _ = _held_at("docs://held")
+    steps, reads, client = _name_rewrite(monkeypatch, [held], authority=False)
+    assert await _rewrite_names(client) == 1
+    assert reads == [("count", []), ("scope", _NAMED_BY, client), ("count", [])]
+    assert steps == [
+        ("pg count", None),
+        ("pg", None),
+        ("ch", steps_held.exclusion(held)),
+        ("pg count", None),
+    ]
+
+
+@pytest.mark.legal_holds
+async def test_completed_since_rewrites_in_neither_store_when_the_holds_are_unread_before_it(
+    monkeypatch,
+) -> None:
+    """Fails when holds that cannot be read before the rewrites let a rewrite statement
+    of either store run: a held document's rows would lose the name in one store."""
+    from server.knowledge.domain.legal_holds import HoldsUnreadable
+
+    held, one = _held_at("docs://held")
+    steps, _reads, client = _name_rewrite(monkeypatch, [held, HoldsUnreadable("TimeoutError")])
+    with pytest.raises(HoldsUnreadable):
+        await _rewrite_names(client)
+    assert steps == [("pg count", one)]
+    assert erasure_mutations.current_saga() == ("", "")
+
+
+@pytest.mark.legal_holds
+async def test_completed_since_reads_the_holds_once_when_no_document_names_the_user(
+    monkeypatch, capsys
+) -> None:
+    """With `resume` and a first count that finds no document, no rewrite runs and the
+    holds are not read again."""
+    held, one = _held_at("docs://held")
+    steps, reads, client = _name_rewrite(monkeypatch, [held], owed=(0,))
+    assert await _rewrite_names(client) == 0
+    assert steps == [("pg count", one)]
+    assert reads == [
+        ("holders", client),
+        ("scope", _NAMED_BY, client),
+        ("waits", [("team", "docs://held")], client),
+        ("named", [("team", "docs://held")], client),
+        ("count", [("team", "docs://held")]),
+    ]
+    assert "documents naming the user before the census: rewrote 0; left 0" in (
+        capsys.readouterr().out
+    )
 
 
 _HELD_PAIR = (("legal", "doc://held"), ("legal", "doc://owed"))
@@ -2691,6 +2905,80 @@ async def test_re_verify_completed_skips_session_saga(capsys) -> None:
     row = _ledger_row(scope_type="session", scope_value=_SESSION, status="completed")
     assert await hygiene._re_verify_completed(object(), row, resume=True) == 0
     assert "o/session completed: nothing to re-check" in capsys.readouterr().out
+
+
+async def test_re_verify_completed_reads_and_resumes_inside_the_erasure_request_path(
+    monkeypatch,
+) -> None:
+    """Fails when a check of a completed erasure runs outside
+    `governance_journal.journalled_by("erasure.request")`: with `resume` it deletes or
+    rewrites what it finds, and it then reads no removal path, or its writes are no quorum
+    writes, or the path entered has another id. Fails too when the re-verify writes a
+    governance record."""
+    import contextlib
+
+    from server.cli import hygiene
+    from server.core import ch as core_ch
+    from server.core import governance_journal
+
+    entered: list[str] = []
+    recorded: list[Any] = []
+    enter = governance_journal.journalled_by
+
+    def journalled_by(path: str) -> Any:
+        entered.append(path)
+        return enter(path)
+
+    async def record(changes: Any, **_: Any) -> list[str]:
+        recorded.append(changes)
+        return []
+
+    checks = (
+        "_orphan_row_links_left",
+        "_late_read_receipts_left",
+        "_shared_versions_left",
+        "_living_documents_left",
+        "_document_drafts_left",
+        "_verifiers_left",
+        "_document_people_left",
+        "_decision_sources_left",
+        "_discussion_turns_left",
+    )
+    seen: dict[str, tuple[frozenset[str], bool]] = {}
+
+    def reading(name: str) -> Any:
+        async def left(*args: Any, resume: bool) -> int:
+            assert resume
+            seen[name] = (governance_journal.scope_tables(), core_ch.quorum_writes_var.get())
+            return 0
+
+        return left
+
+    @contextlib.asynccontextmanager
+    async def erased_scope(org, scope_type, scope_value, *, ch=None):
+        yield scope_value
+
+    async def spellings(row, scope_type, scope_value) -> list[str]:
+        return []
+
+    for name in checks:
+        monkeypatch.setattr(hygiene, name, reading(name))
+    monkeypatch.setattr(saga_steps, "erased_scope", erased_scope)
+    monkeypatch.setattr(hygiene, "_spellings_or_none", spellings)
+    monkeypatch.setattr(governance_journal, "journalled_by", journalled_by)
+    monkeypatch.setattr(governance_journal, "record", record)
+    row = _ledger_row(
+        id="e1",
+        org="org-a",
+        scope_type="namespace",
+        scope_value="team",
+        status="completed",
+        verified_at=_now(),
+    )
+    assert await hygiene._re_verify_completed(object(), row, resume=True) == 0
+    assert seen == dict.fromkeys(checks, (frozenset({governance_journal.ALL}), True))
+    assert entered == ["erasure.request"]
+    assert recorded == []
 
 
 def _purge_args(*, resume: bool) -> argparse.Namespace:

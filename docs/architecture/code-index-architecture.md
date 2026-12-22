@@ -2303,22 +2303,21 @@ TypeScript enum member, a Go embedded field or type set) has every token as its 
 
 Memory links and document anchors store and compare `body_hash`, `sig_hash`,
 `doc_blind_hash`, `own_hash` and `member_prints`, under the rules `fingerprint_version`
-names. They do not read `members_sig`, `member_lines`, `head_hash` or
-`docless_own_hash`, so those change no stored link or anchor. A Go struct or interface
-has no body, so its `sig_hash` covers the fields, methods and type sets its type lists;
-`head_hash` stops before them, so a follower that compares it with `members_sig` reads a
-field renamed as a change of the members, not of the head. An edit of a class docstring's
-text moves `own_hash` and leaves `doc_blind_hash`, and a member's body edit does the
-reverse, so a follower that reads a container as changed when both moved compares
-`docless_own_hash`, which neither moves. It leaves out each string statement of a Python
-class, quotes and all: its docstring, an attribute docstring after a field, a string
-after a method. Such a statement does nothing, so one added or removed, which moves both
-of the others, leaves it too, as does an edit of a string after the first statement,
-whose text `doc_blind_hash` keeps. An f-string that interpolates runs code and stays in
-it. `members_sig`
-tells a container whose member was renamed, retyped or given other parameters from one
-whose member bodies changed, which the own print cannot: it writes every member as the
-same placeholder.
+names. They do not read `members_sig`, `member_lines`, `head_hash` or `docless_own_hash`,
+so those change no stored link or anchor. A Go struct or interface has no body, so its
+`sig_hash` covers the fields, methods and type sets its type lists; `head_hash` stops
+before them, so a follower that compares it with `members_sig` reads a field renamed as a
+change of the members, not of the head. An edit of a class docstring's text moves
+`own_hash` and leaves `doc_blind_hash`, and a member's body edit does the reverse, so a
+follower that reads a container as changed when both moved compares `docless_own_hash`,
+which neither moves. It leaves out each string statement of a Python class, quotes and
+all, such as its docstring, an attribute docstring after a field or a string after a
+method. Such a statement does nothing, so one added or removed, which moves both of the
+others, leaves it too, as does an edit of a string after the first statement, whose text
+`doc_blind_hash` keeps. An f-string that interpolates runs code and stays in it.
+`members_sig` tells a container whose member was renamed, retyped or given other
+parameters from one whose member bodies changed, which the own print cannot: it writes
+every member as the same placeholder.
 
 A language without a grammar has no parse to print from. Memory links and document anchors
 print a definition there by its whole text, so any edit to it, a comment included, changes
@@ -2342,19 +2341,19 @@ HCL's `<<-EOT` heredoc opener edited to `<< -EOT`. A string ends at its line, so
 of a heredoc (PHP, HCL), a Jsonnet `|||` block, a SQL `$$` body and the lines of a
 multi-line string after its first lose the spaces too. Ruby, the shell, Swift, Scala, YAML
 and markup keep them, as a space there can separate arguments or tokens
-(`empty_? : Boolean` is not `empty_?: Boolean` in Scala). A head runs from the definition's first line
-through the attribute and annotation lines before the line naming it (`[HttpGet]`,
-`@Throws(...)`), on through the lines a parameter list stays open over, and stops at the
-body: `{`, `=>`, or `=` after the parameter list (`fun total() = a + b`). Where it names,
-nests and ends is read outside strings, so `@GetMapping("/orders")` is an annotation over
-`fun orders(...)`, not the line naming it. A SQL function's or procedure's head runs
-through its parameters and what it returns, to `AS`, `IS`, `BEGIN` or `$$`; a ClickHouse
-function's parameters follow its `AS` (`AS (x, k) -> k * x`), so its head runs to the
-`->`. Any other SQL head and a Markdown head is its first line, as a SQL table's `(` opens
-its columns. A proto or Prisma field, a C# auto-property and a GraphQL field other than a
-root operation type's are not definitions in the index, so they stay in the container's
-own text. A language with no comment syntax there (Markdown, plain text) only has its
-whitespace folded.
+(`empty_? : Boolean` is not `empty_?: Boolean` in Scala). A head runs from the
+definition's first line through the attribute and annotation lines before the line naming
+it (`[HttpGet]`, `@Throws(...)`), on through the lines a parameter list stays open over,
+and stops at the body: `{`, `=>`, or `=` after the parameter list (`fun total() = a + b`).
+Where it names, nests and ends is read outside strings, so `@GetMapping("/orders")` is an
+annotation over `fun orders(...)`, not the line naming it. A SQL function's or procedure's
+head runs through its parameters and what it returns, to `AS`, `IS`, `BEGIN` or `$$`; a
+ClickHouse function's parameters follow its `AS` (`AS (x, k) -> k * x`), so its head runs
+to the `->`. Any other SQL head and a Markdown head is its first line, as a SQL table's
+`(` opens its columns. A proto or Prisma field, a C# auto-property and a GraphQL field
+other than a root operation type's are not definitions in the index, so they stay in the
+container's own text. A language with no comment syntax there (Markdown, plain text) only
+has its whitespace folded.
 
 ## The code hook
 

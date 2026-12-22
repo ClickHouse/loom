@@ -118,13 +118,16 @@ knowledge_search = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # The live sources' hits come last, and a cut names the live handle that pages the
+    # ones it left out (`cut.next_live`).
     reply_shape=ReplyShape(
         kind="items",
-        paths=("results",),
+        paths=("results", "live.results"),
         narrow=("top_k", "fields", "snippet_chars"),
         # The fold count counts the copies of every hit the answer held: a page of the cut
         # counts those of the hits it serves.
         derived=(("results", ("dedupe_collapsed",)),),
+        live_paths=("live.results",),
     ),
 )
 

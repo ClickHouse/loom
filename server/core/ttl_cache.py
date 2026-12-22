@@ -227,6 +227,7 @@ CACHE_NAMES = frozenset(
         "knowledge.withholding_sources",
         "knowledge.withholding_sources_last_good",
         "knowledge.worker_screen_policy",
+        "linear.app_tokens",
         "live.breakers",
         "live.card_operations",
         "live.fresh_sync_asked",

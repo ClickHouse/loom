@@ -135,8 +135,8 @@ bench by label.
 
 ### By bot, by source and by identity-provider group
 
-- **`bot`** is the bot a call ran as, from the ledger row's `bot` column; a call that
-  ran as no bot reads `''`.
+- **`bot`** is the bot behind a call, by its name, from the ledger row's `bot` column;
+  a call with no bot behind it reads `''`.
 - **`source`** is the registered knowledge source a row books to, the
   `args['source_id']` of its ledger row, and each row also carries `source_name`. A
   source's sync turn writes one `worker.knowledge_source_sync.turn` row (or

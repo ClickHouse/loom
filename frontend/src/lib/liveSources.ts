@@ -269,10 +269,16 @@ export const COLUMN_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 export type LineKind = "object" | "value_column" | "filter";
 
 /** What is wrong with one line of the form, or null: its shape, and for a value column or
- *  a required filter, whether its table is one of the source's tables. */
-export function lineProblem(kind: LineKind, line: string, objects: readonly string[]): string | null {
+ *  a required filter, whether its table is one of the source's tables. `engine` names a
+ *  table's shape in the line. */
+export function lineProblem(
+  kind: LineKind,
+  line: string,
+  objects: readonly string[],
+  engine = "clickhouse",
+): string | null {
   const text = line.trim();
-  if (kind === "object") return OBJECT_RE.test(text) ? null : "Use db.table";
+  if (kind === "object") return OBJECT_RE.test(text) ? null : `Use ${tableShape(engine)}`;
   let table: string;
   if (kind === "value_column") {
     if (!VALUE_COLUMN_RE.test(text)) return "Use db.table.column";
@@ -296,7 +302,25 @@ export function lines(text: string): string[] {
 /** The placeholders of Port and Database: what the server stores for an empty field. */
 export const ENGINE_DEFAULTS: Readonly<Record<string, { port?: number; database?: string }>> = {
   clickhouse: { port: 8443, database: "default" },
+  postgres: { port: 5432 },
 };
+
+/** The engines a person registers in the dialog, by their labels. */
+export const ADDED_ENGINES: readonly { engine: "clickhouse" | "postgres"; label: string }[] = [
+  { engine: "clickhouse", label: "ClickHouse" },
+  { engine: "postgres", label: "Postgres" },
+];
+
+/** How a table of the engine is written: its database or schema, then its name. */
+export function tableShape(engine: string): string {
+  return engine === "postgres" ? "schema.table" : "db.table";
+}
+
+/** Whether the engine takes ClickHouse's own fields: attested tables, replica hosts,
+ *  required filters and value columns. The server refuses them for any other. */
+export function takesClickHouseFields(engine: string): boolean {
+  return engine === "clickhouse";
+}
 
 /** The credential modes a person chooses per engine. A control is shown only where there is
  *  more than one; the server refuses any other. */
@@ -396,6 +420,23 @@ export function emptyForm(engine = "clickhouse"): LiveSourceForm {
     requiredFilters: "",
     valueColumns: "",
     adHocSql: false,
+  };
+}
+
+/** The add form for another engine: what both engines take kept, the port and the
+ *  credential mode back to the engine's, and the fields the engine refuses emptied. */
+export function withEngine(form: LiveSourceForm, engine: string): LiveSourceForm {
+  const empty = emptyForm(engine);
+  if (takesClickHouseFields(engine)) return { ...form, engine, port: "", credentialMode: empty.credentialMode };
+  return {
+    ...form,
+    engine,
+    port: "",
+    credentialMode: empty.credentialMode,
+    objects: form.objects.filter((o) => !o.attestOnly).map((o) => ({ ...o, attested: false })),
+    replicaHosts: "",
+    requiredFilters: "",
+    valueColumns: "",
   };
 }
 
@@ -550,7 +591,7 @@ export function formProblems(form: LiveSourceForm): {
       .find((p) => p !== null) ?? null;
   return {
     port: portProblem(form.port),
-    objects: tables.map((t) => (t ? lineProblem("object", t, []) : null)),
+    objects: tables.map((t) => (t ? lineProblem("object", t, [], form.engine) : null)),
     valueColumns: first("value_column", form.valueColumns),
     filters: first("filter", form.requiredFilters),
   };

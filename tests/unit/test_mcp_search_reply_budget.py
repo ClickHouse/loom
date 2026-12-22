@@ -7,6 +7,7 @@ when the answer sent carries it."""
 from __future__ import annotations
 
 import copy
+import json
 import re
 from collections.abc import Iterator
 from typing import Any
@@ -181,6 +182,67 @@ def test_a_refusal_offers_only_the_fields_that_fit_more_hits(
     assert detail["reason"] == "reply_budget_too_small"
     assert detail["narrow"] == ["top_k", "sections", "bodies", "snippet_chars"]
     assert "fields" not in result["content"][0]["text"]
+
+
+def test_a_cut_line_names_the_live_handle_read_beside_the_rest() -> None:
+    """A cut that left out live hits names the call that pages their handle after the one
+    that reads the rest, and either alone when the cut has only that one."""
+    handle = {"handle": "lh_acme_" + "0" * 32, "offset": 0, "limit": 2}
+    rest = {"tool": "loom_search", "arguments": {"page": "page/p@2"}}
+    live = {"tool": "loom_query", "arguments": handle}
+    both = {"reason": "reply_budget", "dropped": 3, "next": rest, "next_live": live}
+    line = mcp_tools._cut_line(mcp_tools.SearchCut(both, {"knowledge": 1}, ("top_k",)))
+    assert line == (
+        "Cut to fit its reply_chars: 3 hits left out. Read the rest with loom_search "
+        '{"page": "page/p@2"} and the live results left out with loom_query '
+        f"{json.dumps(handle)}, or narrow the call with top_k."
+    )
+    alone = {"reason": "reply_budget", "dropped": 2, "next_live": live}
+    line = mcp_tools._cut_line(mcp_tools.SearchCut(alone, {}, ()))
+    assert line == (
+        "Cut to fit its reply_chars: 2 hits left out. Read the live results left out with "
+        f"loom_query {json.dumps(handle)}."
+    )
+
+
+def test_a_live_handle_left_unstored_is_named_in_both_blocks(
+    search: tuple[Any, dict[str, Any], list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cut whose live handle is not stored names no `next_live`, and both blocks say so
+    in their `degraded`, within the budget the placeholder was measured in."""
+    call, held, _ = search
+    held["payload"] = _answer(1, 200)
+    held["payload"]["live"] = {
+        "results": [
+            {
+                "id": f"doc-{i}",
+                "title": f"Doc {i}",
+                "url": f"https://docs.example.com/{i}",
+                "provider": "notion",
+                "content": "tide " * 39,
+                "source": {"namespace": "alice", "name": "wiki"},
+            }
+            for i in range(4)
+        ]
+    }
+
+    def unstored(result: Any, auth: Any, input: Any) -> Any:
+        async def park(dropped: list[Any], kept: int) -> NextCall | None:
+            return None
+
+        return park
+
+    monkeypatch.setitem(reply_budget.LIVE_PARKERS, "search.query", unstored)
+    whole = call("l0", {"query": "q", "live": True}, "full")
+    text = whole["content"][0]["text"]
+    budget = len(text) - 400
+    result = call("l1", {"query": "q", "live": True, "reply_chars": budget}, "full")
+    text, structured = result["content"][0]["text"], result["structuredContent"]
+    note = f"search.query: {reply_budget.LIVE_HANDLE_UNSTORED}"
+    assert structured["cut"]["dropped"] > 0 and "next_live" not in structured["cut"]
+    assert note in structured["degraded"] and f"Degraded: {note}." in text
+    assert "the live results left out" not in text
+    assert len(text) <= budget and reply_chars(structured) <= budget
 
 
 def test_an_answer_that_is_not_cut_names_no_cut(

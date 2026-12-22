@@ -19,6 +19,8 @@ from server.core.versions import next_version as _next_version
 from server.live.domain.model import SourceRow
 
 TABLE: Final = "loom.live_sources"
+# What a registration's `credential_enc` is sealed for, on every engine.
+CREDENTIAL_PURPOSE: Final = "live_sources.credential"
 SPECS: Final = "loom.live_specs"
 # schemas/migrations/290_live_sources.sql: no registration is written until every live
 # replica runs it, so every build that runs a namespace erasure knows both tables.

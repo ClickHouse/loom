@@ -3303,7 +3303,10 @@ with the same idempotency key too, and a call that answers writes its audit row.
   connection; an `org.sso.set` naming its `connection_id` answers, and its audit row
   records the connection as stored.
 - A delete or a revoke of what the first send removed answers `deleted: false` or
-  `revoked: 0`.
+  `revoked: 0`. The revoke's audit row names the token, which the org holds as revoked. The
+  delete's names no issuer and no connection: a name that matches nothing stored is not
+  kept ([audit](../features/observability/audit.md)), so the row of the set that stored it
+  is the one that names what is gone.
 - `org.scim.issue` keeps no replay and issues another token at each call, so the first one
   may be live though nobody was shown it, and no audit row names it. Its error carries that
   token's `token_id`: revoke it with `org.scim.revoke`, then issue again.

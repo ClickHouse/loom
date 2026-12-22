@@ -108,6 +108,7 @@ def _headers(
     *,
     scoped: bool = False,
     bot_flags: dict[str, Any] | None = None,
+    aud_principal: str = "",
 ) -> dict[str, str]:
     token = mint_token(
         subject="capacity-reader",
@@ -116,6 +117,7 @@ def _headers(
         roles=roles if roles is not None else ["platform_admin"],
         ns_roles={"private": "admin"} if scoped else None,
         bot_flags=bot_flags,
+        aud_principal=aud_principal,
     )
     return {"Authorization": f"Bearer {token}"}
 
@@ -147,13 +149,25 @@ def test_verified_admin_reads_only_current_own_cell_placement_evidence(
 
 @pytest.mark.parametrize(
     "caller",
-    ["anonymous", "invalid", "writer", "org_admin", "scoped", "grants_only", "revoked", "unloaded"],
+    [
+        "anonymous",
+        "invalid",
+        "writer",
+        "org_admin",
+        "scoped",
+        "grants_only",
+        "audience_bound",
+        "audience_header",
+        "revoked",
+        "unloaded",
+    ],
 )
 def test_unverified_or_scoped_callers_trigger_no_capacity_observation(
     app: FastAPI, router: _Router, monkeypatch: pytest.MonkeyPatch, caller: str
 ) -> None:
-    """A grants-only bot's platform-admin token is served the public view: no route
-    outside the op endpoint serves the bot."""
+    """A grants-only bot's platform-admin token, one bound to an audience, or one sent
+    with an `X-Loom-Audience` header, is served the public view: no route outside the op
+    endpoint serves any of them."""
     headers = _headers()
     if caller == "anonymous":
         headers = {}
@@ -165,6 +179,10 @@ def test_unverified_or_scoped_callers_trigger_no_capacity_observation(
         headers = _headers(scoped=True)
     elif caller == "grants_only":
         headers = _headers(bot_flags={"grants_only": True, "grants_only_max_role": "viewer"})
+    elif caller == "audience_bound":
+        headers = _headers(aud_principal="everyone")
+    elif caller == "audience_header":
+        headers = {**_headers(), "X-Loom-Audience": "everyone"}
     elif caller == "revoked":
         token_id = verify_token(headers["Authorization"].removeprefix("Bearer ")).token_id
         monkeypatch.setattr(revocation, "_revoked_jtis", frozenset({token_id}))

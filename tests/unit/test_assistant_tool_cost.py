@@ -55,10 +55,11 @@ def test_tool_refuses_unaffordable_embedding_before_dispatch(boundary: list, ori
         with pytest.raises(AssistantUpstreamError, match="cost budget"):
             await agent._call(
                 tools.Tools("org", "ns", "t", "r"),
+                state,
+                "c1",
                 "loom_memory_search",
                 {"query": "policy"},
                 origin=origin,
-                state=state,
             )
         assert boundary == []
         assert state.spent == 0
@@ -120,10 +121,11 @@ def test_allowed_work_accounts_once_and_missing_usage_holds_reservation(
         try:
             await agent._call(
                 tools.Tools("org", "ns", "t", "r"),
+                state,
+                "c1",
                 "loom_memory_search",
                 {"query": "policy"},
                 origin="model_tool",
-                state=state,
             )
         except (ValueError, asyncio.CancelledError):
             assert failure
@@ -205,10 +207,11 @@ def test_fail_open_tool_cannot_swallow_a_refused_provider_send(
         with pytest.raises(AssistantUpstreamError, match="cost budget"):
             await agent._call(
                 tools.Tools("org", "ns", "t", "r"),
+                agent.State(),
+                "c1",
                 "loom_memory_search",
                 {"query": "policy"},
                 origin="host_context",
-                state=agent.State(),
             )
 
     asyncio.run(check())

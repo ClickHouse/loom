@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import json
 import math
+from contextvars import ContextVar
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -14,7 +15,8 @@ from typing import Any
 
 import pytest
 
-from server.auth import aliases, authz, consent, fail_closed, org_view
+from server.auth import aliases, authz, consent, fail_closed, org_view, sharing
+from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView
 from server.core import admission, ch
@@ -34,6 +36,8 @@ from tests.unit.principals import acting_as
 CID = "a" * 32
 # The consent store's read, which the `world` fixture replaces.
 LISTING = consent.listing
+# The org-wide view's read, which the `world` fixture replaces.
+ORG_WIDE_VIEW = org_view.org_wide_view
 # A subject, which no rule bounds, of four `FIELD_BYTES` in characters past the BMP (four
 # UTF-8 bytes each).
 LONG_SUBJECT = "\U0001f5dd" * FIELD_BYTES
@@ -132,6 +136,29 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         fail_closed, "note_answered_unverified", lambda: setattr(w, "unverified", w.unverified + 1)
     )
     return w
+
+
+@pytest.fixture
+def failing_shares(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real org-wide view, hiding nothing by name, over the real sharing read, whose
+    collection tree read fails with no outage; a fail-closed flag of the test's own."""
+
+    async def nothing_hidden(*_: Any) -> list[str]:
+        return []
+
+    async def tree(org: str) -> Any:
+        raise RuntimeError("collection tree unreadable")
+
+    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(org_view, "org_wide_view", ORG_WIDE_VIEW)
+    monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", nothing_hidden)
+    monkeypatch.setattr(auth_context, "repositories_hidden", nothing_hidden)
+    monkeypatch.setattr(sharing, "tree", tree)
+
+
+async def _no_shares(auth: AuthInfo, org: str) -> list[str]:
+    """A sharing read that answered: the caller reads no shared collection."""
+    return []
 
 
 async def _list(auth: AuthInfo | None, **kw: Any) -> Any:
@@ -268,6 +295,48 @@ async def test_an_unreadable_directory_or_view_refuses_and_never_lists_less(
     assert world.listed == []
 
 
+@pytest.mark.parametrize("scope", ["own", "org"])
+async def test_a_view_a_failed_sharing_read_cut_refuses_and_never_lists_less(
+    world: World, monkeypatch: pytest.MonkeyPatch, failing_shares: None, scope: str
+) -> None:
+    """Fails when a sharing read that is no outage, which cuts the view to the caller's own
+    collection and notes the failure, is listed as whole: every consent naming only shared
+    collections would drop out, and the person would not see a bot that reads as them. A
+    failure another check noted earlier in the request refuses nothing and stays noted."""
+    world.org_admin = True
+    world.consents = [_consent(roles=(("col-team", "viewer"),))]
+    fail_closed.note_unreadable()  # another check's read, earlier in the request
+    with monkeypatch.context() as m:  # the shares read, and none found: a whole view
+        m.setattr(sharing, "readable", _no_shares)
+        await _list(_person(), scope=scope)
+    assert len(world.listed) == 1 and fail_closed.unreadable()
+    fail_closed.reset()
+    with pytest.raises(BackendUnavailableError):
+        await _list(_person(), scope=scope)
+    assert len(world.listed) == len(world.used_asked) == 1
+
+
+async def test_a_view_read_that_raises_keeps_a_failure_noted_before_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an outage the view's read raises, which its caller answers as 503, drops a
+    failure another check noted earlier in the request, or leaves one noted with none
+    before it."""
+
+    async def outage(auth: AuthInfo, org: str, **_: Any) -> OrgWideView | None:
+        raise BackendUnavailableError("the grant store is away")
+
+    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(org_view, "org_wide_view", outage)
+    with pytest.raises(BackendUnavailableError):
+        await org_view.org_wide_view_read(_person(), "acme")
+    assert not fail_closed.unreadable()
+    fail_closed.note_unreadable()  # another check's read, earlier in the request
+    with pytest.raises(BackendUnavailableError):
+        await org_view.org_wide_view_read(_person(), "acme")
+    assert fail_closed.unreadable()
+
+
 # -- the revoke -------------------------------------------------------------------------------
 
 
@@ -321,6 +390,48 @@ async def test_a_check_that_could_not_be_read_refuses_as_missing_and_says_so(
     world.reach = {"support": None}
     with pytest.raises(NotFoundError):
         await _revoke(_person("lead@example.com"))
+    assert world.unverified == 1 and world.revoked == []
+
+
+async def test_an_unreadable_directory_with_no_other_check_passing_says_so(
+    world: World,
+) -> None:
+    world.directory_fails = True
+    with pytest.raises(NotFoundError):
+        await _revoke(_person("ada@example.com"))
+    assert world.unverified == 1 and world.revoked == []
+
+
+async def test_an_org_admin_whose_view_could_not_be_told_is_refused_and_says_so(
+    world: World,
+) -> None:
+    world.org_admin = True
+    world.view = None
+    with pytest.raises(NotFoundError):
+        await _revoke(_person("admin@example.com"))
+    assert world.unverified == 1 and world.revoked == []
+
+
+async def test_an_org_admin_whose_shared_collections_could_not_be_read_is_refused_and_says_so(
+    world: World, monkeypatch: pytest.MonkeyPatch, failing_shares: None
+) -> None:
+    """Fails when a sharing read that is no outage, which cuts the view to the caller's own
+    collection and notes the failure, is taken as a view that answered: the consent's
+    collection then looks out of reach, and a namespace check that reads confirms nothing
+    about the view, so the refusal must be the server's. A failure another check noted
+    earlier in the request neither marks this refusal nor is forgotten."""
+    world.org_admin = True
+    world.consents = [_consent(roles=(("col-team", "viewer"),))]
+    admin = _person("admin@example.com")
+    fail_closed.note_unreadable()  # another check's read, earlier in the request
+    with monkeypatch.context() as m:  # the shares read, and none found: a confirmed refusal
+        m.setattr(sharing, "readable", _no_shares)
+        with pytest.raises(NotFoundError):
+            await _revoke(admin)
+    assert world.unverified == 0 and fail_closed.unreadable()
+    fail_closed.reset()
+    with pytest.raises(NotFoundError):
+        await _revoke(admin)
     assert world.unverified == 1 and world.revoked == []
 
 

@@ -651,10 +651,14 @@ def test_a_failing_golden_item_names_the_operation() -> None:
 
 def test_merge_items_keeps_the_stored_words_of_an_item_not_rerun() -> None:
     stored = checks.items_of([checks.result("host", False, detail="db.example.com is private")])
-    merged = checks.merge_items(json.dumps(stored), [checks.result("golden", True)])
+    merged = checks.merge_items(
+        json.dumps(stored), [checks.result("golden", True)], engine="clickhouse"
+    )
     assert [d["code"] for d in merged] == ["host", "golden"]
     assert merged[0]["sentence"] == "The host is refused: db.example.com is private."
-    rerun = checks.merge_items(json.dumps(merged), [checks.result("golden", False, detail="limit")])
+    rerun = checks.merge_items(
+        json.dumps(merged), [checks.result("golden", False, detail="limit")], engine="clickhouse"
+    )
     assert [d["ok"] for d in rerun] == [False, False] and len(rerun) == 2
 
 

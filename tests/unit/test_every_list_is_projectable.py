@@ -7,6 +7,7 @@ takes `limit` either takes `fields` or is named below with a reason."""
 
 from __future__ import annotations
 
+import importlib
 import inspect
 import re
 from pathlib import Path
@@ -29,6 +30,11 @@ _SERVER = Path(__file__).resolve().parents[2] / "server"
 def _wire_model_files() -> list[Path]:
     """The registry core's modules and every domain package's api modules."""
     return sorted({*(_SERVER / "operations").rglob("*.py"), *_SERVER.glob("*/api/**/*.py")})
+
+
+def _module_name(path: Path) -> str:
+    parts = path.relative_to(_SERVER.parent).with_suffix("").parts
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
 # List-shaped inputs that take `limit` but not yet `fields`. A new list
@@ -54,9 +60,21 @@ UNPROJECTED: dict[str, str] = {
         " the longest a display name of at most 200 bytes"
     ),
     "KnowledgeCorrectionsListInput": "a page of at most 100 short records that carry no text",
+    "CellBlacklistGlobalListInput": (
+        "a cell operator's at most 50 global patterns, `truncated` when more exist, each of"
+        " at most 4096 characters, its reason cut at 512 characters and its author at 256"
+    ),
+    "CellSettingsHistoryInput": (
+        "a cell operator's at most 50 changes of one setting, each value cut at 2048 characters"
+    ),
     "CodeHistoryInput": "a per-file history read whole",
     "CodeSymbolHistoryInput": "a per-symbol history read whole",
     "ConflictsAllowlistListInput": "a short admin list",
+    "ConsolidationsListInput": (
+        "at most the 500 newest runs, sixteen fields each (ids, keys, model, counts), never a"
+        " memory's text; the merged ids and keys are the cluster's members, at most 1000, each"
+        " key of any length"
+    ),
     "ConversationListInput": "messages carry content; a caller reads them whole",
     "CredentialsListInput": (
         "an operator read kept off MCP (the dashboard and `loom call`); the dashboard's"
@@ -71,9 +89,17 @@ UNPROJECTED: dict[str, str] = {
     ),
     "FactsListInput": "graph rows read whole by the explorer",
     "GrantsListInvitesInput": "seven short fields per open invitation, none of them text",
+    "InboxListInput": (
+        "at most 500 inboxes, each with its settings: a description of at most 2000 characters,"
+        " a webhook URL of at most 2048 and at most 200 posters, each of any length"
+    ),
     "KnowledgeDedupListInput": "an admin list read whole",
     "LearningsListInput": "SDK-only",
     "MemoryDedupListInput": "an admin list read whole",
+    "MemoryHistoryInput": (
+        "at most 500 revisions of one key a page, each with the value the history panel"
+        " compares with the current one"
+    ),
     "MemoryRecordHistoryInput": "a history read whole",
     "MemorySchemaListInput": "a short schema list",
     "NamespaceGuideHistoryInput": "six short fields per revision, never the guide's text",
@@ -81,7 +107,18 @@ UNPROJECTED: dict[str, str] = {
     "ProcedureListInput": "SDK-only",
     "ProjectionFailureListInput": "an ops list read whole",
     "SearchTraceLogInput": "a diagnostic list read whole",
+    "SessionBriefListInput": (
+        "at most the 50 most recently saved brief summaries, a goal of at most 160 characters"
+        " and a status line of at most 200 each, never the brief's text, which `brief_chars`"
+        " counts"
+    ),
     "SkillListInput": "four short fields per skill; a page is read whole",
+    "TaskHistoryInput": (
+        "at most the oldest 1000 events of one task in seq order, with no cursor, each note"
+        " of at most 8000 characters and a reason of about 2000; an accepted event's patch"
+        " carries its constraints, and an edit or finish the keys of its brief or outcome,"
+        " never their values; neither has a cap"
+    ),
     "UserCorrectionsListInput": (
         "at most 200 events of short fields, the longest an excerpt of at most 400 characters"
     ),
@@ -98,41 +135,42 @@ PROJECTED = {
 }
 
 
-def _list_inputs() -> dict[str, str]:
-    """{class name: body} for each list-shaped input model on the wire whose first base is a
-    plain model, the code identity or one of the reply and per-item mixins."""
-    out: dict[str, str] = {}
-    # An input led by another base (`_Caller`, `_Identity`, `CellActionInput`) is outside
-    # the census, and several of those take `limit` without `fields` or a reason named here.
-    pat = re.compile(
-        r"^class (\w*(?:List|Threads|Repos|History|Search)\w*Input)"
-        r"\((?:BaseModel|_CodeIdentity|ReplyChars|ReplyResume|PerItemInput)(?:, \w+)*\):\n"
-        r"((?:    .*\n|\n)*?)(?=^class |^[a-z_]+ = |\Z)",
-        re.M,
-    )
-    for f in _wire_model_files():
-        for m in pat.finditer(f.read_text()):
-            out[m.group(1)] = m.group(2)
+def _list_inputs() -> dict[str, type[BaseModel]]:
+    """{class name: model} for each list-shaped input model a wire model module defines,
+    whatever its bases."""
+    pat = re.compile(r"\w*(?:List|Threads|Repos|History|Search)\w*Input")
+    out: dict[str, type[BaseModel]] = {}
+    for path in _wire_model_files():
+        module = importlib.import_module(_module_name(path))
+        for name, value in vars(module).items():
+            if (
+                pat.fullmatch(name)
+                and isinstance(value, type)
+                and issubclass(value, BaseModel)
+                and value.__module__ == module.__name__
+            ):
+                # A name is the census's key: two models of one name would share a reason.
+                assert name not in out, f"two list inputs named {name}"
+                out[name] = value
     return out
 
 
 def test_every_list_with_a_limit_takes_fields_or_is_named() -> None:
     inputs = _list_inputs()
-    with_limit = {n for n, body in inputs.items() if re.search(r"^\s+limit: ", body, re.M)}
+    # Read from `model_fields`: an inherited field counts, and `fields` of any type does.
+    with_limit = {n for n, model in inputs.items() if "limit" in model.model_fields}
+    unprojected = {n for n in with_limit if "fields" not in inputs[n].model_fields}
     assert PROJECTED <= set(inputs), sorted(PROJECTED - set(inputs))
-    for name in sorted(with_limit):
-        has = "fields: list[str] | None" in inputs[name]
-        if name in PROJECTED:
-            assert has, f"{name} lost its fields projection"
-        elif not has:
-            assert name in UNPROJECTED, (
-                f"{name} takes limit but not fields: give it the projection "
-                "(ProjectedRow + project_rows) or name it in UNPROJECTED with a reason"
-            )
-    stale = set(UNPROJECTED) - (
-        with_limit - {n for n in with_limit if "fields: list[str] | None" in inputs[n]}
+    assert not PROJECTED & unprojected, (
+        f"lost the fields projection: {sorted(PROJECTED & unprojected)}"
     )
-    assert not stale, f"projected now — remove from UNPROJECTED: {sorted(stale)}"
+    unnamed = sorted(unprojected - set(UNPROJECTED))
+    assert not unnamed, (
+        f"{unnamed} take limit but not fields: give each the projection "
+        "(ProjectedRow + project_rows) or name it in UNPROJECTED with a reason"
+    )
+    stale = set(UNPROJECTED) - unprojected
+    assert not stale, f"remove from UNPROJECTED (projected, no limit, or gone): {sorted(stale)}"
 
 
 def test_the_six_rows_share_the_projected_base() -> None:

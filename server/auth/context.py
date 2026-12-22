@@ -15,12 +15,13 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from server.auth import reach
 from server.auth.answer_tokens import is_answer_token
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
 from server.auth.reader_identity import reader_subject
 from server.core.ch import set_quota_key
-from server.core.ch_params import chunks, none_of
+from server.core.ch_params import chunks, none_of, one_of
 from server.core.naming import NOT_RESERVED_PG, is_reserved_name, not_reserved_sql, present
 from server.core.principals import COLLECTION_PREFIX
 from server.core.read_envelope import principal_set_digest
@@ -87,7 +88,8 @@ def principal_of(auth: AuthInfo | None) -> str:
     """The digest of the principal set a token asks as (`principal_set_digest`): its
     org, its subject, the parties acting for it (a delegated token's creator, the bearer
     acting on behalf of the subject, the agent an end-user token names, the bot a
-    delegation token reads as the subject for), its reach claim
+    delegation token reads for and the consent it reads under), the audience the request
+    reads for (`reach.current()`, '' for the caller alone), its reach claim
     (the per-namespace roles, or else the namespaces) and what else in the token changes
     which rows it reads: the roles it wields, whether its principal uses it itself, the
     person it reads mirrored documents as, an answer token's mirror admission and whether
@@ -102,6 +104,7 @@ def principal_of(auth: AuthInfo | None) -> str:
     request acts in, as the identity tuple of every row does."""
     if auth is None:
         return principal_set_digest(org="", subject="", acting_party="", audience="", reach=())
+    bound = reach.current()
     return principal_set_digest(
         org=auth.org,
         subject=auth.subject,
@@ -110,8 +113,9 @@ def principal_of(auth: AuthInfo | None) -> str:
             impersonated_by=auth.impersonated_by,
             agent_principal=auth.agent_principal,
             act=auth.act,
+            delegation_id=auth.delegation_id,
         ),
-        audience="",
+        audience=bound.audience.wire() if bound is not None else "",
         reach=auth.ns_roles or [(ns, "") for ns in auth.namespaces],
         read_claims=_tagged(
             # what every check counts: a platform_admin the principal does not wield itself
@@ -158,15 +162,15 @@ def set_current_auth(auth: AuthInfo | None) -> None:
     set_quota_key(quota_key_for(auth))
 
 
-# The fan-outs the current principal resolved (`server.auth.fanout`), by org, cap
-# and kinds, kept for the rest of its request: MCP resolves one to address an
-# unaddressed search, and the search's plan and sections read it again beside the
-# knowledge fan-out.
+# The fan-outs the current principal resolved (`server.auth.fanout`), by org, cap,
+# kinds and the audience that narrows the request (None for the caller alone), kept
+# for the rest of its request: MCP resolves one to address an unaddressed search, and
+# the search's plan and sections read it again beside the knowledge fan-out.
 # Each read sets a new mapping, so a task's reads stay its own. Binding a
 # principal clears it.
-fanout_memo: ContextVar[Mapping[tuple[str, int, str | None], Fanout] | None] = ContextVar(
-    "loom_fanout", default=None
-)
+fanout_memo: ContextVar[
+    Mapping[tuple[str, int, str | None, reach.Audience | None], Fanout] | None
+] = ContextVar("loom_fanout", default=None)
 
 # A delegated token's creator grants, (org, namespace, creator) -> role, read
 # once per request by `authz._check_delegated`. Binding a principal resets it.
@@ -465,6 +469,11 @@ def _not_reserved_sql(column: str) -> str:
     return f" AND {not_reserved_sql(column)}"
 
 
+def _audience_sql(column: str, allowed: Sequence[str]) -> tuple[str, dict[str, list[str]]]:
+    term, bound = one_of(column, allowed, "aud_ns")
+    return f" AND {term}", bound
+
+
 def _hidden_sql(column: str, hidden: Sequence[str]) -> tuple[str, dict[str, list[str]]]:
     term, bound = none_of(column, hidden, "ns_hidden")
     return f" AND {term}", bound
@@ -512,6 +521,8 @@ class OrgScopeFilter:
     namespaces a member's scope lists, exactly those its filter admits, None for a
     scope that admits the org but for its exclusions. ``hidden`` are the namespaces an
     org-wide scope leaves out by name, the list its ``ns_hidden`` parameters bind.
+    ``audience`` are the namespaces the request's narrowed audience reads, the list an
+    org-wide scope's ``aud_ns`` parameters bind; None under no audience.
     """
 
     accessible: bool
@@ -519,6 +530,15 @@ class OrgScopeFilter:
     params: dict[str, list[str]]
     names: tuple[str, ...] | None = None
     hidden: tuple[str, ...] = ()
+    audience: tuple[str, ...] | None = None
+
+    def collections(self) -> list[str]:
+        """The collections the filter admits, as its collection term binds them
+        (`collections_where`). A ValueError for a filter with no such term, which admits
+        every collection (a platform admin, auth off) or none outside its member list."""
+        if "col_prefix" not in self.params:
+            raise ValueError("collections: the org scope has no collection term")
+        return list(self.params["col_readable"])
 
     def pg_terms(self, bind: Callable[[Any], str]) -> list[str]:
         """The same scope as Postgres terms over `namespace`, for a read of rows Postgres
@@ -546,6 +566,9 @@ class OrgScopeFilter:
             if self.hidden:
                 where += _hidden_sql("namespace", self.hidden)[0]
                 terms.append(f"NOT (namespace = ANY({bind(list(self.hidden))}::text[]))")
+            if self.audience is not None:
+                where += _audience_sql("namespace", self.audience)[0]
+                terms.append(f"namespace = ANY({bind(list(self.audience))}::text[])")
         if where != self.where:
             raise ValueError("pg_terms: the org scope's filter holds a term it does not render")
         return terms
@@ -673,7 +696,8 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
         term, bound = _hidden_sql(column, hidden)
         where += term
         params.update(bound)
-    return OrgScopeFilter(accessible=True, where=where, params=params, hidden=tuple(hidden))
+    scope = OrgScopeFilter(accessible=True, where=where, params=params, hidden=tuple(hidden))
+    return await _for_audience(org, scope, column)
 
 
 def flat_star_claim(auth: AuthInfo) -> bool:
@@ -733,12 +757,16 @@ async def resolve_org_scope(org: str, *, column: str = "namespace") -> OrgScopeF
     Single source of truth for the privacy filter shared by the org-wide
     rollup ops — a bug here leaks one tenant's data to another. The
     exclusion (``ns_hidden``) and the inclusion (``ns_list``) bind different
-    param names, so equal lists never read as the same scope.
+    param names, so equal lists never read as the same scope. Under the request's
+    narrowed audience (`reach`) a member's list is the gate's, which keeps only what the
+    audience reads, and every other scope gains the audience's inclusion term
+    (``aud_ns``).
     """
     auth = current_auth()
     # Unscoped only where no context is bound; a bound one takes the role or member branch below.
     if auth is None:
-        return OrgScopeFilter(accessible=True, where=_not_reserved_sql(column), params={})
+        unscoped = OrgScopeFilter(accessible=True, where=_not_reserved_sql(column), params={})
+        return await _for_audience(org, unscoped, column)
     if reads_every_namespace(auth, org):
         return await every_namespace_scope(org, column=column)
     ns_list = await rollup_member_namespaces(org)
@@ -749,6 +777,27 @@ async def resolve_org_scope(org: str, *, column: str = "namespace") -> OrgScopeF
         where=_member_sql(column),
         params={"ns_list": ns_list},
         names=tuple(ns_list),
+    )
+
+
+async def _for_audience(org: str, scope: OrgScopeFilter, column: str) -> OrgScopeFilter:
+    """`scope`, an org-wide filter, with the request's narrowed audience's inclusion term,
+    noted as a cut no one listed; inaccessible when the audience reads nothing. `scope`
+    as it is under no audience."""
+    bound = reach.current()
+    if not scope.accessible or bound is None or not bound.narrowed:
+        return scope
+    allowed = sorted(await reach.audience_namespaces(org, bound.audience))
+    reach.note_unlisted()
+    if not allowed:
+        return OrgScopeFilter(accessible=False, where="", params={})
+    term, params = _audience_sql(column, allowed)
+    return OrgScopeFilter(
+        accessible=True,
+        where=scope.where + term,
+        params={**scope.params, **params},
+        hidden=scope.hidden,
+        audience=tuple(allowed),
     )
 
 

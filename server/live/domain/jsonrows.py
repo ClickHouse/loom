@@ -22,7 +22,7 @@ from ipaddress import IPv4Address, IPv6Address
 from typing import Any, Final, Literal
 from uuid import UUID
 
-from server.live.domain.model import JsonValue, ResultTable
+from server.live.domain.model import EngineAnswer, Estimate, JsonValue, LegStats, ResultTable
 
 # not a setting: the largest integer a JSON reader holds exactly; a wider one is sent as
 # its text.
@@ -109,6 +109,25 @@ def table_of(
 
 def _normalised(raw: Sequence[Any]) -> tuple[JsonValue, ...]:
     return tuple(normalise(v) for v in raw)
+
+
+def distinct_names(header: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    """An ad hoc statement's header with a repeated name told apart by a `_<n>` suffix no
+    other column has (`SELECT n, n` answers `n` and `n_2`): a row is keyed by name."""
+    taken = {name for name, _ in header}
+    if len(taken) == len(header):
+        return list(header)
+    seen: set[str] = set()
+    last: dict[str, int] = {}
+    out: list[tuple[str, str]] = []
+    for name, type_name in header:
+        unique = name
+        while unique in seen or (unique != name and unique in taken):
+            last[name] = last.get(name, 1) + 1
+            unique = f"{name}_{last[name]}"
+        seen.add(unique)
+        out.append((unique, type_name))
+    return out
 
 
 class TableBuilder:
@@ -210,4 +229,25 @@ class TableBuilder:
             total_exact=exact,
             sizes=tuple(self._sizes),
             rows_sha256=self._sha.hexdigest(),
+        )
+
+    def answer(
+        self, *, stats: LegStats, as_of: datetime | None, estimate: Estimate | None
+    ) -> EngineAnswer:
+        """The leg's answer once the read ended: `skipped: budget` when the process refused
+        the first row's bytes, `cut_off: bytes` when a byte bound cut the rows, else the
+        rows `searched`, with `stats`, when the upstream read them (`as_of`) and the
+        estimate the call carries."""
+        stopped = self.stopped
+        if stopped == "budget" and not self._rows:
+            return EngineAnswer(stats=stats, state="skipped", reason="budget", estimate=estimate)
+        cut = stopped in ("bytes", "budget")
+        return EngineAnswer(
+            table=self.build(exact=stopped is None),
+            bytes=self.bytes,
+            stats=stats,
+            state="cut_off" if cut else "searched",
+            reason="bytes" if cut else None,
+            as_of=as_of,
+            estimate=estimate,
         )

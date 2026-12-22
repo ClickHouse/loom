@@ -15,7 +15,7 @@ from pydantic import (
 )
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import Coverage, CoverageView
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage, CoverageView
 from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_docset import EXCLUDE_WIRE_MAX
 from server.memory.api.models_common import MemoryType, _Identity, without_unscoped_fields
@@ -566,7 +566,7 @@ class MemorySearchFields(BaseModel):
         return self
 
 
-class MemorySearchInput(MemorySearchFields, ReplyChars, PerItemInput):
+class MemorySearchInput(MemorySearchFields, ReplyChars, PerItemInput, AudienceInput):
     """Search the namespace's memories.
 
     Only `semantic`, `procedural`, and `preference` memories are embedded
@@ -994,7 +994,7 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
     entity_via: Annotated[str | None, CONTENT] = None
 
 
-class MemorySearchOutput(BaseModel):
+class MemorySearchOutput(AudienceEcho):
     @model_serializer(mode="wrap")
     def _omit_unset_disclosures(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # `reinforcement` is on the wire only when the read asked for a
@@ -1231,7 +1231,7 @@ class MemorySearchOutput(BaseModel):
 # lands typed records; free-text rows are silently excluded (JSONExtract → 0).
 
 
-class MemoryAggregateInput(_Identity, ReplyResume, PerItemInput):
+class MemoryAggregateInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """Templated SQL aggregation over typed records in loom.memory.
 
     A high row is never counted, grouped or matched: its value is readable by key only.
@@ -1260,7 +1260,7 @@ class _AggregateRow(BaseModel):
     metric: float  # float for sum/avg/min/max; int for count
 
 
-class MemoryAggregateOutput(BaseModel):
+class MemoryAggregateOutput(AudienceEcho):
     # One row per group (a single row when `group_by` is empty).
     rows: list[_AggregateRow] = Field(default_factory=list)
     # the exact SQL run, for debugging without trace logs
@@ -1272,7 +1272,7 @@ class MemoryAggregateOutput(BaseModel):
 # ============================================================
 
 
-class MemorySearchTraceInput(MemorySearchFields, ReplyResume, PerItemInput):
+class MemorySearchTraceInput(MemorySearchFields, ReplyResume, PerItemInput, AudienceInput):
     """Same shape as memory.search, less `coverage`; returns the vector leg's
     per-candidate scoring breakdown (no fusion, assembly or reranker).
     Why a served row ranked where it did: memory.search with explain=true."""
@@ -1298,7 +1298,7 @@ class _SearchTraceHit(BaseModel):
     parent_memory_key: str = ""
 
 
-class MemorySearchTraceOutput(BaseModel):
+class MemorySearchTraceOutput(AudienceEcho):
     # Every candidate the fact leg scored that is still served (all of them under an
     # `as_of` replay), in the leg's rank order, with its breakdown.
     results: list[_SearchTraceHit]
@@ -1324,7 +1324,7 @@ class MemorySearchTraceOutput(BaseModel):
 # ============================================================
 
 
-class SearchTraceLogInput(ReplyResume, PerItemInput):
+class SearchTraceLogInput(ReplyResume, PerItemInput, AudienceInput):
     """Read loom.search_trace_log for a namespace (requires the telemetry
     flag). Optional agent / run_id filters; time window in hours."""
 
@@ -1357,7 +1357,7 @@ class _SearchTraceLogRow(BaseModel):
     operation: str = ""
 
 
-class SearchTraceLogOutput(BaseModel):
+class SearchTraceLogOutput(AudienceEcho):
     # Recorded searches, newest first. A non-admin sees only its own principal's rows;
     # rows recorded while the log was on are served after it is turned off.
     rows: list[_SearchTraceLogRow]

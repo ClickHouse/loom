@@ -8,6 +8,7 @@ import {
   okChannelNames,
   slackChannelsOf,
   slackFollowLine,
+  teamLine,
   type KnowledgeSourceChannel,
   type KnowledgeSourceDetail,
   type SourceCaller,
@@ -200,6 +201,25 @@ export function Coverage({
       ) : (
         !hidden && <WaitingCount detail={detail} />
       )}
+      {!hidden && !!detail.teams?.length && <TrackerTeams detail={detail} />}
     </div>
+  );
+}
+
+/** A tracker source's teams: each one's name and key, its status and its counts. */
+function TrackerTeams({ detail }: { detail: KnowledgeSourceDetail }) {
+  const teams = detail.teams ?? [];
+  return (
+    <section>
+      <SectionHeading label="Teams" count={detail.teams_total ?? teams.length} />
+      <ul className="space-y-1 text-sm">
+        {teams.map((t) => (
+          <li key={t.id}>
+            <span className="font-medium">{t.name || t.id}</span>
+            {t.key && <span className="text-text-muted"> ({t.key})</span>}: {teamLine(t)}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }

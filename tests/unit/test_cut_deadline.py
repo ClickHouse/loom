@@ -174,7 +174,7 @@ async def test_an_assistant_tool_call_runs_under_the_answer_s_cut(
     called = tools.Tools(settings.self_signup_org, "default", "t", "assistant-run")
     state = agent.State(ends=asyncio.get_running_loop().time() + 60.0)
     receipt = await agent._call(
-        called, "loom_memory_search", {"query": "q"}, origin="model", state=state
+        called, state, "c1", "loom_memory_search", {"query": "q"}, origin="model"
     )
     assert receipt.op == "memory.search" and receipt.result["results"] == []
     [(left, fixed)] = seen
@@ -187,7 +187,7 @@ async def test_an_answer_is_cut_at_its_ttl_and_its_tool_calls_see_that_cut(
 ) -> None:
     from server.assistant.api.models import NO_OPTIONS
     from server.assistant.app import agent, runtime
-    from server.assistant.app.tools import Receipt
+    from server.assistant.app.tools import CallRecord, Prepared
     from server.settings import settings
 
     loop = asyncio.get_running_loop()
@@ -199,14 +199,16 @@ async def test_an_answer_is_cut_at_its_ttl_and_its_tool_calls_see_that_cut(
     class _Tools:
         org, namespace = "o", "n"
 
-        async def call(self, op: str, args: dict[str, Any], *, origin: str) -> Receipt:
+        async def dispatch(self, prepared: Prepared) -> CallRecord:
             seen.append((cut_deadline.left_s(), cut_deadline.fixed_at(), loop.time()))
-            return Receipt(op, args, {}, origin, 0)
+            return prepared.record
 
     async def _run(
         org: str, namespace: str, token: str, asker: str, messages: Any, state: Any, **kw: Any
     ) -> AsyncIterator[dict[str, Any]]:
-        await agent._call(_Tools(), "memory.search", {}, origin="model", state=state)  # type: ignore[arg-type]
+        record = CallRecord("c1", "memory.search", {}, "model", "ok")
+        prepared = Prepared(record, "loom_memory_search", "", "", None, None)
+        await agent._dispatch(_Tools(), prepared, state)  # type: ignore[arg-type]
         return
         yield {}
 

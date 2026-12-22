@@ -10,6 +10,7 @@ import { useId, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
+import { Select } from "@clickhouse/click-ui/Select";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { addLiveSource, rotateLiveSource, type LiveCheckItem, type LiveSourceRow } from "../../api/live";
@@ -22,6 +23,7 @@ import { refusalLine } from "../../lib/errorWords";
 import { useMounted } from "../../lib/hooks";
 import {
   AD_HOC_OFF,
+  ADDED_ENGINES,
   addBody,
   ATTEST_LABEL,
   ATTEST_LINE,
@@ -42,8 +44,11 @@ import {
   refusalChecks,
   refusalReason,
   ROTATE_LOGIN_LINE,
+  tableShape,
+  takesClickHouseFields,
   unanswered,
   VALUE_COLUMNS_LINE,
+  withEngine,
   type LiveSourceForm,
 } from "../../lib/liveSources";
 import { CheckItems } from "../../views/live/LiveParts";
@@ -88,6 +93,7 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
   const changes = mode === "edit" && row ? changedFields(row, form) : null;
   const unchanged = changes !== null && Object.keys(changes).length === 0;
   const defaults = ENGINE_DEFAULTS[form.engine] ?? {};
+  const clickhouseFields = takesClickHouseFields(form.engine);
   const name = row?.name ?? form.name.trim();
   const offWhy = row?.ad_hoc_sql_off ? AD_HOC_OFF[row.ad_hoc_sql_off] : null;
 
@@ -196,6 +202,20 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
                     required
                   />
                 )}
+                {mode === "add" && (
+                  <Select
+                    id={`${ids}-engine`}
+                    label="Engine"
+                    value={form.engine}
+                    onSelect={(v) => setForm((f) => withEngine(f, v))}
+                  >
+                    {ADDED_ENGINES.map((e) => (
+                      <Select.Item key={e.engine} value={e.engine}>
+                        {e.label}
+                      </Select.Item>
+                    ))}
+                  </Select>
+                )}
                 <TextField id={`${ids}-host`} label="Host" value={form.host} onChange={(v) => set("host", v)} />
                 <TextField
                   id={`${ids}-port`}
@@ -219,20 +239,20 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
               <Checkbox label="Use TLS" checked={form.secure} onCheckedChange={(v) => set("secure", v === true)} />
               <fieldset className="m-0 space-y-2 border-0 p-0">
                 <legend className="text-sm font-medium">Tables</legend>
-                <p className="m-0 text-xs text-text-muted">{ATTEST_LINE}</p>
+                {clickhouseFields && <p className="m-0 text-xs text-text-muted">{ATTEST_LINE}</p>}
                 {form.objects.map((o, i) => (
                   <div key={i} className="flex flex-wrap items-end gap-3">
                     <div className="min-w-[14rem] flex-1">
                       <TextField
                         id={`${ids}-object-${i}`}
                         label={o.attestOnly ? ATTEST_ONLY_LABEL : `Table ${i + 1}`}
-                        placeholder="db.table"
+                        placeholder={tableShape(form.engine)}
                         value={o.table}
                         onChange={(v) => setObject(i, { table: v })}
                         {...fieldError(`${ids}-object-${i}-error`, shown ? problems.objects[i] : null)}
                       />
                     </div>
-                    {!o.attestOnly && (
+                    {!o.attestOnly && clickhouseFields && (
                       <Checkbox
                         label={ATTEST_LABEL}
                         checked={o.attested}
@@ -262,18 +282,20 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
                   >
                     Add table
                   </Button>
-                  <Button
-                    type="secondary"
-                    htmlType="button"
-                    onClick={() =>
-                      setForm((f) => ({
-                        ...f,
-                        objects: [...f.objects, { table: "", attested: true, attestOnly: true }],
-                      }))
-                    }
-                  >
-                    Add a physical table under a view
-                  </Button>
+                  {clickhouseFields && (
+                    <Button
+                      type="secondary"
+                      htmlType="button"
+                      onClick={() =>
+                        setForm((f) => ({
+                          ...f,
+                          objects: [...f.objects, { table: "", attested: true, attestOnly: true }],
+                        }))
+                      }
+                    >
+                      Add a physical table under a view
+                    </Button>
+                  )}
                 </div>
               </fieldset>
               <details className="rounded-lg border border-border">
@@ -292,32 +314,36 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
                       />
                     ))}
                   </div>
-                  <TextAreaField
-                    id={`${ids}-replicas`}
-                    label="Replica hosts (one per line)"
-                    value={form.replicaHosts}
-                    onChange={(v) => set("replicaHosts", v)}
-                    rows={2}
-                  />
-                  <TextAreaField
-                    id={`${ids}-filters`}
-                    label="Required filters (one db.table: column per line)"
-                    value={form.requiredFilters}
-                    onChange={(v) => set("requiredFilters", v)}
-                    rows={2}
-                    {...fieldError(`${ids}-filters-error`, shown ? problems.filters : null)}
-                  />
-                  <div>
-                    <TextAreaField
-                      id={`${ids}-values`}
-                      label="Value columns (one db.table.column per line)"
-                      value={form.valueColumns}
-                      onChange={(v) => set("valueColumns", v)}
-                      rows={2}
-                      {...fieldError(`${ids}-values-error`, shown ? problems.valueColumns : null)}
-                    />
-                    <p className="m-0 mt-1 text-xs text-text-muted">{VALUE_COLUMNS_LINE}</p>
-                  </div>
+                  {clickhouseFields && (
+                    <>
+                      <TextAreaField
+                        id={`${ids}-replicas`}
+                        label="Replica hosts (one per line)"
+                        value={form.replicaHosts}
+                        onChange={(v) => set("replicaHosts", v)}
+                        rows={2}
+                      />
+                      <TextAreaField
+                        id={`${ids}-filters`}
+                        label="Required filters (one db.table: column per line)"
+                        value={form.requiredFilters}
+                        onChange={(v) => set("requiredFilters", v)}
+                        rows={2}
+                        {...fieldError(`${ids}-filters-error`, shown ? problems.filters : null)}
+                      />
+                      <div>
+                        <TextAreaField
+                          id={`${ids}-values`}
+                          label="Value columns (one db.table.column per line)"
+                          value={form.valueColumns}
+                          onChange={(v) => set("valueColumns", v)}
+                          rows={2}
+                          {...fieldError(`${ids}-values-error`, shown ? problems.valueColumns : null)}
+                        />
+                        <p className="m-0 mt-1 text-xs text-text-muted">{VALUE_COLUMNS_LINE}</p>
+                      </div>
+                    </>
+                  )}
                   <div className="flex flex-wrap items-center gap-2">
                     <Checkbox
                       label="Ad hoc SQL"

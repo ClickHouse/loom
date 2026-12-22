@@ -2578,6 +2578,29 @@ def test_an_item_is_given_as_type_and_value(tmp_path: Path, calls: list[Any]) ->
     assert body["remove_items"] == [{"type": "folder", "id": "1AbC"}]
 
 
+def test_a_team_is_given_by_key_or_id_and_its_data_sets_go_into_the_item(
+    tmp_path: Path, calls: list[Any]
+) -> None:
+    key = tmp_path / "key"
+    key.write_text("k", encoding="utf-8")
+    team_id = "0b6f1a52-3c1e-4a57-9d1b-5f2a9e7c4d10"
+    add = ["add", "--namespace", "docs", "--name", "tracker", "--kind", "linear"]
+    add += ["--credential-file", str(key), "--item", "team:ENG", "--item", f"team:{team_id}"]
+    assert _run([*add, "--include", "issues,projects", "--include", "documents"]) == 0
+    body = calls[-1][1]
+    sets = ["issues", "projects", "documents"]
+    assert body["items"] == [
+        {"type": "team", "key": "ENG", "include": sets},
+        {"type": "team", "id": team_id, "include": sets},
+    ]
+    assert "include" not in body
+    update = ["update", "--namespace", "docs", "--name", "tracker", "--item", "workspace"]
+    assert _run([*update, "--include", "issues"]) == 0
+    body = calls[-1][1]
+    assert body["add_items"] == [{"type": "workspace", "include": ["issues"]}]
+    assert "include" not in body
+
+
 @pytest.mark.parametrize(
     ("given", "refusal"),
     [

@@ -21,6 +21,7 @@ from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
+from server.auth import reach
 from server.core import bm25, cut_deadline, per_item_scope, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.datetimes import to_naive_utc
@@ -30,7 +31,13 @@ from server.core.hashing import served_content_sha256
 from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.naming import SENTINEL as _WM_SENTINEL
 from server.core.naming import named
-from server.core.read_envelope import SERVED_STATES, Coverage, LegCoverage, present_coverage
+from server.core.read_envelope import (
+    SERVED_STATES,
+    Coverage,
+    LegCoverage,
+    audience_marked,
+    present_coverage,
+)
 from server.identity.app import vocabulary
 from server.identity.app.request_scope import request_scope
 from server.identity.app.vocabulary import VocabularyPlan, VocabularyUnread
@@ -2938,9 +2945,20 @@ def _render_checked_pack(
 def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
     """The pack's coverage in the summary view: one leg per section it lists
     (`_listed`), in pack order (`_pack_leg`); the sources of the namespaces its knowledge
-    section searched; and the copies that section's reads left out for their state
-    (`st.tally`). `empty` says no section rendered anything."""
-    legs = [_pack_leg(st, name) for name in _PACK_SECTIONS if _listed(st.wanted, st.input, name)]
+    section searched; and the copies that section's reads left out for their state and
+    the chunks they left out for the audience (`st.tally`). `empty` says no section
+    rendered anything. When the request lost a namespace to its audience, every leg reads
+    partly searched for it but the knowledge leg, whose reads counted what the audience
+    cost them: that one reads so when part of it went uncounted."""
+    cut = reach.audience_cut()
+    legs = [
+        audience_marked(
+            _pack_leg(st, name),
+            st.tally.audience_uncounted if name == "knowledge" else cut,
+        )
+        for name in _PACK_SECTIONS
+        if _listed(st.wanted, st.input, name)
+    ]
     served = any(leg.leg == "knowledge" and leg.state in SERVED_STATES for leg in legs)
     sources = st.sources if served and isinstance(st.sources, list) else []
     return present_coverage(
@@ -2949,6 +2967,7 @@ def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
         withheld=st.tally.counts() if served else None,
         empty=empty,
         view="summary",
+        narrowed=reach.narrowed(),
     )
 
 

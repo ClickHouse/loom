@@ -520,7 +520,7 @@ class TurnResult:
     # (`_org_full`); None: no limit to hold back for.
     org_room: int | None | _Unread = _Unread.UNREAD
     # What legal holds cover where the source's documents live, read once a turn when a
-    # retirement first asks (`_turn_holds`); None: they could not be read.
+    # retirement first asks (`turn_holds`); None: they could not be read.
     holds: HeldSet | None | _Unread = _Unread.UNREAD
     # Why files were unconverted: reason -> count.
     reasons: dict[str, int] = field(default_factory=dict)
@@ -2189,7 +2189,7 @@ async def purge_replaced(src: KnowledgeSource, turn: TurnResult) -> None:
     ready = [u for u, (revision, _) in queue.items() if revision != _HEAD_UNREAD]
     if not ready:
         return
-    held = await _turn_holds(src, turn)
+    held = await turn_holds(src, turn)
     if held is None:
         return
     for uri in [u for u in ready if held.covers(src.name, u)]:
@@ -2519,10 +2519,14 @@ async def retire_absent(
     gone: Callable[[str], Awaitable[bool | None]],
     run: Pass,
     turn: TurnResult,
+    *,
+    copies: Sequence[dict[str, str]] | None = None,
 ) -> None:
     """Retire the source's documents whose item a complete listing lacks, or that
     sit at an address that is no longer their item's. `listed` maps each listed
-    item's id to its address. An item missing from the listing is looked up first
+    item's id to its address; `copies` are the documents judged, those of the part of
+    the source the listing covered, every one the turn read (`turn.copies`) when not
+    given. An item missing from the listing is looked up first
     with `gone(id)`: a listing paged while items changed can miss one, so only an
     item the store reports gone counts. `gone` answers False when the lookup fails
     (nothing is retired) and None when the turn must stop (it records why), which ends
@@ -2539,11 +2543,11 @@ async def retire_absent(
     even when the lookups spent the pass's time: each already counted in the pass's
     document bound, which bounds them as it bounds the lookups. A stop asked for ends
     them (`PassStopped`)."""
-    docs = turn.copies
+    docs = turn.copies if copies is None else copies
     if docs is None:
         # A full turn reads every copy before it lists; a keyed read cannot say what is absent.
         raise RuntimeError("retire_absent needs the turn's read of every copy")
-    held = await _turn_holds(src, turn)
+    held = await turn_holds(src, turn)
     if held is None:
         return
     namespace = home(src)[0]
@@ -2674,7 +2678,7 @@ async def _retire_moved(src: KnowledgeSource, uri: str, run: Pass, turn: TurnRes
         uri,
         document_removals.decided_for(src, "lookup"),
         run.pass_id,
-        await _turn_holds(src, turn),
+        await turn_holds(src, turn),
     )
     turn.removed += retired
     turn.deferred += deferred
@@ -3797,7 +3801,7 @@ async def _held_or_none(src: KnowledgeSource) -> HeldSet | None:
         return None
 
 
-async def _turn_holds(src: KnowledgeSource, turn: TurnResult) -> HeldSet | None:
+async def turn_holds(src: KnowledgeSource, turn: TurnResult) -> HeldSet | None:
     """The gate's held set in a gated turn, else `_held_or_none`, read once a turn."""
     if (gate := source_gate.current()) is not None:
         return gate.held
@@ -4868,6 +4872,7 @@ __all__ = [
     "stored_copies_with_room",
     "sync_file",
     "sync_item",
+    "turn_holds",
     "valid_stamp",
     "vendor_failure",
     "wait",

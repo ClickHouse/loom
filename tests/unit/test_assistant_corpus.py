@@ -41,7 +41,7 @@ from server.operations.toolsets import (
 )
 from server.settings import settings
 from server.transport.mcp_context import CONTEXT_FIXED_SETS
-from tests.unit._assistant_script import Turn, run_answer
+from tests.unit._assistant_script import Turn, run_answer, tool_call
 from tests.unit.clock_fake import ManualClock
 
 SOURCE = {"type": "source", "namespace": "handbook", "name": "wiki", "kind": "web"}
@@ -463,14 +463,14 @@ def test_the_offered_search_names_the_identifier_filters_and_no_budget() -> None
 def test_a_withheld_argument_is_refused(offline: Seam, tool: str, args: dict[str, Any]) -> None:
     answer = tools.Tools("acme", "handbook", "answer-token", "run-1")
     with pytest.raises(AssistantUpstreamError, match="outside its bounded schema"):
-        asyncio.run(answer.call(tool, args, origin="model_tool"))
+        asyncio.run(tool_call(answer, tool, args, origin="model_tool"))
     assert offline.calls == []
 
 
 def test_a_reply_budget_the_model_names_is_replaced_by_the_bound(offline: Seam) -> None:
     answer = tools.Tools("acme", "handbook", "answer-token", "run-1")
     asyncio.run(
-        answer.call("loom_search", {"query": "q", "reply_chars": 10**6}, origin="model_tool")
+        tool_call(answer, "loom_search", {"query": "q", "reply_chars": 10**6}, origin="model_tool")
     )
     assert offline.calls[0][1]["reply_chars"] == BUDGET
     # The search reads the answer's namespace: none is sent for the connection to drop.
@@ -482,22 +482,23 @@ def test_a_namespace_set_the_model_names_is_replaced_by_none(offline: Seam) -> N
     model names never widens the search past the answer's namespace."""
     answer = tools.Tools("acme", "handbook", "answer-token", "run-1")
     other = {"query": "q", "namespaces": ["other"], "namespace_scope": "all_mine"}
-    asyncio.run(answer.call("loom_search", other, origin="model_tool"))
+    asyncio.run(tool_call(answer, "loom_search", other, origin="model_tool"))
     sent = offline.calls[0][1]
     assert (sent["namespaces"], sent["namespace_scope"]) == ([], "this")
 
 
 def test_a_search_of_the_planned_query_with_other_options_is_no_repeat(offline: Seam) -> None:
     """The model searches the host plan's query again for an identifier: its options
-    choose other hits, so the call runs; the same call again is a repeat."""
+    choose other hits, so the call runs; the same call again is a repeat of it, not sent."""
     answer = tools.Tools("acme", "handbook", "answer-token", "run-1")
     planned = {"query": QUESTION, "top_k": 5, "bodies": "excerpt"}
-    asyncio.run(answer.call("loom_search", planned, origin="host_context"))
+    asyncio.run(tool_call(answer, "loom_search", planned, origin="host_context"))
     exact = {"query": QUESTION, "contains": "OPS-12", "contains_whole": True}
-    asyncio.run(answer.call("loom_search", exact, origin="model_tool"))
+    first = asyncio.run(tool_call(answer, "loom_search", exact, origin="model_tool"))
     assert len(offline.calls) == 2
-    with pytest.raises(AssistantUpstreamError, match="repeated a completed tool request"):
-        asyncio.run(answer.call("loom_search", exact, origin="model_tool"))
+    again = asyncio.run(tool_call(answer, "loom_search", exact, origin="model_tool"))
+    assert (again.outcome, again.result) == ("repeat", {"repeat_of": first.call_id})
+    assert len(offline.calls) == 2
 
 
 def test_an_identifier_search_reaches_the_tool_as_the_model_sent_it(

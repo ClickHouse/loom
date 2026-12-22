@@ -90,6 +90,72 @@ text out of the trail, not every word. An op whose input carries a credential (a
 source's password, a repository's access token) declares an `audit_subject` that leaves it
 out. Grant `loom.audit_log` like the data it describes.
 
+The ops that change how an org's people and services sign in, and a live source's removal,
+declare an `audit_subject` that names the configuration the call changed in clear and the
+call's outcome. The outcome is a field of the op's answer under its name there, except
+`created` and `secret_changed`, which the row derives as the table says. The rows of
+`org.issuers.set` and `org.sso.set` hold the issuer or the connection as the call's own
+statement wrote it, not as the answer lists it: the answer is read after the commit, so a
+change or a delete that lands before that read is in its own row alone. `org.sso.set` is
+refused where the org's connection would not serve, so the `serving` of its row is the
+connection's switch and its `not_serving_reason` is empty. The rows of `org.domain.verify`
+and `org.scim.issue` record no outcome. The person and the address of an alias are digests.
+A name that matched nothing is stored as `null`, with no hash and no length
+(`audit.named_if`): the issuer, connection id or domain of a call that deleted or removed
+nothing, a token id the org holds no token under, and the person and the address of an
+alias removal that removed nothing. Each is text the caller typed, which can be a pasted
+secret, and a hash of a short secret confirms a guess of it. So a delete or a removal sent
+again, after an answer that was lost, records that it changed nothing and names nothing:
+the row of the call that stored the issuer, the connection, the domain or the alias names
+what is gone. A revoke sent again names its token, which the org holds as revoked. The
+name of a live source is an identifier the input bounds to a name's shape, and the ledger
+row of the call holds it as written, so `live.source.remove` names it whatever the call
+found.
+
+| Op                    | Its row names                                                                                                                                                                                                                                                                                                                                                                    |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `org.issuers.set`     | the issuer, its key URL, audiences, switch and `version` as the call wrote them, the names of the required claims the call sent (never their values) and `created`, true when that version is 1                                                                                                                                                                                  |
+| `org.issuers.delete`  | `deleted`, false when the org had no such issuer, and the issuer the call named: in clear when the call deleted it, else `null`                                                                                                                                                                                                                                                  |
+| `org.sso.set`         | the connection as the call wrote it, in the shape the answer lists one (its id, issuer, client id, email domains, role, admin group, switch, version, `serving` and `not_serving_reason`), `secret_changed`, true when the call sent a client secret, and `created`, true when the call named no connection id; never the secret                                                 |
+| `org.sso.delete`      | `deleted`, false when the org had no such connection, and the connection id the call named: when the call deleted the connection, the id as the set's row holds it, whatever spelling the call typed, with the issuer and the client id of the connection removed, else `null`                                                                                                   |
+| `org.domain.verify`   | the domain as stored and `verified_at`, the time of the org's claim, which a repeat by the org moves: the row does not tell a first claim from a repeat                                                                                                                                                                                                                          |
+| `org.domain.remove`   | `removed`, false when the org did not hold the domain, and the domain the call named: as stored when the call removed it, else `null`                                                                                                                                                                                                                                            |
+| `org.scim.issue`      | the token's id, never the token                                                                                                                                                                                                                                                                                                                                                  |
+| `org.scim.revoke`     | `revoked`, how many live tokens the call revoked, and the token id the call named: in clear when the org holds a token under it, live or revoked, empty for every token of the org, else `null`                                                                                                                                                                                  |
+| `person.alias_add`    | the person as the call named them and the address in lower case, as the alias is stored, each as `{"sha256", "chars"}`, and `changed`, false when the person already held the alias                                                                                                                                                                                              |
+| `person.alias_remove` | `removed`, false when the person held no such alias, and the person and the address: in that shape when the call removed the alias, else `null`                                                                                                                                                                                                                                  |
+| `live.source.remove`  | the source, `removed`, whether it was there, `dry_run`, true for a call that only said what it would remove, `operations`, how many approved operations it held, and `cards_retired` and `cards_kept`, how many schema cards under its name the call retired from search and kept, or a dry run says it would; an applied remove of a name no source holds retires its cards too |
+
+A value named in clear is bounded. An issuer, an audience, a client id and a domain are
+kept whole up to 256 characters; a longer one is `{"text", "sha256", "chars"}`, its first
+255 characters ending in `…` with the SHA-256 and length of the whole, so two values with
+one beginning read apart (`audit.named`). A key URL and a connection's issuer are kept the
+same way when they hold no userinfo, query or fragment. Those parts can carry a credential,
+which the row leaves out and does not hash: a URL with one is stored in that three-key
+shape, its `text` the scheme, host, port and path, cut at the same bound, and its SHA-256
+and length those of the scheme, host, port and path alone, so two URLs that differ only in
+the parts left out read alike (`audit.named_url`). Stored text that is no URL with a scheme
+and a host is `null` in the row, with no hash and no length: any part of it can be the
+credential. An entry of a connection's email domains that is a domain name is named as
+stored, the text a first sign-in's address is matched against: a stored `acme.example.`,
+which admits no address at `acme.example`, reads with its dot. Any other entry, such as an
+address typed there or text past 256 characters, is a digest. A list holds what the op's
+input admits: at most 20 audiences and 100 email domains. `org.domain.add` stores nothing
+and writes no row.
+
+The rows of the `org` and `person` ops above are filed under the org's `-` namespace.
+`audit.list` answers them to a platform admin and to an org admin of the org, on its own
+sign-in or with a token that claims `*`, whether the call names no namespace or `-`. To a
+call that names `-` it also answers them to any other token of the org that holds `viewer`
+or above, claims `*`, and is neither scoped to namespaces nor delegated. It answers them to
+no other token: not to one scoped to namespaces, a delegated one or one whose claim lists
+namespaces alone ([reading the trail](#reading-the-trail)). SQL on `loom.audit_log`
+reads them by its ClickHouse grant. Each of these readers reads the issuers, key URLs,
+audiences, client ids and domains the rows name, which `org.issuers.get`, `org.sso.get`
+and `org.domain.list` answer to an org admin only. A domain that one person holds names
+that person: like the principals above, it stays in `loom.audit_log` in clear after an
+erasure.
+
 ## The row
 
 `loom.audit_log` is a `MergeTree` partitioned by month and ordered by
@@ -313,6 +379,92 @@ namespace.
 python dev/verify_audit_chain.py --org acme --ts-since <YYYY-MM-DD> --json
 ```
 
+## Read receipts
+
+`audit.reads` lists the [read receipts](../../architecture/read-receipts.md) of the
+namespaces the caller administers, newest first, 50 a page: which item a request read, in
+which namespace, by which reader, for which person and through which leg. It reads the
+receipt tables, not `loom.audit_log`, and writes no audit row of its own; its call leaves one
+ledger row in `loom.agent_events`, as any read does, whose `args` hold no filtered person.
+
+Who reads which receipts:
+
+- A namespace's admin reads that namespace's receipts. Naming a namespace the caller reads
+  but does not administer is refused with 403; naming one it cannot read returns the empty
+  page, as a namespace that does not exist does.
+- With no `namespace`, the caller reads every namespace of the org it administers. A platform
+  admin reads every namespace `audit.list` shows it. An org admin reads the org's namespaces
+  less the restricted namespaces, repositories and collections it does not administer: a
+  restricted namespace needs its direct admin grant and a token that names it, and a
+  collection an admin grant in its tree. A token of the org with the admin role and a claim
+  of `*` reads the same view: the claim makes it admin of every namespace it reaches. So does
+  an org admin's token with a claim of `*` that its principal does not use itself, such as a
+  session of another application or a call acting for another subject. Such a token also
+  leaves out each namespace it names where the person's grant is below admin, as that grant
+  caps the claim there. Any other caller, a token scoped to namespaces or made from another
+  token included, reads the namespaces its grants or token make it admin of. A caller who
+  administers no namespace of the org is refused with 403.
+- A write claim (`ns_write`) that names namespaces keeps a token's admin authority to them,
+  a platform or org admin's too: with no `namespace`, the token reads those of them it can
+  read and the namespaces its grants make it admin of, and no private receipts.
+- Only a platform admin also reads the org's private receipts: those of mirror legs, of
+  private work and of reserved names. Such a row has `store: "private"`, its namespace reads
+  `mirror` or `private`, and it carries no version and no content hash. The answer's
+  `private_read` says whether the page read them. A token whose platform admin role counts
+  lower reads none: a session of another application counts it as writer, and a call on an
+  [org host](../../architecture/cells.md#org-hosts) as org admin.
+
+| Field        | Meaning                                                                                                                                                |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `org`        | required                                                                                                                                               |
+| `namespace`  | one namespace the caller administers; omit for every one                                                                                               |
+| `actor`      | 1 to 20 exact readers; a receipt of any of them matches                                                                                                |
+| `person`     | a subject or an email address: the reader, the person read for or a member of the audience, under every spelling the directory ties to it, in any case |
+| `bot`        | the reads behind this bot, by its name                                                                                                                 |
+| `source_id`  | the items of this source                                                                                                                               |
+| `item`       | `{"kind": ..., "key": ...}`: the receipts of one item                                                                                                  |
+| `request_id` | the receipts of one request                                                                                                                            |
+| `since`      | the window's start, inclusive; default 24 hours before `until`                                                                                         |
+| `until`      | the window's end, exclusive; default now                                                                                                               |
+| `limit`      | 1–500, default 50                                                                                                                                      |
+| `cursor`     | sent inside `next.arguments`, never on its own                                                                                                         |
+
+The window is read in whole seconds. A `since` older than the receipts kept
+(`retention_read_receipts_days`) is moved up to the oldest one, and the answer's `since`
+says where the read started. A window that ends at or before its start, or a bound outside
+1970-01-01 to 2106-02-07, which the receipt tables cannot hold, is refused with 422 and reason
+`window_invalid`.
+
+The answer's `next` is the call that reads the next, older page,
+`{"op": "audit.reads", "arguments": {...}}`; send its arguments as they are, until a page
+answers no `next`. A continuation holds its window and filters and is bound to the caller who
+was served the page. It lasts `search_page_ttl_s` seconds (1800 by default) after its
+page was served; a later one is refused with 422 and reason `page_expired`, and the walk
+starts again from the first page. A walk of a whole window follows the pages to the end.
+
+A page is never cut to a reply budget, since its `next` resumes after its last row and would
+skip the receipts a cut left out: a page over the call's `reply_chars` is refused with 422 and
+reason `reply_budget_too_small`, which names `limit` to narrow.
+
+While any live server runs an earlier release, the op answers 503 `OVERLOADED` with reason
+`rollout_incomplete` and `retry_after_s` 30.
+
+```bash
+curl -s "$LOOM_BASE_URL/v1/audit.reads" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "support", "person": "ana@example.com"}'
+```
+
+```python
+from loom import Agent
+
+async with Agent(org="acme", namespace="support", agent="auditor") as admin:
+    async for receipt in admin.audit.reads(person="ana@example.com"):
+        print(receipt["ts"], receipt["namespace"], receipt["operation"], receipt["item_key"])
+```
+
+`reads()` sends no namespace unless one is given, where `list()` sends the agent's.
+
 ## Erasure and the audit log
 
 An erasure keeps the audit trail, including its own audit row; the residue census does not
@@ -378,6 +530,12 @@ All settings are in the [configuration reference](../../reference/configuration.
   `LOOM_RETENTION_AUDIT_LOG_DAYS` above 0 for the whole table, or a namespace's
   `retention_days` for that namespace's rows
   ([configured retention](../memory/retention-and-erasure.md#configured-retention)).
+
+## Where to use it
+
+- `audit.reads` ([reference](../../reference/operations/audit.md#auditreads)): in the
+  dashboard, Audit log → Reads; `loom call audit.reads`; the SDKs' `audit.reads()` iterator.
+  Not served over MCP: an admin reads receipts outside the chat.
 
 ## Related
 

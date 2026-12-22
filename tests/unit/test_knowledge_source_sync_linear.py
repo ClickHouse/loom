@@ -345,7 +345,7 @@ def test_a_page_without_page_info_is_no_list(world: _World, tracker: _Tracker) -
     page = {"data": {"project": {"id": PROJECT, "documents": {"nodes": []}}}}
     tracker.answers["ProjectDocuments"] = httpx.Response(200, json=page)
     _sync()
-    assert _detail(world)["error"] == f"project {PROJECT}: no_page_info"
+    assert _detail(world)["error"] == f"project {PROJECT}: invalid_connection"
 
 
 def test_one_document_s_failure_waits_for_that_document_alone(

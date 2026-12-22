@@ -17,6 +17,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
+from server.auth import reach
 from server.core.evidence import Authority
 from server.core.read_envelope import NextCall
 from server.knowledge.api.models_knowledge import _SearchHit
@@ -39,9 +40,14 @@ def label_ranking(
 
 
 def default_next(hit: _SearchHit, known_as_of: datetime | None = None) -> NextCall:
-    """The read of the hit's whole document; as it stood at `known_as_of` for a hit of a
-    search about another time."""
-    arguments: dict[str, str] = {"source_uri": hit.source_uri, "namespace": hit.namespace}
+    """The read of the hit's whole document, for the audience the search named
+    (`reach.sent_argument`); as it stood at `known_as_of` for a hit of a search about
+    another time."""
+    arguments: dict[str, str] = {
+        "source_uri": hit.source_uri,
+        "namespace": hit.namespace,
+        **reach.sent_argument(),
+    }
     if known_as_of is not None:
         arguments["known_as_of"] = known_as_of.isoformat()
     return NextCall(op="knowledge.get", arguments=arguments)
@@ -49,8 +55,9 @@ def default_next(hit: _SearchHit, known_as_of: datetime | None = None) -> NextCa
 
 def is_default_next(call: object, hit: Mapping[str, Any]) -> bool:
     """Whether `call`, a dumped continuation, is the `default_next` of the dumped `hit` for
-    a search about now: the read of its whole document as it stands, by the `source_uri`
-    and `namespace` the hit carries."""
+    a search about now and for no audience: the read of its whole document as it stands,
+    by the `source_uri` and `namespace` the hit carries. A read that names an audience is
+    kept, so the reader's next call is cut to it too."""
     own = {"source_uri": hit.get("source_uri"), "namespace": hit.get("namespace")}
     return call == {"op": "knowledge.get", "arguments": own}
 
@@ -144,6 +151,7 @@ def snip(hits: Sequence[_SearchHit]) -> None:
                 "source_uri": hit.source_uri,
                 "namespace": hit.namespace,
                 "chars": {"start": passage.char_start, "end": passage.char_end},
+                **reach.sent_argument(),
             },
         )
 

@@ -89,6 +89,13 @@ ROWS: Final[Mapping[str, OutcomeRow]] = {
         False,
         "configuration",
     ),
+    "assistant_audience_unsupported": OutcomeRow(
+        "misconfigured",
+        "This server does not answer under an audience yet; ask without one, or ask again "
+        "once ops.capabilities reports assistant_audience as enforced.",
+        False,
+        "configuration",
+    ),
     "disabled": OutcomeRow(
         "disabled", "Answers are switched off right now.", False, "configuration"
     ),
@@ -114,6 +121,14 @@ ROWS: Final[Mapping[str, OutcomeRow]] = {
         False,
         "input",
     ),
+    # One sentence for every fault of the earlier messages (a label, a length, their
+    # count): the error's message names which.
+    "history": OutcomeRow(
+        "misconfigured",
+        "The request's history is not valid. Fix what the error names and ask again.",
+        False,
+        "input",
+    ),
     "other": OutcomeRow("error", _UNAVAILABLE, None, None),
 }
 
@@ -134,6 +149,7 @@ _BY_REASON: Final[Mapping[tuple[str, str], str]] = {
     ("ASSISTANT_UPSTREAM_FAILED", "provider_refused"): "misconfigured",
     ("BACKEND_UNAVAILABLE", "spend_unread"): "unavailable",
     ("AUTH_INSUFFICIENT", "subject_refused"): "refused",
+    ("AUTH_INSUFFICIENT", "assistant_audience_unsupported"): "assistant_audience_unsupported",
     **{
         ("AUTH_INSUFFICIENT", r): "misconfigured"
         for r in ("token_expires_soon", "narrowed", "org_wide", "no_read")
@@ -142,6 +158,7 @@ _BY_REASON: Final[Mapping[tuple[str, str], str]] = {
     ("VALIDATION_FAILED", "namespaces_over_limit"): "namespaces",
     ("VALIDATION_FAILED", "turn_key_invalid"): "turn_key",
     ("VALIDATION_FAILED", "option_invalid"): "option",
+    ("VALIDATION_FAILED", "history_invalid"): "history",
 }
 # Reasons that decide the row whatever the code.
 _ANY_CODE: Final[Mapping[str, str]] = {
@@ -204,13 +221,16 @@ def infer_reason(
 ) -> str:
     """The reason an error `code` with `detail` implies when its raiser set none, '' for
     none: `question_too_long` for a validation refusal whose listed errors hold the
-    question over its length, `option_invalid` for one whose listed errors name a field of
-    `option_fields` (the request's answer options), `no_read` for an access refusal whose
-    check ran."""
+    question over its length, `history_invalid` for one whose listed errors sit under the
+    earlier messages (`history`), as the chat route refuses the same input,
+    `option_invalid` for one whose listed errors name a field of `option_fields` (the
+    request's answer options), `no_read` for an access refusal whose check ran."""
     if code == "VALIDATION_FAILED":
         listed = [(list(e.get("loc") or ()), e) for e in _listed(detail) if isinstance(e, Mapping)]
         if any(loc == ["question"] and e.get("type") == "string_too_long" for loc, e in listed):
             return "question_too_long"
+        if any(loc and loc[0] == "history" for loc, _ in listed):
+            return "history_invalid"
         if any(loc and loc[0] in option_fields for loc, _ in listed):
             return "option_invalid"
     if code in _ACCESS_CODES and not _unverified(code, detail):

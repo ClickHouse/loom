@@ -15,6 +15,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_trust import DecisionTrustOptional
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
@@ -45,7 +46,7 @@ class QuestionLinks(BaseModel):
     )
 
 
-class QuestionAskInput(_Caller, PerItemInput):
+class QuestionAskInput(_Caller, PerItemInput, AudienceInput):
     """Ask, or with `question_id` read a question asked before and wait for its answer."""
 
     # The asking run; '' takes the run the X-Loom-Run-Id header claims in this namespace.
@@ -129,7 +130,7 @@ class QuestionAnswer(BaseModel):
     decision_record_id: str = ""
 
 
-class QuestionAskOutput(BaseModel):
+class QuestionAskOutput(AudienceEcho):
     # The question's id: poll with it.
     question_id: str
     # The inbox the question waits in; send it as `to` when you poll.
@@ -155,7 +156,7 @@ class QuestionAskOutput(BaseModel):
     ignored_args: list[str] = Field(default_factory=list)
 
 
-class QuestionAnswerInput(_Caller, PerItemInput):
+class QuestionAnswerInput(_Caller, PerItemInput, AudienceInput):
     """Answer a question as a writer of the namespace its inbox belongs to; send that
     namespace as `namespace`."""
 
@@ -169,7 +170,7 @@ class QuestionAnswerInput(_Caller, PerItemInput):
     note: str = Field(default="", max_length=2000)
 
 
-class QuestionAnswerOutput(BaseModel):
+class QuestionAnswerOutput(AudienceEcho):
     # The question answered.
     question_id: str
     # Always `answered`: an answer to a closed question is refused.

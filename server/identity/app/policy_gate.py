@@ -63,6 +63,7 @@ _EXEMPT_PREFIXES = ("policy.", "ops.")
 HANDLER_ASKS: frozenset[str] = frozenset(
     {
         "audit.list",
+        "audit.reads",
         "blacklist.remove",
         "blacklist.sweep",
         "code.catch_up",
@@ -239,7 +240,7 @@ def context_for(
         user_id=_label(identity, "user_id"),
         session_id=_label(identity, "session_id"),
         operation=op.name,
-        args=project_args(raw_args or {}),
+        args=project_args(raw_args or {}, op.input_model),
         actor=str(getattr(auth, "subject", "") or "") if auth is not None else "",
         exposed_as=identity.get("exposed_as"),
     )

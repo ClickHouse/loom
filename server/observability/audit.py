@@ -12,10 +12,12 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 from datetime import UTC, date, datetime
 from enum import Enum
 from types import UnionType
 from typing import Any, Literal, Union, get_args, get_origin
+from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import BaseModel
 
@@ -308,6 +310,26 @@ def is_credential(name: str) -> bool:
     return bool(_CREDENTIAL_WORDS & parts) or any(key in name for key in _CREDENTIAL_KEYS)
 
 
+# `is_credential` reads a field name in lower snake case; a key a caller wrote holds the
+# caller's own spelling. Each pattern is one reading of where the words of a name break.
+# All three break at a character that is no ASCII letter or digit (`client-secret`,
+# `X-Api-Key`). The first also breaks at a capital after a lower-case letter or a digit
+# and at the last capital of a run before a lower-case letter (`apiKey`, `DBPassword`);
+# the second keeps a run of capitals whole before a lower-case word (`APIkey`,
+# `DBpassword`); the third breaks at no capital (`passWord`, `PASSword`).
+_WORD_BREAKS = (
+    re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|[^A-Za-z0-9]+"),
+    re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z][A-Z])(?=[a-z])|[^A-Za-z0-9]+"),
+    re.compile(r"[^A-Za-z0-9]+"),
+)
+
+
+def marks_credential(key: str) -> bool:
+    """True for a key, as a caller spelled it, that marks a credential on any reading of
+    where its words break."""
+    return any(is_credential(breaks.sub("_", key).lower()) for breaks in _WORD_BREAKS)
+
+
 def is_vocabulary(annotation: Any) -> bool:
     """True for a Literal or Enum annotation, alone, in a list or inside Optional/Union."""
     origin = get_origin(annotation)
@@ -353,6 +375,62 @@ def digest(value: Any) -> dict[str, Any]:
         else len(json.dumps(value, separators=(",", ":"), ensure_ascii=False))
     )
     return {"sha256": sha256_value(value), "chars": size}
+
+
+# The most characters a subject keeps of one identifier it names in clear, so a row stays
+# small whatever a stored value holds.
+# not a setting: it bounds one audit row, and no deployment gains from another value
+NAMED_CHARS = 256
+
+
+def _kept(text: str) -> dict[str, Any]:
+    """`text` cut to `NAMED_CHARS` characters, with its digest: two values with one
+    beginning read apart."""
+    cut = text if len(text) <= NAMED_CHARS else text[: NAMED_CHARS - 1] + "…"
+    return {"text": cut, **digest(text)}
+
+
+def named(value: Any) -> Any:
+    """An identifier a subject names in clear because it is configuration and no secret (a
+    token issuer, an audience, a client id, a mail domain): text as given up to
+    `NAMED_CHARS` characters. A longer one is `{"text", "sha256", "chars"}`: its first
+    characters ending in `…`, and the digest of the whole. Any other value as given."""
+    if not isinstance(value, str) or len(value) <= NAMED_CHARS:
+        return value
+    return _kept(value)
+
+
+def named_if(value: Any, matched: bool) -> Any:
+    """`named(value)` for a name a call sent that `matched` something stored, else None,
+    with no hash and no length: text that named nothing can be a pasted secret, and an
+    unkeyed hash of a short secret confirms a guess of it."""
+    return named(value) if matched else None
+
+
+def named_url(value: Any) -> Any:
+    """A URL a subject names in clear (a key URL, an identity provider's issuer): as
+    `named` keeps it when it holds no userinfo, query or fragment. Those can carry a
+    credential, which the row leaves out and does not hash: a hash beside the rest of the
+    URL confirms a guess of it. A URL with one is `{"text", "sha256", "chars"}` of its
+    scheme, host, port and path alone, so two URLs that differ only in the parts left out
+    read alike. Text that is no URL with a scheme and a host is None, with no hash and no
+    length: any part of it can be the credential. Any other value as given."""
+    if not isinstance(value, str):
+        return value
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return None
+    _userinfo, at, host_port = parts.netloc.rpartition("@")
+    if not parts.scheme or not host_port:
+        return None
+    if not (at or parts.query or parts.fragment):
+        return named(value)
+    # The scheme as the value spells it, as a URL kept whole has it: `urlsplit` lower-cases
+    # its own.
+    spelled = value.partition(":")[0]
+    scheme = spelled if spelled.lower() == parts.scheme else parts.scheme
+    return _kept(urlunsplit((scheme, host_port, parts.path, "", "")))
 
 
 def _shape(model: type[BaseModel], dumped: dict[str, Any]) -> dict[str, Any]:

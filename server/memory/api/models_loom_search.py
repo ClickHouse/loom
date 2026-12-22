@@ -34,6 +34,8 @@ from server.core.content_tag import CONTENT
 from server.core.evidence import MatchedBy
 from server.core.read_envelope import (
     Applied,
+    AudienceEcho,
+    AudienceInput,
     Coverage,
     CoverageView,
     Cut,
@@ -65,6 +67,7 @@ from server.knowledge.api.models_docset import (
 )
 from server.knowledge.api.models_knowledge import NamedNamespaces, _SearchHit
 from server.knowledge.api.models_legal_holds import omit_none
+from server.knowledge.api.models_live_search import LiveSourceRef
 from server.knowledge.domain.catalog_card import CardState, IndexCardType
 from server.knowledge.domain.documents import SEARCH_TOP_K_WIRE_MAX
 from server.knowledge.domain.lifecycle import LifecycleOption
@@ -91,7 +94,7 @@ BodiesMode = Literal["full", "excerpt", "none", "unit"]
 BODIES: tuple[str, ...] = get_args(BodiesMode)
 
 
-class SearchInput(ReplyChars, PerItemInput):
+class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     """Search every plane of the caller's Loom content in one call.
 
     Knowledge hits under the similarity floor are counted in
@@ -220,7 +223,8 @@ class SearchInput(ReplyChars, PerItemInput):
     # Every section unwithheld, and the ranking terms of each memory hit.
     explain: bool = False
     # Search the asker's connected sources and the search operations of the live sources
-    # of the namespaces read, without storing their results; off by default. Not run with
+    # of the namespaces read, storing only the connected-source hits a reply budget cuts,
+    # as a short-lived live handle that `cut.next_live` pages; off by default. Not run with
     # tags, `exclude_tags`, `since`, `until`, `reviewed_only` or a page.
     live: StrictBool = False
     # Milliseconds the live sources may take, default `knowledge_live_search_timeout_s`,
@@ -440,6 +444,9 @@ class LiveSearchHit(BaseModel):
     # Read live from an upstream: its title and text are fenced wherever a model reads them
     # (`prompt_fence.fence_untrusted`).
     source_class: Literal["external"] = "external"
+    # The connected source the hit came from: the namespace it is registered in and its
+    # name there; null from a build that does not state it.
+    source: LiveSourceRef | None = None
 
 
 class LiveRowHit(BaseModel):
@@ -466,7 +473,7 @@ class LiveRowHit(BaseModel):
 
 
 class LiveSearchResults(BaseModel):
-    """Connected-source hits and live-source rows returned only in this response."""
+    """Connected-source hits and live-source rows; a cut's dropped hits stay in its live handle."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -621,7 +628,7 @@ class CatalogSearchSection(TypedDict, total=False):
     constants: Annotated[dict[str, Any], CONTENT]
 
 
-class SearchOutput(BaseModel):
+class SearchOutput(AudienceEcho):
     """The sections, each `{"results": [...], ...}` as its plane's search
     returns it, `{"error": ..., "results": []}` when that leg failed, or
     `{"results": [], "cut_off": "deadline"}` when the search's deadline cut it.

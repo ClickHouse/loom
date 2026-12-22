@@ -97,6 +97,12 @@ class ReplyShape:
     # every page holds the second list's entries for the items it holds of the first, so
     # each entry stays beside its item (a query's rows and each row's ids).
     paired: tuple[tuple[str, str], ...] = ()
+    # items: the paths among `paths` of live results, which Loom read from their source for
+    # this call and has no address of: a cut drops such an item whole, never clips it, and
+    # stores the ones it left out as a short-lived live handle, whose read it names in
+    # `cut.next_live`, never in `cut.next`. Last in `paths`, so a cut that leaves out a
+    # stored item has left out every live one.
+    live_paths: tuple[str, ...] = ()
 
     def lead_of(self, payload: Mapping[str, Any]) -> str | None:
         """The field of `payload` that leads: the first of `lead` that holds text there;

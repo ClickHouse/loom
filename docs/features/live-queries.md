@@ -2,7 +2,8 @@
 
 `live.query` runs the approved operations of a namespace's live sources and answers their
 current rows. A namespace admin registers a live source and approves its spec
-([register another ClickHouse](../guides/live-clickhouse-registration.md)); a reader of the
+([register another ClickHouse](../guides/live-clickhouse-registration.md) or
+[a Postgres database](../guides/live-postgres-registration.md)); a reader of the
 namespace then calls the spec's operations by name, with typed parameters. One request
 holds up to 16 calls. They run in parallel, through the [live broker](../architecture/live-broker.md),
 and answer in request order, each with its own `status`. Where an admin turned it on, a
@@ -334,11 +335,19 @@ statements; an earlier server needs the grant on `system.processes` that the
 [registration guide](../guides/live-clickhouse-registration.md#prepare-the-user-on-the-target)
 names.
 
+A Postgres call runs in a read-only transaction on a connection of the source's own pool.
+At the deadline Loom asks the server to cancel the statement, and the call answers
+`cut_off: deadline` at once, with `stats.cancel_confirmed` null; the connection is rolled
+back and reset before another call takes it, or closed
+([each call](../guides/live-postgres-registration.md#each-call)).
+
 ## Reply budget and handles
 
 The calls of a request share the reply budget, the `reply_chars` the request sends or
 the transport's ceiling. Each call needs what its rows add to the reply, measured as they
-were read. The budget left after the reply's other fields is shared in equal parts, and a
+were read and, over MCP, as they are sent: a row copied from outside Loom with the fences
+around its text, and the reply with the line before the text that says what they mean.
+The budget left after the reply's other fields is shared in equal parts, and a
 part a call does not need goes back to the others: a call within its share answers whole
 beside a large one, which answers the rest. A call larger than its share answers the
 whole rows that fit, a preview, never a row cut in two, with:
@@ -350,9 +359,10 @@ whole rows that fit, a preview, never a row cut in two, with:
 - `cut.next`, the call that reads the next page. Call it as given.
 
 A call whose first row alone needs more than the budget leaves answers `refused` with
-`reason: reply_budget_too_small`, and `rewrite` gives `min_reply_chars` and `bound_by`
-(`call`, `connection` or `transport_ceiling`); its share goes to the other calls. A
-request over HTTP with no `reply_chars` has no budget, and every call answers whole.
+`reason: reply_budget_too_small`, and `rewrite` gives `min_reply_chars`, a `reply_chars`
+that holds that row, and `bound_by` (`call`, `connection` or `transport_ceiling`); its
+share goes to the other calls. A request over HTTP with no `reply_chars` has no budget,
+and every call answers whole.
 
 A page read sends `handle`, `offset` and `limit` (1000 rows by default, at most 10,000),
 and may send `format`. It sends no `calls`, and none of `deadline_ms`, `max_age_s` and
@@ -374,6 +384,32 @@ and `expired_at`; for the caller that made it, `next` is the call that makes the
 again. An organization holds at most `live_handle_max_bytes_per_org` bytes of unexpired
 handles: past it, and while the fleet is still upgrading, a cut call answers its preview
 and `cut` with no `next`.
+
+### Handles from a search
+
+A `search.query` or `knowledge.search` reply cut to its budget never parks the live hits
+it leaves out with the rest: it stores them as one handle and names, in `cut.next_live`,
+the page read that returns them,
+`{"org": ..., "handle": ..., "offset": 0, "limit": <every row>}`, with the search's
+`reply_chars` when it sent one and the `audience` the search named by its argument, header
+or token, whose principal set the handle is stored under. It pages objects whatever the
+search's `format`; a later page read may send `"format": "table"`. Each row is one hit:
+`rank` (its place in the answer's live list), `id`, `title`, `url`, `provider`, `content`,
+`source_class`, `source_namespace` and `source_name`. Its `source_class` is `external`, so
+an MCP reply fences each row's title and excerpt as the search reply does
+([copied text](provenance.md#copied-text-reaching-a-model)), in rows of objects or in a
+table. Such a page is fitted to its budget as it is sent, fences and the line before the
+text that says what they mean included, so the call `cut.next_live` names answers within
+the search's `reply_chars`. Rows are filed under the namespace of each hit's source, so a
+page lists one namespace's rows before the next and `rank` gives the answer's order. The
+handle lives `live_handle_ttl_s` seconds, under the caller's identity and principal set,
+and a namespace or user erasure deletes its rows as any handle's. Past
+`live_handle_max_bytes_per_org`, while the fleet is still upgrading, when the handle's
+write fails, or when no hit's source names a namespace the handle can file it under (an
+`@me` source of a caller who is not an end user), the cut keeps its counts with no
+`cut.next_live`, and its `degraded` says so (`<op>: live_handle_unstored`). On an MCP
+connection whose tools reach no `live.query`, the cut keeps its counts with no
+`cut.next_live` and stores no handle.
 
 ## Reduce a result
 
@@ -557,6 +593,12 @@ is. A `DESCRIBE` or `SHOW` form has no plan and runs as written. A call with
 `EXPLAIN ESTIMATE` form has no estimate, so it answers `estimable: false` and sends
 nothing.
 
+On a Postgres source the guard reads the text as Postgres reads it, and the statement
+must start with `SELECT`, `WITH`, `VALUES` or `TABLE` and name nothing that shows or ends
+the sessions of the source's role or runs a query written in a string. It runs as written
+in a read-only transaction, with no plan statement and no estimate
+([Postgres ad hoc SQL](../guides/live-postgres-registration.md#ad-hoc-sql)).
+
 The guard is defence in depth. The database user stays the boundary: its grants decide
 what a statement may read, and its pinned limits what it may cost.
 
@@ -585,6 +627,7 @@ leaves out its second table.
 | --------------------- | ----------------------------------------------------------------------- |
 | `multiple_statements` | holds more than one statement.                                          |
 | `leading_keyword`     | starts with a form the guard does not run.                              |
+| `pg_leading_keyword`  | on a Postgres source, starts with a form other than a query.            |
 | `show_target`         | is a `DESCRIBE` or `SHOW` form that does not end with one table name.   |
 | `settings_clause`     | holds the word `SETTINGS`; quote a column of that name.                 |
 | `format_clause`       | holds a `FORMAT` clause.                                                |
@@ -594,6 +637,7 @@ leaves out its second table.
 | `by_name_lookup`      | calls a function that reaches a table, dictionary or setting by name.   |
 | `connection_detail`   | calls a function that answers the source's login, host or port.         |
 | `subquery`            | holds a subquery the source runs while it plans the statement.          |
+| `pg_refused_name`     | on a Postgres source, shows or ends sessions, or runs SQL in a string.  |
 | `table_not_allowed`   | reads a table that is not one of the source's `objects`.                |
 | `table_not_attested`  | asks `EXPLAIN ESTIMATE` over a table that is not in `attested_objects`. |
 | `required_filter`     | reads a table without its required filter.                              |
@@ -653,14 +697,20 @@ loom live query analytics/events/errors_by_service start=now-1h service=checkout
 loom live query analytics/events/errors_by_service start=now-1d limit:=100 --estimate-only
 ```
 
-It prints the call's estimate when the source gave one, then its rows under their column
-names, one row a line. `--estimate-only` asks for the estimate alone and reads no rows,
-`--max-rows` sends the call's `max_rows`, and `--max-age-s` sends `max_age_s`. A call that
-answers no rows prints its `status`, its `reason` and the `rewrite` (its `text`, else the
-whole rewrite as JSON) on standard error, and the command exits 1. The command sends no
-`reply_chars`, so each call answers whole and stores no handle. A call whose reading
-stopped short, at `max_rows` or `live_result_max_bytes`, prints its rows, then on standard
-error how many it read, the least there are in all and why.
+It sends one request, whose answer carries the call's estimate beside its rows: the command
+prints the estimate when the source estimates or withheld the counts, then the rows under
+their column names, one row a line. `--estimate-only` asks for the estimate alone, prints
+only it and reads no rows, `--max-rows` sends the call's `max_rows`, and `--max-age-s`
+sends `max_age_s`. A call that answers no rows prints its `status`, its `reason` and the
+`rewrite` (its `text`, else the whole rewrite as JSON) on standard error, and the command
+exits 1. Where the rewrite suggests operations, as for an address that names none, each
+one's example call follows as a `try:` line holding the `loom live query` command that
+runs it, with the run's `--org`, `--server` and `--profile`: a parameter is written
+`name=text`, or `name:=json` for any other value and for a text that starts with `@` or
+holds a character a terminal shows escaped, so the command sends what the example holds.
+The command sends no `reply_chars`, so each call answers whole and stores no handle. A
+call whose reading stopped short, at `max_rows` or `live_result_max_bytes`, prints its
+rows, then on standard error how many it read, the least there are in all and why.
 
 `--calls-json <path>` (`-` reads standard input) sends a JSON array of calls as written,
 any call field such as `max_rows` or `format` included, in one request, and prints each
@@ -669,7 +719,36 @@ call's text as it came. A call sets its own `estimate_only` and `max_rows`, so
 `--estimate-only` and `--max-rows` do not go with `--calls-json` and exit 2. It exits 1
 when any call answers no rows. `--json` prints the answer.
 
+## Every surface answers alike
+
+`live.query` answers the same on every surface: MCP `loom_query`, `POST /v1/live.query`,
+`agent.live.query` and `agent.call("live.query", ...)` in the Python SDK, the `live.query`
+calls of the TypeScript, Go, Rust and Ruby SDKs, and `loom live query` and
+`loom call live.query`. Every surface returns the same rows, the same receipt digest and,
+for a refused call, the same `reason` and `rewrite`. A reader
+of another namespace or another org reads no operation on any of them: its call answers
+as one whose address names nothing. Against a server that does not serve the op,
+`agent.live.query` raises the SDK's `NotFound` (status 404), and `loom live query` says the
+server does not support the op and exits 1, with nothing read.
+
+Registering operations never changes the tool listing; agents find operations through
+search. Registering a live source or approving its operations changes neither the MCP
+`initialize` answer nor the `tools/list` of any toolset on any schema profile: an
+operation is a catalogue hit of `loom_search`, whose `next` runs it on `loom_query`,
+never a tool of its own.
+
+A fresh read of a stored document answers alike too. `loom_fetch` with `fresh` on a
+`context` connection, `knowledge.get` with `fresh` over HTTP and
+`agent.knowledge.get(uri, fresh=True)` read the document from its source at the time of
+the call and answer the same `fresh` state, `changed` flag, status, revision and title,
+before and after the document changes at its source. Over MCP, a copied document's
+revision and title are fenced as its other copied text is
+([reading a document from its source now](knowledge.md#reading-a-document-from-its-source-now)).
+
 ## Where to use it
 
 - `live.query` ([reference](../reference/operations/live.md#livequery)): call approved
-  live operations with `loom live query`, or over MCP through `loom_op`.
+  live operations with `loom live query` or `loom call live.query`, with
+  `agent.live.query` in the Python SDK, or over MCP as `loom_query` on a `context`
+  connection (`?toolset=context`, `core+context` or `coding+context`) and through
+  `loom_op` elsewhere.

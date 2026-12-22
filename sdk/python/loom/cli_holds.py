@@ -470,17 +470,23 @@ def _conflict_count(conflicts: object, key: str) -> int:
 
 
 def conflicts_lines(hold: Mapping[str, Any]) -> list[str]:
-    """What the hold keeps that its source's retention or an exclusion rule would delete,
-    as a warning; none at 0, unread, or from a server that does not count it. The
-    dashboard's `conflictsLine` says the same."""
+    """What the hold keeps that its source's retention, an exclusion rule or a credential
+    revocation's purge would delete, as a warning; none at 0, unread, or from a server
+    that does not count it. The dashboard's `conflictsLine` says the same."""
     conflicts = hold.get("conflicts")
     past = _conflict_count(conflicts, "past_retention")
     ruled = _conflict_count(conflicts, "rule_matched")
+    revoked = _conflict_count(conflicts, "revocation_purge")
     clauses = [
         (n, one if n == 1 else many)
         for n, one, many in (
             (past, "is past its source's retention", "are past their source's retention"),
             (ruled, "matches an exclusion rule", "match an exclusion rule"),
+            (
+                revoked,
+                "waits for a credential revocation's purge",
+                "wait for a credential revocation's purge",
+            ),
         )
         if n
     ]
@@ -493,9 +499,18 @@ def conflicts_lines(hold: Mapping[str, Any]) -> list[str]:
         ]
     (n, words), *rest = clauses
     lead = f"{n} of these documents {words}" + "".join(f" and {m} {w}" for m, w in rest)
-    if past + ruled == 1:
+    if past + ruled + revoked == 1:
         return [f"{lead}. The hold keeps it until it is released; then it is deleted."]
     return [f"{lead}. The hold keeps them until it is released; then they are deleted."]
+
+
+def warning_lines(answer: Mapping[str, Any]) -> list[str]:
+    """The warnings a place or update answer carries, such as a target that covers a
+    rolling source, a line each; none from a server that sends none."""
+    warnings = answer.get("warnings")
+    if not isinstance(warnings, list):
+        return []
+    return [_line(w) for w in warnings if isinstance(w, str) and w]
 
 
 def _waiting(counts: object) -> dict[str, int]:
@@ -817,23 +832,28 @@ def _render(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
     if cmd == "place":
         if args.dry_run:
             cover = [f"Would cover {_cover_line(hold)}", *conflicts_lines(hold)]
-            return [*cover, *_dry_run_tail(args, None)]
+            return [*cover, *warning_lines(answer), *_dry_run_tail(args, None)]
         return [
             f"Placed legal hold {_line(hold.get('hold_id'))} in {namespace}. Covers "
-            f"{_plural(hold.get('documents', 0), 'document')}."
+            f"{_plural(hold.get('documents', 0), 'document')}.",
+            *warning_lines(answer),
         ]
     would_run: Mapping[str, Any] = answer.get("would_run") or {}
     if cmd == "release" and not args.dry_run and not answer.get("released"):
         return [f"{hold_label(args)} in {namespace} was released already; nothing was changed."]
     if args.dry_run:
         if cmd == "update" and not _removes(args):
-            lines = [f"Would cover {_cover_line(hold)}", *conflicts_lines(hold)]
+            lines = [
+                f"Would cover {_cover_line(hold)}",
+                *conflicts_lines(hold),
+                *warning_lines(answer),
+            ]
         else:
             lines = [*preview_lines(args, hold, would_run), *_list_them(args, would_run)]
         return [*lines, *_dry_run_tail(args, would_run)]
     if cmd == "update" and not answer.get("changed"):
         return [f"{hold_label(args)} in {namespace} already reads so; nothing was changed."]
-    return applied_lines(args, hold, would_run)
+    return [*applied_lines(args, hold, would_run), *warning_lines(answer)]
 
 
 class _NoNamespace(Exception):

@@ -10,7 +10,9 @@ from typing import Any
 
 import pytest
 
+from server.core import governance_journal, key_rewrite
 from server.core.vectors.index.domain import PURGE_DUE_BY
+from server.knowledge.app import document_removals
 from server.knowledge.domain.removals import Removal
 from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.workers import document_purge as worker
@@ -206,7 +208,7 @@ def _journal(
 
     monkeypatch.setattr(purge, "purge_documents", purged)
     monkeypatch.setattr(removals, "set_state", written)
-    monkeypatch.setattr(worker.key_rewrite, "rewrite", rewrite)
+    monkeypatch.setattr(key_rewrite, "rewrite", rewrite)
     return events
 
 
@@ -347,6 +349,24 @@ async def test_the_vector_window_closes_by_the_oldest_removal(
     run = install(monkeypatch, removals=removals, purge=purge, clock=clock)
     await run()
     assert purge.calls[0]["due_by"] == oldest + PURGE_DUE_BY
+
+
+async def test_a_purge_given_its_own_due_time_closes_the_window_by_it(
+    monkeypatch: pytest.MonkeyPatch, clock: FakeClock, removals: FakeRemovals, purge: FakePurge
+) -> None:
+    """Fails when `purge_batch`, which a revocation purge runs too, closes the vector
+    window by the records' age rather than the due time its caller names, or when
+    `record_purged` does not record the batch purged."""
+    removals.add_removed("acme", "team", ["a.md", "b.md"], clock.now() - timedelta(hours=3))
+    install(monkeypatch, removals=removals, purge=purge, clock=clock)
+    due = clock.now() + timedelta(minutes=40)
+    group = [r for _, _, r in removals.records]
+    with governance_journal.not_journalled("knowledge.document_purge"):
+        batch = await document_removals.purge_batch("acme", "team", group, "p", due_by=due)
+        counts = await document_removals.record_purged(batch, "p")
+    assert counts == (2, 0, 0)
+    assert [c["due_by"] for c in purge.calls] == [due]
+    assert removals.states == [("purged", ["a.md", "b.md"])]
 
 
 async def test_each_address_is_purged_with_its_newest_removal_time(

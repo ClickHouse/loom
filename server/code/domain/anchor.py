@@ -74,8 +74,9 @@ class Definition:
     # what the judge reads of it: every declaration its fingerprint covers, each under the
     # conditions that select it (`Prints.shown`)
     shown: str = ""
-    # the prints of its heads, of its text but docstrings, and of its own statements with
-    # each member as a placeholder ('' for a leaf): `Prints.signature`, `doc_blind`, `own`
+    # the prints of its heads, of its text with each first-statement docstring's text left
+    # empty, and of its own statements with each member as a placeholder ('' for a leaf):
+    # `Prints.signature`, `doc_blind`, `own`
     sig_hash: str = ""
     doc_blind_hash: str = ""
     own_hash: str = ""
@@ -90,8 +91,8 @@ class Definition:
     # but for a Go type, whose `sig_hash` covers the fields or methods it lists
     head_hash: str = ""
     # the print of its own statements as a vocabulary ref compares them
-    # (`Prints.docless_own`): `own_hash` with a Python class's string statements (its
-    # docstring, an attribute docstring) left out
+    # (`Prints.docless_own`): `own_hash` with a Python class's string statements (such as
+    # its docstring, an attribute docstring or a string after a method) left out
     docless_own_hash: str = ""
 
 

@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from enum import Enum
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
-from server.auth import org_host, sharing
+from server.auth import org_host, reach, sharing
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import (
     marks_unverified,
@@ -568,9 +568,44 @@ async def _check_authorized_claims(
     namespace: str | None = None,
     **kw: Any,
 ) -> None:
-    """The one decision on `auth`'s access to (org, namespace) at `required_role`
-    (`_check_caller`); every request form reaches it."""
+    """The one decision on `auth`'s access to (org, namespace) at `required_role`: the
+    caller's own (`_check_caller`), then the request's audience (`_audience_step`). Every
+    request form reaches it; an authority Loom keeps (`claims_reach`) takes the caller's
+    alone."""
     await _check_caller(auth, required_role, org, namespace, **kw)
+    await _audience_step(auth, required_role, org, namespace)
+
+
+async def _audience_step(
+    auth: AuthorizationClaims | None, required_role: Role, org: str | None, namespace: str | None
+) -> None:
+    """Under the request's narrowed audience (`reach`), refuse a namespace the audience
+    does not read, and a personal collection, in the words of a namespace the caller
+    cannot read (`AudienceWithheld`), noting it as withheld. Runs after the caller's own
+    check, so what it withholds is always something the caller reads."""
+    bound = reach.current()
+    if bound is None or not bound.narrowed or not org or not namespace:
+        return
+    if (
+        sharing.is_personal(namespace)
+        or await reach.audience_role(org, namespace, bound.audience) is None
+    ):
+        reach.note_withheld(namespace)
+        raise reach.AudienceWithheld(_missing_words(auth, required_role, org, namespace))
+
+
+def _missing_words(
+    auth: AuthorizationClaims | None, required_role: Role, org: str, namespace: str
+) -> str:
+    """The words the gate refuses `auth` a namespace in that does not exist: a
+    collection's (`sharing.missing`), else `missing_namespace_message`'s, with the note
+    where wielding the role would pass."""
+    if auth is None:
+        return f"cannot access {quoted_scope(org, namespace)}"
+    if sharing.is_collection(namespace):
+        return str(sharing.missing(auth, required_role, org, namespace))
+    message = missing_namespace_message(auth, required_role, org, namespace)
+    return unwielded_note(message, wielding_admits(auth, required_role, org, namespace), auth)
 
 
 async def _check_caller(
@@ -2075,7 +2110,9 @@ async def readable_among(org: str, namespaces: Iterable[str], *, unverified: str
     return [ns for ns, ok in zip(names, allowed, strict=True) if ok]
 
 
-_check_claims = marks_unverified(_check_authorized_claims)
+# An authority Loom keeps for an owner takes branch inheritance, never the request's
+# audience.
+_check_claims = marks_unverified(_check_caller)
 
 
 async def claims_reach(

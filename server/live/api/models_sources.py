@@ -13,6 +13,7 @@ from pydantic import AfterValidator, BaseModel, Field, PrivateAttr, field_valida
 
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
+from server.core.read_envelope import AudienceEcho, AudienceInput
 
 # A wire model alone, so the live plane still loads no knowledge app module at import time.
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
@@ -105,30 +106,37 @@ class LiveLimits(ClosedModel):
     )
 
 
-class LiveSourceAddInput(PerItemInput):
-    """Register a ClickHouse database for live reads, or re-add one to change it. Loom runs
-    the checklist (the host, TLS, the login and the user's read-only checks) before it
-    stores anything, and seals the credential. On a re-add, every field left out keeps its
-    stored value."""
+class LiveSourceAddInput(PerItemInput, AudienceInput):
+    """Register a ClickHouse or Postgres database for live reads, or re-add one to change
+    it. Loom runs the checklist (the host, TLS, the login and the user's or role's
+    read-only checks) before it stores anything, and seals the credential. On a re-add,
+    every field left out keeps its stored value."""
 
     org: str
     namespace: str
     name: str = Field(pattern=NAME_PATTERN, description="The source's name in the namespace.")
-    engine: Literal["clickhouse"] = Field(default="clickhouse", description="The database engine.")
+    engine: Literal["clickhouse", "postgres"] = Field(
+        default="clickhouse", description="The database engine; default clickhouse."
+    )
     credential_mode: CredentialMode = Field(
         default="service", description="Whose credential the source reads with; default service."
     )
     host: _Host | None = Field(default=None, description="The database's host name or IP literal.")
-    # None after a re-add's merge takes the engine's default port (ClickHouse 8443).
+    # None after a re-add's merge takes the engine's default port.
     port: int | None = Field(
-        default=None, ge=1, le=65535, description="The HTTP interface port; default 8443."
+        default=None,
+        ge=1,
+        le=65535,
+        description="The port: ClickHouse's HTTP interface, default 8443, or Postgres's, "
+        "default 5432.",
     )
     secure: bool = Field(default=True, description="Whether the connection uses TLS; default true.")
     database: str | None = Field(
         default=None,
         min_length=1,
         max_length=128,
-        description="The default database; default `default`.",
+        description="The database: ClickHouse's default one, default `default`; required "
+        "for Postgres.",
     )
     login: str | None = Field(
         default=None, min_length=1, max_length=128, description="The database user Loom logs in as."
@@ -141,7 +149,8 @@ class LiveSourceAddInput(PerItemInput):
     objects: list[_Object] = Field(
         default_factory=list,
         max_length=OBJECTS_MAX,
-        description="The `<db>.<table>` tables and views the source may read.",
+        description="The `<db>.<table>` (ClickHouse) or `<schema>.<table>` (Postgres) tables "
+        "and views the source may read.",
     )
     replica_hosts: list[_Host] = Field(
         default_factory=list,
@@ -191,7 +200,7 @@ class LiveSourceAddInput(PerItemInput):
         return value
 
 
-class LiveSourceRotateInput(PerItemInput):
+class LiveSourceRotateInput(PerItemInput, AudienceInput):
     """Replace a live source's credential. Loom runs the checklist (the host, TLS, the login
     and the user's read-only checks) with the new credential before it stores anything; a
     failed check keeps the old one."""
@@ -227,7 +236,7 @@ class LiveSourceRemoveInput(BaseModel):
     )
 
 
-class LiveSourceCheckInput(PerItemInput):
+class LiveSourceCheckInput(PerItemInput, AudienceInput):
     """Run a live source's checklist again with its stored credential, and store what it
     found: a passing run keeps the source serving for live_registration_check_max_age_s,
     a failing one refuses it until a run passes."""
@@ -326,7 +335,7 @@ class LivePendingSpec(BaseModel):
     set_at: datetime | None = None
 
 
-class LiveSourceRow(ProjectedRow):
+class LiveSourceRow(ProjectedRow, AudienceEcho):
     name: str
     source_id: str
     engine: str
@@ -366,6 +375,13 @@ class LiveSourceRow(ProjectedRow):
     attested_objects: list[str] | None = None
     value_columns: list[str] | None = None
     required_filters: dict[str, str] | None = None
+    # On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the
+    # grant each call sends; null on any other source and for readers who are not
+    # namespace admins.
+    hop_grant_public_key: str | None = None
+    # On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any
+    # other source and for readers who are not namespace admins.
+    hop_grant_issuer: str | None = None
     # Whether the source's own ad hoc SQL switch is on at the role this deployment asks,
     # whatever live_sql_enabled says.
     ad_hoc_sql_stored: bool | None = None
@@ -393,7 +409,7 @@ class LiveSourceRow(ProjectedRow):
     rate: KnowledgeSourceRate | None = None
 
 
-class LiveSourceListInput(ReplyResume, PerItemInput):
+class LiveSourceListInput(ReplyResume, PerItemInput, AudienceInput):
     """List the namespace's live sources. Connection details and checks are shown to
     namespace admins only, as are each source's breaker, outcomes, rate and the spec
     waiting for approval."""
@@ -406,7 +422,7 @@ class LiveSourceListInput(ReplyResume, PerItemInput):
     )
 
 
-class LiveSourceListOutput(BaseModel):
+class LiveSourceListOutput(AudienceEcho):
     sources: list[LiveSourceRow] = Field(default_factory=list)
 
 
@@ -468,7 +484,7 @@ class LiveSourceSetSpecOutput(BaseModel):
     hosts_added: list[str] = Field(default_factory=list)
 
 
-class LiveSourceApproveInput(PerItemInput):
+class LiveSourceApproveInput(PerItemInput, AudienceInput):
     """Approve a live source's pending spec by its digest. Loom runs each operation with
     its golden parameters on the source and checks it returns its declared columns; on a
     pass the spec serves and the source is ready once every other check passes."""

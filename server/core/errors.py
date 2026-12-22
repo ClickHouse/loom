@@ -170,6 +170,12 @@ class ValidationError(LoomServerError):
     subject `public`: no grant is written under it, which includes a grant to an email
     whose account signs in under the handle `public`, and no new account takes it as its
     owner or its name (self-signup and an org claim too); nothing was written.
+    `audit.reads` answers it with `reason` `window_invalid` for a window that ends at or
+    before it starts once `since` is moved up to the receipt retention, or for a `since`
+    or `until` a DateTime column does not hold (before 1970-01-01 or past 2106-02-07,
+    before or after its rounding up to a whole second), and with `page_expired` for a
+    continuation sent later than the continuation lifetime after its page: start again
+    from the first page.
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or its text through its first
@@ -194,10 +200,31 @@ class ValidationError(LoomServerError):
     `doc_set_unsupplied` for a statement that reads `docs_<name>` after FROM or JOIN while
     `doc_sets` names no such set, `doc_set_unreferenced` for a set the statement never
     reads that way, and `doc_set_no_word` for a set whose `query` holds no letter or
-    digit."""
+    digit.
+    Every content read, and `GET /v1/knowledge.download`, answers it with `reason`
+    `audience_unresolved` and `field` `audience` for an audience that names no group of
+    the org with a member, no person of the org, or whose membership could not be read,
+    in the same words for each, and for one that is no audience at all: post nothing
+    under it."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
+
+
+class AudienceRequestError(ValidationError):
+    """400 — a content read's `audience` field and its `X-Loom-Audience` header name
+    different audiences (`reason` `audience_conflict`, `field` `audience`): send one, or
+    the same in both. The code stays `VALIDATION_FAILED`."""
+
+    status_code = 400
+
+
+class AudienceRequiredError(AudienceRequestError):
+    """400 — a bot registered to require an audience (`require_audience`) sent a call that
+    answers content (a write such as `memory.set` included), or
+    `GET /v1/knowledge.download`, that names none by its field, its `X-Loom-Audience`
+    header or its token (`reason` `audience_required`, `field` `audience`): send the
+    audience. Counted in `loom.auth.refusals` too. The code stays `VALIDATION_FAILED`."""
 
 
 class SelfLinkError(ValidationError):
@@ -555,6 +582,16 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     answers it to those and to an MCP client's sign-in, which is not first-party: connect
     from the dashboard signed in with single sign-on. With sign-in off the message names
     `LOOM_AUTH_REQUIRED=true` instead.
+    A content read answers it with `reason: audience_bound` when the request names
+    another audience than the one its token is bound to (`aud_principal`), and with
+    `reason: audience_user_rows` when it names an audience and a user's rows (a `user_id`,
+    a token pinned to a user, `read_scope` `own_session`); an op that cannot keep its
+    answer to an audience, and a route outside the op endpoint called with an
+    audience-bound token or `X-Loom-Audience` (an MCP request with the header among
+    them), answer `reason: audience_unsupported`: send it without an audience, or read
+    through an op that takes one. `assistant.ask` and the chat route answer
+    `reason: assistant_audience_unsupported` for any audience while
+    `ops.capabilities.assistant_audience` reads `unsupported`: ask without one.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -1672,8 +1709,9 @@ class OverrideBusyError(OverloadedError):
 
 class RateLimitedError(LoomServerError):
     """429 — the caller is over one of its admission limits (the org's in-flight requests,
-    memory vector scans, knowledge.grep calls or cost.summary reads by idp_group under the
-    Postgres authority, `reason: "group_reads_org_busy"`), or the assistant's share of the
+    memory vector scans, knowledge.grep calls, one caller's identity.members_in checks or
+    cost.summary reads by idp_group under the Postgres authority, `reason:
+    "group_reads_org_busy"`), or the assistant's share of the
     namespace's daily model cost cap is spent (`reason: "daily_cap"`, `retry_after_s`
     3600); `retry_after_s` is the hint the SDK's retry layer honours. A refusal by a token
     bucket names the bucket in `tier`: `namespace`, `slot`, `org`, `actor`, `subject`,
@@ -1802,6 +1840,13 @@ class BackendUnavailableError(LoomServerError):
     `live.source.check` answers it, with a 30 s wait, under `outbound_hosts_mode=enforce`
     with `outbound_hosts_implicit` true while its process has not read the approved live
     source hosts: nothing was checked.
+    `live.source.add`, `.rotate`, `.check` and `.approve` answer it with `reason:
+    "connections_in_use"` and a 10 s wait when the target refused the check's login
+    because every connection the login may hold is in use, and the process held none of
+    them idle to run the check on; `.add` and `.rotate` also when the check passed on an
+    idle one, and `.check` when it ran on one with no passing login result stored, since
+    an idle connection proves no new login: nothing was stored. A connection limit of 0
+    refuses every new login, so the message also says to raise it.
     `knowledge.access.explain` answers it when a grant, an org admin row, an access list, a
     membership or a directory row that decides its answer could not be read: resend the call.
     `namespace.try_ontology` answers it with `reason: "vocabulary_unread"` and a 10 s wait
@@ -1881,6 +1926,11 @@ class BackendUnavailableError(LoomServerError):
     committed before the reply (the receipt store, or a majority of the receipt table's
     replicas, did not confirm them, or not every live replica is known to be able to erase
     them yet): nothing was served, so resend the read.
+
+    A content read under an audience that narrows it answers it with `reason:
+    "audience_directory_unread"` and `retryable: true` when the namespace directory, which
+    decides the repositories the audience reads, could not be read: nothing was served,
+    so resend the read.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.

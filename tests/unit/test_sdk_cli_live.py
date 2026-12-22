@@ -541,6 +541,37 @@ def test_estimate_only_sends_it_in_the_one_request_and_prints_no_rows(
     assert out.startswith("estimate: counts withheld (table not attested); refused above 500")
     # A run whose source gave no estimate prints its rows alone.
     assert _live(capsys, "query", ADDRESS)[1].startswith("service")
+    assert len(server.sent("live.query")) == 3
+
+
+def test_estimate_only_prints_the_estimate_alone_whatever_the_answer_holds(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an estimate-only run prints rows an answer carries, or a full run prints
+    the line of a source that gives no estimate, as on a refusal with no rows."""
+    unestimated = {"ceiling": 500, "estimable": False}
+    refused = _call(
+        status="refused",
+        reason="estimate_over_budget",
+        columns=None,
+        rows=None,
+        row_count=0,
+        estimate=unestimated,
+        rewrite={"text": "Narrow the window.", "params": {}},
+    )
+    wired(ScriptedServer(live_query=[_answer(_call()), _answer(refused)]))
+    code, out, _ = _live(capsys, "query", ADDRESS, "--estimate-only")
+    assert (code, out) == (
+        0,
+        "estimate: 8192 rows, 1 marks, 1 parts; refused above 1000000 estimated rows\n",
+    )
+    code, out, err = _live(capsys, "query", ADDRESS)
+    assert (code, out) == (1, "")
+    assert err.splitlines() == [
+        "loom live query: refused (estimate_over_budget)",
+        "Narrow the window.",
+    ]
+    assert "bytes" not in out + err and "at most" not in out + err
 
 
 def test_a_refused_call_prints_the_servers_fix_and_exits_1(
@@ -565,6 +596,75 @@ def test_a_refused_call_prints_the_servers_fix_and_exits_1(
     assert code == 1
     assert err.splitlines() == ["loom live query: rate_limited", "Wait.", "retry after 2.5 s"]
     assert len(server.sent("live.query")) == 2
+
+
+def test_a_param_refusal_prints_its_text_and_with_json_the_answer_first(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a refused parameter prints the rewrite's JSON instead of its sentence,
+    or `--json` leaves the answer off standard output or exits 0."""
+    text = "Parameter since is required: a time such as 2026-01-01T00:00:00Z."
+    rewrite = {"param": "since", "schema": {"type": "datetime"}, "value": None, "text": text}
+    refused = _call(
+        status="refused",
+        reason="param_invalid",
+        columns=None,
+        rows=None,
+        row_count=0,
+        estimate=None,
+        rewrite=rewrite,
+    )
+    server = wired(ScriptedServer(live_query=[_answer(refused), _answer(refused)]))
+    code, out, err = _live(capsys, "query", ADDRESS, "service=api")
+    assert (code, out) == (1, "")
+    assert err.splitlines() == ["loom live query: refused (param_invalid)", text]
+    code, out, err = _live(capsys, "query", ADDRESS, "service=api", "--json")
+    assert code == 1
+    assert json.loads(out)["calls"][0]["rewrite"] == rewrite
+    assert err.splitlines() == ["loom live query: refused (param_invalid)", text]
+    assert len(server.sent("live.query")) == 2
+
+
+def test_an_unknown_operation_prints_each_suggestion_as_a_command_that_runs(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a suggested operation is not printed as a `loom live query` that parses
+    back to its address and its example's parameters, a typed value as `name:=json`."""
+    near = "analytics/events/errors_by_services"
+    # A text a terminal would show escaped, or that `name=@file` would read as a file,
+    # goes as JSON, so the command sends the example's text as printed.
+    params = {"service": "check out", "limit": 10, "tags": ["a"], "note": "a\tb", "path": "@x"}
+    example = {"op": near, "params": params}
+    suggestion = {"op": near, "title": "Errors by service", "params": [], "example": example}
+    text = f"No operation {ADDRESS} that you can read. Close matches: {near}."
+    unknown = _call(
+        status="not_found",
+        reason="unknown_operation",
+        columns=None,
+        rows=None,
+        row_count=0,
+        estimate=None,
+        rewrite={"operations": [suggestion], "text": text},
+    )
+    wired(ScriptedServer(live_query=[_answer(unknown)]))
+    code, out, err = _live(capsys, "query", ADDRESS)
+    assert (code, out) == (1, "")
+    lines = err.splitlines()
+    assert lines[:2] == ["loom live query: not_found (unknown_operation)", text]
+    assert len(lines) == 3 and lines[2].startswith("  try: loom live query ")
+    args = parsed(lines[2].removeprefix("  try: "))
+    assert (args.live_cmd, args.address, args.org) == ("query", near, "acme")
+    assert cli_live.parse_params(args.params) == example["params"]
+
+
+def test_suggested_command_needs_an_operation() -> None:
+    for entry in (None, {"op": "a/b/c"}, {"example": {"params": {"a": 1}}}):
+        assert cli_live.suggested_command(entry) is None
+    assert cli_live.suggested_command({"example": {"op": "a/b/c"}}) == "loom live query a/b/c"
+    entry = {"example": {"op": "a/b/c", "params": {"n": 2}}}
+    assert cli_live.suggested_command(entry, ["--org", "x"]) == (
+        "loom live query a/b/c n:=2 --org x"
+    )
 
 
 @pytest.mark.parametrize(
@@ -696,17 +796,32 @@ def test_notes_of_fields_not_sent_print_after_the_output(
     assert _source(capsys, "check") == (0, "events: ready\n", NOTES)
 
 
+# A server that predates the op: the route miss of a framework, with no code, and one the
+# server answers itself, with `UNKNOWN_OP`.
+_UNKNOWN_OP = {
+    "code": "UNKNOWN_OP",
+    "message": "no operation {op}; GET /v1/operations lists them",
+    "did_you_mean": [],
+}
+
+
+@pytest.mark.parametrize("unknown_op", [False, True], ids=["no-code", "unknown-op"])
 @pytest.mark.parametrize(
     ("args", "op"),
     [(["query", ADDRESS], "live.query"), (["source", "list"], "live.source.list")],
 )
 def test_a_server_without_the_op_exits_1_saying_so(
-    wired: Wire, capsys: pytest.CaptureFixture[str], args: list[str], op: str
+    wired: Wire, capsys: pytest.CaptureFixture[str], args: list[str], op: str, unknown_op: bool
 ) -> None:
-    wired(ScriptedServer())
+    """Fails when either 404 of a server without the op is printed as a refusal of the
+    call instead of the line that says the server does not serve it."""
+    detail = {**_UNKNOWN_OP, "message": _UNKNOWN_OP["message"].format(op=op)}
+    replies = [(404, {"detail": detail})] if unknown_op else []
+    wired(ScriptedServer(**{op.replace(".", "_"): replies}))
     code, out, err = _live(capsys, *args)
     assert (code, out) == (1, "")
-    assert f"this server does not support {op}; nothing was read" in err
+    assert err.endswith(f": this server does not support {op}; nothing was read\n"), err
+    assert "UNKNOWN_OP" not in err and len(err.splitlines()) == 1
 
 
 def test_a_refusal_prints_the_servers_words_and_with_json_its_detail(

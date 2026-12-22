@@ -20,6 +20,7 @@ import {
   probeState,
   stateLine,
   unanswered,
+  withEngine,
 } from "./liveSources";
 import { ApiError } from "./errors";
 
@@ -189,6 +190,38 @@ describe("lineProblem", () => {
       valueColumns: "db.raw is not one of this source's tables",
       filters: null,
     });
+  });
+});
+
+describe("withEngine", () => {
+  // Fails when a switch to Postgres keeps a field the server refuses for it.
+  it("keeps what both engines take and empties ClickHouse's own fields", () => {
+    const form = {
+      ...emptyForm(),
+      name: "orders",
+      host: "db.example.com",
+      port: "8123",
+      login: "reader",
+      objects: [
+        { table: "app.orders", attested: true, attestOnly: false },
+        { table: "app.raw", attested: true, attestOnly: true },
+      ],
+      replicaHosts: "db2.example.com",
+      requiredFilters: "app.orders: day",
+      valueColumns: "app.orders.state",
+    };
+    expect(withEngine(form, "postgres")).toEqual({
+      ...form,
+      engine: "postgres",
+      port: "",
+      objects: [{ table: "app.orders", attested: false, attestOnly: false }],
+      replicaHosts: "",
+      requiredFilters: "",
+      valueColumns: "",
+    });
+    expect(
+      formProblems({ ...emptyForm("postgres"), objects: [{ table: "orders", attested: false, attestOnly: false }] }),
+    ).toMatchObject({ objects: ["Use schema.table"] });
   });
 });
 

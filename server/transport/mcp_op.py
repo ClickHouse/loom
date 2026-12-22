@@ -30,8 +30,7 @@ from __future__ import annotations
 import difflib
 import re
 import textwrap
-from collections.abc import Mapping, Set
-from types import MappingProxyType
+from collections.abc import Set
 from typing import Any
 
 from server.core.invisible_chars import json_literal
@@ -160,18 +159,9 @@ def callable_on_listing(op: Operation, listed: Set[str], *, writes: bool) -> boo
     return op.mcp_tool_name in listed or (LOOM_OP_TOOL_NAME in listed and _routed(op, writes))
 
 
-# A tool's former name → the op that now serves it under another. A call to the former
-# name runs as the op's tool, and no listing names it, so a client listed by a replica
-# that still lists the old name keeps working while both builds serve (rule 457 of
-# docs/architecture/rolling-upgrades.md). The release after the rename removes it.
-RENAMED_TOOLS: Mapping[str, str] = MappingProxyType({"loom_knowledge_get": "knowledge.get"})
-
 # Tool name → op: how a `tools/call` resolves its op, and how prose naming a
-# tool is read back to its op. A former name resolves too; listings read the registry.
-TOOLS_BY_NAME: dict[str, Operation] = {
-    **{old: OPERATIONS_BY_NAME[op] for old, op in RENAMED_TOOLS.items()},
-    **{op.mcp_tool_name: op for op in ALL_OPERATIONS},
-}
+# tool is read back to its op. Listings read the registry.
+TOOLS_BY_NAME: dict[str, Operation] = {op.mcp_tool_name: op for op in ALL_OPERATIONS}
 # A dotted op name as prose spells it (`memory.set`, `knowledge.source.add`).
 OP_MENTION = r"[a-z_]+(?:\.[a-z_]+){1,2}"
 # What may follow a name before its marker: a closing backtick, a possessive.
@@ -502,6 +492,9 @@ _INSTEAD: dict[str, str] = {
     ),
     "credentials.list": operator_read(
         "on the dashboard's Users → Credentials", "the CLI's `loom call` with this operation"
+    ),
+    "audit.reads": operator_read(
+        "on the dashboard's Audit log → Reads tab", "the CLI's `loom call` with this operation"
     ),
     "erasure.suppressions_remove": (
         "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "

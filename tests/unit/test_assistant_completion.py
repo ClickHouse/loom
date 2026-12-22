@@ -171,7 +171,7 @@ def test_an_all_reported_answer_costs_its_turns_as_priced_plus_its_tools_receipt
 def test_a_cost_is_unknown_when_its_sum_is_not_finite() -> None:
     state = agent.State(model_cost_usd=0.01)
     assert completion.cost(state) == (0.01, "reported")
-    state.receipts.append(SimpleNamespace(cost_usd=math.inf))  # type: ignore[arg-type]
+    state.calls.append(SimpleNamespace(cost_usd=math.inf))  # type: ignore[arg-type]
     assert completion.cost(state) == (None, "unknown")
 
 

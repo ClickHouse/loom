@@ -2,12 +2,14 @@
 and `run_answer`, which streams an answer through the runtime as the chat route does and
 returns the events its client reads; `whole_response` is the chat route's whole response
 for such an answer. A turn can replay a provider stream with citations through the
-route's own parser, against the search results the answer's request sent."""
+route's own parser, against the search results the answer's request sent. `tool_call`
+makes one call through an answer's tools without the loop around it."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -221,3 +223,16 @@ def whole_response(answer: runtime.Answer, request_id: str = "<request_id>") -> 
 
     held = SimpleNamespace(answer=answer, close=close, row=SimpleNamespace(request_id=request_id))
     return asyncio.run(routes._whole(ended(), held))  # type: ignore[arg-type]
+
+
+# The ids `tool_call` gives calls that name none, distinct for calls made at once.
+_CALL_IDS = itertools.count(1)
+
+
+async def tool_call(
+    native: tools.Tools, name: str, raw: dict[str, Any], *, origin: str, call_id: str = ""
+) -> tools.CallRecord:
+    """One call through `native` (`Tools.call`), sent as it was prepared, without the
+    answer loop's spend checks."""
+    call_id = call_id or f"{origin}-{next(_CALL_IDS)}"
+    return await native.call(name, raw, origin=origin, call_id=call_id, send=native.dispatch)

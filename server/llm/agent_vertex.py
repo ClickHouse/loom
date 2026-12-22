@@ -71,8 +71,13 @@ def _contents(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _body(
-    messages: list[dict[str, Any]], tools: list[dict[str, Any]], max_tokens: int
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    max_tokens: int,
+    *,
+    tools_off: bool = False,
 ) -> dict[str, Any]:
+    """The request; with `tools_off` it keeps the tool list and asks for no function call."""
     body: dict[str, Any] = {
         "systemInstruction": {"parts": [{"text": messages[0]["content"]}]},
         "contents": _contents(messages),
@@ -91,6 +96,8 @@ def _body(
                 ]
             }
         ]
+        if tools_off:
+            body["toolConfig"] = {"functionCallingConfig": {"mode": "NONE"}}
     return body
 
 
@@ -238,7 +245,7 @@ class VertexAgentModel:
         await customer.require()
         if settings.gateway_required() or gateway.keyless():
             raise GatewayRequiredError("Native Vertex cannot bypass the required inference gateway")
-        body = _body(messages, tools, max_tokens)
+        body = _body(messages, tools, max_tokens, tools_off=turn.tools_off)
         if (
             len(json.dumps(body, ensure_ascii=False).encode())
             > settings.assistant_max_context_bytes

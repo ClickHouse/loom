@@ -345,9 +345,9 @@ def test_a_free_local_answer_span_costs_what_its_ledger_row_books(configured, mo
         acc = cost_accumulator.begin_op()
         state, turn = agent.State(), models.Turn()
         definition = service.current_definition()
-        async for _ in agent._model(
-            state, [{"role": "user", "content": "Hello!"}], [], turn, definition
-        ):
+        messages = [{"role": "user", "content": "Hello!"}]
+        size = agent._size(messages, [])
+        async for _ in agent._model(state, messages, [], turn, definition, size=size):
             pass
         assert list(acc.by_model) == [cost_accumulator.LOCAL_MODEL_PRICE]
         assert acc.cost_usd == 0 and state.spent == 0
@@ -382,11 +382,10 @@ def test_routed_alias_reserves_and_accounts_at_its_explicit_price(configured, mo
         acc = cost_accumulator.begin_op()
         state, turn = agent.State(), models.Turn()
         definition = service.current_definition()
+        messages = [{"role": "user", "content": "Hello!"}]
+        size = agent._size(messages, [])
         frames = [
-            frame
-            async for frame in agent._model(
-                state, [{"role": "user", "content": "Hello!"}], [], turn, definition
-            )
+            frame async for frame in agent._model(state, messages, [], turn, definition, size=size)
         ]
         expected = cost_accumulator.turn_cost_usd(
             "claude-haiku-4-5", input_tokens=100, output_tokens=10

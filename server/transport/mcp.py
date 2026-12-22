@@ -68,6 +68,7 @@ from server.transport import gates, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
 from server.transport.arg_check import unservable_name
 from server.transport.mcp_auth import (
+    _audience_header_refused,
     _echo_request_id,
     _effective_auth_mode,
     _first_method_requiring_auth,
@@ -130,7 +131,11 @@ from server.transport.mcp_primer import (
     _prompts_descriptor,
     _read_resource,
     _resources_descriptor,
+    audience_bound,
+    audience_refusal,
     inlines_profile,
+    must_name_audience,
+    profile_withheld,
 )
 from server.transport.mcp_refusals import (
     classify_tool_errors,
@@ -356,9 +361,13 @@ async def _dispatch_request(
             # row like `loom_activate` does, and the Profile page's "read by"
             # chip stops saying "never read" to a client that reads it on
             # every connect. Anonymous probes carry no profile and no row, and neither
-            # does a primer that inlines none: the assistant toolset's, and a
-            # plugin's in code mode.
-            if auth is not None and inlines_profile(toolset, schema_profile):
+            # does a primer that inlines none: the assistant toolset's, a plugin's in
+            # code mode, and one that withholds the caller's (`profile_withheld`).
+            if (
+                auth is not None
+                and not profile_withheld(auth)
+                and inlines_profile(toolset, schema_profile)
+            ):
                 await _emit_initialize_event(auth, client_name)
         return _ok(req_id, result)
 
@@ -394,6 +403,8 @@ async def _dispatch_request(
 
     if method in ("prompts/get", "resources/read") and auth and bot_flags.refuses(auth):
         return _grants_only_err(req_id)
+    if method in ("prompts/get", "resources/read") and audience_bound(auth):
+        return _audience_err(req_id)
 
     if method == "prompts/get":
         return await _get_prompt(req_id, params, auth, client_name, toolset, schema_profile)
@@ -415,6 +426,12 @@ def _grants_only_err(req_id: Any) -> dict[str, Any]:
     refused = bot_flags.route_refusal(transport="mcp")
     said = {"code": "AUTH_INSUFFICIENT", "message": str(refused), "reason": refused.reason}
     return _err(req_id, SERVER_ERROR, str(refused), classified(said, 403))
+
+
+def _audience_err(req_id: Any) -> dict[str, Any]:
+    """An audience-bound token's refusal of a prompt or a resource (`audience_refusal`)."""
+    refused = audience_refusal()
+    return _err(req_id, SERVER_ERROR, refused.message, classified(refused.to_detail(), 403))
 
 
 async def _list_result(
@@ -785,8 +802,14 @@ async def _with_startup_recall(
 
     result = (answer or {}).get("result")
     # A coding plugin's connection names its client (`X-Loom-Client: claude-code` or
-    # `codex`), and the plugin's hook prints its own recall.
-    if method != "initialize" or auth is None or current_request_client():
+    # `codex`), and the plugin's hook prints its own recall. The recall names no audience,
+    # so a bot that must name one would be refused it, and counted, on every handshake.
+    if (
+        method != "initialize"
+        or auth is None
+        or current_request_client()
+        or must_name_audience(auth)
+    ):
         return answer
     if not isinstance(result, dict) or not result.get("instructions"):
         return answer
@@ -854,6 +877,23 @@ def _bound_connection(request: Request, req: dict[str, Any], method: str) -> dic
     return None
 
 
+def _refused_before_dispatch(
+    request: Request, response: Response, payload: Any, auth: Any, mode: str
+) -> dict[str, Any] | None:
+    """A POST's refusal once its bearer is read, before any message is dispatched: 401 for
+    one with no principal that sends a method `mode` gates, 403 for one that sends
+    `X-Loom-Audience` (`_audience_header_refused`); None for one MCP serves."""
+    gated = _first_method_requiring_auth(payload, mode) if auth is None else None
+    if gated is not None:
+        return _reject_unauthenticated(
+            request,
+            response,
+            payload,
+            message=f"missing bearer token ({gated} requires auth in mcp_auth_mode={mode!r})",
+        )
+    return _audience_header_refused(request, response, payload)
+
+
 def attach(app: FastAPI) -> None:
     router = APIRouter()
 
@@ -917,14 +957,10 @@ def attach(app: FastAPI) -> None:
                 e,
             )
             auth = None
-        gated = _first_method_requiring_auth(payload, mode) if auth is None else None
-        if gated is not None:
-            return _reject_unauthenticated(
-                request,
-                response,
-                payload,
-                message=f"missing bearer token ({gated} requires auth in mcp_auth_mode={mode!r})",
-            )
+        if (
+            refused := _refused_before_dispatch(request, response, payload, auth, mode)
+        ) is not None:
+            return refused
 
         async def _dispatch_one(req: Any) -> dict[str, Any] | None:
             nonlocal session_id
@@ -1009,7 +1045,8 @@ def attach(app: FastAPI) -> None:
         closes the ones that go idle. A DELETE costs one indexed read of the run
         by (org, id), plus a close when it finds one, under the caller's
         ClickHouse quota key; it draws the rate limiter like a run.complete call,
-        so a loop of them is answered 429 instead of reaching ClickHouse."""
+        so a loop of them is answered 429 instead of reaching ClickHouse. One that
+        sends `X-Loom-Audience` is refused, as every MCP request that sends it is."""
         from server.auth.jwt import TokenError
 
         mode = _effective_auth_mode()
@@ -1023,6 +1060,8 @@ def attach(app: FastAPI) -> None:
             auth = None
         if mode != "open" and auth is None:
             return _reject_unauthenticated(request, response, None, message="missing bearer token")
+        if (refused := _audience_header_refused(request, response, None)) is not None:
+            return refused
         from server.auth.context import set_current_auth
         from server.identity.domain.read_scope import pinned_user
 

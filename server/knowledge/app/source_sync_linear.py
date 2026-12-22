@@ -1,7 +1,8 @@
 """One sync turn of a `linear` source: a project tracker's documents, read over its
 GraphQL API (`server.clients.linear`). The pass, its bounds, the waits and the
 state it records are `server.knowledge.app.source_sync`'s; this module lists,
-fetches and retires the documents of one source.
+fetches and retires the documents of one source of project items. A source of team
+or workspace items has its own turn (`source_sync_linear_teams`).
 
 A project's document list is small, so every turn reads each project's whole list
 (ids, titles, stamps and links, every page), with no incremental listing. A
@@ -35,9 +36,16 @@ from server.clients._checked_access import Credential
 from server.core.ch import sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.knowledge.app import source_sync as sync
+from server.knowledge.app import source_sync_linear_teams
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list, failures
-from server.knowledge.domain.sources import KnowledgeSource, home, item_ids, json_object
+from server.knowledge.domain.sources import (
+    KnowledgeSource,
+    home,
+    item_ids,
+    json_object,
+    reads_issues,
+)
 from server.knowledge.store import documents
 from server.knowledge.store import sources as store
 from server.settings import settings
@@ -63,6 +71,16 @@ def _as_file(node: dict[str, Any]) -> dict[str, Any]:
 
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
+    """The turn of a source of team or workspace items (`source_sync_linear_teams`), else
+    `_project_turn`."""
+    if reads_issues(src):
+        return await source_sync_linear_teams.turn(src, state, run)
+    return await _project_turn(src, state, run)
+
+
+async def _project_turn(
+    src: KnowledgeSource, state: dict[str, str], run: sync.Pass
+) -> sync.TurnResult:
     """List every project's documents, write the changed ones, and retire those a
     complete list no longer has."""
     detail = json_object(state.get("detail", ""))

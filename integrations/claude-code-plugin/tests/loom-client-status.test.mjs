@@ -812,8 +812,8 @@ test("pointers: under auto an index that is not the checkout's own repository wa
   }
 });
 
-test("pointers: an origin with a user info and no scheme is read by its reduction, and no part of the user info is printed", async (t) => {
-  const origin = "ci:made-up@git.example/acme/api";
+test("pointers: an origin with a login and no scheme is read by its reduction, and no part of the login is printed", async (t) => {
+  const origin = "ci@git.example/acme/api";
   // An index of the same name on another host, and the index of the origin's own host and path.
   const namesake = { ...LISTED, repo: "acme/api", repo_key: "github.com/acme/api", namespace: "code-api" };
   const hosted = { ...namesake, repo: "git.example/acme/api", repo_key: "git.example/acme/api" };

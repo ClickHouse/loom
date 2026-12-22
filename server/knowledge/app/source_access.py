@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Final, Literal
 
+from server.auth import reach
 from server.auth.aliases import canonical_subject
 from server.auth.answer_tokens import is_answer_token
 from server.auth.authz import check_authorized
@@ -769,6 +770,44 @@ async def has_active_mirrored_sources(org: str, namespace: str) -> bool:
     return bool(await store.active_sources(org, [namespace], workers=_worker_copies()))
 
 
+def _reads_mirrors(auth: AuthInfo | None, namespaces: Sequence[str]) -> bool:
+    """Whether a read of `namespaces` by `auth` may read mirrored copies, an audience and
+    the per-item scope aside: only a signed-in caller's, of no reserved namespace, and an
+    answer token's only when it answers from mirrors under session protection."""
+    return not (
+        auth is None
+        or not settings.auth_actually_required()
+        or any(is_reserved_name(ns) for ns in namespaces)
+        or (is_answer_token(auth) and not (auth.session_protection and auth.answer_mirrors))
+    )
+
+
+def audience_mirrors_unasked(namespaces: Sequence[str]) -> list[str]:
+    """Of `namespaces`, those a read under the request's audience asks about
+    (`note_audience_mirrors`), each once under the open tally (`mirrors_unasked`): none
+    without an audience or an open tally, or for a caller whose own read of `namespaces`
+    would serve no mirrored copy (`_reads_mirrors`, or a per-item scope that serves none)."""
+    if not (
+        reach.narrowed()
+        and coverage_tally.counting()
+        and per_item_scope.current().items is per_item_scope.Items.ADMITTED
+        and _reads_mirrors(current_auth(), namespaces)
+    ):
+        return []
+    return coverage_tally.mirrors_unasked(namespaces)
+
+
+async def note_audience_mirrors(org: str, namespaces: Sequence[str]) -> None:
+    """Mark the open tally when `namespaces` hold an active mirrored source the caller's
+    own read would search: `prepare` reads no mirrored copy for an audience, so a read of
+    them lost those copies, which no count covers. The namespaces are the caller's, those
+    the audience cut included, and the read answers only whether such a source exists. A
+    read that fails raises: its caller notes it and marks the tally
+    (`coverage_tally.count_beside`)."""
+    if await store.holds_active_sources(org, list(namespaces), workers=_worker_copies()):
+        coverage_tally.note_audience_uncounted()
+
+
 async def prepare(
     org: str, namespaces: list[str], *, keeps_stale: bool = False, counts_left_out: bool = False
 ) -> ReadPlan:
@@ -781,7 +820,9 @@ async def prepare(
     Under `Items.NONE` it serves no mirrored copy: it reads nothing, or, for a read that
     counts when the scope counts, binds the sources it would serve to `left_out_sources`
     without marking the request, which it serves nothing from. A failed read then binds
-    none, and the answer names no count."""
+    none, and the answer names no count. A request cut to an audience gets the plain
+    plan: a mirrored copy is checked for one reader, never for an audience, so none is
+    read (`note_audience_mirrors`), and the per-item scope leaves none out."""
     scope = per_item_scope.current()
     serves = scope.items is per_item_scope.Items.ADMITTED
     plan = ReadPlan(org, keeps_stale=keeps_stale and serves, counts_left_out=counts_left_out)
@@ -790,9 +831,8 @@ async def prepare(
     if (
         not (serves or (counts_left_out and scope.counts))
         or auth is None
-        or not settings.auth_actually_required()
-        or any(is_reserved_name(ns) for ns in namespaces)
-        or (is_answer_token(auth) and not (auth.session_protection and auth.answer_mirrors))
+        or reach.narrowed()
+        or not _reads_mirrors(auth, namespaces)
     ):
         return plan
     # The request's query tag stays: a tag set here would outlive this step and take the

@@ -171,6 +171,11 @@ REGISTRATION_REFUSED: Final = (
     "spec is not approved. A namespace admin sees why in the Live tab under Library → "
     "Sources."
 )
+CREDENTIAL_UNREADABLE: Final = (
+    "Live source {name} is not serving: its stored key could not be read. A namespace "
+    "admin removes the source and adds it again, which makes a new key, then pins its new "
+    "public key and its new audience upstream."
+)
 TIME_FORMATS: Final = (
     "Times are now, now-1h (s, m, h, d or w) or an ISO 8601 time with Z or an offset."
 )
@@ -391,12 +396,13 @@ def reduce_whole_text(field: str) -> str:
 
 # ---- ad hoc SQL: why a statement was refused, and the sentence that says so
 
-# The rule an ad hoc statement broke: one the statement's text shows (the first six and
-# `syntax`, and a table function, by-name lookup, connection detail or subquery the text
-# holds), or one the target's plan of it shows.
+# The rule an ad hoc statement broke: one the statement's text shows (the first seven and
+# `syntax`, and a table function, by-name lookup, connection detail, subquery or Postgres
+# name the text holds), or one the target's plan of it shows.
 GuardRule = Literal[
     "multiple_statements",
     "leading_keyword",
+    "pg_leading_keyword",
     "show_target",
     "settings_clause",
     "format_clause",
@@ -406,6 +412,7 @@ GuardRule = Literal[
     "by_name_lookup",
     "connection_detail",
     "subquery",
+    "pg_refused_name",
     "table_not_allowed",
     "table_not_attested",
     "required_filter",
@@ -422,6 +429,10 @@ GUARD_SENTENCES: Final[Mapping[GuardRule, str]] = {
     "leading_keyword": (
         "Ad hoc SQL runs SELECT, WITH … SELECT, DESCRIBE, SHOW TABLES, SHOW DATABASES, SHOW "
         "COLUMNS, SHOW CREATE and EXPLAIN ESTIMATE only. This statement starts with {subject}."
+    ),
+    "pg_leading_keyword": (
+        "Ad hoc SQL on a Postgres source runs SELECT, WITH, VALUES and TABLE only. This "
+        "statement starts with {subject}."
     ),
     "show_target": (
         "DESCRIBE, SHOW COLUMNS and SHOW CREATE TABLE take one allowed table name here."
@@ -456,6 +467,11 @@ GUARD_SENTENCES: Final[Mapping[GuardRule, str]] = {
         "A scalar or EXISTS subquery, or an EXPLAIN in brackets, runs while the source plans "
         "the statement, before its plan is checked, so it is not sent. Put a subquery right "
         "after FROM, JOIN or IN, or name it in WITH name AS (…)."
+    ),
+    "pg_refused_name": (
+        "{subject} is not run on a Postgres source: it shows or ends sessions of the "
+        "source's role, which other callers share, or runs a query written in a string. "
+        "Query an allowed table instead."
     ),
     "table_not_allowed": "{subject} is not one of this live source's tables. Allowed: {allowed}.",
     "table_not_attested": (

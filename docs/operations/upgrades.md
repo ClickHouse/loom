@@ -732,6 +732,49 @@ WHERE lower(subject) = 'public' AND revoked_at IS NULL AND status = 'active';
 Under the Postgres memory authority, run the same two statements in Postgres, without
 `FINAL`.
 
+## The public principal and content audiences
+
+From this release `public` is the public principal, which every caller holds, and a
+content read may name the audience of its answer
+([reading for an audience](../architecture/sharing.md#reading-for-an-audience)).
+Migration 347 gives every live grant row stored under `public` a revoked version, as
+`grants.revoke` does, and under the Postgres memory authority Postgres migration 150
+revokes the same rows on its head: such a row was the grant of an older account whose
+login handle is `public`, and would otherwise open its collection to every caller. Run
+the listing statements in [the reserved subject `public`](#the-reserved-subject-public)
+first, and give each such person an account under another handle with the grants the
+rows held. A rollback does not restore the revoked rows.
+
+The ledger's `bot` column now names the bot each request ran as, and a bot's
+`daily_cost_usd` quota counts its spend from those rows. Until this release no row named
+a bot, so the quota counted nothing; from it every request the bot is behind counts, the
+assistant chat route's answers included, and a bot past its quota in a rolling 24 hours
+is refused 429 `RATE_LIMITED` with reason `bot_daily_cost`. Before upgrading, list the
+bots whose quota sets `daily_cost_usd` (`/v1/admin/bots.list`) and raise or clear a
+bound such a bot would pass (`/v1/admin/ratelimit.set`); `cost.summary` grouped by `bot`
+shows their spend from the upgrade on.
+
+While a replica of the previous build serves, a read sent with `audience` may reach it:
+that build names the field in `ignored_args`, does not read the `X-Loom-Audience`
+header, and answers for the caller alone, with no `audience` echo. `ops.capabilities`
+reports `audience: pending` until every live process runs this release, then
+`enforced`. A client that posts answers to an audience waits for `enforced`, or checks
+the echo on every answer.
+
+Before a rollback below this release:
+
+1. Revoke every live grant under `public`: `grants.revoke` with `subject` `public` takes
+   the rows under `public` alone, and the second statement in
+   [the reserved subject `public`](#the-reserved-subject-public) lists them. The
+   previous build reads such a row as the grant of an account whose login handle is
+   `public`, which opens the collection and every collection below it to that account's
+   verified email.
+2. Once `ops.capabilities` reports `audience: enforced`, this release records a person
+   audience in the ledger by login handle (`user:<handle>`). The previous build's user
+   erasure matches a ledger audience only as `user:<user id>`, so an erasure it runs by
+   email leaves those rows: once this release serves again, run again each user erasure
+   the previous build completed after the rollback.
+
 ## The sealing root
 
 From this release stored credentials, signing keys and the audit key open only under the
@@ -1875,12 +1918,13 @@ build without that hold stores such a write as an ordinary active row when its t
 rows stay served. This procedure lists them in one namespace after an upgrade.
 
 No store holds the `proposed` argument as a column. A request event keeps a digest of the
-whole argument object (`args['_sha256']`, `server/observability/event_args.py`), which
-proves the argument only for a write whose arguments can be rebuilt exactly. So the
-statements list candidates: the served rows of those kinds that a write of such a build
-created. They read keys, ids, types, labels and writers, never a value, and write nothing.
-They are an operator's read on the database, outside Loom's API and its tenant check: bind
-`org` and `ns` every time.
+argument object without its identity fields and without an argument that carries a
+credential or could be one under another name (`args['_sha256']`,
+`server/observability/event_args.py`), which proves the argument only for a write whose
+arguments can be rebuilt exactly. So the statements list candidates: the served rows of
+those kinds that a write of such a build created. They read keys, ids, types, labels and
+writers, never a value, and write nothing. They are an operator's read on the database,
+outside Loom's API and its tenant check: bind `org` and `ns` every time.
 
 ### Which builds hold every proposal
 
@@ -2384,8 +2428,8 @@ do not roll back yet: that build serves such a bot without its flags. Disable ea
 then roll back. A rollback to the release that added the flags, or a later one, needs no
 check: it refuses these bots' tokens with a 503 or refuses a grants-only bot's calls itself,
 and a newer replica still serving reads every role of a read-only bot's token that build
-issues at viewer ([rolling upgrades](../architecture/rolling-upgrades.md), rules 598 and
-600).
+issues at viewer ([rolling upgrades](../architecture/rolling-upgrades.md), rules 598, 600
+and 663).
 
 Before rolling back to a build older than the release that issues delegation tokens, set
 `auth_delegation_enabled` to false and wait 15 minutes, the longest a delegation token

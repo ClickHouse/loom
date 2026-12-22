@@ -24,6 +24,7 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import mcp_call
 from server.transport.reply_budget import HTTP_MEASURE, fit_reply, shape_of
+from tests.unit._assistant_script import tool_call
 
 
 @pytest.fixture
@@ -169,7 +170,7 @@ def test_every_planned_read_is_inside_the_tool_bound(
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "r")
         for op, args in plan:
-            await tool.call(OPERATIONS_BY_NAME[op].mcp_tool_name, args, origin="host_context")
+            await tool_call(tool, OPERATIONS_BY_NAME[op].mcp_tool_name, args, origin="host_context")
 
     # The transport is replaced here, so the bound is the one check a planned read meets.
     asyncio.run(scenario())
@@ -181,8 +182,9 @@ def test_every_planned_read_is_inside_the_tool_bound(
 
 
 def _first_request(monkeypatch: pytest.MonkeyPatch, history: list[dict[str, str]]) -> list:
-    """The messages the first model request of an answer to `history` carries; the host's
-    reads before it are in the `offline` fixture's calls."""
+    """The messages the first model request of an answer to `history`, admitted as the chat
+    route admits it, carries; the host's reads before it are in the `offline` fixture's
+    calls."""
     sent: list[list] = []
 
     class Replay:
@@ -196,8 +198,9 @@ def _first_request(monkeypatch: pytest.MonkeyPatch, history: list[dict[str, str]
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
 
     async def answer() -> None:
+        admitted = runtime.admitted_messages(history)
         async for _ in agent.run(
-            "org", "ns", "answer-token", "viewer", history, agent.State(), reader_digest="reader"
+            "org", "ns", "answer-token", "viewer", admitted, agent.State(), reader_digest="reader"
         ):
             pass
 
@@ -216,6 +219,24 @@ def test_a_follow_up_searches_with_the_subject_asked_about_before(
     _first_request(monkeypatch, history)
     # The newest question first, then the earlier one; the answer between them is no
     # question and is not searched for.
+    query = "And what happens if renewal fails?\nHow do leases renew?"
+    assert [(name, args["query"]) for name, args in offline] == [
+        ("loom_memory_search", query),
+        ("loom_knowledge_search", query),
+    ]
+
+
+@pytest.mark.parametrize("speaker", ["person", "bot"])
+def test_a_follow_up_searches_with_the_askers_question_not_another_speakers(
+    offline: list, monkeypatch: pytest.MonkeyPatch, speaker: str
+) -> None:
+    history = [
+        {"role": "user", "content": "How do leases renew?"},
+        {"role": "user", "content": "ALERT lease renewal failed on node-3", "speaker": speaker},
+        {"role": "user", "content": "And what happens if renewal fails?"},
+    ]
+    _first_request(monkeypatch, history)
+    # Another speaker's message is history the model reads, never part of the search.
     query = "And what happens if renewal fails?\nHow do leases renew?"
     assert [(name, args["query"]) for name, args in offline] == [
         ("loom_memory_search", query),
@@ -626,20 +647,22 @@ def test_an_assistant_connection_fits_the_widest_worklist_answer_to_the_tool_res
 
 
 def test_an_assistant_worklist_call_that_names_no_kind_lists_none(offline: list) -> None:
-    async def scenario() -> Receipt:
+    async def scenario() -> tools.CallRecord:
         tool = tools.Tools("org", "ns", "t", "r")
-        return await tool.call("loom_namespace_worklist", {}, origin="host_context")
+        return await tool_call(tool, "loom_namespace_worklist", {}, origin="host_context")
 
-    receipt = asyncio.run(scenario())
+    record = asyncio.run(scenario())
     # The request and the receipt carry the empty list: the answer holds the totals alone.
     assert offline[0][1]["kinds"] == [] and offline[0][1]["limit"] == 5
-    assert receipt.arguments["kinds"] == []
+    assert record.receipt is not None and record.receipt.arguments["kinds"] == []
 
 
 def test_an_assistant_worklist_call_that_names_one_kind_keeps_it(offline: list) -> None:
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "r")
-        await tool.call("loom_namespace_worklist", {"kinds": ["conflict"]}, origin="model_tool")
+        await tool_call(
+            tool, "loom_namespace_worklist", {"kinds": ["conflict"]}, origin="model_tool"
+        )
 
     asyncio.run(scenario())
     assert (offline[0][1]["kinds"], offline[0][1]["limit"]) == (["conflict"], 5)
@@ -649,14 +672,15 @@ def test_an_assistant_worklist_call_that_names_two_kinds_is_refused(offline: lis
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "r")
         with pytest.raises(AssistantUpstreamError, match="outside its bounded schema") as refused:
-            await tool.call(
+            await tool_call(
+                tool,
                 "loom_namespace_worklist",
                 {"kinds": ["conflict", "proposal"]},
                 origin="model_tool",
             )
         # More values than the schema offers: outside the plan, as copied text may ask.
         assert refused.value.extra["reason"] == "tool_outside_plan"
-        assert tool.receipts == []
+        assert tool.receipts == [] and tool.calls_used == 0
 
     asyncio.run(scenario())
     assert offline == []
@@ -677,19 +701,26 @@ def test_only_the_sql_tool_offers_and_accepts_document_sets(
 
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "r")
-        receipt = await tool.call(
-            query, {"sql": "SELECT count() FROM docs_a", "doc_sets": sets}, origin="model_tool"
+        receipt = await tool_call(
+            tool,
+            query,
+            {"sql": "SELECT count() FROM docs_a", "doc_sets": sets},
+            origin="model_tool",
         )
         assert receipt.arguments["doc_sets"] == sets
         # Run again with other sets, the same SQL is another request, not a repeat.
-        await tool.call(
+        await tool_call(
+            tool,
             query,
             {"sql": "SELECT count() FROM docs_a", "doc_sets": {"a": {"contains": "oom"}}},
             origin="model_tool",
         )
         with pytest.raises(AssistantUpstreamError, match="outside its bounded schema"):
-            await tool.call(
-                "loom_knowledge_search", {"query": "oom", "doc_sets": sets}, origin="model_tool"
+            await tool_call(
+                tool,
+                "loom_knowledge_search",
+                {"query": "oom", "doc_sets": sets},
+                origin="model_tool",
             )
 
     asyncio.run(scenario())
@@ -995,10 +1026,12 @@ def test_a_code_read_unlike_the_cut_next_a_reply_named_is_checked_as_sent(
 
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "run")
-        await tool.call("loom_code_symbol", {"name": "authorize_request"}, origin="model_tool")
+        await tool_call(
+            tool, "loom_code_symbol", {"name": "authorize_request"}, origin="model_tool"
+        )
         with pytest.raises(AssistantUpstreamError, match=refusal):
-            await tool.call("loom_code_symbol", sent, origin="model_tool")
-        await tool.call("loom_code_symbol", follow, origin="model_tool")
+            await tool_call(tool, "loom_code_symbol", sent, origin="model_tool")
+        await tool_call(tool, "loom_code_symbol", follow, origin="model_tool")
 
     asyncio.run(scenario())
 
@@ -1022,26 +1055,35 @@ def test_model_cannot_expand_the_tool_roster(
     assert len(offline) == 2
 
 
-def test_scope_and_duplicate_queries_refuse_before_dispatch(offline: list) -> None:
+def test_a_scope_change_refuses_and_a_duplicate_query_repeats_before_dispatch(
+    offline: list,
+) -> None:
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "r")
         # A write is on no assistant roster: outside the plan, as a tool never offered.
         with pytest.raises(AssistantUpstreamError, match="cannot call that tool") as refused:
-            await tool.call("loom_memory_set", {"value": "x"}, origin="model_tool")
+            await tool_call(tool, "loom_memory_set", {"value": "x"}, origin="model_tool")
         assert refused.value.extra["reason"] == "tool_outside_plan"
         with pytest.raises(AssistantUpstreamError, match="scope") as refused:
-            await tool.call(
-                "loom_memory_search", {"query": "x", "org": "other"}, origin="model_tool"
+            await tool_call(
+                tool, "loom_memory_search", {"query": "x", "org": "other"}, origin="model_tool"
             )
         # The model asked for another scope: outside the plan, never the caller's grant.
         assert refused.value.extra["reason"] == "tool_outside_plan"
-        await tool.call(
-            "loom_memory_search", {"query": "  Policy  ", "top_k": 3}, origin="host_context"
+        await tool_call(
+            tool,
+            "loom_memory_search",
+            {"query": "  Policy  ", "top_k": 3},
+            origin="host_context",
+            call_id="host-context-0",
         )
-        with pytest.raises(AssistantUpstreamError, match="repeated"):
-            await tool.call(
-                "loom_memory_search", {"query": "policy", "top_k": 10}, origin="model_tool"
-            )
+        # The same request, its query in another case and spacing: nothing is sent or
+        # counted, and the model is pointed at the call that ran.
+        repeat = await tool_call(
+            tool, "loom_memory_search", {"query": "policy", "top_k": 3}, origin="model_tool"
+        )
+        assert (repeat.outcome, repeat.result) == ("repeat", {"repeat_of": "host-context-0"})
+        assert tool.calls_used == 1 and len(tool.receipts) == 1
 
     asyncio.run(scenario())
     assert len(offline) == 1
@@ -1107,11 +1149,13 @@ def test_zero_input_usage_retains_the_reservation(offline, monkeypatch):
     async def scenario():
         acc = cost_accumulator.begin_op()
         state = agent.State()
+        messages = [{"role": "user", "content": "policy"}]
+        size = agent._size(messages, [])
         with pytest.raises(AssistantUpstreamError, match="without complete usage"):
             _ = [
                 frame
                 async for frame in agent._model(
-                    state, [{"role": "user", "content": "policy"}], [], model.Turn(), definition
+                    state, messages, [], model.Turn(), definition, size=size
                 )
             ]
         assert state.spent == acc.cost_usd > 0 and acc.cost_estimated
@@ -1130,7 +1174,7 @@ def test_zero_input_usage_retains_the_reservation(offline, monkeypatch):
 def test_assistant_code_reads_have_a_finite_result_budget(offline, tool_name, arguments):
     async def scenario():
         tool = tools.Tools("org", "ns", "t", "run")
-        await tool.call(tool_name, arguments, origin="host_context")
+        await tool_call(tool, tool_name, arguments, origin="host_context")
 
     asyncio.run(scenario())
     [(name, sent)] = offline
@@ -1581,7 +1625,8 @@ def test_model_cannot_select_a_tool_model_or_price(offline):
     async def scenario():
         native = tools.Tools("org", "ns", "t", "r")
         with pytest.raises(AssistantUpstreamError, match="bounded schema"):
-            await native.call(
+            await tool_call(
+                native,
                 "loom_memory_search",
                 {"query": "policy", "rerank_model": "other-model"},
                 origin="model_tool",
@@ -1805,7 +1850,8 @@ def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support
     ]
 
     class Repeats:
-        """Answers with the earlier assistant turn found in the messages it is sent."""
+        """Answers with the earlier assistant message found in the fenced history it is
+        sent."""
 
         def __init__(self, *, cited: bool) -> None:
             self.cited = cited
@@ -1813,9 +1859,8 @@ def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support
         async def stream(self, messages, descriptors, maximum, turn):
             turn.sent = turn.usage_complete = True
             turn.usage, turn.stop = model.Usage(100, 10), "stop"
-            [earlier] = [
-                m["content"] for m in messages if m["role"] == "assistant" and m["content"]
-            ]
+            [history] = [m["content"] for m in messages if "speaker: assistant\n" in m["content"]]
+            earlier = history.split("speaker: assistant\n", 1)[1].split("\n<</history ", 1)[0]
             turn.text = earlier if self.cited else earlier.split(" [memory:")[0]
             yield turn.text
 
@@ -1823,7 +1868,9 @@ def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support
         monkeypatch.setattr(model, "model_for", lambda *_: Repeats(cited=cited))
         answer, received = runtime.Answer(), []
         async for frame in runtime.stream(
-            runtime.Ticket("org", "ns", "t", 1, "viewer", reader_digest="reader"), messages, answer
+            runtime.Ticket("org", "ns", "t", 1, "viewer", reader_digest="reader"),
+            runtime.admitted_messages(messages),
+            answer,
         ):
             received.append(frame)
         return answer, received

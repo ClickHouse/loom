@@ -6,7 +6,11 @@ namespace's claim, and stores nothing when a check fails, so a failed rotate kee
 working credential. A re-add merges first: every field the caller left out keeps its
 stored value, and a field still unset takes the engine's default. A re-add without the
 credential may change what the source reads, never where or as whom it connects, so a
-stored credential never reaches a host it was not sent for.
+stored credential never reaches a host it was not sent for. An `obo` source holds the key
+its grants are signed with, which no caller sends: a re-add may move it, and it gets a new
+key when it moves to another upstream (`checklist.upstream`). On the same upstream a
+re-add keeps the key, and refuses when the key does not open: only a remove and an add
+make a new one.
 
 A spec is checked and stored pending under its digest, and the answer says what
 approving that digest would change, the outbound hosts it would let the org's live calls
@@ -32,7 +36,7 @@ import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import asdict, replace
-from typing import Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from server.auth import authz
 from server.auth.context import current_auth, principal_of
@@ -80,12 +84,12 @@ from server.live.app.checklist import Candidate
 from server.live.app.engines import EngineAdapter, SpecCheck, SpecParser
 from server.live.app.reach import LiveReach
 from server.live.domain import cards as schema_cards
-from server.live.domain import checks, schema_text, spec
+from server.live.domain import checks, hop_grant, schema_text, spec
 from server.live.domain.checks import CheckResult
 from server.live.domain.model import SYSTEM_ACTOR, Limits, SourceRow, Spec, instant
 from server.live.store import sources
 from server.live.store import specs as spec_store
-from server.live.store.remote_clickhouse import CREDENTIAL_PURPOSE
+from server.live.store.sources import CREDENTIAL_PURPOSE
 from server.live.store.specs import ActiveOp
 from server.memory.app.provenance import acting_actor, writer_actor
 from server.memory.domain.provenance import source_class_for
@@ -93,6 +97,9 @@ from server.observability import degradations, metrics
 from server.operations import read_projection
 from server.operations.base import Role
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 log = logging.getLogger(__name__)
 
@@ -109,9 +116,29 @@ APPROVE_CHECK_S: Final = 60.0
 _FINDINGS_MAX: Final = 20
 # The `reason` of every add refusal that asks for the credential.
 CREDENTIAL_REQUIRED: Final = "credential_required"
+# Why a re-check judged nothing: cut at `CHECKLIST_S`, or its login refused at the login's
+# connection limit with no connection of this process to borrow. Each is the metric's
+# `reason` too.
+_CUT: Final = "timeout"
+_BUSY: Final = "connections_in_use"
+# The `engine_json` key of an `obo` source's public key: set by the server, never an
+# engine option, so no add input carries it and an Edit never sends it back.
+PUBLIC_KEY_FIELD: Final = "hop_grant_public_key"
 _OTHER_ENGINE = "remove this source first to register another engine under its name"
 _CHANGED = "the source changed while it was checked; nothing was stored; send it again"
 _CHANGED_UNDER_CHECK = "the source changed while it was checked; nothing was stored; check it again"
+_OBO_NEW_KEY = (
+    "remove the source and add it again for a new key, then pin its new public key and its "
+    "new audience (urn:loom:live:<source_id>) upstream"
+)
+_OBO_ROTATE = (
+    "an obo source holds the key its grants are signed with, not a credential: " + _OBO_NEW_KEY
+)
+_OBO_KEY_UNOPENED = "the stored key cannot be opened; nothing was stored; " + _OBO_NEW_KEY
+_OBO_CREDENTIAL = (
+    "an obo source takes no credential: Loom makes the key its grants are signed with; "
+    "leave credential out"
+)
 
 
 def audit_subject(input: Any, response: Mapping[str, Any]) -> dict[str, Any]:
@@ -125,6 +152,22 @@ def audit_subject(input: Any, response: Mapping[str, Any]) -> dict[str, Any]:
             out[f] = value
     if (stored := getattr(input, "_ad_hoc_stored", None)) is not None:
         out["ad_hoc_sql"] = stored
+    return out
+
+
+def remove_audit_subject(
+    input: LiveSourceRemoveInput, response: Mapping[str, Any]
+) -> dict[str, Any]:
+    """What an audit row of a removal records: the source, whether it was there (`removed`),
+    whether the call only said what it would remove (`dry_run`), how many approved
+    operations the source held, and how many schema cards under its name the call retired
+    from search and kept (`cards_retired`, `cards_kept`): an applied remove of a name no
+    source holds retires them too. The name is an identifier the input bounds to a
+    name's shape, which the ledger row of the call holds as written, so the row names it
+    whatever the call found. `response` is the answer as the transport dumped it."""
+    out: dict[str, Any] = {"org": input.org, "namespace": input.namespace, "name": input.name}
+    for f in ("removed", "dry_run", "operations", "cards_retired", "cards_kept"):
+        out[f] = response.get(f)
     return out
 
 
@@ -261,6 +304,11 @@ def view(
             "required_filters": row.required_filters,
             **(a.option_fields_of(row.engine_json) if a is not None else {}),
         }
+        if row.credential_mode == "obo":
+            out |= {
+                "hop_grant_public_key": json.loads(row.engine_json or "{}").get(PUBLIC_KEY_FIELD),
+                "hop_grant_issuer": hop_grant.issuer(),
+            }
     return LiveSourceRow.model_validate(out)
 
 
@@ -278,10 +326,11 @@ async def _checked(
 ) -> tuple[list[CheckResult], str, str]:
     """The adapter's checklist on `candidate` within `CHECKLIST_S`: (results, the target's
     version, the objects' description). A failing check or a run past the bound refuses,
-    with nothing stored."""
+    with nothing stored, and a passing run that judged no login, on a pooled connection
+    (`checks.judged`), answers `ConnectionsInUse`."""
     try:
         async with asyncio.timeout(CHECKLIST_S):
-            results, version, objects_json = await a.checklist(
+            found, version, objects_json = await a.checklist(
                 candidate, secret, principal=principal_of(current_auth())
             )
     except TimeoutError:
@@ -289,18 +338,25 @@ async def _checked(
             f"the checklist did not finish within {CHECKLIST_S:.0f} seconds; nothing was stored",
             reason="check_timeout",
         ) from None
+    results, unjudged = checks.judged(found)
     if any(not r.ok for r in results):
         raise ValidationError(
             checks.refusal_text(results),
             reason="checklist",
             checks=checks.items_of(results, login=candidate.login),
         )
+    if unjudged:
+        # No new login proved the credential: nothing is stored on a pooled connection's word.
+        raise checklist.ConnectionsInUse()
     return results, version, objects_json
 
 
-def _moved(candidate: Candidate, head: SourceRow) -> bool:
-    """Whether `candidate` connects to another target than `head`: another host, port,
-    TLS, login or replica hosts."""
+def _moved(a: EngineAdapter, candidate: Candidate, head: SourceRow) -> bool:
+    """Whether `candidate` connects to another target than `head`: another credential
+    mode, host, port, TLS, login or replica hosts, or another database where the engine
+    logs in to one (`EngineAdapter.database_moves`)."""
+    if a.database_moves and candidate.database != head.database:
+        return True
     return checklist.target(candidate) != checklist.target(head)
 
 
@@ -309,7 +365,9 @@ def _kept_golden(head: SourceRow, results: list[CheckResult], *, moved: bool) ->
     golden check never ran on another target."""
     if moved:
         return results
-    golden = [r for r in checks.results_of(head.check_items) if r.code == "golden"]
+    golden = [
+        r for r in checks.results_of(head.check_items, engine=head.engine) if r.code == "golden"
+    ]
     return checks.merge(golden, results)
 
 
@@ -414,6 +472,40 @@ def _secret(input: LiveSourceAddInput, old: SourceRow | None, needed: bool, *, m
     return stored
 
 
+def _needs_secret(a: EngineAdapter, c: Candidate) -> bool:
+    """Whether `c` logs in with a secret of the caller's. Never an `obo` source: its sealed
+    credential is the key its grants are signed with, which no caller sends and no
+    checklist or upstream login is handed."""
+    return c.credential_mode != "obo" and a.needs_secret(c)
+
+
+def _opened_key(sealed: str) -> Ed25519PrivateKey | None:
+    """The key an `obo` source's sealed credential opens as; None when it does not."""
+    try:
+        return registrations.signing_key(sealed)
+    except ValueError:
+        return None
+
+
+def _signing_key_pair(live: SourceRow | None, candidate: Candidate) -> tuple[str, str]:
+    """An `obo` source's key pair, (sealed private key, public PEM): the live head's while
+    the source connects to the same upstream, which pinned it, else a new one, so a grant
+    sent to another upstream never verifies where the source connected before. A kept key
+    that does not open refuses the re-add, as `_secret` refuses a stored credential that
+    does not open: a replica that lacks the key's sealing root would otherwise replace a
+    key the others still open, and a new key is the admin's own act (`_OBO_NEW_KEY`)."""
+    if (
+        live is not None
+        and live.credential_mode == "obo"
+        and checklist.upstream(live) == checklist.upstream(candidate)
+    ):
+        if (key := _opened_key(live.credential_enc)) is None:
+            raise ValidationError(_OBO_KEY_UNOPENED)
+        return live.credential_enc, hop_grant.public_pem(key.public_key())
+    private, public = hop_grant.new_key()
+    return seal(CREDENTIAL_PURPOSE, private), public
+
+
 def _added_row(
     c: Candidate,
     merged: LiveSourceAddInput,
@@ -488,15 +580,18 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
         raise ValidationError(f"`{refused[0]}` is not an option of a {engine} source")
     merged = _merged(input, sent, live, a)
     candidate = _candidate(merged, a, engine, sent=sent)
+    if candidate.credential_mode == "obo" and merged.credential is not None:
+        raise ValidationError(_OBO_CREDENTIAL)
     # The switch keeps its own rule: left out, it keeps the stored role, which the merge
     # would read back as a bool; sent as null, it takes its default, off. Refused before
     # any connection.
     wanted = bool(input.ad_hoc_sql) if "ad_hoc_sql" in sent else None
     # The claim below refuses a head other than `live`, so this holds for the head too.
-    moved = live is not None and _moved(candidate, live)
+    moved = live is not None and _moved(a, candidate, live)
     ad_hoc = _ad_hoc_switch(current_auth(), org, wanted, live, moved=moved)
-    needed = a.needs_secret(candidate)
+    needed = _needs_secret(a, candidate)
     secret = _secret(merged, live, needed, moved=moved)
+    key_pair = _signing_key_pair(live, candidate) if candidate.credential_mode == "obo" else None
     results, version, objects_json = await _checked(a, candidate, secret)
     async with registrations.writing(org, ns):
         head = await registrations.row(org, ns, name, fresh=True)
@@ -514,7 +609,11 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
         if kept is not None:
             results = _kept_golden(kept, results, moved=moved)
         sealed = ""
-        if needed:
+        if key_pair is not None:
+            sealed, public = key_pair
+            options = json.loads(candidate.engine_json or "{}") | {PUBLIC_KEY_FIELD: public}
+            candidate = replace(candidate, engine_json=json.dumps(options, sort_keys=True))
+        elif needed:
             sealed = (
                 kept.credential_enc
                 if kept is not None and merged.credential is None
@@ -547,10 +646,12 @@ async def handle_rotate(input: LiveSourceRotateInput) -> LiveSourceRow:
     old = await _live_head(org, ns, name)
     a = _adapter(old.engine)
     candidate = replace(checklist.candidate_of(old), login=input.login or old.login)
+    if candidate.credential_mode == "obo":
+        raise ValidationError(_OBO_ROTATE)
     if not a.needs_secret(candidate):
         raise ValidationError("this source holds no credential")
     # The claim below refuses a head other than `old`, so this holds for the head too.
-    moved = _moved(candidate, old)
+    moved = _moved(a, candidate, old)
     ad_hoc_sql, ad_hoc_sql_by = _ad_hoc_switch(current_auth(), org, None, old, moved=moved)
     results, version, objects_json = await _checked(a, candidate, input.credential)
     async with registrations.writing(org, ns):
@@ -577,33 +678,54 @@ async def handle_rotate(input: LiveSourceRotateInput) -> LiveSourceRow:
     return await _answer(SourceRow.of(row))
 
 
-async def _rechecked(
-    a: EngineAdapter, head: SourceRow
-) -> tuple[list[CheckResult], str, str] | None:
+async def _rechecked(a: EngineAdapter, head: SourceRow) -> tuple[list[CheckResult], str, str] | str:
     """The engine's checklist on the stored registration within `CHECKLIST_S`: (results,
-    version, objects' description), or None when the run was cut. A stored credential
-    that cannot be opened fails the login with no connection."""
+    version, objects' description), or why it judged nothing: `_CUT` for a run cut at the
+    bound, `_BUSY` for a login refused at the login's connection limit with no connection
+    to borrow (`ConnectionsInUse`). A stored credential, or an `obo` source's key, that
+    cannot be opened fails the login with no connection."""
     c = checklist.candidate_of(head)
-    secret = ""
-    if a.needs_secret(c):
-        secret = unseal(CREDENTIAL_PURPOSE, head.credential_enc)
-        if not secret:
-            return [checks.result("login", False, detail=checks.CREDENTIAL_UNOPENED)], "", ""
+    needed = _needs_secret(a, c)
+    secret = unseal(CREDENTIAL_PURPOSE, head.credential_enc) if needed else ""
+    if (needed and not secret) or (
+        c.credential_mode == "obo" and _opened_key(head.credential_enc) is None
+    ):
+        return [checks.result("login", False, detail=checks.CREDENTIAL_UNOPENED)], "", ""
     try:
         async with asyncio.timeout(CHECKLIST_S):
             return await a.checklist(c, secret, principal=checklist.SERVICE_PRINCIPAL)
     except TimeoutError:
-        return None
+        return _CUT
+    except checklist.ConnectionsInUse:
+        return _BUSY
 
 
-def _timeout_text(row: SourceRow) -> str:
+def _not_judged(
+    why: str, row: SourceRow, *, pooled: bool = False
+) -> ValidationError | checklist.ConnectionsInUse:
+    """The refusal of a re-check that stored nothing, saying until when the last passing
+    check stands: one that judged nothing (`_rechecked`), or, `pooled`, one that ran on a
+    pooled connection with no passing login result stored to keep."""
     _, expires = registrations.serving_state(row, utc_now())
     stands = (
         f"the last passing check stands until {as_aware_utc(expires):%Y-%m-%d %H:%M} UTC."
         if expires is not None
         else "this live source has no passing check."
     )
-    return f"The checklist did not finish within {CHECKLIST_S:.0f} seconds; {stands}"
+    if why == _BUSY:
+        ran = (
+            "the checklist ran on a pooled connection, which proves no login, and no passing "
+            "login result is stored; nothing was stored"
+            if pooled
+            else "the checklist did not run"
+        )
+        return checklist.ConnectionsInUse(
+            f"The login's connection limit is in use, so {ran}; {stands} {checklist.ZERO_LIMIT}"
+        )
+    return ValidationError(
+        f"The checklist did not finish within {CHECKLIST_S:.0f} seconds; {stands}",
+        reason="check_timeout",
+    )
 
 
 async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, Any] | None:
@@ -612,7 +734,13 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
     registration is gone, or changed or went while it was checked, so nothing was written.
     A failed run keeps the stored `check_ok_at` and objects, so a refused registration's
     age is never restarted; a run cut at `CHECKLIST_S` writes only `checked_at`, which puts
-    the registration behind the others due, and refuses with `check_timeout`. With
+    the registration behind the others due, and refuses with `check_timeout`. A run whose
+    login the target refused at the login's connection limit, with no idle connection of
+    this process's pool to run on, writes nothing and refuses with `ConnectionsInUse`: a
+    busy role is no verdict on the registration, and the next pass tries again. A run on
+    an idle pooled connection judges no login (`checks.judged`): the login keeps its stored
+    result and the passing check its time, and with no passing login result stored the run
+    writes nothing and refuses as a busy one does. With
     `notify`, every run that reads refused tells the owners (`notices.notify_owner`): the
     inbox keeps one notice per registration and UTC day, and the audit row and the metric
     count the turn to refused once. Under `enforce` with the implicit listing on it refuses
@@ -632,6 +760,9 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
         return None
     a = _adapter(head.engine)
     ran = await _rechecked(a, head)
+    if ran == _BUSY:
+        metrics.record_live_check_failure(reason=_BUSY)
+        raise _not_judged(_BUSY, head)
     async with registrations.writing(org, ns, wait_s=registrations.WRITE_WAIT_S):
         current = await registrations.row(org, ns, name, fresh=True)
         if (
@@ -644,20 +775,29 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
             return None
         now = naive_utc_now_ms()
         actor = writer_actor(SYSTEM_ACTOR)
-        if ran is None:
+        if isinstance(ran, str):
             await registrations.write_next(current, started, checked_at=now, actor=actor)
-            metrics.record_live_check_failure(reason="timeout")
-            raise ValidationError(_timeout_text(current), reason="check_timeout")
-        results, version, objects_json = ran
-        golden = [r for r in checks.results_of(current.check_items) if r.code == "golden"]
-        results = checks.merge(golden, results)
+            metrics.record_live_check_failure(reason=ran)
+            raise _not_judged(ran, current)
+        found, version, objects_json = ran
+        results, unjudged = checks.judged(found)
+        kept = [
+            r
+            for r in checks.results_of(current.check_items, engine=current.engine)
+            if r.code == "golden" or (unjudged and r.code == "login")
+        ]
+        if unjudged and not any(r.code == "login" and r.ok for r in kept):
+            # No passing login is stored: a run that judged none would read ready without one.
+            metrics.record_live_check_failure(reason=_BUSY)
+            raise _not_judged(_BUSY, current, pooled=True)
+        results = checks.merge(kept, results)
         ok = all(r.ok for r in results)
         row = await registrations.write_next(
             current,
             started,
             actor=actor,
             checked_at=now,
-            check_ok_at=now if ok else current.check_ok_at,
+            check_ok_at=now if ok and not unjudged else current.check_ok_at,
             check_items=json.dumps(checks.items_of(results, login=current.login)),
             check_state=checks.registration_state(results, spec_ready=bool(current.active_spec)),
             objects_json=objects_json if ok else current.objects_json,
@@ -1181,7 +1321,9 @@ def _diff_output(
 def _golden_stands(row: SourceRow) -> bool:
     """Whether the golden check passed on the registration's target as it is: a move to
     another target drops it."""
-    return any(r.code == "golden" and r.ok for r in checks.results_of(row.check_items))
+    return any(
+        r.code == "golden" and r.ok for r in checks.results_of(row.check_items, engine=row.engine)
+    )
 
 
 async def handle_set_spec(input: LiveSourceSetSpecInput) -> LiveSourceSetSpecOutput:
@@ -1258,7 +1400,7 @@ async def handle_approve(input: LiveSourceApproveInput) -> LiveSourceRow:
     if isinstance(checked, list):
         raise _spec_refusal(checked)
     result = await check(
-        head,
+        registrations.engine_row(head),
         pending,
         deadline=time.monotonic() + APPROVE_CHECK_S,
         principal=principal_of(current_auth()),
@@ -1281,7 +1423,7 @@ async def handle_approve(input: LiveSourceApproveInput) -> LiveSourceRow:
         if cur.active_spec and cur.active_spec != input.digest:
             prior = await spec_store.rows(org, ns, name, cur.active_spec)
             rows += spec_store.retired_rows(prior, actor=actor, now=now)
-        results = checks.merge(checks.results_of(cur.check_items), [result])
+        results = checks.merge(checks.results_of(cur.check_items, engine=cur.engine), [result])
         # The golden check proves the operations, not the rest of the checklist: when
         # the checks last ran and last passed stay as they were.
         row = await registrations.write_next(
@@ -1291,7 +1433,9 @@ async def handle_approve(input: LiveSourceApproveInput) -> LiveSourceRow:
             active_spec=input.digest,
             pending_spec="",
             generation=cur.generation + 1,
-            check_items=json.dumps(checks.merge_items(cur.check_items, [result], login=cur.login)),
+            check_items=json.dumps(
+                checks.merge_items(cur.check_items, [result], login=cur.login, engine=cur.engine)
+            ),
             check_state=checks.registration_state(results, spec_ready=True),
         )
     approved = SourceRow.of(row)

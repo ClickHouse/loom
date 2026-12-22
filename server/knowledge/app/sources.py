@@ -40,7 +40,6 @@ from collections.abc import (
     Awaitable,
     Callable,
     Collection,
-    Container,
     Iterable,
     Iterator,
     Mapping,
@@ -51,6 +50,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.auth import authz, machines
 from server.auth.context import current_auth
+from server.auth.directory import ClassificationUnavailable
 from server.auth.personal_namespace import is_own_namespace
 from server.auth.sharing import is_collection
 from server.auth.single_user import acting_subject
@@ -79,6 +79,7 @@ from server.core.errors import (
 )
 from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal, unseal
+from server.identity.app import namespace_classification
 from server.identity.app.request_scope import request_narrowed
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
@@ -109,6 +110,8 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceRemoveInput,
     KnowledgeSourceRemoveOutput,
     KnowledgeSourceRepository,
+    KnowledgeSourceRevocation,
+    KnowledgeSourceRevoked,
     KnowledgeSourceRotateInput,
     KnowledgeSourceRotateOutput,
     KnowledgeSourceSync,
@@ -165,6 +168,7 @@ from server.knowledge.domain.assigned_source import (
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.kinds import github
 from server.knowledge.domain.kinds.slack import AUDIENCE_ATTESTATION
+from server.knowledge.domain.legal_holds import hold_label
 from server.knowledge.domain.mcp_identity import ResourceIdentity
 from server.knowledge.domain.mcp_worker_source import (
     HINTED_AT,
@@ -185,7 +189,7 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.sync_health import success_age_s
 from server.knowledge.domain.transcripts import parse_time
 from server.knowledge.store import catalog as catalog_store
-from server.knowledge.store import discussion_turns, pg_source_lock
+from server.knowledge.store import discussion_turns, pg_source_lock, revocation_queue
 from server.knowledge.store import document_removals as removals_store
 from server.knowledge.store import held_items as held_store
 from server.knowledge.store import source_controls as controls_store
@@ -439,27 +443,48 @@ def _without_drive_folders(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [i for i in items if not (i["type"] == "folder" and i.get("id") in drives)]
 
 
-def _named(items: list[dict[str, Any]]) -> int:
-    """How many things `items` (each once) name at least: a short id and an id may name
-    the same project."""
-    slugs = sum(1 for i in items if "slug_id" in i)
-    return max(len(items) - slugs, slugs)
-
-
 def _require_count(kind: str, items: list[dict[str, Any]], fields: list[str]) -> None:
     """BAD_CONFIG naming `fields` when `items` name more than a source of `kind` holds; a
-    lower bound before short ids are resolved (`_named`)."""
-    if _named(items) > domain.max_items(kind):
-        sent = " and ".join(fields)
-        raise BadConfigError(f"{sent}: at most {domain.max_items(kind)} items for a {kind} source")
+    lower bound before short ids are resolved (`domain.check_item_counts`)."""
+    domain.check_item_counts(kind, items, " and ".join(fields))
+
+
+# A tracker source's data sets are each team's, or the workspace's.
+_TRACKER_INCLUDE = (
+    "include: a tracker source's data sets are set per team: send the team again with them "
+    "(--item team:<key> --include <data sets>, or the item's include)"
+)
 
 
 def _include(include: list[str] | None, kind: str) -> list[str] | None:
     if include is None:
         return None
+    if kind == "linear":
+        raise BadConfigError(_TRACKER_INCLUDE, reason="include")
     if kind != "gdrive":
         raise BadConfigError("include: a gdrive source's option")
     return domain.parse_include(include)
+
+
+async def _require_customer_requests(
+    org: str, namespace: str, items: Sequence[Mapping[str, Any]]
+) -> None:
+    """A tracker item that names customer requests goes only to a restricted namespace;
+    a classification that cannot be read refuses."""
+    if not any(
+        i.get("type") in ("team", "workspace") and "customer_requests" in domain.item_data_sets(i)
+        for i in items
+    ):
+        return
+    try:
+        restricted = await namespace_classification.is_restricted(org, namespace)
+    except ClassificationUnavailable:
+        raise BackendUnavailableError("namespace classification unavailable; retry") from None
+    if not restricted:
+        raise BadConfigError(
+            "include customer_requests: only on a restricted namespace",
+            reason="namespace_not_restricted",
+        )
 
 
 def _registration(
@@ -484,8 +509,9 @@ def _registration(
         _items_of(kind, input.items or [], input.links or [], private=private)
     )
     if not items:
-        raise BadConfigError(f"{' and '.join(sent)}: 1 to {domain.max_items(kind)} items")
+        raise BadConfigError(f"{' and '.join(sent)}: {domain.item_bounds(kind)}")
     _require_count(kind, items, sent)
+    domain.check_tracker_items(items, credential_mode=input.credential_mode)
     return _stored_options(kind, items, include or list(domain.GDRIVE_DEFAULT_INCLUDE)), items
 
 
@@ -790,11 +816,11 @@ def _require_native(src: KnowledgeSource) -> None:
 
 
 @contextlib.contextmanager
-def _store_refusals(suffix: str = "", about: Container[str] | None = None) -> Iterator[None]:
-    """A probe's or a lookup's refusal, as the op answers it; one about an item (of
-    `about`, when given) ends with `suffix`, which carries its own separator. An upstream
-    that answered its API is turned off is refused SOURCE_UNREACHABLE with reason
-    `upstream_disabled`, never as a refused credential."""
+def _store_refusals(suffix: str = "", about: Mapping[str, str] | None = None) -> Iterator[None]:
+    """A probe's or a lookup's refusal, as the op answers it; one about an item ends with
+    `suffix`, or when `about` is given with what it names for that item, either carrying
+    its own separator. An upstream that answered its API is turned off is refused
+    SOURCE_UNREACHABLE with reason `upstream_disabled`, never as a refused credential."""
     with _vendor.watching():
         try:
             yield
@@ -807,11 +833,9 @@ def _store_refusals(suffix: str = "", about: Container[str] | None = None) -> It
         except source_probes.SourceUnreachable as e:
             if (off := _vendor.disabled()) is not None:
                 raise _disabled_refusal(off) from None
-            named = e.item_id and (about is None or e.item_id in about)
+            end = (suffix if about is None else about.get(e.item_id, "")) if e.item_id else ""
             message = f"the source could not be listed: {e}"
-            raise ValidationError(
-                message + (suffix if named else ""), code="SOURCE_UNREACHABLE", **e.detail
-            ) from None
+            raise ValidationError(message + end, code="SOURCE_UNREACHABLE", **e.detail) from None
 
 
 def _disabled_words(reason: str) -> str:
@@ -829,8 +853,11 @@ def _disabled_refusal(reason: str) -> ValidationError:
 
 
 def _answered_include(src: KnowledgeSource) -> list[str]:
-    """`include` as the ops answer it: [] for a kind without file kinds."""
-    return domain.include_in(src.config) if src.kind == "gdrive" else []
+    """`include` as the ops answer it: a folder source's file kinds, the data sets a
+    tracker source's team and workspace items read between them, [] for any other."""
+    if src.kind == "gdrive":
+        return domain.include_in(src.config)
+    return list(domain.data_sets(src))
 
 
 def _sync(src: KnowledgeSource, state: dict[str, str] | None) -> KnowledgeSourceSync:
@@ -1115,6 +1142,80 @@ async def _count_withheld(
         sync.copies_withheld = counts.get(source_id, 0)
 
 
+async def _fill_revocations(
+    org: str,
+    namespace: str,
+    found: Sequence[KnowledgeSource],
+    blocks: Sequence[KnowledgeSourceSync],
+    details: Sequence[bool],
+    viewer: _WorkerViewer,
+    op: str,
+) -> None:
+    """Set `revocation` on the sync block of each source a revocation purge was queued
+    for, in one read, to whom the rest of its sync block is shown (an assigned source's
+    to every reader of the namespace, any other's to a caller shown its `details`) and to
+    a namespace admin, whose audit log holds the purge's receipt: the counts and the
+    deferring holds to the admin, and the counts to anyone else only for a source whose
+    copies are not in a mirror, which only each copy's readers may count. Left null,
+    noted in `degraded`, when the queue cannot be read."""
+    try:
+        queued = await revocation_queue.of_sources(org, namespace, [s.source_id for s in found])
+    except Exception as e:  # noqa: BLE001 — an unread queue leaves the blocks out
+        degradations.partial(op, "revocations_unread", e)
+        return
+    for s, sync, shown in zip(found, blocks, details, strict=True):
+        if (item := queued.get(s.source_id)) is None:
+            continue
+        admin = await viewer.admin(s)
+        if not (admin or shown or domain.is_assigned(s)):
+            continue
+        counted = admin or s.access != domain.MIRRORED_ACCESS
+        sync.revocation = _revocation_shown(item, admin=admin, counted=counted)
+
+
+async def _unlisted_revocations(
+    org: str, namespace: str, found: Sequence[KnowledgeSource], viewer: _WorkerViewer
+) -> list[KnowledgeSourceRevoked]:
+    """The pending revocation purges of the namespace's sources `found` does not hold,
+    such as a connected source whose account stopped, by name: an assigned source's
+    (one found by its address prefix) to every reader of the namespace, as its sync block
+    is, any other's to a namespace admin, since a stopped source's details are shown to
+    no one. Counts and holds as `_fill_revocations` answers them, to the admin alone. []
+    noted in `degraded` when the queue cannot be read."""
+    try:
+        unlisted = await revocation_queue.pending_in(
+            org, namespace, listed=[s.source_id for s in found]
+        )
+    except Exception as e:  # noqa: BLE001 — an unread queue leaves the purges out
+        degradations.partial("knowledge.source.list", "revocations_unread", e)
+        return []
+    admin = bool(unlisted) and await viewer.admin_in(org, namespace)
+    return [
+        KnowledgeSourceRevoked(
+            name=item.name, revocation=_revocation_shown(item, admin=admin, counted=admin)
+        )
+        for item in unlisted
+        if admin or item.prefix
+    ]
+
+
+def _revocation_shown(
+    item: revocation_queue.Revocation, *, admin: bool, counted: bool
+) -> KnowledgeSourceRevocation:
+    """A revocation entry as list and inspect answer it: the counts when `counted`, the
+    deferring holds to a namespace `admin`."""
+    return KnowledgeSourceRevocation(
+        state=item.state,
+        learned_at=_iso(item.learned_at),
+        due_by=_iso(item.due_by),
+        done_at=_iso(item.done_at),
+        removed=item.removed if counted else 0,
+        purged=item.purged if counted else 0,
+        deferred=item.deferred if counted else 0,
+        hold_ids=[hold_label(h) for h in item.hold_ids] if admin else None,
+    )
+
+
 async def _fill_access_counts(
     org: str,
     namespace: str,
@@ -1246,7 +1347,10 @@ class _WorkerViewer:
         return self._roles[key]
 
     async def admin(self, src: KnowledgeSource) -> bool:
-        return await self._role(src.org, src.namespace, Role.ADMIN)
+        return await self.admin_in(src.org, src.namespace)
+
+    async def admin_in(self, org: str, namespace: str) -> bool:
+        return await self._role(org, namespace, Role.ADMIN)
 
     async def owner(self, src: KnowledgeSource) -> bool:
         if await self._caller.owner() != (src.org, src.owner_subject):
@@ -1436,7 +1540,7 @@ def _permission_evidence(plan: source_access.ReadPlan, src: KnowledgeSource) -> 
 async def handle_knowledge_source_list(
     input: KnowledgeSourceListInput,
 ) -> KnowledgeSourceListOutput:
-    from server.knowledge.app import slack_sources  # it imports this module
+    from server.knowledge.app import slack_sources, tracker_sources  # they import this module
 
     ch.set_query_tag("knowledge.source.list")
     found = await store.list_sources(input.org, input.namespace)
@@ -1463,21 +1567,24 @@ async def handle_knowledge_source_list(
         op="knowledge.source.list",
     )
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
+    shown_details: list[bool] = []  # per source, whether the caller is shown its details
     for s in found:
         owned, details = await _source_access(s, caller)
+        shown_details.append(details)
         if _rate_shown(s, details):
             rated.append(s)
         detail = sync_details[s.name]
         assigned, assignment = _assignment(s, detail)
         registration = await _worker_registration(s, viewer, states.get(s.name))
         excluded = _exclusions(s, lists.get(s.name))
-        slack = (
+        # A slack or tracker source answers the items its viewer is shown.
+        shown = (
             await slack_sources.listed(s, states.get(s.name), titles, views.get(s.name))
+            | await tracker_sources.listed(s, states.get(s.name))
             if details
             else {}
         )
-        # A slack source answers the items its viewer is shown.
-        items = slack.pop("items", s.items) if details else []
+        items = shown.pop("items", s.items) if details else []
         entries.append(
             KnowledgeSourceEntry(
                 name=s.name,
@@ -1510,7 +1617,7 @@ async def handle_knowledge_source_list(
                 card=cards.summaries.get(s.name),
                 contract=contracts.get(s.name),
                 **_participants(detail),
-                **slack,
+                **shown,
             )
         )
     rates = await _list_rates(input.org, rated, viewer)
@@ -1528,6 +1635,15 @@ async def handle_knowledge_source_list(
             entry.sync.health, entry.sync.lag_bound_s = h.state, h.lag_bound_s
             entry.sync.last_success_age_s = success_age_s(s, sync_details[s.name], h, now)
     await _count_withheld(input.org, input.namespace, found, entries)
+    await _fill_revocations(
+        input.org,
+        input.namespace,
+        found,
+        [e.sync for e in entries],
+        shown_details,
+        viewer,
+        "knowledge.source.list",
+    )
     await _fill_access_counts(
         input.org, input.namespace, found, entries, states, viewer, now, op="knowledge.source.list"
     )
@@ -1535,11 +1651,13 @@ async def handle_knowledge_source_list(
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
     await _fill_cascades(input.org, input.namespace, found, entries)
+    revoked = await _unlisted_revocations(input.org, input.namespace, found, viewer)
     accepts = await place_refusal(input.org, input.namespace) is None
     self_service = bool(settings.knowledge_source_self_service_enabled)
     return KnowledgeSourceListOutput(
         accepts_sources=accepts,
         sources=entries,
+        revoked_sources=revoked,
         copy_counts=_copy_counts(found, entries, now),
         enabled=bool(settings.knowledge_source_sync_enabled),
         self_service=self_service,
@@ -1697,7 +1815,7 @@ async def document_addresses_in(
 async def handle_knowledge_source_inspect(
     input: KnowledgeSourceInspectInput,
 ) -> KnowledgeSourceInspectOutput:
-    from server.knowledge.app import slack_sources  # it imports this module
+    from server.knowledge.app import slack_sources, tracker_sources  # they import this module
 
     plan = await source_access.prepare(input.org, [input.namespace])
     with private_work() if plan.marked else contextlib.nullcontext():
@@ -1719,15 +1837,16 @@ async def handle_knowledge_source_inspect(
         excluded = _exclusions(src, lists.get(src.name))
         read = details or domain.is_worker_source(src)  # whether `states` was read above
         views = await _governance(src.org, src.namespace, [src], states if read else None)
-        slack = (
+        # A slack or tracker source answers the items its viewer is shown.
+        shown = (
             await slack_sources.listed(
                 src, states.get(src.name), {}, views.get(src.name), whole=True
             )
+            | await tracker_sources.listed(src, states.get(src.name))
             if details
             else {}
         )
-        # A slack source answers the items its viewer is shown.
-        items = slack.pop("items", src.items) if details else []
+        items = shown.pop("items", src.items) if details else []
         cards = await catalog_admin.cards_of(
             [src], op="knowledge.source.inspect", admin=lambda: viewer.admin(src), items=True
         )
@@ -1773,12 +1892,21 @@ async def handle_knowledge_source_inspect(
             card=cards.summaries.get(src.name),
             contract=contracts.get(src.name),
             **_participants(detail),
-            **slack,
+            **shown,
         )
         if output.sync.copies_withheld is not None:
             output.sync.copies_withheld = await store.count_assigned_copies(
                 src.org, src.namespace, src.source_id
             )
+        await _fill_revocations(
+            src.org,
+            src.namespace,
+            [src],
+            [output.sync],
+            [details],
+            viewer,
+            "knowledge.source.inspect",
+        )
         await _fill_access_counts(
             src.org,
             src.namespace,
@@ -2135,17 +2263,19 @@ async def _add_shared(
     # A deployment that cannot store the credential says so before the probe.
     _require_sealable(input.credential)
     await _require_rules_checkable(kind, rules, input.credential)
-    # A project may be named by its short id (a link's, or an item's `slug_id`); the
-    # store's id is the UUID.
-    items = domain.unique_items(await _resolved(kind, items, input.credential))
-    _require_count(kind, items, sent)
+    items = await _resolved_new(input, kind, items, sent)
     if not input.dry_run:
         # The probe only turns a recursive folder into a drive, neither of which the
         # id-list form holds; a dry run stores nothing.
         # A Slack source's stored config is built after the probe: its window is the
         # one shape of it the gate reads.
         stored = {**config, "backfill_days": backfill} if kind == "slack" else config
-        await source_gates.require_fleet(source_gates.gate_of(kind, items, options, stored))
+        await source_gates.require_fleet(
+            max(
+                source_gates.gate_of(kind, items, options, stored),
+                source_gates.credential_gate(kind, input.credential),
+            )
+        )
         await _require_governance_fleet(controls, rules)
     card_sent = catalog_admin.card_fields_sent(input)
     card = (
@@ -2699,6 +2829,9 @@ async def _check_by_mode(
         )
     else:
         summary = f"{found.documents}{plus} documents listed"
+        if found.withheld:
+            teams = "team" if found.withheld == 1 else "teams"
+            summary += f"; {found.withheld} private {teams} withheld"
     return KnowledgeSourceCheckOutput(
         name=src.name,
         reachable=True,
@@ -2813,6 +2946,7 @@ async def _rotate(
     # A deployment that cannot store the credential says so before the probe.
     _require_sealable(input.credential)
     await _require_source_namespace(input.org, input.namespace)
+    await source_gates.require_fleet(source_gates.credential_gate(src.kind, input.credential))
     checked = source_probes.sample(src.items, src.kind)
     config = await probe_config(src)
     with _store_refusals():
@@ -3573,6 +3707,11 @@ def _require_mined(
     )
 
 
+# How an update removes a held project or team the tracker no longer resolves.
+_REMOVE_PROJECT = "; remove a source's own project by its id"
+_REMOVE_TEAM = "; remove a source's own team by the id knowledge.source.list shows"
+
+
 class _UpdatePlan(NamedTuple):
     """An update's change, checked and probed before the lease."""
 
@@ -3602,7 +3741,7 @@ async def _update_plan(
     added_fields = [f for f in ("add_items", "add_links") if getattr(input, f)]
     _require_count(src.kind, added, added_fields)
     # Each removed entry must match a held item, so this bounds the short-id lookup.
-    if _named(removed) > len(src.items):
+    if domain.named_count(removed) > len(src.items):
         fields = " and ".join(f for f in ("remove_items", "remove_links") if getattr(input, f))
         raise BadConfigError(f"{fields}: names more items than the source holds")
     include = _include(input.include, src.kind)
@@ -3621,12 +3760,12 @@ async def _update_plan(
         return None
     if credential is None:
         credential = _stored_credential(src)
-    removing = {i["slug_id"] for i in removed if "slug_id" in i}
-    # Short ids to UUIDs, the added and the removed in one lookup; a held project is
-    # removed by its id, as knowledge.source.list shows.
-    resolved = await _resolved(
-        src.kind, added + removed, credential, "; remove a source's own project by its id", removing
-    )
+    # Short ids and team keys to UUIDs, the added and the removed in one lookup; a held
+    # project or team the tracker no longer resolves is removed by its id, as
+    # knowledge.source.list shows.
+    removing = {i["slug_id"]: _REMOVE_PROJECT for i in removed if "slug_id" in i}
+    removing |= {i["key"]: _REMOVE_TEAM for i in removed if i["type"] == "team" and "key" in i}
+    resolved = await _resolved(src.kind, added + removed, credential, removing)
     n = len(added)
     added, removed = domain.unique_items(resolved[:n]), domain.unique_items(resolved[n:])
     _require_count(src.kind, added, added_fields)
@@ -3635,6 +3774,7 @@ async def _update_plan(
     pending, new = change.source, change.added
     if pending.items == src.items and include is None:
         return None  # every added item is held as it is, as a retried call sends them
+    await _require_customer_requests(src.org, src.namespace, new)
     await source_gates.require_fleet(
         source_gates.gate_of(pending.kind, pending.items, {}, pending.config)
     )
@@ -3669,17 +3809,29 @@ def _stored_credential(src: KnowledgeSource) -> str:
     return credential
 
 
+async def _resolved_new(
+    input: KnowledgeSourceAddInput, kind: str, items: list[dict[str, Any]], sent: list[str]
+) -> list[dict[str, Any]]:
+    """An add's items as the store names them, each once and within its kind's bounds: a
+    project may be named by its short id (a link's, or an item's `slug_id`), a team by its
+    key, and the store's id is the UUID. Customer requests need a restricted namespace."""
+    items = domain.unique_items(await _resolved(kind, items, input.credential))
+    _require_count(kind, items, sent)
+    await _require_customer_requests(input.org, input.namespace, items)
+    return items
+
+
 async def _resolved(
     kind: str,
     items: list[dict[str, Any]],
     credential: Credential,
-    suffix: str = "",
-    about: Container[str] | None = None,
+    about: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """`items` with each tracker project's short id resolved, in the same order and
-    number; the caller drops what then names the same project twice (`domain.unique_items`).
-    A short id the tracker does not know (one of `about`) ends its refusal with `suffix`."""
-    with _store_refusals(suffix, about):
+    """`items` with each tracker project's short id and each team's key resolved, in the
+    same order and number; the caller drops what then names the same project twice
+    (`domain.unique_items`). A short id or key the tracker does not know ends its refusal
+    with what `about` names for it."""
+    with _store_refusals(about=about or {}):
         return await source_probes.resolve(kind, items, credential)
 
 
@@ -3750,8 +3902,8 @@ def _updated(
     dropped = [i for i in src.items if i not in items]
     if not items:
         raise BadConfigError("that removes every item; knowledge.source.remove ends a source")
-    if len(items) > domain.max_items(src.kind):
-        raise BadConfigError(f"at most {domain.max_items(src.kind)} items for a {src.kind} source")
+    domain.check_item_counts(src.kind, items, "items")
+    domain.check_tracker_items(items, credential_mode=src.credential_mode)
     config = _stored_options(src.kind, items, include or domain.include_in(src.config))
     return _Change(dataclasses.replace(src, items=items, config=config), added_now, dropped)
 

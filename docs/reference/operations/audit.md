@@ -38,4 +38,41 @@ Query the audit log (tamper-evident per-row hashes).
 | `next_cursor` | `str \| None` | Pass back as `cursor` for the next, older page; None when this page is the last. |
 | `document_sha256s` | `list[str] \| None` | With `document`, or `document_source` with `document_day`: the sha256 of each address the rows were matched on, so a client tells which list of an exclusion row (`address_sha256s` or `released_sha256s`) names the document; null otherwise. |
 
+## `audit.reads`
+
+List the read receipts of the namespaces the caller administers, a page at a time.
+
+`POST /v1/audit.reads` · not served over MCP · role `viewer` · read · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str \| None` | `None` | The one namespace to read; unset, every namespace the caller administers in the org. |
+| `actor` | `list[str] \| None` | `None` | Only receipts whose reader is exactly one of these principals, at most 20; unset: every reader. |
+| `bot` | `str \| None` | `None` | Only the reads behind this bot, by its name. |
+| `person` | `str \| None` | `None` | Only receipts naming this person as the reader, the person read for or a member of the audience: a subject or an email address, matched under every spelling the directory ties to it. |
+| `source_id` | `str \| None` | `None` | Only the items of this source. |
+| `item` | `ItemFilter \| None` | `None` | Only the receipts of one item. |
+| `request_id` | `str \| None` | `None` | Only the receipts of one request. |
+| `since` | `datetime \| None` | `None` | The window's start, inclusive; unset: 24 hours before `until`. |
+| `until` | `datetime \| None` | `None` | The window's end, exclusive; unset: now. |
+| `limit` | `int` | `50` | At most this many receipts a page, newest first; 1 to 500. |
+| `cursor` | `str \| None` | `None` | The continuation an earlier page's `next` names; send it with that call's arguments. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `coverage` | `Coverage \| None` |  |
+| `applied` | `list[Applied]` | Request options served differently from how they were asked. |
+| `truncated` | `bool` |  |
+| `cut` | `Cut \| None` |  |
+| `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
+| `namespaces_unread_count` | `int \| None` | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike and never named. |
+| `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
+| `rows` | `list[ReceiptRow]` | The page of receipts, newest first (ties broken by `receipt_id`). |
+| `since` | `datetime` | The window read, as resolved: every later page reads the same one. |
+| `until` | `datetime` | The window's end, exclusive, as resolved. |
+| `private_read` | `bool` | Whether the page read the org's private receipts. |
+| `next` | `NextCall \| None` | The call that reads the next, older page; None on the last page. |
+
 <!-- prettier-ignore-end -->

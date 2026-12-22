@@ -470,51 +470,71 @@ async def vet_host(
     private_listed: bool = False,
     live_org: str = "",
 ) -> tuple[str, str]:
-    """(refusal, address): refusal is "" when the host is acceptable, else one
-    sentence saying why not; address is the validated one to connect to ("" when
-    refused, or when `allow_private` (a dev stack) uses the name as given).
-    `name_address=False` keeps the resolved address out of the refusal, for a
-    caller whose refusal reaches someone who should not learn it. The host is looked
-    up on the event loop (`_resolve_in_loop`), not in a thread: the names are a
-    caller's, and a lookup cut by the caller's deadline holds nothing after it. An
-    `allow_private` host is looked up by the system's resolver, /etc/hosts and
-    search domains included: the operator listed it. A `private_listed` host (an operator
+    """(refusal, address): `vet_host_addresses`'s refusal and the first of its addresses,
+    which the caller pins ("" when refused, or when `allow_private` uses the name as
+    given)."""
+    refusal, addresses = await vet_host_addresses(
+        host,
+        allow_private=allow_private,
+        name_address=name_address,
+        private_listed=private_listed,
+        live_org=live_org,
+    )
+    return refusal, addresses[0] if addresses else ""
+
+
+async def vet_host_addresses(
+    host: str,
+    *,
+    allow_private: bool = False,
+    name_address: bool = True,
+    private_listed: bool = False,
+    live_org: str = "",
+) -> tuple[str, tuple[str, ...]]:
+    """(refusal, addresses): refusal is "" when the host is acceptable, else one
+    sentence saying why not; addresses are every one the host resolves to, each
+    validated, in the resolver's order (none when refused, or when `allow_private` (a
+    dev stack) uses the name as given). `name_address=False` keeps the resolved address
+    out of the refusal, for a caller whose refusal reaches someone who should not learn
+    it. The host is looked up on the event loop (`_resolve_in_loop`), not in a thread:
+    the names are a caller's, and a lookup cut by the caller's deadline holds nothing
+    after it. An `allow_private` host is looked up by the system's resolver, /etc/hosts
+    and search domains included: the operator listed it. A `private_listed` host (an operator
     listed it too) is looked up on the event loop like a public one, and every address
     may also be loopback or of an RFC 1918 or unique local range, never link-local or an
     instance-metadata address, which its refusal says. Every host passes `egress_check`
     first, before any lookup: the private-host list is not the outbound host allowlist.
-    `live_org` is `egress_check`'s, for a live source's host. The first address is
-    returned, so the caller pins it."""
+    `live_org` is `egress_check`'s, for a live source's host."""
     h = (host or "").strip()
     if not h:
-        return "host is required", ""
+        return "host is required", ()
     refused = egress_check(h, live_org=live_org)
     if refused:
-        return refused, ""
+        return refused, ()
     try:
         if allow_private:
             addrs = await asyncio.to_thread(_resolve, h)
         else:
             addrs = await _resolve_in_loop(h)
     except Exception as e:  # noqa: BLE001 — a name that does not resolve
-        return f"{h} does not resolve ({type(e).__name__})", ""
+        return f"{h} does not resolve ({type(e).__name__})", ()
     if not addrs:
-        return f"{h} does not resolve", ""
+        return f"{h} does not resolve", ()
     if allow_private:
-        return "", ""
+        return "", ()
     for a in addrs:
         try:
             never = private_listed and _never(a)
             public = _is_public(a) or (private_listed and _is_listed_private(a))
         except ValueError:
             if name_address:
-                return f"{h} resolved to {a!r}, not an address", ""
-            return f"{h} did not resolve to an IP address", ""
+                return f"{h} resolved to {a!r}, not an address", ()
+            return f"{h} did not resolve to an IP address", ()
         if never:
-            return f"{h} resolves to a link-local or metadata address; Loom never reaches it", ""
+            return f"{h} resolves to a link-local or metadata address; Loom never reaches it", ()
         if not public:
             named = f" to {a}," if name_address else " to"
             return (
                 f"{h} resolves{named} a private or local address; loom reaches only public hosts"
-            ), ""
-    return "", addrs[0]
+            ), ()
+    return "", tuple(addrs)

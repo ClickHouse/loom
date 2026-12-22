@@ -1,5 +1,9 @@
 {
   "input": {
+    "audience": {
+      "type": "null | string",
+      "required": false
+    },
     "cursor": {
       "type": "null | string",
       "required": false
@@ -110,6 +114,10 @@
       "required": true
     },
     "applied[].setting": {
+      "type": "null | string",
+      "required": false
+    },
+    "audience": {
       "type": "null | string",
       "required": false
     },

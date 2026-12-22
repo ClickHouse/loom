@@ -146,10 +146,15 @@ class HTTPAgentModel:
         self.provider, self.model = provider, model
 
     async def _request(
-        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], max_tokens: int
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        max_tokens: int,
+        turn: Turn,
     ) -> tuple[str, dict[str, str], dict[str, Any], list[SearchResult]]:
-        """The request's URL, headers and body, and the search results its body sends, in
-        the order the provider counts them."""
+        """The request's URL, headers and body for `turn`, and the search results its body
+        sends, in the order the provider counts them. A turn with its tools off keeps the
+        tool list and asks for no tool call, on the routes that take a tool choice."""
         who = await customer.require()
         anthropic = self.provider == "anthropic"
         root = (
@@ -198,6 +203,8 @@ class HTTPAgentModel:
                     for t in tools
                 ],
             }
+            if turn.tools_off:
+                body["tool_choice"] = {"type": "none"}
         elif self.provider == "openai":
             # No temperature, reasoning effort or speculative capability negotiation: the
             # model's defaults. An incompatible endpoint refuses this route; no paid 400 is
@@ -219,6 +226,8 @@ class HTTPAgentModel:
                 "store": False,
                 "max_output_tokens": max_tokens,
             }
+            if turn.tools_off:
+                body["tool_choice"] = "none"
         else:
             # A local model server speaks Chat Completions (Ollama, vLLM, llama.cpp).
             body = {
@@ -238,7 +247,7 @@ class HTTPAgentModel:
         max_tokens: int,
         turn: Turn,
     ) -> AsyncGenerator[str]:
-        url, headers, body, results = await self._request(messages, tools, max_tokens)
+        url, headers, body, results = await self._request(messages, tools, max_tokens, turn)
         client = get_model_client()
         with recording(f"{self.provider}:assistant"), _local_server(self.provider, url):
             turn.sent = True

@@ -152,6 +152,7 @@ The Holds and erasures page, `loom holds show` and `would_run` count these recor
 | An assigned source's copies retired by the retirement queue                | `source_retired` or `copy_expired`, change `retirement_queue` | Cancelled: the queue retries the copy and deletes it once the hold is gone.           |
 | A source worker's report that a copy is gone, denied or absent             | `store_retired`                                               | Retired.                                                                              |
 | The privacy purge of a removed document, and its repair of a live head     | the removal's privacy cause                                   | Deleted for good once an evaluator for the cause is registered; until then it waits.  |
+| A revocation purge of a rolling source's copy                              | `credential_revoked`                                          | Deleted for good, unless the same registration read its upstream again since.         |
 | A complete listing's retirement of a mirrored source's copy, in the mirror | `store_retired`                                               | Retired, unless the store lists it again first.                                       |
 | A repository document whose file left the tree or the selection            | `store_retired` under `repo:<id>`, change `retirement_queue`  | Cancelled: the repository's next ingest pass retires the document.                    |
 
@@ -245,6 +246,8 @@ records that no active hold covers any more:
    | `slack`, `optout`             | remove while the source's opt-out reaction is set, or when the source is gone or no longer active; cancel once the reaction was cleared; keep when the source's controls cannot be read.                                                                                                                                                                         |
    | `slack`, `credential_revoked` | remove while the revoked-token clock that wrote the record still runs (it began no later than the record's `changed_at`), or when the source is gone or no longer active; cancel once that clock stopped, whether a newer one runs or none, since a newer one's purge hands the document again once it is due; keep when the source's sync state cannot be read. |
    | `slack`, `excluded_author`    | remove while the source's `exclude_authors` still names every entry that left the copy's messages out (the entries the record's `rule_id` holds, a member or bot id as its sha256), or when the source is gone or no longer active; cancel once the list drops one of them; keep when the source's controls cannot be read.                                      |
+   | `linear`, `channel_change`    | remove: the record was written when the document's team, or the team its issue moved into, is private or no longer seen by the key, or when its customer requests left a namespace that is no longer restricted; a later full listing writes the document again if the source may read it by then.                                                               |
+   | `*`, `credential_revoked`     | remove, unless the registration that wrote it read its upstream again after the record (a worker's turn ended without an error), which cancels; a newer row (a pause, a discovery switch) or a later registration of the same name removes it. A rolling source's revocation purge wrote it. The Slack evaluator answers for a Slack source.                     |
 
 2. A restorable remove retires only what the sync worker wrote: a head that carries the
    source's tag, was written by the sync and is older than the deferral. A head a person
@@ -276,6 +279,35 @@ change lets go whose cause has an evaluator; `still_held` counts, per other acti
 those it keeps; `decisions_*` count the decisions mined only from the first 1,000 of them.
 `preview_sha256` covers each group's count and a digest of its addresses, so a record
 added or swapped after the preview makes the confirm stale.
+
+## Revocation purges
+
+A legal hold outranks the purge of a rolling source whose credential was revoked
+([revocation of a rolling source](source-governance.md#revocation-of-a-rolling-source)): a
+held copy gets a `deferred` record of cause `credential_revoked` naming its holds, and the
+purge's receipt lists those holds. The `("*", "credential_revoked")` evaluator deletes the
+copy for good at the release, unless the registration that wrote it read its upstream
+again after the record: a turn of its worker ended without an error, with its access
+standing. A newer registry row is no such evidence, as a pause or a discovery switch
+writes one too, and a connected source is never active again. A record in a mirror is
+judged by the registry row of the namespace the mirror serves, as the mirror holds none,
+so the Slack evaluator still answers for a mirrored Slack source. Once the release has
+deleted a copy, the revocation leg's next pass deletes the read receipts filed for it while
+the hold kept it, as the purge did for the copies it reached, and a failed delete is run
+again by the pass after.
+
+Placing or updating a hold whose targets name a rolling source answers a warning for each
+such source, in `warnings` and in the dialog:
+
+> Hold H-7 covers rolling source 'notes'. Its copies stay past the terms bound, and a
+> credential revocation's purge waits until the hold is released.
+
+The named sources' modes are read together, one statement each for their cards and sync
+states. A failed read of the sources or of their modes answers no warning and is noted in
+`degraded`. A hold's `conflicts.revocation_purge` counts the deferred records of
+cause `credential_revoked` its targets cover, shown to the hold's namespace admins as the
+other conflicts are. A document target is counted at its own address, so a place or update
+dry run counts a deferral no active hold names yet.
 
 ## Why a hold refuses a table TTL
 
@@ -531,7 +563,12 @@ committed in Postgres and not yet published holds it (`held_documents_naming_bef
 the predicate of the count of named versions over the held addresses of the scope,
 bound, one statement per 64 KiB of addresses). ClickHouse's side of the rewrite leaves
 out every held document of the scope, so a held document both stores name the user on
-keeps the name in both. At every other held address the statement takes the head
+keeps the name in both.
+In `loom erasure-re-verify --completed-since` with `--resume` the two sides run beside
+one read of the held scope, made before the first of them, which `held_by_address` and
+`beside_holds` take from their caller, and the count of what is left runs under that
+read's filter by address.
+At every other held address the statement takes the head
 as it takes a document outside the holds: an address the erasure erased with no hold on
 it, one whose row reads `done`, and one no run of the erasure recorded a row for, a held
 head the record after a ClickHouse restore left out among them. The two document steps
