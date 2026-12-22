@@ -15,7 +15,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
 )
-from server.knowledge.app import slack_sources, source_controls
+from server.knowledge.app import source_controls
 from server.knowledge.app import sources as app
 from tests.unit.test_knowledge_source_slack import _stored, _World
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
@@ -31,7 +31,7 @@ def _viewer(monkeypatch: pytest.MonkeyPatch, *, platform: bool, admin: bool) -> 
     async def _admin(org: str, namespace: str) -> bool:
         return admin
 
-    monkeypatch.setattr(slack_sources.authz, "is_platform_admin", lambda auth: platform)
+    monkeypatch.setattr(source_controls.authz, "is_platform_admin", lambda auth: platform)
     monkeypatch.setattr(source_controls, "is_admin", _admin)
 
 

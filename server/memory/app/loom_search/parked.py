@@ -739,7 +739,7 @@ def live_next(call: Mapping[str, Any], handle: str, rows: int) -> NextCall:
     search whose arguments as sent are `call`: all of them, in its org and within its
     `reply_chars` when it sent one. It pages objects, the default, whatever the search's
     `format`: each build of a rolling upgrade fences a page of objects by its rows' class
-    (rolling upgrades, rule 657). The parker and the transport's placeholder
+    (rolling upgrades, rule 660). The parker and the transport's placeholder
     (`reply_budget`) both build it here."""
     arguments: dict[str, Any] = {"handle": handle, "offset": 0, "limit": rows}
     if org := call.get("org"):

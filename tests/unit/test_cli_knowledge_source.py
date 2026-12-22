@@ -36,6 +36,8 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
 
 def _args(**kw: Any) -> SimpleNamespace:
     base = {"name": "decks", "kind": "gdrive", "credential_file": "", "dry_run": False}
+    base |= {"app_key_file": None, "app_id": None, "installation_id": None}
+    base |= {"private_repositories_attested": None}
     base |= {"item_json": [], "link": [], "include": [], "remove_item_json": [], "remove_link": []}
     base |= {"no_mining": False, "mining": None, "paused": None, "read_again": []}
     base |= {"backfill_days": None, "confirm_channel": [], "notice_sha256": None}
@@ -1872,7 +1874,9 @@ def test_the_kind_help_names_every_kind() -> None:
     cli.register_knowledge_source_cli(parser.add_subparsers())
     add = parser._subparsers._group_actions[0].choices["source"]  # type: ignore[union-attr]
     text = add._subparsers._group_actions[0].choices["add"].format_help()  # type: ignore[union-attr]
-    assert "gdrive, linear, notion, recording or slack" in " ".join(text.split())
+    text = " ".join(text.split())
+    assert "The source kind: gdrive, github, linear, notion, recording or slack" in text
+    assert "--app-key-file" in text and '{"app_id", "installation_id", "private_key"}' in text
 
 
 # Fails when the item flags' help does not say where an item's KEY is read.
@@ -2490,7 +2494,8 @@ def test_a_kind_option_is_typed_as_loom_call_types_the_field(
         (
             "later_option=1",
             "later_option: not a kind option; known: audience_attested, author_tags, "
-            "include_comments, private_channels, rolling_days, rolling_rederive",
+            "include_comments, private_channels, private_repositories_attested, rolling_days, "
+            "rolling_rederive",
         ),
         ("rolling_rederive=no", "rolling_rederive: expected true or false, got 'no'"),
         ("rolling_days=ten", "rolling_days: expected a whole number, got 'ten'"),
@@ -2571,6 +2576,29 @@ def test_an_item_is_given_as_type_and_value(tmp_path: Path, calls: list[Any]) ->
     body = calls[-1][1]
     assert body["add_items"] == [{"type": "file", "id": "f1"}]
     assert body["remove_items"] == [{"type": "folder", "id": "1AbC"}]
+
+
+def test_a_team_is_given_by_key_or_id_and_its_data_sets_go_into_the_item(
+    tmp_path: Path, calls: list[Any]
+) -> None:
+    key = tmp_path / "key"
+    key.write_text("k", encoding="utf-8")
+    team_id = "0b6f1a52-3c1e-4a57-9d1b-5f2a9e7c4d10"
+    add = ["add", "--namespace", "docs", "--name", "tracker", "--kind", "linear"]
+    add += ["--credential-file", str(key), "--item", "team:ENG", "--item", f"team:{team_id}"]
+    assert _run([*add, "--include", "issues,projects", "--include", "documents"]) == 0
+    body = calls[-1][1]
+    sets = ["issues", "projects", "documents"]
+    assert body["items"] == [
+        {"type": "team", "key": "ENG", "include": sets},
+        {"type": "team", "id": team_id, "include": sets},
+    ]
+    assert "include" not in body
+    update = ["update", "--namespace", "docs", "--name", "tracker", "--item", "workspace"]
+    assert _run([*update, "--include", "issues"]) == 0
+    body = calls[-1][1]
+    assert body["add_items"] == [{"type": "workspace", "include": ["issues"]}]
+    assert "include" not in body
 
 
 @pytest.mark.parametrize(
@@ -3006,3 +3034,112 @@ def test_a_recording_update_sends_the_statement_inside_its_config(
     assert cli._cmd_update(_command([*UPDATE_CALLS, "--participants-notified"])) == 2
     assert len(sent) == 1
     assert "--participants-notified goes with --config" in capsys.readouterr().err
+
+
+# ---- a github source's App credential and attestation --------------------------------------
+
+_GITHUB_ADD = ["knowledge", "source", "add", "--namespace", "eng", "--org", "acme"]
+_GITHUB_ADD += ["--name", "issues", "--kind", "github", "--item", "repository:acme/api"]
+_ROTATE = ["knowledge", "source", "rotate", "--namespace", "eng", "--org", "acme"]
+_ROTATE += ["--name", "issues"]
+_UPDATE = ["knowledge", "source", "update", "--namespace", "eng", "--org", "acme"]
+_UPDATE += ["--name", "issues"]
+
+
+def _app_key(tmp_path: Path) -> Path:
+    key = tmp_path / "app.pem"
+    key.write_text("example-app-key\nline two\n", "utf-8")
+    return key
+
+
+def test_the_app_flags_make_the_credential_on_add_and_on_rotate(
+    tmp_path: Path, calls: list[Any]
+) -> None:
+    key = _app_key(tmp_path)
+    app = ["--app-id", "Iv23liAbc", "--installation-id", "7", "--app-key-file", str(key)]
+    assert cli._cmd_add(_command([*_GITHUB_ADD, *app])) == 0
+    assert cli._cmd_rotate(_command([*_ROTATE, *app])) == 0
+    want = {
+        "app_id": "Iv23liAbc",
+        "installation_id": 7,
+        "private_key": "example-app-key\nline two",
+    }
+    [(op_add, added), (op_rotate, rotated)] = calls
+    assert (op_add, op_rotate) == ("knowledge.source.add", "knowledge.source.rotate")
+    assert json.loads(added["credential"]) == json.loads(rotated["credential"]) == want
+    assert added["items"] == [{"type": "repository", "id": "acme/api"}]
+
+
+@pytest.mark.parametrize("command", [_GITHUB_ADD, _ROTATE])
+def test_a_credential_file_or_an_app_key_file_and_never_both(
+    command: list[str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = str(_app_key(tmp_path))
+    for extra in ([], ["--credential-file", key, "--app-key-file", key]):
+        with pytest.raises(SystemExit) as e:
+            _command([*command, *extra])
+        assert e.value.code == 2
+        assert "--credential-file" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("flags", "said"),
+    [
+        (["--credential-file", "KEY", "--app-id", "1"], "go with --app-key-file"),
+        (["--credential-file", "KEY", "--installation-id", "7"], "go with --app-key-file"),
+        (["--app-key-file", "KEY"], "give --app-id and --installation-id"),
+        (["--app-key-file", "KEY", "--app-id", "1"], "give --app-id and --installation-id"),
+    ],
+)
+def test_the_app_flags_go_only_together(
+    flags: list[str],
+    said: str,
+    tmp_path: Path,
+    calls: list[Any],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    key = str(_app_key(tmp_path))
+    flags = [key if f == "KEY" else f for f in flags]
+    assert cli._cmd_add(_command([*_GITHUB_ADD, *flags])) == 2
+    assert cli._cmd_rotate(_command([*_ROTATE, *flags])) == 2
+    assert said in capsys.readouterr().err and calls == []
+
+
+def test_an_installation_id_that_is_not_a_number_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    app = ["--app-id", "1", "--installation-id", "seven", "--app-key-file", str(_app_key(tmp_path))]
+    with pytest.raises(SystemExit) as e:
+        _command([*_GITHUB_ADD, *app])
+    assert e.value.code == 2 and "--installation-id" in capsys.readouterr().err
+
+
+def test_the_add_command_printed_again_keeps_the_app_flags(tmp_path: Path) -> None:
+    key = str(_app_key(tmp_path))
+    app = ["--app-id", "Iv23liAbc", "--installation-id", "7", "--app-key-file", key]
+    args = _command([*_GITHUB_ADD, *app, "--private-repositories-attested"])
+    flags, _ = cli._replayed_flags(args, {})
+    again = _command(["knowledge", "source", "add", "--namespace", "eng", *flags])
+    assert (again.app_id, again.installation_id, again.app_key_file) == ("Iv23liAbc", 7, key)
+    assert again.credential_file is None and again.private_repositories_attested is True
+
+
+def test_the_github_attestation_is_sent_as_a_kind_option(tmp_path: Path, calls: list[Any]) -> None:
+    key = str(_app_key(tmp_path))
+    app = ["--app-id", "1", "--installation-id", "7", "--app-key-file", key]
+    assert cli._cmd_add(_command([*_GITHUB_ADD, *app, "--private-repositories-attested"])) == 0
+    assert cli._cmd_update(_command([*_UPDATE, "--private-repositories-attested"])) == 0
+    [(_, added), (_, updated)] = calls
+    assert added["kind_options"] == {"private_repositories_attested": True}
+    assert updated["kind_options"] == {"private_repositories_attested": True}
+    calls.clear()
+    assert cli._cmd_update(_command([*_UPDATE, "--item", "repository:acme/web"])) == 0
+    assert "kind_options" not in calls[0][1]
+
+
+def test_an_update_adds_and_removes_a_repository_by_its_name(calls: list[Any]) -> None:
+    assert cli._cmd_update(_command([*_UPDATE, "--item", "repository:acme/web"])) == 0
+    assert cli._cmd_update(_command([*_UPDATE, "--remove-item", "repository:acme/web"])) == 0
+    [(_, added), (_, removed)] = calls
+    assert added["add_items"] == [{"type": "repository", "id": "acme/web"}]
+    assert removed["remove_items"] == [{"type": "repository", "id": "acme/web"}]

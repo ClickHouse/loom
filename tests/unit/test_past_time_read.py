@@ -2117,7 +2117,6 @@ def test_a_cursor_does_not_outlive_the_root_it_was_sealed_under(
         past_time_list._cursor_scope(issued_for), read_at, past_time_list._sealed(KEY)
     )
     assert past_time_list.asked(_list_input(as_of=world, cursor=cursor)) is not None
-    monkeypatch.setattr(settings, "jwt_secret_previous", "the-root-the-cursor-was-sealed-under")
     monkeypatch.setattr(settings, "jwt_secret", "the-root-configured-now")
     with pytest.raises(ValidationError, match="cursor is not one this op issued"):
         past_time_list.asked(_list_input(as_of=world, cursor=cursor))

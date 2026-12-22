@@ -541,15 +541,15 @@ async def test_clickhouse_only_fence_reads_clickhouse_and_sends_no_postgres(
 async def test_the_reseal_rewrites_the_postgres_envelope_and_the_recipe_views_alone(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "jwt_secret", "old-root-secret-long-enough-to-seal-with")
+    monkeypatch.setattr(settings, "sealing_secret", "old-root-secret-long-enough-to-seal-with")
     envelope = seal("model-provider-configuration", '{"setup": 1}')
     views = seal("provider-rebuild-views", "[]")
     progress = json.dumps(
         {"phase": "rebuild", "recipe": {"fingerprint": "f", "views": views}, "cursor": 3},
         sort_keys=True,
     )
-    monkeypatch.setattr(settings, "jwt_secret_previous", settings.jwt_secret)
-    monkeypatch.setattr(settings, "jwt_secret", "new-root-secret-long-enough-to-seal-with")
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "new-root-secret-long-enough-to-seal-with")
     config_id = uuid4()
     written: list[tuple[str, list[tuple[str, ...]]]] = []
 
@@ -577,7 +577,7 @@ async def test_the_reseal_rewrites_the_postgres_envelope_and_the_recipe_views_al
     new_views = json.loads(change[1])["recipe"]["views"]
     # Every other byte of the progress stays as it was.
     assert change[1] == progress.replace(views, new_views) and change[2] == progress
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     assert unseal("model-provider-configuration", new_envelope) == '{"setup": 1}'
     assert unseal("provider-rebuild-views", new_views) == "[]"
 
@@ -606,11 +606,7 @@ async def test_the_reseal_reads_no_clickhouse_configuration_under_postgres(
     async def skip(table: str, *args: Any, **kwargs: Any) -> tuple[int, list[str]] | None:
         return None
 
-    async def no_root(kid: str) -> str:
-        return ""
-
     monkeypatch.setattr(secrets, "_reseal_registry", skip)
-    monkeypatch.setattr("server.auth.pg_keyring.root_record", no_root)
     # The repository registry's head and the audit keys were copied, as a boot leaves them.
     monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP, audit_keys.STEP})
     monkeypatch.setattr(secrets, "_LEASED", {})
@@ -648,12 +644,8 @@ def test_the_reseal_and_its_check_refuse_before_the_copy_with_the_publish_advice
     import argparse
     import asyncio
 
-    async def no_wait(seconds: float) -> None:
-        raise AssertionError("waited before refusing")
-
     steps |= {keyring.STEP, oauth_store.STEP}
-    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
-    monkeypatch.setattr(secrets.asyncio, "sleep", no_wait)
+    monkeypatch.setattr(settings, "sealing_secret_previous", "old-root-secret")
     ch = _Refusing()
     monkeypatch.setattr(secrets, "run_connected", lambda go, **_: asyncio.run(go(ch)))
     assert (
@@ -681,14 +673,14 @@ def test_a_clickhouse_only_reseal_reads_no_copy_step(monkeypatch: pytest.MonkeyP
         raise AssertionError("a Postgres statement under ClickHouse-only")
 
     async def nothing(*args: Any, **kwargs: Any) -> Any:
-        return {}, {}, {}, True
+        return {}, {}, {}
 
     async def none_in_flight(ch: Any) -> tuple[int, int]:
         return 0, 0
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(mode_steps, "open_steps", refused)
-    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "old-root-secret")
     monkeypatch.setattr(secrets, "reseal_all", nothing)
     monkeypatch.setattr(secrets, "in_flight", none_in_flight)
     monkeypatch.setattr(secrets, "run_connected", lambda go, **_: asyncio.run(go(object())))

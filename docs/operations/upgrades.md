@@ -734,44 +734,64 @@ Under the Postgres memory authority, run the same two statements in Postgres, wi
 
 ## The sealing root
 
-From this release stored credentials, signing keys and the audit key are sealed under a
-sealing root, `LOOM_SEALING_SECRET` (or a key manager's `LOOM_SEALING_KMS_KEY`), apart
-from the signing root `LOOM_JWT_SECRET`, once every replica runs this release
-([the sealing root](../architecture/security.md#the-sealing-root)). Until then, and with no
-sealing root set, every value stays under `LOOM_JWT_SECRET`, which every build opens. The
-next release opens stored values only under the sealing root and does not start with auth
-on and no sealing root, so before it:
+From this release stored credentials, signing keys and the audit key open only under the
+sealing root, `LOOM_SEALING_SECRET` (or a key manager's `LOOM_SEALING_KMS_KEY`), or under
+`LOOM_SEALING_SECRET_PREVIOUS` while it replaces one, never under the signing root
+`LOOM_JWT_SECRET` ([the sealing root](../architecture/security.md#the-sealing-root)). A
+server with auth on does not start without a sealing root. `LOOM_JWT_SECRET_PREVIOUS` and
+the chart's `secrets.jwtSecretPrevious` are removed: the signing root seals no stored
+value, so replacing it reseals nothing.
 
-1. Set the sealing root. The installer appends one to a kept `.env` that has none; on Helm
-   set `secrets.sealingSecret` ([Kubernetes](./kubernetes.md)). Set it together with the
-   upgrade to this release, in one roll: the fleet gate keeps every replica sealing under
-   `LOOM_JWT_SECRET` until the last earlier replica stops. On a deployment already at this
-   release, roll it first as `LOOM_SEALING_SECRET_PREVIOUS` alone, which opens and never
-   seals, then move it to `LOOM_SEALING_SECRET` in a second roll, so no replica seals
-   under a root another replica does not hold. Replace `LOOM_JWT_SECRET` in a separate
-   upgrade: while a sealing root is set and a replica of the earlier build still runs,
-   `loom secrets reseal --dry-run`, the check a signing-root publish runs first, exits 2.
-2. Once every replica runs this release, run `loom secrets reseal --to-sealing-root`. It
-   moves every stored value another root opens to the sealing root, keeping its creation
-   time, and needs no previous root. It exits 2 while a replica still runs an earlier
-   build or the key manager has not answered: run it again. It exits 3 while a model
-   change is pending: let it finish and run it again. The chart's `post-upgrade` Job runs
-   it on its own, and so does the installer once it has started the stack; with
-   `LOOM_SKIP_START=1` the installer prints the commands to run after `up`.
+Loom 1.5.0 introduced the sealing root and still opens values under `LOOM_JWT_SECRET`, so
+upgrade through it. On 1.5.0, before upgrading to this release:
+
+1. Set the sealing root. The 1.5.0 installer appends one to a kept `.env` that has none; on
+   Helm set `secrets.sealingSecret` ([Kubernetes](./kubernetes.md)). Set it together with
+   the upgrade to 1.5.0, in one roll. On a deployment already at 1.5.0, roll it first as
+   `LOOM_SEALING_SECRET_PREVIOUS` alone, which opens and never seals, then move it to
+   `LOOM_SEALING_SECRET` in a second roll, so no replica seals under a root another replica
+   does not hold. Replace `LOOM_JWT_SECRET` in a separate upgrade: while a sealing root is
+   set and a replica of an earlier build still runs, the `loom secrets reseal --dry-run` a
+   signing-root publish runs first exits 2.
+2. Once every replica runs 1.5.0, run `loom secrets reseal --to-sealing-root`. It moves
+   every stored value another root opens to the sealing root, keeping its creation time.
+   It exits 2 while a replica still runs an earlier build or the key manager has not
+   answered, and 3 while a model change is pending: run it again. The chart's
+   `post-upgrade` Job runs it on its own, and so does the 1.5.0 installer once it has
+   started the stack; with `LOOM_SKIP_START=1` that installer prints the commands to run
+   after `up`.
 3. Sync every tracker feed repository, as [the rotation
    steps](./deployment.md#identity-and-authentication) give: the reseal does not reach a
    feed's token.
 4. `loom secrets reseal --check-open` exits 0 once every stored value opens under the
-   sealing root. The next release's installer and chart run the same check before they
-   upgrade, and refuse while it fails. Under the Postgres authority it also names the SSO
-   sessions signed in before the reseal: their identity-provider token stays under
-   `LOOM_JWT_SECRET`, unresealed, until it lapses within 30 days.
+   sealing root. Under the Postgres authority it also names the SSO sessions' refresh
+   grants issued before the reseal: their identity-provider token stays under
+   `LOOM_JWT_SECRET`, unresealed, until the grant lapses, 30 days after it was issued.
 
-To roll back below this release, first move every value back under `LOOM_JWT_SECRET`: on
-this release's build, set `LOOM_SEALING_SECRET_PREVIOUS` to the sealing root, unset
-`LOOM_SEALING_SECRET`, roll the replicas, then run `loom secrets reseal`, whose target is
-`LOOM_JWT_SECRET` again. From the next release, first roll back to this release with the
-sealing root still set, then follow these steps.
+This release's installer runs that check on the installed 1.5.0 before it changes a file,
+and refuses the upgrade while it fails, with `.env`, `compose.yaml` and `VERSION` as they
+were. It refuses too while `.env` names no sealing root, asking for the deployment's
+`LOOM_SEALING_SECRET` (or `LOOM_SEALING_KMS_KEY`) back in `.env`. Below 1.5.0 it installs
+neither 1.5.0 nor a later release, since it does not set the root or reseal: it names
+1.5.0's own installer, which does both,
+`https://github.com/ClickHouse/loom/releases/download/v1.5.0/install.sh`. The chart runs
+the check with this release's build in a `pre-upgrade` Job ahead of every other hook Job,
+and the upgrade fails while it does; Argo CD skips that Job, so there step 4 is the only
+check ([Kubernetes](./kubernetes.md)). Under the Postgres authority that can take up to 30
+days after the reseal, while the grants step 4 names lapse.
+
+Once every replica runs this release, run `loom secrets reseal --check-open` on it again.
+During the roll, a 1.5.0 replica whose read of the fleet fails, or finds no live replica,
+seals what it saves under `LOOM_JWT_SECRET` until its next keyring refresh, and this
+release opens none of it. The check names each such value: enter it again. Under the
+Postgres authority a session's refresh grant it names is not entered again: that session
+signs in again at its next refresh.
+
+A rollback to 1.5.0 needs no step: it opens values under the sealing root. Below 1.5.0,
+first roll back to 1.5.0 with the sealing root still set, then, on its build, set
+`LOOM_SEALING_SECRET_PREVIOUS` to the sealing root, unset `LOOM_SEALING_SECRET`, roll the
+replicas and run `loom secrets reseal`, which moves every value back under
+`LOOM_JWT_SECRET`.
 
 ## The speaker erasure request
 

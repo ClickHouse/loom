@@ -133,6 +133,11 @@ _TEXT = {
         "Not registered: {name} matches the same words as {kind_word} {other}; edit {other} "
         "instead, or retire it first: in Structure, or with `{set}` or `{retire}`."
     ),
+    "name_unreadable": (
+        "Not registered: {name} matches the same words as {held} of relation {other}, whose "
+        "stored relation fields this server cannot read; register another name, or change "
+        "{other} once every server runs a build that reads them."
+    ),
     "relation_unreadable": (
         "Not registered: the stored relation fields of {name} are in a form this server "
         "cannot read; send all seven relation fields to replace them."
@@ -428,21 +433,28 @@ def _check_names(
         return
     names: dict[str, Mapping[str, Any]] = {}
     aliases: dict[str, tuple[str, Mapping[str, Any]]] = {}
-    # The words of other terms that fold to each key, an alias that folds as its term's name
-    # counted with the name: retiring a term frees both, and removing an alias frees at most
-    # that one (`_frees`).
+    # How many other terms hold a word that folds to each key, a term counted once however
+    # many of its words fold to it: retiring that term frees them all, and `_frees` says
+    # whether removing one alias does.
     holders: Counter[str] = Counter()
+    # The (alias or None, row) of the first relation this build cannot read that holds each
+    # key, in the shape of `held`.
+    unreadable_holders: dict[str, tuple[str | None, Mapping[str, Any]]] = {}
     for r in rows:
         if r["status"] != "accepted" or (r["kind"], r["name"]) == (input.kind, input.name):
             continue
         name = key_text(r["name"])
         names.setdefault(name, r)
-        holders[name] += 1
+        # Each key `r` holds, with the alias that holds it (None for the name).
+        row_keys: dict[str, str | None] = {name: None}
         for alias in _row_aliases(r):
             folded = key_text(alias)
             aliases.setdefault(folded, (alias, r))
-            if folded != name:
-                holders[folded] += 1
+            row_keys.setdefault(folded, alias)
+        holders.update(row_keys.keys())
+        if _unreadable(r):
+            for k, holding in row_keys.items():
+                unreadable_holders.setdefault(k, (holding, r))
     # The term holding each word, by its name (None, row) before its alias (alias, row).
     held: dict[str, tuple[str | None, Mapping[str, Any]]] = {
         **aliases,
@@ -472,23 +484,30 @@ def _check_names(
     if not named:
         return
     key = key_text(input.name)
-    hit = held.get(key)
+    # Retiring a readable holder leaves the word held by a relation this build cannot read,
+    # so that relation is named first.
+    hit = unreadable_holders.get(key) or held.get(key)
     if hit is None:
         return
     theirs, other = hit
-    commands = _commands(other, input.namespace)
-    if theirs is None:
+    if key in unreadable_holders:
+        text = _TEXT["name_unreadable"].format(name=input.name, **_held_words(theirs, other))
+    elif theirs is None:
+        commands = _commands(other, input.namespace)
         text = _TEXT["name_taken"].format(name=input.name, **commands, **_other(other))
-        raise ValidationError(text, reason="name_taken", field="name", **_who(other))
-    # With another word folding as the name, removing the alias does not free it; retiring
-    # the term frees every word it holds.
-    template = "alias_taken_name"
-    if holders[key] > 1 or not _frees(theirs, other, input.name, own, rows):
-        template = "alias_taken_name_retire"
-    text = _TEXT[template].format(
-        name=input.name, alias=shlex.quote(theirs), **commands, **_other(other)
-    )
-    raise ValidationError(text, reason="alias_taken", field="name", **_who(other))
+    else:
+        # Name the removal only when `other` alone holds the word and `_frees` says it frees
+        # it; else `other`'s retire, which frees all its words. If another term holds the
+        # word too, the refusal after this fix names it.
+        template = "alias_taken_name"
+        if holders[key] > 1 or not _frees(theirs, other, input.name, own, rows):
+            template = "alias_taken_name_retire"
+        commands = _commands(other, input.namespace)
+        text = _TEXT[template].format(
+            name=input.name, alias=shlex.quote(theirs), **commands, **_other(other)
+        )
+    reason = "name_taken" if theirs is None else "alias_taken"
+    raise ValidationError(text, reason=reason, field="name", **_who(other))
 
 
 def _unsent_alias(
@@ -504,23 +523,24 @@ def _unsent_alias(
     """The key of the refusal text for `alias` and the words that text adds. `alias` is one
     of `own`, the aliases the term serves after the write; the write did not send it, and
     another term holds it. `relation` is the relation verb the write stores, None for
-    another kind. `held`, `holders` and `rows` come from `_check_names`: for each folded
-    word other terms hold, its holder, and how many of their words fold to it, counted as
-    `_check_names` says, then the namespace's rows. The first fix changes no other term:
-    the same write sending `rest`, the aliases of `own` no other term holds, with another
-    relation field or alias set when that write would follow the seed and serve an alias
-    another term holds (`_still_held`). The second has the holder give `alias` up: by
-    removing it where that frees the term (`_frees`), by retiring otherwise. It is named
-    only when no other alias of `own` is held and `holders` counts one word for `alias`, so
-    that one command frees every alias of `own` other terms hold."""
+    another kind. `held` maps each folded word another term holds to its holder; `holders`
+    maps the same words to how many other terms hold one that folds to it (`_check_names`);
+    `rows` is the namespace's snapshot. The first fix changes no other term: the same
+    write sending `rest`, the aliases of `own` no other term holds, with another relation
+    field or alias set when that write would follow the seed and serve an alias another
+    term holds (`_still_held`). The second has the holder give `alias` up: by removing it
+    where that frees the term (`_frees`), by retiring otherwise. It is named only when no
+    other alias of `own` is held and `holders` counts one term for `alias`, so that one
+    command frees every alias of `own` other terms hold. It is never named for a relation
+    this build cannot read (`_unreadable`), whose `set` and `retire` this server refuses."""
     key = key_text(alias)
     # `rest` leaves out every alias another term holds, so the same write sending it is not
     # refused for the next one.
     rest = [a for a in own if key_text(a) not in held]
-    others = [a for a in own if a not in rest and key_text(a) != key]
+    also_held = [a for a in own if a not in rest and key_text(a) != key]
     or_fix = ""
-    if not others and holders[key] == 1:
-        theirs, other = held[key]
+    theirs, other = held[key]
+    if not also_held and holders[key] == 1 and not _unreadable(other):
         commands = _commands(other, input.namespace)
         if theirs is not None and _frees(theirs, other, input.name, own, rows):
             fix = f"remove the alias from {other['name']}"
@@ -556,8 +576,8 @@ def _unsent_alias(
             f", or, if `loom ontology set` sent this write, by adding `{flags}` to that command"
         )
     removed = "the alias"
-    if others:
-        removed = f"it and every other alias another term holds ({', '.join(others)})"
+    if also_held:
+        removed = f"it and every other alias another term holds ({', '.join(also_held)})"
     return "alias_kept", {
         **words,
         "source": source,
@@ -594,7 +614,8 @@ def _frees(
     register of `other` that the removal makes passes its definition and name checks over
     the namespace's `rows`, and `other` then serves no alias that folds as one of the
     term's words, which would refuse the term again. A word of a third term that folds as
-    `theirs` is left to the callers, which count them in `holders`. Another kind serves
+    `theirs` is left to the callers, which count the terms holding it in `holders`. The
+    callers never pass a relation this build cannot read (`_unreadable`). Another kind serves
     its other stored aliases. A relation verb is stored as `_candidate` builds it, over the
     fields it serves: one of a seed relation's name left with no relation field follows
     that seed, spelling its inverse and aliases; any other becomes a memory verb that
@@ -618,6 +639,14 @@ def _frees(
         if r["status"] == "accepted" and (r["kind"], r["name"]) != holder
         for word in (r["name"], *_row_aliases(r))
     )
+
+
+def _unreadable(row: Mapping[str, Any]) -> bool:
+    """Whether `row` is a relation verb this build cannot parse (`relations.from_row`): a
+    register of it that sends fewer than all seven relation fields is refused
+    `relation_unreadable` (`_candidate`), so no refusal names a `loom ontology set` or
+    `retire` of it."""
+    return row["kind"] == "relation_verb" and relations.from_row(row) is None
 
 
 def _held_words(theirs: str | None, other: Mapping[str, Any]) -> dict[str, str]:
@@ -843,7 +872,7 @@ def _definition_refusal(
 ) -> relations.Refusal | None:
     """The first refusal of `candidate` against the seed and the relations of `rows` but
     its own (`relations.check_definition`), or None."""
-    defs, _unreadable = _relation_defs(r for r in rows if r["name"] != candidate.name)
+    defs, _ = _relation_defs(r for r in rows if r["name"] != candidate.name)
     return relations.check_definition(
         candidate, relations.index(defs), attributes_max=attributes_max
     )
