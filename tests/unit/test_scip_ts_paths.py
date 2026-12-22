@@ -524,7 +524,8 @@ def test_a_package_json_with_a_byte_order_mark_is_a_scope_as_the_compiler_reads_
 ) -> None:
     """The compiler reads a `package.json` past a UTF-8 byte order mark, and as UTF-16
     after a UTF-16 one, either byte order (`sys.readFile`): each is a package scope and
-    names its package, for the rewrite and the converter alike."""
+    names its package for the rewrite; the converter reads it as scip-typescript does, a
+    package that names none."""
     rewrite = _load("scip_ts_paths")
     data = {"name": "@x/lib", "imports": {"#feature": "./src/index.js"}}
     text = json.dumps(data)
