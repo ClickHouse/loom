@@ -167,9 +167,11 @@ async def restore_all(
             return
         rows = 0
         for org, owner, before in owners:
-            rows += await worker_accounts.erase_subject(org, owner, before=before)
-            # The registry is a Postgres table too: the owner's worker sources came back.
-            await accounts.erase_worker_sources(org, owner, before)
+            # The path of the owner's deletion, which these deletes run again.
+            with governance_journal.not_journalled("source_worker.owner_delete"):
+                rows += await worker_accounts.erase_subject(org, owner, before=before)
+                # The registry is a Postgres table too: the owner's worker sources came back.
+                await accounts.erase_worker_sources(org, owner, before)
         say(f"worker rows of deleted owners, deleted again: {rows} of {len(owners)} owners")
     else:
         found = namespaces = 0

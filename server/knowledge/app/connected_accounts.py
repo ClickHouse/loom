@@ -656,14 +656,16 @@ async def _erase_worker_owners(
         revoked, before = await worker_erasure_cutoff(spellings[owner_org, owner], org=owner_org)
         if not revoked:
             continue
-        if pg.enabled():
-            # The workers delete the owner's tokens first: an unconfirmed one raises, and
-            # the retry erases the owner's remaining rows, sources and copies.
-            from server.knowledge.app.mcp_worker_credentials import revoke_for_owner
+        # No record of its own: the owner's revocation, which sets what is deleted, has one.
+        with governance_journal.not_journalled("source_worker.owner_delete"):
+            if pg.enabled():
+                # The workers delete the owner's tokens first: an unconfirmed one raises,
+                # and the retry erases the owner's remaining rows, sources and copies.
+                from server.knowledge.app.mcp_worker_credentials import revoke_for_owner
 
-            await revoke_for_owner(owner_org, owner, before=before, until=until)
-            await worker_accounts.erase_subject(owner_org, owner, before=before)
-        await erase_worker_sources(owner_org, owner, before)
+                await revoke_for_owner(owner_org, owner, before=before, until=until)
+                await worker_accounts.erase_subject(owner_org, owner, before=before)
+            await erase_worker_sources(owner_org, owner, before)
 
 
 async def erase_worker_sources(org: str, owner: str, before: int | None) -> None:

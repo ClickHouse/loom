@@ -170,7 +170,11 @@ calls outside a saga, which the scan maps to `erasure.request`, is held to its p
 the same way: a vector index build's partition drop (`steps_index_vectors._drop_partitions`)
 to `vector_index.build` in `tests/unit/test_vector_index_worker.py`, and the postings
 pass's delete after a reset (`steps_memory.delete_namespace_chunk_terms`) to
-`knowledge.chunk_terms` in `tests/unit/test_chunk_terms_worker.py`.
+`knowledge.chunk_terms` in `tests/unit/test_chunk_terms_worker.py`. The account delete that
+an owner's deletion shares with a namespace erasure and an org's deletion
+(`pg_mcp_worker_enrollment.delete_accounts`, mapped to `erasure.request`) is held to
+`source_worker.owner_delete`'s tables by the strict-guard cases in
+`tests/unit/test_connected_account_contracts.py`.
 
 The graph deletes of a decision purge (`decision_purge.delete_graph`, whose table arrives
 in the caller's pair) are held to `decision.purge`'s tables by

@@ -686,6 +686,28 @@ _PATHS: dict[str, PathRule] = {
             "out, as that removal's cascade"
         ),
     ),
+    # An owner's worker rows (`connected_accounts._erase_worker_owners`). Not on
+    # `connected_account.remove`, whose record names one account's connection: what goes
+    # here is set by the owner's revocation alone, a governed write with its own record.
+    "source_worker.owner_delete": PathRule(
+        "housekeeping",
+        frozenset(
+            {
+                "loom.knowledge_sources",
+                "pg:loom.mcp_worker_accounts",
+                "pg:loom.mcp_worker_enrollment_challenges",
+                "pg:loom.mcp_worker_source_readers",
+            }
+        ),
+        "route",
+        reason=(
+            "deletes the source worker accounts, enrollment challenges, reader links and "
+            "worker source rows a revoked owner held before the revocation's cutoff, when "
+            "the directory deletes the owner; the revocation and the directory's delete "
+            "are recorded, and `loom reconcile` deletes the rows again after a Postgres "
+            "restore"
+        ),
+    ),
     "erasure.fence": PathRule(
         "housekeeping",
         _EVERY,
