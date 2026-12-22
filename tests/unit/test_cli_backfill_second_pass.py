@@ -539,6 +539,32 @@ def test_a_sample_keeps_the_whole_tree_s_edge_pass_owed(
     assert store.state["git_head"] == "f" * 40
 
 
+def test_a_run_reads_the_cursor_a_force_push_reset_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The worker started the first index over at the tip; a replica that has not seen
+    the reset still holds the old cursor, which would skip every file of the new tree."""
+    from server.core.ch import sequential_reads_active
+
+    store, plan = _harness(monkeypatch, tmp_path, ["a.py", "b.py"])
+    store.state |= {
+        "backfill_cursor:index": "",
+        "backfill_head:index": "f" * 40,
+        "backfill_edges_owed:index": "first-index",
+    }
+    get_state = store.get_state
+
+    async def lagging(org: str, ns: str, key: str) -> str:
+        if key == "backfill_cursor:index" and not sequential_reads_active():
+            return "2"
+        return await get_state(org, ns, key)
+
+    store.get_state = lagging  # type: ignore[method-assign]
+    assert _backfill() == 0
+    assert plan["batches"] == ["a.py"]
+    assert store.state["git_head"] == "f" * 40
+
+
 def test_a_file_that_fails_in_the_edge_pass_does_not_keep_the_pass_owed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:

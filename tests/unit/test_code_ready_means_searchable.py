@@ -467,11 +467,8 @@ def test_a_first_index_started_over_reads_its_reset_cursor_back(
     calls = _wire(monkeypatch, ["a.cpp"], _Real())
     repo = _LaggingRepo({bs.CURSOR_KEY: "1"})
     repo.state |= {bs.HEAD_KEY: "c" * 40, bs.CURSOR_KEY: "1"}
-    for _ in range(2):
-        head = asyncio.run(bs.first_index_head(_cfg(), repo, "f" * 40))
-        asyncio.run(bs.index_slice(_cfg(), repo, head))
-        if "git_head" in repo.state:
-            break
+    head = asyncio.run(bs.first_index_head(_cfg(), repo, "f" * 40))
+    asyncio.run(bs.index_slice(_cfg(), repo, head))
     assert _passes(calls) == (["a.cpp"], ["a.cpp"])
     assert repo.state["git_head"] == "f" * 40
 

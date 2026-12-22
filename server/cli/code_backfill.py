@@ -266,6 +266,10 @@ class _Run:
                 self.edges["errors"] += 1
                 print(f"  ! second pass {path}: {type(e).__name__}: {e}", file=sys.stderr)
                 return
+            if stats.error:  # a parse or an extraction that failed is returned, not raised
+                self.edges["errors"] += 1
+                print(f"  ! second pass {path}: {stats.error}", file=sys.stderr)
+                return
             self.edges["files"] += 1
             self.edges["edges"] += stats.edges_new
 

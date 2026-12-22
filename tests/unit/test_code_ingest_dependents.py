@@ -732,7 +732,23 @@ async def test_edges_only_keeps_the_live_edges_when_the_extraction_fails(monkeyp
         raise RuntimeError("name table read timed out")
 
     monkeypatch.setattr(ingest_edges, "_edge_names", _boom)
-    repo = _IngestRepo(table={"h": [("idH", "DB::h", "function")]})
+    from server.code.domain.extract.treesitter import parse_cpp
+
+    ids = {s.name: s.id for s in parse_cpp("src/a.cpp", _SRC).symbols}
+    live = {
+        "tier": "treesitter",
+        "edge_kind": "calls",
+        "from_symbol_id": ids["g"],
+        "to_symbol_id": ids["f"],
+        "path": "src/a.cpp",
+        "line": 2,
+        "from_qualified_name": "g",
+        "to_qualified_name": "f",
+        "confidence": 1.0,
+        "indexed_commit": "a" * 40,
+        "created_at": None,
+    }
+    repo = _IngestRepo(existing_edges=[live], table={"h": [("idH", "DB::h", "function")]})
     stats = await ingest.ingest_file(
         repo,
         "o",
@@ -744,7 +760,8 @@ async def test_edges_only_keeps_the_live_edges_when_the_extraction_fails(monkeyp
         embedder=None,
         edges_only=True,
     )
-    assert stats.error.startswith("edges") and repo.inserts == []
+    assert stats.error.startswith("edges") and stats.edges_tombstoned == 0
+    assert repo.inserts == []  # no tombstone for the live edge
 
 
 @pytest.mark.asyncio

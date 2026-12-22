@@ -275,9 +275,8 @@ async def _reconcile_edges_and_misses(
     keeps the guard diff here (the dependents path, which re-resolves edges
     and so re-derives their guards); `ingest_file` runs the guard stage
     itself, scoped by the heal."""
-    before = stats.error
     edges, misses = await _derive_edges(repo, org, ns, pf, path, stats)
-    if stats.edges_only and stats.error != before:
+    if stats.edges_only and stats.error:
         # The content did not change: the live rows the last ingest derived are kept,
         # not retired by an extraction that failed.
         return []
