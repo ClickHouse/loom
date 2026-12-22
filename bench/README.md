@@ -138,8 +138,8 @@ built from it is right.
   codes, paraphrases, old and current policy versions, multi-document
   questions), and the top-hit similarity on answerable and unanswerable
   queries; `--param KEY=VALUE` sets one ranking knob of the search
-  (`SEARCH_FIELDS` in the harness); filters, scope, depth and the order by
-  date are refused. `--compare` pairs `--out` reports offline: a treatment's passes against a
+  (`SEARCH_FIELDS` in the harness); depth, scope, filters, order and reply
+  shape are refused. `--compare` pairs `--out` reports offline: a treatment's passes against a
   baseline, with the bootstrap interval over the fixture's clusters. `--op search.query`
   scores the knowledge section of `search.query` instead, under its similarity floor and
   its defaults (`QUERY_FIELDS` in the harness names its knobs), and records the
@@ -167,11 +167,11 @@ built from it is right.
   `knowledge_retrieval.py`, except section collapse; `--op search.query` as there.
 - **`retrieval_gate.py`** — the paired verdict on a document-search ranking
   change: two `--out` reports of `knowledge_retrieval.py` or `beir_knowledge.py`,
-  one measurement that differs in one arm (a request knob, `--arm-field`, or a
-  runtime setting each run recorded with `--setting`, `--arm-setting`), judged per
-  query class on nDCG@10 at a -3-point non-inferiority margin. A class under 300
-  queries is `unresolved`; exit 0 only when every class passes. Offline: it reads the
-  two files.
+  one measurement that differs in one arm (`--arm-field`, a request knob both reports
+  carry in `params`, or `--arm-setting`, a runtime setting each run recorded with
+  `--setting`), judged per query class on nDCG@10 at a -3-point non-inferiority
+  margin. A class under 300 queries is `unresolved`; exit 0 only when every class
+  passes. Offline: it reads the two files.
 - **`window_classes.py`** — the default window of each content class: nDCG@10
   and recall@10 of `knowledge.search` at each token size on a candidate server
   against the character windows of a server of the release before token windows,

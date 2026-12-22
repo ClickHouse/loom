@@ -93,11 +93,13 @@ def test_a_retired_row_is_never_read_as_a_credential() -> None:
     from server.identity.store import credentials as store
 
     for entry in (e for e in STORED if e.clear_retired):
-        for statement in (store._ch_statement, store._pg_statement):
-            sql = statement(entry, org=True, after=False, values=False)
+        for sql in (
+            store._ch_statement(entry, org=True, after="", values=False),
+            store._pg_statement(entry, org=True, after=False, values=False),
+        ):
             assert " AND active" in sql, _label(entry)
     plain = next(e for e in STORED if e.listed and not e.clear_retired)
-    assert " active" not in store._ch_statement(plain, org=True, after=False, values=False)
+    assert " active" not in store._ch_statement(plain, org=True, after="", values=False)
 
 
 def test_a_postgres_head_entry_carries_no_clickhouse_filter() -> None:
@@ -115,8 +117,12 @@ def test_a_value_kept_for_no_use_is_out_of_the_inventory_alone() -> None:
     held = [e for e in (*STORED, *STORED_PG) if e.in_force]
     assert {e.table for e in held} == {"loom.signing_keys", "loom.provider_configuration"}
     for entry in held:
-        statement = store._pg_statement if entry in STORED_PG else store._ch_statement
-        assert entry.in_force in statement(entry, org=False, after=False, values=False)
+        sql = (
+            store._pg_statement(entry, org=False, after=False, values=False)
+            if entry in STORED_PG
+            else store._ch_statement(entry, org=False, after="", values=False)
+        )
+        assert entry.in_force in sql
 
 
 async def test_the_reseal_reads_past_the_rows_in_force(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -279,3 +285,30 @@ async def test_a_holders_read_binds_the_named_holders_alone(
         assert "{h:Array(" in seen["sql"]
     await store.entry_page(source, org="acme", after=None, limit=5, ch=_CH())
     assert "{h:" not in seen["sql"] and "unnest" not in seen["sql"]
+
+
+async def test_a_key_longer_than_a_form_field_bounds_the_next_page_in_parts() -> None:
+    """Fails when a ClickHouse read binds a key element past one form field whole, which
+    ClickHouse refuses: each element is bound by `ch_params.text`, a short one as before
+    and a longer one in parts that concat joins back."""
+    from server.core.ch_params import FIELD_BYTES
+    from server.identity.store import credentials as store
+
+    seen: dict[str, Any] = {}
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
+            seen.update(sql=sql, params=params)
+            return []
+
+    entry = next(e for e in STORED if e.kind == "connected_account" and e.listed)
+    subject = "\U0001f5dd" * FIELD_BYTES  # four times what one field carries
+    source = store.Source(entry, False)
+    await store.entry_page(source, org="acme", after=("acme", subject, "notion"), limit=5, ch=_CH())
+    parts = sorted((k for k in seen["params"] if k.startswith("a1_")), key=lambda k: int(k[3:]))
+    assert len(parts) > 1
+    assert "".join(seen["params"][k] for k in parts) == subject
+    assert all(len(seen["params"][k].encode()) <= FIELD_BYTES for k in parts)
+    joined = ", ".join(f"{{{k}:String}}" for k in parts)
+    assert f"> tuple({{a0:String}}, concat({joined}), {{a2:String}})" in seen["sql"]
+    assert (seen["params"]["a0"], seen["params"]["a2"]) == ("acme", "notion")

@@ -1847,7 +1847,7 @@ Add a repository's branch as a new read-only index.
 | `remote` | `str` |  |
 | `provider` | `str` |  |
 | `branch` | `str` | The branch the new index follows. |
-| `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository and for a path `code.repo.add` registers, `closed` for a branch of a closed one or a name taken back from a closed one). |
+| `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository and for a path `code.repo.add` registers, `closed` for a branch `code.repo.add_branch` adds to a closed one and for a name taken back from a closed restricted one). |
 | `classification` | `str` | The classification as registered: `standard` or `restricted`. |
 | `index_stage` | `str` | queued at creation; the worker moves it (see CodeRepoSummary.stage) |
 | `my_role` | `str` | `admin` when the caller became the index's first maintainer (a delegated token: the account that created it did); '' for a caller with no subject. |
@@ -1876,7 +1876,7 @@ Index another branch of a repository the caller maintains.
 | `remote` | `str` |  |
 | `provider` | `str` |  |
 | `branch` | `str` | The branch the new index follows. |
-| `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository and for a path `code.repo.add` registers, `closed` for a branch of a closed one or a name taken back from a closed one). |
+| `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository and for a path `code.repo.add` registers, `closed` for a branch `code.repo.add_branch` adds to a closed one and for a name taken back from a closed restricted one). |
 | `classification` | `str` | The classification as registered: `standard` or `restricted`. |
 | `index_stage` | `str` | queued at creation; the worker moves it (see CodeRepoSummary.stage) |
 | `my_role` | `str` | `admin` when the caller became the index's first maintainer (a delegated token: the account that created it did); '' for a caller with no subject. |

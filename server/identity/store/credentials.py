@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
-from server.core import pg
+from server.core import ch_params, pg
 from server.core.repo_base import _CHClient, _default_client
 from server.core.sealed_columns import STORED, STORED_PG, SealedColumn
 from server.core.secrets_at_rest import HEAD_CHARS
@@ -55,8 +55,10 @@ def _fixed_filters(entry: SealedColumn) -> list[str]:
 
 
 def _ch_statement(
-    entry: SealedColumn, *, org: bool, after: bool, values: bool, named: bool = False
+    entry: SealedColumn, *, org: bool, after: str, values: bool, named: bool = False
 ) -> str:
+    """`after` is the tuple the page starts past (`ch_params.text_tuple`); "" reads from
+    the first."""
     keys = [f"toString({k})" for k in entry.key]
     cols = [f"{k} AS k{i}" for i, k in enumerate(keys)]
     org_col = "''" if entry.owner_scope == "deployment" else "org"
@@ -82,8 +84,7 @@ def _ch_statement(
     elif named:
         where.append(f"{entry.name} IN {{h:Array(String)}}")
     if after:
-        bound = ", ".join(f"{{a{i}:String}}" for i in range(len(keys)))
-        where.append(f"tuple({', '.join(keys)}) > tuple({bound})")
+        where.append(f"tuple({', '.join(keys)}) > {after}")
     return (
         f"SELECT {', '.join(cols)} FROM {entry.table} FINAL WHERE {' AND '.join(where)} "
         f"ORDER BY {', '.join(keys)} LIMIT {{n:UInt64}}"
@@ -161,13 +162,13 @@ async def entry_page(
         args = [*([org] if by_org else []), *held, *(after or ()), limit]
         rows = [dict(r) for r in await pg.fetch(sql, *args)]
     else:
-        sql = _ch_statement(entry, **shape)
-        params: dict[str, Any] = {"n": limit}
+        after_sql, after_params = ("", {}) if after is None else ch_params.text_tuple(after, "a")
+        sql = _ch_statement(entry, org=by_org, after=after_sql, values=values, named=bool(pairs))
+        params: dict[str, Any] = {"n": limit, **after_params}
         if by_org:
             params["org"] = org
         if pairs:
             params["h"] = pairs if entry.namespace else names
-        params |= {f"a{i}": v for i, v in enumerate(after or ())}
         rows = await (ch or _default_client()).query_all(sql, params=params)
     for row in rows:
         row["key"] = tuple(str(row.pop(f"k{i}")) for i in range(len(entry.key)))

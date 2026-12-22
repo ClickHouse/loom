@@ -585,6 +585,7 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `chars` | `CharRange \| None` | `None` | Only these characters of the text (from 0, `end` exclusive), as `body_total` counts them. |
 | `reply_unit` | `Literal['chars', 'passages'] \| None` | `None` | Sent by the `cut.next` of a read at a past time, never set by a caller: what its `reply_offset` counts, characters of the span the read asks for (`chars`) or passages of an earlier ingestion (`passages`); a read of now counts characters. |
 | `fields` | `list[str] \| None` | `None` | Only these answer fields (of each item, with `items`), by name, beside `found`, `source_uri`, `namespace`, `source_class`, `deferred`, what says which answer it is (`replaced_by`, `your_draft`, `draft`, and at another time `as_recorded`… |
+| `fresh` | `bool` | `False` | Also read each document served from its source now, answered in `fresh` or `fresh_unavailable` and never stored; false serves the stored copy alone. |
 | `include_hidden` | `bool` | `False` | Hidden text Also return the passages the original hid, each listed in hidden_passages. |
 | `include_turns` | `bool` | `False` | Also return every turn of a meeting or chat document, 200 a page, in `discussion.turns`, each with its char range in the whole document's text; false returns the discussion fields without turns. |
 | `turns_cursor` | `str \| None` | `None` | The `discussion.next_turns_cursor` of the page before, to read the next 200 turns; needs include_turns. |
@@ -601,6 +602,8 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `range` | `TextRange \| None` | The span `content` holds in that text; its lines are null when it holds no character. |
 | `complete` | `bool \| None` | True when the pages of this read, this one included, cover the whole text of one version: the span starts at 0, this page ends at `body_total`, and every page read the same version. |
 | `evidence` | `Literal['complete', 'partial'] \| None` | `complete` when `complete` is true, else `partial`. |
+| `fresh` | `Fresh \| None` | With `fresh`: what the copy's source holds now, never stored, and never its text: a document's text is served only as its write's screen stored it. |
+| `fresh_unavailable` | `Literal['no_binding', 'rate_limited', 'deadline', 'unavailable', 'not_permitted', 'excluded'] \| None` | With `fresh`: why the source was not read, the copy being served as stored. |
 | `found` | `bool` | False when no document matched; every other field except `source_uri`, `replaced_by` and the drafts (`your_draft`, `draft`, `drafts`: a new document held as a draft has them) is then None (and, on a read with `known_as_of` or `revision`… |
 | `source_uri` | `str` | The document's identifier (the input `source_uri` when not found). |
 | `title` | `str \| None` | Document title. |
@@ -1856,7 +1859,9 @@ Every source of the org, a page at a time, for an org admin.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `rows` | `Literal['synced', 'live']` | `'synced'` | synced: the document sources; live: the live registrations with a leg in the last 24 hours or a breaker change in the last 7 days. |
 | `page_size` | `int` | `50` | Rows a page holds, at most 200. |
-| `cursor` | `str \| None` | `None` | The cursor of the answer's `next`; it reads back only for the same org and rows. |
+| `cursor` | `str \| None` | `None` | The cursor of the answer's `next`; it reads back only for the same org, rows and filters. |
+| `states` | `list[Literal['current', 'behind', 'not_syncing', 'paused', 'unknown']] \| None` | `None` | Synced rows only: list the sources in these states; a page may then hold fewer rows than page_size, or none, and still carry `next`. |
+| `kinds` | `list[str] \| None` | `None` | Synced rows only: list the sources of these kinds, as rows name them (gdrive, slack, mcp for a worker's registration, ...). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1870,6 +1875,7 @@ Every source of the org, a page at a time, for an org admin.
 | `sources` | `list[OrgSourceRow]` | The document sources, by namespace and name (rows=synced). |
 | `live` | `list[OrgLiveRow]` | The live registrations, by namespace and name (rows=live). |
 | `next` | `NextCall \| None` | The call that reads the next page; null on the last. |
+| `totals` | `OrgSourceTotals \| None` | On the first page of synced rows (no cursor): the sources of every page together; null on any other page, and when they could not be read (noted totals_unread). |
 | `sync_concurrency` | `int \| None` | Sync turns run at once on each pod that runs sync turns (knowledge_source_sync_concurrency); null when this server does not report it. |
 
 ## `knowledge.source.live`

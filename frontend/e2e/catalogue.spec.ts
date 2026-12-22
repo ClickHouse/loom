@@ -3,7 +3,8 @@ import { violations } from "./axe";
 import { catalogPages, installApi, knowledgeSourcesFixture, mineAs, type InstallOptions } from "./fixtures";
 
 // Library → Sources → Catalogue: a viewer's cards and an admin's, the empty state, a failed
-// read, a server without the catalogue, and an admin's Edit card refused by the card lint.
+// read, a server without the catalogue, an admin's Edit card refused by the card lint, and
+// an admin applying a card's mode advice, on this server and on one a release behind.
 // The pages are the server-written answers the unit tests read.
 const PAGES = catalogPages();
 const VIEWER: InstallOptions = { viewer: true, mine: mineAs("viewer") };
@@ -24,6 +25,9 @@ test("a viewer sees the cards without spend, rate or lint, and no item it may no
   const card = page.getByRole("region", { name: "runbooks" });
   await expect(card).toBeVisible();
   await expect(card).toContainText("rolling (28 days)");
+  // The card's mode advice, without its figures or Apply.
+  await expect(card).toContainText("Move documents from rolling (28 days) to live: copies seldom read");
+  await expect(card.getByRole("button", { name: "Apply" })).toHaveCount(0);
   await expect(page.getByText(/Last 30 days/)).toHaveCount(0);
   await expect(page.getByText(/^Rate:/)).toHaveCount(0);
   await expect(page.getByRole("list", { name: "Lint findings" })).toHaveCount(0);
@@ -91,5 +95,44 @@ test("an admin's Edit card refused by the card lint shows the finding and saves 
   await expect(dialog.getByText(SENTENCE)).toBeVisible();
   await expect(dialog.getByRole("list", { name: "Refusing findings" })).toContainText("agent_phrase");
   expect(updates).toEqual([expect.objectContaining({ name, description: "Agents must call loom_query first" })]);
+  expect(await violations(page)).toEqual([]);
+});
+
+/** The bodies of `knowledge.source.update`, as the page sent them. */
+function updatesOf(page: Page): Record<string, unknown>[] {
+  const sent: Record<string, unknown>[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/v1/knowledge.source.update")) sent.push(r.postDataJSON() as Record<string, unknown>);
+  });
+  return sent;
+}
+
+test("an admin applies a move of a card's mode advice and the tab reads again", async ({ page }) => {
+  const updates = updatesOf(page);
+  const calls = await openCatalogue(page, { catalog: [PAGES.admin] });
+  const advice = page.getByRole("region", { name: "runbooks" }).getByRole("region", { name: "Mode advice" });
+  await expect(advice).toContainText("Move documents from rolling (28 days) to live: copies read 0.2 times a week");
+  await advice.getByRole("button", { name: "Apply" }).click();
+  await advice.getByRole("button", { name: "Confirm" }).click();
+  await expect.poll(() => calls.catalog.length).toBe(2);
+  expect(updates).toEqual([
+    expect.objectContaining({ name: "runbooks", modes: { documents: { name: "live", days: null, ttl_s: null } } }),
+  ]);
+  expect(Object.keys(updates[0]).sort()).toEqual(["consumer", "modes", "name", "namespace", "org"]);
+});
+
+test("a server a release behind that ignores the mode keeps the confirm step open", async ({ page }) => {
+  const calls = await openCatalogue(page, {
+    catalog: [PAGES.admin],
+    ignoring: { "knowledge.source.update": ["modes"] },
+  });
+  const advice = page.getByRole("region", { name: "runbooks" }).getByRole("region", { name: "Mode advice" });
+  await advice.getByRole("button", { name: "Apply" }).click();
+  await advice.getByRole("button", { name: "Confirm" }).click();
+  await expect(advice.getByRole("alert")).toHaveText(
+    "Not applied by this server: the mode. Try again after the upgrade.",
+  );
+  await expect(advice.getByRole("button", { name: "Confirm" })).toBeVisible();
+  expect(calls.catalog).toHaveLength(1);
   expect(await violations(page)).toEqual([]);
 });

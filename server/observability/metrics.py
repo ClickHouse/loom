@@ -164,6 +164,7 @@ _live_handle_refusals: Any = None
 _live_registrations_unsafe: Any = None
 _live_owner_notices: Any = None
 _live_verifies: Any = None
+_fetch_fresh: Any = None
 _live_cancels: Any = None
 _upstream_draws: Any = None
 _upstream_throttles: Any = None
@@ -1202,7 +1203,7 @@ def _init_live_instruments(meter: Any) -> None:
     work, such as a connected source's search, is not counted (`public_only`)."""
     global _live_legs, _live_leg_duration, _live_breaker_transitions, _live_cache
     global _live_check_failures, _live_registrations_unsafe, _live_owner_notices
-    global _live_verifies, _live_cancels, _live_handle_refusals
+    global _live_verifies, _live_cancels, _live_handle_refusals, _fetch_fresh
     _live_legs = meter.create_counter(
         name="loom.live.legs",
         description="Live legs the broker ran, by kind, final state and reason",
@@ -1261,6 +1262,17 @@ def _init_live_instruments(meter: Any) -> None:
         description=(
             "Fresh reads of one cited item, by its source kind and outcome: the item's state"
             " upstream, or why none was read"
+        ),
+        unit="1",
+    )
+    # Each document a knowledge.get with `fresh` served, by what its source said now.
+    # Beside `loom.live.verifies`, which counts the reads, it says how often an agent's
+    # stored copy had changed, and counts the documents no read was made for.
+    _fetch_fresh = meter.create_counter(
+        name="loom.fetch.fresh_total",
+        description=(
+            "Documents a knowledge.get with fresh served, by outcome: changed or unchanged,"
+            " the state of one no longer present upstream, or why the source was not read"
         ),
         unit="1",
     )
@@ -2260,6 +2272,20 @@ def record_live_verify(*, kind: str, outcome: str) -> None:
         return
     try:
         _live_verifies.add(1, attributes={"kind": kind, "outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_fetch_fresh(*, outcome: str) -> None:
+    """One tick of `loom.fetch.fresh_total` for a document a `knowledge.get` with `fresh`
+    served: `changed` or `unchanged` against its copy while present upstream, else its
+    state (`gone`, `moved`, `no_access`, `unknown`), or a `FreshUnavailableReason`. A
+    mirrored copy is private work, and is not counted. Never raises."""
+    if _fetch_fresh is None:
+        return
+    try:
+        _fetch_fresh.add(1, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
