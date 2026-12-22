@@ -13,10 +13,12 @@ from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
 from server.assistant.api.models import NO_OPTIONS, AskOptions
-from server.assistant.app import prompt_cache, service
+from server.assistant.app import catalogue, prompt_cache, service
+from server.assistant.app.catalogue import CatalogueRead
 from server.assistant.app.search_results import documents
 from server.assistant.app.tools import Receipt, Tools
-from server.assistant.domain import context
+from server.assistant.domain import context, corpus
+from server.assistant.domain.instructions import corpus_block
 from server.assistant.domain.steps import Step, step_of
 from server.code.app.history import holds_tracker_records
 from server.core import cut_deadline
@@ -82,6 +84,11 @@ class State:
     nonce: str = field(default_factory=prompt_fence.new_nonce)
     # The loop time the answer is cut at (`runtime._stream`), declared to its tool calls.
     ends: float = math.inf
+    # The catalogue the answer read before it planned, None before the read; whether its
+    # namespace holds a document corpus; and the ops of its host plan, in order.
+    catalogue: CatalogueRead | None = None
+    corpus: bool = False
+    planned: list[str] = field(default_factory=list)
 
 
 def _event(obj: str, state: State, **fields: Any) -> dict[str, Any]:
@@ -335,12 +342,17 @@ async def _call(
 def _records_held(receipt: Receipt) -> set[endpoint_posture.RecordKind | Literal["unknown"]]:
     """The kinds of record another namespace stores that a result holds beside the
     answer's own rows (`endpoint_posture.RecordKind`): `tracker` for a code search's
-    history items with the tracker's; for a memory.ask answered from a record, the kind
-    each of its keys names (`ask_record_keys.record_kind`), and `unknown`, which no call
-    notes, for a key of no known form or an answer with no key."""
+    history items with the tracker's, and for a search's tracker section, which reads
+    trackers whatever namespace the search addresses; for a memory.ask answered from a
+    record, the kind each of its keys names (`ask_record_keys.record_kind`), and
+    `unknown`, which no call notes, for a key of no known form or an answer with no key."""
     if receipt.op == "code.search":
         # the predicate the search handler notes the tracker by
         return {"tracker"} if holds_tracker_records(receipt.result.get("history")) else set()
+    if receipt.op == "search.query":
+        # present only when the leg served records; a first page notes the trackers it
+        # read (`tracker_leg._noted`), a later page none
+        return {"tracker"} if receipt.result.get("tracker") else set()
     if receipt.op != "memory.ask" or receipt.result.get("source") != "record":
         return set()
     keys = receipt.result.get("memory_keys") or []
@@ -385,7 +397,7 @@ def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict
 def _messages(
     instructions: str, history: list[dict[str, str]], asker: str, options: AskOptions
 ) -> list[dict[str, Any]]:
-    """The answer's opening messages: the instructions alone as the system block (with the
+    """The answer's opening messages: `instructions` as the system block (with the
     tools, the prefix the provider caches), the history, then the question, which opens
     with the asker line and ends with any length hint, so neither moves the cached
     prefix."""
@@ -400,6 +412,27 @@ def _messages(
         *history[:-1],
         {**asked, "content": content},
     ]
+
+
+async def _mode(
+    tools: Tools, history: list[dict[str, str]], instructions: str, state: State
+) -> tuple[context.Plan, frozenset[str], str]:
+    """The answer's host plan, the ops it is offered and its system block, as its
+    namespace's catalogue decides: in corpus mode the plan of the newest question alone
+    (`corpus.plan`), the corpus roster, and the instructions followed by the corpus
+    block; otherwise `context`'s plan and roster and the instructions alone. Records the
+    catalogue, the mode and the plan's ops on `state`."""
+    state.catalogue = await catalogue.read(tools, [tools.namespace])
+    state.corpus = catalogue.corpus_of(state.catalogue)
+    questions = [m["content"] for m in history if m["role"] == "user"]
+    if state.corpus:
+        plan, roster = corpus.plan(questions[-1]), corpus.ROSTER
+        named = {op: tools.name_of(op) for op in ("search.query", "knowledge.get")}
+        system = f"{instructions}\n\n{corpus_block(named)}"
+    else:
+        plan, roster, system = context.initial(questions), context.ROSTER, instructions
+    state.planned = [op for op, _ in plan]
+    return plan, roster, system
 
 
 async def run(
@@ -417,10 +450,12 @@ async def run(
     tools of an answer whose token `reads_mirrors` serve the namespace's mirrored
     documents under it, from whichever mirror holds them when they read, so its turns
     carry text no namespace names (`endpoint_posture.UNNAMED`). `options` are the
-    request's: a length hint ends the question, after the cached prefix."""
-    # Imported here: the registry imports this module through the assistant's ops.
-    from server.operations.registry import OPERATIONS_BY_NAME
+    request's: a length hint ends the question, after the cached prefix.
 
+    The namespace's catalogue decides the mode first (`_mode`): where it holds a document
+    corpus, the answer plans from the newest question alone, is offered the corpus roster
+    and is told how to search and read documents after the instructions; otherwise it
+    plans and is offered tools as `context` says."""
     set_query_tag("assistant.native")
     tools = Tools(org, namespace, token, state.run_id)
     state.receipts = tools.receipts
@@ -431,14 +466,14 @@ async def run(
     definition = service.current_definition()
     state.model = definition.model
     sends_search_results = definition.provider in models.SEARCH_RESULT_PROVIDERS
-    messages = _messages(definition.instructions, history, asker, options)
-    plan = context.initial([m["content"] for m in history if m["role"] == "user"])
+    plan, roster, system = await _mode(tools, history, definition.instructions, state)
+    messages = _messages(system, history, asker, options)
     # Built once and sent unchanged on every turn: the same tools in the same order.
     # Fixed here, before any tool result exists: nothing a result says adds a tool.
-    descriptors = tools.descriptors(context.ROSTER)
+    descriptors = tools.descriptors(roster)
     offered = {t["function"]["name"] for t in descriptors}
     digest = prompt_cache.prefix_digest(
-        f"{definition.provider}:{definition.model}", descriptors, definition.instructions
+        f"{definition.provider}:{definition.model}", descriptors, system
     )
     # The marker a route that takes markers puts on the prefix, None with caching off.
     marker = models.cache_marker(definition.model)
@@ -450,7 +485,7 @@ async def run(
             raise AssistantUpstreamError(
                 "the answer exhausted its tool cost budget", reason="cost_ceiling"
             )
-        name = OPERATIONS_BY_NAME[op].mcp_tool_name
+        name = tools.name_of(op)
         receipt = await _call(tools, name, args, origin="host_context", state=state)
         call = models.ToolCall(f"host-context-{index}", name, json.dumps(args))
         _append(

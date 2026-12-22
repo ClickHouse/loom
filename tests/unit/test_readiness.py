@@ -392,6 +392,7 @@ def test_boot_registers_every_check(monkeypatch) -> None:
         "clickhouse_floor",
         "revocation",
         "keyring",
+        "sealing_root",
         "grant_watermark",
         "tracker_registry",
         "code_registry",
@@ -401,9 +402,10 @@ def test_boot_registers_every_check(monkeypatch) -> None:
         "sandbox",
         "model_work_gate",
     }
-    # Only the two ClickHouse reads gate startup; no Postgres check is registered.
+    # The two ClickHouse reads and the sealing configuration gate startup; no Postgres
+    # check is registered.
     gates = {name for name, entry in readiness._CHECKS.items() if entry.startup}
-    assert gates == {"clickhouse", "migrations"}
+    assert gates == {"clickhouse", "migrations", "sealing_root"}
     monkeypatch.setattr(settings, "ready_requires_mirrors", True)
     boot.register_readiness_checks(object())
     assert "mirrors" in readiness.names()

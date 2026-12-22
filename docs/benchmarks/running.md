@@ -549,10 +549,10 @@ you name, search it once per arm and pass, and compare the reports:
   --compare /tmp/kr_baseline.json /tmp/kr_rerank_1.json
 ```
 
-An arm that names no reranker sends `rerank: "none"`, whatever the deployment default, and
-an arm whose answers contradict what it sent fails. A reranked search calls the server's
-`llm_model` once. The named namespace is kept: the ingest prints the `loom namespaces-gc`
-command that erases it.
+An arm on `knowledge.search` that leaves `rerank` out sends `rerank: "none"`, whatever the
+deployment default, and an arm whose answers contradict what it sent fails. A reranked
+search calls the server's `llm_model` once. The named namespace is kept: the ingest prints
+the `loom namespaces-gc` command that erases it.
 
 `--compare` reads reports and asks no server. The first report is the baseline and each
 other one a pass of the treatment. It prints every report's metrics, overall and by query
@@ -595,16 +595,24 @@ PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py \
 `--op search.query`, on either harness, asks `search.query` for its knowledge section
 alone and scores that section's hits as an agent gets them: under the similarity floor,
 and with `literal` at that op's default unless the arm sets it. An arm sets only the knobs
-`search.query` takes, its floor `min_similarity` among them. The op takes no reranker, so
-the section reranks as the deployment does by default: the report counts the reranked
-answers in `reranked` and records the reranker in force
+`search.query` takes, its floor `min_similarity` and `rerank` among them.
+`beir_knowledge.py` sends `collapse_sections: false` on `knowledge.search` and leaves it
+at its default on `search.query`.
+
+An arm that leaves `rerank` out reranks the section as the deployment does by default: the
+report counts the reranked answers in `reranked` and records the reranker in force
 (`knowledge_search_rerank_default`) in `settings`, an admin read as with `--setting`, so
-the gate refuses a pair whose reranker changed between the arms. On either op the report
-counts in `literal_ran` the queries whose literal passes ran (the knowledge leg's
-`literal` in `coverage` reads `first` or `none`), and a query whose passes failed
-(`dropped`) fails the run, so no report scores a failed pass as a ranking without one. A
-default of `search.query`, such as `literal`, is judged on two such reports of one ingest
-(SciFact holds 300 judged test queries):
+the gate refuses a pair whose reranker changed between the arms. An arm that names a
+reranker, or `none`, fails the run when the answers say otherwise, as on
+`knowledge.search`. A reranker pair on `search.query` names `rerank` in both arms
+(`--param rerank=none` on the baseline, or the reranker in force): a baseline that leaves
+`rerank` out runs at the deployment default, which may be the treatment's reranker.
+
+On either op the report counts in `literal_ran` the queries whose literal passes ran
+(the knowledge leg's `literal` in `coverage` reads `first` or `none`), and a query whose
+passes failed (`dropped`) fails the run, so no report scores a failed pass as a ranking
+without one. A default of `search.query`, such as `literal`, is judged on two such
+reports of one ingest (SciFact holds 300 judged test queries):
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --fetch scifact

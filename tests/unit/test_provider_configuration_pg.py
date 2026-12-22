@@ -24,7 +24,7 @@ from server import boot
 from server.auth import keyring, oauth_store
 from server.cli import secrets
 from server.cli.signing_keys import publish_later
-from server.core import mode_steps, pg, pg_code_repos, pg_generations
+from server.core import audit_keys, mode_steps, pg, pg_code_repos, pg_generations
 from server.core.secrets_at_rest import seal, unseal
 from server.erasure.domain.scopes import Unfinished
 from server.insights.app import provider_barrier, provider_coordinator, provider_runtime
@@ -611,8 +611,8 @@ async def test_the_reseal_reads_no_clickhouse_configuration_under_postgres(
 
     monkeypatch.setattr(secrets, "_reseal_registry", skip)
     monkeypatch.setattr("server.auth.pg_keyring.root_record", no_root)
-    # The repository registry's head was copied, as a boot leaves it.
-    monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP})
+    # The repository registry's head and the audit keys were copied, as a boot leaves them.
+    monkeypatch.setattr(mode_steps, "_passed", {pg_code_repos.STEP, audit_keys.STEP})
     monkeypatch.setattr(secrets, "_LEASED", {})
     ch = _ResealClickHouse()
     await secrets.reseal_all(ch, dry_run=True)
@@ -656,7 +656,14 @@ def test_the_reseal_and_its_check_refuse_before_the_copy_with_the_publish_advice
     monkeypatch.setattr(secrets.asyncio, "sleep", no_wait)
     ch = _Refusing()
     monkeypatch.setattr(secrets, "run_connected", lambda go, **_: asyncio.run(go(ch)))
-    assert secrets._cmd_reseal(argparse.Namespace(dry_run=dry_run, check=check)) == 1
+    assert (
+        secrets._cmd_reseal(
+            argparse.Namespace(
+                dry_run=dry_run, check=check, check_open=False, to_sealing_root=False
+            )
+        )
+        == 1
+    )
     advice = publish_later("the model provider configurations")
     assert capsys.readouterr().err == f"✗ {advice}\n"
     assert db.log == [
@@ -674,7 +681,7 @@ def test_a_clickhouse_only_reseal_reads_no_copy_step(monkeypatch: pytest.MonkeyP
         raise AssertionError("a Postgres statement under ClickHouse-only")
 
     async def nothing(*args: Any, **kwargs: Any) -> Any:
-        return {}, {}, True
+        return {}, {}, {}, True
 
     async def none_in_flight(ch: Any) -> tuple[int, int]:
         return 0, 0
@@ -685,4 +692,9 @@ def test_a_clickhouse_only_reseal_reads_no_copy_step(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(secrets, "reseal_all", nothing)
     monkeypatch.setattr(secrets, "in_flight", none_in_flight)
     monkeypatch.setattr(secrets, "run_connected", lambda go, **_: asyncio.run(go(object())))
-    assert secrets._cmd_reseal(argparse.Namespace(dry_run=True, check=False)) == 0
+    assert (
+        secrets._cmd_reseal(
+            argparse.Namespace(dry_run=True, check=False, check_open=False, to_sealing_root=False)
+        )
+        == 0
+    )

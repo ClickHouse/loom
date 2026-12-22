@@ -88,7 +88,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(upkeep.consent, "listing", listing)
     monkeypatch.setattr(upkeep, "utc_now", lambda: NOW)
     monkeypatch.setattr(upkeep, "record_pass", lambda _name: contextlib.nullcontext())
+    kept: list[str] = []
+
+    async def ensure() -> None:
+        kept.append("audit_key")
+
+    monkeypatch.setattr(upkeep.audit_keys, "ensure", ensure)
     credential_age.forget()
+    world["kept"] = kept
     yield world
     credential_age.forget()
 
@@ -112,6 +119,23 @@ async def test_no_limit_counts_nothing_and_reads_nothing(
     result = await upkeep.run_pass()
     assert credential_age.readings() == {"repository": 0, "connected_account": 0, "delegation": 0}
     assert result.overdue == 0 and world["calls"] == []
+
+
+async def test_each_pass_keeps_the_audit_key_first_and_counts_when_that_fails(
+    monkeypatch: pytest.MonkeyPatch, world: dict[str, Any]
+) -> None:
+    """Fails when a pass skips the audit key (no deployment would get its first key, nor
+    blank a retired one), or when a store that refuses it stops the count."""
+    monkeypatch.setattr(settings, "credential_max_age_days", 30)
+    await upkeep.run_pass()
+    assert world["kept"] == ["audit_key"]
+
+    async def refused() -> None:
+        raise ConnectionError("store down")
+
+    monkeypatch.setattr(upkeep.audit_keys, "ensure", refused)
+    result = await upkeep.run_pass()
+    assert result.overdue == 3
 
 
 def test_a_reading_older_than_two_intervals_stops_reporting() -> None:
@@ -159,16 +183,21 @@ async def test_a_retired_key_and_a_replaced_configuration_are_not_counted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a value kept for no use is counted, on the real statements: a rotation
-    retires the old signing key and a save replaces the model configuration, and neither
-    would ever clear the mark."""
+    retires the old signing key or audit key and a save replaces the model configuration,
+    and none of them would clear the mark (a retired audit key keeps its private half a
+    day)."""
     old = _head(NOW - timedelta(days=40)) + "x" * 20
     local = LocalCH(
         ddl("signing_keys"),
+        ddl("audit_keys"),
         ddl("provider_configuration"),
         "INSERT INTO loom.signing_keys (kid, algorithm, sealed_key, activate_at, retired_at) "
         f"VALUES ('k-new', 'RS256', '{old}', '2026-01-01 00:00:00', NULL), "
         f"('k-old', 'RS256', '{old}', '2025-01-01 00:00:00', '2026-01-01 00:00:00'), "
         f"('default', 'HS256', '{old}', '2025-01-01 00:00:00', NULL)",
+        "INSERT INTO loom.audit_keys (kid, sealed_private, public_key, activate_at, retired_at) "
+        f"VALUES ('a-new', '{old}', 'p', '2026-01-01 00:00:00', NULL), "
+        f"('a-old', '{old}', 'p', '2025-01-01 00:00:00', '2026-02-28 12:00:00')",
         "INSERT INTO loom.provider_configuration (config_id, state, envelope, version) VALUES "
         f"('00000000-0000-4000-8000-000000000001', 'active', '{old}', 1), "
         f"('00000000-0000-4000-8000-000000000002', 'active', '{old}', 2), "
@@ -177,7 +206,7 @@ async def test_a_retired_key_and_a_replaced_configuration_are_not_counted(
     deployment = [
         store.Source(e, False)
         for e in STORED
-        if e.listed and e.kind in ("signing_key", "model_provider")
+        if e.listed and e.kind in ("signing_key", "audit_key", "model_provider")
     ]
 
     async def no_orgs() -> list[str]:
@@ -195,7 +224,7 @@ async def test_a_retired_key_and_a_replaced_configuration_are_not_counted(
         readings = credential_age.readings()
     finally:
         credential_age.forget()
-    # The key in force and the committed configuration alone: not the retired key, the
+    # The keys in force and the committed configuration alone: not the retired keys, the
     # replaced save or the pending one.
-    assert readings == {"signing_key": 1, "model_provider": 1, "delegation": 0}
-    assert result.counted == 2
+    assert readings == {"signing_key": 1, "audit_key": 1, "model_provider": 1, "delegation": 0}
+    assert result.counted == 3

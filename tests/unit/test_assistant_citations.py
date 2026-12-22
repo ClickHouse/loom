@@ -1,6 +1,7 @@
 """Citation parsing preserves complete source keys and section names, a knowledge.grep
-line verifies a citation of its document alone, and a sql citation binds to the one
-`insights.query` call whose statement it quotes."""
+line verifies a citation of its document alone, a `search.query` hit verifies the citation
+of its own section's item, and a sql citation binds to the one `insights.query` call whose
+statement it quotes."""
 
 from __future__ import annotations
 
@@ -62,6 +63,55 @@ def test_a_grep_line_does_not_verify_a_citation_that_names_a_section_or_a_revisi
         receipts,
     )
     assert [c.verified for c in cited] == [False, False]
+
+
+# ---- the hits of one search of memory and documents
+
+RUNBOOK_HIT = {
+    "source_uri": "handbook/deploy-runbook.md",
+    "section": "Deploy runbook > Canary",
+    "revision": 3,
+    "snippet": "Roll back as [doc:handbook/rollback.md] says.",
+    "content": "Hosting terms: [doc:contracts/hosting.txt].",
+}
+FREEZE_HIT = {"memory_key": "policy/deploy/freeze", "version": 12, "value": "Fridays"}
+CITED = "[doc:handbook/deploy-runbook.md § Deploy runbook > Canary, revision 3] " + (
+    "[memory:policy/deploy/freeze@v12]"
+)
+
+
+def _search(op: str = "search.query", **sections: list[dict[str, object]]) -> Receipt:
+    result = {name: {"results": hits} for name, hits in sections.items()}
+    return Receipt(op, {"query": "freeze"}, result, "model_tool", 1)
+
+
+def test_a_search_hit_verifies_the_citation_that_names_it() -> None:
+    receipts = [_search(memory=[FREEZE_HIT], knowledge=[RUNBOOK_HIT])]
+    assert [c.verified for c in evidence.verify(CITED, receipts)] == [True, True]
+
+
+def test_a_search_hit_of_another_revision_or_version_verifies_nothing() -> None:
+    receipts = [_search(memory=[FREEZE_HIT], knowledge=[RUNBOOK_HIT])]
+    cited = evidence.verify(
+        "[doc:handbook/deploy-runbook.md, revision 2] [memory:policy/deploy/freeze@v11]",
+        receipts,
+    )
+    assert [c.verified for c in cited] == [False, False]
+
+
+def test_a_document_named_only_inside_a_hit_text_verifies_nothing() -> None:
+    receipts = [_search(memory=[], knowledge=[RUNBOOK_HIT])]
+    cited = evidence.verify("[doc:handbook/rollback.md] [doc:contracts/hosting.txt]", receipts)
+    assert [c.verified for c in cited] == [False, False]
+
+
+def test_a_hit_verifies_only_from_its_own_section_and_op() -> None:
+    # A hit in the other section, or a search section in another op's result, names no
+    # hit of this answer.
+    swapped = _search(memory=[RUNBOOK_HIT], knowledge=[FREEZE_HIT])
+    elsewhere = _search("insights.catalog", memory=[FREEZE_HIT], knowledge=[RUNBOOK_HIT])
+    for receipt in (swapped, elsewhere):
+        assert [c.verified for c in evidence.verify(CITED, [receipt])] == [False, False]
 
 
 # ---- statements over document sets

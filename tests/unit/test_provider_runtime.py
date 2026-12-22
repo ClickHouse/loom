@@ -378,6 +378,37 @@ async def test_committed_embedding_change_waits_for_local_requests_before_applyi
 
 
 @pytest.mark.asyncio
+async def test_a_configuration_under_an_unwrapped_sealing_root_holds_model_work_at_start(
+    monkeypatch,
+):
+    """A serving process that starts while the key manager has not unwrapped the sealing
+    root holds model work rather than stopping; the refresh pass after the unwrap applies
+    the configuration and resumes. A command is refused instead."""
+    from server.core.secrets_at_rest import SealingUnavailable
+
+    row = {"config_id": "sealed", "state": "active", "version": 125, "envelope": "saved"}
+    monkeypatch.setattr(runtime, "configurations", AsyncMock(return_value=[row]))
+    unwrapped = False
+
+    def open_configuration(envelope: str) -> ProviderSetupInput:
+        if not unwrapped:
+            raise SealingUnavailable()
+        return setup_input()
+
+    monkeypatch.setattr(runtime, "open_configuration", open_configuration)
+    gate = runtime.get_model_work_gate()
+    with pytest.raises(SealingUnavailable):
+        await runtime.load_active_configuration()
+    assert not gate.closed
+    await runtime.load_active_configuration(hold_sealed=True)
+    assert gate.closed and runtime._applied_version == ""
+    unwrapped = True
+    await runtime.load_active_configuration()
+    assert runtime.settings.embedding_model == "text-embedding-test"
+    assert runtime._applied_version == "125" and not gate.closed
+
+
+@pytest.mark.asyncio
 async def test_committed_embedding_change_waits_for_registered_deferred_write(monkeypatch):
     row = {"config_id": "new", "state": "active", "version": 123, "envelope": "saved"}
     monkeypatch.setattr(runtime, "configurations", AsyncMock(return_value=[row]))

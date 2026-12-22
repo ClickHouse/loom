@@ -34,7 +34,7 @@ from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import as_aware_utc
 from server.core.errors import ValidationError
 from server.core.past_time import Instants, bound_time, record_bound_ns
-from server.core.secrets_at_rest import open_sealed, seal
+from server.core.secrets_at_rest import open_sealed, seal_handle
 from server.core.tag_sql import TagFilter, list_tag_filter, tags_match
 from server.memory.api.models_crud import MemoryListInput, MemoryListOutput, _MemoryListEntry
 from server.memory.api.models_kinds import kind_state
@@ -98,7 +98,7 @@ def _cursor_scope(input: MemoryListInput) -> list[str]:
 def _sealed(key: KeyId) -> str:
     """The position after `key`, the last key a page covers, as a cursor carries it:
     sealed, so a position is one this deployment issued and a cursor names no key."""
-    return seal(_POSITION, json.dumps(key))
+    return seal_handle(_POSITION, json.dumps(key))
 
 
 def _position(extra: str) -> KeyId:

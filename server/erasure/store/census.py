@@ -1534,7 +1534,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "90-day TTL ages the identity columns out."
     ),
     # -- namespace registry and configuration ---------------------------------
-    "loom.signing_keys": "token signing keys, sealed with the root secret; no subject data.",
+    "loom.signing_keys": "sealed token signing keys; no subject data.",
+    "loom.audit_keys": (
+        "Ed25519 audit keys, the private part sealed; deployment-wide, no subject data."
+    ),
     "loom.runtime_overrides": (
         "operator rate-limit, latency-budget and setting overrides: numbers and "
         "operator-written names and patterns (namespaces, orgs, agents, tool globs), "
