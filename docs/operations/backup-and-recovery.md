@@ -1267,8 +1267,10 @@ when the recovery target is not met.
 
 `loom reconcile` verifies the journal before any step: the key history whole, then each
 note from the last one appended an hour before the point, less the write margin, through
-the head. A journal that does not verify exits 4 and names the record and the fault; one
-that cannot be read exits 2; in both cases nothing is applied.
+the head. On the bucket an object of that range with a second version or a delete marker
+fails it too (`overwritten`), whatever its current version says. A journal that does not
+verify exits 4 and names the record and the fault; one that cannot be read exits 2; in
+both cases nothing is applied.
 
 `loom governance-journal export --out DIR` verifies the chain from record 1, then writes
 each note to `DIR/seq/<n>` and each audit key of the key history to `DIR/keys/<kid>.vkey`,

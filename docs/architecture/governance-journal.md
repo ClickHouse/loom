@@ -422,13 +422,13 @@ setup](../operations/backup-and-recovery.md#governance-journal-store)).
 On the bucket, beside the originals' root, under `<document_s3_prefix>-governance-journal/`,
 so no walk of the originals lists it:
 
-| Key                      | Holds                                                                                       |
-| ------------------------ | ------------------------------------------------------------------------------------------- |
-| `seq/<n>`                | up to 64 consecutive notes from record `n`, under compliance-mode object lock               |
-| `id/<record id>`         | the record's seq, under the same lock: whether the journal holds a record                   |
-| `control/<seq>-<object>` | one marker per genesis, coverage and rotation record, so the key history is read by listing |
-| `keys/data/<YYYY-MM>`    | the month's data key, sealed under the secrets root, outside the lock                       |
-| `probe/<id>`             | a ping's write, deleted after it                                                            |
+| Key                      | Holds                                                                                                                 |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+| `seq/<n>`                | the n-th object: up to 64 consecutive notes, its header naming the first one's seq, under compliance-mode object lock |
+| `id/<record id>`         | the record's seq, under the same lock: whether the journal holds a record                                             |
+| `control/<seq>-<object>` | one marker per genesis, coverage and rotation record, so the key history is read by listing                           |
+| `keys/data/<YYYY-MM>`    | the month's data key, sealed under the secrets root, outside the lock                                                 |
+| `probe/<id>`             | a ping's write, deleted after it                                                                                      |
 
 Each object is written once with create-if-absent (`If-None-Match: *`), so two writers
 cannot both take object `n`: the loser reads the head again and appends after it, writing
@@ -505,12 +505,14 @@ cluster lease `governance_journal_drain`, so one process appends at a time. A pa
    `committed_at` of any record the journal holds, less a hold-back: the longest a write may
    draw its time before it commits, or the outbox's most delayed replica. It appends each
    row the journal does not hold, in batches of 500, a page at a time: 5,000 rows in
-   Postgres, 512 (the notes of one batch of marker writes) on the bucket;
+   Postgres, 1,024 (16 objects of 64 notes, one batch of marker writes) on the bucket;
 4. counts the rows of the window behind the hold-back and, when the count differs from what
    it saw, reads the window's ids a page at a time and appends the late rows (stragglers);
 5. checks the oldest outbox day that ended 8 days ago and lies behind the watermark, 2,000
    record ids a pass, appending any the journal lacks, and drops the day once the journal
-   holds each: a whole ClickHouse partition, or one fenced Postgres delete.
+   holds each: a whole ClickHouse partition, or one fenced Postgres delete. A page whose
+   rows read back short of its absent ids is checked again on the next pass, and the day
+   stays.
 
 A pass reads no further page once 20 seconds have gone, and leaves steps 4 and 5 to a later
 pass while it is behind. It counts as appended only the records it wrote, never one a
@@ -529,8 +531,9 @@ lease over. While the store is down, removals and governance changes are served,
 rows wait in the outbox, and the watermark stays put, so no undrained row leaves. The pass
 reports the undrained rows and the oldest one's age: rows past the watermark once the
 process has read it from the journal, else rows committed since it first held the lease
-without it. A process reports no reading while another holds the lease or while the
-genesis waits for the fleet. `LoomGovernanceJournalFailing` fires when that age passes 60
+without it. A process reports no reading while another holds the lease, while the
+genesis waits for the fleet, or after a pass that raised until a later pass measures the
+outbox again. `LoomGovernanceJournalFailing` fires when that age passes 60
 seconds ([alerts](../operations/alerts.md#loomgovernancejournalfailing)).
 
 ## Verification
@@ -538,9 +541,19 @@ seconds ([alerts](../operations/alerts.md#loomgovernancejournalfailing)).
 A verification reads the key history from the genesis and rotation records, then each note
 in seq order, and stops at the first fault: record 1 is not a genesis (`no_genesis`), a seq
 is missing (`gap`), `prev` is not the hash of the note before (`prev_hash`), a note does not
-parse (`malformed`) or names another record id (`record_id_mismatch`), a signature fails
-under the key the history assigns its seq (`signature`, `unknown_key`, `compromised_key`),
-or `appended_at` decreases (`appended_at_decreased`). No sealed value is opened.
+parse or its object's header names no first seq (`malformed`), a note names another record
+id (`record_id_mismatch`), a signature fails under the key the history assigns its seq
+(`signature`, `unknown_key`, `compromised_key`), or `appended_at` decreases
+(`appended_at_decreased`). A genesis or rotation whose body does not state its keys is left
+out of the history, so the history check fails. No sealed value is opened.
+
+On the bucket, where the chain ends is never taken from the head object alone. Each object
+is written exactly once, so before the notes the verification lists the versions of the
+objects from the one holding the record before the range on, one listing page per 1,000, and
+fails on a second version or a delete marker (`overwritten`) and on an object number
+missing below a listed one (`gap`). It then reads every note through the head object,
+whatever seq the head object's header implies, so an object whose notes go back fails
+too.
 
 `loom reconcile` verifies the journal from the last note appended an hour before its replay
 start through the head before any step, and exits 4 when it does not verify.

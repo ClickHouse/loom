@@ -157,7 +157,9 @@ async def run_pass() -> None:
             await _failed(e, ch, journal_store.reason(e), 0)
             return
         except BaseException:
-            _STATE.held = False
+            # Neither the drain state nor the readings of a pass that failed stand: the
+            # gauges report nothing rather than the last good pass's age.
+            _STATE.held = _STATE.measured = False
             raise
         _STATE.store_error = ""
         pass_context.public_counts(**out.counts())
@@ -269,8 +271,6 @@ async def _append(
         done = await st.append(batch, kids=kids)
         if done.head is not None:
             _STATE.head = done.head
-        for p in batch:
-            _STATE.seen[p.record_id] = p.committed_at
         if done.head is None or not done.items:
             continue
         appended += done.items
@@ -393,8 +393,11 @@ async def _append_absent(
     st: journal_store.JournalStore, rows: Sequence[Mapping[str, Any]], out: _Out
 ) -> list[Mapping[str, Any]]:
     """Append `rows`, which the journal was just found not to hold, in order; the rows this
-    process appended."""
+    process appended. Each is seen once the journal holds it: only outbox rows are, as only
+    they are in the straggler window's count."""
     appended = {p.record_id for p in await _append(st, [Pending.from_row(r) for r in rows], out)}
+    for r in rows:
+        _STATE.seen[r["record_id"]] = r["committed_at"]
     return [r for r in rows if r["record_id"] in appended]
 
 
@@ -497,6 +500,11 @@ async def _drop(st: journal_store.JournalStore, ch: Any, out: _Out, hold: timede
             start = datetime.combine(day, clock.min, UTC)
             rows = await outbox.rows_by_id(start, day_end, absent, in_pg=_in_pg(), ch=ch)
             await _append_absent(st, rows, out)
+            if missing := set(absent).difference(r["record_id"] for r in rows):
+                # An id the ids read found whose row the rows read missed is not journalled:
+                # the page is checked again next pass, and the day stays.
+                log.info("governance journal: %d rows of %s not read yet", len(missing), day)
+                return
         # The page's last id, in the store's own order: ClickHouse orders a UUID by its
         # 128-bit value, not its text.
         _STATE.drop_after = ids[-1][0]

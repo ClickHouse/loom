@@ -16,7 +16,8 @@ longer opens, while the chain still verifies.
 
 Two stores hold it. On the document bucket, under its own root beside the originals'
 (`object_store.journal_root`): `seq/<n>` objects of up to NOTES_PER_OBJECT consecutive
-notes, each written create-if-absent under compliance-mode object lock, then an
+notes, each written once, create-if-absent, under compliance-mode object lock, so a
+verification takes a second version or a delete marker for a write over it; then an
 `id/<record id>` marker per record and a `control/<seq>-<object>` marker per genesis,
 coverage and rotation record. On Postgres:
 `loom.governance_journal`, appended under a lock on its head row, with triggers that refuse
@@ -64,6 +65,7 @@ VerifyReason = Literal[
     "record_id_mismatch",
     "malformed",
     "no_genesis",
+    "overwritten",
 ]
 
 ORIGIN_PREFIX: Final = "loom/governance-journal/"
@@ -521,7 +523,11 @@ class JournalStore(Protocol):
         self, items: Sequence[Pending], *, kids: Sequence[str] | None = None
     ) -> Appended: ...
     async def repair(self) -> int: ...
+    # Records first..last in seq order; with `last` None, every record through the head.
     def read(self, first: int = 1, last: int | None = None) -> AsyncIterator[StoredRecord]: ...
+    # Where the store shows a record from `first` on written over or removed: the seq the
+    # chain breaks at and why; None when it shows none.
+    async def overwritten(self, first: int) -> tuple[int, VerifyReason] | None: ...
     async def genesis(self) -> StoredRecord | None: ...
     async def key_history(self) -> KeyHistory: ...
     async def coverage(self) -> list[StoredRecord]: ...
@@ -529,35 +535,47 @@ class JournalStore(Protocol):
     async def existing_data_key(self, period: str) -> bytes | None: ...
 
 
+def _key_entry(stated: Mapping[str, Any], from_seq: int) -> KeyEntry:
+    return KeyEntry(str(stated["kid"]), base64.b64decode(stated["public_key"]), from_seq, None)
+
+
+def _stated_keys(record: StoredRecord) -> tuple[list[KeyEntry], tuple[Any, int] | None]:
+    """The keys a genesis or rotation record introduces, and for a rotation for compromise
+    the key it replaces with its last trusted seq. KeyError, TypeError or ValueError for a
+    body that does not state them."""
+    body = control_body(record)
+    if record.kind == "genesis":
+        current = str(body["current_kid"])
+        keys = sorted(body["keys"], key=lambda k: k["kid"] == current)
+        return [_key_entry(k, 1) for k in keys], None
+    marked = None
+    if body.get("compromised_after") is not None:
+        marked = (body.get("previous_kid"), int(body["compromised_after"]))
+    return [_key_entry(body, int(body.get("from_seq") or record.seq))], marked
+
+
 def history_of(records: Sequence[StoredRecord]) -> KeyHistory:
     """The key history the genesis and rotation records in `records` state: the genesis
     keys from record 1 (its current key last), then each rotation's key from its
-    from_seq. A rotation for compromise marks the key it replaces."""
+    from_seq. A rotation for compromise marks the key it replaces. A record whose body does
+    not state its keys is left out, as one whose note does not parse is, so the history's
+    check fails (no_genesis, or unknown_key for what that key signed)."""
     entries: list[KeyEntry] = []
     kept: list[StoredRecord] = []
     for record in sorted(records, key=lambda r: r.seq):
         if record.kind not in ("genesis", "rotation"):
             continue
-        body = control_body(record)
-        kept.append(record)
-        if record.kind == "genesis":
-            current = str(body["current_kid"])
-            keys = sorted(body["keys"], key=lambda k: k["kid"] == current)
-            entries.extend(
-                KeyEntry(str(k["kid"]), base64.b64decode(k["public_key"]), 1, None) for k in keys
-            )
+        try:
+            stated, marked = _stated_keys(record)
+        except (KeyError, TypeError, ValueError):
             continue
-        if body.get("compromised_after") is not None:
+        kept.append(record)
+        if marked is not None:
             entries = [
-                replace(e, compromised_after=int(body["compromised_after"]))
-                if e.kid == body.get("previous_kid")
-                else e
+                replace(e, compromised_after=marked[1]) if e.kid == marked[0] else e
                 for e in entries
             ]
-        from_seq = int(body.get("from_seq") or record.seq)
-        entries.append(
-            KeyEntry(str(body["kid"]), base64.b64decode(body["public_key"]), from_seq, None)
-        )
+        entries += stated
     return KeyHistory(tuple(entries), tuple(kept))
 
 
@@ -693,6 +711,15 @@ class BucketStore:
     async def _drop(self, key: str) -> None:
         await object_store.delete_versions(self._loc(key))
 
+    async def _versions(self, prefix: str, *, after: str = "") -> AsyncIterator[tuple[str, bool]]:
+        """(key, whether a delete marker) of every version under `prefix` after `after`."""
+        loc = self._loc(prefix)
+        root = self._loc("").key
+        marker = root + after if after else ""
+        async for page in object_store.versions_under(loc.bucket, loc.key, after=marker):
+            for key, deleted in page:
+                yield key.removeprefix(root), deleted
+
     # The interface.
 
     def _writable(self) -> None:
@@ -732,11 +759,12 @@ class BucketStore:
         header, _, rest = text.partition("\n\n")
         fields = dict(line.partition(" ")[::2] for line in header.split("\n"))
         first = fields.get("first-seq", "")
-        # No first seq: seq 0, which `verify` reports, never a seq borrowed from elsewhere.
+        # A header naming no first seq places no record: each reads as seq 0, which `verify`
+        # reports as malformed, never a seq borrowed from elsewhere.
         seq = int(first) if first.isdigit() else 0
         records = []
         for i, note in enumerate(split_notes(rest) or [rest]):
-            record = _stored(note, seq=seq + i)
+            record = _stored(note, seq=seq + i if seq else 0)
             records.append(replace(record, key_id=self._kid_of(record)))
         try:
             committed_max: datetime | None = parse_time(fields.get("committed-max", ""))
@@ -834,6 +862,8 @@ class BucketStore:
         done: list[Pending] = []
         refused = 0
         while pending:
+            if head is not None and head.seq < 1:  # nothing chains after a record with no place
+                raise JournalUnavailable(f"journal object {head.object} names no first record")
             batch = pending[:NOTES_PER_OBJECT]
             n = (head.object if head else 0) + 1
             seq = (head.seq if head else 0) + 1
@@ -929,21 +959,60 @@ class BucketStore:
         return lo
 
     async def read(self, first: int = 1, last: int | None = None) -> AsyncIterator[StoredRecord]:
+        """Records first..last in store order. With `last` None, every record through the
+        head object, never only up to the seq its header implies: only the records before
+        `first` where the read starts are skipped, so a record with no place (seq 0), or one
+        that does not follow the record before, is read and `verify` reports it."""
         head = await self.head()
         if head is None:
             return
-        last = head.seq if last is None else min(last, head.seq)
-        if first > last:
-            return
-        n = await self._object_of(max(first, 1), head)
+        if last is not None:
+            last = min(last, head.seq)
+            if first > last:
+                return
+        start = n = await self._object_of(max(first, 1), head)
         while n <= head.object:
             obj = await self._object(n)
             for record in obj.records if obj else ():
-                if record.seq > last:
+                if last is None:
+                    if n > start or not 0 < record.seq < first:
+                        yield record
+                elif record.seq > last:
                     return
-                if record.seq >= first:
+                elif record.seq >= first:
                     yield record
             n += 1
+
+    async def overwritten(self, first: int) -> tuple[int, VerifyReason] | None:
+        """The objects from the one holding record `first - 1` on, as the bucket lists their
+        versions. Each is written once, create-if-absent, so a second version or a delete
+        marker is a write over it (overwritten), and a number missing below a listed one, or
+        one the head probe found that the listing lacks, an object removed outright (gap).
+        Objects appended since the head was read are checked alike. The seq after the last
+        record before that object, and why; None when each lists exactly once."""
+        head = await self.head()
+        if head is None:
+            return None
+        start = await self._object_of(max(first - 1, 1), head)
+        n = start - 1  # the last object listed once
+        async for key, deleted in self._versions("seq/", after=f"seq/{n:020d}" if n else ""):
+            digits = key.removeprefix("seq/")
+            if len(digits) != 20 or not digits.isdigit() or int(digits) < start:
+                continue
+            listed = int(digits)
+            if listed > n + 1:
+                return await self._seq_after(n), "gap"
+            if deleted or listed == n:
+                return await self._seq_after(listed - 1), "overwritten"
+            n = listed
+        if n < head.object:
+            return await self._seq_after(n), "gap"
+        return None
+
+    async def _seq_after(self, n: int) -> int:
+        """The seq after object `n`'s last record; 1 for object 0."""
+        obj = await self._object(n) if n else None
+        return obj.records[-1].seq + 1 if obj and obj.records else 1
 
     async def genesis(self) -> StoredRecord | None:
         obj = await self._object(1)
@@ -1204,6 +1273,10 @@ class PostgresStore:
         self._writable()
         return 0
 
+    async def overwritten(self, first: int) -> tuple[int, VerifyReason] | None:
+        """None: the triggers refuse an update, a delete and a truncate of a journal row."""
+        return None
+
     def _record(self, row: Mapping[str, Any]) -> StoredRecord:
         return _stored(
             str(row["note"]),
@@ -1312,8 +1385,9 @@ def _check_keys(
         return "unknown_key"
     required = [entry]
     if parsed.record.get("kind") == "rotation":
-        body = parsed.record.get("body") or {}
-        previous = history.entry(str(body.get("previous_kid", "")))
+        body = parsed.record.get("body")
+        previous_kid = body.get("previous_kid", "") if isinstance(body, dict) else ""
+        previous = history.entry(str(previous_kid))
         if previous is None:
             return "unknown_key"
         required.append(previous)
@@ -1329,7 +1403,8 @@ def verify(
     records: Sequence[StoredRecord], history: KeyHistory, *, prev: StoredRecord | None
 ) -> Verification:
     """One page of records in seq order, chained to `prev` (the record before the page;
-    None only when the page starts at record 1). Pure; it stops at the first fault:
+    None only when the page starts at record 1). Pure; it stops at the first fault: each
+    record has a place, seq 1 or above (malformed, named at the seq the chain expected);
     record 1 is a genesis (no_genesis); each seq follows the one before (gap); `prev` is the
     hash of the note before (prev_hash); the note parses (malformed) and states the record
     id it is stored under (record_id_mismatch); it verifies under the key the history
@@ -1349,6 +1424,9 @@ def verify(
         except ValueError:
             before_at = None
     for record in records:
+        if record.seq < 1:  # placed nowhere: a bucket object whose header names no first seq
+            at = before.seq + 1 if before is not None else 1
+            return Verification(False, first, last, at, record.record_id, "malformed")
 
         def broken(why: VerifyReason, record: StoredRecord = record) -> Verification:
             return Verification(False, first, last, record.seq, record.record_id, why)
@@ -1401,9 +1479,10 @@ def verify_history(history: KeyHistory) -> Verification:
 async def verify_range(
     st: JournalStore, *, first: int = 1, last: int | None = None
 ) -> Verification:
-    """The key history whole, then records first..last (the head when None) in pages of
-    VERIFY_PAGE; with first > 1 record first - 1 is read for its hash only. Stops at the
-    first fault."""
+    """The key history whole, then whether the store shows a record of the range written
+    over or removed (`overwritten`), then records first..last in pages of VERIFY_PAGE, with
+    `last` None every record through the head; with first > 1 record first - 1 is read for
+    its hash only. Stops at the first fault."""
     head = await st.head()
     if head is None:
         return Verification(True, first, first - 1)
@@ -1411,12 +1490,14 @@ async def verify_range(
     checked = verify_history(history)
     if not checked.ok:
         return checked
-    last = head.seq if last is None else min(last, head.seq)
+    until = head.seq if last is None else min(last, head.seq)
+    if (fault := await st.overwritten(first)) is not None:
+        return Verification(False, first, until, fault[0], "", fault[1])
     prev = None
     if first > 1:
         prev = await anext(aiter(st.read(first - 1, first - 1)), None)
         if prev is None:
-            return Verification(False, first, last, first - 1, "", "gap")
+            return Verification(False, first, until, first - 1, "", "gap")
     page: list[StoredRecord] = []
     reached = first - 1
     async for record in st.read(first, last):
@@ -1424,15 +1505,15 @@ async def verify_range(
         if len(page) == VERIFY_PAGE:
             result = verify(page, history, prev=prev)
             if not result.ok:
-                return replace(result, first=first, last=last)
+                return replace(result, first=first, last=until)
             prev, page = page[-1], []
         reached = record.seq
     result = verify(page, history, prev=prev)
     if not result.ok:
-        return replace(result, first=first, last=last)
-    if reached < last:  # the store ends before its head: a record is missing
-        return Verification(False, first, last, reached + 1, "", "gap")
-    return Verification(True, first, last)
+        return replace(result, first=first, last=until)
+    if reached < until:  # the store ends before its head: a record is missing
+        return Verification(False, first, until, reached + 1, "", "gap")
+    return Verification(True, first, until)
 
 
 async def _appended(st: JournalStore, seq: int) -> datetime:

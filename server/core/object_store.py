@@ -537,6 +537,29 @@ async def _versions(loc: Location) -> list[dict[str, Any]]:
     ]
 
 
+async def versions_under(
+    bucket: str, prefix: str, *, after: str = ""
+) -> AsyncGenerator[list[tuple[str, bool]], None]:
+    """Every version and delete marker under `prefix` whose key sorts after `after`, a
+    listing page (up to 1,000) at a time, in key order: (key, whether it is a delete
+    marker). A key's entries may span two pages."""
+    args: dict[str, Any] = {"Bucket": bucket, "Prefix": prefix}
+    if after:
+        args["KeyMarker"] = after
+    while True:
+        try:
+            page = await _listing_or_delete("list_object_versions", **args)
+        except _store_errors() as e:
+            raise _failed("list versions", f"s3://{bucket}/{prefix}", e) from e
+        found = [(str(v["Key"]), False) for v in page.get("Versions", [])]
+        found += [(str(m["Key"]), True) for m in page.get("DeleteMarkers", [])]
+        if found:
+            yield sorted(found, key=lambda entry: entry[0])
+        if not page.get("IsTruncated"):
+            return
+        args |= {"KeyMarker": page["NextKeyMarker"], "VersionIdMarker": page["NextVersionIdMarker"]}
+
+
 async def _remove_versions(loc: Location, versions: list[dict[str, Any]]) -> None:
     if not versions:
         return

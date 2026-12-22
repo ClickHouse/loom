@@ -1,9 +1,9 @@
 """The bucket calls the governance journal makes: a create-if-absent write that answers
 False where an object is (412) or is being written (409) and passes its compliance lock,
 an existence check that maps a missing key to False, a write only over the version read,
-a delete of every version, or every earlier version, of an unlocked object, and the
-bucket's object lock configuration. Every other refusal is an
-ObjectStoreError, never a quiet False.
+a delete of every version, or every earlier version, of an unlocked object, a listing of
+every version and delete marker under a prefix, page by page, and the bucket's object lock
+configuration. Every other refusal is an ObjectStoreError, never a quiet False.
 """
 
 from __future__ import annotations
@@ -225,3 +225,44 @@ def test_object_lock_reads_the_configuration(s3: ConditionalS3) -> None:
     assert object_store.object_lock(BUCKET) == {}
     s3.lock = {"ObjectLockEnabled": "Enabled"}
     assert object_store.object_lock(BUCKET) == {"ObjectLockEnabled": "Enabled"}
+
+
+def test_versions_under_lists_versions_and_delete_markers_page_by_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a listing of versions stops at its first page, leaves out delete markers,
+    or resumes from anywhere but the markers the store named."""
+    pages: list[dict[str, Any]] = [
+        {
+            "Versions": [{"Key": "j/seq/2", "VersionId": "a"}, {"Key": "j/seq/1"}],
+            "DeleteMarkers": [{"Key": "j/seq/1"}],
+            "IsTruncated": True,
+            "NextKeyMarker": "j/seq/2",
+            "NextVersionIdMarker": "a",
+        },
+        {"Versions": [{"Key": "j/seq/2", "VersionId": "b"}], "IsTruncated": False},
+    ]
+    sent: list[dict[str, Any]] = []
+
+    class Paged:
+        def list_object_versions(self, **kw: Any) -> dict[str, Any]:
+            sent.append(kw)
+            if len(sent) > len(pages):
+                raise _client_error("InternalError")
+            return pages[len(sent) - 1]
+
+    monkeypatch.setattr(object_store, "_client", lambda: Paged())
+
+    async def listed(after: str) -> list[list[tuple[str, bool]]]:
+        return [page async for page in object_store.versions_under(BUCKET, "j/seq/", after=after)]
+
+    assert asyncio.run(listed("j/seq/0")) == [
+        [("j/seq/1", False), ("j/seq/1", True), ("j/seq/2", False)],
+        [("j/seq/2", False)],
+    ]
+    assert [(kw.get("KeyMarker"), kw.get("VersionIdMarker")) for kw in sent] == [
+        ("j/seq/0", None),
+        ("j/seq/2", "a"),
+    ]
+    with pytest.raises(object_store.ObjectStoreError):
+        asyncio.run(listed(""))

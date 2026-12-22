@@ -154,6 +154,16 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_journal_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No governance journal to verify before the steps, unless a case says so: a case
+    that turns Postgres on would otherwise read a Postgres journal it has no server for.
+    The verification's own cases are in test_governance_journal_verify.py."""
+    from server.core import governance_journal_store
+
+    monkeypatch.setattr(governance_journal_store, "open_store", lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
 def _republication(monkeypatch: pytest.MonkeyPatch) -> None:
     """The journal covers the window, and the bulk republication sends nothing, unless a
     case says so."""

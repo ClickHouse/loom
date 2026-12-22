@@ -5,8 +5,8 @@ with in-memory audit keys:
 - each `seq/` object and each `id/` and `control/` marker is written create-if-absent under
   a compliance-mode retention, and the month data keys under `keys/` under none; a second
   create-if-absent write of an object is refused, its first version cannot be deleted
-  before its retention ends, and a version written over it without the condition fails
-  verification while the locked one stays;
+  before its retention ends, and a version written over it without the condition, or a
+  delete marker over it, fails verification as overwritten while the locked one stays;
 - a writer killed between its object and its markers leaves them to the next writer's
   repair, and its record is in the journal once;
 - two writers racing on one bucket keep one gap-free chain with each record once;
@@ -146,17 +146,21 @@ async def test_records_and_markers_are_written_once_under_compliance_lock(bucket
     assert refused.value.response["Error"]["Code"] == "AccessDenied"
     assert (await verify_range(BucketStore(read_only=True))).ok
 
-    # A writer that skips the condition makes a newer version: verification refuses it, and
-    # the locked version it hides is still there to restore.
+    # A writer that skips the condition makes a newer version, and a delete without a
+    # version id a delete marker: verification refuses either, and the locked version
+    # they hide is still there to restore.
     second = object_store.journal_location(f"seq/{2:020d}")
     held = bucket.client.get_object(Bucket=bucket.name, Key=second.key)["Body"].read()
     bucket.client.put_object(
         Bucket=bucket.name, Key=second.key, Body=held.replace(b'"team"', b'"tean"', 1)
     )
     broken = await verify_range(BucketStore(read_only=True))
-    assert (broken.ok, broken.broken_seq, broken.reason) == (False, 2, "signature")
+    assert (broken.ok, broken.broken_seq, broken.reason) == (False, 2, "overwritten")
+    bucket.client.delete_object(Bucket=bucket.name, Key=second.key)
+    broken = await verify_range(BucketStore(read_only=True))
+    assert (broken.ok, broken.broken_seq, broken.reason) == (False, 2, "overwritten")
     versions = bucket.client.list_object_versions(Bucket=bucket.name, Prefix=second.key)
-    assert len(versions["Versions"]) == 2
+    assert len(versions["Versions"]) == 2 and len(versions["DeleteMarkers"]) == 1
 
 
 async def test_a_writer_killed_between_its_object_and_markers_is_repaired_by_the_next(

@@ -26,7 +26,7 @@ import logging
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final, NamedTuple
+from typing import Any, NamedTuple
 
 from server.core.datetimes import UNIX_EPOCH
 from server.core.errors import BackendTimeoutError
@@ -613,8 +613,6 @@ WHERE worker = {{worker:String}}
   AND pass_started >= now64(3) - toIntervalSecond({{within_s:UInt32}})
   AND ({{counted:String}} = '' OR JSONHas(detail, {{counted:String}}))
 """
-# The table's TTL: a read this far back sees every pass it keeps.
-KEPT: Final = timedelta(days=30)
 
 
 async def newest_pass(
@@ -639,13 +637,6 @@ async def newest_pass(
     if not isinstance(value, datetime) or value.year < 2000:
         return None, ""
     return _utc(value), str(row.get("detail") or "")
-
-
-async def newest(worker: str, *, ch: Any = None, timeout_s: float = 5.0) -> datetime | None:
-    """The newest `pass_finished` of `worker` among the deployment's processes; None when
-    it has none. Raises what the read raises (`newest_pass`)."""
-    finished, _ = await newest_pass(worker, within=KEPT, ch=ch, timeout_s=timeout_s)
-    return finished
 
 
 async def read_resume_cursor(

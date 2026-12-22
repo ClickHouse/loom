@@ -1300,14 +1300,24 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         lane=Lane.TRANSCRIBE,
         ch=c,  # type: ignore[arg-type]
     ),
-    # The governance journal's drainer drops an outbox day once these ids are all held,
-    # and reads a straggler window's ids only when its count differs.
+    # The governance journal's drainer drops an outbox day once these ids are all held and
+    # the rows it read of the absent ones journalled, and reads a straggler window's ids
+    # only when its count differs.
     "outbox day ids before the day is dropped": lambda c: governance_outbox.day_ids(
         date(2026, 3, 1),
         governance_outbox.FIRST_ID,
         10,
         in_pg=False,
         ch=c,  # type: ignore[arg-type]
+    ),
+    "outbox rows of the absent ids before the day is dropped": lambda c: (
+        governance_outbox.rows_by_id(
+            datetime(2026, 3, 1),
+            datetime(2026, 3, 2),
+            [governance_outbox.FIRST_ID],
+            in_pg=False,
+            ch=c,  # type: ignore[arg-type]
+        )
     ),
     "outbox straggler window count": lambda c: governance_outbox.window_count(
         datetime(2026, 3, 1),

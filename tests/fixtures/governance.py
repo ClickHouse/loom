@@ -5,8 +5,10 @@
   a kid in `gone`, whose private part was blanked), and answering `audit_keys.active` and
   `audit_keys.keys`.
 - `MemoryJournalStore`: the bucket store (`BucketStore`) over a dict, with the bucket's
-  create-if-absent refusal and compliance lock: a second write of a key is refused, and a
-  locked object cannot be deleted. Two stores over one `objects` dict are two writers.
+  create-if-absent refusal, compliance lock and versions: a second write of a key is
+  refused, a locked object cannot be deleted, and a write over a key without the condition
+  or a delete marker lists as a version of it. Two stores over one `objects` dict are two
+  writers.
 - `JournalPg`: `loom.governance_journal`, its head row and its key table, answering the
   statements `PostgresStore` sends, with the head row's lock and a rolled-back
   transaction leaving nothing.
@@ -93,10 +95,13 @@ class MemoryJournalStore(BucketStore):
         *,
         read_only: bool = False,
         locked: dict[str, datetime] | None = None,
+        versions: dict[str, list[bool]] | None = None,
     ) -> None:
         super().__init__(read_only=read_only)
         self.objects: dict[str, bytes] = {} if objects is None else objects
         self.locked: dict[str, datetime] = {} if locked is None else locked
+        # key -> each version, oldest first: True for a delete marker
+        self.versions: dict[str, list[bool]] = {} if versions is None else versions
         self.down = False  # every request fails, as an unreachable bucket does
         self.refuses_twice = True  # a bucket without create-if-absent writes over
         self.crash_after: str = ""  # raise once after the write of a key with this prefix
@@ -104,7 +109,9 @@ class MemoryJournalStore(BucketStore):
 
     def twin(self, *, read_only: bool = False) -> MemoryJournalStore:
         """Another process's store over the same bucket."""
-        other = MemoryJournalStore(self.objects, read_only=read_only, locked=self.locked)
+        other = MemoryJournalStore(
+            self.objects, read_only=read_only, locked=self.locked, versions=self.versions
+        )
         other.refuses_twice = self.refuses_twice
         return other
 
@@ -119,6 +126,7 @@ class MemoryJournalStore(BucketStore):
         if key in self.objects and self.refuses_twice:
             return False
         self.objects[key] = data
+        self.versions.setdefault(key, []).append(False)
         if locked:
             self.locked[key] = datetime.now(UTC)
         if self.crash_after and key.startswith(self.crash_after):
@@ -147,26 +155,61 @@ class MemoryJournalStore(BucketStore):
         if held is None or hashlib.sha256(held).hexdigest() != tag:
             return False
         self.objects[key] = data
+        self.versions[key] = [False]  # the earlier versions are deleted after it
         return True
 
     async def _list(self, prefix: str) -> list[str]:
         self._check("list", prefix)
         return sorted(k for k in self.objects if k.startswith(prefix))
 
+    async def _versions(self, prefix: str, *, after: str = "") -> AsyncIterator[tuple[str, bool]]:
+        self._check("list", prefix)
+        for key in sorted(k for k in self.versions if k.startswith(prefix) and k > after):
+            for deleted in self.versions[key]:
+                yield key, deleted
+
     async def _drop(self, key: str) -> None:
         self._check("delete", key)
         if key in self.locked:
             raise PermissionError(f"{key} is under object lock")
         self.objects.pop(key, None)
+        self.versions.pop(key, None)
 
     def drop_data_key(self, period: str) -> None:
         """Destroy a month's data key, as a key retirement does."""
         self.objects.pop(f"keys/data/{period}", None)
+        self.versions.pop(f"keys/data/{period}", None)
+
+    def _forget(self) -> None:
+        self._objects.clear()
+        self._first.clear()
 
     def rewrite(self, key: str, data: bytes) -> None:
-        """Change an object behind the store's back (a tamper the lock would refuse)."""
+        """Write `key` without the condition, behind the store's back: a new version over
+        the one there, which the lock keeps, or the first where none was."""
         self.objects[key] = data
-        self._objects.clear()
+        self.versions.setdefault(key, []).append(False)
+        self._forget()
+
+    def tamper(self, key: str, data: bytes) -> None:
+        """Change an object's bytes in place, with no version to show it, as a store that
+        keeps none would: only the notes' own checks see it."""
+        self.objects[key] = data
+        self._forget()
+
+    def delete(self, key: str) -> None:
+        """A delete marker over `key`, which the lock allows: the key reads as gone, and
+        its versions stay."""
+        del self.objects[key]
+        self.versions[key].append(True)
+        self._forget()
+
+    def purge(self, key: str) -> None:
+        """Every version of `key` deleted, as once its retention ended."""
+        del self.objects[key]
+        del self.versions[key]
+        self.locked.pop(key, None)
+        self._forget()
 
 
 class _Tx:

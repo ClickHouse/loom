@@ -551,3 +551,65 @@ def test_the_straggler_window_is_read_page_by_page(
     assert counts["stragglers"] == 5
     assert env.box.calls.count("window_ids") == 3
     assert all(env.journalled().count(r["record_id"]) == 1 for r in late)
+
+
+def test_a_day_whose_rows_read_comes_back_short_stays_until_each_is_journalled(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the day check drops a day once its page of ids is past, though the read
+    of the rows the journal lacked missed one: that row would leave the outbox unjournalled."""
+    now = datetime.now(UTC)
+    env.box.add(now - timedelta(seconds=2))
+    env.run()
+    old = now - timedelta(days=9)
+    rows = [
+        env.box.add(old + timedelta(seconds=i), record_id=f"00000000-0000-4000-8000-00000000000{i}")
+        for i in (1, 2)
+    ]
+    read = env.box.rows_by_id
+
+    async def one_short(a: datetime, b: datetime, ids: list[str], **kw: Any) -> list[Any]:
+        return (await read(a, b, ids, **kw))[:-1]
+
+    monkeypatch.setattr(outbox, "rows_by_id", one_short)
+    env.run()
+    assert env.box.dropped == []
+    assert [r["record_id"] in env.journalled() for r in rows] == [True, False]
+
+    monkeypatch.setattr(outbox, "rows_by_id", read)
+    env.run()
+    assert env.box.dropped == [old.date()]
+    assert all(env.journalled().count(r["record_id"]) == 1 for r in rows)
+
+
+def test_a_control_record_leaves_the_straggler_count_alone(env: Env) -> None:
+    """Fails when an appended rotation or coverage record counts as a seen outbox row: once
+    the watermark passes its time by a hold-back, every pass would read the straggler
+    window's ids for a row that is not there."""
+    now = datetime.now(UTC)
+    env.box.add(now - 10 * HOLD)
+    env.run()
+    env.ring.add("ak-2")
+    env.run()  # a rotation, stamped with the watermark
+    env.box.add(now - timedelta(seconds=1))
+    env.box.calls.clear()
+    env.run()
+    assert "window_count" in env.box.calls and "window_ids" not in env.box.calls
+
+
+def test_a_pass_that_fails_on_an_outbox_read_reports_no_stale_age(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass that raised keeps the last good pass's readings: the gauges would
+    export a frozen age, and `LoomGovernanceJournalFailing` stay quiet while rows wait."""
+    env.box.add(datetime.now(UTC) - timedelta(seconds=1))
+    env.run()
+    assert drainer.state().measured
+
+    async def unreachable(*_: Any, **__: Any) -> list[Any]:
+        raise ConnectionError("the outbox store is unreachable")
+
+    monkeypatch.setattr(outbox, "read_since", unreachable)
+    with pytest.raises(ConnectionError):
+        env.run()
+    assert not drainer.state().measured

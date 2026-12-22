@@ -252,14 +252,17 @@ async def window_ids(
 async def rows_by_id(
     a: datetime, b: datetime, ids: list[str], *, in_pg: bool, ch: CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The rows of `ids` committed in [a, b), in (committed_at, record_id) order."""
+    """The rows of `ids` committed in [a, b), in (committed_at, record_id) order: a decision
+    read, since the day check drops an outbox day once each row it reads is journalled."""
     if not ids:
         return []
     if in_pg:
         rows = await pg.fetch(ROWS_BY_ID_PG, as_aware_utc(a), as_aware_utc(b), ids)
     else:
         params = {"a": _ch_time(a), "b": _ch_time(b), "ids": ids}
-        rows = await (ch or get_client()).query_all(ROWS_BY_ID_CH, params)
+        rows = await (ch or get_client()).query_all(
+            ROWS_BY_ID_CH, params, settings=decision_settings()
+        )
     return [_row(r) for r in rows]
 
 
