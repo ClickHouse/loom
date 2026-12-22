@@ -20,11 +20,12 @@ async def rolling_expired(
     src: KnowledgeSource | None, removals: Sequence[Removal]
 ) -> dict[str, hold_release.Verdict]:
     """Remove while the copy at the address is still past its expire age, and whatever a
-    source gone, or now of a kind that is not rolling, left (a record in a mirror has no
-    source of its namespace: nothing there derives it again before the window ends).
-    Cancel once the source keeps its copies (an attested source that sets no window), or
-    the head is no longer its copy, or a derivation since wrote a copy within its age.
-    Keep while the heads cannot be read."""
+    source gone, or now of a kind that is not rolling, left. A record in a mirror resolves
+    to no source, since the release leg reads the registry of the record's namespace, so it
+    is removed even where a mirror turn derived the copy again since: that turn's next
+    listing fetches the file again. Cancel once the source keeps its copies (an attested
+    source that sets no window), or the head is no longer its copy, or a derivation since
+    wrote a copy within its age. Keep while the heads cannot be read."""
     if src is None or not src.active or not rolling.rolling_kind(src.kind):
         return {r.removal_id: "remove" for r in removals}
     window = rolling.rolling_of(src)

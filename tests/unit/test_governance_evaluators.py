@@ -367,6 +367,9 @@ def _drive(**over: Any) -> KnowledgeSource:
     [
         # A source gone, removed or no longer rolling derives nothing again.
         (None, _drive_head(27), "remove"),
+        # A record in a mirror resolves to no source: removed even where a mirror turn
+        # derived the copy again since, which its next listing fetches again.
+        (None, _drive_head(1), "remove"),
         (_drive(active=False), _drive_head(1), "remove"),
         (_src("notion"), _drive_head(1), "remove"),
         # Attested with no window: the source keeps its copies.

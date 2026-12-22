@@ -26,9 +26,10 @@ from __future__ import annotations
 import logging
 import time
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
 from datetime import datetime, timedelta
+from itertools import batched
 from typing import Any, Final
 
 from server.auth import machines
@@ -52,7 +53,6 @@ from server.knowledge.domain.sources import (
     home,
     is_worker_source,
     json_object,
-    served,
     turn_lease_name,
 )
 from server.knowledge.store import document_purge, documents
@@ -95,7 +95,7 @@ class Tally:
     decisions_marked: int = 0
     decisions_held: int = 0
     overdue: int = 0
-    # The leg stopped at its deadline with sources or copies left. Not a count.
+    # The leg, or a sweep, stopped at its deadline with sources or copies left. Not a count.
     behind: bool = False
 
     def add(self, other: Tally) -> None:
@@ -144,12 +144,16 @@ async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
                 tally.behind = True
                 break
             try:
-                tally.add(await _sweep_leased(src, budget))
+                swept = await _sweep_leased(src, budget)
             except leases.LeaseBusy:
-                tally.overdue += _overdue(src, detail, now)  # a turn holds it: next pass
+                swept = Tally()  # a turn holds it: next pass
             except Exception as e:  # noqa: BLE001 — one source's sweep must not stop the others
                 pass_context.note_failure(e, "rolling sweep")
-                tally.overdue += _overdue(src, detail, now)
+                swept = Tally()
+            if not swept.sources + swept.removed_sources:
+                # Not swept (held by a turn, failed, holds unread): its last sweep's age stands.
+                swept.overdue = _overdue(src, detail, now)
+            tally.add(swept)
         if not tally.behind:
             metrics_gauges.set_rolling_overdue(tally.overdue)
     return tally
@@ -226,7 +230,9 @@ async def _sweep_leased(src: KnowledgeSource, budget: PassBudget) -> Tally:
 async def sweep(src: KnowledgeSource, *, budget: PassBudget) -> Tally:
     """One source's sweep, its state read again under the turn lease the caller holds:
     remove the copies, retired copies and versions past their expire age, stamp the
-    decisions mined before the window, and record what it found."""
+    decisions mined before the window, and record what it found. It starts no read,
+    removal or purge past `budget` (`out.behind`), and records what it removed however it
+    stops."""
     out = Tally()
     detail = await _read_state(src)
     now = utc_now()
@@ -252,48 +258,43 @@ async def sweep(src: KnowledgeSource, *, budget: PassBudget) -> Tally:
     pass_id = new_pass_id()
     with sequential_reads():  # a replica behind a turn would show a copy derived again as old
         live = await store.source_revisions(src.org, ns, tag, searchable_only=False)
-    expired = _expired_map(detail, window)
-    expire, own, max_age = _scan(live, clock, expired if not window.rederive else None)
-    retired, versions = await _stale(src, ns, tag, clock, own, set(expire))
+    expired = rolling.expired_map(detail, window)
+    expire, own, max_age = _scan(live, clock, None if window.rederive else expired)
+    retired, versions = await _stale(src, ns, tag, clock, own, set(expire), budget, out)
     waiting = (
         await document_removals.deferred_uris(src.org, ns, source_name=src.name)
-        if expire or retired
+        if (expire or retired) and not out.behind
         else set()
     )
-    # A document a hold already keeps has its record: the hold's release finishes it.
-    out.purged_unrederived, cut = await _remove(
-        src, ns, [u for u in expire if u not in waiting], held, pass_id, budget, out
-    )
-    if not cut:
-        out.expired_retired, cut = await _remove(
-            src, ns, [u for u in retired if u not in waiting], held, pass_id, budget, out
-        )
     prior = detail.get(rolling.PURGED_KEY)
-    changes: dict[str, Any] = {
-        **keys,
-        rolling.MAX_AGE_KEY: max_age,
-        rolling.PURGED_KEY: (prior if type(prior) is int else 0) + out.purged_unrederived,
-        rolling.EXPIRED_KEY: expired,
-    }
-    out.behind = cut
-    if not cut:
-        out.versions_purged, kept = await _purge_versions(src, ns, tag, versions, held)
-        out.deferred += kept
-        decisions_done = await _decisions(src, detail, clock, held, pass_id, changes, out)
-        # A cut sweep records no time, so the next pass takes the source again.
-        changes[rolling.EXPIRY_SWEPT_KEY] = clock.now.isoformat()
-        updated = as_aware_utc(src.updated_at)
-        if (
-            not src.active
-            and updated is not None
-            and clock.now >= updated + clock.expire_age
-            and len(expire) == len(live)
-            and decisions_done
-        ):
-            # Every copy the removed source left is gone, under purge or held with a record
-            # its release finishes: no later sweep has anything to find.
-            changes[rolling.REMOVED_DONE_KEY] = True
-    await _write_state(src, changes)
+    changes: dict[str, Any] = {**keys, rolling.MAX_AGE_KEY: max_age, rolling.EXPIRED_KEY: expired}
+    # A document a hold already keeps has its record: the hold's release finishes it.
+    live_due = [u for u in expire if u not in waiting]
+    retired_due = [u for u in retired if u not in waiting]
+    try:
+        await _remove(src, ns, live_due, held, pass_id, budget, out)
+        await _remove(src, ns, retired_due, held, pass_id, budget, out, retired=True)
+        await _purge_versions(src, ns, tag, versions, held, budget, out)
+        decisions_done = await _decisions(src, detail, clock, held, pass_id, budget, changes, out)
+        if not out.behind:
+            # A cut sweep records no time, so the next pass takes the source again.
+            changes[rolling.EXPIRY_SWEPT_KEY] = clock.now.isoformat()
+            updated = as_aware_utc(src.updated_at)
+            if (
+                not src.active
+                and updated is not None
+                and clock.now >= updated + clock.expire_age
+                and len(expire) == len(live)
+                and decisions_done
+            ):
+                # Every copy the removed source left is gone, under purge or held with a
+                # record its release finishes: no later sweep has anything to find.
+                changes[rolling.REMOVED_DONE_KEY] = True
+    finally:
+        # Whatever stopped the sweep, the copies it removed are counted and a strict
+        # source's removed revisions recorded, so no turn fetches one of them again.
+        changes[rolling.PURGED_KEY] = (prior if type(prior) is int else 0) + out.purged_unrederived
+        await _write_state(src, changes)
     _report(src, clock, max_age, out)
     return out
 
@@ -355,13 +356,11 @@ def _report(src: KnowledgeSource, clock: rolling.Clock, max_age: int, out: Tally
         )
 
 
-def _expired_map(detail: Mapping[str, Any], window: rolling.Rolling) -> dict[str, str]:
-    """A strict source's stored removed revisions, well-formed; {} for one that derives
-    again, whose removed copies the next turn fetches as new files."""
-    stored = detail.get(rolling.EXPIRED_KEY)
-    if window.rederive or not isinstance(stored, dict):
-        return {}
-    return {str(k): v for k, v in stored.items() if isinstance(v, str)}
+def _cut(budget: PassBudget, out: Tally) -> bool:
+    """Whether the sweep stops before its next unit of work: it is past its deadline, now
+    or at an earlier unit (`out.behind`)."""
+    out.behind = out.behind or budget.exhausted()
+    return out.behind
 
 
 async def _stale(
@@ -371,19 +370,22 @@ async def _stale(
     clock: rolling.Clock,
     own: Mapping[str, datetime | None],
     expire: set[str],
+    budget: PassBudget,
+    out: Tally,
 ) -> tuple[list[str], list[str]]:
     """The addresses holding a chunk past the expire age (`stale_addresses`, keyset pages
-    of `STALE_PAGE`): the retired ones to remove, and the live ones whose versions below
-    the head are to be purged. An address with no live copy is retired once the source is
-    `settled`: before that every stale chunk predates the clock, a legacy copy the clock's
-    end removes. Of those, only a deleted head counts, never one another writer holds, and
-    none whose newest removal is a privacy one: its purge is under way. A live address
-    outside `expire` is a version candidate only when its copy is not legacy: its head was
-    derived after the cutoff, so each stale chunk is of a version below it."""
+    of `STALE_PAGE`, until the deadline): the retired ones to remove, and the live ones
+    whose versions below the head are to be purged. An address with no live copy is
+    retired once the source is `settled`: before that every stale chunk predates the
+    clock, a legacy copy the clock's end removes. Of those, only a deleted head counts,
+    never one another writer holds, and none whose newest removal is a privacy one: its
+    purge is under way. A live address outside `expire` is a version candidate only when
+    its copy is not legacy: its head was derived after the cutoff, so each stale chunk is
+    of a version below it."""
     retired: list[str] = []
     versions: list[str] = []
     after = ""
-    while True:
+    while not _cut(budget, out):
         page = await rolling_store.stale_addresses(
             src.org,
             ns,
@@ -401,20 +403,25 @@ async def _stale(
         if len(page) < STALE_PAGE:
             break
         after = page[-1]
-    return await _retired_heads(src.org, ns, retired), versions
+    return await _retired_heads(src.org, ns, retired, budget, out), versions
 
 
-async def _retired_heads(org: str, ns: str, uris: Sequence[str]) -> list[str]:
-    """Those of `uris` whose head is deleted and whose newest removal is no privacy one."""
-    out: list[str] = []
-    for part in _chunks(uris, document_removals.MAX_ADDRESSES):
+async def _retired_heads(
+    org: str, ns: str, uris: Sequence[str], budget: PassBudget, out: Tally
+) -> list[str]:
+    """Those of `uris` whose head is deleted and whose newest removal is no privacy one,
+    read until the deadline."""
+    found: list[str] = []
+    for part in batched(uris, document_removals.MAX_ADDRESSES):
+        if _cut(budget, out):
+            break
         heads = await document_state.head_facts(org, ns, part)
         deleted = [u for u in part if (h := heads.get(u)) is not None and h.deleted]
         if not deleted:
             continue
         records = await document_removals.removed_records_of(org, ns, deleted)
-        out += [u for u in deleted if not (r := records.get(u)) or r[0].kind != "privacy"]
-    return out
+        found += [u for u in deleted if not (r := records.get(u)) or r[0].kind != "privacy"]
+    return found
 
 
 async def _remove(
@@ -425,14 +432,16 @@ async def _remove(
     pass_id: str,
     budget: PassBudget,
     out: Tally,
-) -> tuple[int, bool]:
-    """Remove `uris` with cause `rolling_expired`, `EXPIRE_SLICE` a call, the held ones
-    deferred (counted on `out`): (how many were removed, whether the deadline cut it)."""
-    removed = 0
+    *,
+    retired: bool = False,
+) -> None:
+    """Remove `uris` with cause `rolling_expired`, `EXPIRE_SLICE` a call until the
+    deadline, counted on `out` as live copies or, `retired`, as retired ones; the held
+    ones are deferred."""
     decided = document_removals.decided_for(src, "retention")
-    for part in _chunks(uris, EXPIRE_SLICE):
-        if budget.exhausted():
-            return removed, True
+    for part in batched(uris, EXPIRE_SLICE):
+        if _cut(budget, out):
+            return
         res = await document_removals.privacy_remove(
             src.org,
             ns,
@@ -444,26 +453,35 @@ async def _remove(
             held=held,
             decided=decided,
         )
-        removed += len(res.removed)
+        if retired:
+            out.expired_retired += len(res.removed)
+        else:
+            out.purged_unrederived += len(res.removed)
         out.deferred += len(res.deferred)
-    return removed, False
 
 
 async def _purge_versions(
-    src: KnowledgeSource, ns: str, tag: str, uris: Sequence[str], held: HeldSet
-) -> tuple[int, int]:
+    src: KnowledgeSource,
+    ns: str,
+    tag: str,
+    uris: Sequence[str],
+    held: HeldSet,
+    budget: PassBudget,
+    out: Tally,
+) -> None:
     """Purge the versions below each live head of `uris`, as a turn's `purge_replaced`
-    does, `document_purge.MAX_ADDRESSES` addresses a step: only below a head past its
-    first revision, never at a held address, below a head still owed to ClickHouse
-    (`documents.heads_owed_at`), which serves the version below until it is published and
-    the next sweep finds it again, or where another writer's text lies below
-    (`written_by_others`). (purged, held)."""
-    purged = kept = 0
-    for part in _chunks(uris, document_purge.MAX_ADDRESSES):
+    does, `document_purge.MAX_ADDRESSES` addresses a step until the deadline: only below a
+    head past its first revision, never at a held address (counted deferred), below a
+    head still owed to ClickHouse (`documents.heads_owed_at`), which serves the version
+    below until it is published and the next sweep finds it again, or where another
+    writer's text lies below (`written_by_others`)."""
+    for part in batched(uris, document_purge.MAX_ADDRESSES):
+        if _cut(budget, out):
+            return
         heads = await document_state.head_facts(src.org, ns, part)
         below = {u: h.revision for u, h in heads.items() if not h.deleted and h.revision > 1}
         held_here = {u for u in below if held.covers(src.name, u)}
-        kept += len(held_here)
+        out.deferred += len(held_here)
         free = below.keys() - held_here
         # Postgres first: a head it no longer names owed is in ClickHouse by then.
         free -= await documents.heads_owed_at(src.org, ns, free)
@@ -479,8 +497,7 @@ async def _purge_versions(
             vectors="window",
             due_by=utc_now() + PURGE_DUE_BY,
         )
-        purged += len(res.done)
-    return purged, kept
+        out.versions_purged += len(res.done)
 
 
 async def _decisions(
@@ -489,22 +506,24 @@ async def _decisions(
     clock: rolling.Clock,
     held: HeldSet,
     pass_id: str,
+    budget: PassBudget,
     changes: dict[str, Any],
     out: Tally,
 ) -> bool:
     """Stamp the extractor's decisions citing the source with the privacy cause, once a
     window (`rolling.DECISIONS_DONE_KEY`), once the decision cascade's backfill could have
     given each decision mined before the window its edge (`FORCED_SWEEP_EVERY` after the
-    clock's start). Only a source this build serves is mined. A hold on the source defers
-    the step with no read; an address a hold covers is left and kept for the next sweeps
-    (`rolling.DECISIONS_HELD_KEY`), which read only those. A stamp that lost a race to
-    another write leaves the step for the next sweep. Whether the step is done."""
+    clock's start). A hold on the source defers the step with no read; an address a hold
+    covers is left and kept for the next sweeps (`rolling.DECISIONS_HELD_KEY`), which read
+    only those. A stamp that lost a race to another write, or that the deadline cut between
+    two pages, leaves the step for the next sweep. Whether the step is done."""
     if detail.get(rolling.DECISIONS_DONE_KEY) is True:
         return True
-    if not served(src):
-        changes[rolling.DECISIONS_DONE_KEY] = True  # nothing is mined from a mirror
-        return True
-    if clock.now < clock.since + FORCED_SWEEP_EVERY or src.name in held.sources:
+    if (
+        clock.now < clock.since + FORCED_SWEEP_EVERY
+        or src.name in held.sources
+        or _cut(budget, out)
+    ):
         return False
     stored = detail.get(rolling.DECISIONS_HELD_KEY)
     narrow = [u for u in stored if isinstance(u, str)] if isinstance(stored, list) else []
@@ -516,6 +535,7 @@ async def _decisions(
         pass_id=pass_id,
         held=lambda uri: bool(held.covers(src.name, uri)),
         uris=narrow or None,
+        stop=lambda: _cut(budget, out),
     )
     out.decisions_marked = marked.marked
     if not marked.complete:
@@ -560,11 +580,6 @@ async def _write_state(src: KnowledgeSource, changes: Mapping[str, Any]) -> None
             state_value=state.get("state_value", ""),
             detail=json_object(state.get("detail", "")) | dict(changes),
         )
-
-
-def _chunks(items: Sequence[str], size: int) -> Iterable[list[str]]:
-    for start in range(0, len(items), size):
-        yield list(items[start : start + size])
 
 
 __all__ = [

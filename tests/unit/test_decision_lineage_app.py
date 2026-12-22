@@ -665,6 +665,25 @@ async def test_mark_source_pages_by_key_and_narrows_to_addresses(
     assert [[e.key[4] for e in edges] for edges, _ in marks.sets] == [["decision:2"]]
 
 
+async def test_mark_source_stops_between_pages_once_told_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 2)
+    marks = _Marks(monkeypatch, [_cited(f"decision:{n}", f"{n}.md") for n in range(5)])
+    out = await decision_lineage.mark_source(
+        "o",
+        "docs",
+        "drive",
+        cause="rolling_expired",
+        pass_id="p1",
+        held=lambda u: False,
+        stop=lambda: len(marks.pages) == 2,
+    )
+    # Each page read is stamped whole; the next call reads again from the start.
+    assert (out.marked, out.complete) == (4, False)
+    assert marks.pages == [("", ""), ("decision:1", "1.md")]
+
+
 async def test_a_short_stamp_is_incomplete_and_a_cause_must_be_a_privacy_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -38,6 +38,7 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import document_purge, documents
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import sources as store
+from server.memory.app import decision_lineage
 from server.memory.app.decision_cascade import FORCED_SWEEP_EVERY
 from server.memory.domain.lineage import LineageEdge
 from server.memory.store import decision_sources
@@ -74,6 +75,20 @@ class _Reads:
         return [s for s in self.sources if s.active]
 
 
+class _Budget:
+    """The pass's deadline, which also passes once the world's `cut_after` call
+    (`(name, n)`: `n` calls of `name`) has been made."""
+
+    def __init__(self, world: World, started: float, stop_after: float) -> None:
+        self.world, self.stop_after = world, stop_after
+
+    def exhausted(self) -> bool:
+        cut = self.world.cut_after
+        if cut is not None and len(self.world.calls[cut[0]]) >= cut[1]:
+            return True
+        return time.monotonic() >= self.stop_after
+
+
 class World:
     """Every store the leg reads and writes, in memory."""
 
@@ -98,7 +113,9 @@ class World:
         self.calls: dict[str, list[Any]] = defaultdict(list)
         self.gauge: list[int] = []
         self.failures: list[tuple[str, str, str]] = []
+        self.cut_after: tuple[str, int] | None = None
         m = monkeypatch
+        m.setattr(rolling_sweep, "PassBudget", lambda started, stop: _Budget(self, started, stop))
         m.setattr(rolling_sweep, "utc_now", lambda: self.now)
         m.setattr(rolling_sweep, "get_client", lambda: None)
         m.setattr(rolling_sweep.machines, "fleet_at", self._fleet_at)
@@ -552,6 +569,32 @@ async def test_an_overdue_source_is_counted_and_logged_without_an_address(
     assert (await world.sweep()).overdue == 1 and world.gauge == [1, 1]
 
 
+async def test_a_source_left_unswept_keeps_its_overdue_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an overdue source drops out of the gauge because a sweep of it read no
+    holds or failed: its last sweep's age stands until a sweep reads its copies again."""
+    world = World(monkeypatch, _src())
+    src = _drive(world)
+    world.rolling_since(src)
+    clock = rolling.Clock(rolling.Rolling(28, True), STARTED, timedelta(hours=48), NOW)
+    world.copy("https://example.com/late", clock.rederive_age + rolling.ALERT_GRACE)
+    assert (await world.sweep()).overdue == 1
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.holds_unreadable = True
+    tally = await world.sweep()
+    assert (tally.sources, tally.overdue) == (0, 1) and world.gauge == [1, 1]
+    world.holds_unreadable = False
+
+    async def failing(*_a: Any, **_k: Any) -> list[str]:
+        raise RuntimeError("stale read failed")
+
+    monkeypatch.setattr(rolling_store, "stale_addresses", failing)
+    tally = await world.sweep()
+    assert (tally.sources, tally.overdue) == (0, 1) and world.gauge == [1, 1, 1]
+    assert [f[0] for f in world.failures] == ["rolling sweep"]
+
+
 async def test_a_young_copy_and_a_removed_source_count_no_overdue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -605,6 +648,22 @@ async def test_the_decisions_are_stamped_once_after_the_backfill_wait(world: Wor
         world.now += rolling_sweep.SWEEP_EVERY
         await world.sweep()
     assert world.calls["edges_of_source"] == [] and world.calls["set_edge_state"] == []
+
+
+async def test_a_connected_sources_decisions_are_stamped_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the step skips a source the sync worker never mined, such as a connected
+    one: a decision mined from its copy in its own namespace by another caller before the
+    window would outlive it."""
+    world = World(monkeypatch, replace(_src(), credential_mode="connected"))
+    src = _drive(world)
+    world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
+    world.edges = [_edge("decision:a")]
+    tally = await world.sweep()
+    assert world.calls["edges_of_source"] == [("", "")] and tally.decisions_marked == 1
+    assert world.state(src)[rolling.DECISIONS_DONE_KEY] is True
+    assert world.failures == []
 
 
 async def test_a_short_stamp_leaves_the_step_for_the_next_sweep(world: World) -> None:
@@ -776,3 +835,96 @@ async def test_the_deadline_leaves_the_pass_behind_and_publishes_nothing(world: 
     world.copy("https://example.com/a", EXPIRE)
     tally = await world.sweep(stop_in=-1.0)
     assert tally.behind and tally.sources == 0 and world.gauge == []
+
+
+async def test_a_sweep_cut_between_removal_slices_is_finished_first_next_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a sweep the deadline cuts between two removal calls records a sweep time,
+    loses the copies it removed, purges versions or stamps decisions past the deadline, or
+    is not taken first by the next pass."""
+    world = World(monkeypatch, _src("alpha"), _src(rolling_rederive=False))
+    alpha, src = world.sources
+    for s in (alpha, src):
+        world.rolling_since(s, NOW - FORCED_SWEEP_EVERY - EXPIRE)
+    world.state(alpha)[rolling.DECISIONS_DONE_KEY] = True
+    world.copy("https://example.com/alpha", timedelta(days=1), tag="source:alpha")
+    due = [f"https://example.com/{n:03d}" for n in range(rolling_sweep.EXPIRE_SLICE + 50)]
+    for uri in due:
+        world.copy(uri, EXPIRE)
+    fresh = "https://example.com/fresh"
+    world.copy(fresh, timedelta(days=2), revision=2)
+    world.chunks[fresh].append(NOW - PAST)  # a version below its head
+    world.edges = [_edge("decision:a")]
+    world.cut_after = ("remove", 1)
+    tally = await world.sweep()
+    assert tally.behind and tally.purged_unrederived == rolling_sweep.EXPIRE_SLICE
+    state = world.state(src)
+    assert rolling.EXPIRY_SWEPT_KEY not in state
+    assert state[rolling.PURGED_KEY] == rolling_sweep.EXPIRE_SLICE
+    # Every due revision is recorded, the removed ones among them: none is fetched again.
+    assert len(state[rolling.EXPIRED_KEY]) == len(due)
+    assert world.calls["purge"] == [] and world.calls["edges_of_source"] == []
+    assert world.gauge == []  # a pass behind publishes no count
+    world.cut_after = None
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    tally = await world.sweep()
+    assert world.calls["revisions"] == ["source:drive", "source:alpha"]  # the cut one first
+    assert not tally.behind and tally.purged_unrederived == 50
+    assert world.calls["purge"] == [{fresh: 2}] and world.calls["edges_of_source"] == [("", "")]
+    state = world.state(src)
+    assert state[rolling.PURGED_KEY] == len(due) and rolling.EXPIRY_SWEPT_KEY in state
+    assert world.failures == []
+
+
+@pytest.mark.parametrize("step", ["purge", "set_edge_state"])
+async def test_the_deadline_stops_the_version_purge_and_the_decision_pages(
+    world: World, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """Fails when the version purge or the decision step runs past the deadline: each stops
+    between two calls, and the sweep records no sweep time and no finished step."""
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 2)
+    src = _drive(world)
+    world.rolling_since(src)
+    fresh = [f"https://example.com/{n:04d}" for n in range(document_purge.MAX_ADDRESSES + 1)]
+    for uri in fresh if step == "purge" else fresh[:1]:
+        world.copy(uri, timedelta(days=2), revision=2)
+        world.chunks[uri].append(NOW - PAST)
+    world.edges = [_edge(f"decision:{n}") for n in range(3)]
+    world.cut_after = (step, 1)
+    tally = await world.sweep()
+    assert tally.behind and len(world.calls[step]) == 1
+    state = world.state(src)
+    assert rolling.EXPIRY_SWEPT_KEY not in state and rolling.DECISIONS_DONE_KEY not in state
+    if step == "set_edge_state":  # one page stamped, the next left for the next sweep
+        assert world.calls["edges_of_source"] == [("", "")] and tally.decisions_marked == 2
+    world.cut_after = None
+    world.calls.clear()
+    await world.sweep()
+    assert world.state(src)[rolling.DECISIONS_DONE_KEY] is True
+
+
+async def test_a_failure_after_the_removals_still_records_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a step after the removals that raises loses a strict source's removed
+    revisions, so its next turn fetches a removed copy again, or the count of them."""
+    world = World(monkeypatch, _src(rolling_rederive=False))
+    src = _drive(world)
+    world.rolling_since(src)
+    world.copy("https://example.com/plan", EXPIRE)
+    fresh = "https://example.com/fresh"
+    world.copy(fresh, timedelta(days=2), revision=2)
+    world.chunks[fresh].append(NOW - PAST)
+
+    async def failing(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("purge failed")
+
+    monkeypatch.setattr(document_purge, "purge_documents", failing)
+    tally = await world.sweep()
+    assert world.removed_uris() == ["https://example.com/plan"]
+    assert [f[0] for f in world.failures] == ["rolling sweep"] and tally.sources == 0
+    state = world.state(src)
+    assert state[rolling.EXPIRED_KEY] == {"f-plan": "r1"} and state[rolling.PURGED_KEY] == 1
+    assert rolling.EXPIRY_SWEPT_KEY not in state  # the next pass sweeps it again

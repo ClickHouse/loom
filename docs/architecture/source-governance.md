@@ -164,17 +164,23 @@ privacy-removes with cause `rolling_expired`, mechanism `retention`, 200 address
   Postgres authority (a later sweep finds it again), or where another writer's text lies
   below.
 
-The purge worker then deletes every version and copy before the window ends. A strict
-source's removed revisions are kept in its sync state (`rolling_expired`, by file id), and
-no turn fetches that revision again; a new revision is fetched as usual. A source that
-derives again fetches a removed copy at its next turn that lists the file, as a new file.
+The purge worker then deletes every version and copy before the window ends. A sweep
+starts no read, removal or purge past the leg's deadline; one cut there records no sweep
+time, so the next pass takes its source first. Whatever stops a sweep, what it removed
+is recorded. A strict source's removed revisions are kept in its sync state
+(`rolling_expired`, by file id), and no turn fetches that revision again; a new revision
+is fetched as usual. A source that derives again fetches a removed copy at its next turn
+that lists the file, as a new file.
 Legal holds that cannot be read remove nothing; a held document gets a `deferred` record
 and its audit row, once, and the hold's release removes it while its copy is still past
 its age or its source is gone, and cancels the record once a derivation since wrote the
-address again or the source keeps its copies. Each sweep records the age of the oldest
-copy within its window (`sync.max_derived_age_s`, a copy derived before `rolling_since`
-left out), and an active source whose oldest copy waits two hours past its re-derive age,
-once every copy derived before `rolling_since` is past its expire age, counts in the gauge
+address again or the source keeps its copies. A record in a mirror names no source of
+its namespace, so its release removes the copy, and the mirrored source's next turn
+fetches the file again. Each sweep records the age of the oldest copy within its window
+(`sync.max_derived_age_s`, a copy derived before `rolling_since` left out), and an active
+source whose oldest copy waits two hours past its re-derive age (halfway to its expire
+age, where the margin leaves less than four hours between the two), once every copy
+derived before `rolling_since` is past its expire age, counts in the gauge
 `loom.knowledge.rolling_overdue_sources` ([LoomRollingCopiesOverdue](../operations/alerts.md#loomrollingcopiesoverdue))
 and logs `rolling copies of <namespace>/<source> overdue: oldest derived <n> s`. A strict
 source derives nothing again and is never counted.
@@ -207,8 +213,8 @@ own rules: it purges an unfrozen decision and keeps, with its edges' quotes empt
 a person stood behind. The step stamps nothing a second time in the window, so a kept
 decision is not judged again; a source that leaves rolling and comes back is stamped in
 its new window. A hold on the source defers the step; an address a document hold covers
-is left and stamped by the first sweep after the release. Only a source this build serves
-is mined, so a mirrored source has nothing to stamp.
+is left and stamped by the first sweep after the release. A sweep the deadline cuts
+between two pages of edges leaves the step to the next sweep.
 
 ## Recording links
 

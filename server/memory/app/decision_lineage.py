@@ -418,8 +418,8 @@ MARK_PAGE: Final = 10_000  # not a setting: the edges one read of a source's edg
 @dataclass(slots=True)
 class Marked:
     """What `mark_source` did: the edges it stamped, the addresses a hold left unstamped
-    (sorted), and whether every stamp landed: False when an edge was rewritten since its
-    read, which the next call reads again."""
+    (sorted), and whether it stamped every edge: False when an edge was rewritten since its
+    read or `stop` ended the pages early, which the next call reads again."""
 
     marked: int = 0
     held: list[str] = field(default_factory=list)
@@ -435,11 +435,13 @@ async def mark_source(
     pass_id: str,
     held: Callable[[str], bool],
     uris: Sequence[str] | None = None,
+    stop: Callable[[], bool] | None = None,
 ) -> Marked:
     """Stamp `cause`, a privacy cause, on the markable edges (`MARKABLE_STATES`) of the
     extractor's decisions in `namespace` citing `source_name`'s documents of the namespace
     that carry no privacy cause yet and whose address `held` does not cover: every such
-    edge, a page of `MARK_PAGE` at a time, or with `uris` those of these addresses alone.
+    edge, a page of `MARK_PAGE` at a time until `stop` answers true between two pages, or
+    with `uris` those of these addresses alone.
     The stamp is the decision cascade's own phase-1 mark: state, `kept_by`, `changed_at`
     and the judged version stay, and the cascade then decides each decision by its rules,
     purging an unfrozen one and keeping one a person stood behind. ValueError for a cause
@@ -475,6 +477,9 @@ async def mark_source(
         ):
             await stamp(page)
             if len(page) < MARK_PAGE:
+                break
+            if stop is not None and stop():
+                out.complete = False
                 break
             after = (page[-1].key[4], page[-1].source_uri)
     out.held = sorted(kept)

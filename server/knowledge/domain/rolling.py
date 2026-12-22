@@ -219,8 +219,11 @@ class Clock:
     def overdue(self, oldest: timedelta) -> bool:
         """Whether a source whose oldest copy within its expire age is `oldest` old is behind
         on deriving its copies again: it derives again, it is `settled`, and that copy is
-        `ALERT_GRACE` past its re-derive age. A strict source derives none again: never."""
-        return self.rolling.rederive and self.settled and oldest >= self.rederive_age + ALERT_GRACE
+        `ALERT_GRACE` past its re-derive age, or halfway to its expire age where the margin
+        leaves less than twice that, so a copy counts before the sweep removes it at any
+        margin. A strict source derives none again: never."""
+        grace = min(ALERT_GRACE, (self.expire_age - self.rederive_age) / 2)
+        return self.rolling.rederive and self.settled and oldest >= self.rederive_age + grace
 
     @property
     def sweep_every(self) -> timedelta:
@@ -271,6 +274,16 @@ def clock(
         since = now
         keys[SINCE_KEY] = now.isoformat()
     return Clock(rolling, since, timedelta(hours=margin_h), now), keys
+
+
+def expired_map(detail: Mapping[str, Any], window: Rolling) -> dict[str, str]:
+    """A strict source's removed revisions as its sync state `detail` holds them
+    (`EXPIRED_KEY`: file id -> revision), the well-formed entries only; {} for a window that
+    derives again, whose removed copies the next turn fetches as new files."""
+    stored = detail.get(EXPIRED_KEY)
+    if window.rederive or not isinstance(stored, Mapping):
+        return {}
+    return {str(k): v for k, v in stored.items() if isinstance(v, str)}
 
 
 def may_be_rolling(metadata: Mapping[str, Any]) -> bool:
@@ -329,6 +342,7 @@ __all__ = [
     "cleared",
     "clock",
     "document_rolling",
+    "expired_map",
     "may_be_rolling",
     "rolling_kind",
     "rolling_of",

@@ -3570,13 +3570,13 @@ change. A legal hold keeps what it covers, with a `deferred` record. Each copy c
 `source_terms: rolling` and `derived_at` in its metadata; `sync.rederived_total` counts
 the copies derived again, `sync.purged_unrederived` those removed with none derived
 again, and `sync.max_derived_age_s` is the age of the oldest copy within its window. A
-rolling source is never mined for decisions, and the decisions mined from it before its
-window are purged early in the window, except one a person stood behind:
-`mine_decisions: true` is refused for one, an add that sends none stores false, and
-`loom decisions extract` refuses a copy of one. A `memory.ask` over a Drive passage is
-never answered from the response cache and stores no precedent, and the curator drafts
-no answer from a Drive copy. A connected or crawl Drive source takes the defaults, 28
-days with re-derivation on, and no `kind_options`. From the command line it is
+rolling source is never mined for decisions: `mine_decisions: true` is refused for one, an
+add that sends none stores false, and `loom decisions extract` refuses a copy of one. The
+decisions mined from it before its window are purged early in the window, except one a
+person stood behind. A `memory.ask` over a Drive passage is never answered from the
+response cache and stores no precedent, and the curator drafts no answer from a Drive
+copy. A connected or crawl Drive source takes the defaults, 28 days with re-derivation
+on, and no `kind_options`. From the command line it is
 `loom knowledge source update --rolling-days N` and
 `--kind-option rolling_rederive=false`; the dashboard's Edit items has **Rolling window
 (days)** and **Re-derive copies within the window** for a shared Drive source, and a

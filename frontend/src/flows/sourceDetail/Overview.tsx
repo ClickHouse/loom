@@ -93,7 +93,7 @@ export function Overview({
   // A Drive source derives each copy again within its window, and is never mined.
   const rolling = hidden ? "" : rollingLine(detail);
   // What the governance pass removes of it at each window's end.
-  const copyAge = rolling ? rollingAgeLine(detail.sync) : "";
+  const copyAge = rolling ? rollingAgeLine(detail) : "";
   return (
     <div className="space-y-4">
       <CardBlock org={org} namespace={namespace} name={detail.name} card={detail.card} onEdit={onEditCard} />

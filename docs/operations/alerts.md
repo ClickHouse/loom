@@ -668,7 +668,8 @@ first steps are those of LoomDocumentPurgeBehind.
 ## LoomRollingCopiesOverdue
 
 The governance pass's last rolling leg counted a rolling source with a copy past its
-re-derive age by more than two hours, and the count has held for two hours (gauge
+re-derive age by more than two hours (or halfway to its expire age, where the two are less
+than four hours apart), and the count has held for two hours (gauge
 `loom.knowledge.rolling_overdue_sources`). A rolling source's sync turns derive each copy
 again before its window ends; a copy they do not reach is privacy-removed at its window
 less 24 hours, cause `rolling_expired`, so its document leaves search until a sync writes

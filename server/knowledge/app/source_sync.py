@@ -1619,12 +1619,7 @@ async def rolling_turn(
     turn.kind_state[rolling.QUEUE_KEY] = _rolling_queue(detail.get(rolling.QUEUE_KEY))
     # A strict source's removed revisions, which no turn fetches again; one that derives
     # again fetches a removed copy as any new file.
-    stored = detail.get(rolling.EXPIRED_KEY)
-    turn.kind_state[rolling.EXPIRED_KEY] = (
-        {}
-        if window.rederive or not isinstance(stored, dict)
-        else {str(k): v for k, v in stored.items() if isinstance(v, str)}
-    )
+    turn.kind_state[rolling.EXPIRED_KEY] = rolling.expired_map(detail, window)
 
 
 def expired_skip(turn: TurnResult, file_id: str, revision: str) -> bool:

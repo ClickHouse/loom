@@ -248,6 +248,28 @@ def test_a_source_is_overdue_only_once_settled_and_past_its_grace() -> None:
     assert not _clock(rederive=False).overdue(c.expire_age)
 
 
+@pytest.mark.parametrize("margin_h", [25, 26, 27, 28])
+def test_a_tight_margin_still_counts_a_copy_before_its_expire_age(margin_h: int) -> None:
+    """Fails when a margin the setting allows leaves no age at which a copy counts overdue
+    before the sweep removes it at its expire age: under four hours between the re-derive
+    and expire ages, a copy counts halfway, never before its re-derive age."""
+    c = _clock(margin_h=margin_h)
+    span = c.expire_age - c.rederive_age
+    halfway = c.rederive_age + min(rolling.ALERT_GRACE, span / 2)
+    assert c.rederive_age < halfway < c.expire_age
+    assert c.overdue(halfway) and not c.overdue(halfway - timedelta(seconds=1))
+    assert halfway - c.rederive_age == (span / 2 if margin_h < 28 else rolling.ALERT_GRACE)
+
+
+def test_a_strict_sources_removed_revisions_read_from_its_state() -> None:
+    stored = {rolling.EXPIRED_KEY: {"f1": "r1", "f2": 7, "f3": None}}
+    assert rolling.expired_map(stored, rolling.Rolling(14, False)) == {"f1": "r1"}
+    # One that derives again fetches a removed copy as a new file: no record is kept.
+    assert rolling.expired_map(stored, rolling.Rolling(14, True)) == {}
+    assert rolling.expired_map({rolling.EXPIRED_KEY: ["f1"]}, rolling.Rolling(14, False)) == {}
+    assert rolling.expired_map({}, rolling.Rolling(14, False)) == {}
+
+
 def test_a_source_that_stops_rolling_clears_every_rolling_key() -> None:
     keys = rolling.cleared()
     assert keys[rolling.SINCE_KEY] == "" and keys[rolling.EXPIRY_SWEPT_KEY] == ""

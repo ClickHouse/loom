@@ -899,15 +899,25 @@ describe("a rolling Drive source", () => {
   });
 
   it("says how old a rolling source's oldest copy is and how many went unrederived", () => {
-    expect(rollingAgeLine({ max_derived_age_s: 25 * 86_400 + 3_600, purged_unrederived: 3 })).toBe(
+    const drive = { kind: "gdrive", kind_options: null };
+    const age = (max_derived_age_s: number) => rollingAgeLine({ ...drive, sync: { max_derived_age_s } });
+    expect(rollingAgeLine({ ...drive, sync: { max_derived_age_s: 25 * 86_400 + 3_600, purged_unrederived: 3 } })).toBe(
       "Oldest copy derived 25 days ago; 3 removed before they were re-derived",
     );
-    expect(rollingAgeLine({ max_derived_age_s: 0, purged_unrederived: 1_200 })).toBe(
+    expect(rollingAgeLine({ ...drive, sync: { max_derived_age_s: 0, purged_unrederived: 1_200 } })).toBe(
       "1,200 removed before they were re-derived",
     );
+    // Under a day the age is in hours.
+    expect(age(86_400)).toBe("Oldest copy derived 1 day ago");
+    expect(age(5 * 3_600 + 60)).toBe("Oldest copy derived 5 hours ago");
+    expect(age(3_600)).toBe("Oldest copy derived 1 hour ago");
+    expect(age(59 * 60)).toBe("Oldest copy derived under an hour ago");
+    // A strict source derives none again: its copies reached their window's end.
+    const strict = { kind: "gdrive", kind_options: { rolling_days: 14, rolling_rederive: false } };
+    expect(rollingAgeLine({ ...strict, sync: { purged_unrederived: 2 } })).toBe("2 removed at their window's end");
     // Before the governance pass read the copies, and from an older server: no line.
-    expect(rollingAgeLine({})).toBe("");
-    expect(rollingAgeLine(null)).toBe("");
+    expect(rollingAgeLine({ ...drive, sync: {} })).toBe("");
+    expect(rollingAgeLine({ ...drive, sync: null })).toBe("");
   });
 });
 
