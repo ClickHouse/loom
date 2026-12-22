@@ -1123,14 +1123,16 @@ async def _source_evidence(
     """Where the copy the live `row` holds came from, with `metadata` its parsed metadata,
     and how the admin of the namespace it is read in (a mirrored copy's too) graded that
     source, as a search hit of the document says them (`synced_from.of_document`,
-    `lifecycle.authority_of`). A document no source wrote reads nothing more, nor does a
-    repository's file, whose `repo:` name no source can carry: both are `unrated`."""
+    `lifecycle.read_source_grade`). A document no source wrote reads nothing more, nor does
+    a repository's file, whose `repo:` name no source can carry: both are `unrated`."""
     found = await synced_from.of_document(
         input.org, input.namespace, input.source_uri, row, metadata, mirrored=mirrored
     )
     if found is None or not found.name or found.kind == source_fields.REPO_FILE_KIND:
         return found, "unrated"
-    grade = await lifecycle.authority_of(input.org, input.namespace, found.name, op="knowledge.get")
+    grade = await lifecycle.read_source_grade(
+        input.org, input.namespace, found.name, op="knowledge.get"
+    )
     return found, grade
 
 

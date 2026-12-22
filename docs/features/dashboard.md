@@ -2153,13 +2153,15 @@ A preview reads a long document a page at a time: a line under its header says w
 characters it holds of how many ("Characters 1–100,000 of 150,000"), then **Complete**, or
 **Read more**, which reads the next page and adds it to the text. A page that fails keeps
 the text with the failure's request id and **Retry**; a document that changed between two
-pages says to reopen it. While the preview holds part of the text, **Replace…** starts
-from an empty text, not from that part, and **Check a quote** finds a quote in the whole
-document but shows where it stands only in the part read. A document whose original hid
-text is read whole, since a choice of the passages agents read sends every one shown, and
-so is one with open marks, so each callout sits at its section. A preview at a record
-time or of one revision is read whole, with no line, as is one from a server that serves
-no range.
+pages says to reopen it, and so does a next page that does not start where the text ends,
+as a replica of an earlier build answers it during a rolling upgrade. While the preview
+holds part of the text, **Replace…** starts from an empty text, not from that part, and
+**Check a quote** finds a quote in the whole document but shows where it stands only in
+the part read. A document whose original hid text is read whole, since a choice of the
+passages agents read sends every one shown, and so is one with open marks, so each callout
+sits at its section; a first page that finds either, which the list did not name, has the
+document read again whole. A preview at a record time or of one revision is read whole,
+with no line, as is one from a server that serves no range.
 
 See [knowledge](knowledge.md).
 

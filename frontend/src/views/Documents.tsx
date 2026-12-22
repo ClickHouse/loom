@@ -96,7 +96,7 @@ import { ListState } from "../components/ui/ListState";
 import { DropZone } from "../components/ui/DropZone";
 import { captureFileDrop } from "../lib/folderUpload";
 import { ListTime } from "../components/ui/ListTime";
-import { AuthorityBadge, CreatedAt } from "../components/ReadEvidence";
+import { AuthorityBadge, authorityShown, CreatedAt, createdShown } from "../components/ReadEvidence";
 import { parseChTime } from "../lib/chTime";
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { DiscussionTurns } from "../components/DiscussionTurns";
@@ -1352,9 +1352,9 @@ export function Documents() {
   // Bumped by each open and by leaving the place: what an older open reads arrives too late.
   const openSeq = useRef(0);
   // The previewed document as read for open `opened`: at a record time, the passages of
-  // then, whole; else as `previewRead` asks; null, said, when the read fails.
+  // then, whole; else as `readNow` reads it; null, said, when the read fails.
   const readPreview = (r: KnowledgeEntry, opened: number) =>
-    getKnowledge(placeOf(r), r.source_uri, then ? { knownAsOf: then } : previewRead(r))
+    (then ? getKnowledge(placeOf(r), r.source_uri, { knownAsOf: then }) : readNow(placeOf(r), r))
       .then((d) => {
         // No block: today's document from a server that did not read the time.
         if (then && !d.history_coverage) throw new Error(NOT_ANSWERED);
@@ -3185,7 +3185,7 @@ export function Documents() {
               </>
             )}
             {/* As a search hit of the document says them. */}
-            {parseChTime(previewDoc?.created_at) && (
+            {createdShown(previewDoc?.created_at) && (
               <>
                 <span>·</span>
                 <CreatedAt time={previewDoc?.created_at} />
@@ -3206,7 +3206,7 @@ export function Documents() {
                 </span>
               </>
             )}
-            {previewDoc?.authority && previewDoc.authority !== "unrated" && (
+            {authorityShown(previewDoc?.authority) && (
               <>
                 <span>·</span>
                 <AuthorityBadge authority={previewDoc.authority} />
@@ -3488,14 +3488,15 @@ export function Documents() {
               owner={previewDoc.text_owner}
               writeReason={writerReason(previewNs)}
               onUpload={repository ? undefined : () => replaceFromPreview(previewEntry)}
-              // A text read in part is no text to start a replacement from.
+              // A text read in part is no text to start a replacement from: a read served by
+              // range holds the whole text only once it is complete.
               onReplace={
                 repository
                   ? undefined
                   : () =>
                       replaceFromPreview(
                         previewEntry,
-                        previewDoc.complete === false ? undefined : (previewDoc.content ?? ""),
+                        previewDoc.range && !previewDoc.complete ? undefined : (previewDoc.content ?? ""),
                       )
               }
               onOpenSource={openPassage}
@@ -3680,14 +3681,24 @@ function downloadLabel(r: KnowledgeEntry): string {
   return ["Download" + (kind ? ` ${kind}` : " original file"), size].filter(Boolean).join(", ");
 }
 
-/** What the preview's read of now asks of `r`. A document whose original hid text is read
- *  with those passages, for a person to choose which ones agents read, and whole: the choice
- *  sends every passage shown, so a page's list would drop the others. One with open marks is
- *  read whole too, so each callout sits at its section. Any other document is read a page at
- *  a time. */
-function previewRead(r: KnowledgeEntry): { includeHidden?: true; replyChars?: number } {
-  if (r.holds_hidden_text) return { includeHidden: true };
-  return r.marks?.length ? {} : { replyChars: DOC_PAGE_CHARS };
+/** What the preview's read of now asks of a document. One whose original hid text
+ *  (`hidden`) is read with those passages, for a person to choose which ones agents read,
+ *  and whole: the choice sends every passage shown, so a page's list would drop the others.
+ *  One with open marks (`marked`) is read whole too, so each callout sits at its section.
+ *  Any other document is read a page at a time. */
+function previewRead(hidden: boolean, marked: boolean): { includeHidden?: true; replyChars?: number } {
+  if (hidden) return { includeHidden: true };
+  return marked ? {} : { replyChars: DOC_PAGE_CHARS };
+}
+
+/** The preview's read of `r` now, as `previewRead` asks by its list row. A first page that
+ *  finds what the row, read earlier, did not name (open marks, or hidden passages left out
+ *  of its text) has the document read again as `previewRead` asks by that page. */
+async function readNow(place: { org: string; namespace: string }, r: KnowledgeEntry): Promise<KnowledgeDocument> {
+  const d = await getKnowledge(place, r.source_uri, previewRead(!!r.holds_hidden_text, !!r.marks?.length));
+  const hidden = !!d.hidden_omitted;
+  if (d.complete !== false || !(hidden || d.stale_sections?.length)) return d;
+  return getKnowledge(place, r.source_uri, previewRead(hidden, true));
 }
 
 /** How the document came in, by where its text is changed: a pasted or written text is not

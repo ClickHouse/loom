@@ -211,6 +211,35 @@ describe("The Library and hidden text", () => {
     });
   });
 
+  // Fails when a document whose hidden text its list row, read earlier, did not name stays
+  // a page: the choice would send only the passages of the pages read.
+  it("reads a document again whole, with its passages, when its first page leaves hidden text out", async () => {
+    api.listKnowledge.mockResolvedValue({ rows: [{ ...ROWS[0], holds_hidden_text: false }], next_cursor: null });
+    api.getKnowledge
+      .mockResolvedValueOnce({
+        found: true,
+        source_uri: URI,
+        content: "Intro.",
+        hidden_omitted: 1,
+        range: { char_start: 0, char_end: 6, line_start: 1, line_end: 1 },
+        body_total: 12,
+        complete: false,
+        cut: { reason: "reply_budget", remaining: 6, next: { op: "knowledge.get", arguments: { reply_offset: 6 } } },
+      })
+      .mockResolvedValueOnce({ found: true, source_uri: URI, content: TEXT, hidden_passages: [PASSAGE] });
+    history.replaceState(null, "", "/documents");
+    render(<Documents />);
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Preview Guide" }));
+    await settle();
+
+    expect(api.getKnowledge.mock.calls.map(([, , opts]) => opts)).toEqual([
+      { replyChars: 100_000 },
+      { includeHidden: true },
+    ]);
+    expect(within(screen.getByRole("dialog")).getByRole("region", { name: "Hidden text" })).toBeVisible();
+  });
+
   it("says how many bidirectional controls the text holds, and nothing at none", async () => {
     api.getKnowledge.mockResolvedValue({ found: true, source_uri: URI, content: TEXT, bidi_controls: 2 });
     history.replaceState(null, "", "/documents");

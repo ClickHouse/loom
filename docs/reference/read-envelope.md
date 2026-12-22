@@ -590,9 +590,10 @@ wrote, such as a task's `brief`, are left as they are.
 Over MCP a document hit, and a `knowledge.get` answer, leaves out its evidence fields at
 their documented default ([results](mcp.md#results)). A document hit also leaves out its
 `next` when that is the read of its own whole document, `knowledge.get` with its
-`source_uri` and `namespace`, except on a compact-shaped profile. HTTP keeps both. On `?schema_profile=full` each tool's
-`outputSchema` declares a continuation as rendered, `{tool, arguments}`, and also accepts
-`{op, arguments}`, as a previous build serves it during a rolling upgrade.
+`source_uri` and `namespace`, except on a compact-shaped profile. HTTP keeps both. On
+`?schema_profile=full` each tool's `outputSchema` declares a continuation as rendered,
+`{tool, arguments}`, and also accepts `{op, arguments}`, as a previous build serves it
+during a rolling upgrade.
 
 ## Related
 

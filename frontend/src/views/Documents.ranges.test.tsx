@@ -1,8 +1,8 @@
 // A long document in the Library's preview is read a page at a time: the first read asks
 // for one page, a line says which characters the preview holds of how many, and Read more
 // posts the answer's `cut.next` as given and adds the next page to the text. A failed page
-// keeps the text with a Retry, a document that changed stops the chain, and an answer with
-// no range (an older server) shows the text alone.
+// keeps the text with a Retry, a document that changed, or a page that does not follow the
+// text, stops the chain, and an answer with no range (an older server) shows the text alone.
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -169,6 +169,32 @@ describe("A long document in the preview", () => {
     expect(within(dialog).queryByRole("button", { name: "Read more" })).toBeNull();
   });
 
+  // Fails when a next page that starts elsewhere is joined to the first: a replica of an
+  // older build ignores the page's arguments and answers the whole text again, with no range.
+  it("a next page that does not follow the text joins nothing and says to reopen it", async () => {
+    const whole = "The whole text of the tables.";
+    pages = [
+      FIRST,
+      {
+        found: true,
+        source_uri: URI,
+        title: "Tides",
+        content: whole,
+        ignored_args: ["reply_offset", "reply_set", "reply_chars"],
+      },
+    ];
+    const dialog = await openTides();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Read more" }));
+    expect(
+      await within(dialog).findByText(
+        "Characters 1–100,000 of 150,000. The next page did not follow this one; reopen the document to read the rest.",
+      ),
+    ).toBeVisible();
+    expect(dialog).toHaveTextContent(FIRST.content ?? "");
+    expect(dialog).not.toHaveTextContent(whole);
+    expect(within(dialog).queryByRole("button", { name: "Read more" })).toBeNull();
+  });
+
   // Fails when an answer with no range (an older server) is given a line it cannot fill.
   it("an answer with no range shows the text and no line", async () => {
     pages = [{ found: true, source_uri: URI, title: "Tides", content: "The whole text." }];
@@ -200,6 +226,22 @@ describe("joinPage", () => {
     ]);
     expect(joined.range).toEqual({ char_start: 0, char_end: 6, line_start: 1, line_end: 1 });
     expect(joined.complete).toBe(true);
+    expect(joined.cut).toBeNull();
+  });
+
+  // Fails when a page that does not start where the text read ends adds its text, or leaves
+  // the read looking complete or with a way on.
+  it.each([
+    ["no range", { ...SECOND, range: null, complete: undefined }],
+    [
+      "a range that starts elsewhere",
+      { ...SECOND, range: { char_start: 0, char_end: 50_000, line_start: 1, line_end: 450 } },
+    ],
+  ])("joins nothing from a page with %s", (_, page) => {
+    const joined = joinPage(FIRST as RangedDocument, page);
+    expect(joined.content).toBe(FIRST.content);
+    expect(joined.range).toEqual(FIRST.range);
+    expect(joined.complete).toBe(false);
     expect(joined.cut).toBeNull();
   });
 });

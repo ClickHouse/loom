@@ -911,6 +911,9 @@ export interface KnowledgeDocument {
   properties?: Record<string, string> | null;
   /** With `include_hidden`: each passage the original hid, with its offsets in `content`. */
   hidden_passages?: HiddenPassage[];
+  /** How many passages the original hid are left out of the text, the whole text's count
+   *  on a read served by range; 0 with `include_hidden`. */
+  hidden_omitted?: number;
   /** How many bidirectional control characters `content` holds, which can make text read
    *  in another order than it displays; absent at 0 and from an older server. */
   bidi_controls?: number;

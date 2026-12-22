@@ -235,7 +235,6 @@ async def test_a_deleted_copy_s_read_names_no_origin_and_reads_nothing_for_it(
     """A search serves no hit of a deleted document, so its read carries no origin or
     grade: fails when a read with `include_superseded` of a deleted copy names either, or
     costs a sync state, live source or grade read."""
-    from server.knowledge.api.models_knowledge import KnowledgeGetInput
     from server.knowledge.app import links_read, source_access
     from server.knowledge.store import documents
 
