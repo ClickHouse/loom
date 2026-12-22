@@ -129,8 +129,8 @@ What each install starts with:
   With it, leave `LOOM_EMBEDDING_DIM` unset or set it to 384: a width that is set is
   kept, the `.env` made from `.env.example` sets 3072, and Health lists
   `embedding_dim_mismatch` for a width that is not the model's. The width is fixed when
-  the tables are created, and a namespace with rows needs `loom reembed`
-  ([providers](deployment.md#providers)).
+  the tables are created, so set it before the first start; after a change of embedder
+  a namespace with rows needs `loom reembed` ([providers](deployment.md#providers)).
 - The Helm chart sets `LOOM_EMBEDDING_MODEL` and `LOOM_EMBEDDING_DIM` from
   `embedding.model` and `embedding.dim`, by default a hosted model
   (`text-embedding-3-large`, 3072). Under the four lines that embedder's calls are
