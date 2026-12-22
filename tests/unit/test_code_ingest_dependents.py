@@ -1679,3 +1679,117 @@ async def test_a_commit_step_whose_record_read_or_settle_fails_is_recorded_not_r
         )
     assert result.errors == [f"{SHA[:12]} dependents: RuntimeError"]
     assert _owed(repo) == owed, "the record stays for the next step"
+
+
+class _LaggingRepo(_Repo):
+    """A replica that has not seen the commit's writes yet: an ordinary read answers the
+    symbols as they were before them, a sequential read the ones the writes left."""
+
+    def __init__(self, before, after):
+        super().__init__()
+        self.before, self.after = before, after
+        self.reads: list[bool] = []
+
+    async def live_symbols_for_paths(self, org, ns, paths, tier):
+        sequential = sequential_reads_active()
+        self.reads.append(sequential)
+        rows = self.after if sequential else self.before
+        return {p: list(rows.get(p, [])) for p in paths}
+
+
+@pytest.mark.asyncio
+async def test_a_retried_commit_step_reads_past_a_lagging_replica(monkeypatch) -> None:
+    """The record says `lib.cpp` had no symbols; the commit added `helper`. A step whose
+    reads land on a replica that lags the writes sees no change, resolves nothing and
+    clears the record. The step reads the symbols after the writes, and resolves, where
+    the writes landed, so the retry after a failed step binds the caller."""
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index import pass_commit as ingest_commit
+
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    repo = _LaggingRepo(before={}, after={"src/lib.cpp": [{"name": "helper", "symbol_id": "idH"}]})
+    owed: dict[str, Any] = {"src/lib.cpp": []}
+    await d.owe(repo, "o", "n", owed)
+    runs: list[tuple[set[str], bool]] = []
+
+    async def fails(*a, **k):
+        raise RuntimeError("ch down")
+
+    async def fake_run(repo_, org, ns, **kw):
+        runs.append((set(kw["delta"].names_added), sequential_reads_active()))
+        return None, None
+
+    step = {
+        "embedding_model": "m",
+        "gitrepo": SimpleNamespace(show_file=object()),
+        "ingest_file": object(),
+        "denylist": Denylist(),
+        "result": ingest_budget.CodeIngestResult(),
+    }
+    with patch("server.code.app.index.dependents.run_for_commit", new=fails):
+        await ingest_commit._resolve_owed(repo, "o", "n", "/g", SHA, owed, **step)
+    assert _owed(repo) == owed, "the failed step keeps the record"
+    with patch("server.code.app.index.dependents.run_for_commit", new=fake_run):
+        await ingest_commit._resolve_owed(repo, "o", "n", "/g", SHA, _owed(repo), **step)
+    assert runs == [({"helper"}, True)], "the retry sees helper and resolves where it landed"
+    assert repo.reads and all(repo.reads)
+    assert _owed(repo) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_round_records_its_symbols_past_a_lagging_replica(monkeypatch) -> None:
+    """A round records what its paths held before it writes them, read where the last
+    writes landed, not a lagging replica's older rows."""
+    from server.code.app.index import pass_commit as ingest_commit
+
+    repo = _LaggingRepo(before={}, after={"src/a.cpp": [{"name": "kept", "symbol_id": "idK"}]})
+    seen: list[dict[str, Any]] = []
+
+    async def stop(*a: Any, **k: Any) -> None:
+        seen.append(_owed(repo))
+        raise RuntimeError("stop after the record")
+
+    class _Reads:
+        hits = misses = 0
+
+        def __init__(self, *a: Any, **k: Any) -> None:
+            return None
+
+        async def prefetch(self, *a: Any, **k: Any) -> None:
+            return None
+
+        async def flush(self) -> None:
+            return None
+
+    from server.code.app.index import round_reads
+
+    monkeypatch.setattr(round_reads, "RoundReads", _Reads)
+    monkeypatch.setattr(ingest_commit, "_prefetch_round_models", stop)
+
+    class _Git:
+        @staticmethod
+        async def show_file(git_dir, sha, path, max_bytes=0):
+            return b"int x;"
+
+    from server.code.app.index import pass_budget as ingest_budget
+
+    with pytest.raises(RuntimeError):
+        await ingest_commit._ingest_commit_files(
+            repo,
+            "o",
+            "n",
+            "/g",
+            SHA,
+            [SimpleNamespace(path="src/a.cpp", status="M")],
+            embedder=None,
+            llm=None,
+            describe=False,
+            embed_reuse_from="",
+            denylist=Denylist(),
+            result=ingest_budget.CodeIngestResult(),
+            gitrepo=_Git,
+            ingest_file=object(),
+            tombstone_file=object(),
+            owed={},
+        )
+    assert seen == [{"src/a.cpp": [["kept", "idK"]]}]

@@ -12,7 +12,7 @@ from server.code.app.index.denylist import default_denylist
 from server.code.app.index.gitrepo import BlobTooLarge
 from server.code.app.index.ingest import record_oversize
 from server.code.app.index.pass_budget import _PR_NUMBER_RE, CodeIngestResult
-from server.core.ch import stops_when_cut
+from server.core.ch import own_write_reads, stops_when_cut
 from server.core.errors import caller_text
 from server.settings import settings
 
@@ -76,7 +76,6 @@ async def _ingest_commit(
     owed = None
     if settings.code_ingest_dependents_enabled or settings.code_closure_repair_enabled:
         from server.code.app.index.dependents import read_owed
-        from server.core.ch import own_write_reads
 
         with own_write_reads():  # a killed step's record may sit on another replica
             owed = await read_owed(repo, org, ns)
@@ -233,7 +232,8 @@ async def _ingest_commit_files(
         if owed is not None:
             from server.code.app.index.reconcile import owe_symbols
 
-            await owe_symbols(repo, org, ns, owed, [e.path for e in round_entries])
+            with own_write_reads():  # the symbols before this round, not a lagging replica's
+                await owe_symbols(repo, org, ns, owed, [e.path for e in round_entries])
         reads = RoundReads(repo, org, ns)
         rules = denylist if denylist is not None else default_denylist()
         if size > 0:
@@ -510,10 +510,22 @@ async def _resolve_owed(
     result = step["result"]
     recorded = len(result.errors)
     try:
-        now = await symbol_keys(repo, org, ns, list(owed))
-        await resolve_dependents(
-            repo, org, ns, git_dir, sha, changes_since(owed, now), set(owed), **step, reraise=True
-        )
+        # The symbols after the writes and the rows the step resolves against, read where
+        # the writes landed: a lagging replica's older rows would make the delta empty
+        # and the record would be cleared with the step owed.
+        with own_write_reads():
+            now = await symbol_keys(repo, org, ns, list(owed))
+            await resolve_dependents(
+                repo,
+                org,
+                ns,
+                git_dir,
+                sha,
+                changes_since(owed, now),
+                set(owed),
+                **step,
+                reraise=True,
+            )
         await settle_owed(repo, org, ns, owed)
     except Exception as e:  # the record stays for the next step
         if len(result.errors) == recorded:  # `resolve_dependents` records its own
