@@ -638,6 +638,8 @@ def test_usage_errors_exit_2() -> None:
         ["--repeats", "0", "--dry"],
         ["--agent"],
         ["--dry", "--gate-failure-limit", "1.5"],
+        # The paid arm prints its verdict block on every run, so `--gate` is no flag here.
+        ["--dry", "--gate"],
     ):
         with pytest.raises(SystemExit) as e:
             cli.main(argv)
@@ -663,7 +665,7 @@ def test_a_calibration_the_gate_cannot_read_is_a_usage_error_naming_the_flag_onc
         ("0.9,0.1", "'0.9,0.1' is neither a file nor tpr,fpr,n_pos,n_neg"),
         ("nope", "'nope' is neither a file nor tpr,fpr,n_pos,n_neg"),
         ("0.9,x,50,50", "could not convert string to float: 'x'"),
-        (str(no_tpr), f"{no_tpr} {unread} 'tpr'"),
+        (str(no_tpr), f"{no_tpr} {unread} no 'tpr'"),
         (
             str(null_tpr),
             f"{null_tpr} {unread} float() argument must be a string or a real number, "
@@ -672,7 +674,7 @@ def test_a_calibration_the_gate_cannot_read_is_a_usage_error_naming_the_flag_onc
         (str(array), f"{array} {unread} list indices must be integers or slices, not str"),
         (str(huge), f"{huge} {unread} cannot convert float infinity to integer"),
         (str(empty), f"{empty} {unread} Expecting value: line 1 column 1 (char 0)"),
-        (str(tmp_path), f"{tmp_path} {unread} [Errno 21] Is a directory: '{tmp_path}'"),
+        (str(tmp_path), f"{tmp_path} {unread} Is a directory"),
     ):
         with pytest.raises(SystemExit) as e:
             cli.main(["--dry", "--judge-calibration", spec])
@@ -1143,7 +1145,7 @@ def test_the_paid_arm_reports_correctness_and_the_readers_tokens_per_arm(
     # The paired verdict, its interval and run health are part of the report.
     gate = summary["gate"]
     assert (gate["verdict"], gate["delta_pp"], gate["lb_pp"]) == ("pass", 100.0, 100.0)
-    # It sets the exit code, so its block prints without `--gate`.
+    # It sets the exit code, so its block prints on every run.
     assert lines[-1] == f"  VERDICT PASS — {gate['reason']}"
     assert gate["health_a"]["expected"] == gate["health_b"]["expected"] == asked
     # Fewer clusters than FEW_CLUSTERS: the pass stands because the sign-flip test confirms it.
@@ -1259,7 +1261,7 @@ def test_a_paid_runs_exit_code_follows_its_paired_verdict(
         ("100", "UNRESOLVED", 3, "no pass or fail for a sign-flip test to confirm"),
     ],
 )
-def test_a_paid_run_prints_the_verdict_it_exits_on_without_gate(
+def test_a_paid_run_prints_the_verdict_it_exits_on(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],

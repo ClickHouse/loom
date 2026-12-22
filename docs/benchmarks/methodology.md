@@ -274,12 +274,12 @@ prints by the state:
 | Withheld   | An arm has an unfinished item, a broken share above the limit, or no usable item | The run-health lines and the reason. No accuracy of either arm in the comparison's table or record, and no delta, bound, win/tie/loss count or calibrated headline |
 | Published  | Every item has a result or a failure receipt, and each arm is within the limit   | The harness's report over the items left after exclusion, beside the run-health lines with the excluded count                                                      |
 
-`--gate` adds the statistical verdict block to a published pair, and
-`vocabulary_delivery --agent` prints it without the flag too, because its
-verdict sets the exit code. The gate's record is part of the report a harness
-writes, with or without the flag, in every harness but the two below. A
-withheld record holds the health counts and reasons and no numeric comparison
-field.
+`--gate` adds the statistical verdict block to a published pair.
+`vocabulary_delivery --agent` prints the block on every run and takes no
+`--gate`, because its verdict sets the exit code. The gate's record is part of
+the report a harness writes, with or without the flag, in every harness but the
+two below. A withheld record holds the health counts and reasons and no numeric
+comparison field.
 
 Two harnesses print a report of one run beside the comparison, in every state.
 `pi_llm.py` prints its table per depth, arm and kind as each round of a depth

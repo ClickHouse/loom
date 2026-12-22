@@ -216,6 +216,5 @@ def run(
         "reader tokens: "
         + "; ".join(f"{arm} {t['in']} in, {t['out']} out" for arm, t in tokens.items())
     )
-    # The verdict sets the run's exit code whatever the flags, so its block and reason
-    # print with or without `--gate`.
+    # The verdict sets the run's exit code, so its block and reason print on every run.
     return summary, lines + result.lines()
