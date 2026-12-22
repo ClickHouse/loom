@@ -34,6 +34,7 @@ from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.knowledge.domain import hidden_text, list_order
+from server.knowledge.domain.assigned_source import outside_copies_sql
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.legal_holds import (
@@ -47,6 +48,7 @@ from server.knowledge.domain.legal_holds import (
 from server.knowledge.domain.list_order import PathBound, Position
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.source_fields import CREATED_KEY
+from server.knowledge.domain.sources import SOURCE_TAG_PREFIX
 from server.knowledge.store import document_parses
 from server.knowledge.store import legal_holds as holds_store
 from server.observability.store.event_reads import MASKED_EVENTS
@@ -375,6 +377,59 @@ async def head_labels(
     if include_superseded:
         return newest
     return {u: r for u, r in newest.items() if r.get("superseded_at") is None}
+
+
+async def tags_of(
+    org: str, namespace: str, source_uris: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, list[str]]:
+    """{address: tags} of `source_uris`: every tag any stored row of the address carries,
+    of any version, a deleted one included, as `held_addresses_sql` reads them, so a read
+    that holds addresses alone leaves out what a statement leaves out. An address with no
+    row is absent. One statement for each list of addresses a parameter carries."""
+    client = ch or _default_client()
+    out: dict[str, list[str]] = {}
+    for part in ch_params.chunks(sorted(set(source_uris))):
+        rows = await client.query_all(
+            "SELECT source_uri, groupUniqArrayArray(tags) AS tags FROM loom.documents "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND source_uri IN {uris:Array(String)} GROUP BY source_uri LIMIT {limit:UInt32}",
+            params={"org": org, "ns": namespace, "uris": part, "limit": len(part)},
+        )
+        out.update((str(r["source_uri"]), list(r["tags"] or ())) for r in rows)
+    return out
+
+
+def held_addresses_sql(
+    params: dict[str, Any],
+    org: str,
+    tagged: Collection[tuple[str, str]],
+    unread_native: Collection[str],
+) -> str:
+    """A term over `namespace` and `source_uri` that holds for each address a native
+    withhold leaves out, its values set in `params`: an address of a namespace of
+    `tagged` that is no copy address and that a stored row of `org` carries the tag of
+    that namespace's pair on, or any `source:` tag in a namespace of `unread_native`;
+    '' when both are empty. Right over any table that names a document's address: the
+    held addresses are those `loom.documents` stores, read as one range of its key per
+    namespace and built once a statement. No FINAL: an address that any version row
+    tags with a withheld source stays held, which only leaves more out."""
+    if not tagged and not unread_native:
+        return ""
+    params.update(
+        wh_org=org,
+        wh_native_ns=sorted({namespace for namespace, _ in tagged} | set(unread_native)),
+        wh_tagged=sorted(tagged),
+        wh_unread_native=sorted(unread_native),
+        wh_source=SOURCE_TAG_PREFIX,
+    )
+    return (
+        "(namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
+        " WHERE org = {wh_org:String} AND namespace IN {wh_native_ns:Array(String)}"
+        f" AND {outside_copies_sql(params)} AND ("
+        "arrayExists(t -> has({wh_tagged:Array(Tuple(String, String))}, (namespace, t)), tags)"
+        " OR (namespace IN {wh_unread_native:Array(String)}"
+        " AND arrayExists(t -> startsWith(t, {wh_source:String}), tags))))"
+    )
 
 
 _SOURCE_METADATA = (

@@ -244,7 +244,9 @@ class _World:
             del self.leases[lease_name]
 
     # No document is stored unless the test has a `library`.
-    async def count_assigned_copies(self, org: str, namespace: str, source_id: str) -> int:
+    async def count_assigned_copies(
+        self, org: str, namespace: str, source_id: str, *, besides: str = ""
+    ) -> int:
         return 0
 
     async def assigned_copies(
@@ -1867,8 +1869,10 @@ class _Library:
 
     # -- the sources store's reads of the documents ------------------------------------
 
-    async def count_assigned_copies(self, org: str, namespace: str, source_id: str) -> int:
-        return len(self.copies(source_id))
+    async def count_assigned_copies(
+        self, org: str, namespace: str, source_id: str, *, besides: str = ""
+    ) -> int:
+        return sum(uri != besides for uri in self.copies(source_id))
 
     async def assigned_copies(
         self, org: str, namespace: str, source_id: str, after: str, limit: int
@@ -3446,7 +3450,7 @@ def test_a_turn_qualifies_until_its_report_is_stored(
     """Fails when a claim does not ask a turn to qualify a spec with no report, when a
     report on a commit that does not end the turn, or for another digest, is stored or
     counted, when a `document_permissions` pass is stored or counted as proven, or when
-    a stored report leaves the next claim asking again."""
+    a stored report leaves the next claim asking again within a day, or not after one."""
     counted: list[tuple[str, str, str]] = []
     monkeypatch.setattr(
         turns.metrics, "record_source_qualification", lambda *result: counted.append(result)
@@ -3455,6 +3459,7 @@ def test_a_turn_qualifies_until_its_report_is_stored(
     answer = _claim()
     assert conformance.CONTRACT_V2 in answer.server_features
     assert answer.source.qualify is not None and answer.source.qualify.reason == "first"
+    assert answer.source.qualify.canary is None  # a namespace source puts no access probe
     claim = answer.claim
     assert _commit(claim, qualification=_qualification()).qualification == "not_last_commit"
     assert conformance.REPORT_KEY not in world.detail()
@@ -3470,9 +3475,13 @@ def test_a_turn_qualifies_until_its_report_is_stored(
     assert {("live", "listing", "proven"), ("live", "document_permissions", "failed")} <= set(
         counted
     )
+    world.tick(3600 * 12)
+    assert _done(_claim().claim).qualification == ""
+    assert world.detail()[conformance.REPORT_KEY] == stored
     world.tick(3600 * 24 * 3)
     following = _claim()
-    assert following.status == "claimed" and following.source.qualify is None
+    assert following.status == "claimed"
+    assert following.source.qualify is not None and following.source.qualify.reason == "nightly"
     other = _qualification("cd" * 32)
     assert _done(following.claim, qualification=other).qualification == "other_digest"
     assert world.detail()[conformance.REPORT_KEY] == stored

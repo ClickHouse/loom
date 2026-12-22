@@ -1,12 +1,14 @@
 """A source's contract as every answer shows it
 (docs/architecture/source-contract.md#the-contract-view): how each data set is read and
-why, the words the source is proven to keep, its lag bounds, its terms and its credential
-mode. `knowledge.source.list`, `.inspect`, a contract change and the catalogue's card all
-answer it from this module, so none can disagree with another.
+why, the words the source is proven to keep, its lag bounds, its terms, its credential
+mode and what reads do past its deletion bound. `knowledge.source.list`, `.inspect`, a
+contract change and the catalogue's card all answer it from this module, so none can
+disagree with another.
 
 Built from what each caller has already read: the source, its sync state and the contract
 columns of its card. Only a namespace admin is shown the qualification report, the spec
-digest it judged and why a word is unproven.
+digest it judged, why a word is unproven, whether a run lost a word (`requalify`) and a
+qualification asked for that no turn ran yet.
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ from server.knowledge.app import conformance
 from server.knowledge.domain import contract_choice, modes, rolling
 from server.knowledge.domain.contract_choice import CardContract
 from server.knowledge.domain.source_contract import Capabilities, Contract, QualificationReport
-from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource, always_withholds
 from server.observability import degradations
 from server.settings import settings
 
@@ -130,9 +132,10 @@ def view(
         mode = mode_view(dataclasses.replace(found, admin_choice=choice))
         data_sets.append(DataSetView(name=ds.name, mode=mode))
     caps = contract.capabilities
+    digest = caps.spec_digest if admin and contract.engine == "worker" else ""
     return ContractView(
         engine=contract.engine,
-        spec_digest=caps.spec_digest if admin and contract.engine == "worker" else "",
+        spec_digest=digest,
         words=word_views(caps if admin else conformance.shown(caps)),
         lag_bounds=LagBoundsView(
             content_s=bounds.content_s,
@@ -143,13 +146,18 @@ def view(
         terms=TermsView(**contract_choice.terms_json(terms) | {"note": _note(terms.note)}),
         credential_mode=contract.credential_mode,
         data_sets=data_sets,
+        deletion_lag_action="withhold" if always_withholds(src) else stored.deletion_lag_action,
         qualification=(
             QualificationView(
-                stage=report.stage, api_version=report.api_version, ran_at=report.ran_at
+                stage=report.stage,
+                api_version=report.api_version,
+                ran_at=report.ran_at,
+                requalify=conformance.requalify_of(detail, report.spec_digest) is not None,
             )
             if admin and report is not None
             else None
         ),
+        qualify_requested_at=conformance.requested(detail, digest) if digest else None,
     )
 
 

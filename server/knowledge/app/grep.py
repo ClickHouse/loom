@@ -1,8 +1,8 @@
 """knowledge.grep (FR-69): every line of the readable namespaces' documents that matches a
 pattern, in path and line order, a bounded page at a time. Reads the namespaces' own live
-documents, leaving out withheld copies and, under the Postgres authority, rows their heads
-do not serve. A private source's copies live in mirror namespaces, which no token reads, so
-grep never runs the checked mirror leg.
+documents, leaving out withheld copies and native sources' withheld documents and, under
+the Postgres authority, rows their heads do not serve. A private source's copies live in
+mirror namespaces, which no token reads, so grep never runs the checked mirror leg.
 
 A page reads documents in batches: the keys first (Q-G1), then the batch's sizes and
 whether each text satisfies the matcher's condition (Q-G2), then the text of the hits, a

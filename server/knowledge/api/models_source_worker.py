@@ -45,6 +45,10 @@ from server.knowledge.domain.source_worker_schedule import MAX_CHECKPOINT_BYTES
 
 _PRIVATE = ConfigDict(hide_input_in_errors=True)
 STORED_PAGE_MAX = 500  # not a setting: the stored op's wire contract
+FEATURES_MAX = 8  # not a setting: the claim op's wire contract
+# A word of a claim's `features`: any short word, so a word a later worker lists is
+# ignored rather than refused.
+_Feature = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,32}$")]
 READER_KEYS_MAX = 16  # not a setting: the commit op's wire contract
 READER_OPTIONS_MAX_BYTES = 4096  # not a setting: the commit op's wire contract
 _READER_KEY = re.compile(r"[a-z][a-z0-9_]{0,39}")
@@ -179,12 +183,33 @@ class KnowledgeSourceWorkerClaimInput(BaseModel):
         "source approved on another profile is not offered.",
     )
     budget_want_rps: float | None = _want_rps()
+    features: list[_Feature] = Field(
+        default_factory=list,
+        max_length=FEATURES_MAX,
+        description=f"What this worker runs of the turn protocol, at most {FEATURES_MAX} "
+        "short lower-case words: `qualify_canary` puts the access probe a qualification "
+        "turn names. A word this server does not know is ignored.",
+    )
 
 
 class KnowledgeSourceWorkerItem(BaseModel):
     # The account host's opaque id of one document, or of the one container of a `listed`
     # source.
     id: str
+
+
+class KnowledgeSourceWorkerCanary(BaseModel):
+    """The access probe a qualification turn puts before its listing: one document whose
+    access list names a member and a group that no reader can be, which the server reads
+    as a non-member, as the unmapped group and as the member once the turn's last commit
+    lands, then retires."""
+
+    # The host's id of the probe document: `loom-canary-<16 hex>`.
+    document_id: str
+    # The one email the probe's list names: `canary-<16 hex>@probe.invalid`.
+    member: str
+    # The one group the probe's list names, which no reader's groups hold.
+    group: str
 
 
 class KnowledgeSourceWorkerQualify(BaseModel):
@@ -195,8 +220,16 @@ class KnowledgeSourceWorkerQualify(BaseModel):
     # Where the harness runs: `live`, the recorded fixtures and then the upstream.
     stage: Literal["live"] = "live"
     # `first`: no report is stored for the spec's digest; `retry`: the stored one failed a
-    # word on what a later run may not meet, such as the upstream's answer to a live check.
-    reason: Literal["first", "retry"]
+    # word on what a later run may not meet, such as the upstream's answer to a live check;
+    # `request`: a namespace admin asked for one (`knowledge.source.sync_now` with
+    # `qualify`); `nightly`: the stored report ran live and a day passed since a run.
+    reason: Literal["first", "retry", "request", "nightly"]
+    # For a mirrored source, from a claim that lists `qualify_canary`: the access probe to
+    # put after the harness, and before the listing, which leaves it out of its absence
+    # check. None asks for none.
+    canary: KnowledgeSourceWorkerCanary | None = Field(
+        None, exclude_if=lambda canary: canary is None
+    )
 
 
 class KnowledgeSourceWorkerTurn(BaseModel):
@@ -248,7 +281,10 @@ class KnowledgeSourceWorkerAttention(BaseModel):
 
     namespace: str
     name: str
-    # `needs_reconnect`, `blocked` or `revoked`.
+    # `needs_reconnect`, `blocked` or `revoked`; on a `none` answer also
+    # `qualification_required`: a mirrored source whose per-document permissions are not
+    # proven, by a worker that does not put the access probe or after a probe that failed.
+    # Its turns go on, each copy read through its own access list.
     status: str
     # The error code a `blocked` source ended on; '' for another status.
     reason: str = ""
@@ -547,6 +583,11 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         "profile's digest.",
     )
     contract: DeclaredContractField = None
+    canary_put: bool = Field(
+        False,
+        description="With `done`, on a turn whose claim named `qualify.canary`: the access "
+        "probe was put and stored. Default false.",
+    )
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()
 

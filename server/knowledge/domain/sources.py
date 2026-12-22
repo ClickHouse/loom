@@ -895,6 +895,14 @@ def is_worker_source(src: KnowledgeSource) -> bool:
     )
 
 
+def always_withholds(src: KnowledgeSource) -> bool:
+    """Whether reads leave the source's copies out once its deletion clock is past its
+    bound, whatever its admin chose: a mirrored source's, each judged by its listing, and
+    a worker's, judged by its copy stamps. A native source's documents in its namespace
+    are left out only when its admin chose to withhold them."""
+    return src.access != NAMESPACE_ACCESS or is_worker_source(src)
+
+
 def wire_kind(src: KnowledgeSource) -> str:
     """The kind a source's listings answer: any worker marker reads as `mcp`, so a client
     can tell every worker row apart."""
