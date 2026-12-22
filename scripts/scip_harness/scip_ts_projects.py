@@ -2585,38 +2585,132 @@ def _naming_themselves(
     packages: list[tuple[str, Path, dict[str, Any]]],
     scopes: list[tuple[str, Path, dict[str, Any]]],
 ) -> set[Path]:
-    """The directories of `packages` one of whose own tracked sources (`is_typescript_path`),
-    those the package is the nearest scope above of `scopes` (`scip_ts_paths.owner`, of
-    the module `rewrite`), names the package's name, or a `#` specifier where it has
-    `imports`, after a quote: the files that can import it by its own name
-    (`_self_named`), read in one `git grep` of the checkout `root`, binary files as text
-    and each directory as a literal path. A name in a comment, or one that begins another
-    package's, counts too, which rebuilds more, never less."""
-    quotes = ('"', "'", "`")
-    names: dict[str, set[Path]] = {}
+    """The directories of `packages` one of whose own tracked sources (`is_typescript_path`)
+    holds a literal whose value begins with the package's name, or with `#` where it has
+    `imports`, and the package is the nearest scope above it of `scopes`
+    (`scip_ts_paths.owner`, of the module `rewrite`): the files that can import it by its
+    own name (`_self_named`). A literal's escapes spell its characters as the
+    compiler reads them (`_literal_value`), anywhere in it. One `git grep` of the checkout
+    `root` reads each name after a quote and each literal holding a backslash
+    (`_ESCAPED_LITERAL`), binary files as text and each directory as a literal path. A
+    name in a comment, one that begins another package's, or one a literal begins to
+    spell where the grep's text of it ends inside an escape or at a line continuation,
+    counts too, which rebuilds more, never less."""
+    specs: dict[str, set[Path]] = {}
     for name, pkg_dir, data in packages:
         imports = ["#"] if isinstance(data.get("imports"), dict) else []
         for spec in [*([name] if name else []), *imports]:
-            for quote in quotes:
-                names.setdefault(quote + spec, set()).add(pkg_dir)
-    if not names:
+            specs.setdefault(spec, set()).add(pkg_dir)
+    if not specs:
         return set()
     tops = sorted({os.path.relpath(pkg_dir, root) for _name, pkg_dir, _data in packages})
+    # one alternation, which git matches in one pass over each file where it reads several
+    # patterns one after another; no line holds a newline, so a name spells its first line
+    names = [_ERE_SPECIAL.sub(r"\\\g<0>", spec.partition("\n")[0]) for spec in sorted(specs)]
+    pattern = f"[{_QUOTES}]({'|'.join([*names, _ESCAPED_LITERAL])})"
     proc = subprocess.run(
-        ["git", "-C", str(root), "--literal-pathspecs", "grep", "-a", "-o", "-z", "-F", "-f", "-"]
+        ["git", "-C", str(root), "--literal-pathspecs", "grep", "-a", "-o", "-z", "-E", "-f", "-"]
         + ["--", *tops],
-        input="\n".join(sorted(names)).encode(),
+        input=pattern.encode(),
         capture_output=True,
         check=False,
+        env={**os.environ, "LC_ALL": "C"},  # each byte a character, UTF-8 or not
     )
     if proc.returncode > 1:  # 1: no file names any
         raise subprocess.CalledProcessError(proc.returncode, proc.args, proc.stdout, proc.stderr)
+    longest = max(map(len, specs))
+    # a name the grep's text of a literal can end inside, at a quote or a line's end, counts
+    # where the value begins it
+    odd = [spec for spec in specs if not _ODD.isdisjoint(spec)]
+    held: dict[str, set[Path]] = {}  # the packages each source names
+    for path, text in _grep_matches(proc.stdout):
+        if not is_typescript_path(path):  # a source that can import, not its `package.json`
+            continue
+        value, cut = _literal_value(text)
+        hits = {value[:n] for n in range(1, min(len(value), longest) + 1)} & specs.keys()
+        hits |= {spec for spec in (specs if cut else odd) if spec.startswith(value)}
+        if hits:
+            held.setdefault(path, set()).update(d for spec in hits for d in specs[spec])
     found: set[Path] = set()
-    for line in os.fsdecode(proc.stdout).split("\n"):  # git's bytes, as `_added_at` reads
-        path, _, spec = line.partition("\0")
-        if is_typescript_path(path):  # a source that can import, not its `package.json`
-            found |= {rewrite.owner((root / path).parent, scopes)} & names.get(spec, set())
+    owners: dict[Path, Path | None] = {}  # the nearest scope of each directory, read once
+    for path, dirs in held.items():
+        if dirs - found:
+            source = root / path
+            if source.parent not in owners:
+                owners[source.parent] = rewrite.owner(source.parent, scopes)
+            scope = owners[source.parent]
+            found |= {scope} & dirs
     return found
+
+
+# the quotes a string literal opens with, a template's among them
+_QUOTES = "\"'`"
+# the characters of a name the grep's text of an escaped literal ends at
+_ODD = frozenset(f"{_QUOTES}\n")
+# what `git grep -E` reads as more than the character itself
+_ERE_SPECIAL = re.compile(r"[.\[\](){}*+?^$|\\]")
+# after a quote, the rest of a literal up to a quote of any kind or the line's end, where
+# it holds a backslash before either: the text of each literal whose escapes can spell a
+# name. A match holds no quote but its first, so it never takes in the quote of a later
+# literal, and the scan, which goes on after each match, starts one at each such literal.
+_ESCAPED_LITERAL = f"[^{_QUOTES}]*\\\\[^{_QUOTES}]*"
+# an escape, as the compiler's scanner reads one in a string or a template
+# (`scanEscapeSequence`): a code point, a legacy octal escape, a line continuation, which
+# stands for nothing, or a character; none (no group) for a `u` or `x` that begins no
+# escape, or a backslash that ends the text. Also a template's `${`.
+_ESCAPE = re.compile(
+    r"\\(?:u\{(?P<braced>[0-9A-Fa-f]+)\}|u(?P<code>[0-9A-Fa-f]{4})|x(?P<hex>[0-9A-Fa-f]{2})"
+    r"|(?P<octal>[0-3][0-7]{0,2}|[4-7][0-7]?)|(?P<gone>\r\n?|[\n\u2028\u2029])|(?P<char>[^ux])|)"
+    r"|\$\{"
+)
+_SINGLE_ESCAPES = {"b": "\b", "t": "\t", "n": "\n", "v": "\v", "f": "\f", "r": "\r"}
+
+
+def _literal_value(text: str) -> tuple[str, bool]:
+    """The value of the literal `text` opens with its quote, as the compiler reads its
+    escapes (`_ESCAPE`), each JavaScript surrogate pair one character, and whether the
+    text can end inside it at a character other than a quote or a line's end: an escape
+    at its end a longer text could lengthen, a line continuation or a backslash there, or
+    a backslash that begins no escape. A template's value ends at its first `${`: one
+    with a substitution names no module."""
+    quote, parts, at = text[0], [], 1
+    cut = False
+    for found in _ESCAPE.finditer(text, 1):
+        parts.append(text[at : found.start()])
+        at = found.end()
+        kind = found.lastgroup
+        if found.group() == "${":
+            if quote == "`":
+                break
+            parts.append("${")
+        elif kind is None or (kind in ("octal", "gone") and at == len(text)):
+            cut = True
+            break
+        elif kind == "octal":
+            parts.append(chr(int(found["octal"], 8)))
+        elif kind == "char":
+            parts.append(_SINGLE_ESCAPES.get(found["char"], found["char"]))
+        elif kind != "gone":
+            if (code := int(found[kind], 16)) > 0x10FFFF:
+                cut = True
+                break
+            parts.append(chr(code))
+    else:
+        parts.append(text[at:])
+    value = "".join(parts).encode("utf-16-le", "surrogatepass")
+    return value.decode("utf-16-le", "surrogatepass"), cut
+
+
+def _grep_matches(out: bytes) -> Iterator[tuple[str, str]]:
+    """Each path and match `git grep -o -z` writes in `out`, each as `<path>\\0<match>\\n`:
+    no path holds a NUL and no match a newline, while a path can hold a newline and the
+    match of a file read as text a NUL. Each read as `_added_at` reads git's bytes."""
+    at = 0
+    while (nul := out.find(b"\0", at)) >= 0:
+        end = out.find(b"\n", nul)
+        end = len(out) if end < 0 else end
+        yield os.fsdecode(out[at:nul]), os.fsdecode(out[nul + 1 : end])
+        at = end + 1
 
 
 def _self_named(

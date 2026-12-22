@@ -1099,9 +1099,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   implies; the config the harness generates for a member with none is `nodenext`; one
   whose `extends` chain cannot be read counts as any), or through a link that leads from
   a config the package holds back to it, by every entry. Where one of the package's own
-  sources names the package, or a `#` specifier, in quotes, each config the package
-  holds innermost, whose directory holds it, or whose `include` or `files` reach into
-  it, its own or those its `extends` chain gives it, read from the directory of the
+  sources holds a literal whose value begins with the package's name, or with `#`, its
+  escapes read as the compiler reads them (`"\u0040x/lib"` is `@x/lib`), each config the
+  package holds innermost, whose directory holds it, or whose `include` or `files` reach
+  into it, its own or those its `extends` chain gives it, read from the directory of the
   config that sets them (any package, where a config of the chain cannot be read),
   reaches it so, under its own suffixes (under unknown ones, any module whose
   name begins with an entry's name), by each target as written, and where the config

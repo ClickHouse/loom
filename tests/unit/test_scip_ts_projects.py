@@ -4368,6 +4368,79 @@ def test_the_own_name_grep_reads_git_s_paths_as_the_file_names_the_scopes_hold(
     assert _MOD._naming_themselves(tmp_path, rewrite, [package], [package]) == {package[1]}
 
 
+@pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
+@pytest.mark.parametrize(
+    ("spec", "moves"),
+    [
+        (r'"\u0040x/lib"', True),
+        (r"'@x\x2flib'", True),
+        (r'"@x/li\u{62}"', True),
+        (r'"\100x/lib"', True),
+        ('"@x/\\\nlib"', True),
+        ('"@x/\\\r\nlib"', True),
+        (r"`\u0040x/lib`", True),
+        (r'"\u0023lib"', True),
+        (r'"\u0040x/other"', False),
+        (r'"\n"', False),
+    ],
+    ids=[
+        "unicode-first",
+        "hex-middle",
+        "braced-last",
+        "octal",
+        "line-continuation",
+        "crlf-continuation",
+        "template",
+        "hash-import",
+        "other-name",
+        "newline",
+    ],
+)
+def test_an_import_by_a_package_s_own_name_counts_however_its_literal_escapes_it(
+    tmp_path: Path, rewrite: bool, spec: str, moves: bool
+) -> None:
+    """`@x/lib`'s `src/use.ts` imports `@x/lib`, or `#lib`, by a literal that spells a
+    character with an escape: first, in the middle or last, by a code point, a hex or
+    octal escape, a line continuation, in a template. The compiler resolves the value
+    the escapes spell (tsc 5.9.3), so adding `src/index.native.ts` under NodeNext and
+    `[".native", ""]` moves the import, with the rewrite or without it. An escaped
+    literal that spells another name moves nothing."""
+    manifest = {"name": "@x/lib", "type": "module", "exports": {".": "./src/index.js"}}
+    manifest["imports"] = {"#lib": "./src/index.js"}
+    _write(tmp_path, "packages/lib/package.json", json.dumps(manifest))
+    options = {"module": "NodeNext", "moduleResolution": "NodeNext"}
+    config = {"compilerOptions": {**options, "moduleSuffixes": [".native", ""]}}
+    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/lib/src/index.ts", "export const f = 1;\n")
+    use = tmp_path / "packages/lib/src/use.ts"
+    use.write_bytes(f"export const m = import({spec});\n".encode())
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "packages/lib/src/index.native.ts", "export const f = 2;\n")
+    _commit(tmp_path, "native")
+    paths = ["--workspace-paths"] if rewrite else []
+    added = "packages/lib/src/index.native.ts"
+    out = _run("has-config", tmp_path, added, "--base", base, *paths, "packages/lib")
+    assert out.returncode == (0 if moves else 1), out.stderr
+
+
+def test_a_package_directory_named_with_a_newline_still_names_its_package(tmp_path: Path) -> None:
+    """`@x/lib` lies in a directory whose name holds a newline, and its `src/use.ts` holds
+    a literal with a NUL byte before it imports `@x/lib` by the package's own name. The
+    grep writes each path and match as they are, so the check still finds the import, and
+    adding `src/index.native.ts` under the config's `[".native", ""]` moves it."""
+    lib = "packages/li\nb"
+    _write(tmp_path, f"{lib}/package.json", json.dumps(_LIB_INDEX))
+    _write(tmp_path, f"{lib}/tsconfig.json", json.dumps({"compilerOptions": _NATIVE}))
+    _write(tmp_path, f"{lib}/src/index.ts", "export const f = 1;\n")
+    use = b'export const z = "\\t\0";\nimport { f } from "@x/lib";\nexport { f };\n'
+    (tmp_path / lib / "src/use.ts").write_bytes(use)
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, f"{lib}/src/index.native.ts", "export const f = 2;\n")
+    _commit(tmp_path, "native")
+    added = [f"{lib}/src/index.native.ts"]
+    assert _MOD.sources_moved(tmp_path, base, added, [], [lib], paths=False)
+
+
 @pytest.mark.parametrize("known", [True, False], ids=["node16", "unknown-options"])
 def test_an_import_by_a_package_s_own_name_reads_its_fields_only_where_exports_may_be_unread(
     tmp_path: Path, known: bool
