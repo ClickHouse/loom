@@ -183,7 +183,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/models/validate` | `platform_admin` | Check a model setup against the providers before saving it. |
 | `POST /v1/admin/namespace.adopt` | `org_admin` | Install a new admin on a standard namespace that has no remaining active admin grant: the recovery path for an orphaned one. |
 | `POST /v1/admin/prompts.evaluate` | `platform_admin` | Compute a should-promote verdict for one prompt version. |
-| `POST /v1/admin/ratelimit.set` | `platform_admin` | Install a per-(namespace\|org) rate-limit override. |
+| `POST /v1/admin/ratelimit.set` | `platform_admin` | Install a per-(namespace\|org) rate-limit override, or a bot's own quota. |
 | `GET /v1/admin/revocations` | `platform_admin` | The unexpired revocations the caller may read, newest first, at most `limit` (1000 by default); `?subject=` narrows them to one subject's own row, an operator cutoff's, SCIM's, and its org admin removals and org SCIM revocations, `?since=` to those written since (see `loom revoke-token --list`). |
 | `POST /v1/admin/revoke_subject` | `platform_admin` | Revoke every token and sign-in session of a subject, in every org and for good, and list the tokens it made revoked (see `loom revoke-token --subject`). |
 | `GET /v1/admin/schema.status` | `platform_admin` | Report the gap between what migrations expect and what's in CH. |
@@ -822,6 +822,7 @@ and `knowledge.source.worker.renew`), `source.worker.write`
 | actor        | (namespace, token subject)                                  | `LOOM_RATELIMIT_ACTOR_FRACTION` × the namespace limit; the default 1.0 creates no actor bucket                                                                                                                                                                                                                                                                                                                         |
 | subject      | (verified token org, credential, op class)                  | `LOOM_RATELIMIT_SUBJECT_FRACTION` × the org limit (default 1.0); the credential is the token's issuer for an end user's token, and a trusted caller has no subject bucket                                                                                                                                                                                                                                              |
 | trust domain | (verified token org, trust of an agent's subject, op class) | `source.worker.poll` and `source.worker.write` only, for a service account's token whose subject is `sa:<trust>:<agent>`: the org limit divided by the trust domains of the org that made an attempt in that class in the last minute, never under one token of burst. One active domain has the whole org limit; no setting and no override, the share follows the org limit                                          |
+| bot          | (verified token org, the bot behind the call)               | None: a platform admin sets the bot's own `rate_per_s` (`burst` defaults to one second's calls) and `daily_requests` over a rolling 24 hours, drawn with the org and subject buckets by its own token, a delegation it holds or a trusted caller acting for it; `daily_cost_usd` is checked after authorization                                                                                                        |
 
 - The rates are deployment-wide targets: each process's bucket refills at the rate
   divided by the live serving replicas in `loom.instances` (at least
@@ -848,12 +849,24 @@ and `knowledge.source.worker.renew`), `source.worker.write`
   caller answers 403 `AUTH_INSUFFICIENT`. It is
   stored in `loom.runtime_overrides` and every process adopts it within
   `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (default 10), so it survives a restart;
-  `clear: true` removes it. Bucket fill stays per host.
+  `clear: true` removes it. Bucket fill stays per host. With `{org, subject}`, where
+  `subject` is a bot's `sa:<name>` or name in that org, it sets the bot's own quota from
+  any of `rate_per_s` (above 0, at most 10,000), `burst` (1 to 100,000, only with a rate),
+  `daily_requests` (0 to 10^9) and `daily_cost_usd` (0 to 10^6), at least one of them
+  bounding something; an unset field adds no bound. Each replica's copy of the daily
+  request bucket holds its share of `daily_requests`, so a client pinned to one replica is
+  refused after that share. The bot's quota is listed in `/v1/admin/bots.list` (`quota`).
 - An empty bucket answers `429 RATE_LIMITED` with `Retry-After`, the
   `X-RateLimit-*` headers, `detail.retry_after_s` and `detail.tier`, the bucket that
-  refused the call: `namespace`, `slot`, `org`, `actor`, `subject` or `trust_domain`.
-  An MCP refusal carries the same `tier`. Both SDKs pace on these
-  headers and wait out a 429 for up to 15 s per call by default.
+  refused the call: `namespace`, `slot`, `org`, `actor`, `subject`, `trust_domain`,
+  `bot_rate` or `bot_daily_requests`. A bot's refusal names the bot and its bound
+  (`detail.bot`, `detail.limit`) with the same `reason`; past its daily cost bound the
+  reason is `bot_daily_cost` (`detail.limit_usd`, `detail.spent_usd`). An MCP refusal
+  carries the same `tier`. Both SDKs pace on these headers and wait out a 429 for up to
+  15 s per call by default.
+- A rate limiter that raises refuses the call with 503 `BACKEND_UNAVAILABLE`, reason
+  `rate_limiter_unavailable` and `retry_after_s` 5, unless an operator set
+  `LOOM_RATELIMIT_ON_ERROR` to admit a person's own interactive reads or every call.
 - A draw that names no namespace draws a slot where a namespace's bucket would be: a
   bucket of the caller's own in the org the call acts in, keyed on the kind of call and
   on the token's org and subject, whatever end user the token is pinned to. No call

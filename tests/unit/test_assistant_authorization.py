@@ -397,6 +397,40 @@ def test_an_answer_over_its_orgs_rate_is_refused_before_its_namespace_is_read(
     assert org.tokens == pytest.approx(5, abs=0.01)
 
 
+def test_a_bot_at_its_daily_cost_quota_is_refused_before_the_answer_opens(
+    client: Any, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chat route serves `assistant.ask` outside the op dispatcher, so it checks the
+    bot's daily cost as the op's transports do, once the caller is authorized."""
+    from server.assistant.app import routes
+    from server.core import ratelimit
+    from server.core.bot_quota import BotQuota
+    from server.observability import budget
+
+    async def spent(org: str, bot: str) -> float:
+        assert (org, bot) == (ORG, "b1")
+        return 20.0
+
+    http, rows = client
+    ratelimit.get_limiter().set_bot_quota(ORG, "b1", BotQuota(daily_cost_usd=20.0))
+    monkeypatch.setattr(budget, "bot_spend", spent)
+    bot = _caller(subject="sa:b1", is_service_account=True)
+    monkeypatch.setattr(
+        routes, "verify_bearer_header", AsyncMock(side_effect=lambda *_a, **_k: bot)
+    )
+    r = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION})
+    assert r.status_code == 429, r.text
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["reason"], detail["bot"]) == (
+        "RATE_LIMITED",
+        "bot_daily_cost",
+        "b1",
+    )
+    assert "minted" not in world.delegated and runtime._running == {}
+    (row,) = rows
+    assert row["error_code"] == "RATE_LIMITED"
+
+
 def test_a_refused_on_behalf_of_header_is_a_403(
     client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -9,7 +9,7 @@ import { Table } from "@clickhouse/click-ui/Table";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { useStore, useIdentity } from "../../lib/state";
 import { ListPager, usePageSize } from "../../components/ui/ListPager";
-import { administersOrg, hasOrgAdminClaim } from "../../lib/role";
+import { administersOrg, hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 import { canChangeOrgAdmins } from "../../lib/namespaceUpdate";
 import { adminListUsers, changeOrgAdmin, claimRelease, type AdminUserRow, type AdminUsersResult } from "../../api";
 import { addAlias, removeAlias, type PersonAlias } from "../../api/aliases";
@@ -29,6 +29,7 @@ import { ScopeBadge } from "../../components/ScopeBadge";
 import { TableSkeleton } from "../../components/Skeleton";
 import { Alert, PageHeader, PathSteps, TipTarget, Unavailable } from "../../components/ui";
 import { isCollectionName } from "../../lib/namespace";
+import { BotQuotaCell, botOfSubject, useBotQuotas, type BotQuotas } from "./BotQuota";
 import {
   collectionPlace,
   isOthersPersonal,
@@ -106,6 +107,10 @@ export function Users() {
       });
   };
   useAbortableEffect(load, [identity?.org, includeServiceAccounts, reads, operator]);
+  // With service accounts listed, each registered bot's own quota, for a platform admin: the
+  // registered bots are that role's read alone.
+  const showQuotas = hasPlatformAdminClaim(whoami) && includeServiceAccounts;
+  const bots = useBotQuotas(identity?.org, showQuotas);
 
   // The next accounts after those loaded. They are added only to the read their cursor
   // came from: a refresh or a toggle in the meantime replaced it.
@@ -202,7 +207,10 @@ export function Users() {
               type="secondary"
               htmlType="button"
               iconLeft="refresh"
-              onClick={() => setReads((n) => n + 1)}
+              onClick={() => {
+                setReads((n) => n + 1);
+                if (showQuotas) bots.reload();
+              }}
               busy={refreshing}
             >
               Refresh
@@ -289,6 +297,8 @@ export function Users() {
             orgAdminCount={data?.org_admin_count ?? null}
             onUsersChanged={() => setReads((n) => n + 1)}
             aliasesOf={hasOrgAdminClaim(whoami) ? identity.org : null}
+            quotas={showQuotas ? bots.quotas : null}
+            onQuotasChanged={bots.reload}
           />
           <ListPager
             label="Users pages"
@@ -443,7 +453,8 @@ function FilterLabel({ label, count, icon }: { label: string; count: number | nu
 }
 
 const USER_HEADERS = [{ label: "Subject" }, { label: "Grants" }, { label: "Auth" }, { label: "Last active" }];
-const ADMIN_HEADERS = [...USER_HEADERS, { label: <span className="sr-only">Actions</span> }];
+const QUOTA_HEADER = { label: "Quota" };
+const ACTIONS_HEADER = { label: <span className="sr-only">Actions</span> };
 
 /** Make an account an org admin of `org`, or remove one, after a confirm that says what the
  *  role does. True when the server took it. */
@@ -519,6 +530,8 @@ function UserListTable({
   orgAdminCount,
   onUsersChanged,
   aliasesOf,
+  quotas,
+  onQuotasChanged,
 }: {
   rows: AdminUserRow[];
   filter: Filter;
@@ -529,6 +542,10 @@ function UserListTable({
   onUsersChanged: () => void;
   /** The org whose people's email aliases the reader may enter and remove, or null. */
   aliasesOf: string | null;
+  /** The registered bots' quotas, which add a Quota column once read; null or "hidden"
+   *  adds none. */
+  quotas: BotQuotas;
+  onQuotasChanged: () => void;
 }) {
   // A grant on a collection is tagged as one, by title where the viewer can read it.
   const org = useStore((s) => s.identity?.org);
@@ -538,6 +555,14 @@ function UserListTable({
   // A person's aliases are on the row of their login handle, the one naming their email; a
   // row granted under that email points there.
   const handleOf = new Map(rows.filter((u) => u.contact_email).map((u) => [u.contact_email.toLowerCase(), u.subject]));
+  // A registered bot's own row (`sa:<name>`) shows its quota; any other row's cell is empty.
+  const quotaOf = org && quotas instanceof Map ? quotas : null;
+  const quotaCell = (subject: string) => {
+    const name = botOfSubject(subject);
+    const quota = name === null ? undefined : quotaOf?.get(name);
+    if (!org || name === null || quota === undefined) return null;
+    return <BotQuotaCell org={org} name={name} quota={quota} onChanged={onQuotasChanged} />;
+  };
   return (
     <Table
       id="users-list"
@@ -551,7 +576,7 @@ function UserListTable({
             ? "No users active in the last 7 days."
             : "No users to show."
       }
-      headers={adminsOf ? ADMIN_HEADERS : USER_HEADERS}
+      headers={[...USER_HEADERS, ...(quotaOf ? [QUOTA_HEADER] : []), ...(adminsOf ? [ACTIONS_HEADER] : [])]}
       rows={rows.map((u: AdminUserRow) => ({
         id: u.subject,
         items: [
@@ -611,6 +636,7 @@ function UserListTable({
               </span>
             ),
           },
+          ...(quotaOf ? [{ label: quotaCell(u.subject), overflowMode: "wrap" as const }] : []),
           ...(adminsOf
             ? [
                 {

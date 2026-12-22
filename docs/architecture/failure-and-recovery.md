@@ -256,10 +256,11 @@ deletion or apply a write twice:
   conflicting body is still answered while only the claim store is down.
 
 These fail open, counted or logged, because refusing would take the service down for an
-availability control: traffic classification, the rate limiter, the audit insert (except
-the two restores in [data-loss boundaries](#data-loss-boundaries)), boot calibration, the
-embedding caches and every telemetry write. The store of an idempotency answer fails open
-too, since its call has already applied
+availability control: traffic classification, the audit insert (except the two restores
+in [data-loss boundaries](#data-loss-boundaries)), boot calibration, the embedding caches
+and every telemetry write. A rate limiter that raises refuses the call unless
+`ratelimit_on_error` admits it ([rate limits](#rate-limits)). The store of an idempotency
+answer fails open too, since its call has already applied
 ([errors, retries and idempotency](#errors-retries-and-idempotency)). See
 [security](security.md).
 
@@ -486,7 +487,47 @@ org's bucket in the late charge, beside the namespace's where the gate checks th
 namespace and alone where it does not, and one that names none draws no bucket.
 
 `knowledge.upload`, `knowledge.download` (as `knowledge.get`), `task.watch` (as
-`task.updates`, once per stream) and the assistant's chat route take the same two charges.
+`task.updates`, once per stream) and the assistant's chat route take the same two charges,
+and check a bot's daily cost as an op does.
+
+**A bot's own quota.** A platform admin sets one per (org, bot) with
+`/v1/admin/ratelimit.set` `{org, subject, rate_per_s?, burst?, daily_requests?,
+daily_cost_usd?}` (`server/core/bot_quota.py`), stored as a `ratelimit.subject` runtime
+override that every process adopts with the other overrides. The bot is the principal
+behind the call: its own `sa:` token, a delegation token it holds for a person, or a
+trusted caller acting for it (`server.auth.agents.bot_of`). Its quota adds to the tiers
+above and never replaces them:
+
+- **Rate.** A bucket of `burst` (default one second's calls, at least 1) refilled at
+  `rate_per_s`, drawn in the early charge with the org and subject buckets, all or none.
+  It is divided across replicas as the other rates are; with none set the bot has only the
+  subject tier's share.
+- **Daily requests.** A bucket of `daily_requests` refilled over a rolling 24 hours, drawn
+  in the same charge. Unlike the other tiers, each replica's copy divides its capacity
+  as well as its rate, so the copies together hold one day's requests rather than one
+  day's requests each. The trade-off: a client whose calls all reach one replica (a
+  keep-alive connection, an MCP session) is refused once it has spent that replica's
+  share, while the refusal names the whole bound, and a bound below the number of copies
+  still admits one request a copy, since a copy holds at least one. The count lives in
+  the bucket alone: a process that restarts, or a bucket evicted from a process's buckets
+  or from the shared table, starts full again, so a rolling deploy gives every bot a
+  fresh day.
+- **Daily cost.** Once the op's role gate admitted the call, the bot's paid spend in the
+  org since the start of the hour a day ago (the spend rollup's scope `b`, plus the ledger
+  rows its last refresh has not folded) is compared with `daily_cost_usd`; at or past it
+  the call is refused. The bound counts the ledger rows whose `bot` column names the bot.
+  Each process caches the read as it caches the cost caps': it answers for
+  `LOOM_BUDGET_SPEND_CACHE_SECONDS`, and then, while it is read again in the background,
+  for up to `LOOM_BUDGET_SPEND_STALE_SECONDS`, also while those reads fail
+  (`loom.budget.backoff_served_total` counts the checks answered after a failure). A
+  burst can pass the bound by what the bot spends within that stale window. With no read
+  that recent, a spend that cannot be read refuses with 503 reason `bot_spend_unread`; a
+  failed read backs off as a namespace's does, and a check within a second of it refuses
+  without a read.
+
+A refusal is 429 `RATE_LIMITED` with reason and `tier` `bot_rate` or `bot_daily_requests`,
+or reason `bot_daily_cost`, naming the bot and its bound. A stored quota a process cannot
+parse is logged and leaves the bot on the org and subject tiers, never unbounded.
 
 | Op class                    | Covers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Capacity | Refill / s |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------- |
@@ -510,13 +551,23 @@ These are the namespace-tier defaults (`DEFAULT_LIMITS`, `op_class_for`):
 - **Per replica.** Buckets live in the process or host. Each replica's bucket refills at
   the rate divided by the hosts with a live serving `loom.instances` row, so the
   replicas' sum approximates the rate. It keeps the whole capacity, except
-  `skill.delete`'s, which is divided too
+  `skill.delete`'s and a bot's daily request bucket, which are divided too
   ([replicas](../operations/replicas.md#rate-limits)). `LOOM_REPLICA_COUNT` is the floor
   of that count, and the count while the rows cannot be read.
 - **Within a host.** With `LOOM_WEB_WORKERS > 1`, processes share one bucket table in a
   memory-mapped file (`LOOM_RATELIMIT_SHARED=auto`, `LOOM_RATELIMIT_SHARED_PATH`,
   `LOOM_RATELIMIT_SHARED_SLOTS`). `/v1/health` reports `ratelimit.backend`.
-- **Fail open.** A limiter error admits the call and is counted.
+- **Refuse on error.** A limiter that raises (a shared table it cannot read or write)
+  follows `LOOM_RATELIMIT_ON_ERROR`: `refuse` (the default) answers 503
+  `BACKEND_UNAVAILABLE` with reason `rate_limiter_unavailable` and `retry_after_s` 5,
+  `admit_interactive` admits only a person's own interactive read (a `read_only` op by a
+  token that is no service account, no bot's and no one else's acting-for, in the
+  `interactive` class), and `admit` admits every call. Each error is counted by op and
+  outcome at each gate that meets it (`loom.ratelimit.admitted_on_error`,
+  `loom.ratelimit.refused_on_error`), so a call admitted at the early charge that meets the
+  failed limiter again at the namespace tier counts twice. It is listed in `ops.incidents`
+  as an `admission` entry per gate, and logged once per gate every 15 minutes with the
+  error's kind. The setting is read at each error, so a change applies to the next one.
 - **Bounded.** A process on its own buckets keeps at most 10,000 per tier and evicts the
   least recently used; the shared table evicts the least recently used slot in its probe
   window and keeps a per-process memo of at most 10,000 keys. Past the live capacity the
@@ -1300,8 +1351,9 @@ replaced, as with two text writes of one source.
 - `OVERLOADED` and `AUTH_UNAVAILABLE` carry a retry hint; `SCHEMA_PENDING` waits on an
   operator.
 - A worker pass is idempotent: running it twice converges.
-- Access checks and erasure fail closed; availability controls and telemetry fail open,
-  counted.
+- Access checks and erasure fail closed, and so does a failing rate limiter unless
+  `ratelimit_on_error` admits its calls; the other availability controls and telemetry
+  fail open, counted.
 - No request waits unboundedly on the pool, a provider or a queue. Every statement waits at
   most `LOOM_CH_POOL_WAIT_MS` for a slot and runs at most its class deadline.
 - A traffic class changes scheduling and buckets, never the rows returned.
