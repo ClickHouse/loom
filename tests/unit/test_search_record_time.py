@@ -45,7 +45,9 @@ async def test_the_knowledge_section_serves_the_document_search_at_that_time(
 
     monkeypatch.setattr(knowledge_search, "handle_knowledge_search", search)
     plan = knowledge_plan(known_as_of=T)
-    result = await fanout._knowledge_at(plan, knowledge_input(plan.input, "this", known_as_of=T))
+    result = await fanout._knowledge_at(
+        plan, knowledge_input(plan.input, "this", order="relevance", known_as_of=T)
+    )
     assert [(a.known_as_of, a.namespace_scope) for a in asked] == [(T, "this")]
     assert result.leg.state == "searched"
     assert "coverage" not in result.value

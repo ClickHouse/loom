@@ -280,7 +280,7 @@ async def test_at_a_record_time_documents_answer_and_todays_sections_are_skipped
     assert asked.trackers == 0 and asked.knowledge == []
     skips = _skips(dataclasses.replace(plan, sections=frozenset({"live", *plan.sections})))
     assert skips["memory"] is None and skips["knowledge"] is None
-    for name in ("profile", "conversations", "tracker", "live"):
+    for name in ("profile", "conversations", "tracker", "catalog", "live"):
         assert skips[name] == "not_at_record_time", name
 
 
@@ -346,10 +346,10 @@ async def test_a_named_set_the_caller_reads_none_of_reads_nothing(
     or refuses a source it can no longer resolve, instead of skipping every section."""
     from server.knowledge.app import knowledge_search
 
-    async def unresolved(_input: Any) -> Any:
+    async def unresolved(_input: Any, **_k: Any) -> Any:
         raise AssertionError("no source is resolved over no namespace")
 
-    monkeypatch.setattr(knowledge_search, "resolve_selection", unresolved)
+    monkeypatch.setattr(knowledge_search, "resolve_scope", unresolved)
     _readable(monkeypatch, set())
     asked.repo_namespace = "repo"
     asked.tracker = _TRACKER

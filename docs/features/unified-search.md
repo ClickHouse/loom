@@ -550,9 +550,9 @@ tool's schema names none of them.
 `namespace_scope` defaults to `this`, and `all_mine` is refused. Memory answers at either
 time. At a record time the knowledge section reads the namespace's documents as
 `knowledge.search` with the same `known_as_of` reads them; documents hold no validity
-time, so under `as_of` that section is skipped. The profile, conversation, tracker and
-live sections read only what is held now: each is listed `skipped` with reason
-`not_at_record_time`. `coverage`, at the top of the answer, merges the blocks of the
+time, so under `as_of` that section is skipped. The profile, conversation, tracker,
+catalogue and live sections read only what is held now: each is listed `skipped` with
+reason `not_at_record_time`. `coverage`, at the top of the answer, merges the blocks of the
 sections that read then: per kind the level of the one that answered it, their gaps,
 and what is today's (the ranking, the vectors and the access check). The text of the
 result starts with that block's sentence. `namespaces`, `page`, `live`, `bodies:

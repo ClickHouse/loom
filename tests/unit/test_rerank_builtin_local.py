@@ -1922,7 +1922,7 @@ async def test_a_search_query_section_another_org_displaces_answers_with_its_hit
 
     stub_model.hold = threading.Event()
     degradations.begin()
-    plan: Any = SimpleNamespace(sections=frozenset({"memory", "knowledge"}))
+    plan: Any = SimpleNamespace(org="acme", sections=frozenset({"memory", "knowledge"}), named=None)
     run = asyncio.create_task(sections.run_sections(plan, _Cut(5)))
     try:
         await _until(lambda: len(stub_model.calls) == 1 and turns.seat is not None)
@@ -2379,7 +2379,7 @@ async def test_a_search_query_sections_head_is_fitted_to_the_reranks_deadline_no
     monkeypatch.setattr(sections, "_SECTIONS", {})
     sections.register_section(_RerankingSection(_cands(*texts)))
     degradations.begin()
-    plan: Any = SimpleNamespace(sections=frozenset({"memory"}))
+    plan: Any = SimpleNamespace(org="acme", sections=frozenset({"memory"}), named=None)
     # the section's deadline counts on the held clock too, so it stays 2 s away
     ends = clock.monotonic() + 2.0
     deadline: Any = SimpleNamespace(left=lambda: ends - clock.monotonic())

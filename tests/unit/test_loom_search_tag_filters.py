@@ -128,7 +128,7 @@ def test_the_scoped_repositorys_documents_take_the_document_filters() -> None:
         "narrow_spans": True,
         "collapse_sections": False,
     }
-    know = loom_plan.knowledge_input(_input(**options), "all_mine")
+    know = loom_plan.knowledge_input(_input(**options), "all_mine", order="relevance")
     repo = repo_docs.repo_input(know, "code-kj")
     assert repo.namespace == "code-kj"
     assert {name: getattr(repo, name) for name in options} == options
@@ -159,6 +159,7 @@ async def test_a_search_at_another_time_carries_the_tag_filter(
         query=request.query,
         top_k=request.top_k,
         knowledge_at=None,
+        exclude=loom_plan.seen_refs(request.exclude),
     )
     instants: Any = object()
     with pytest.raises(_Asked):
