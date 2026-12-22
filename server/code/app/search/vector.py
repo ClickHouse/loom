@@ -97,8 +97,9 @@ async def _vector_leg_rows(
 ) -> tuple[list[dict[str, Any]], list[float] | None]:
     """The vector leg: the served scan, or a shortlist on the second model's or the
     twin's vectors rescored exactly on the served ones; an empty shortlist falls back to
-    the scan. Returns the rows and the served model's query vector, None when the leg
-    did not compute it: track_path scores the served model's rows with it."""
+    the scan. Returns the rows and the query vector of the leg's read on the served
+    model's vectors, None when the leg did not reach that read: track_path scores the
+    served model's rows with it."""
     rows: list[dict[str, Any]] = []
     served_qvec: list[float] | None = None
     if not run_vector:
