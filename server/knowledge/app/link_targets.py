@@ -168,7 +168,7 @@ async def _not_withheld(org: str, targets: Iterable[Address]) -> set[Address]:
 
 async def readable(org: str, targets: Iterable[Address], *, verified: bool = False) -> set[Address]:
     """The targets the current caller may know of: it reads their namespace and the
-    address is not a copy withheld from reads. A refusal that could not be verified counts
+    address is not a document withheld from reads. A refusal that could not be verified counts
     as unreadable, or with `verified` raises a retryable 503 (a confirm, whose 403 would
     be a final answer)."""
     wanted = set(targets)

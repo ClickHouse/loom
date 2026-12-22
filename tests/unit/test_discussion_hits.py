@@ -296,12 +296,8 @@ def test_a_withheld_copy_is_not_read(monkeypatch: pytest.MonkeyPatch) -> None:
 
     asked: list[Any] = []
 
-    class _Held:
-        def hides(self, ns: str, uri: str) -> bool:
-            return uri == "src://held/1"
-
-    async def withheld_at(org: str, keys: Any) -> _Held:
-        return _Held()
+    async def kept_at(org: str, keys: Any, **_: Any) -> list[Any]:
+        return [key for key in keys if key[1] != "src://held/1"]
 
     async def page_documents(org: str, keys: Any) -> list[Any]:
         asked.append(list(keys))
@@ -310,7 +306,7 @@ def test_a_withheld_copy_is_not_read(monkeypatch: pytest.MonkeyPatch) -> None:
     async def turn_maps_many(org: str, keys: Any, **_: Any) -> Any:
         return {}
 
-    monkeypatch.setattr(hit_documents.copy_freshness, "withheld_at", withheld_at)
+    monkeypatch.setattr(hit_documents.copy_freshness, "kept_at", kept_at)
     monkeypatch.setattr(hit_documents.documents, "page_documents", page_documents)
     monkeypatch.setattr(discussion_hits.discussion_turns, "turn_maps_many", turn_maps_many)
     hit = _hit(0, 50, uri="src://held/1")

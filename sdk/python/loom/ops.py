@@ -8324,6 +8324,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "modes": "contract",
         "lag_bounds": "contract",
         "terms": "contract",
+        "deletion_lag_action": "contract",
     },
     "knowledge.add": {
         "change_note": "",
@@ -8399,6 +8400,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "modes": "contract",
         "lag_bounds": "contract",
         "terms": "contract",
+        "deletion_lag_action": "contract",
     },
     "knowledge.source.worker_assign_preview": {
         "access": "",
@@ -8407,6 +8409,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "modes": "",
         "lag_bounds": "",
         "terms": "",
+        "deletion_lag_action": "",
     },
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     "knowledge.update_metadata": {
@@ -18876,6 +18879,7 @@ class ContractView(TypedDict, total=False):
     terms: Required["TermsView"]
     credential_mode: Required[str]
     data_sets: NotRequired[list["DataSetView"]]
+    deletion_lag_action: NotRequired[Literal["flag", "withhold"]]
     qualification: NotRequired[Optional["QualificationView"]]
 
 
@@ -22207,6 +22211,7 @@ class KnowledgeRestoreOutput(TypedDict, total=False):
             "erasure",
             "credential_revoked",
             "source_removed",
+            "rolling_expired",
         ]
     ]
     purged_at: NotRequired[Optional[str]]
@@ -22793,6 +22798,8 @@ class KnowledgeSourceKindOptions(TypedDict, total=False):
 
     author_tags: NotRequired[Optional[bool]]
     include_comments: NotRequired[Optional[bool]]
+    rolling_days: NotRequired[Optional[int]]
+    rolling_rederive: NotRequired[Optional[bool]]
     private_channels: NotRequired[Optional["KnowledgeSourcePrivateAccess"]]
     audience_attested: NotRequired[Optional[bool]]
 
@@ -23263,6 +23270,8 @@ class KnowledgeSourceSync(TypedDict, total=False):
     slack_old_reply_edits_reflected_at: NotRequired[str]
     revoked_since: NotRequired[str]
     revoked_purge_at: NotRequired[str]
+    rolling_since: NotRequired[str]
+    rederived_total: NotRequired[int]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
     removed: NotRequired[int]
@@ -24024,6 +24033,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
     terms: NotRequired[Optional["TermsInput"]]
+    deletion_lag_action: NotRequired[Optional[Literal["flag", "withhold"]]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     secret_policy: NotRequired[Optional[Literal["", "redact", "hold", "refuse"]]]
     secret_allow_patterns: NotRequired[Optional[list[str]]]
@@ -24093,6 +24103,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
     terms: NotRequired[Optional["TermsInput"]]
+    deletion_lag_action: NotRequired[Optional[Literal["flag", "withhold"]]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     secret_policy: NotRequired[Optional[Literal["", "redact", "hold", "refuse"]]]
     secret_allow_patterns: NotRequired[Optional[list[str]]]
@@ -24585,6 +24596,7 @@ class KnowledgeSourceWorkerAssignInput(TypedDict, total=False):
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
     terms: NotRequired[Optional["TermsInput"]]
+    deletion_lag_action: NotRequired[Optional[Literal["flag", "withhold"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -24615,6 +24627,7 @@ class KnowledgeSourceWorkerAssignBody(TypedDict, total=False):
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
     terms: NotRequired[Optional["TermsInput"]]
+    deletion_lag_action: NotRequired[Optional[Literal["flag", "withhold"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -24650,6 +24663,7 @@ class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
     terms: NotRequired[Optional["TermsInput"]]
+    deletion_lag_action: NotRequired[Optional[Literal["flag", "withhold"]]]
 
 
 class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
@@ -24675,6 +24689,7 @@ class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
     terms: NotRequired[Optional["TermsInput"]]
+    deletion_lag_action: NotRequired[Optional[Literal["flag", "withhold"]]]
 
 
 class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):

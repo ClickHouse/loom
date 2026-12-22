@@ -935,6 +935,14 @@
       "type": "string",
       "required": true
     },
+    "repository_sets[].contract.deletion_lag_action": {
+      "type": "string",
+      "required": false,
+      "enum": [
+        "flag",
+        "withhold"
+      ]
+    },
     "repository_sets[].contract.engine": {
       "type": "string",
       "required": true
@@ -1895,6 +1903,14 @@
     "sources[].contract.data_sets[].name": {
       "type": "string",
       "required": true
+    },
+    "sources[].contract.deletion_lag_action": {
+      "type": "string",
+      "required": false,
+      "enum": [
+        "flag",
+        "withhold"
+      ]
     },
     "sources[].contract.engine": {
       "type": "string",

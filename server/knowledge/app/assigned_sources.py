@@ -27,11 +27,11 @@ that changes nothing writes nothing. `knowledge.source.update` pauses and resume
 assignment through `set_paused`, and sets its `discover_org_wide` through
 `set_discovery`, under the rule a re-sent assignment has.
 
-The contract fields (`modes`, `lag_bounds`, `terms`) are checked as
-knowledge.source.update checks them (`contract_admin`), against the source as the
-assignment leaves it: a new profile digest has no qualification report, so only `none`
-is proven until one is stored. They are written to the source's card under the same
-lease, after the registry row (`catalog_admin.write_changes`).
+The contract fields (`contract_admin.CONTRACT_FIELDS`) are checked as
+knowledge.source.update checks them, against the source as the assignment leaves it: a
+new profile digest has no qualification report, so only `none` is proven until one is
+stored. They are written to the source's card under the same lease, after the registry
+row (`catalog_admin.write_changes`).
 
 knowledge.source.worker_assign_preview takes the assignment's input, makes the same
 checks through the same two functions (`_request`, `_planned`) and answers what the

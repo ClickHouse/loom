@@ -5,7 +5,7 @@ budget, span and one audit row each.
 namespace and the operation's audience, the caller's identity, whether the registration
 serves: `registrations.serving_state`, which refuses a registered upstream whose last
 passing check is past its maximum age), all reads at once, then starts every admitted leg
-in the same loop turn, so their starts differ by less than 50 ms. Each leg then:
+in the same loop turn. Each leg then:
 
 - answers from this process's cache when its operation has a cache time and an entry of
   the same call, by the same principal set, is younger than the leg's serve bound (the

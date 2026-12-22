@@ -1004,6 +1004,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_sources:KnowledgeSourceSync.paused_until": "time",
     "server.knowledge.api.models_sources:KnowledgeSourceSync.reader_stats": "count",
     "server.knowledge.api.models_sources:KnowledgeSourceSync.revoked_since": "time",
+    "server.knowledge.api.models_sources:KnowledgeSourceSync.rolling_since": "time",
     "server.knowledge.api.models_sources:KnowledgeSourceSync.unconverted_reasons": "error",
     "server.knowledge.api.models_sources:KnowledgeSourceSyncFields.redactions": "count",
     "server.knowledge.api.models_sources:KnowledgeSourceSyncNowOutput.copies": "enum",

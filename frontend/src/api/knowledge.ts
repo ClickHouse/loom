@@ -713,7 +713,8 @@ export type PurgeCause =
   | "optout"
   | "erasure"
   | "credential_revoked"
-  | "source_removed";
+  | "source_removed"
+  | "rolling_expired";
 
 export type KnowledgeRestoreResult = {
   doc_id: string;

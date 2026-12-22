@@ -5219,15 +5219,16 @@ type ContextUseGuidance struct {
 
 // ContractView is a model used by Loom operations.
 type ContractView struct {
-	Version        *int64                      `json:"version,omitempty"`
-	Engine         string                      `json:"engine"`
-	SpecDigest     *string                     `json:"spec_digest,omitempty"`
-	Words          *map[string]WordView        `json:"words,omitempty"`
-	LagBounds      LagBoundsView               `json:"lag_bounds"`
-	Terms          TermsView                   `json:"terms"`
-	CredentialMode string                      `json:"credential_mode"`
-	DataSets       *[]DataSetView              `json:"data_sets,omitempty"`
-	Qualification  Optional[QualificationView] `json:"qualification,omitempty"`
+	Version           *int64                      `json:"version,omitempty"`
+	Engine            string                      `json:"engine"`
+	SpecDigest        *string                     `json:"spec_digest,omitempty"`
+	Words             *map[string]WordView        `json:"words,omitempty"`
+	LagBounds         LagBoundsView               `json:"lag_bounds"`
+	Terms             TermsView                   `json:"terms"`
+	CredentialMode    string                      `json:"credential_mode"`
+	DataSets          *[]DataSetView              `json:"data_sets,omitempty"`
+	DeletionLagAction *string                     `json:"deletion_lag_action,omitempty"`
+	Qualification     Optional[QualificationView] `json:"qualification,omitempty"`
 }
 
 // ConversationAppendInput is the request to conversation.append.
@@ -11624,6 +11625,8 @@ type KnowledgeSourceInspectOutput struct {
 type KnowledgeSourceKindOptions struct {
 	AuthorTags       Optional[bool]                         `json:"author_tags,omitempty"`
 	IncludeComments  Optional[bool]                         `json:"include_comments,omitempty"`
+	RollingDays      Optional[int64]                        `json:"rolling_days,omitempty"`
+	RollingRederive  Optional[bool]                         `json:"rolling_rederive,omitempty"`
 	PrivateChannels  Optional[KnowledgeSourcePrivateAccess] `json:"private_channels,omitempty"`
 	AudienceAttested Optional[bool]                         `json:"audience_attested,omitempty"`
 }
@@ -11904,6 +11907,8 @@ type KnowledgeSourceSync struct {
 	SlackOldReplyEditsReflectedAt *string                             `json:"slack_old_reply_edits_reflected_at,omitempty"`
 	RevokedSince                  *string                             `json:"revoked_since,omitempty"`
 	RevokedPurgeAt                *string                             `json:"revoked_purge_at,omitempty"`
+	RollingSince                  *string                             `json:"rolling_since,omitempty"`
+	RederivedTotal                *int64                              `json:"rederived_total,omitempty"`
 	DocumentsSeen                 *int64                              `json:"documents_seen,omitempty"`
 	Changed                       *int64                              `json:"changed,omitempty"`
 	Removed                       *int64                              `json:"removed,omitempty"`
@@ -11996,6 +12001,7 @@ type KnowledgeSourceUpdateInput struct {
 	Modes                Optional[map[string]*RungChoice]      `json:"modes,omitempty"`
 	LagBounds            Optional[LagBoundsInput]              `json:"lag_bounds,omitempty"`
 	Terms                Optional[TermsInput]                  `json:"terms,omitempty"`
+	DeletionLagAction    Optional[string]                      `json:"deletion_lag_action,omitempty"`
 	RateBudget           Optional[KnowledgeSourceRateBudget]   `json:"rate_budget,omitempty"`
 	SecretPolicy         Optional[string]                      `json:"secret_policy,omitempty"`
 	SecretAllowPatterns  Optional[[]string]                    `json:"secret_allow_patterns,omitempty"`
@@ -12086,6 +12092,7 @@ type KnowledgeSourceWorkerAssignInput struct {
 	Modes               Optional[map[string]*RungChoice] `json:"modes,omitempty"`
 	LagBounds           Optional[LagBoundsInput]         `json:"lag_bounds,omitempty"`
 	Terms               Optional[TermsInput]             `json:"terms,omitempty"`
+	DeletionLagAction   Optional[string]                 `json:"deletion_lag_action,omitempty"`
 	IncludePerItem      json.RawMessage                  `json:"include_per_item,omitempty"`
 }
 
@@ -12125,6 +12132,7 @@ type KnowledgeSourceWorkerAssignPreviewInput struct {
 	Modes               Optional[map[string]*RungChoice] `json:"modes,omitempty"`
 	LagBounds           Optional[LagBoundsInput]         `json:"lag_bounds,omitempty"`
 	Terms               Optional[TermsInput]             `json:"terms,omitempty"`
+	DeletionLagAction   Optional[string]                 `json:"deletion_lag_action,omitempty"`
 }
 
 // KnowledgeSourceWorkerAssignPreviewOutput is the response from knowledge.source.worker_assign_preview.
