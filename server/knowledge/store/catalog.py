@@ -1208,9 +1208,11 @@ async def live_lines(
 async def indexed_namespaces(*, ch: _CHClient | None = None) -> dict[tuple[str, str], IndexMarker]:
     """{(org, namespace): its marker} of every namespace the index holds a marker row of,
     at most INDEXED_NAMESPACES_MAX: those a refresh still has to purge once their sources
-    went. Each marker is its row's newest version, and only the marker rows are read past
-    their card type. Every refresh that leaves a row writes the marker, so a namespace with
-    rows and no marker is one whose marker write failed, found again through its sources."""
+    went. Each marker is its row's newest version. The read takes the card type of every
+    row, and its other columns of every granule that holds a marker row, since the key
+    starts with the org and namespace. Every refresh that leaves a row writes the marker,
+    so a namespace with rows and no marker is one whose marker write failed, found again
+    through its sources."""
     rows = await (ch or _default_client()).query_all(
         "SELECT org, namespace, argMax(written_at, version) AS at,"
         f" argMax(name, version) AS state FROM {TABLE_INDEX}"

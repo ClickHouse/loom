@@ -607,25 +607,33 @@ is not refreshed and never marks the pass behind.
 
 These ops refresh their namespace at once, beside the op: `knowledge.source.add` (shared,
 crawl or connected), `knowledge.source.remove`, and a `knowledge.source.update` that
-changes a card's text (`description`, `tags`, `item_descriptions`) or its contract
-(`modes`, `lag_bounds`, `terms`). Every other change waits for the lane until the
-namespace is next due: a `knowledge.source.worker_assign`, a
+changes a field an index line holds (`description`, `item_descriptions`) or the card's
+contract (`modes`, `lag_bounds`, `terms`). An update of `tags`, `item_tags` or
+`authority` changes no line and starts no refresh. Every other change waits for the lane
+until the namespace is next due: a `knowledge.source.worker_assign`, a
 `knowledge.source.worker_register`, the contract a done `knowledge.source.worker.commit`
 stores, a namespace's deactivation, and the item lists, modes and tiers a sync changes.
 That is the next pass when the change wrote the source's registry row, and an hour after
 the namespace's last refresh at most otherwise.
 
-The lane's cost per pass: one read of the namespaces' markers, which reads the
-`card_type` column of every row of the table and the other columns of the marker rows
-alone (one row a namespace, grouped by `org, namespace`); the active sources the pass
-already read; one directory read of the due namespaces that hold a marker, which tells an
-inactive one; and one refresh per due namespace. A refresh is a `FINAL` read of the
-namespace's index rows, the catalogue's reads of its cards (registry, shown cards, states
-and item rows) and the embeds of its changed lines. A namespace not due costs only its
-marker row. In steady state each namespace is due about once an hour, so n namespaces
-cost n refreshes an hour, four at a time; with a refresh of c seconds the lane keeps up
-while n × c stays under four times the lane's running time in an hour. Past that the
-due namespaces wait for later passes, oldest first, and the passes are marked behind.
+The lane's cost per pass:
+
+- one read of the namespaces' markers, one row a namespace grouped by `org, namespace`.
+  It reads the `card_type` column of every row of the table, and the other columns it
+  names of every granule that holds a marker row: the key starts with `org, namespace`,
+  so no key prefix narrows it;
+- the active sources the pass already read;
+- one directory read of the due namespaces that hold a marker, which tells an inactive
+  one;
+- one refresh per due namespace: a `FINAL` read of the namespace's index rows, the
+  catalogue's reads of its cards (registry, shown cards, states and item rows) and the
+  embeds of its changed lines.
+
+A namespace not due costs only its part of the marker read. In steady state each
+namespace is due about once an hour, so n namespaces cost n refreshes an hour, four at a
+time; with a refresh of c seconds the lane keeps up while n × c stays under four times
+the lane's running time in an hour. Past that the due namespaces wait for later passes,
+oldest first, and the passes are marked behind.
 
 Four namespaces refresh at once, each under its index lease, in no retag slot. A refresh
 embeds the lines whose text, model or emitted width changed, inside the pass, in batches

@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from server.core import background, governance_journal, leases
+from server.core.ch import sequential_reads_active
 from server.core.datetimes import utc_now
 from server.embedding import embedder as embedder_mod
 from server.knowledge.app import catalog, catalog_leg, catalog_section
@@ -509,6 +510,48 @@ async def test_the_refresh_a_change_starts_waits_for_a_refresh_holding_the_lease
     assert sorted(r["card_key"] for r in world.ch.rows()) == ["chat", "handbook"]
 
 
+async def test_the_refresh_a_write_starts_reads_with_sequential_consistency(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the refresh a card or registry write starts reads the index or the cards
+    with plain consistency: on another replica it can read the state from before the
+    write, and write a finished marker over it that leaves the change for the revisit."""
+    sequential: list[tuple[str, bool]] = []
+    readable, read_index = catalog.index_lines, catalog_store.read_index
+
+    async def index_lines(org: str, namespace: str) -> list[IndexLine]:
+        sequential.append(("cards", sequential_reads_active()))
+        return await readable(org, namespace)
+
+    async def index_read(org: str, namespace: str) -> Any:
+        sequential.append(("index", sequential_reads_active()))
+        return await read_index(org, namespace)
+
+    monkeypatch.setattr(catalog, "index_lines", index_lines)
+    monkeypatch.setattr(catalog_store, "read_index", index_read)
+    catalog_section.start_refresh(ORG, NS)
+    assert await background.drain_task_sets(timeout_s=5)
+    assert sequential == [("index", True), ("cards", True)]
+    assert world.ch.markers()[-1]["name"] == ""
+
+
+async def test_a_failed_index_read_leaves_an_incomplete_marker(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a refresh whose read of the namespace's index rows raises writes no
+    marker, or a finished one: the namespace's last finished marker would keep it out of
+    the lane until the revisit, with the change that started the refresh unread."""
+
+    async def unreadable(org: str, namespace: str) -> Any:
+        raise RuntimeError("the index read did not answer")
+
+    monkeypatch.setattr(catalog_store, "read_index", unreadable)
+    with pytest.raises(RuntimeError):
+        await _refresh()
+    [marker] = world.ch.markers()
+    assert (marker["name"], world.reads, world.ch.rows()) == (INDEX_INCOMPLETE, 0, [])
+
+
 async def test_a_refresh_that_waited_for_the_lease_has_its_whole_embedding_time(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -539,8 +582,9 @@ async def test_every_namespace_is_refreshed_within_its_share_of_passes(
     """Fails when passes with time for CATALOG_CONCURRENCY refreshes each take the same
     namespaces: if the refresh of a namespace whose lines did not change wrote no row, or a
     retired namespace's tombstones kept it first, the namespaces behind them would never
-    be refreshed. Each refresh here takes a second, and n namespaces are each refreshed
-    within ceil(n / CATALOG_CONCURRENCY) passes."""
+    be refreshed. Each refresh here takes a second and the passes run INDEX_REVISIT_S
+    apart, so every namespace is due at each, and n namespaces are each refreshed within
+    ceil(n / CATALOG_CONCURRENCY) passes."""
     k = catalog_leg.CATALOG_CONCURRENCY
     names = [f"ns-{i}" for i in range(2 * k + 1)]
     clock = [0.0]
@@ -551,7 +595,6 @@ async def test_every_namespace_is_refreshed_within_its_share_of_passes(
     monkeypatch.setattr(catalog_store, "utc_now", ticked)
     monkeypatch.setattr(catalog_leg, "utc_now", ticked)
     monkeypatch.setattr(catalog_section, "utc_now", ticked)
-    monkeypatch.setattr(catalog_leg, "INDEX_REVISIT_S", 0)  # every namespace due each pass
     read_index, visits = catalog_store.read_index, []
 
     async def a_second_each(org: str, namespace: str) -> Any:
@@ -579,6 +622,7 @@ async def test_every_namespace_is_refreshed_within_its_share_of_passes(
 
     async def one_pass() -> set[str]:
         visits.clear()
+        clock[0] += catalog_leg.INDEX_REVISIT_S
         tally = catalog_leg.Tally()
         await catalog_leg.index_lane(PassReads(), [], stop_at=clock[0] + k - 0.5, tally=tally)
         assert tally.behind and len(visits) == k

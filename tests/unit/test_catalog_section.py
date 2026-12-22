@@ -27,7 +27,7 @@ from server.knowledge.domain.catalog_card import (
     rung_text,
 )
 from server.memory.api.models_loom_search import SearchInput
-from server.memory.app.loom_search.plan import served_order
+from server.memory.app.loom_search.plan import seen_refs, served_order
 from server.memory.app.loom_search.sections import SearchPlan
 from tests.unit._search_plan import plan_of
 from tests.unit.ch_fake import RecordingCH
@@ -441,6 +441,72 @@ async def test_the_section_reads_the_collections_the_knowledge_fanout_reaches(
     result = await catalog_section.CatalogSection().run(plan)
     assert asked == [] and index.statements("similarity") == []
     assert (result.value["results"], result.leg.state) == ([], "searched")
+
+
+async def test_the_section_reads_the_scope_the_plan_resolved(
+    world: _World, index: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the section resolves the knowledge scope again although `build_plan`
+    resolved it for the knowledge section: a second fan-out read per search, which could
+    also disagree with the first. With no knowledge section in the plan, or a scope that
+    failed to resolve, it resolves its own."""
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+    from server.knowledge.app.knowledge_search import SearchRequest
+    from server.knowledge.app.repo_docs import RepoSearchRequest
+    from server.knowledge.app.source_access import ReadPlan
+
+    monkeypatch.setattr(catalog_section, "bounded_embed", _embedded)
+    index.on("similarity", [])
+    _lines_held(index, {NS: 2, "col-handbooks": 1})
+    resolved: list[str] = []
+    own = catalog_section.resolve_search
+
+    async def resolve_search(input: Any, **kw: Any) -> Any:
+        resolved.append(input.namespace)
+        return await own(input, **kw)
+
+    monkeypatch.setattr(catalog_section, "resolve_search", resolve_search)
+    plan = _plan(query="travel policy")
+    asked = KnowledgeSearchInput(org=ORG, namespace=NS, query=plan.query)
+    base = SearchRequest(asked, (NS, "col-handbooks"), ("legal",))
+    known = RepoSearchRequest(base, None, "", 0.0)
+    result = await catalog_section.CatalogSection().run(
+        replace(plan, knowledge=(known, ReadPlan(ORG)))
+    )
+    [counted] = index.statements("count() AS lines")
+    assert (resolved, counted.params["ns"]) == ([], sorted([NS, "col-handbooks"]))
+    assert (result.leg.state, result.leg.namespaces) == ("partial", ["legal"])
+    for knowledge in (None, (RuntimeError("the scope did not resolve"), ReadPlan(ORG))):
+        await catalog_section.CatalogSection().run(replace(plan, knowledge=knowledge))
+    assert resolved == [NS, NS]
+
+
+async def test_a_card_the_caller_has_read_is_no_hit(
+    world: _World, index: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `exclude` does not reach the section: a caller that already read a card
+    through a hit's `next` would be served that card, and its items, again. The address
+    goes to the memory section too, where it could be a key."""
+    monkeypatch.setattr(catalog_section, "bounded_embed", _embedded)
+    world.cards[("chat", SHARED.source_id)] = {"description": "Support chat."}
+    index.on(
+        "similarity",
+        _rows(
+            {"card_type": "source", "card_key": "chat", "name": "chat", "similarity": 0.7},
+            {"card_type": "item", "card_key": "chat/channel:a", "name": "alpha"}
+            | {"item_key": "channel:a", "similarity": 0.6},
+            {"card_type": "source", "card_key": "private", "name": "private", "similarity": 0.5},
+        ),
+    )
+    _lines_held(index, {NS: 3})
+    read = card_uri(NS, "chat")
+    exclude = seen_refs([read, "deploy-notes"])
+    assert (exclude.cards, exclude.keys) == (frozenset({read}), (read, "deploy-notes"))
+    plan = _plan(query="support chat")
+    served = await catalog_section.CatalogSection().run(plan)
+    assert [h.name for h in served.value["results"]] == ["chat", "alpha", "private"]
+    result = await catalog_section.CatalogSection().run(replace(plan, exclude=exclude))
+    assert [h.name for h in result.value["results"]] == ["private"]
 
 
 async def test_the_sections_bound_is_one_of_lines_not_of_namespaces(

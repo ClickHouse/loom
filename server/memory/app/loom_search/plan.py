@@ -31,6 +31,7 @@ from server.core.read_envelope import Applied
 from server.identity.app.request_scope import request_scope
 from server.knowledge.app import repo_docs
 from server.knowledge.app.source_access import ReadPlan, prepare
+from server.knowledge.domain.catalog_card import CARD_URI_SCHEME
 from server.knowledge.domain.search_order import Order, listing_filters, order_for, recent_words
 from server.knowledge.domain.session_refs import parse_ref
 from server.memory.api.models_loom_search import SearchInput, SectionName
@@ -86,11 +87,13 @@ def continued_order(input: SearchInput, order: Order) -> ServedOrder:
 
 def seen_refs(refs: Sequence[str]) -> Seen:
     """The refs of `exclude` by the section that serves them, each once: a document hit's
-    ref (`is_hit_ref`), a conversation turn's ref (`session_refs.parse_ref` reads it),
-    else a memory key."""
+    ref (`is_hit_ref`), a conversation turn's ref (`session_refs.parse_ref` reads it), a
+    catalogue card's address (`catalog://`), else a memory key. A memory key may be
+    written as a card's address, so such a ref goes to the memory section too."""
     documents: list[str] = []
     turns: set[str] = set()
     keys: list[str] = []
+    cards: set[str] = set()
     for ref in dict.fromkeys(refs):
         if is_hit_ref(ref):
             documents.append(ref)
@@ -98,7 +101,9 @@ def seen_refs(refs: Sequence[str]) -> Seen:
             turns.add(ref)
         else:
             keys.append(ref)
-    return Seen(tuple(sorted(documents)), frozenset(turns), tuple(sorted(keys)))
+            if ref.startswith(CARD_URI_SCHEME):
+                cards.add(ref)
+    return Seen(tuple(sorted(documents)), frozenset(turns), tuple(sorted(keys)), frozenset(cards))
 
 
 def _is_turn(ref: str) -> bool:

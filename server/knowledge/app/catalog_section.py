@@ -11,13 +11,14 @@ every card keeping its own. A refresh writes what changed: a line stored
 with the same text, model and width is not embedded again, a text another card of the
 namespace already embedded reuses that vector, and a card no longer listed gets a
 tombstone, purged TOMBSTONE_KEEP_DAYS later. It runs under the namespace's index lease,
-after a card's text or contract changes and a source is added or removed, and in the
-governance passes, which take each due namespace (`catalog_leg.index_due`) refreshed
-longest ago first by the marker row each refresh writes with the second it started
-(`catalog_store.index_marker`), and turn every line of an inactive namespace into a
-tombstone. One that fails or runs out of time keeps the lines it has and marks itself
-incomplete, and the next pass goes on. Nothing is written until every live replica runs
-the index table's migration, so every build that erases a namespace deletes its lines.
+after a card's description, item descriptions or contract change and a source is added
+or removed, and in the governance passes, which take each due namespace
+(`catalog_leg.index_due`) refreshed longest ago first by the marker row each refresh
+writes with the second it started (`catalog_store.index_marker`), and turn every line of
+an inactive namespace into a tombstone. One that fails or runs out of time keeps the
+lines it has and marks itself incomplete, and the next pass goes on. Nothing is written
+until every live replica runs the index table's migration, so every build that erases a
+namespace deletes its lines.
 
 The section admits a line whose card the query names exactly (its name or key is the
 whole query, or a source card's is one of its words) or whose cosine similarity to the
@@ -26,7 +27,8 @@ query only order it. Exact names come first, then the reciprocal rank fusion of
 similarity and shared words. A line is served only through the card its reader is shown
 (`catalog.cards_for`): a card or item the reader may not see is left out and counted
 nowhere. A query that cannot be embedded gets the cards it names exactly, and the leg is
-partial.
+partial. A hit whose `next` reads a `catalog://` address the request's `exclude` names
+is left out; `dedupe` folds nothing here, since every line is a distinct card.
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ import logging
 import re
 import time
 from collections import defaultdict
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -46,7 +48,7 @@ from typing import Any
 from server.auth import machines
 from server.core import governance_journal, leases
 from server.core.background import detached_task, register_deferred_task
-from server.core.ch import query_tag
+from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import error_code, error_kind
 from server.core.hashing import sha256_text
@@ -58,6 +60,7 @@ from server.knowledge.api.models_catalog import CatalogCard
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import catalog
 from server.knowledge.app.knowledge_search import resolve_search
+from server.knowledge.app.repo_docs import RepoSearchRequest
 from server.knowledge.app.search import RRF_K
 from server.knowledge.domain.catalog_card import (
     INDEX_CARD_TYPES,
@@ -219,7 +222,9 @@ class CatalogSection:
 
     async def run(self, plan: SearchPlan) -> SectionResult:
         read = await scope(plan)
-        hits, failed = await search(plan.org, read.namespaces, plan.query, top_k=plan.top_k)
+        hits, failed = await search(
+            plan.org, read.namespaces, plan.query, top_k=plan.top_k, seen=plan.exclude.cards
+        )
         if read.unread:  # the knowledge fan-out's own limit, which its leg names too
             leg = fanout_leg(self.name, [*read.trimmed, *read.unread])
         else:  # a bound of this section's, which leaves the answer complete
@@ -244,13 +249,20 @@ async def scope(plan: SearchPlan) -> Scope:
     `knowledge_search_fanout_kinds`, which reaches the collections a source may be kept
     in, or a collection and the collections inside it under `this`). Those that hold a
     live line are taken in its order while their lines total SCOPE_LINES_MAX at most; the
-    rest of them are trimmed, and one with no line is not read."""
-    request = await resolve_search(
-        KnowledgeSearchInput(
-            org=plan.org,
-            namespace=plan.namespace,
-            query=plan.query,
-            namespace_scope=plan.namespace_scope,
+    rest of them are trimmed, and one with no line is not read. The scope `build_plan`
+    resolved for the knowledge section is read as it is; it is resolved here only when
+    that section does not run, or its resolution failed."""
+    known = plan.knowledge[0] if plan.knowledge is not None else None
+    request = (
+        known.base
+        if isinstance(known, RepoSearchRequest)
+        else await resolve_search(
+            KnowledgeSearchInput(
+                org=plan.org,
+                namespace=plan.namespace,
+                query=plan.query,
+                namespace_scope=plan.namespace_scope,
+            )
         )
     )
     held = await catalog_store.live_lines(plan.org, request.namespaces)
@@ -267,10 +279,16 @@ async def scope(plan: SearchPlan) -> Scope:
 
 
 async def search(
-    org: str, namespaces: Sequence[str], query: str, *, top_k: int
+    org: str,
+    namespaces: Sequence[str],
+    query: str,
+    *,
+    top_k: int,
+    seen: Collection[str] = frozenset(),
 ) -> tuple[list[CatalogSearchHit], str | None]:
     """At most `top_k` hits of `query` over `namespaces`, as the request's principal is
-    shown them, and the error code of an embed that failed (None when it did not). No
+    shown them, none of whose `next` reads an address of `seen` (an item's reads its
+    source's card), and the error code of an embed that failed (None when it did not). No
     namespace, nothing embedded."""
     if not namespaces:
         return [], None
@@ -297,7 +315,11 @@ async def search(
             floor=floor,
             cap=CANDIDATE_MAX,
         )
-    found = [c for r in rows if (c := candidate(r)) is not None]
+    found = [
+        c
+        for r in rows
+        if (c := candidate(r)) is not None and card_uri(c.namespace, c.card) not in seen
+    ]
     ranked = rank(found, min_similarity=floor)[: CARDS_PER_HIT * top_k]
     return await _served(org, ranked, top_k), failed
 
@@ -436,16 +458,21 @@ async def _refresh(org: str, namespace: str, stop_at: float, *, retired: bool) -
     embedding ran out of time or a read or an embed failed, so the next pass takes the
     namespaces refreshed longest ago first. A refresh that raised, stopped embedding at
     `stop_at` or left tombstones past their keep marks itself incomplete, and the next
-    pass takes the namespace again (`catalog_leg.index_due`)."""
-    have, marked = await catalog_store.read_index(org, namespace)
+    pass takes the namespace again (`catalog_leg.index_due`). Its reads are sequential:
+    the refresh a write starts may land on a replica that has not seen that write, and
+    would write a finished marker over the state from before it."""
     # The marker's time: when the refresh started, to the second, so a registry write while
     # it reads the cards is no older than the marker and the lane takes the namespace again.
     started = utc_now().replace(microsecond=0)
-    # Whether the index keeps a row of the namespace besides its marker. A failed attempt
-    # writes the marker, which records it, so it holds until the refresh knows.
-    held, complete = True, False
+    # Whether the index keeps a row of the namespace besides its marker, and whether it
+    # holds the marker. A failed attempt writes the marker, which records it, so `held`
+    # stays true until the refresh knows.
+    held, marked, complete = True, False, False
     try:
-        lines = [] if retired else (await catalog.index_lines(org, namespace))[:INDEX_LINES_MAX]
+        with sequential_reads():
+            have, marked = await catalog_store.read_index(org, namespace)
+            lines = [] if retired else await catalog.index_lines(org, namespace)
+        lines = lines[:INDEX_LINES_MAX]
         want = {(line.card_type, line.card_key): line for line in lines}
         gone = [k for k, entry in have.items() if k not in want and not entry.removed]
         await catalog_store.write_index(

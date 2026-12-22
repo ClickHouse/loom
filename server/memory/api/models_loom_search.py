@@ -220,8 +220,9 @@ class SearchInput(ReplyChars, PerItemInput):
     # namespace's factor, `exclude_archived` leaves them out and counts them in coverage.
     lifecycle: LifecycleOption = Field(default="include", json_schema_extra=MCP_HIDDEN)
     # Refs not to serve again, such as those of an earlier answer: a document hit's or a
-    # conversation turn's `ref`, or a memory key. A knowledge hit one of whose
-    # `alternates` is excluded is left out too. At most `search_exclude_max`. Empty = none.
+    # conversation turn's `ref`, a memory key, or the `catalog://` address a catalogue
+    # hit's `next` reads. A knowledge hit one of whose `alternates` is excluded is left
+    # out too. At most `search_exclude_max`. Empty = none.
     exclude: list[SeenRef] = Field(
         default_factory=list,
         max_length=EXCLUDE_WIRE_MAX,

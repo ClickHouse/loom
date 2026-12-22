@@ -2395,6 +2395,11 @@ leaves it as it is.
   `namespace` that the reader is shown, as `next` spells it, which reads the card:
   `knowledge.list` with `uri_prefix` `catalog://` finds such documents, and once one is
   written again at another address, `knowledge.delete` removes the old one.
+- A hit carries no `ref`, so `exclude` names a card by the `catalog://` address its
+  `next` reads: a search whose `exclude` holds that address serves no hit that reads it,
+  so a source's address leaves out its items' hits too. Such an entry still counts toward
+  `search_exclude_max` and is compared with memory keys as any other ref is. `dedupe` and
+  `collapse_documents` fold nothing here, since each line is a distinct card.
 - The section reads the namespaces the knowledge section reads: under `namespace_scope`
   `all_mine`, the addressed namespace and the caller's namespaces of
   `knowledge_search_fanout_kinds` (memory, collection and personal namespaces by
@@ -2421,8 +2426,9 @@ leaves it as it is.
   namespaces its scope left unread.
 - The lines and their vectors are refreshed at once, after any refresh of the namespace
   the governance worker is running, by `knowledge.source.add`, `knowledge.source.remove`
-  and a `knowledge.source.update` of a card's text (`description`, `tags`,
-  `item_descriptions`) or contract (`modes`, `lag_bounds`, `terms`). The governance
+  and a `knowledge.source.update` of a field a line holds (`description`,
+  `item_descriptions`) or of the card's contract (`modes`, `lag_bounds`, `terms`); an
+  update of `tags`, `item_tags` or `authority` changes no line. The governance
   worker's passes refresh the rest, the longest ago first (its
   [index lane](../architecture/source-governance.md#card-tags)): a namespace whose last
   refresh failed or ran out of time, one with a source written since that refresh
