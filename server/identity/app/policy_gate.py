@@ -63,6 +63,7 @@ _EXEMPT_PREFIXES = ("policy.", "ops.")
 HANDLER_ASKS: frozenset[str] = frozenset(
     {
         "audit.list",
+        "audit.reads",
         "blacklist.remove",
         "blacklist.sweep",
         "code.catch_up",

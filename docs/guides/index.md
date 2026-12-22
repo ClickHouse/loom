@@ -27,6 +27,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   read-only user, a sealed password and a vetted host.
 - [Register a Postgres database for live reads](live-postgres-registration.md) with a
   read-only role whose checklist names each privilege to revoke.
+- [Register a Prometheus-compatible API for live reads](live-promql-registration.md),
+  with enforced label matchers and range, step, point and series caps.
 
 ## Put Loom to work
 

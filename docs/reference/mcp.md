@@ -430,7 +430,11 @@ What a client gets with and without a plugin is in
   search there. Under an `audience` that narrows the call, a `loom_fetch` of `items`
   that names no `namespace`, each item naming its own, is addressed to the first item's
   namespace both the caller and the audience read, else the first item's; an item that
-  names no namespace reads in the default one.
+  names no namespace reads in the default one. A grants-only bot's content read reads for
+  no audience: its `audience` is not looked up and does not address the call, so the gate
+  refuses it on the namespace it names or the one filled in, in the words of a namespace
+  that does not exist (`AUTH_INSUFFICIENT`), never `audience_unresolved`, whatever the
+  audience.
 - **Code scope.** A client may send `X-Loom-Code-Scope: <org>/<namespace>` (the
   Claude Code plugin sends the repository its checkout resolved to). It applies
   to every `code.*` call that names no namespace, and authorization then runs on

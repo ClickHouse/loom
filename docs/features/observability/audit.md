@@ -488,6 +488,92 @@ stderr; 2 when the chain cannot be read (bad arguments, no database, a failed qu
 unreadable key history while a checkpoint it checks carries a note). The command reads
 every org's rows of its range, so its time grows with the deployment.
 
+## Read receipts
+
+`audit.reads` lists the [read receipts](../../architecture/read-receipts.md) of the
+namespaces the caller administers, newest first, 50 a page: which item a request read, in
+which namespace, by which reader, for which person and through which leg. It reads the
+receipt tables, not `loom.audit_log`, and writes no audit row of its own; its call leaves one
+ledger row in `loom.agent_events`, as any read does, whose `args` hold no filtered person.
+
+Who reads which receipts:
+
+- A namespace's admin reads that namespace's receipts. Naming a namespace the caller reads
+  but does not administer is refused with 403; naming one it cannot read returns the empty
+  page, as a namespace that does not exist does.
+- With no `namespace`, the caller reads every namespace of the org it administers. A platform
+  admin reads every namespace `audit.list` shows it. An org admin reads the org's namespaces
+  less the restricted namespaces, repositories and collections it does not administer: a
+  restricted namespace needs its direct admin grant and a token that names it, and a
+  collection an admin grant in its tree. A token of the org with the admin role and a claim
+  of `*` reads the same view: the claim makes it admin of every namespace it reaches. So does
+  an org admin's token with a claim of `*` that its principal does not use itself, such as a
+  session of another application or a call acting for another subject. Such a token also
+  leaves out each namespace it names where the person's grant is below admin, as that grant
+  caps the claim there. Any other caller, a token scoped to namespaces or made from another
+  token included, reads the namespaces its grants or token make it admin of. A caller who
+  administers no namespace of the org is refused with 403.
+- A write claim (`ns_write`) that names namespaces keeps a token's admin authority to them,
+  a platform or org admin's too: with no `namespace`, the token reads those of them it can
+  read and the namespaces its grants make it admin of, and no private receipts.
+- Only a platform admin also reads the org's private receipts: those of mirror legs, of
+  private work and of reserved names. Such a row has `store: "private"`, its namespace reads
+  `mirror` or `private`, and it carries no version and no content hash. The answer's
+  `private_read` says whether the page read them. A token whose platform admin role counts
+  lower reads none: a session of another application counts it as writer, and a call on an
+  [org host](../../architecture/cells.md#org-hosts) as org admin.
+
+| Field        | Meaning                                                                                                                                                |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `org`        | required                                                                                                                                               |
+| `namespace`  | one namespace the caller administers; omit for every one                                                                                               |
+| `actor`      | 1 to 20 exact readers; a receipt of any of them matches                                                                                                |
+| `person`     | a subject or an email address: the reader, the person read for or a member of the audience, under every spelling the directory ties to it, in any case |
+| `bot`        | the reads behind this bot, by its name                                                                                                                 |
+| `source_id`  | the items of this source                                                                                                                               |
+| `item`       | `{"kind": ..., "key": ...}`: the receipts of one item                                                                                                  |
+| `request_id` | the receipts of one request                                                                                                                            |
+| `since`      | the window's start, inclusive; default 24 hours before `until`                                                                                         |
+| `until`      | the window's end, exclusive; default now                                                                                                               |
+| `limit`      | 1–500, default 50                                                                                                                                      |
+| `cursor`     | sent inside `next.arguments`, never on its own                                                                                                         |
+
+The window is read in whole seconds. A `since` older than the receipts kept
+(`retention_read_receipts_days`) is moved up to the oldest one, and the answer's `since`
+says where the read started. A window that ends at or before its start, or a bound outside
+1970-01-01 to 2106-02-07, which the receipt tables cannot hold, is refused with 422 and reason
+`window_invalid`.
+
+The answer's `next` is the call that reads the next, older page,
+`{"op": "audit.reads", "arguments": {...}}`; send its arguments as they are, until a page
+answers no `next`. A continuation holds its window and filters and is bound to the caller who
+was served the page. It lasts `search_page_ttl_s` seconds (1800 by default) after its
+page was served; a later one is refused with 422 and reason `page_expired`, and the walk
+starts again from the first page. A walk of a whole window follows the pages to the end.
+
+A page is never cut to a reply budget, since its `next` resumes after its last row and would
+skip the receipts a cut left out: a page over the call's `reply_chars` is refused with 422 and
+reason `reply_budget_too_small`, which names `limit` to narrow.
+
+While any live server runs an earlier release, the op answers 503 `OVERLOADED` with reason
+`rollout_incomplete` and `retry_after_s` 30.
+
+```bash
+curl -s "$LOOM_BASE_URL/v1/audit.reads" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "support", "person": "ana@example.com"}'
+```
+
+```python
+from loom import Agent
+
+async with Agent(org="acme", namespace="support", agent="auditor") as admin:
+    async for receipt in admin.audit.reads(person="ana@example.com"):
+        print(receipt["ts"], receipt["namespace"], receipt["operation"], receipt["item_key"])
+```
+
+`reads()` sends no namespace unless one is given, where `list()` sends the agent's.
+
 ## Erasure and the audit log
 
 An erasure keeps the audit trail, including its own audit row; the residue census does not
@@ -581,6 +667,12 @@ All settings are in the [configuration reference](../../reference/configuration.
   `LOOM_RETENTION_AUDIT_LOG_DAYS` above 0 for the whole table, or a namespace's
   `retention_days` for that namespace's rows
   ([configured retention](../memory/retention-and-erasure.md#configured-retention)).
+
+## Where to use it
+
+- `audit.reads` ([reference](../../reference/operations/audit.md#auditreads)): in the
+  dashboard, Audit log → Reads; `loom call audit.reads`; the SDKs' `audit.reads()` iterator.
+  Not served over MCP: an admin reads receipts outside the chat.
 
 ## Related
 

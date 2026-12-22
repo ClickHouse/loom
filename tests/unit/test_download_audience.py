@@ -142,6 +142,110 @@ def test_the_gate_s_own_refusal_answers_as_the_route_always_did(
     assert "reason" not in detail
 
 
+@pytest.mark.parametrize("audience", ["group:g", "user:x@corp.example"])
+def test_an_end_user_s_download_under_an_audience_tells_nothing_of_it(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, audience: str
+) -> None:
+    """Fails when an end user's download under an audience is served narrowed, refused
+    after the audience is looked up, or counted in `loom.auth.refusals`: an end-user token
+    reads under no audience, as on `knowledge.get`, so a person who does not exist, a
+    group with no member and a directory that cannot be read answer as one that does, and
+    as `read_scope`'s refusal of the same reason, it is not counted."""
+    from server.auth import aliases
+    from server.auth.jwt import AuthInfo
+    from server.knowledge.app import download_routes
+    from server.observability.metrics import auth_refusal_reason
+    from server.operations.base import Role
+
+    end_user = AuthInfo(
+        subject="user:u1",
+        org="acme",
+        namespaces=(),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+        impersonated_by="gateway",
+        read_scope="own_user",
+        read_user_id="u1",
+    )
+
+    async def verify(*_: Any, **__: Any) -> Any:
+        return end_user
+
+    looked_up: list[str] = []
+    state: dict[str, Any] = {}
+
+    async def _groups(org: str) -> set[str]:
+        looked_up.append("group")
+        if isinstance(state["named"], Exception):
+            raise state["named"]
+        return {"group:g"} if state["named"] else set()
+
+    async def _owner(org: str, name: str) -> str | None:
+        looked_up.append("person")
+        if isinstance(state["named"], Exception):
+            raise state["named"]
+        return "x" if state["named"] else None
+
+    counted: list[str] = []
+    monkeypatch.setattr(download_routes, "verify_bearer_header", verify)
+    monkeypatch.setattr(
+        download_routes,
+        "record_auth_refusal",
+        lambda error, **_: counted.append(auth_refusal_reason(error)),
+    )
+    monkeypatch.setattr(sharing, "groups_with_members", _groups)
+    monkeypatch.setattr(aliases, "verified_owner", _owner)
+    _serve(monkeypatch, _row())
+    answers = []
+    for named in (True, False, RuntimeError("the directory cannot be read")):
+        state["named"] = named
+        r = client.get(URL, headers={reach.AUDIENCE_HEADER: audience})
+        answers.append((r.status_code, r.json()))
+    assert all(a == answers[0] for a in answers), answers
+    status, body = answers[0]
+    assert (status, body["detail"]["reason"]) == (403, "audience_user_rows")
+    assert looked_up == []
+    assert counted == []
+
+
+def test_a_pinned_person_s_download_under_its_own_spelling_is_served(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a token pinned to its person's rows is refused its download under
+    `user:<the person it reads as>`, the one audience it is served under, or when that
+    audience cuts the read: it names the caller, so the download is served whole and
+    echoes it."""
+    from server.auth import aliases
+    from server.knowledge.app import download_routes
+    from tests.unit.principals import principal
+
+    alice = principal(
+        "viewer",
+        org="acme",
+        namespaces=("team-alerts",),
+        subject="alice",
+        service_account=False,
+        read_scope="own_user",
+        read_user_id="alice",
+    )
+
+    async def verify(*_: Any, **__: Any) -> Any:
+        return alice
+
+    async def _owner(org: str, name: str) -> str | None:
+        return "alice" if name == "alice" else None
+
+    monkeypatch.setattr(download_routes, "verify_bearer_header", verify)
+    monkeypatch.setattr(aliases, "verified_owner", _owner)
+    _serve(monkeypatch, _row(user_id="alice"))
+
+    r = client.get(URL, headers={reach.AUDIENCE_HEADER: "User:Alice"})
+
+    assert r.status_code == 200, r.text
+    assert r.text == TEXT
+    assert r.headers[reach.AUDIENCE_HEADER] == "user:alice"
+
+
 @pytest.mark.parametrize("header", [None, "group:g"])
 def test_a_bot_that_must_name_an_audience_downloads_only_under_one(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, header: str | None

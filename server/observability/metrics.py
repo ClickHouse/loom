@@ -1139,11 +1139,11 @@ def _init_auth_instruments(meter: Any) -> None:
     _read_audience = meter.create_counter(
         name="loom.read.audience",
         description=(
-            "Content reads that named an audience, by outcome: served (nothing was cut),"
-            " withheld (a namespace the caller reads was cut), refused (the audience was"
-            " refused), unreadable (its membership could not be read, and the read was"
-            " refused) or groups_capped (a person past the group limit was read without"
-            " their groups)"
+            "Content reads that named an audience, by outcome: served (a reply was built or"
+            " replayed and nothing was cut), withheld (a namespace the caller reads was"
+            " cut), refused (the audience was refused), unreadable (its membership could"
+            " not be read, and the read was refused) or groups_capped (a person past the"
+            " group limit was read without their groups)"
         ),
         unit="1",
     )

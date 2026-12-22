@@ -87,6 +87,7 @@ NAMESPACE_FILTERS = {
     "cost.budget_status",
     "cost.agent_summary",
     "audit.list",
+    "audit.reads",
     "ops.health",
     "ops.projection_failures.list",
     "ops.projection_failures.retry",

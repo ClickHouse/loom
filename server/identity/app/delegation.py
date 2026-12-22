@@ -346,10 +346,10 @@ async def _revoker(auth: AuthInfo | None, c: consent.Consent) -> str:
     except BackendUnavailableError:
         unread = True
     if authz.org_wide_admin(auth, c.org):
-        view = await org_view.org_wide_view(auth, c.org)
+        view, cut = await org_view.org_wide_view_read(auth, c.org)
         if view is not None and _seen(c.namespaces, view):
             return "org_admin"
-        unread = unread or view is None
+        unread = unread or view is None or cut
     reaches = await asyncio.gather(*(authz.row_reach(c.org, ns, Role.ADMIN) for ns in c.namespaces))
     if any(r is True for r in reaches):
         return "namespace_admin"
