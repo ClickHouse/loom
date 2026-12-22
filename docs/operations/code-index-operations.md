@@ -3248,15 +3248,15 @@ finds its tier current at the watermark's commit, and so builds nothing, takes t
 too when the key names such a batch, or a native pass's apply whose move did not follow
 (below), and leaves a batch pending with every part in to its own move. A native pass
 names its own apply under the key too, before its first row (`pass:` and its commit),
-but for an apply of the commit its watermark holds, and its move gives the key up. A Go
-pass ends the unbuilt marks of a module its run built only once its move lands, and
-keeps each module it retried in `scip_commit_go_retry` until then, so a move that does
-not follow leaves the marks, and the module runs again from its base. When
+but for an apply of the commit its watermark holds, and its move gives the key up. When
 its move does not follow (the file-rows fence held, a failed write, a stopped process),
 the next claim, or a batch, marks the same files at that commit and gives the key up, and
 the pass goes on: a file its own window applies is built again and its mark ended, and
 one it does not, as a change the branch reverted since, reads stale until a delta of the
-tier applies it. Until a claim or a batch marks them, and while an apply the key names is
+tier applies it. A Go pass ends the unbuilt marks of a module its run built only once
+its move lands, and keeps each module it retried in `scip_commit_go_retry` until then,
+so a move that does not follow leaves the marks, and the module runs again from its
+base. Until a claim or a batch marks them, and while an apply the key names is
 under way, its files read stale: each file of the tier with a compiler row written or
 removed, or a mark of the tier ended, since the key named that attempt of the apply,
 from a minute before. That is every file the apply listed, as one that finds a file's

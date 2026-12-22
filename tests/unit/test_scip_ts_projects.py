@@ -4272,6 +4272,24 @@ def test_an_import_by_a_package_s_own_name_reads_an_output_path_as_a_source_wher
     assert moved is (emits and imported)
 
 
+@pytest.mark.parametrize("lib", ["packages/lib", ":lib"], ids=["text", "pathspec-magic"])
+def test_a_source_git_reads_as_binary_still_names_its_package(tmp_path: Path, lib: str) -> None:
+    """`src/use.gen.ts` imports `@x/lib` by the package's own name, and `.gitattributes`
+    reads it as binary (`-diff`), or the package's directory begins with `:`, which a
+    pathspec reads as magic: the check still finds the import, so adding
+    `src/index.native.ts` under the config's `[".native", ""]` moves it."""
+    _write(tmp_path, f"{lib}/package.json", json.dumps(_LIB_INDEX))
+    _write(tmp_path, f"{lib}/tsconfig.json", json.dumps({"compilerOptions": _NATIVE}))
+    _write(tmp_path, f"{lib}/src/index.ts", "export const f = 1;\n")
+    _write(tmp_path, f"{lib}/src/use.gen.ts", 'import { f } from "@x/lib";\nexport { f };\n')
+    _write(tmp_path, ".gitattributes", "*.gen.ts -diff\n")
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, f"{lib}/src/index.native.ts", "export const f = 2;\n")
+    _commit(tmp_path, "native")
+    added = [f"{lib}/src/index.native.ts"]
+    assert _MOD.sources_moved(tmp_path, base, added, [], [lib], paths=False)
+
+
 @pytest.mark.parametrize("projects", [[], ["."]], ids=["no-member-list", "member"])
 def test_a_hash_import_reads_the_imports_of_a_package_scope_with_no_name(
     tmp_path: Path, projects: list[str]

@@ -27,7 +27,9 @@ cannot read it fails with a message. This module turns the oracle into:
   resolves its exports to, or the compiler resolves an export of a package a
   member reaches through a link in node_modules to, without the rewrite or for
   an entry it writes no alias of, by adding or deleting one or changing a
-  link (`sources_moved`), keeps the full set, and so does a TypeScript path
+  link (`sources_moved`), keeps the full set; one that moves an import a package's own
+  files make by its name, or a `#` import, adds the members whose configs make it
+  (`sources_moved_for`). So does a TypeScript path
   that no member's directory holds when the window also selects a member or
   changes a manifest, a lockfile, a tsconfig or a jsconfig. A changed source
   that lies in no member's directory selects the members whose compiler file
@@ -2229,8 +2231,9 @@ def sources_moved_for(
     with no link and no alias, under the resolutions that read them
     (`InEffect.package_scoped`, or where a config's options are unknown), and through a
     link that leads from a config the package holds back to it: the configs the package
-    holds innermost, or whose directory holds it (`_self_named`), reach it so, each with
-    its own suffixes, and the window moves their projects' imports where it adds or
+    holds innermost, whose directory holds it, or whose own `include` or `files` reach
+    into it (`_self_named`, `_included_elsewhere`), reach it so, each with its own
+    suffixes, and the window moves their projects' imports where it adds or
     deletes a file such an import can take (`_resolution_moved`, `by_name`), each form an
     export can be emitted from among them, or changes a link on the way to one."""
     deleted = frozenset(map(posix_path, deleted))
@@ -2339,14 +2342,17 @@ def sources_moved_for(
             if own is None:
                 unknown.add(pkg[1])
     at_base = _FilesAtBase(root, added, deleted)
-    naming = _naming_themselves(root, [pkg for pkg, _tries in named.values()], scoped)
-    by_name = frozenset(
-        project
+    # each moved own-name resolution, then those of packages a source of which names them
+    moving = {
+        (pkg[1], how): (pkg, reaching)
         for pkg, tries in named.values()
-        if pkg[1] in naming
         for how, reaching in tries.items()
         if _named_moved(root, rewrite, pkg, how, (at_base, added | deleted, relinked))
-        for project in reaching
+    }
+    moved_packages = list({pkg[1]: pkg for pkg, _reaching in moving.values()}.values())
+    naming = _naming_themselves(root, rewrite, moved_packages, scoped)
+    by_name = frozenset(
+        project for pkg, reaching in moving.values() if pkg[1] in naming for project in reaching
     )
     reach = _Reach(aliased, linked, patching, suffixes, unknown, bare, held)
     moved = _aliased_moved(root, rewrite, reach, at_base, added | deleted, relinked)
@@ -2383,6 +2389,7 @@ def _aliased_moved(
     relinks `relinked` moves an alias the rewrite writes or the resolution of a package a
     config reaches through a link (`reach`, `sources_moved_for`)."""
     aliased, linked, suffixes, bare = reach.aliased, reach.linked, reach.suffixes, reach.bare
+    patching, unknown, held = reach.patching, reach.unknown, reach.held
     if relinked and aliased:
         read = _ReadPaths()
         asked: list[Path] = []
@@ -2398,16 +2405,16 @@ def _aliased_moved(
         )
         for name, pkg_dir, data in aliased.values()
     }
-    for pkg_dir, takers in reach.patching.items():
+    for pkg_dir, takers in patching.items():
         if pkg_dir not in linked and (
             keys := _taken_through_links(
-                root, rewrite, aliased[pkg_dir], mapped[pkg_dir], takers, reach.held
+                root, rewrite, aliased[pkg_dir], mapped[pkg_dir], takers, held
             )
         ):
             linked[pkg_dir] = keys
     reached = [(aliased[pkg_dir], keys) for pkg_dir, keys in linked.items()]
     if reached and _resolution_moved(
-        root, rewrite, reached, at_base, touched, relinked, suffixes, reach.unknown
+        root, rewrite, reached, at_base, touched, relinked, suffixes, unknown
     ):
         return True
     for _name, pkg_dir, _data in aliased.values():
@@ -2430,7 +2437,9 @@ def _named_entries(
     `scip_ts_paths.export_entries`, of the module `rewrite`), and through a link
     (`by_link`) by each entry and form, as for a package another config links (None)."""
     name, pkg_dir, data = package
-    fields = [data] if name else []
+    # with `exports`, the compiler resolves the name by them alone, its fields aside
+    own = data if by_link or data.get("exports") is None else {"exports": data["exports"]}
+    fields = [own] if name else []
     if isinstance(imports := data.get("imports"), dict):
         fields.append({"exports": imports})
     return [
@@ -2566,6 +2575,7 @@ def _emitted_moved(
 
 def _naming_themselves(
     root: Path,
+    rewrite: Any,
     packages: list[tuple[str, Path, dict[str, Any]]],
     scopes: list[tuple[str, Path, dict[str, Any]]],
 ) -> set[Path]:
@@ -2573,11 +2583,9 @@ def _naming_themselves(
     those the package is the nearest scope above of `scopes` (`scip_ts_paths.owner`),
     names the package's name, or a `#` specifier where it has `imports`, after a quote:
     the files that can import it by its own name (`_self_named`), read in one `git grep`
-    of the checkout `root`. A name in a comment, or one that begins another package's,
-    counts too, which rebuilds more, never less."""
-    if str(_HERE) not in sys.path:
-        sys.path.insert(0, str(_HERE))
-    rewrite = importlib.import_module("scip_ts_paths")
+    of the checkout `root`, binary files as text and each directory as a literal path
+    (`scip_ts_paths.owner` of the module `rewrite`). A name in a comment, or one that
+    begins another package's, counts too, which rebuilds more, never less."""
     quotes = ('"', "'", "`")
     names: dict[str, set[Path]] = {}
     for name, pkg_dir, data in packages:
@@ -2589,7 +2597,8 @@ def _naming_themselves(
         return set()
     tops = sorted({os.path.relpath(pkg_dir, root) for _name, pkg_dir, _data in packages})
     proc = subprocess.run(
-        ["git", "-C", str(root), "grep", "-o", "-z", "-F", "-f", "-", "--", *tops],
+        ["git", "-C", str(root), "--literal-pathspecs", "grep", "-a", "-o", "-z", "-F", "-f", "-"]
+        + ["--", *tops],
         input="\n".join(sorted(names)).encode(),
         capture_output=True,
         check=False,
