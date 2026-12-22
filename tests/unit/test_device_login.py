@@ -2816,11 +2816,11 @@ def rows(_world, monkeypatch) -> _RowStore:
 _ANOTHER_ROOT = "a-root-secret-this-deployment-did-not-seal-with"
 
 
-def _rotate_the_root_secret(monkeypatch) -> None:
-    """The deployment runs under another root secret and holds no previous one: what the
+def _rotate_the_root_secret(monkeypatch, *, previous: str = "") -> None:
+    """The deployment runs under another root secret. With no `previous` one, what the
     root before it sealed does not open."""
     monkeypatch.setattr(oauth.settings, "jwt_secret", _ANOTHER_ROOT)
-    monkeypatch.setattr(oauth.settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(oauth.settings, "jwt_secret_previous", previous)
 
 
 def _sealed_under_another_root(monkeypatch, token: str) -> str:
@@ -2890,6 +2890,7 @@ def test_each_reader_marks_a_stored_idp_token_that_does_not_open(monkeypatch) ->
             "device": oauth_store._record(g, oauth_store._DEVICE_FIELDS, spent=False),
         }
 
+    sealed_under = str(oauth.settings.jwt_secret)
     held, none = stored("idp-r1"), stored("")
     for kind, reader in read.items():
         assert reader(held[kind])["upstream_refresh"] == "idp-r1"
@@ -2900,6 +2901,11 @@ def test_each_reader_marks_a_stored_idp_token_that_does_not_open(monkeypatch) ->
         assert (lost["upstream_refresh"], lost["upstream_lost"]) == ("", True), kind
         never = reader(none[kind])
         assert (never["upstream_refresh"], never["upstream_lost"]) == ("", False), kind
+    # The root that sealed it, held as the previous secret, opens it: no mark.
+    _rotate_the_root_secret(monkeypatch, previous=sealed_under)
+    for kind, reader in read.items():
+        opened = reader(held[kind])
+        assert (opened["upstream_refresh"], opened["upstream_lost"]) == ("idp-r1", False), kind
 
 
 @pytest.mark.parametrize("provider_now", ["password", "oidc"])
@@ -2971,6 +2977,22 @@ def test_a_session_that_never_held_an_idp_token_refreshes_under_another_root(
     assert r.status_code == 200, r.text
     assert r.json()["refresh_token"] != tokens["refresh_token"]
     assert [row["upstream_refresh"] for row in rows.rows.values()] == ["", ""]
+
+
+def test_a_session_whose_idp_token_opens_with_the_previous_root_secret_refreshes(
+    sso, rows, monkeypatch
+) -> None:
+    c = _client()
+    tokens = _sso_tokens(c)
+    asked = _idp_asked(monkeypatch)
+    _rotate_the_root_secret(monkeypatch, previous=str(oauth.settings.jwt_secret))
+    r = _refresh(c, tokens["refresh_token"])
+    assert r.status_code == 200, r.text
+    assert asked == ["idp-r1"]  # the token the sign-in stored went to the IdP
+    # The next row holds the IdP's rotated token under the root secret alone.
+    monkeypatch.setattr(oauth.settings, "jwt_secret_previous", "")
+    kept = oauth_store._grant(rows.rows[oauth.token_id(r.json()["refresh_token"])])
+    assert (kept["upstream_refresh"], kept["upstream_lost"]) == ("idp-r1+", False)
 
 
 _SSO_IS_OFF = "single sign-on is off here; sign in again"
