@@ -186,7 +186,7 @@ LOOM_API_KEY=... LOOM_BASE_URL=https://loom.example python -m loom scip-upload \
 ```
 
 `--producer` is `clang`, `typescript`, `go` or `python`; `--part-bytes` lowers the part
-size under a proxy's body cap; `loom scip-upload --help` lists the rest.
+size under a proxy's body cap; `python -m loom scip-upload --help` lists the rest.
 
 ## Failure model
 

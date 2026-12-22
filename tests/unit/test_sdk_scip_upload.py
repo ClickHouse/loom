@@ -9,7 +9,12 @@ question from a list."""
 from __future__ import annotations
 
 import asyncio
+import io
+import itertools
 import json
+import re
+import shutil
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -225,3 +230,72 @@ def test_the_default_part_fits_the_servers_default_cap() -> None:
     from server.settings import Settings
 
     assert MAX_PART_BYTES < Settings.model_fields["code_scip_max_part_bytes"].default
+
+
+def _ts_index(tmp_path: Path) -> tuple[Path, Path]:
+    """The two-package TypeScript checkout and its index (its project root the checkout)."""
+    from tests.unit.test_scip_ts_kind_prepass import _checkout
+    from tests.unit.test_scip_ts_kind_prepass import _index as ts_index
+
+    root = tmp_path / "ts"
+    root.mkdir()
+    _checkout(root)
+    return root, ts_index(root, "full.scip", members="ab")
+
+
+def test_a_typescript_index_without_its_checkout_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, index = _ts_index(tmp_path)
+    moved = tmp_path / "moved.scip"
+    index.rename(moved)
+    shutil.rmtree(root)  # the build host's checkout, which the project root names
+    with pytest.raises(ValueError, match="pass --source-root"):
+        write_delta_file(moved, tmp_path / "d.json", commit=SHA, producer="scip-typescript")
+    server = _wired(monkeypatch, tmp_path, _Server(APPLIED))
+    argv = [*_args(moved)]
+    argv[argv.index("clang")] = "typescript"
+    code, _out, err = _cli(capsys, *argv)
+    assert code == 2 and "--source-root" in err and server.parts == []
+
+
+def test_interleaved_conversions_keep_their_own_scheme_state(tmp_path: Path) -> None:
+    """A clang conversion prepared while a TypeScript one is half written, in another
+    thread, does not change what the TypeScript one writes."""
+    from loom.scip.scip_to_delta import DeltaStream, write_delta
+
+    root, index = _ts_index(tmp_path)
+
+    def ts_text() -> str:
+        stream = DeltaStream(str(index), None, [], SHA, "", source_root=str(root), full=True)
+        out = io.StringIO()
+        files = stream.files
+        first = next(files)
+        worker = threading.Thread(
+            target=lambda: DeltaStream(str(_index(tmp_path, "clang.scip")), None, [], SHA, "")
+        )
+        worker.start()
+        worker.join()
+        stream.files = itertools.chain([first], files)
+        write_delta(stream, out)
+        return out.getvalue()
+
+    alone = io.StringIO()
+    write_delta(DeltaStream(str(index), None, [], SHA, "", source_root=str(root), full=True), alone)
+    delta = json.loads(alone.getvalue())
+    assert all(f["symbols"] for f in delta["files"])
+    assert ts_text() == alone.getvalue()
+
+
+def test_the_documented_command_runs_with_the_sdk_alone() -> None:
+    """The SDK has no console script: the pages for a build host name
+    `python -m loom scip-upload`."""
+    root = Path(__file__).resolve().parents[2]
+    for page in (
+        "docs/operations/code-index-operations.md",
+        "scripts/scip_harness/README.md",
+        "sdk/python/README.md",
+    ):
+        text = (root / page).read_text()
+        assert "scip-upload" in text, page
+        assert re.findall(r"(?<!-m )\bloom scip-upload --", text) == [], page

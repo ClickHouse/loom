@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import contextlib
 import hashlib
 import itertools
 import json
@@ -50,6 +51,7 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Iterable, Iterator
@@ -261,6 +263,11 @@ _GO: _GoContext | None = None
 # symbol two documents name differently is in neither map.
 _JVM: dict[str, tuple[str, str]] | None = None
 _JVM_DEFS: dict[str, tuple[str, str]] | None = None
+# `_TS`, `_GO`, `_JVM` and `_JVM_DEFS` hold the scheme state of the conversion that
+# runs a step: each conversion keeps its own on its `_Run` and puts it back under this
+# lock for every step that reads them (`_scheme_of`), so conversions in several threads
+# or interleaved in one never read each other's.
+_SCHEME_LOCK = threading.RLock()
 
 
 def ts_package_dirs(source_root: Path | None) -> dict[str, str]:
@@ -1573,9 +1580,35 @@ class _Run:
         self.factory_edges = 0
         self.skipped_generated = 0
         self.jvm_without_source = 0
+        # (_TS, _GO, _JVM, _JVM_DEFS) as `_prepare` left them
+        self.scheme: tuple[Any, Any, Any, Any] = (None, None, None, None)
+
+
+@contextlib.contextmanager
+def _scheme_of(run: _Run) -> Iterator[None]:
+    """The scheme state of `run`'s conversion in the module globals, for one step."""
+    global _TS, _GO, _JVM, _JVM_DEFS
+    with _SCHEME_LOCK:
+        _TS, _GO, _JVM, _JVM_DEFS = run.scheme
+        yield
 
 
 def _prepare(
+    data: bytes,
+    scip_pb2: Any,
+    source_root: str | None,
+    exclude_generated: bool,
+    path_prefix: str,
+    skips: _Skips,
+) -> _Run:
+    """`_prepare_locked` under the scheme lock; the run keeps the state it built."""
+    with _SCHEME_LOCK:
+        run = _prepare_locked(data, scip_pb2, source_root, exclude_generated, path_prefix, skips)
+        run.scheme = (_TS, _GO, _JVM, _JVM_DEFS)
+    return run
+
+
+def _prepare_locked(
     data: bytes,
     scip_pb2: Any,
     source_root: str | None,
@@ -1609,6 +1642,14 @@ def _prepare(
         _GO.modules = _go_definition_modules(data, scip_pb2, skips)
     if _GO is not None:
         _go_prepass(data, scip_pb2, _GO, skips)
+    if is_ts and not src.available:
+        # Without the checkout no symbol maps to its package: every one would read as an
+        # external, and the delta would empty each file it carries.
+        root = src.root if src.root is not None else "none"
+        raise ValueError(
+            f"a TypeScript index needs the checkout its paths are relative to ({root} is "
+            "not a directory): pass --source-root"
+        )
     if is_ts:
         # The workspace map and the definition kinds before
         # any symbol is parsed (a term's kind is its definition's shape)
@@ -2101,24 +2142,30 @@ class DeltaStream:
         for i, doc in _indexed_documents(data, scip_pb2, self._skips, changed, True):
             if changed is not None and doc.relative_path not in changed:
                 continue
-            if (self._failed or self._skips.paths) and _ts_needs_failed_kind(
-                doc, self._failed, self._skips.paths
-            ):
-                # Converted, it would lose the `calls` edges into the failed or skipped
-                # files that a complete index writes: its rows stay instead, marked stale.
-                failure = ValueError("refers to a definition in a file the index lacks")
-                self._skips.add(doc.relative_path, failure, i)
-                continue
-            try:
-                entry = _convert_document(doc, self._run)
-            except Exception as e:  # noqa: BLE001 — any failure of one document skips it
-                self._skips.add(doc.relative_path, e, i)
-                continue
+            with _scheme_of(self._run):
+                entry = self._convert(i, doc)
             if entry is None:
                 continue
             if self._prefix:
                 entry["path"] = f"{self._prefix}/{entry['path']}"
             yield entry
+
+    def _convert(self, i: int, doc: Any) -> dict[str, Any] | None:
+        """One document's entry; None, counted in the skips where it failed, for one
+        the delta leaves out."""
+        if (self._failed or self._skips.paths) and _ts_needs_failed_kind(
+            doc, self._failed, self._skips.paths
+        ):
+            # Converted, it would lose the `calls` edges into the failed or skipped
+            # files that a complete index writes: its rows stay instead, marked stale.
+            failure = ValueError("refers to a definition in a file the index lacks")
+            self._skips.add(doc.relative_path, failure, i)
+            return None
+        try:
+            return _convert_document(doc, self._run)
+        except Exception as e:  # noqa: BLE001 — any failure of one document skips it
+            self._skips.add(doc.relative_path, e, i)
+            return None
 
     def tail(self) -> dict[str, Any]:
         if self._run.jvm_without_source:

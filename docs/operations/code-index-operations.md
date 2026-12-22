@@ -831,7 +831,7 @@ to the worker where the worker runs ([JVM tier](#jvm-tier)).
 
 A build that writes its own `index.scip` (scip-clang, scip-typescript, scip-go or
 scip-python, in a CI job or on a build host) uploads it with the Python SDK alone:
-`pip install 'clickhouse-loom[scip]'`, then `loom scip-upload --index index.scip
+`pip install 'clickhouse-loom[scip]'`, then `python -m loom scip-upload --index index.scip
 --namespace <ns> --producer <clang|typescript|go|python> --commit <sha>` with a writer
 token. It converts the index with the converter the harness runs, uploads the delta
 through `code.scip_ingest` in parts of at most `--part-bytes`, and waits for

@@ -572,10 +572,13 @@ def test_a_full_typescript_conversion_marks_the_full_feature(tmp_path: Path) -> 
     marks full: the --full backfill, and a config rebuild that reindexed every
     member (the harness passes --full then). A window, and a rebuild of fewer
     than every member, bound their claim and carry none."""
-    full, _ = _convert(tmp_path, _ts_index(tmp_path), "--full")
+    root = ("--source-root", str(tmp_path))  # a TypeScript index is read with its checkout
+    full, _ = _convert(tmp_path, _ts_index(tmp_path), *root, "--full")
     assert full.get("features") == ["full"]
     changed = _lines(tmp_path, "changed.txt", ["web/a.ts"])
-    window, _ = _convert(tmp_path, _ts_index(tmp_path, "win.scip"), "--changed-files", str(changed))
+    window, _ = _convert(
+        tmp_path, _ts_index(tmp_path, "win.scip"), *root, "--changed-files", str(changed)
+    )
     assert "features" not in window
-    whole, _ = _convert(tmp_path, _ts_index(tmp_path, "all.scip"))
+    whole, _ = _convert(tmp_path, _ts_index(tmp_path, "all.scip"), *root)
     assert "features" not in whole
