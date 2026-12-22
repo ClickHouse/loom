@@ -1090,6 +1090,28 @@ def test_an_empty_llm_setting_chooses_no_llm(
     assert "writes nothing" not in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("case", ["dotenv disabled", "filled from an empty export"])
+def test_a_key_the_servers_dotenv_copy_does_not_give_it_chooses_no_llm(
+    monkeypatch: pytest.MonkeyPatch, data: Path, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    """Lite reads loom.env's keys as the server's dotenv copy gives them: none while
+    PYTHON_DOTENV_DISABLED is true, and `${VAR}` filled from the environment first. With
+    no key reaching the server, the variable writes the preset: fails when Lite reads the
+    file another way."""
+    data.mkdir()
+    env = {"LOOM_LOCAL_MODELS": "ollama"}
+    if case == "dotenv disabled":
+        text, env["PYTHON_DOTENV_DISABLED"] = "OPENAI_API_KEY=sk-file\n", "1"
+    else:
+        text, env["ZZ_KEY_SOURCE"] = "ZZ_KEY_SOURCE=sk-file\nOPENAI_API_KEY=${ZZ_KEY_SOURCE}\n", ""
+    (data / lite.SETTINGS_FILE).write_text(text)
+    started, _, code = _lite(monkeypatch, data, health=[None, _UP], env=env)
+    assert code == 0 and len(started) == 2
+    assert "writes nothing" not in capsys.readouterr().out
+    written = _settings_file(data)
+    assert {key: written.get(key) for key in LITE_PRESET} == LITE_PRESET
+
+
 def test_a_key_in_loom_env_under_a_lower_case_name_chooses_its_provider_on_windows_alone(
     monkeypatch: pytest.MonkeyPatch, data: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -261,3 +261,30 @@ def test_an_export_in_another_letter_case_wins_over_the_file(
     _load_dotenv_like_the_container()
     held = [v for k, v in os.environ.items() if k.upper() == "LOOM_ZZ_DOTENV"]
     assert held == ["shell"] and os.environ["ZZ_DOTENV_A"] == "file"
+
+
+@pytest.mark.parametrize("flag", ["1", "True", "yes"])
+def test_python_dotenv_disabled_copies_nothing(
+    cwd: Path, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    """The copy reads the file as python-dotenv's `load_dotenv` does, which loads nothing
+    while PYTHON_DOTENV_DISABLED is true: fails when the copy ignores the flag."""
+    import os
+
+    (cwd / ".env").write_text("ZZ_DOTENV_A=file\n")
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", flag)
+    _load_dotenv_like_the_container()
+    assert "ZZ_DOTENV_A" not in os.environ
+
+
+def test_a_value_the_file_fills_from_another_takes_the_environments_first(
+    cwd: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`${VAR}` in the file is filled from the environment ahead of the file's own line, as
+    `load_dotenv` without override fills it: fails when the file's line wins."""
+    import os
+
+    (cwd / ".env").write_text("ZZ_DOTENV_A=file\nZZ_DOTENV_B=${ZZ_DOTENV_A}\n")
+    monkeypatch.setenv("ZZ_DOTENV_A", "shell")
+    _load_dotenv_like_the_container()
+    assert os.environ["ZZ_DOTENV_B"] == "shell"

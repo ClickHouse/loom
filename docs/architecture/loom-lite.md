@@ -135,7 +135,8 @@ can stop both when it receives Ctrl-C.
     that sets it wins, and an empty value is none; the note names the YAML file where it
     sets either. A key counts as the user's choice of its provider, also one only in
     `loom.env`: the server copies the file's keys into its environment before it chooses
-    its provider, all but those the environment sets, even empty ([models and
+    its provider, all but those the environment sets, even empty, and none while
+    `PYTHON_DOTENV_DISABLED` is set ([models and
     keys](../getting-started/models-and-keys.md#on-loom-lite)). A directory Lite has
     served can hold an LLM saved in Models & keys, which its store keeps and a start
     does not read. Once written, the preset chooses one, so a repeated start keeps the

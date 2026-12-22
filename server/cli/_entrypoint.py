@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sys
 
-from server.core.env_file import env_file_path
+from server.core.env_file import dotenv_copies, env_file_path
 
 
 def _load_dotenv_like_the_container() -> None:
@@ -14,23 +14,15 @@ def _load_dotenv_like_the_container() -> None:
     straight from os.environ (OPENAI_API_KEY, COHERE_API_KEY, ...) would
     otherwise be unset on the host, and an embedding command would run on
     the fake embedder and write unusable vectors. The shell's own exports
-    win, a LOOM_* one in any letter case, as `Settings` matches those names.
-    The file is the one `Settings` reads: LOOM_ENV_FILE, else `.env` in the
-    working directory (not python-dotenv's upward search from this module);
-    empty for none."""
+    win, a LOOM_* one in any letter case, as `Settings` matches those names
+    (`dotenv_copies`). The file is the one `Settings` reads: LOOM_ENV_FILE,
+    else `.env` in the working directory (not python-dotenv's upward search
+    from this module); empty for none."""
     env_file = env_file_path()
     if env_file is None:
         return
     try:
-        from dotenv import load_dotenv
-
-        before = set(os.environ)
-        held = {name.upper() for name in before if name.upper().startswith("LOOM_")}
-        load_dotenv(env_file, override=False)
-        # A copy beside a LOOM_* name held in another case would win in `Settings`.
-        for name in set(os.environ) - before:
-            if name.upper() in held:
-                del os.environ[name]
+        os.environ.update(dotenv_copies(env_file))
     except Exception:  # noqa: BLE001 — best effort; pydantic still reads LOOM_*
         pass
 

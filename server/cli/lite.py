@@ -42,7 +42,7 @@ from server.cli._client import server_shown
 from server.cli._paths import write_private
 from server.cli.up import _http_get_json, print_connect
 from server.core.document_formats import serves_documents
-from server.core.env_file import env_file_path
+from server.core.env_file import dotenv_copies, env_file_path
 from server.core.file_lock import lock_exclusive
 from server.core.llm_provider import (
     DEFAULT_MODEL_BY_PROVIDER,
@@ -662,16 +662,16 @@ def _llm_chosen(settings: Any, env_file: str | None) -> bool:
 
 
 def _key_copied(env_file: str | None) -> bool:
-    """Whether the server Lite starts takes a provider's key from `env_file`: its dotenv
-    copy sets a name the environment does not hold, even empty, and the server reads the
-    key by its name, in any letter case on Windows alone, as both look names up there."""
-    from dotenv import dotenv_values
-
-    read = dotenv_values(env_file) if env_file and os.path.isfile(env_file) else {}
+    """Whether the server Lite starts takes a provider's key from `env_file`: one its
+    dotenv copy sets (`dotenv_copies`, which leaves out a name the environment holds,
+    even empty), under the key's own name, which only Windows matches in any letter
+    case."""
+    if not env_file or not os.path.isfile(env_file):
+        return False
     keys = set(KEY_ENV_BY_PROVIDER.values())
     return any(
-        value and name not in os.environ and (name.upper() if os.name == "nt" else name) in keys
-        for name, value in read.items()
+        value and (name.upper() if os.name == "nt" else name) in keys
+        for name, value in dotenv_copies(env_file).items()
     )
 
 
