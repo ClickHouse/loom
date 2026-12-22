@@ -360,8 +360,19 @@ async def _contract_view(
     key: str, name: str, database: str, configured: bool, org: str = ""
 ) -> dict[str, Any]:
     """The cached contract verdict of the source keyed `key`, which `org` knows as
-    `name`, else one bounded check; never raises."""
+    `name`, else one bounded check; never raises. A source whose stored password does not
+    open is not read, whatever was cached while it did: the card says why."""
+    from server.tracker.domain import sources
 
+    if sources.credential_unopened(key):
+        return {
+            "ok": None,
+            "summary": "the stored password no longer opens: rotate the credential",
+            "checked_at": "",
+            "optional_present": [],
+            "features": {},
+            "readiness": None,
+        }
     rep = contract_reports.cached(key)
     if rep is None and configured and org:
         # A verdict another process reached within the minute — the check itself costs ~120 ms
@@ -1113,7 +1124,7 @@ async def handle_tracker_source_inspect(
     if str(input.name or "").strip():
         _, src = await _authority(input.org, str(input.name).strip().lower(), "one")
         host, port, secure, database = src.host, src.port, src.secure, src.database
-        user, password = src.user, src.password
+        user, password = src.user, _stored_password(src)
     else:
         if not all(str(v).strip() for v in (input.host, input.database, input.user)):
             raise ValidationError("host, database and user are required", code="BAD_INPUT")
@@ -1170,7 +1181,7 @@ async def handle_tracker_source_set_mapping(
         secure=src.secure,
         database=src.database,
         user=src.user,
-        password=src.password,
+        password=_stored_password(src),
         key=key,
         refuse_contract=not dry_run,
         mapping=mp,
@@ -1462,6 +1473,26 @@ async def _authority(org: str, name: str, need: Need) -> tuple[str, DbSource]:
     return key, src
 
 
+def _password_unopened(name: str) -> ValidationError:
+    """The refusal of a call that would use a source's stored password while no secret
+    of this process opens it: the call would sign in with none and answer the source's
+    own authentication error."""
+    return ValidationError(
+        f"the password stored for tracker source {quoted_name(name)} no longer opens with "
+        "this deployment's root secret; enter the credential again with "
+        "tracker.source.rotate, or ask the operator to set LOOM_JWT_SECRET_PREVIOUS to the "
+        "secret that sealed it and run `loom secrets reseal`",
+        code="CREDENTIAL_REFUSED",
+    )
+
+
+def _stored_password(src: DbSource) -> str:
+    """`src`'s stored password, opened; refuses one that does not open."""
+    if src.password_unopened:
+        raise _password_unopened(src.name)
+    return src.password
+
+
 def _registered(org: str, name: str) -> DbSource:
     """The registry row of `name` as last refreshed; refuses a source that is not
     registered."""
@@ -1668,6 +1699,8 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
             f"{name!r} is not a configured tracker source (endpoint or credential missing)",
             code="NOT_A_SOURCE",
         )
+    if sources.credential_unopened(key):
+        raise _password_unopened(name)
     # One deadline for the contract read and every audience check after it
     deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
     entries = [e for e in sources.namespace_entries_for(input.org).values() if e.source == key]
