@@ -685,6 +685,22 @@ async def pending_delete_sources(*, ch: _CHClient | None = None) -> list[Knowled
     return [_source(r) for r in rows]
 
 
+async def retired_since(after: datetime, *, ch: _CHClient | None = None) -> list[KnowledgeSource]:
+    """The removed sources whose inactive row was written at or after `after`, newest
+    first; a name added again since has an active row and is left out."""
+    if pg.enabled():
+        rows = await pg_sources.rows(
+            "NOT active AND updated_at >= $1", after, order="updated_at DESC, org, namespace, name"
+        )
+        return [_source(r) for r in rows]
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE NOT active "
+        "AND updated_at >= {after:DateTime} ORDER BY updated_at DESC, org, namespace, name",
+        params={"after": to_naive_utc(after)},
+    )
+    return [_source(r) for r in rows]
+
+
 async def inactive_namespaces(
     pairs: list[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> set[tuple[str, str]]:

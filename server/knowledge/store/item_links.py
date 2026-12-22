@@ -448,6 +448,16 @@ _OF_SOURCE: Final = (
     f"FROM {DERIVATION_TABLE} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}} "
     "AND source_name = {src:String}"
 )
+# The items whose record the source wrote that read `pending`: a failed wave's, a deleted
+# copy's among them. The set index on `state` skips every granule that holds no pending
+# version, so the read costs the granules of those records and of the recent writes.
+_PENDING_ITEMS: Final = (
+    f"SELECT source_uri {_OF_SOURCE} AND state = 'pending' "
+    "ORDER BY source_uri LIMIT {limit:UInt32}"
+)
+# Whether the source still holds an item whose record is not retracted: a range of the
+# namespace's key, read whole when it holds none.
+_HOLDS_ITEMS: Final = f"SELECT 1 AS held {_OF_SOURCE} AND state IN ('pending', 'current') LIMIT 1"
 # A record already pending stays as it is; the filter is the inner query's, since beside
 # the REPLACE `state` would be the replacement's.
 _PENDING_RECORDS: Final = f"""INSERT INTO {DERIVATION_TABLE}
@@ -523,6 +533,26 @@ _RETRACT_BLOCKS: Final = {
     "min_insert_block_size_rows": RETRACT_BLOCK_ROWS,
     "min_insert_block_size_bytes": RETRACT_BLOCK_BYTES,
 }
+
+
+async def pending_items(
+    org: str, namespace: str, source_name: str, *, limit: int, ch: _CHClient | None = None
+) -> list[str]:
+    """The first `limit` items, in address order, whose derivation record `source_name`
+    wrote and reads `pending`."""
+    params = {"org": org, "ns": namespace, "src": source_name, "limit": limit}
+    rows = await (ch or _default_client()).query_all(_PENDING_ITEMS, params=params)
+    return [str(r["source_uri"]) for r in rows]
+
+
+async def holds_items(
+    org: str, namespace: str, source_name: str, *, ch: _CHClient | None = None
+) -> bool:
+    """Whether an item whose derivation record `source_name` wrote still reads `pending` or
+    `current`. A decision statement: it chooses whether a retired source is retracted."""
+    params = {"org": org, "ns": namespace, "src": source_name}
+    with decision_reads():
+        return await (ch or _default_client()).query_one(_HOLDS_ITEMS, params=params) is not None
 
 
 async def retract_source_rows(

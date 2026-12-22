@@ -940,7 +940,13 @@ async def _records_of(src: KnowledgeSource) -> tuple[str, str] | None:
     namespace = await _home_of(src)
     if not namespace:
         return None
-    return namespace, src.source_id if src.access == MIRRORED_ACCESS else src.name
+    return namespace, _record_key(src)
+
+
+def _record_key(src: KnowledgeSource) -> str:
+    """The source key its copies' derivation records carry: a mirrored source's id, else
+    its name."""
+    return src.source_id if src.access == MIRRORED_ACCESS else src.name
 
 
 async def retract_source(src: KnowledgeSource) -> int:
@@ -981,6 +987,16 @@ async def mark_source_pending(src: KnowledgeSource) -> int:
         )
 
 
+async def holds_items(src: KnowledgeSource) -> bool:
+    """Whether an item whose derivation record the source wrote still reads `pending` or
+    `current`, so `retract_source` has rows to write: one read of the namespace the
+    source's copies live in. False when no row may exist or the source holds no copy."""
+    if (records := await _records_of(src)) is None:
+        return False
+    with query_tag("knowledge.links.retract_source"):
+        return await store.holds_items(src.org, *records)
+
+
 async def retract_late(src: KnowledgeSource, *, share: float) -> int:
     """`retract_source` for a source retired while a wave may still write, inside a claim:
     cut at `share` of what is left of the claim's block (`rmt_carry.lease_end`), since its
@@ -1016,23 +1032,30 @@ async def behind(src: KnowledgeSource, copies: list[dict[str, str]]) -> None:
 
 
 async def catch_up(src: KnowledgeSource, uris: Sequence[str], exhausted: Callable[[], bool]) -> int:
-    """Derive the stored copies `uris` again from their stored text, in at most
-    CATCH_UP_WAVES waves of WAVE_MAX: each wave takes its documents' claims without
-    waiting, reads their heads under them, derives the live ones and retracts those whose
+    """Derive the stored copies `uris` again from their stored text, then the items whose
+    record the source wrote that still read `pending` (`store.pending_items`): a failed
+    wave's, and a deleted copy's, which no listing names. In at most CATCH_UP_WAVES waves
+    of WAVE_MAX: each wave takes its documents' claims without waiting, reads their heads
+    under them, derives the live ones and retracts by the row before it each one whose
     head was deleted or is absent. A wave whose claims are busy is left for a later pass,
-    and so is every copy past the turn's waves or once `exhausted()`. The copies derived.
+    and so is every item past the turn's waves or once `exhausted()`. The copies derived.
     Re-raises `ClaimNested`, which a caller that already holds a claim gets: a
     programming error. Any other failure is logged; a wave that fails once its heads are
     read marks its copies `pending`, as a failed document wave does, and a later pass
-    marks the copies left behind again."""
-    if not uris or not await links_open():
+    takes them up again."""
+    if not await links_open():
         return 0
-    unique = list(dict.fromkeys(uris))[: WAVE_MAX * CATCH_UP_WAVES]
+    bound = WAVE_MAX * CATCH_UP_WAVES
+    unique = list(dict.fromkeys(uris))[:bound]
     derived = 0
     with query_tag("knowledge.links.catch_up"):
         try:
             if not (namespace := await _home_of(src)):
                 return 0
+            if len(unique) < bound:
+                key = _record_key(src)
+                pending = await store.pending_items(src.org, namespace, key, limit=bound)
+                unique = list(dict.fromkeys([*unique, *pending]))[:bound]
             for wave in batched(unique, WAVE_MAX):
                 if exhausted():
                     break

@@ -21,6 +21,10 @@ A recording source's store deletions are removed too: the candidates of an appli
 `store_check` change (what a done store check found Zoom deleted, confirmed by an admin),
 and while it follows the store those its follow-mode sweeps found (`_store_leg`).
 
+A source removed in the last day has the links it still holds retracted under its turn
+lease (`_retired_links`): what a wave that raced the removal wrote, when the removal's
+late pass failed or was cut.
+
 Also the release leg's `("*", "retention")`, `("*", "rule")` and
 `("recording", "store_deleted")` evaluators (registered at import) and the legal hold
 answer's `conflicts` count.
@@ -28,6 +32,7 @@ answer's `conflicts` count.
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import logging
 import time
@@ -45,6 +50,7 @@ from server.knowledge.app import (
     document_removals,
     document_state,
     hold_release,
+    item_links_write,
     legal_holds,
     source_controls,
     source_gate,
@@ -129,6 +135,9 @@ COUNTS_FRESH = timedelta(hours=6)  # not a setting: how old an idle source's cou
 # delete and a behind pass does not
 RECHECK_AFTER = timedelta(minutes=14)
 ORPHANS_PER_PASS = 100  # not a setting: governance rows of removed sources settled per pass
+# not a setting: how long after its removal a source's links are retracted again at every
+# pass; every turn that raced the removal has ended long before
+RETIRED_LINKS_FOR = timedelta(days=1)
 CHECKED = (RETENTION_UNREADABLE, HOLDS_UNREADABLE, RULES_UNREADABLE)
 
 WORK, RECHECK, RECOUNT = "work", "recheck", "recount"
@@ -187,6 +196,7 @@ class Tally:
     candidates_cancelled: int = 0
     sources: int = 0  # sources governed (a skipped idle source is not counted)
     blocked: int = 0
+    retired_links: int = 0  # removed sources whose leftover links the pass retracted
     behind: bool = False
 
     def add(self, r: GovernResult) -> None:
@@ -206,6 +216,7 @@ class Tally:
             "candidates_cancelled": self.candidates_cancelled,
             "sources": self.sources,
             "blocked": self.blocked,
+            "retired_links": self.retired_links,
         }
 
     def any(self) -> bool:
@@ -215,7 +226,8 @@ class Tally:
 async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
     """One pass of the per-source legs: six deployment-wide statements, two of them the
     pass's shared `reads`, then the namespaces of the sources they give work, most urgent
-    first."""
+    first, the governance rows of removed sources, and the links of the sources removed
+    in the last day (`_retired_links`)."""
     budget = PassBudget(time.monotonic(), stop_at)
     tally = Tally()
     now = utc_now()
@@ -250,6 +262,7 @@ async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
             await _settle_orphan(org, ns, name, tally)
         except Exception as e:  # noqa: BLE001 — one orphan row must not stop the others
             pass_context.note_failure(e, "source governance orphan")
+    await _retired_links(budget, tally)
     return tally
 
 
@@ -1459,6 +1472,49 @@ async def _settle_orphan(org: str, ns: str, name: str, tally: Tally) -> None:
             await gov_store.update_state(
                 org, ns, name, source_id=row.source_id, delta=StateDelta(drop_unsettled=tuple(ids))
             )
+
+
+async def _retired_links(budget: PassBudget, tally: Tally) -> None:
+    """Retract what each source removed within RETIRED_LINKS_FOR still holds: a racing
+    wave's rows that the removal's late pass left when it failed or was cut, and a later
+    wave's whose own retraction failed. A source whose items all read retracted costs one
+    read (`item_links_write.holds_items`). One that holds any is retracted under its turn
+    lease, so no turn of it still writes, and cut at the budget's end; each attempt keeps
+    the pages it finished. A source not reached, a busy turn or a cut retraction marks the
+    pass behind; a failure is noted, and the next pass tries again."""
+    if not await item_links_write.may_hold_rows():
+        return
+    try:
+        retired = await store.retired_since(utc_now() - RETIRED_LINKS_FOR)
+    except Exception as e:  # noqa: BLE001 — an unread registry must not take the pass's other counts with it
+        pass_context.note_failure(e, "retired source links")
+        return
+    for src in retired:
+        if budget.exhausted():
+            tally.behind = True
+            break
+        try:
+            with (
+                customer.for_org(src.org, namespace=src.namespace),
+                pipeline_actor(SYNC_WORKER_ACTOR),
+            ):
+                set_worker_identity(WORKER, org=src.org, namespace=src.namespace)
+                if not await item_links_write.holds_items(src):
+                    continue
+                async with leases.cluster_lease(
+                    turn_lease_name(src.org, src.namespace, src.name), ttl_s=TURN_LEASE_TTL_S
+                ):
+                    with sequential_reads():
+                        added = await store.get_source(src.org, src.namespace, src.name)
+                    if added is not None:
+                        continue  # added again under the name, whose turns now write it
+                    async with asyncio.timeout(budget.stop_after - time.monotonic()):
+                        await item_links_write.retract_source(src)
+            tally.retired_links += 1
+        except (leases.LeaseBusy, TimeoutError):
+            tally.behind = True  # a turn of it still runs, or the budget cut the retraction
+        except Exception as e:  # noqa: BLE001 — one source's failure must not stop the others
+            pass_context.note_failure(e, "retired source links")
 
 
 # ======================================================================================

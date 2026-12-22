@@ -664,6 +664,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "deleted item's link retraction": _deleted_item_retraction,
+    # Whether a source removed in the last day still holds items decides its retraction.
+    "retired source's held items": lambda c: item_links.holds_items(
+        "acme",
+        "docs",
+        "notes",
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The owners of a kind's keys decide which records an origin may write.
     "entity record owners": lambda c: entity_records.owners(
         "acme",

@@ -1,7 +1,8 @@
 """`server.knowledge.app.item_links_write`: explicit declarations, the document write's
 derive, the alias-only route, retraction on deletion and on a source's removal, the
-sync's catch-up and a move, over an in-memory store that keeps every version as the
-tables do and answers the newest version of each key, as the store's reads do."""
+sync's catch-up, the governance pass over the sources removed in the last day and a move,
+over an in-memory store that keeps every version as the tables do and answers the newest
+version of each key, as the store's reads do."""
 
 from __future__ import annotations
 
@@ -17,10 +18,11 @@ from typing import Any
 import pytest
 
 from server.auth.machines import ROLLOUT_INCOMPLETE
-from server.core import rmt_carry
+from server.code.app.index.pass_budget import PassBudget
+from server.core import leases, rmt_carry
 from server.core.errors import OverloadedError
 from server.core.paths import MIGRATIONS_DIR
-from server.knowledge.app import anchoring, item_links_write
+from server.knowledge.app import anchoring, item_links_write, source_governance
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.item_links_write import (
     EVERY_ASSERTER,
@@ -55,7 +57,12 @@ from server.knowledge.domain.item_links import (
     asserter_kind,
     owns,
 )
-from server.knowledge.domain.sources import MIRRORED_ACCESS, SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    SYNC_WORKER_ACTOR,
+    KnowledgeSource,
+    turn_lease_name,
+)
 from server.knowledge.store import item_links as store
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.item_links import DerivationRecord
@@ -78,6 +85,7 @@ class Store:
         self.records: list[dict[str, Any]] = []
         self.calls: list[tuple[str, list[dict[str, Any]]]] = []
         self.fail: dict[str, int] = {}
+        self.pending_limits: list[int] = []  # the bound of each read of pending items
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> Store:
         for name in (
@@ -86,6 +94,8 @@ class Store:
             "derivation_records",
             "retract_source_rows",
             "mark_source_pending",
+            "pending_items",
+            "holds_items",
             "insert_links",
             "insert_aliases",
             "insert_derivations",
@@ -264,6 +274,15 @@ class Store:
         if rows:
             self._insert("records", self.records, rows)
         return len(rows)
+
+    async def pending_items(
+        self, org: str, namespace: str, source_name: str, *, limit: int, **_: Any
+    ) -> list[str]:
+        self.pending_limits.append(limit)
+        return sorted(self._source_records(org, namespace, source_name, "pending"))[:limit]
+
+    async def holds_items(self, org: str, namespace: str, source_name: str, **_: Any) -> bool:
+        return bool(self._source_records(org, namespace, source_name, "pending", "current"))
 
     # What a reader sees.
 
@@ -1433,6 +1452,167 @@ async def test_behind_marks_copies_whose_record_is_not_current(
     ]
     await item_links_write.behind(_source(), copies)
     assert [c.get("links_behind", "") for c in copies] == ["", "1", "1"]
+
+
+async def test_catch_up_retracts_a_copy_deleted_in_a_failed_wave_by_its_record(
+    links: Store, contributing: None, heads: dict[str, DocumentRow], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy deleted in a wave that failed keeps its rows under a pending record named by
+    the row before it, and no listing names it again: the source's next catch-up finds it
+    by that record and retracts it by the deleted row, once."""
+    row = doc("kb://docs/d.md", refs=["kb://docs/x.md"])
+    await on_wave([stored(row)])
+    links.fail["links"] = 1  # the deletion's tombstones
+    monkeypatch.setattr(item_links_write, "record_links_deferred", lambda n: None)
+    await on_wave([deleted(row)])
+    assert list(links.live(row.source_uri)) == [("field:refs", "references", "kb://docs/x.md")]
+    assert links.record(row.source_uri)["state"] == "pending"
+    heads[row.source_uri] = doc(row.source_uri, deleted=True)
+    assert await catch_up(_source(), [], lambda: False) == 0
+    assert (links.live(row.source_uri), links.live_alias_reasons(row.source_uri)) == ({}, {})
+    assert links.record(row.source_uri)["state"] == "retracted"
+    mark = links.mark()
+    await catch_up(_source(), [], lambda: False)
+    assert links.since(mark) == []
+
+
+async def test_catch_up_takes_pending_items_after_the_listed_copies_within_its_waves(
+    links: Store, heads: dict[str, DocumentRow], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The items whose record reads pending follow the listed copies, in address order,
+    read with the turn's bound; those past it wait for a later turn."""
+    monkeypatch.setattr(item_links_write, "CATCH_UP_WAVES", 1)
+    rows = [doc(f"kb://docs/{n:03}.md") for n in range(150)]
+    await on_wave([stored(r) for r in rows])
+    for r in rows:
+        record = links.record(r.source_uri)
+        links.records.append({**record, "state": "pending", "version": record["version"] + 1})
+    heads.update({r.source_uri: r for r in rows})
+    assert await catch_up(_source(), [rows[-1].source_uri], lambda: False) == 100
+    assert links.pending_limits == [100]
+    states = [links.record(r.source_uri)["state"] for r in rows]
+    assert states[-1] == "current"
+    assert states[:99] == ["current"] * 99 and set(states[99:-1]) == {"pending"}
+    assert await catch_up(_source(), [], lambda: False) == 50
+    assert {links.record(r.source_uri)["state"] for r in rows} == {"current"}
+
+
+# ---- the governance pass over the sources removed in the last day ----
+
+WIKI = KnowledgeSource(
+    org=ORG, namespace=NS, name="wiki", kind="web", source_id="5c1d7e2a-3b4f-4a6e-9d8c-7b6a5f4e3d21"
+)
+
+
+def _retired(
+    monkeypatch: pytest.MonkeyPatch, *removed: KnowledgeSource, busy: bool = False
+) -> list[str]:
+    """`removed`, newest first, are the sources removed in the last day, and no active
+    source holds their names; the turn leases the pass takes, recorded in the list
+    answered, are free, or with `busy` held by a turn still running."""
+    taken: list[str] = []
+
+    async def since(after: datetime, **_: Any) -> list[KnowledgeSource]:
+        return list(removed)
+
+    async def no_source(org: str, namespace: str, name: str, **_: Any) -> None:
+        return None
+
+    @asynccontextmanager
+    async def turn(name: str, **_: Any) -> AsyncIterator[None]:
+        taken.append(name)
+        if busy:
+            raise leases.LeaseBusy(name)
+        yield
+
+    monkeypatch.setattr(source_governance.store, "retired_since", since)
+    monkeypatch.setattr(source_governance.store, "get_source", no_source)
+    monkeypatch.setattr(source_governance.leases, "cluster_lease", turn)
+    return taken
+
+
+def _budget(*spent: bool, seconds: float = 60.0) -> PassBudget:
+    """A pass budget that answers `spent` in turn, then not spent, and ends in `seconds`."""
+    answers = iter(spent)
+    budget = PassBudget(time.monotonic(), time.monotonic() + seconds)
+    budget.exhausted = lambda: next(answers, False)  # type: ignore[method-assign]
+    return budget
+
+
+async def _governance_pass(budget: PassBudget | None = None) -> source_governance.Tally:
+    tally = source_governance.Tally()
+    await source_governance._retired_links(budget or _budget(), tally)
+    return tally
+
+
+async def test_a_governance_pass_retracts_what_a_racing_wave_left_under_a_removed_source(
+    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A wave that wrote after the removal's first pass and read the registry before the
+    source was retired leaves its rows under a `current` record, which a failed or cut
+    late pass never reached. The next governance pass finds the source among those
+    removed in the last day still holding items and retracts them under its turn lease;
+    the pass after it writes nothing and takes no lease."""
+    racing = doc("kb://docs/e.md", refs=["kb://docs/x.md"])
+    await on_wave([stored(doc("kb://docs/d.md", refs=["kb://docs/x.md"]))])
+    await retract_source(_source())  # the removal's first pass
+    await on_wave([stored(racing)])  # its registry check reads the source still active
+    assert links.record(racing.source_uri)["state"] == "current"
+    taken = _retired(monkeypatch, _source())  # retired; its late pass failed
+    tally = await _governance_pass()
+    assert (links.live(racing.source_uri), links.live_alias_reasons(racing.source_uri)) == ({}, {})
+    assert links.record(racing.source_uri)["state"] == "retracted"
+    assert (tally.retired_links, tally.behind) == (1, False)
+    assert taken == [turn_lease_name(ORG, NS, "docs")]
+    mark = links.mark()
+    again = await _governance_pass()
+    assert (links.since(mark), again.retired_links, taken[1:]) == ([], 0, [])
+
+
+async def test_a_retired_sources_pass_is_bounded_and_leaves_the_rest_behind(
+    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source starts only while the pass has budget, a source whose turn still runs is
+    left, and a retraction is cut at the budget's end: each marks the pass behind, and the
+    rows it did not reach stay live for the next pass."""
+    docs = doc("kb://docs/d.md", refs=["kb://docs/x.md"])
+    wiki = doc("kb://wiki/w.md", tags=("source:wiki",), refs=["kb://docs/x.md"])
+    await on_wave([stored(docs), stored(wiki)])
+    _retired(monkeypatch, _source(), WIKI)
+    spent = await _governance_pass(_budget(False, True))
+    assert links.live(docs.source_uri) == {} and links.live(wiki.source_uri) != {}
+    assert (spent.retired_links, spent.behind) == (1, True)
+
+    taken = _retired(monkeypatch, WIKI, busy=True)
+    busy = await _governance_pass()
+    assert links.live(wiki.source_uri) != {}
+    assert (busy.retired_links, busy.behind, taken) == (0, True, [turn_lease_name(ORG, NS, "wiki")])
+
+    async def slow(src: KnowledgeSource) -> int:
+        await asyncio.sleep(3600)  # a source too large for what the pass has left
+        return 0
+
+    _retired(monkeypatch, WIKI)
+    monkeypatch.setattr(item_links_write, "retract_source", slow)
+    cut = await _governance_pass(_budget(seconds=0.05))
+    assert links.live(wiki.source_uri) != {}
+    assert (cut.retired_links, cut.behind) == (0, True)
+
+
+async def test_a_name_added_again_is_left_to_the_new_sources_turns(
+    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = doc("kb://docs/d.md", refs=["kb://docs/x.md"])
+    await on_wave([stored(row)])
+    _retired(monkeypatch, _source())
+
+    async def added(org: str, namespace: str, name: str, **_: Any) -> KnowledgeSource:
+        return _source()
+
+    monkeypatch.setattr(source_governance.store, "get_source", added)
+    tally = await _governance_pass()
+    assert list(links.live(row.source_uri)) == [("field:refs", "references", "kb://docs/x.md")]
+    assert (tally.retired_links, tally.behind) == (0, False)
 
 
 # ---- a move ----
