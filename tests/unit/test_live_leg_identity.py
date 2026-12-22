@@ -257,7 +257,7 @@ def test_the_engine_context_holds_no_token_reach_or_request_header() -> None:
         if hint is str:
             assert "token" not in name and "bearer" not in name, f.name
         assert not (name == "headers" or typing.get_origin(hint) is Mapping), f.name
-    assert hints["identity"] is LegIdentity
+    assert hints["identity"] == LegIdentity | None
 
 
 # ---- the broker -------------------------------------------------------------------------
@@ -441,12 +441,34 @@ async def test_an_obo_leg_on_a_replaced_registration_sends_nothing(
     assert engine.calls["live:docs"] == 0
 
 
-async def test_a_headless_obo_leg_reads_no_key(
-    engine: ScriptedEngine, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def never(reg: Registration) -> str:
-        raise AssertionError("a skipped leg reads no key")
+@pytest.fixture
+def key_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The registrations whose sealed key the broker read: an error raised there would end
+    the leg `unavailable`, so the reads are counted instead."""
+    reads: list[str] = []
 
-    monkeypatch.setattr(registrations, "sealed_key", never)
+    async def sealed_key(reg: Registration) -> str:
+        reads.append(reg.source_id)
+        return ""
+
+    monkeypatch.setattr(registrations, "sealed_key", sealed_key)
+    return reads
+
+
+async def test_a_headless_obo_leg_reads_no_key(
+    engine: ScriptedEngine, key_reads: list[str]
+) -> None:
     result = await _run(engine, registration(credential_mode="obo"), _live(_bound(bot=BOT)))
     assert (result.state, result.reason) == ("skipped", "identity")
+    assert key_reads == []
+
+
+async def test_an_obo_leg_of_another_org_reads_not_found_and_no_key(
+    engine: ScriptedEngine, key_reads: list[str]
+) -> None:
+    """Fails when a person's leg on another org's registration signs a grant, or answers
+    other than a missing registration."""
+    reg = registration(org="globex", credential_mode="obo")
+    result = await _run(engine, reg, _live(_bound(person=OWNER)))
+    assert (result.state, result.reason) == ("not_found", None)
+    assert key_reads == [] and engine.calls["live:docs"] == 0

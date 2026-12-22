@@ -20,7 +20,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast
 
 from server.core.read_envelope import LegState
-from server.live.domain.leg_identity import SERVICE, LegIdentity
+from server.live.domain.leg_identity import LegIdentity
 
 if TYPE_CHECKING:
     from server.core.upstream_budget import Declared
@@ -398,10 +398,11 @@ class LegContext:
     nonce: str
     # 0, or 1 on the broker's one retry.
     attempt: int = 0
-    # Whom the leg runs as (`leg_identity.identity_for`).
-    identity: LegIdentity = SERVICE
+    # Whom the leg runs as (`leg_identity.identity_for`); None when the broker did not say,
+    # which a runner reading as a person refuses.
+    identity: LegIdentity | None = None
     # On an `obo` leg, a new grant for each request the runner sends upstream, and
-    # TimeoutError past `deadline` (`hop_grant.Signer`); None on every other leg.
+    # TimeoutError past `deadline` (`hop_grant.signer`); None on every other leg.
     hop_grant: Callable[[], str] | None = field(default=None, repr=False)
 
     def remaining_s(self) -> float:

@@ -1781,17 +1781,17 @@ async def test_an_obo_key_never_reaches_a_login_and_no_secret_replaces_it(
     assert store.connects[-1]["password"] == "fresh"
 
 
-async def test_an_obo_key_that_no_longer_opens_fails_its_check_and_a_re_add_replaces_it(
-    store: Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+async def test_an_obo_key_that_no_longer_opens_fails_its_check_and_no_re_add_replaces_it(
+    store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _obo_engine(monkeypatch)
     await handlers.handle_add(_first(credential_mode="obo", credential=None))
-    before = json.loads(store.rows[-1]["engine_json"])[handlers.PUBLIC_KEY_FIELD]
     # A key sealed under a root secret this server no longer holds.
     store.seed(
         **{k: v for k, v in store.rows[-1].items() if k != "version"}
         | {"credential_enc": "sealed-under-a-retired-secret"}
     )
+    unopened = store.rows[-1]
     connects = len(store.connects)
     row = await handlers.recheck("acme", "team", "events", notify=False)
     assert row is not None and row["check_state"] == "refused"
@@ -1799,17 +1799,20 @@ async def test_an_obo_key_that_no_longer_opens_fails_its_check_and_a_re_add_repl
     assert (login["code"], login["ok"]) == ("login", False)
     assert login["sentence"].startswith(checks.CREDENTIAL_UNOPENED)
     assert len(store.connects) == connects
-    # A re-add makes a new key, never keeps one no leg can sign with, and says so: the
-    # upstream must pin it.
-    with caplog.at_level(logging.WARNING, logger=handlers.__name__):
-        out = await handlers.handle_add(_add(limits={"max_series": 7}))
-    readded = store.rows[-1]
-    private = hop_grant.private_key(unseal(PURPOSE, readded["credential_enc"]))
-    public = json.loads(readded["engine_json"])[handlers.PUBLIC_KEY_FIELD]
+    # A re-add to the same upstream is refused before it connects and stores nothing: a
+    # replica that lacks the key's root would replace a key the others still open.
+    rows = len(store.rows)
+    e = await _refusal(handlers.handle_add(_add(limits={"max_series": 7})))
+    assert isinstance(e, ValidationError) and e.message == handlers._OBO_KEY_UNOPENED
+    assert (len(store.rows), len(store.connects)) == (rows, connects)
+    assert store.rows[-1]["credential_enc"] == unopened["credential_enc"]
+    # A remove and an add make the new key.
+    await handlers.handle_remove(_remove(apply=True))
+    out = await handlers.handle_add(_first(credential_mode="obo", credential=None))
+    added = store.rows[-1]
+    private = hop_grant.private_key(unseal(PURPOSE, added["credential_enc"]))
+    public = json.loads(added["engine_json"])[handlers.PUBLIC_KEY_FIELD]
     assert hop_grant.public_pem(private.public_key()) == public == out.hop_grant_public_key
-    assert public != before
-    [replaced] = [r.getMessage() for r in caplog.records if "stored key" in r.getMessage()]
-    assert readded["source_id"] in replaced
 
 
 async def test_a_service_source_moved_into_obo_gets_a_new_key_never_its_password(

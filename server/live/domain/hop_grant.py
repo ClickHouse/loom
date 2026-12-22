@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import secrets
 import time
-from dataclasses import dataclass, field
+from collections.abc import Callable
 from typing import Final
 
 import jwt
@@ -156,27 +156,27 @@ def verify(token: str, *, key: Ed25519PublicKey, issuer: str, audience: str) -> 
     return claims
 
 
-@dataclass(frozen=True, slots=True)
-class Signer:
-    """Signs a new grant for each request one leg sends: its own `jti`, and a lifetime that
-    ends with the leg's deadline, within 1 to `MAX_HOP_GRANT_S` seconds. Past the deadline
-    it signs none: TimeoutError, as for a runner the broker cuts there. Claims no grant
-    can carry, such as a long handle beyond ASCII, end the leg `unavailable` with no
-    breaker verdict: the upstream was never asked."""
+def signer(
+    key: Ed25519PrivateKey,
+    *,
+    aud: str,
+    org: str,
+    person: str,
+    bot: str,
+    audience: str,
+    operation: str,
+    request_id: str,
+    deadline: float,
+) -> Callable[[], str]:
+    """What signs a new grant for each request one leg sends: its own `jti`, and a
+    lifetime that ends with the leg's monotonic `deadline`, within 1 to `MAX_HOP_GRANT_S`
+    seconds. Past the deadline it signs none: TimeoutError, as for a runner the broker cuts
+    there. Claims no grant can carry, such as a long handle beyond ASCII, end the leg
+    `unavailable` with no breaker verdict: the upstream was never asked. A runner can only
+    call it: `key` is never an attribute it reads."""
 
-    key: Ed25519PrivateKey = field(repr=False)
-    aud: str
-    org: str
-    person: str
-    bot: str
-    audience: str
-    operation: str
-    request_id: str
-    # Monotonic: the leg's deadline.
-    deadline: float
-
-    def __call__(self) -> str:
-        left = self.deadline - time.monotonic()
+    def sign() -> str:
+        left = deadline - time.monotonic()
         if left <= 0:
             raise TimeoutError("the leg's deadline has passed: no grant is signed")
         now = int(time.time())
@@ -184,18 +184,20 @@ class Signer:
             return issue(
                 HopGrantClaims(
                     iss=issuer(),
-                    aud=self.aud,
+                    aud=aud,
                     iat=now,
                     exp=now + min(MAX_HOP_GRANT_S, max(1, int(left))),
                     jti=secrets.token_hex(16),
-                    org=self.org,
-                    person=self.person,
-                    bot=self.bot,
-                    audience=self.audience,
-                    operation=self.operation,
-                    request_id=self.request_id,
+                    org=org,
+                    person=person,
+                    bot=bot,
+                    audience=audience,
+                    operation=operation,
+                    request_id=request_id,
                 ),
-                key=self.key,
+                key=key,
             )
         except ValueError:
             raise LegFailure("unavailable", None, breaker=False) from None
+
+    return sign

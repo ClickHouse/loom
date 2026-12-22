@@ -343,8 +343,8 @@ class _Bound:
     namespaces: asyncio.Future[frozenset[str]] | None = None
     withheld: set[str] = field(default_factory=set)
     unlisted: bool = False
-    # The login handle of each spelling the request asked for (`handle`).
-    handles: dict[str, asyncio.Future[str]] = field(default_factory=dict)
+    # The login handle of each spelling the request asked for (`login_handle`).
+    login_handles: dict[str, asyncio.Future[str]] = field(default_factory=dict)
 
 
 _BOUND: ContextVar[_Bound | None] = ContextVar("loom_reach", default=None)
@@ -394,7 +394,7 @@ def sent_argument() -> dict[str, str]:
     return {"audience": echo} if echo else {}
 
 
-async def handle(org: str, subject: str) -> str:
+async def login_handle(org: str, subject: str) -> str:
     """The login handle of `subject` (`aliases.canonical_subject`), read once per bound
     request for each spelling, so the person's connected-account check and the live
     broker's identity check read one answer; outside a bound request, or for another org,
@@ -404,9 +404,9 @@ async def handle(org: str, subject: str) -> str:
     state = _BOUND.get()
     if state is None or state.reach.org != org:
         return await aliases.canonical_subject(org, subject)
-    read = state.handles.get(subject)
+    read = state.login_handles.get(subject)
     if read is None:
-        read = state.handles[subject] = asyncio.ensure_future(
+        read = state.login_handles[subject] = asyncio.ensure_future(
             aliases.canonical_subject(org, subject)
         )
         # The read runs on when its awaiter is cancelled; its failure is retrieved here,
@@ -555,8 +555,8 @@ __all__ = [
     "bound",
     "current",
     "for_token",
-    "handle",
     "header_names_audience",
+    "login_handle",
     "narrowed",
     "note_unlisted",
     "note_withheld",

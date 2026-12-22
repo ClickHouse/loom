@@ -8,7 +8,9 @@ stored value, and a field still unset takes the engine's default. A re-add witho
 credential may change what the source reads, never where or as whom it connects, so a
 stored credential never reaches a host it was not sent for. An `obo` source holds the key
 its grants are signed with, which no caller sends: a re-add may move it, and it gets a new
-key when it moves to another upstream (`checklist.upstream`).
+key when it moves to another upstream (`checklist.upstream`). On the same upstream a
+re-add keeps the key, and refuses when the key does not open: only a remove and an add
+make a new one.
 
 A spec is checked and stored pending under its digest, and the answer says what
 approving that digest would change, the outbound hosts it would let the org's live calls
@@ -125,11 +127,14 @@ PUBLIC_KEY_FIELD: Final = "hop_grant_public_key"
 _OTHER_ENGINE = "remove this source first to register another engine under its name"
 _CHANGED = "the source changed while it was checked; nothing was stored; send it again"
 _CHANGED_UNDER_CHECK = "the source changed while it was checked; nothing was stored; check it again"
-_OBO_ROTATE = (
-    "an obo source holds the key its grants are signed with, not a credential: remove the "
-    "source and add it again for a new key, then pin its new public key and its new "
-    "audience (urn:loom:live:<source_id>) upstream"
+_OBO_NEW_KEY = (
+    "remove the source and add it again for a new key, then pin its new public key and its "
+    "new audience (urn:loom:live:<source_id>) upstream"
 )
+_OBO_ROTATE = (
+    "an obo source holds the key its grants are signed with, not a credential: " + _OBO_NEW_KEY
+)
+_OBO_KEY_UNOPENED = "the stored key cannot be opened; nothing was stored; " + _OBO_NEW_KEY
 _OBO_CREDENTIAL = (
     "an obo source takes no credential: Loom makes the key its grants are signed with; "
     "leave credential out"
@@ -482,34 +487,23 @@ def _opened_key(sealed: str) -> Ed25519PrivateKey | None:
         return None
 
 
-def _signing_key_pair(kept: SourceRow | None, candidate: Candidate) -> tuple[str, Candidate]:
-    """The sealed key of an `obo` source and the candidate with its public half: the kept
-    head's while the source connects to the same upstream, which pinned it, and the key
-    still opens, else a new key pair. An upstream the key was not pinned for gets a key of
-    its own, so a grant it is sent never verifies where the source connected before."""
-    options = json.loads(candidate.engine_json or "{}")
-    key: Ed25519PrivateKey | None = None
+def _signing_key_pair(live: SourceRow | None, candidate: Candidate) -> tuple[str, str]:
+    """An `obo` source's key pair, (sealed private key, public PEM): the live head's while
+    the source connects to the same upstream, which pinned it, else a new one, so a grant
+    sent to another upstream never verifies where the source connected before. A kept key
+    that does not open refuses the re-add, as `_secret` refuses a stored credential that
+    does not open: a replica that lacks the key's sealing root would otherwise replace a
+    key the others still open, and a new key is the admin's own act (`_OBO_NEW_KEY`)."""
     if (
-        kept is not None
-        and kept.credential_mode == "obo"
-        and checklist.upstream(kept) == checklist.upstream(candidate)
+        live is not None
+        and live.credential_mode == "obo"
+        and checklist.upstream(live) == checklist.upstream(candidate)
     ):
-        sealed = kept.credential_enc
-        if (key := _opened_key(sealed)) is None:
-            # Loud: every replica then signs with a key the upstream has not pinned, and a
-            # replica that lacks the key's sealing root replaces one the others still open.
-            log.warning(
-                "live source %s: its stored key could not be read; a new key replaces it, "
-                "whose public half its upstream must pin",
-                kept.source_id,
-            )
-    if key is not None:
-        public = hop_grant.public_pem(key.public_key())
-    else:
-        private, public = hop_grant.new_key()
-        sealed = seal(CREDENTIAL_PURPOSE, private)
-    engine_json = json.dumps(options | {PUBLIC_KEY_FIELD: public}, sort_keys=True)
-    return sealed, replace(candidate, engine_json=engine_json)
+        if (key := _opened_key(live.credential_enc)) is None:
+            raise ValidationError(_OBO_KEY_UNOPENED)
+        return live.credential_enc, hop_grant.public_pem(key.public_key())
+    private, public = hop_grant.new_key()
+    return seal(CREDENTIAL_PURPOSE, private), public
 
 
 def _added_row(
@@ -597,6 +591,7 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
     ad_hoc = _ad_hoc_switch(current_auth(), org, wanted, live, moved=moved)
     needed = _needs_secret(a, candidate)
     secret = _secret(merged, live, needed, moved=moved)
+    key_pair = _signing_key_pair(live, candidate) if candidate.credential_mode == "obo" else None
     results, version, objects_json = await _checked(a, candidate, secret)
     async with registrations.writing(org, ns):
         head = await registrations.row(org, ns, name, fresh=True)
@@ -614,8 +609,10 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
         if kept is not None:
             results = _kept_golden(kept, results, moved=moved)
         sealed = ""
-        if candidate.credential_mode == "obo":
-            sealed, candidate = _signing_key_pair(kept, candidate)
+        if key_pair is not None:
+            sealed, public = key_pair
+            options = json.loads(candidate.engine_json or "{}") | {PUBLIC_KEY_FIELD: public}
+            candidate = replace(candidate, engine_json=json.dumps(options, sort_keys=True))
         elif needed:
             sealed = (
                 kept.credential_enc

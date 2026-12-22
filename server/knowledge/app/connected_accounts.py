@@ -204,7 +204,7 @@ async def own_subject(auth: AuthInfo | None) -> tuple[str, str]:
         raise no_own_session()
     if auth.expires_at is not None and auth.expires_at <= time.time():
         raise unavailable()
-    canonical = await reach.handle(auth.org, subject)
+    canonical = await reach.login_handle(auth.org, subject)
     await _standing(
         auth.org,
         canonical,

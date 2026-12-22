@@ -941,13 +941,13 @@ async def _signing_key(reg: Registration) -> Ed25519PrivateKey:
 
 def _signer(
     leg: Leg, ident: LegIdentity, key: Ed25519PrivateKey, *, request_id: str, deadline: float
-) -> hop_grant.Signer:
+) -> Callable[[], str]:
     """What signs the grants `leg` sends as `ident`, one per request, none past
     `deadline`: they name the registration's source, approved spec and operation."""
     reg = leg.registration
     op = leg.operation.id if leg.operation is not None else leg.kind
-    return hop_grant.Signer(
-        key=key,
+    return hop_grant.signer(
+        key,
         aud=hop_grant.audience_of(reg.source_id),
         org=reg.org,
         person=ident.person,

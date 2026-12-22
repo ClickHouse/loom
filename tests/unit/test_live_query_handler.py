@@ -678,8 +678,8 @@ def test_an_unreadable_key_says_how_to_fix_it() -> None:
     assert query._rewrite("events", result) == {
         "text": (
             "Live source events is not serving: its stored key could not be read. A "
-            "namespace admin adds the source again, which makes a new key, then pins its "
-            "new public key upstream."
+            "namespace admin removes the source and adds it again, which makes a new key, "
+            "then pins its new public key and its new audience upstream."
         )
     }
 

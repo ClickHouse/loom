@@ -7,6 +7,7 @@ import base64
 import importlib
 import json
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -173,9 +174,9 @@ def test_a_signer_draws_a_new_jti_and_ends_with_the_legs_deadline(
     clock = ManualClock(t=1000.0)
     monkeypatch.setattr(hop_grant.time, "monotonic", clock.monotonic)
 
-    def signer(left_s: float) -> hop_grant.Signer:
-        return hop_grant.Signer(
-            key=key,
+    def signer(left_s: float) -> Callable[[], str]:
+        return hop_grant.signer(
+            key,
             aud=AUDIENCE,
             org="acme",
             person="alice",
@@ -187,6 +188,8 @@ def test_a_signer_draws_a_new_jti_and_ends_with_the_legs_deadline(
         )
 
     sign = signer(5.5)
+    # A runner can only call it: the key is no attribute it reads.
+    assert vars(sign) == {}
     first, second = (_verify(sign(), public, issuer=hop_grant.issuer()) for _ in range(2))
     assert first.jti != second.jti
     assert first.exp - first.iat == 5
@@ -202,8 +205,8 @@ def test_a_signer_draws_a_new_jti_and_ends_with_the_legs_deadline(
 def test_a_signer_ends_a_grant_it_cannot_make_with_no_breaker_verdict(
     key_pair: tuple[Any, Any],
 ) -> None:
-    sign = hop_grant.Signer(
-        key=key_pair[0],
+    sign = hop_grant.signer(
+        key_pair[0],
         aud=AUDIENCE,
         org="acme",
         person="é" * 320,

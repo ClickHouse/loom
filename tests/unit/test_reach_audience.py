@@ -505,15 +505,17 @@ def test_a_request_names_each_spelling_once(monkeypatch: pytest.MonkeyPatch) -> 
 
     async def requests() -> None:
         with reach.bound(reach.Reach(org=ORG)):
-            both = await asyncio.gather(reach.handle(ORG, email), reach.handle(ORG, email))
-            assert both == ["alice", "alice"] and await reach.handle(ORG, email) == "alice"
-            await reach.handle("other", email)
+            both = await asyncio.gather(
+                reach.login_handle(ORG, email), reach.login_handle(ORG, email)
+            )
+            assert both == ["alice", "alice"] and await reach.login_handle(ORG, email) == "alice"
+            await reach.login_handle("other", email)
             for _ in range(2):
                 with pytest.raises(ConnectionError):
-                    await reach.handle(ORG, "down@example.com")
+                    await reach.login_handle(ORG, "down@example.com")
         with reach.bound(reach.Reach(org=ORG)):
-            await reach.handle(ORG, email)
-        await reach.handle(ORG, email)
+            await reach.login_handle(ORG, email)
+        await reach.login_handle(ORG, email)
 
     asyncio.run(requests())
     assert asked == [

@@ -421,10 +421,10 @@ connected account, which only an `obo` leg reads for a bot, under a grant the up
 check. A request under a narrowed audience skips both modes with `audience` before the
 rule runs, and a request with no reach bound skips both with `identity`. `owner` and
 `identity` narrow: the leg is listed, not selected, and the answer stays complete. The
-bound request reads each login handle once (`reach.handle`), so its connected-account
-check and the broker share one directory read. A person whose login handle cannot be
-read makes the leg `unavailable: reach_unverified`. The runner reads whom it runs as from
-`LegContext.identity`, never the caller's token, reach or request headers.
+bound request reads each login handle once (`reach.login_handle`), so its
+connected-account check and the broker share one directory read. A person whose login
+handle cannot be read makes the leg `unavailable: reach_unverified`. The runner reads whom
+it runs as from `LegContext.identity`, never the caller's token, reach or request headers.
 
 ### Per-hop grants
 
@@ -466,7 +466,9 @@ moves an `obo` registration to another upstream makes a new key too, with the sa
 pins the new public key before its legs are accepted. A re-add that moves a registration
 into `obo` makes a new key, and one that moves it out asks for the new mode's credential.
 A key that no longer opens (its root secret rotated away) fails the registration's check
-at its login item, and a re-add replaces it with a new key, which the upstream pins.
+at its login item, and a re-add to the same upstream is refused and stores nothing: a
+replica that lacks the key's sealing root must not replace a key the others still open,
+so the new key comes from a remove and an add.
 `live.source.list` shows a namespace admin the public key (`hop_grant_public_key`, PEM)
 and the issuer (`hop_grant_issuer`); other readers see neither. The upstream accepts a
 grant that is signed by that key with `alg` `EdDSA`, carries that issuer and its own
@@ -474,8 +476,10 @@ audience, holds exactly these claims, lives at most 30 s (`exp - iat <= 30`), ha
 at most 2 s ahead of its clock and an `exp` not yet past, and carries a `jti` it has not
 accepted before, each `jti` held until its grant's `exp` has passed. A key that cannot be
 opened makes the leg `unavailable: credential`, whose `rewrite` asks a namespace admin to
-add the registration again, and a registration row the store does not answer for makes it
-`unavailable` with no reason; neither sends anything. The ClickHouse and Postgres engines
+remove the registration and add it again. A registration row the store does not answer
+for, and a key whose sealing root the key manager has not unwrapped yet, make the leg
+`unavailable` with no reason: the key is intact, so nothing asks for a new one. None of
+the three sends anything. The ClickHouse and Postgres engines
 take `service` only; an engine adapter that lists `obo` among its modes gets the grant
 with no code of its own.
 

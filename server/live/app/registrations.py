@@ -134,7 +134,9 @@ async def sealed_key(reg: Registration) -> str:
 
 def signing_key(sealed: str) -> Ed25519PrivateKey:
     """The key an `obo` registration's sealed credential holds, which its grants are
-    signed with; ValueError when it does not open as one, '' included."""
+    signed with; ValueError when it does not open as one, '' included, and
+    SealingUnavailable while the key manager has not unwrapped a sealing root it may be
+    under."""
     return hop_grant.private_key(unseal(sources.CREDENTIAL_PURPOSE, sealed, warn=False))
 
 
