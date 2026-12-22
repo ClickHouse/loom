@@ -783,6 +783,7 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         indexer="external",
         name_stem=input.name,
         columns=_indexing_columns(input),
+        pinned=input.pinned,
     )
 
 
