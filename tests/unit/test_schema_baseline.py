@@ -406,7 +406,7 @@ def test_the_journal_files() -> None:
         "330_knowledge_catalog_index.sql",
         "331_provenance_columns.sql",
         "332_code_repo_indexer.sql",
-        "332_delegation_consents.sql",
+        "333_delegation_consents.sql",
     ]
 
 

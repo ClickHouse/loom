@@ -71,10 +71,10 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 TABLE: Final = "loom.delegation_consents"
-# schemas/migrations/332_delegation_consents.sql: the consent link and the authorization page
+# schemas/migrations/333_delegation_consents.sql: the consent link and the authorization page
 # wait until every live process runs it (`machines.fleet_at`), so no process without the
 # page sees a delegation sign-in.
-DELEGATION_CONSENTS_MIGRATION: Final = 332
+DELEGATION_CONSENTS_MIGRATION: Final = 333
 # The authorization page a consent link opens (server/auth/delegation_page.py).
 PAGE_PATH: Final = "/oauth/delegate"
 CODE_TTL_S: Final = 60  # not a setting: a code is redeemed the moment the bot receives it
