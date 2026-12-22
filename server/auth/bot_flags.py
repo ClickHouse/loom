@@ -14,7 +14,7 @@ grants-only bot grants and revokes for persons up to its maximum role
 op is refused 403 `grants_only` (`refuses_op`, `refusal`), and so is every route outside
 the op endpoint (`refuses`, `route_refusal`). A strict bot acting for a person reads only
 what that person may read, within its own roles (`server.auth.gateway.effective_auth`). A
-bot that requires an audience is refused a content read that names none, 400
+bot that requires an audience is refused a call that answers content and names none, 400
 `audience_required` (`server.auth.reach.resolve`), and 403 `audience_unsupported` on a
 route outside the op endpoint that serves content and cannot take one
 (`server.auth.bearer.verify_bearer_header`). A token carrying a key or value this build
@@ -47,8 +47,9 @@ CLAIM: Final = "bot_flags"
 # registered with those flags.
 BOT_FLAGS_MIGRATION: Final = 323
 # schemas/migrations/333_require_audience_gate.sql: once every live replica runs it, every
-# replica refuses a content read of a bot that requires an audience and names none, and
-# a bot may be registered with the flag; an earlier one refuses the bot's tokens with 503.
+# replica refuses a call that answers content, by a bot that requires an audience, that
+# names none, and a bot may be registered with the flag; an earlier one refuses the bot's
+# tokens with 503.
 REQUIRE_AUDIENCE_MIGRATION: Final = 333
 # The narrowing flags this build enforces, every one (`BotFlags.narrowing`); a token with
 # a name this build cannot read is refused.

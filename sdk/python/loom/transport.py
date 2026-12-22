@@ -45,7 +45,7 @@ import httpx
 
 from loom._address import not_sendable, path_shown, sendable, server_shown
 from loom._logging import is_header_name, logger, redact_headers, redact_secret
-from loom._not_applied import AUDIENCE_HEADER, check_applied
+from loom._not_applied import AUDIENCE_HEADER, check_applied, check_download_audience
 from loom._protected_stream import protect_event_stream
 from loom._version import __version__
 from loom.credentials import (
@@ -947,8 +947,10 @@ class Transport:
         added. It is not retried, but for a 429, which the server answers before
         doing anything, it is resent after the server's hint as an op is (see
         `Transport`). Raises the typed error for a 4xx/5xx and for a redirect, which
-        is not followed; returns the response for the caller to read. `path` is a path
-        on this server: the credential goes nowhere else."""
+        is not followed, and `NotAppliedError` for a download sent with an audience
+        whose answer does not echo it (`check_download_audience`); returns the response
+        for the caller to read. `path` is a path on this server: the credential goes
+        nowhere else."""
         require_automatic_allowed(self.session_protection)
         roots = response_roots(self.session_protection)
         automatic = automatic_roots(self.session_protection)
@@ -967,6 +969,13 @@ class Transport:
             except httpx.RequestError as e:
                 raise unreachable_error(self.base_url, e, request_id=request_id) from e
             if not _is_error(resp.status_code):
+                check_download_audience(
+                    path,
+                    resp.request.headers,
+                    resp.headers,
+                    request_id=resp.headers.get("X-Request-Id") or request_id,
+                    status=resp.status_code,
+                )
                 return resp
             error = self._error_for(path, resp, resp.headers.get("X-Request-Id") or request_id)
             wait = (

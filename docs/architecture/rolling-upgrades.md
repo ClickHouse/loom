@@ -15077,9 +15077,9 @@ in ClickHouse as before.
      does not check this rule.
 
 663. **A bot that must name an audience is registered once every process refuses its
-     content reads without one** (`333_require_audience_gate.sql`, no statement;
+     calls that answer content without one** (`333_require_audience_gate.sql`, no statement;
      `bot_flags.REQUIRE_AUDIENCE_MIGRATION`). N enforces `require_audience`: such a bot's
-     content read that names no audience by its field, the `X-Loom-Audience` header or its
+     call that answers content and names no audience by its field, the `X-Loom-Audience` header or its
      token answers 400 `VALIDATION_FAILED` (`reason: audience_required`) before any read,
      and the watch stream, which serves task content and takes no audience, refuses its
      token 403 `audience_unsupported`. N-1 refuses a token that carries the flag with 503
@@ -15096,8 +15096,8 @@ in ClickHouse as before.
      `tests/unit/test_reach_require_audience.py`, `tests/unit/test_bearer_audience.py`,
      `tests/unit/test_account_admin_replace.py` and `tests/unit/test_bot_cli.py` check N's
      side; the mixed-version gate checks N-1's 503, N's 422 while N-1 serves, the
-     registration once it stops, and N's refusal of the bot's search that names no
-     audience.
+     registration once it stops, N's refusal of the bot's search that names no audience,
+     and N serving the one that names an audience, with its echo.
 
 ## What checks them
 

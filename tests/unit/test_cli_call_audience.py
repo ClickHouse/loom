@@ -57,6 +57,41 @@ def test_loom_call_sends_the_audience_and_requires_its_echo(
     assert server.audiences == ["group:g", "group:g"]
 
 
+class _Download(_Heard):
+    """A scripted server whose download answers the file with the audience header it was
+    sent, or with no echo after `older` (a server that cannot keep a download to one)."""
+
+    def __init__(self, *, older: bool) -> None:
+        super().__init__()
+        self.older = older
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/v1/knowledge.download":
+            return super().__call__(request)
+        sent = request.headers.get("X-Loom-Audience")
+        self.audiences.append(sent)
+        echo = {} if self.older or not sent else {"X-Loom-Audience": sent}
+        return httpx.Response(200, content=b"# Notes\n", headers=echo)
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_loom_call_requires_a_download_to_echo_the_audience(
+    wired: Wire, capsysbinary: pytest.CaptureFixture[bytes], older: bool
+) -> None:
+    """Fails when `loom call` prints a file a server served for the caller alone as one
+    kept to the audience the command named."""
+    server = wired(_Download(older=older))
+    route = "/v1/knowledge.download?org=acme&namespace=team&source_uri=repo://a.md"
+    code = cli.main(["call", route, "--audience", "group:g"])
+    printed = capsysbinary.readouterr()
+    assert server.audiences == ["group:g"]
+    if older:
+        assert (code, printed.out) == (1, b"")
+        assert b"not applied by this server: audience" in printed.err
+    else:
+        assert (code, printed.out, printed.err) == (0, b"# Notes\n", b"")
+
+
 def test_loom_audience_is_the_default_and_the_flag_wins(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

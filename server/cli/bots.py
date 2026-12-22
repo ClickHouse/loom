@@ -126,7 +126,7 @@ def register_bot_cli(sub: Any) -> None:
     p_create.add_argument(
         "--require-audience",
         action="store_true",
-        help="Answer audience: refuse this bot's content reads that name no audience",
+        help="Answer audience: refuse this bot's calls that answer content and name no audience",
     )
     p_create.add_argument(
         "--delegation",

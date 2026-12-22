@@ -1,7 +1,8 @@
-"""A bot registered to require an audience (`require_audience`): its content read that names
-no audience, by field, header or token, is refused 400 `audience_required` before
-anything is read for it, and counted as an auth refusal; the same read with an audience,
-any op that answers no content, and an unflagged bot pass."""
+"""A bot registered to require an audience (`require_audience`): its call that answers
+content and names no audience, by field, header or token, is refused 400
+`audience_required` before anything is read for it, and counted as an auth refusal, a
+write whose answer quotes memories included; the same call with an audience, any op that
+answers no content, and an unflagged bot pass."""
 
 from __future__ import annotations
 
@@ -88,7 +89,8 @@ def test_a_content_read_that_names_no_audience_is_refused(
     assert error.extra == {"reason": "audience_required", "field": "audience"}
     # The argument first: MCP reads no header.
     assert str(error).startswith(
-        "this bot must name an audience on every content read: send the audience argument"
+        "this bot must name an audience on every call that answers content: send the audience "
+        "argument"
     )
     assert "X-Loom-Audience" in str(error)
     assert refusals == ["audience_required http op"]
@@ -106,6 +108,16 @@ def test_the_field_the_header_or_a_bound_token_names_the_audience(
     ):
         assert resolved.audience.wire() == "group:g" and resolved.narrowed
     assert refusals == []
+
+
+def test_a_write_that_answers_content_is_refused_too(refusals: list[str]) -> None:
+    """Fails when a bot that must name an audience is served, without one, a write whose
+    answer carries content: `memory.set` answers excerpts of related memories."""
+    assert not OPERATIONS_BY_NAME["memory.set"].read_only
+    with pytest.raises(AudienceRequiredError):
+        _audience("memory.set")
+    assert _audience("memory.set", header="group:g").audience.wire() == "group:g"
+    assert refusals == ["audience_required http op"]
 
 
 def test_an_op_that_answers_no_content_and_an_unflagged_bot_pass(refusals: list[str]) -> None:

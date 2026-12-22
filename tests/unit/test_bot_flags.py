@@ -197,7 +197,8 @@ def test_a_token_whose_flags_this_build_enforces_is_served(flags: BotFlags) -> N
 
 def test_this_build_enforces_and_sets_require_audience() -> None:
     """Fails when a bot that requires an audience is refused 503 by this build, which
-    refuses its content reads that name none, or when `bots.create` cannot set the flag."""
+    refuses its calls that answer content and name none, or when `bots.create` cannot set
+    the flag."""
     assert "require_audience" in bot_flags.ENFORCED
     assert bot_flags.ENFORCED == frozenset(bot_flags.NARROWING)
     assert bot_flags.unenforced(BotFlags(require_audience=True)) == frozenset()

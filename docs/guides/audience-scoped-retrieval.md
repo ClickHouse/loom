@@ -155,7 +155,7 @@ the table is a convention of the host, not a disclosure guarantee of the server:
 | 403 `audience_user_rows`             | The read names a user's rows (`user_id`, `read_scope` `own_session`), or its token is pinned to one user                                                                                         | Send it without them; for an end-user token, [compute the scope](#with-an-end-user-token) |
 | 403 `audience_unsupported`           | An op such as `live.query`, a route that verifies a bearer token, other than the op endpoint and the download, called with a bound token or the header, or any MCP request that sends the header | Send it without the audience, or through an op or MCP tool call that takes one            |
 | 403 `assistant_audience_unsupported` | `assistant.ask` or the chat route, for any audience or a bot that must name one, while `ops.capabilities.assistant_audience` reads `unsupported`                                                 | Ask without one, or again once that field reads `enforced`                                |
-| 400 `audience_required`              | A bot registered with `require_audience` sent a content read that names no audience                                                                                                              | Send the audience on every content read                                                   |
+| 400 `audience_required`              | A bot registered with `require_audience` sent a call that answers content (a write such as `memory.set` included) and names no audience                                                          | Send the audience on every call that answers content                                      |
 | 503 `audience_directory_unread`      | Loom could not read the namespace directory that decides which repositories the audience reads, and served nothing                                                                               | Resend the read after `retry_after_s`; the answer is `retryable`                          |
 
 `ops.capabilities.audience` reads `pending` until every live server process narrows a
@@ -169,8 +169,10 @@ answer.
 The SDKs and the CLI send the audience as the `X-Loom-Audience` header on every request
 and check the echo for you: a content answer that names `audience` in `ignored_args`, or
 that does not echo it, raises `NotAppliedError` (`loom call` exits 1), so an answer
-served for the person alone never reads as one kept to the audience. An op that answers
-no content ignores the header.
+served for the person alone never reads as one kept to the audience. A download echoes
+the audience in its `X-Loom-Audience` response header, and the Python SDK and
+`loom call` check that header the same way. An op that answers no content ignores the
+header.
 
 | Client         | Names the audience                                                                    |
 | -------------- | ------------------------------------------------------------------------------------- |
@@ -183,17 +185,20 @@ no content ignores the header.
 The listed MCP tool schemas leave `audience` out, so a model does not choose one; the
 host that drives the tools passes it by name, and `loom_op`'s help rows list it.
 
-A raw HTTP client does the SDKs' checks itself: it treats an answer without the echo, or
-with `audience` in `ignored_args`, as not served for the audience, and reads
+A raw HTTP client does the SDKs' checks itself: it treats an answer without the echo (for
+a download, the response header), or with `audience` in `ignored_args`, as not served for
+the audience, and reads
 `ops.capabilities.audience` before it relies on a replica narrowing the read.
 
 A bot that must never read for no one is registered with `require_audience`
-(`loom bot create --require-audience`). Its content read that names no audience is
-refused 400 `audience_required` before anything is read; the watch stream, which takes
-no audience, refuses its token 403 `audience_unsupported`, and the assistant, which
-cannot keep its answer to one yet, 403 `assistant_audience_unsupported`. `bots.create` sets the
-flag once every replica refuses such reads; until then it answers 422 naming the
-migration it waits for.
+(`loom bot create --require-audience`). Its every call that answers content and names no
+audience is refused 400 `audience_required` before anything is read, a write such as
+`memory.set` included, since its answer carries excerpts of related memories. The watch
+stream, which takes no audience, refuses its token 403 `audience_unsupported`, and the
+assistant, which cannot keep its answer to one yet, 403 `assistant_audience_unsupported`.
+MCP's startup instructions, `loom` prompt, primer resource and `loom_activate` serve the
+bot without its profile. `bots.create` sets the flag once every replica refuses such
+calls; until then it answers 422 naming the migration it waits for.
 
 ## With an end-user token
 

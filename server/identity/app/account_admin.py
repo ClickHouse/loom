@@ -551,7 +551,7 @@ def bot_from(
     (server/auth/bot_flags.py): `read_only` holds every role at viewer, `grants_only`
     manages persons' grants up to `grants_only_max_role` and reads nothing,
     `acting_for` `strict` reads for a person only what that person may read, and
-    `require_audience` refuses a content read that names no audience. With
+    `require_audience` refuses a call that answers content and names no audience. With
     `delegation` `consented`, the bot asks people for consent to read as them
     (server/auth/consent.py), and sends each back to one of its `redirect_uris`. Its
     `reads_as` labels are identity labels a namespace administrator maps, on a mirrored

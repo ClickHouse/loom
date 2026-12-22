@@ -1071,7 +1071,9 @@ class KnowledgeClient:
 
     async def download(self, source_uri: str) -> bytes:
         """The document as uploaded, or its stored text as Markdown when no
-        original file was kept."""
+        original file was kept. With the Agent's `audience`, a server that does not
+        echo it served the file for the caller alone, and this raises
+        NotAppliedError."""
         resp = await self._agent.transport.request(
             "GET", "/v1/knowledge.download", params={**self._file_scope(), "source_uri": source_uri}
         )

@@ -2848,8 +2848,8 @@ class Scenario:
         naming the gate migration), and N-1 refuses such a bot's token 503
         `bot_flags_pending` with a 30-second retry, since it cannot enforce the flag. Once
         N-1 stops, N registers the bot, refuses its `search.query` that names no audience
-        400 `audience_required`, and does not refuse one sent with `X-Loom-Audience` for a
-        missing audience (rule 595 of `docs/architecture/rolling-upgrades.md`). A base
+        400 `audience_required`, and serves one sent with `X-Loom-Audience` under that
+        audience, echoing it (rule 595 of `docs/architecture/rolling-upgrades.md`). A base
         build that carries the gate migration is no such replica."""
         from server.auth.bot_flags import REQUIRE_AUDIENCE_MIGRATION
 
@@ -2879,13 +2879,15 @@ class Scenario:
                 timeout=CALL_TIMEOUT_S,
             )
 
-        def search(server: Server, headers: dict[str, str]) -> tuple[int, str, str | None]:
-            r = httpx.post(
+        def search(server: Server, headers: dict[str, str]) -> httpx.Response:
+            return httpx.post(
                 f"{server.url}/v1/search.query",
                 json={"org": self.org, "namespace": ns, "query": "gate"},
                 headers={**headers, "Authorization": f"Bearer {token}"},
                 timeout=CALL_TIMEOUT_S,
             )
+
+        def said(r: httpx.Response) -> tuple[int, str, str | None]:
             reason = ""
             with contextlib.suppress(ValueError, AttributeError, KeyError):
                 reason = str(r.json()["detail"].get("reason", ""))
@@ -2898,7 +2900,7 @@ class Scenario:
             f"N refuses a bot that must name an audience while N-1 serves ({refused.status_code})",
         )
         if any(migrations.glob("*_bot_flags.sql")):
-            got = search(base, {})
+            got = said(search(base, {}))
             self.check(
                 got == (503, "bot_flags_pending", "30"),
                 f"N-1 refuses the token of a bot that must name an audience {got}",
@@ -2916,15 +2918,16 @@ class Scenario:
                 saved.status_code == 200,
                 f"N registers the bot once N-1 stops ({saved.status_code})",
             )
-            bare = search(self.new, {})
+            bare = said(search(self.new, {}))
             self.check(
                 bare[:2] == (400, "audience_required"),
                 f"N refuses the bot's search that names no audience {bare}",
             )
             named = search(self.new, {"X-Loom-Audience": "everyone"})
+            echo = named.json().get("audience") if named.status_code == 200 else None
             self.check(
-                named[1] != "audience_required",
-                f"N takes the bot's search that names an audience {named}",
+                (named.status_code, echo) == (200, "everyone"),
+                f"N serves the bot's search under its audience {said(named)[:2]}, echo {echo}",
             )
         finally:
             base.start()

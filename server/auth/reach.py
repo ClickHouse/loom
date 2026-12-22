@@ -97,8 +97,8 @@ _NO_PERSON = "no person of this org with that name"
 # The refusal of a bot that requires an audience and named none. It names the argument
 # first: MCP reads the argument alone.
 _REQUIRED = (
-    "this bot must name an audience on every content read: send the audience argument "
-    "(over HTTP, the X-Loom-Audience header also works), or use a token bound to one"
+    "this bot must name an audience on every call that answers content: send the audience "
+    "argument (over HTTP, the X-Loom-Audience header also works), or use a token bound to one"
 )
 
 

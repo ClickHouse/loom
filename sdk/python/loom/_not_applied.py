@@ -23,6 +23,9 @@ AUDIENCE = "audience"
 AUDIENCE_HEADER = "X-Loom-Audience"
 # How `APPLIED_FIELDS` writes a field of each item of the request's `entries`.
 _EACH = "entries[]."
+#: The route outside the op endpoint that serves content for an audience, which it
+#: echoes in its `X-Loom-Audience` response header.
+DOWNLOAD_ROUTE = "/v1/knowledge.download"
 
 
 def not_applied(answer: Mapping[str, Any], sent: Iterable[str]) -> list[str]:
@@ -117,6 +120,28 @@ def check_applied(
     err = not_applied_error(
         op, [f.removeprefix(_EACH) for f in missing], stored=not OPS[op].read_only
     )
+    err.request_id = request_id
+    err.status = status
+    raise err
+
+
+def check_download_audience(
+    path: str,
+    sent: Mapping[str, str],
+    answered: Mapping[str, str],
+    *,
+    request_id: str = "",
+    status: int = 0,
+) -> None:
+    """Raise `NotAppliedError` when a 2xx answer of `DOWNLOAD_ROUTE` (`path`, its query
+    aside) whose request sent a non-blank `X-Loom-Audience` header (`sent`) does not echo
+    it in its own headers (`answered`): a server that cannot keep a download to an
+    audience served the file for the caller alone."""
+    if path.partition("?")[0] != DOWNLOAD_ROUTE or not audience_sent(sent):
+        return
+    if audience_sent(answered):
+        return
+    err = not_applied_error("knowledge.download", [AUDIENCE], stored=False)
     err.request_id = request_id
     err.status = status
     raise err

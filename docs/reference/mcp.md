@@ -542,8 +542,8 @@ Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
   to name, not the model's: the content tools (`loom_search`, `loom_fetch`,
   `loom_context_pack` and the content ops `loom_op` routes) take it by name, and
   `loom_op`'s help rows list it. MCP refuses an `X-Loom-Audience` header, so a bot
-  registered with `require_audience` sends the argument on every content read,
-  or is refused with reason `audience_required`. A `loom_search` answer for an
+  registered with `require_audience` sends the argument on every call that
+  answers content, or is refused with reason `audience_required`. A `loom_search` answer for an
   audience says so in an `audience:` line of its text, and its structured
   result keeps the `audience` echo.
   `loom_memory_get` lists `agent`, `user_id` and `session_id`, each with

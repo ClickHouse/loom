@@ -4,10 +4,12 @@ an audience-bound token (`aud_principal`) and an `X-Loom-Audience` header 403
 that sends the header, and an audience-bound token on its prompts, resources and
 `loom_activate`, before anything is rendered; MCP's startup instructions leave the
 caller's profile out for such a token. A bot that must name an audience is refused the
-same way on the one such route that serves content."""
+same way on the one such route that serves content, and gets every primer surface
+without its profile."""
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -198,25 +200,6 @@ async def test_a_bot_that_must_name_an_audience_is_refused_only_where_content_is
     assert refusals == ["audience_unsupported"]
 
 
-async def test_mcp_resources_serve_a_bot_that_must_name_an_audience(
-    monkeypatch: pytest.MonkeyPatch, refusals: list[str]
-) -> None:
-    """The primer answers no content read: the flagged bot is served, while a token bound
-    to an audience is still refused there."""
-    from server.auth.bot_flags import BotFlags
-
-    async def rendered(req_id: Any, *_: Any, **__: Any) -> dict[str, Any]:
-        return {"jsonrpc": "2.0", "id": req_id, "result": {"contents": []}}
-
-    monkeypatch.setattr(mcp, "_read_resource", rendered)
-    monkeypatch.setattr(mcp.mcp_skills, "answer", lambda *_: None)
-    request = {"jsonrpc": "2.0", "id": 1, "method": "resources/read", "params": {"uri": "x"}}
-    flagged = principal("viewer", bot_flags=BotFlags(require_audience=True))
-    answer = await mcp._dispatch_request(request, flagged)
-    assert answer is not None and answer["result"] == {"contents": []}
-    assert refusals == []
-
-
 @pytest.mark.parametrize("method", ["prompts/get", "resources/read"])
 async def test_mcp_prompts_and_resources_refuse_the_token_before_rendering(
     monkeypatch: pytest.MonkeyPatch, refusals: list[str], method: str
@@ -280,6 +263,29 @@ async def test_mcp_startup_instructions_leave_the_profile_out_for_the_token(
     assert plain is not None and "PROFILE" in plain["result"]["instructions"], "the control"
     # `initialize` records the profile read; `server/discover` records none.
     assert primer_reads == (["render", "row"] if method == "initialize" else ["render"])
+
+
+@pytest.mark.parametrize("method", ["initialize", "server/discover", "resources/read"])
+async def test_mcp_primer_serves_a_bot_that_must_name_an_audience_without_its_profile(
+    primer_reads: list[str], refusals: list[str], method: str
+) -> None:
+    """Fails when a bot that must name an audience is refused the primer's routing, or
+    gets its own profile in it: the render reads for the bot alone, and the bot's model
+    may quote it to the audience it answers."""
+    from server.auth.bot_flags import BotFlags
+    from server.transport.mcp_config import _LOOM_PRIMER_RESOURCE_URI
+
+    params = {"uri": _LOOM_PRIMER_RESOURCE_URI} if method == "resources/read" else {}
+    request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+    flagged = principal("viewer", bot_flags=BotFlags(require_audience=True))
+    answer = await mcp._dispatch_request(request, flagged)
+    assert answer is not None and "error" not in answer, answer
+    result = answer["result"]
+    text = result["contents"][0]["text"] if method == "resources/read" else result["instructions"]
+    assert "Loom" in text and "PROFILE" not in text
+    assert primer_reads == [] and refusals == []
+    plain = await mcp._dispatch_request(request, principal("viewer"))
+    assert plain is not None and "PROFILE" in json.dumps(plain["result"]), "the control"
 
 
 async def test_mcp_loom_activate_refuses_the_token_before_rendering(

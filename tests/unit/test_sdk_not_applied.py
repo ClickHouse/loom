@@ -342,6 +342,53 @@ async def test_an_audience_an_older_server_ignored_raises(
         assert await a.call("search.query", body) == N_AUDIENCE
 
 
+def _download_server(monkeypatch: pytest.MonkeyPatch, echo: str | None) -> list[httpx.Request]:
+    """Every request an Agent built after this sends, each answered with the file's bytes
+    and, unless `echo` is None, the audience echo a current server's download sets."""
+    seen: list[httpx.Request] = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        headers = {"X-Request-Id": "rid-d"} | ({"X-Loom-Audience": echo} if echo else {})
+        return httpx.Response(200, content=b"# Notes\n", headers=headers)
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    return seen
+
+
+async def test_a_download_with_an_audience_requires_its_echo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a download sent with an audience returns the file of a server that does
+    not echo it, which served the file for the caller alone, or when a download sent with
+    none needs an echo."""
+    seen = _download_server(monkeypatch, "group:g")
+    async with _agent(audience="group:g") as a:
+        assert await a.knowledge.download("repo://a.md") == b"# Notes\n"
+    assert seen[0].headers.get("X-Loom-Audience") == "group:g"
+    _download_server(monkeypatch, None)
+    async with _agent(audience="group:g") as a:
+        with pytest.raises(NotAppliedError) as raised:
+            await a.knowledge.download("repo://a.md")
+    err = raised.value
+    assert (err.fields, err.stored, err.request_id, err.status) == (
+        ("audience",),
+        False,
+        "rid-d",
+        200,
+    )
+    assert str(err) == (
+        "knowledge.download: this server does not support audience; it answered without it"
+    )
+    _download_server(monkeypatch, None)
+    async with _agent(audience="") as a:
+        assert await a.knowledge.download("repo://a.md") == b"# Notes\n"
+
+
 @pytest.mark.parametrize("audience", ["group:a\nb", "group:\u00e9"])
 def test_an_audience_that_is_no_header_text_is_refused_when_built(audience: str) -> None:
     with pytest.raises(LoomError, match="audience must be printable ASCII"):

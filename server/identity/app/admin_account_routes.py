@@ -267,7 +267,7 @@ class BotInput(_Input):
     grants_only_max_role: bot_flags.MaxRole = "viewer"
     # strict: acting for a person reads only what that person may read, within its roles.
     acting_for: bot_flags.ActingFor = "attribution"
-    # Every content read names who will read the answer (its audience), or is refused.
+    # Every call that answers content names who will read it (its audience), or is refused.
     require_audience: bool = False
     # `consented`: it may ask people for consent to read as them (server/auth/consent.py).
     delegation: bot_flags.Delegation = ""

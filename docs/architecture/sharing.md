@@ -285,6 +285,8 @@ namespace, and no audience moves it. A token bound to an audience gets its `init
 and `server/discover` instructions without the caller's profile, and the primer's other
 surfaces (the `loom` prompt, `resources/read` and the `loom_activate` tool) refuse it
 with `audience_unsupported`: the primer is the caller's own.
+A bot registered with `require_audience` gets each of these surfaces without its
+profile.
 
 | Refusal                              | When                                                                                                               |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |

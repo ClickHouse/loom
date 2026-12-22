@@ -67273,7 +67273,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "Answer audience: refuse this bot's content reads that name no audience",
+           "help": "Answer audience: refuse this bot's calls that answer content and name no audience",
            "metavar": null
           },
           {

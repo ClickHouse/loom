@@ -110,9 +110,10 @@ async def verify_bearer_header(
     there as the person with no bound. `audience`: `route` on a route that keeps its
     answer to an audience or refuses one itself (the op endpoint, downloads, the chat
     route); `refuse` refuses 403 `audience_unsupported` a token with an `aud_principal`
-    claim, and so does one that `serves_content` (the task-watch stream) a bot that
-    requires an audience, which it cannot take. Every other route calls
-    `verify_request_bearer`, which refuses the `X-Loom-Audience` header too."""
+    claim. Every other route calls `verify_request_bearer`, which refuses the
+    `X-Loom-Audience` header too. A route that serves content (`serves_content`, the
+    task-watch stream) also refuses a bot that requires an audience, since the route
+    takes none."""
     try:
         token = bearer_token(authorization)
     except TokenError as e:
@@ -178,8 +179,8 @@ def audience_refused(*, surface: str = "other", message: str = _UNSUPPORTED) -> 
 
 
 def audience_unsupported(message: str = _UNSUPPORTED) -> AuthInsufficientError:
-    """The refusal of an audience, a token's or a header's, where no answer can be kept to
-    it."""
+    """The refusal where a route cannot keep its answer to an audience: a token's or a
+    header's, or a bot's that must name an audience (`message`)."""
     return AuthInsufficientError(message, reason="audience_unsupported")
 
 
