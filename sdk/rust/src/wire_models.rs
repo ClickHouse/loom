@@ -3525,6 +3525,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "delegation.consent_link",
     "delegation.grant",
     "erasure.speaker_preview",
+    "grants.accept_invite",
     "grants.invite",
     "instance.bundle.get_part",
     "instance.bundle.put_part",
