@@ -2915,6 +2915,9 @@ type KnowledgeSourceWorkerLinkInput = wire.KnowledgeSourceWorkerLinkInput
 // KnowledgeSourceWorkerLinkOutput is the response from knowledge.source.worker_link.
 type KnowledgeSourceWorkerLinkOutput = wire.KnowledgeSourceWorkerLinkOutput
 
+// KnowledgeSourceWorkerLinkPatternCheck is a model used by Loom operations.
+type KnowledgeSourceWorkerLinkPatternCheck = wire.KnowledgeSourceWorkerLinkPatternCheck
+
 // KnowledgeSourceWorkerObservation is a model used by Loom operations.
 type KnowledgeSourceWorkerObservation = wire.KnowledgeSourceWorkerObservation
 
@@ -3103,6 +3106,9 @@ type LineageCandidate = wire.LineageCandidate
 
 // LineageSupporter is a model used by Loom operations.
 type LineageSupporter = wire.LineageSupporter
+
+// LinkPatternView is a model used by Loom operations.
+type LinkPatternView = wire.LinkPatternView
 
 // LinkWarningOut is a model used by Loom operations.
 type LinkWarningOut = wire.LinkWarningOut
@@ -5092,6 +5098,9 @@ type RetirementCount = wire.RetirementCount
 
 // ReviewEntry is a model used by Loom operations.
 type ReviewEntry = wire.ReviewEntry
+
+// RevisionView is a model used by Loom operations.
+type RevisionView = wire.RevisionView
 
 // RuleInput is a model used by Loom operations.
 type RuleInput = wire.RuleInput
@@ -15103,7 +15112,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.list_ontology":                {{"names", ""}},
 	"namespace.tune":                         {{"code_repos", ""}, {"max_code_proposals", ""}, {"sources", ""}},
 	"knowledge.source.add":                   {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}},
-	"knowledge.source.sync_now":              {{"qualify", ""}},
+	"knowledge.source.sync_now":              {{"qualify", ""}, {"profile_digest", ""}},
 	"knowledge.source.update":                {{"repo", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"modes", "contract"}, {"lag_bounds", "contract"}, {"terms", "contract"}, {"deletion_lag_action", "contract"}},
 	"knowledge.add":                          {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
 	"knowledge.bulk_add":                     {{"entries[].derived_from", "sources_linked"}, {"entries[].expected_revision", "outcomes"}, {"entries[].replaces", "replaces_linked"}},

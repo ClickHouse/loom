@@ -3417,18 +3417,24 @@ type CodeRepoAddBranchOutput = CodeRepoAddOutput
 
 // CodeRepoAddInput is the request to code.repo.add.
 type CodeRepoAddInput struct {
-	Org              string    `json:"org"`
-	Repo             string    `json:"repo"`
-	Branch           *string   `json:"branch,omitempty"`
-	JoinPolicy       *string   `json:"join_policy,omitempty"`
-	Classification   *string   `json:"classification,omitempty"`
-	AccessToken      *string   `json:"access_token,omitempty"`
-	GitProxyIdentity *string   `json:"git_proxy_identity,omitempty"`
-	PathPrefixes     *[]string `json:"path_prefixes,omitempty"`
-	Exclude          *[]string `json:"exclude,omitempty"`
-	ExcludeGenerated *bool     `json:"exclude_generated,omitempty"`
-	ScipProducer     *string   `json:"scip_producer,omitempty"`
-	Branches         *[]string `json:"branches,omitempty"`
+	Org                 string           `json:"org"`
+	Repo                string           `json:"repo"`
+	Branch              *string          `json:"branch,omitempty"`
+	JoinPolicy          *string          `json:"join_policy,omitempty"`
+	Classification      *string          `json:"classification,omitempty"`
+	AccessToken         *string          `json:"access_token,omitempty"`
+	GitProxyIdentity    *string          `json:"git_proxy_identity,omitempty"`
+	PathPrefixes        *[]string        `json:"path_prefixes,omitempty"`
+	Exclude             *[]string        `json:"exclude,omitempty"`
+	ExcludeGenerated    *bool            `json:"exclude_generated,omitempty"`
+	ScipProducer        *string          `json:"scip_producer,omitempty"`
+	EmbedExclude        *[]string        `json:"embed_exclude,omitempty"`
+	IncludeContrib      *bool            `json:"include_contrib,omitempty"`
+	IncludeContribPaths *[]string        `json:"include_contrib_paths,omitempty"`
+	IgnoreFile          Optional[string] `json:"ignore_file,omitempty"`
+	Branches            *[]string        `json:"branches,omitempty"`
+	Indexer             *string          `json:"indexer,omitempty"`
+	IndexNamespace      *string          `json:"index_namespace,omitempty"`
 }
 
 // CodeRepoAddOutput is the response from code.repo.add.
@@ -5279,6 +5285,8 @@ type ContractView struct {
 	DeletionLagAction  *string                     `json:"deletion_lag_action,omitempty"`
 	Qualification      Optional[QualificationView] `json:"qualification,omitempty"`
 	QualifyRequestedAt Optional[string]            `json:"qualify_requested_at,omitempty"`
+	LinkPattern        Optional[LinkPatternView]   `json:"link_pattern,omitempty"`
+	Revision           Optional[RevisionView]      `json:"revision,omitempty"`
 }
 
 // ConversationAppendInput is the request to conversation.append.
@@ -12012,12 +12020,13 @@ type KnowledgeSourceSyncFields struct {
 
 // KnowledgeSourceSyncNowInput is the request to knowledge.source.sync_now.
 type KnowledgeSourceSyncNowInput struct {
-	Org          string `json:"org"`
-	Namespace    string `json:"namespace"`
-	Name         string `json:"name"`
-	Full         *bool  `json:"full,omitempty"`
-	AcceptAbsent *bool  `json:"accept_absent,omitempty"`
-	Qualify      *bool  `json:"qualify,omitempty"`
+	Org           string  `json:"org"`
+	Namespace     string  `json:"namespace"`
+	Name          string  `json:"name"`
+	Full          *bool   `json:"full,omitempty"`
+	AcceptAbsent  *bool   `json:"accept_absent,omitempty"`
+	Qualify       *bool   `json:"qualify,omitempty"`
+	ProfileDigest *string `json:"profile_digest,omitempty"`
 }
 
 // KnowledgeSourceSyncNowOutput is the response from knowledge.source.sync_now.
@@ -12288,27 +12297,30 @@ type KnowledgeSourceWorkerClaimOutput struct {
 
 // KnowledgeSourceWorkerCommitInput is the request to knowledge.source.worker.commit.
 type KnowledgeSourceWorkerCommitInput struct {
-	Org              string                                       `json:"org"`
-	Namespace        string                                       `json:"namespace"`
-	Name             string                                       `json:"name"`
-	Claim            string                                       `json:"claim"`
-	Seq              int64                                        `json:"seq"`
-	Checkpoint       *string                                      `json:"checkpoint,omitempty"`
-	Counts           *KnowledgeSourceWorkerCounts                 `json:"counts,omitempty"`
-	Done             *bool                                        `json:"done,omitempty"`
-	Listing          *string                                      `json:"listing,omitempty"`
-	Error            *string                                      `json:"error,omitempty"`
-	Observations     *[]KnowledgeSourceWorkerObservation          `json:"observations,omitempty"`
-	AbsenceCut       *bool                                        `json:"absence_cut,omitempty"`
-	AbsenceChecked   *bool                                        `json:"absence_checked,omitempty"`
-	FieldsDigest     Optional[string]                             `json:"fields_digest,omitempty"`
-	ReaderOptions    Optional[map[string]json.RawMessage]         `json:"reader_options,omitempty"`
-	ReaderStats      Optional[map[string]int64]                   `json:"reader_stats,omitempty"`
-	Qualification    Optional[KnowledgeSourceWorkerQualification] `json:"qualification,omitempty"`
-	Contract         Optional[DeclaredContract]                   `json:"contract,omitempty"`
-	CanaryPut        *bool                                        `json:"canary_put,omitempty"`
-	BudgetWantRps    Optional[float64]                            `json:"budget_want_rps,omitempty"`
-	RateLimitAnswers *[]KnowledgeSourceWorkerRateLimitAnswer      `json:"rate_limit_answers,omitempty"`
+	Org              string                                          `json:"org"`
+	Namespace        string                                          `json:"namespace"`
+	Name             string                                          `json:"name"`
+	Claim            string                                          `json:"claim"`
+	Seq              int64                                           `json:"seq"`
+	Checkpoint       *string                                         `json:"checkpoint,omitempty"`
+	Counts           *KnowledgeSourceWorkerCounts                    `json:"counts,omitempty"`
+	Done             *bool                                           `json:"done,omitempty"`
+	Listing          *string                                         `json:"listing,omitempty"`
+	Error            *string                                         `json:"error,omitempty"`
+	Observations     *[]KnowledgeSourceWorkerObservation             `json:"observations,omitempty"`
+	AbsenceCut       *bool                                           `json:"absence_cut,omitempty"`
+	AbsenceChecked   *bool                                           `json:"absence_checked,omitempty"`
+	FieldsDigest     Optional[string]                                `json:"fields_digest,omitempty"`
+	ReaderOptions    Optional[map[string]json.RawMessage]            `json:"reader_options,omitempty"`
+	ReaderStats      Optional[map[string]int64]                      `json:"reader_stats,omitempty"`
+	Qualification    Optional[KnowledgeSourceWorkerQualification]    `json:"qualification,omitempty"`
+	Contract         Optional[DeclaredContract]                      `json:"contract,omitempty"`
+	CanaryPut        *bool                                           `json:"canary_put,omitempty"`
+	LinkPattern      Optional[string]                                `json:"link_pattern,omitempty"`
+	LinkPatternCheck Optional[KnowledgeSourceWorkerLinkPatternCheck] `json:"link_pattern_check,omitempty"`
+	RevisionContract Optional[DeclaredContract]                      `json:"revision_contract,omitempty"`
+	BudgetWantRps    Optional[float64]                               `json:"budget_want_rps,omitempty"`
+	RateLimitAnswers *[]KnowledgeSourceWorkerRateLimitAnswer         `json:"rate_limit_answers,omitempty"`
 }
 
 // KnowledgeSourceWorkerCommitOutput is the response from knowledge.source.worker.commit.
@@ -12368,6 +12380,13 @@ type KnowledgeSourceWorkerLinkInput = WorkerLinkInput
 
 // KnowledgeSourceWorkerLinkOutput is the response from knowledge.source.worker_link.
 type KnowledgeSourceWorkerLinkOutput = WorkerLinkOutput
+
+// KnowledgeSourceWorkerLinkPatternCheck is a model used by Loom operations.
+type KnowledgeSourceWorkerLinkPatternCheck struct {
+	Outcome string  `json:"outcome"`
+	Reason  *string `json:"reason,omitempty"`
+	Fixture *string `json:"fixture,omitempty"`
+}
 
 // KnowledgeSourceWorkerObservation is a model used by Loom operations.
 type KnowledgeSourceWorkerObservation struct {
@@ -12434,9 +12453,10 @@ type KnowledgeSourceWorkerQualification struct {
 
 // KnowledgeSourceWorkerQualify is a model used by Loom operations.
 type KnowledgeSourceWorkerQualify struct {
-	Stage  *string                               `json:"stage,omitempty"`
-	Reason string                                `json:"reason"`
-	Canary Optional[KnowledgeSourceWorkerCanary] `json:"canary,omitempty"`
+	Stage    *string                               `json:"stage,omitempty"`
+	Reason   string                                `json:"reason"`
+	Canary   Optional[KnowledgeSourceWorkerCanary] `json:"canary,omitempty"`
+	Revision *bool                                 `json:"revision,omitempty"`
 }
 
 // KnowledgeSourceWorkerRateLimitAnswer is a model used by Loom operations.
@@ -13049,6 +13069,14 @@ type LineageSupporter struct {
 	UserID    string `json:"user_id"`
 	SessionID string `json:"session_id"`
 	MemoryKey string `json:"memory_key"`
+}
+
+// LinkPatternView is a model used by Loom operations.
+type LinkPatternView struct {
+	Pattern  string           `json:"pattern"`
+	Proven   bool             `json:"proven"`
+	ProvenAt Optional[string] `json:"proven_at,omitempty"`
+	Reason   *string          `json:"reason,omitempty"`
 }
 
 // LinkWarningOut is a model used by Loom operations.
@@ -21384,6 +21412,17 @@ type ReviewEntry struct {
 	Reason      *string          `json:"reason,omitempty"`
 	Note        *string          `json:"note,omitempty"`
 	Withdraws   *string          `json:"withdraws,omitempty"`
+}
+
+// RevisionView is a model used by Loom operations.
+type RevisionView struct {
+	SpecDigest    string                      `json:"spec_digest"`
+	RequestedAt   string                      `json:"requested_at"`
+	Words         *map[string]WordView        `json:"words,omitempty"`
+	LinkPattern   Optional[LinkPatternView]   `json:"link_pattern,omitempty"`
+	Qualification Optional[QualificationView] `json:"qualification,omitempty"`
+	Approvable    *bool                       `json:"approvable,omitempty"`
+	Refusal       *string                     `json:"refusal,omitempty"`
 }
 
 // RuleInput is a model used by Loom operations.

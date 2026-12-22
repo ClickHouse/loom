@@ -1746,7 +1746,7 @@ rollout, and a rollback has nothing to undo.
 
 An older build files the receipt of an op run whole under private work under `-` for
 each of the agent, user and session that the request named to the transport alone
-(rule 614). While both builds serve, such a receipt names its reader or not by the
+(rule 615). While both builds serve, such a receipt names its reader or not by the
 replica that answered it. Both builds erase the rows by namespace and by reader, and a
 rollback has nothing to undo.
 

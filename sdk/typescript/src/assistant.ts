@@ -80,13 +80,18 @@ export interface AssistantCitation {
  *  not know, or none from an older server, reads as `unchecked`. */
 export type AssistantSupport = "supported" | "unsupported" | "unchecked" | "none";
 
-/** One tool call the answer made, as its ledger row shows it: the op, a line saying what it
- *  did (such as "Couldn't search memories" when the call failed or was refused), and whether
- *  it succeeded. */
+/** One step of the answer. */
 export interface AssistantStep {
+  /** The op it called; "" for a step the server took itself, such as starting the text. */
   op: string;
-  text: string;
   ok: boolean;
+  /** Who started it: `host_context`, `model_tool` or `host`. */
+  origin: string;
+  durationMs: number;
+  /** Such as `searching`, `reading` or `answering`. */
+  phase: string;
+  /** One line of at most 80 characters, such as "Searching Issues, Wiki" or "A read failed". */
+  label: string;
 }
 
 /** The tokens of an answer's model turns, summed: input read uncached, output, input read
@@ -132,10 +137,12 @@ export interface AssistantAnswer {
   completionTokens: number;
   /** Op and LOOM_* names the answer wrote that the server neither serves nor documents. */
   unknownNames: string[];
-  /** What it read, oldest first: sent on a streamed answer by a server that has them; [] too
-   *  when the server could not read the run (a run that made no call has none either). */
+  /** What it did, oldest first, each with its label: every step, the server's own (`origin`
+   *  `host`) included, so a streamed answer that made no call still has its answering step.
+   *  [] only from an older server, whose steps carry no label. Keep those with
+   *  `origin !== "host"` for the calls alone. */
   steps: AssistantStep[];
-  /** The run held more ledger rows than one read takes (200), so `steps` is a part of it. */
+  /** `steps` lists only the run's first steps. */
   stepsCut: boolean;
   /** What its searches covered, one entry per distinct set of filters, such as "all sources"
    *  or "team-wiki (kind wiki; created since 2026-01-01)"; [] from an older server. */
@@ -445,11 +452,20 @@ function fold(event: Record<string, unknown>, answer: AssistantAnswer): string {
     answer.citations = (Array.isArray(event.citations) ? event.citations : []).filter(isObject).map(citationOf);
     answer.support = supportOf(event.support);
     answer.unknownNames = (Array.isArray(event.unknown_names) ? event.unknown_names : []).map(String);
-    answer.steps = (Array.isArray(event.steps) ? event.steps : []).filter(isObject).map((s) => ({
-      op: String(s.op ?? ""),
-      text: String(s.text ?? ""),
-      ok: s.ok === true,
-    }));
+    answer.steps = (Array.isArray(event.steps) ? event.steps : []).filter(isObject).flatMap((s) =>
+      typeof s.label === "string"
+        ? [
+            {
+              op: String(s.op ?? ""),
+              ok: s.ok === true,
+              origin: String(s.origin ?? ""),
+              durationMs: count(s.duration_ms),
+              phase: String(s.phase ?? ""),
+              label: s.label,
+            },
+          ]
+        : [],
+    );
     answer.stepsCut = event.steps_cut === true;
     answer.searched = (Array.isArray(event.searched) ? event.searched : []).filter(
       (s): s is string => typeof s === "string",

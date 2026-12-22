@@ -307,7 +307,38 @@ mirrored answer, whose work is private
 
 ### Steps
 
-Host context and model-selected tools have separate `origin` values in progress events.
+A streamed answer says what it is doing as steps: one per tool call, in call order, and
+one the host takes itself when the text starts. Each step carries `op` (`""` for a host
+step), `ok`, `origin` (`host_context` for a read the host planned, `model_tool` for a call
+the model chose, `host` for the host's own step), `duration_ms`, `phase` and `label`
+(`server/assistant/domain/steps.py`). `loom.step` sends every step so far just before each
+`loom.context` and `loom.tool` event, listing that call's step, and once more just before
+the first text chunk that is not blank, with the `answering` step ("Writing the answer")
+last: a model turn that goes on to call tools may stream blank text first. `loom.citations`
+carries the same list as the last `loom.step`. A whole answer carries no steps.
+
+The phase is `searching`, `reading`, `counting`, `querying`, `charting`, `answering` or
+`wrapping_up`, and each op of the assistant's toolset has one, with fixed words for its
+label. The label is one line of at most 80 characters, built only from:
+
+- the `sources` a document search ran with ("Searching Issues, Wiki"): catalogue source
+  names, since the search refuses any name that is not an active source the answer's token
+  reads. A page of a search's hits resolves no source, so it names none;
+- the title of the document a read returned ("Reading Release checklist"), with control
+  and format characters dropped and whitespace collapsed, never otherwise rewritten;
+- the op's fixed words ("Searching memories") for any other call, and the phase's for a
+  failed one ("A read failed"), such as a call the tool refused and answered with what to
+  do instead (a reply past its budget, an expired page).
+
+Names past the line end with " and N more", and a first name too long to fit alone is cut
+with "…". A label never holds the question, the model's text, a call's other arguments
+(`query`, `tags`, `uri_prefix`) or a result's body. The server makes labels per request,
+and neither logs nor stores them; Ask AI keeps them in the browser's conversation history,
+with the answer and its citations. Ask AI shows the latest label as its working line, and
+the labels of the answer's calls under **What it read**. `loom.assistant.first_step_ms`
+times a streamed answer's first step from its opening
+([telemetry](../features/observability/telemetry.md)).
+
 Each tool has a run id and an existing request-ledger row. Model progress records the
 logical turn, physical attempts, duration and usage status. Generations use existing
 trace spans and customer attribution. Streaming text is provisional until `[DONE]`.
@@ -1130,6 +1161,12 @@ read them as empty and null; a ledger row such a build writes lacks the answer's
 ([rule 609](rolling-upgrades.md)). Ask AI then lists no abstention lines, and a document
 citation without the display fields reads as its address, linked to the Library, with no
 month and year.
+
+A step carries `phase` and `label` where a build before them sent `text`. A dashboard or
+SDK reading such a build's steps finds no label and shows no step, so Ask AI's working
+line stays "Answering…"; a dashboard or SDK from before labels reading a newer build's
+steps finds no `text` and shows none. The answer itself is unaffected, and the server
+stores no label.
 
 Prompt caching changes no stored or wire shape. A replica of the build before it sends
 its own prefix, with the caller context line in the system block, a roster planned from

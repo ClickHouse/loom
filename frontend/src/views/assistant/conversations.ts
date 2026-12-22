@@ -194,12 +194,16 @@ function keptCompletion(raw: unknown): Completion | undefined {
   return undefined;
 }
 
-/** A stored turn as it is, its completion only when it reads as one. */
+/** A stored turn as it is, its completion only when it reads as one, and of its steps only
+ *  those with a label: an older build stored steps with none. */
 function keptTurn(t: Turn): Turn {
-  if (t.completion === undefined) return t;
-  const { completion, ...rest } = t;
+  const { completion, steps, ...rest } = t;
   const kept = keptCompletion(completion);
-  return kept ? { ...rest, completion: kept } : rest;
+  return {
+    ...rest,
+    ...(Array.isArray(steps) ? { steps: steps.filter((s) => isRecord(s) && typeof s.label === "string") } : {}),
+    ...(kept ? { completion: kept } : {}),
+  };
 }
 
 /** The stored conversation `id`, when it is `owner`'s. */

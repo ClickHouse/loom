@@ -1736,7 +1736,13 @@ Add a repository's branch as a new read-only index.
 | `exclude` | `list[str]` | *(computed)* | Globs never indexed for this repository (`vendor/`, `*.generated.go`); [] keeps the deployment's default exclude list. |
 | `exclude_generated` | `bool` | `True` | Refuse generated content (Go's `// Code generated … DO NOT EDIT.` header, the `@generated` marker, the repository's `.gitattributes` linguist rules) — on unless the maintainer says otherwise |
 | `scip_producer` | `Literal['', 'go', 'typescript', 'clang', 'python', 'jvm']` | `''` | The compiler tier's producer; "" infers it from the tree's manifests (go.mod → go, tsconfig / package.json → typescript, a root CMakeLists.txt → clang, pyproject → python, a root pom.xml, Gradle build or settings file, or build.sbt → jvm) |
-| `branches` | `list[str]` | *(computed)* | More branches chosen at add time, each its own index sharing the mirror and inheriting rule, token, git proxy identity and paths; per-branch refusals come back in `skipped`, never undoing the ones registered. |
+| `embed_exclude` | `list[str]` | *(computed)* | Globs indexed but never described or embedded (`tests/`); blank entries are dropped. |
+| `include_contrib` | `bool` | `False` | Index `contrib/` paths, which the built-in rules leave out. |
+| `include_contrib_paths` | `list[str]` | *(computed)* | `contrib/` prefixes indexed while `include_contrib` is off (`contrib/weave`). |
+| `ignore_file` | `str \| None` | `None` | The repository's own ignore file, whose patterns are never indexed; '' honours none. |
+| `branches` | `list[str]` | *(computed)* | More branches chosen at add time, each its own index sharing the mirror and inheriting rule, token, git proxy identity, paths and indexing fields; per-branch refusals come back in `skipped`, never undoing the ones registered. |
+| `indexer` | `Literal['local', 'external']` | `'local'` | Who builds the index: `local` (this deployment clones and indexes the repository) or `external` (another Loom instance indexes it and ships the index here with code.paths_ingest). |
+| `index_namespace` | `str` | `''` | With `indexer: external`, the namespace of the indexer's own entry, which a shipment must match; blank gives the namespace a local add would get. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

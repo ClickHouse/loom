@@ -50,7 +50,18 @@ whether the put was stored (`canary_put`); the server reads it and retires it.
 
 Every last commit to a server that lists `contract_declared` carries the contract the
 bound spec declares (`conformance.contract`) as `contract`, so a commit an older server
-dropped is repaired by the next one. An older server is never sent it.
+dropped is repaired by the next one. An older server is never sent it. Likewise every
+last commit to a server that lists `link_patterns` carries the link pattern the spec
+declares as `link_pattern`, and one that carries a report the harness's check of that
+pattern as `link_pattern_check`.
+
+A claim whose `qualify` names `revision` binds a revision of the source's spec the
+worker holds beside the assigned one, for a namespace admin to approve once it
+qualifies. Such a turn qualifies the revision, puts the access probe its `qualify`
+names, lists nothing and puts nothing else; its last commit carries the report, the
+revision's contract as `revision_contract` and its link pattern, and keeps the cursor
+and the counts. A revision with no `conformance` block claims no word, and its report
+says so.
 
 A reader with a field profile (`sync_types.Profiled`) reads each record through it. A
 document it built through another profile, or none, is not uploaded, and neither is one
@@ -124,6 +135,8 @@ CONTRACT_V2 = "contract_v2"
 PUT_DATES = "put_dates"
 # The word that says the server stores the contract a last commit declares.
 CONTRACT_DECLARED = "contract_declared"
+# The word that says the server stores a last commit's link pattern and its check.
+LINK_PATTERNS = "link_patterns"
 # The access probe's three fields, as `qualify.canary` names them.
 _CANARY_FIELDS = ("document_id", "member", "group")
 
@@ -550,9 +563,15 @@ class _Turn:
         self._dates = PUT_DATES in features
         # Only a server that advertises the contract stores a report: an older one is
         # never sent one.
-        self._qualify = isinstance(source.get("qualify"), dict) and CONTRACT_V2 in features
-        # The report the turn's last commit carries.
+        qualify = source.get("qualify")
+        self._qualify = isinstance(qualify, dict) and CONTRACT_V2 in features
+        # Whether the turn binds a revision of the spec, which it qualifies and never lists.
+        self._revision_turn = isinstance(qualify, dict) and qualify.get("revision") is True
+        # The report the turn's last commit carries, and the check of the spec's link
+        # pattern, sent only to a server that stores it.
         self._qualification: dict[str, Any] | None = None
+        self._links = LINK_PATTERNS in features
+        self._link_check: dict[str, str] | None = None
         # Whether the server stores a declared contract, and the one the last commit sends.
         self._declares = CONTRACT_DECLARED in features
         self._contract: dict[str, Any] | None = None
@@ -618,7 +637,8 @@ class _Turn:
                 self._contract = self._backend.declared_contract(self._binding)
             if self._qualify:
                 await self._qualify_spec()
-            listing = await self._sync(reader)
+            if not self._revision_turn:
+                listing = await self._sync(reader)
         except ClaimLost:
             return self._report("lost")
         except OpsUnavailable:
@@ -657,6 +677,12 @@ class _Turn:
         try:
             subject = self._backend.qualification_plan(self._binding)
             if subject is None:
+                if self._revision_turn:
+                    # The revision binds, and claims no word: an admin approves it on that.
+                    report = harness.unclaimed(
+                        self._binding.profile_digest, stage="live", now=_utc_now
+                    )
+                    self._qualification = report.wire()
                 return
             deadline = min(self._deadline, self._now() + harness.QUALIFY_BUDGET_S)
             result = await harness.qualify(
@@ -668,6 +694,8 @@ class _Turn:
                 return
             result = harness.failed(subject, "harness_error", stage="live", now=_utc_now)
         self._qualification = result.wire()
+        if self._links:
+            self._link_check = result.link_pattern_check()
         if self._canary is not None and _proves_permissions(self._qualification):
             if not isinstance(live.ended, ClaimLost):  # no last commit follows a lost claim
                 try:
@@ -810,7 +838,8 @@ class _Turn:
                 for document_id, kind in observations or []
             ],
         }
-        if done and self._reports is not None:
+        # A revision's reader is not the source's: nothing it reports of itself is sent.
+        if done and self._reports is not None and not self._revision_turn:
             arguments["reader_options"] = self._reports.options()
             arguments["reader_stats"] = self._reports.counters()
         if done and self._absence_cut:
@@ -819,11 +848,16 @@ class _Turn:
             arguments["absence_checked"] = True
         if done and self._qualification is not None:
             arguments["qualification"] = self._qualification
+            if self._link_check is not None:
+                arguments["link_pattern_check"] = self._link_check
         if done and self._canary is not None:
             arguments["canary_put"] = self._canary_put
         if done and self._contract is not None:
-            arguments["contract"] = self._contract
-        if self._fields_digest is not None:
+            # A revision's contract is the source's only once an admin approves it.
+            arguments["revision_contract" if self._revision_turn else "contract"] = self._contract
+        if done and self._links:
+            arguments["link_pattern"] = self._backend.link_pattern(self._binding)
+        if self._fields_digest is not None and not self._revision_turn:
             arguments["fields_digest"] = self._fields_digest
         # The last commit releases the share: it asks for none.
         answer = await self._exchange(self._loom.commit, arguments, renewal=not done, answers=True)

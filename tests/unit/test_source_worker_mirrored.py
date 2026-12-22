@@ -109,6 +109,7 @@ def test_the_claim_names_the_access_its_bound_and_a_full_listing(
         "contract_v2",
         "put_dates",
         "contract_declared",
+        "link_patterns",
         "access_lists",
     ]
 
@@ -247,6 +248,7 @@ def test_a_lists_class_is_stored_once_every_process_reads_it(
         "contract_v2",
         "put_dates",
         "contract_declared",
+        "link_patterns",
         "access_lists",
         "discoverability",
     ]

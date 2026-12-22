@@ -729,7 +729,6 @@ def test_every_function_that_decides_the_callers_role_on_a_namespace_notes_it(
     its reason: a stored answer its verdict decided would be served with no check. Fails
     also when `CachedGate.admits_without_reach` keeps a check for a platform admin: it
     asks for a token lowered to writer, which no request carries."""
-    kept = {("o", "n"): ("WRITER", int(Role.WRITER))}
 
     async def _no_grants(*_a: Any, **_k: Any) -> Any:
         return SimpleNamespace(rank=lambda _namespace: 0)
@@ -737,19 +736,32 @@ def test_every_function_that_decides_the_callers_role_on_a_namespace_notes_it(
     async def _nobody(*_a: Any, **_k: Any) -> None:
         return None
 
+    async def _reads_n() -> bool:
+        return await authz.readable_among("o", ["n"], unverified="test") == ["n"]
+
     monkeypatch.setattr("server.core.grant_cache.grant_map", _no_grants)
     monkeypatch.setattr("server.auth.service_accounts.inheriting_creator", _nobody)
     monkeypatch.setattr("server.auth.tenancy.acted_for_and_held", _nobody)
+    # each check, with the role its true verdict on `n` keeps
     notes = {
-        "check_authorized": lambda: authz.check_authorized(_caller(), Role.WRITER, "o", "n"),
-        "row_in_scope": lambda: authz.row_in_scope("o", "n", Role.WRITER),
-        "row_reach": lambda: authz.row_reach("o", "n", Role.WRITER),
-        "CachedGate": lambda: authz.CachedGate(_caller(), "o").admits("n", Role.WRITER),
+        "check_authorized": (
+            lambda: authz.check_authorized(_caller(), Role.WRITER, "o", "n"),
+            Role.WRITER,
+        ),
+        "row_in_scope": (lambda: authz.row_in_scope("o", "n", Role.WRITER), Role.WRITER),
+        "row_reach": (lambda: authz.row_reach("o", "n", Role.WRITER), Role.WRITER),
+        "CachedGate": (
+            lambda: authz.CachedGate(_caller(), "o").admits("n", Role.WRITER),
+            Role.WRITER,
+        ),
+        # asks `row_reach` at viewer for each namespace it is given
+        "readable_among": (_reads_n, Role.VIEWER),
     }
     assert set(notes) | set(_NOTES_NOTHING) == set(authz.__all__)
-    for name, check in notes.items():
-        assert _held(monkeypatch, check) == kept, name
+    for name, (check, role) in notes.items():
+        assert _held(monkeypatch, check) == {("o", "n"): (role.name, int(role))}, name
     lowered = authz.CachedGate(_caller(), "o").admits_without_reach
+    kept = {("o", "n"): (Role.WRITER.name, int(Role.WRITER))}
     assert _held(monkeypatch, lambda: lowered("n", Role.WRITER)) == kept
     platform = dataclasses.replace(_caller(), roles=(Role.PLATFORM_ADMIN,))
     monkeypatch.setattr(auth_context, "current_auth", lambda: platform)
