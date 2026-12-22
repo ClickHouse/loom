@@ -75,7 +75,7 @@ log = logging.getLogger(__name__)
 AUDIENCE_MIGRATION: Final = 347
 AUDIENCE_HEADER: Final = "X-Loom-Audience"
 # The longest address a person audience names.
-_ADDRESS_MAX_CHARS: Final = 254
+_ADDRESS_MAX_CHARS: Final = 254  # not a setting: an input bound, a mail address's longest
 _ADDRESS: Final = re.compile(r"[^\s@:,]+@[^\s@:,]+")
 
 AudienceKind = Literal["self", "user", "group", "everyone", "public"]

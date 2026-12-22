@@ -56,6 +56,9 @@ BASELINE = {
     "server/boot.py": 1,
     "server/clients/_http_errors.py": 1,
     "server/clients/github.py": 1,
+    # _mint's failure names the token endpoint's HTTP status, an integer: none of the
+    # answer's text.
+    "server/clients/linear.py": 1,
     "server/code/app/blame.py": 1,
     # normalize_path's ValueError: Loom-written, it quotes none of the path it refuses.
     "server/code/app/draft_doc.py": 1,
@@ -128,6 +131,9 @@ BASELINE = {
     "server/insights/app/ops.py": 1,
     "server/insights/app/provider_validation.py": 3,
     "server/insights/store/deploy_delta.py": 1,
+    # token_for's cleanup compares a failed refresh's text with GRANT_REFUSED, a string
+    # check: the text goes nowhere.
+    "server/knowledge/app/connected_accounts.py": 1,
     # A contract refusal's message (`contract_choice.ChoiceRefused`): Loom-written, quoting
     # the caller's own choice and what the source's contract allows.
     "server/knowledge/app/contract_admin.py": 1,

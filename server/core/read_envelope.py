@@ -513,7 +513,7 @@ class Coverage(BaseModel):
 
 
 # An input bound, not policy: `user:` and an address of 254 characters, with room.
-AUDIENCE_MAX_CHARS: Final = 320
+AUDIENCE_MAX_CHARS: Final = 320  # not a setting: the wire bound of a read's `audience`
 
 
 class AudienceInput(BaseModel):
