@@ -16,9 +16,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
-from typing import Final, Literal
+from typing import Annotated, Final, Literal
 
 from pydantic import BaseModel, Field
+
+from server.core.content_tag import CONTENT
 
 # present: the item reads as it is now; gone: deleted or archived upstream; moved: out of
 # the source's scope; no_access: the caller may not read it now; unknown: the upstream did
@@ -45,20 +47,27 @@ class Fresh(BaseModel):
     changed: bool
     state: FreshState
     # The upstream's revision stamp of the item, as its sync stores it.
-    revision: str | None = Field(default=None, max_length=REVISION_MAX)
+    revision: Annotated[str | None, CONTENT] = Field(default=None, max_length=REVISION_MAX)
     source_modified_at: datetime | None = None
     # open, closed, archived or deleted, where the kind says.
     status: str | None = Field(default=None, max_length=STATUS_MAX)
     title: str | None = Field(default=None, max_length=TITLE_MAX)
-    permalink: str | None = Field(default=None, max_length=PERMALINK_MAX)
-    # The live text over the range the caller read, for a present item that changed.
-    text: str | None = None
+    permalink: Annotated[str | None, CONTENT] = Field(default=None, max_length=PERMALINK_MAX)
 
 
 class FreshUnavailable(BaseModel):
     reason: FreshUnavailableReason
     # Seconds until the source's budget lets the next call out, when rate limited.
     retry_after_s: float | None = None
+
+
+def outcome(state: str, changed: bool) -> str:
+    """The label a served fresh read is counted by, in the request ledger and in
+    `loom.fetch.fresh_total`: `changed` or `unchanged` while the item is present upstream,
+    else its state. A read that was not made counts by its `FreshUnavailableReason`."""
+    if state != "present":
+        return state
+    return "changed" if changed else "unchanged"
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,8 +86,6 @@ class FreshItem:
     stored_sha256: str
     # The copy sits in its namespace's mirror, each item under its own access list.
     mirrored: bool
-    # The characters [start, end) of the copy the caller read; None reads no text.
-    range: tuple[int, int] | None
     source_uri: str = ""
     # The copy's own namespace: the mirror for a mirrored copy.
     copy_namespace: str = ""

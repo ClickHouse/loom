@@ -165,7 +165,9 @@ in ClickHouse as before.
    rows): N reads the old and the new format, and only N+1 writes the new one. Exception:
    a cursor for a request N-1 answers for `namespace` alone (a `knowledge.list` naming
    `namespaces`) is new in N, and each build refuses the one the other wrote (rule 12); so
-   is the folder cursor of a `knowledge.list` with `delimiter`, a list N-1 answers by time.
+   is the folder cursor of a `knowledge.list` with `delimiter`, a list N-1 answers by time,
+   and the cursor of a `knowledge.source.list_org` page that sends `states` or `kinds`,
+   which N binds to the filters and N-1 refuses, since it binds without them (rule 12).
    The `code_ingest` resume cursor names each cut as `org/namespace` in N; the other
    build finds no entry of that name and serves its entries in configured order for
    that pass. The `knowledge_source_retire` resume cursor carries the copy age scan's
@@ -381,6 +383,12 @@ in ClickHouse as before.
     and an answer without `doc_sets` raises `NotAppliedError` in the SDKs. An N replica
     whose probe has not yet found the form a set takes answers a call with `doc_sets`
     `OVERLOADED` with a retry. A set lives for its one statement, so nothing is stored.
+    `knowledge.source.list_org`'s `states` and `kinds` do not hold on an N-1 replica, which
+    answers the sources of every state and kind, with an unfiltered `next`, and names both
+    in `ignored_args`: `APPLIED_FIELDS` names them, so the SDKs raise `NotAppliedError`,
+    and Health → Sources says the server does not filter by state yet. N-1 refuses the
+    cursor of a filtered page N wrote, so a client paging a filtered list across replicas
+    starts again; N reads N-1's, which binds no filter. Nothing is stored.
     The Python, TypeScript, Ruby, Rust and Go SDKs check every 2xx answer against the
     fields `server/operations/applied_fields.py` names for the op: a field the request
     sent that the answer names in `ignored_args`, or answers without its proof field,
@@ -14596,7 +14604,99 @@ in ClickHouse as before.
      between them, and a leader-mode pass beside a pod never turns a source while the pod
      does. The mixed-version gate does not check this rule.
 
-649. **An erasure's audit rows around its ledger rows** (migration
+649. **`code.repo.add` takes a path under a listed directory from the one user of a
+     single-user server** (no migration, no stored form, no wire field): N reads
+     `LOOM_CODE_LOCAL_ROOTS`, empty by default, and while it lists a directory
+     `code.repo.add` and `code.repo.remote_branches` take a path on the server from
+     the one user of a single-user server that only this machine reaches
+     ([which paths](../features/code-index/repositories.md#a-checkout-on-a-single-user-server)).
+     The add writes a `loom.code_repos` row whose `repo` is `local/<10 hex>/<name>`
+     and whose `git_remote` is the path as written, which N admits only where no part
+     of it below the listed directory is a link. N-1 does not read the setting and
+     answers `BAD_REPO` for a path from every caller, so while both serve, the answer
+     depends on the replica that serves the call. The row is one N-1 reads as a
+     registry entry with a local remote (rule 584): a process of N-1 clones and
+     fetches it with the path itself mounted and not the listed directory, on a host
+     without the sandbox as a plain process unless `LOOM_CODE_SANDBOX_REQUIRED` is
+     set, and goes on reading it after sign-in is turned on, the server is opened to
+     another machine or the directory is taken off the list, where every process of N
+     stops (`local_paths.path_entry_skip`). N-1 also writes the path, and git's words
+     for a failed clone or fetch, where N writes the entry's name and git's exit
+     code: the `repo_remote` state, the detail of the `cloning` stage and the `fetch`
+     tier's health record. So list a directory only once every process that reads the
+     registry runs N, a `loom code` command included, and before a rollback below N
+     remove the entries added by path (`code.repo.remove`), then unset the setting. N
+     keeps the name form for entries added by path. N asks that rule of a registry
+     entry with a local remote only where its `repo` has that form, which no row N-1
+     wrote has unless an operator entry is named so and a branch was added to it
+     (rule 584): N reads such a branch only where the rule holds, and adds no branch
+     to an operator entry over a path that is named so (`REMOTE_REFUSED`, with the
+     advice to rename it), which N-1 does. N refuses, in `code.repo.add`,
+     `code.repo.remote_branches` and the check `code.repo.add_branch` makes of an
+     operator entry's remote, a network remote that reads as such a name
+     (`https://local/<10 hex>/<name>`, `git@local:<10 hex>/<name>`), which N-1 takes;
+     a row N-1 wrote for one is fetched by N from its stored remote, as N-1 fetches
+     it, and N adds no branch to it. With a directory listed that a repository job
+     mounts, a job of N that reads the local remote of any entry under it mounts the
+     listed directory and not the path, so an operator entry whose remote is a link
+     under a listed directory to a repository outside it is read by N-1 and not by N.
+     Under a listed directory no job mounts (the server's home or a directory above
+     it, a system path, one inside Loom's data, one that is not there, one the server
+     cannot resolve or look at, one under which a place a job hides is a link or
+     passes through one), in a place a job hides under the listed directory it mounts
+     (the directory's `var`, the `var` of the server's working directory or install
+     root, Loom's mirrors and checkouts) and with none listed N mounts what N-1
+     mounts, the path itself, for an operator entry, and N does not read an entry
+     added by path: a job of N for such an entry does not start where it would mount
+     the path itself. N sets `GIT_NO_LAZY_FETCH=1` on every read of a local remote,
+     an operator entry's included, and N-1 does not. No fleet gate: a path is
+     admitted only on a server one machine reaches.
+     `tests/unit/test_code_local_paths.py`,
+     `tests/unit/test_code_repo_self_service.py`,
+     `tests/unit/test_code_remote_spec.py` and `tests/unit/test_repo_job_sandbox.py`
+     check N's side, and `tests/unit/test_repo_job_sandbox_hostile.py` the reads
+     inside the sandbox; the mixed-version gate does not check this rule.
+
+650. **Several documents in one `knowledge.get`** (no migration; wire change). N's
+     `knowledge.get` takes `items`, the documents to read in one call, and no longer
+     needs `source_uri` when `items` is sent. N-1 needs `source_uri`, so it refuses a
+     call with `items` alone with 422 `VALIDATION_FAILED`, never a partial answer; a
+     caller that meets the refusal reads each document with its own call. Nothing is
+     stored: N reads each item as a read of one document does, and the read receipts it
+     writes are those N-1 writes for the same documents. `knowledge_fetch_max_items`
+     starts at 20 and bounds only N's calls. `tests/unit/test_knowledge_get_items.py`
+     checks N's side, and the mixed-version gate checks that this build serves two items
+     and the base build refuses them (`fetch_items_across`).
+
+651. **The `context` toolset** (no migration; no stored shape). `?toolset=context`, and
+     `core+context` and `coding+context`, are toolsets N knows and N-1 does not. N-1
+     answers such a request as any unknown toolset, with the deployment's default
+     listing, so a client on `?toolset=context` that N-1 serves lists write tools, its
+     `loom_op` routes writes and a tool called by name is served by the token's role. N
+     refuses all three on `context`. The read-only routing holds once every replica runs
+     N: an operator who relies on it finishes the upgrade before handing out `context`
+     connections. A `LOOM_MCP_TOOLSET=context` default is set after the upgrade too,
+     since N-1 reads it as unknown and lists `core`. Nothing is written, so a rollback
+     leaves nothing behind. `tests/unit/test_mcp_context_toolset.py` checks N's side;
+     the mixed-version gate does not check this rule.
+
+652. **A document read from its source now** (no migration; wire change). N's
+     `knowledge.get` takes `fresh`, and each document it serves then answers `fresh` or
+     `fresh_unavailable` beside its stored copy. N-1 serves the copy alone and names
+     `fresh` in `ignored_args`, and the Python and TypeScript SDKs raise their
+     not-applied error on such an answer (`fresh` is in `APPLIED_FIELDS`), as
+     `loom docs cat --fresh` does. The `cut.next` of a read of several documents carries
+     `fresh` for the deferred ones, so a continuation an N-1 replica answers serves them
+     without it and names it the same way; a page's `cut.next` carries no `fresh`, as
+     only the first page reads the source. Nothing is stored: a source read writes the
+     broker's `live.leg` audit row, which N-1 already reads, and no new row shape.
+     `knowledge_fetch_fresh_max_items` starts at 10 and bounds only N's calls.
+     `tests/unit/test_knowledge_get_fresh.py` checks N's side, and the mixed-version
+     gate checks that this build answers `no_binding` for a document an agent added and
+     that a base build names the field, over HTTP and the MCP fetch tool
+     (`fetch_fresh_across`).
+
+653. **An erasure's audit rows around its ledger rows** (migration
      `344_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
      N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
@@ -14670,7 +14770,7 @@ in ClickHouse as before.
      `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
      check N's side, and the mixed-version gate does not check this rule.
 
-650. **A delete's audit row names the tombstone it wrote** (no migration, no stored form,
+654. **A delete's audit row names the tombstone it wrote** (no migration, no stored form,
      no statement): N's `memory.delete` answer adds `removed_agent` and
      `removed_session_id`, the identity of the row it tombstoned, and its audit row adds
      them with `tombstoned` and `version`, the tombstone's version as decimal text. N's
@@ -14714,6 +14814,14 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - this build answers `search.query` with a `catalog` section and a base build without
   the section answers it without one, and each answers the `catalog://` address of a
   card the namespace does not hold as `found: false` (`catalog_section_across`, rule 612);
+- this build answers a `knowledge.get` whose `items` name two documents with both, in
+  the order named, and a base build without `items` refuses it with 422 because it
+  needs `source_uri` (`fetch_items_across`, rule 650; a base build with `items` answers
+  as this build does);
+- this build answers a `knowledge.get` with `fresh` of a document an agent added with
+  its text and `fresh_unavailable: no_binding`, over HTTP and the MCP fetch tool, and a
+  base build without `fresh` serves the text and names the field in `ignored_args` on
+  both (`fetch_fresh_across`, rule 652);
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is not
   live are stored by neither on a build that knows `expected_revision`, which answers
   `conflict`; a base build that does not names the field in `ignored_args` on the upsert

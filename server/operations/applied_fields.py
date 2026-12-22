@@ -147,6 +147,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "deletion_lag_action": "contract",
         "reads_as": "reads_as",
     },
+    # A server a release behind answers the sources of every state and kind, with an
+    # unfiltered `next`, and names `states` and `kinds` in `ignored_args`.
+    "knowledge.source.list_org": {"kinds": "", "states": ""},
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
     # `replaces_linked`. `change_note`, `decisions` and `expected_draft_sha256` change no
@@ -172,13 +175,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # release behind serves the whole text for `chars`, and a read at a past time whole,
     # from the start, whatever position its continuation names: `reply_unit`, which only
     # such a continuation sends, is what it names in `ignored_args`. One before
-    # `machine_authored` serves the text bots and agents wrote, as `include` does.
+    # `machine_authored` serves the text bots and agents wrote, as `include` does, and one
+    # before `fresh` the stored copy alone (a missing document answers no fresh field
+    # either way). A server that reads several documents answers them in `items`.
     "knowledge.get": {
         "chars": "",
         "draft": "",
         "draft_id": "",
+        "fresh": "",
         "include_hidden": "",
         "include_turns": "",
+        "items": "items",
         "lines": "",
         "machine_authored": "",
         "reply_unit": "",

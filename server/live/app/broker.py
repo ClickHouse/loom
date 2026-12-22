@@ -1286,6 +1286,41 @@ async def leg_states(org: str, namespaces: Sequence[str] | None) -> list[LiveLeg
     ]
 
 
+@dataclass(frozen=True, slots=True)
+class LegSignals:
+    """A registration's live legs in one namespace over a window: what mode advice reads."""
+
+    calls: int
+    p95_share: float  # the p95 of a leg's time over the default deadline; 1 when cut off at it
+    rate_limited_share: float
+    identity_skips: int  # legs skipped for want of the caller's identity upstream
+    repeat_share: float  # legs that repeat a call within the registration's permission lag
+
+
+async def leg_signals(
+    org: str, namespace: str, *, days: int, lags: Mapping[str, int]
+) -> dict[str, LegSignals]:
+    """{source id: its legs' figures} of the registrations of `lags` ({source id:
+    permission lag bound in seconds}) in `namespace` over the last `days`, each leg's time
+    judged against the deadline a leg gets when its request names none
+    (`knowledge_live_search_timeout_s`); a registration with no leg is absent. A failed
+    read raises."""
+    deadline_ms = int(settings.knowledge_live_search_timeout_s * 1000)
+    rows = await audit_reads.leg_signals(
+        org, namespace, days=days, lags=lags, deadline_ms=deadline_ms
+    )
+    return {
+        str(r["source_id"]): LegSignals(
+            calls=int(r["calls"]),
+            p95_share=float(r["p95_share"]),
+            rate_limited_share=float(r["rate_limited_share"]),
+            identity_skips=int(r["identity_skips"]),
+            repeat_share=float(r["repeat_share"]),
+        )
+        for r in rows
+    }
+
+
 def _replica_breaker(states: Sequence[str]) -> Literal["closed", "open", "half_open"]:
     if "open" in states:
         return "open"
