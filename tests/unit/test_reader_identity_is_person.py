@@ -7,6 +7,7 @@ reads are fakes."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -134,3 +135,35 @@ async def test_the_persons_among_addresses_are_read_once_each(directory: _Direct
     assert found == frozenset({PERSON})
     assert sorted(directory.reads) == [PERSON, "svc@example.com"]
     assert await persons_among("acme", []) == frozenset()
+
+
+async def test_a_fresh_read_skips_the_cache_and_raises_when_it_fails(
+    directory: _Directory,
+) -> None:
+    """Fails when the write path's check answers from the cache, or takes an unread
+    address as no person and stores a mapping the directory could not clear."""
+    assert await persons_among("acme", [PERSON]) == frozenset({PERSON})
+    directory.persons.clear()
+    assert await persons_among("acme", [PERSON]) == frozenset({PERSON})  # kept
+    assert await persons_among("acme", [PERSON], fresh=True) == frozenset()
+    directory.down = True
+    with pytest.raises(ConnectionError):
+        await persons_among("acme", ["svc@example.com"], fresh=True)
+
+
+async def test_the_reads_run_at_once_up_to_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a mapping's addresses are looked up one after another, or all at once."""
+    in_flight, peak = 0, 0
+
+    async def resolve(org: str, subject: str, **_: Any) -> ReaderIdentity:
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        await asyncio.sleep(0)
+        in_flight -= 1
+        return ReaderIdentity(subject, frozenset(), frozenset())
+
+    monkeypatch.setattr(reader_identity, "resolve_reader", resolve)
+    addresses = [f"svc{i}@example.com" for i in range(3 * reader_identity._PERSON_READS_AT_ONCE)]
+    assert await persons_among("acme", addresses) == frozenset()
+    assert peak == reader_identity._PERSON_READS_AT_ONCE

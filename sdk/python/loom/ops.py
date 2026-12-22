@@ -8462,6 +8462,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "terms": "contract",
         "deletion_lag_action": "contract",
         "reads_as": "reads_as",
+        "dry_run": "",
         "audience": "audience",
     },
     "knowledge.source.list_org": {"kinds": "", "states": ""},

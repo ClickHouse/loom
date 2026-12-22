@@ -13,6 +13,7 @@ from typing import Any, Final
 from server.auth.reader_identity import persons_among
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
+from server.knowledge.domain.sources import mapped_groups, mapped_users, user_of
 from server.knowledge.store import source_access as access_store
 from server.knowledge.store import sources as sources_store
 
@@ -75,15 +76,8 @@ async def mapped_sources(
     )
 
 
-# How a mapping names a user and a group (`sources.parse_reads_as`).
-_USER, _GROUP = "user:", "group:"
 # The refusal a stored target Loom now knows as a person carries: it admits nothing.
 READS_AS_PERSON: Final = "reads_as_person"
-
-
-def user_of(target: str) -> str:
-    """The email a `user:` target names; '' for a group."""
-    return target.removeprefix(_USER) if target.startswith(_USER) else ""
 
 
 async def items_named(
@@ -97,13 +91,12 @@ async def items_named(
     from server.knowledge.app.mirrors import live_mirrors  # it imports the sources handler
 
     homes = await live_mirrors(org, sorted({ns for ns, _ in targets_of}))
-    named = {t for targets in targets_of.values() for t in targets}
     with private_work():
         counted = await access_store.count_named(
             org,
             sorted((homes[ns], sid) for ns, sid in targets_of if ns in homes),
-            sorted({e for t in named if (e := user_of(t))}),
-            sorted({t.removeprefix(_GROUP) for t in named if t.startswith(_GROUP)}),
+            sorted(mapped_users(targets_of)),
+            sorted(mapped_groups(targets_of)),
         )
     return {
         (ns, sid): {t: counted.get((homes.get(ns, ""), sid), {}).get(t, 0) for t in targets}
@@ -137,9 +130,7 @@ async def preview(
         (s.namespace, s.source_id): {t for label in labels for t in s.reads_as.get(label, ())}
         for s in found.values()
     }
-    persons = await persons_among(
-        org, (e for targets in targets_of.values() for t in targets if (e := user_of(t)))
-    )
+    persons = await persons_among(org, mapped_users(targets_of))
     counts = await items_named(
         org,
         {key: [t for t in named if user_of(t) not in persons] for key, named in targets_of.items()},

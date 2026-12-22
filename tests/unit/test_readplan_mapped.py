@@ -463,8 +463,13 @@ async def test_a_mapped_user_loom_knows_as_a_person_admits_nothing(world):
     world.mappings[SID] = {"support": ["user:ann@example.com"]}
     plan = await app.prepare("acme", ["docs"])
     assert plan.mappings == {} and plan.discovery_keys() == ["anyone"]
-    # The fresh re-read drops the person the same way.
-    assert not await _fresh_admits(world, AccessList(emails=("ann@example.com",)))
+    # The fresh re-read drops the person the same way, and looks up only the mapped users
+    # the list names.
+    world.mappings[SID] = {"support": ["user:ann@example.com", "user:desk@example.com"]}
+    assert not await _fresh_admits(world, AccessList(emails=("ann@example.com", "lee@example.com")))
+    assert world.persons_asked[-1] == ["ann@example.com"]
+    assert not await _fresh_admits(world, AccessList(emails=("lee@example.com",)))
+    assert world.persons_asked[-1] == []
 
 
 def test_the_live_reach_names_the_bot_of_its_own_token_alone(world):

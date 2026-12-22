@@ -2268,14 +2268,14 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     mirrored source's lists name, for a namespace admin, sent with no other change but
     `dry_run` or `preview_sha256`; the answer names each label no active bot of the org
     declares (`labels_without_bot`). A mapping names a service identity, a shared identity
-    or a group, never a person: a `user:` target Loom knows as a person (a verified email
-    or alias of an account) answers 422 VALIDATION_FAILED `reads_as_person`, since a bot
-    reads as a person only through that person's consented delegation. A mapping that adds
-    a target widens who reads the copies: `dry_run` answers, per label and target, the
-    copies whose list names it (`reads_as_preview`) and the `preview_sha256` that confirms
-    it; the change without that hash answers 409 PRECONDITION_FAILED `preview_required`, and
-    with one that no longer matches it `preview_changed`. A change that only removes
-    targets needs none."""
+    or a group, never a person: a `user:` target it adds that Loom knows as a person (a
+    verified email or alias of an account) answers 422 VALIDATION_FAILED `reads_as_person`,
+    since a bot reads as a person only through that person's consented delegation. A
+    mapping that adds a target widens who reads the copies: `dry_run` answers, per label and
+    target, the copies whose list names it (`reads_as_preview`) and the `preview_sha256`
+    that confirms it; the change without that hash answers 409 PRECONDITION_FAILED
+    `preview_required`, and with one that no longer matches it `preview_changed`. A change
+    that only removes targets needs none."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")

@@ -1520,6 +1520,38 @@ def _reads_as_principal(label: str, value: object) -> str:
     return principal
 
 
+def user_of(principal: str) -> str:
+    """The email a mapping's `user:<email>` principal names; '' for a group."""
+    return principal.removeprefix(_USER) if principal.startswith(_USER) else ""
+
+
+def group_of(principal: str) -> str:
+    """The group a mapping's `group:<name>` principal names; '' for a user."""
+    return principal.removeprefix(_GROUP) if principal.startswith(_GROUP) else ""
+
+
+def mapped_users(mapping: Mapping[Any, Iterable[str]]) -> frozenset[str]:
+    """The emails the `user:` principals of `mapping` name, over all its keys."""
+    return frozenset(e for named in mapping.values() for p in named if (e := user_of(p)))
+
+
+def mapped_groups(mapping: Mapping[Any, Iterable[str]]) -> frozenset[str]:
+    """The groups the `group:` principals of `mapping` name, over all its keys."""
+    return frozenset(g for named in mapping.values() for p in named if (g := group_of(p)))
+
+
+def reads_as_added(
+    mapping: Mapping[str, Sequence[str]], held: Mapping[str, Sequence[str]]
+) -> dict[str, tuple[str, ...]]:
+    """The principals `mapping` maps each label to that `held` does not: what storing it
+    widens. {} for a mapping that only keeps or removes principals."""
+    added = {
+        label: tuple(p for p in named if p not in held.get(label, ()))
+        for label, named in mapping.items()
+    }
+    return {label: named for label, named in added.items() if named}
+
+
 def stored_reads_as(options: Mapping[str, Any]) -> dict[str, tuple[str, ...]] | None:
     """The `reads_as` mapping a row's stored options hold (`json_object` of the column),
     {} for none; None when the stored value does not parse, which a reader takes as
@@ -2045,6 +2077,7 @@ __all__ = [
     "fits_id_list",
     "full_request_waits",
     "governed",
+    "group_of",
     "has_home",
     "home",
     "id_list_config",
@@ -2058,6 +2091,8 @@ __all__ = [
     "item_key",
     "items_from_config",
     "json_object",
+    "mapped_groups",
+    "mapped_users",
     "meeting_id_of",
     "max_items",
     "mines",
@@ -2076,6 +2111,7 @@ __all__ = [
     "private_access",
     "private_slack",
     "prompt_not_before",
+    "reads_as_added",
     "reads_issues",
     "repositories_shown",
     "revoked_clock_cleared",
@@ -2102,6 +2138,7 @@ __all__ = [
     "unique_items",
     "unknown_keys",
     "unread_file_note",
+    "user_of",
     "valid_name",
     "wire_kind",
     "with_option",

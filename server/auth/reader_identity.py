@@ -6,11 +6,12 @@ import logging
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
 from server.auth import aliases, pg_sso_links
 from server.auth.jwt import AuthInfo
 from server.core import pg
+from server.core.background import bounded_gather
 from server.core.principals import SERVICE_ACCOUNT
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
@@ -22,6 +23,8 @@ log = logging.getLogger(__name__)
 _PERSONS: TtlCache[tuple[str, str, int], bool] = TtlCache(
     lambda: settings.grant_cache_ttl_seconds, name="auth.person_addresses", maxsize=10_000
 )
+# Directory reads one `persons_among` keeps in flight: each is one to three statements.
+_PERSON_READS_AT_ONCE: Final = 8
 
 
 def reader_subject(auth: AuthInfo | None) -> str:
@@ -226,12 +229,9 @@ async def is_person(org: str, address: str) -> bool:
     hit = _PERSONS.get(key)
     if hit is not None:
         return hit
-    from server.core.ch import decision_reads
-
     started = time.monotonic()
     try:
-        with decision_reads():
-            found = names_person(await resolve_reader(org, address))
+        found = await _reads_person(org, address)
     except Exception as e:  # noqa: BLE001 — an unread address must admit nothing
         log.warning("reader identity: an address could not be read: %s", type(e).__name__)
         return True
@@ -239,6 +239,21 @@ async def is_person(org: str, address: str) -> bool:
     return found
 
 
-async def persons_among(org: str, addresses: Iterable[str]) -> frozenset[str]:
-    """Those of `addresses` that name a person of `org` (`is_person`), as given."""
-    return frozenset([a for a in sorted(set(addresses)) if await is_person(org, a)])
+async def _reads_person(org: str, address: str) -> bool:
+    """`names_person` of `address`, read uncached as a decision read; a failed read raises."""
+    from server.core.ch import decision_reads
+
+    with decision_reads():
+        return names_person(await resolve_reader(org, address))
+
+
+async def persons_among(
+    org: str, addresses: Iterable[str], *, fresh: bool = False
+) -> frozenset[str]:
+    """Those of `addresses` that name a person of `org`, read at most
+    `_PERSON_READS_AT_ONCE` at a time: through `is_person`'s cache, or with `fresh`
+    uncached, where a failed read raises, for a write that refuses a person."""
+    asked = sorted(set(addresses))
+    check = _reads_person if fresh else is_person
+    found = await bounded_gather(_PERSON_READS_AT_ONCE, (check(org, a) for a in asked))
+    return frozenset(a for a, person in zip(asked, found, strict=True) if person)

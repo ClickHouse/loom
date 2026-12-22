@@ -53,7 +53,7 @@ from server.auth import authz, machines
 from server.auth.context import current_auth
 from server.auth.directory import ClassificationUnavailable
 from server.auth.personal_namespace import is_own_namespace
-from server.auth.reader_identity import names_person, persons_among, resolve_reader
+from server.auth.reader_identity import persons_among
 from server.auth.sharing import is_collection
 from server.auth.single_user import acting_subject
 from server.clients import _vendor
@@ -154,7 +154,7 @@ from server.knowledge.app import (
     sync_health,
 )
 from server.knowledge.app.code_readers import readable_repo
-from server.knowledge.app.source_reads_as import READS_AS_PERSON, items_named, user_of
+from server.knowledge.app.source_reads_as import READS_AS_PERSON, items_named
 from server.knowledge.domain import failures, kinds, rate_budget, recording_scope, rolling
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_controls as controls_domain
@@ -1481,8 +1481,7 @@ async def _reads_as_shown(src: KnowledgeSource, viewer: _WorkerViewer) -> dict[s
         return {}
     if not await viewer.admin(src):
         return {}
-    users = (e for named in src.reads_as.values() for t in named if (e := user_of(t)))
-    persons = await persons_among(src.org, users)
+    persons = await persons_among(src.org, domain.mapped_users(src.reads_as))
     return {
         "reads_as": {label: list(named) for label, named in src.reads_as.items()},
         "reads_as_person": [f"user:{e}" for e in sorted(persons)],
@@ -3301,11 +3300,11 @@ async def _set_reads_as(
     mapping replaces a stored one that does not read, so `{}` clears it too. A source
     assigned to a worker keeps it in its stored options (`assigned_sources.set_reads_as`),
     a native one in its row's, journalled as a widening for each target added and as a
-    restriction for each removed. A mapping names no person (`_refuse_persons`), and one
-    that adds a target confirms its dry run (`_require_reads_as_confirmed`), which takes
-    no lease and writes nothing. The answer names each label no active bot of the org
-    declares, so a typo is told at once; the mapping is stored either way, since a bot may
-    declare the label later."""
+    restriction for each removed. A target the mapping adds names no person
+    (`_refuse_persons`), and a mapping that adds one confirms its dry run
+    (`_require_reads_as_confirmed`), which takes no lease and writes nothing. The answer
+    names each label no active bot of the org declares, so a typo is told at once; the
+    mapping is stored either way, since a bot may declare the label later."""
     if other := sorted(catalog_admin.sent_fields(input) - _READS_AS_FIELDS):
         raise BadConfigError(
             f"reads_as is changed on its own: send it without {', '.join(other)}",
@@ -3313,14 +3312,16 @@ async def _set_reads_as(
         )
     await _require_source_admin(input.org, input.namespace)
     mapping = domain.parse_reads_as(sent)
-    await _refuse_persons(input.org, mapping)
     if input.dry_run:
         _require_mappable(src)
+        await _refuse_persons(input.org, domain.reads_as_added(mapping, src.reads_as))
         return await _reads_as_preview(src, mapping)
     async with sources_lease(input.org, input.namespace):
         fresh = await _fresh_under_lease(src, "knowledge.source.update")
         _require_mappable(fresh)
-        _require_reads_as_confirmed(fresh, mapping, input.preview_sha256)
+        added = domain.reads_as_added(mapping, fresh.reads_as)
+        await _refuse_persons(input.org, added)
+        _require_reads_as_confirmed(fresh, mapping, input.preview_sha256, widens=bool(added))
         if fresh.reads_as != mapping or fresh.reads_as_unread:
             if domain.is_assigned(fresh):
                 from server.knowledge.app.assigned_sources import set_reads_as
@@ -3337,23 +3338,20 @@ async def _set_reads_as(
     )
 
 
-async def _refuse_persons(org: str, mapping: Mapping[str, Sequence[str]]) -> None:
-    """Refuse a mapping that names a person: a `user:` target that is an account's
-    verified email or login handle, or a verified alias of one, read uncached. A bot
-    reads as a person only through that person's consented delegation, which is
-    rechecked on every request; a mapping is a standing grant nobody rechecks."""
-    users = sorted({e for named in mapping.values() for t in named if (e := user_of(t))})
-    persons = []
-    with ch.decision_reads():
-        for address in users:
-            if names_person(await resolve_reader(org, address)):
-                persons.append(f"user:{address}")
-    if persons:
+async def _refuse_persons(org: str, added: Mapping[str, Sequence[str]]) -> None:
+    """Refuse a mapping whose `added` targets name a person: a `user:` target that is an
+    account's verified email or login handle, or a verified alias of one, read uncached;
+    a directory that cannot be read refuses the call. A target the source already maps is
+    not read again, so a change that only removes targets reads no directory. A bot reads
+    as a person only through that person's consented delegation, which is rechecked on
+    every request; a mapping is a standing grant nobody rechecks."""
+    if persons := await persons_among(org, domain.mapped_users(added), fresh=True):
+        targets = [f"user:{e}" for e in sorted(persons)]
         raise ValidationError(
-            f"reads_as: {', '.join(persons)} names a person: use consented delegation for a "
+            f"reads_as: {', '.join(targets)} names a person: use consented delegation for a "
             "person; map a service identity, shared identity or group",
             reason=READS_AS_PERSON,
-            targets=persons,
+            targets=targets,
         )
 
 
@@ -3375,15 +3373,14 @@ def _reads_as_hash(src: KnowledgeSource, mapping: Mapping[str, Sequence[str]]) -
 
 
 def _require_reads_as_confirmed(
-    held: KnowledgeSource, mapping: Mapping[str, Sequence[str]], sent: str
+    held: KnowledgeSource, mapping: Mapping[str, Sequence[str]], sent: str, *, widens: bool
 ) -> None:
-    """Refuse a mapping that adds a target to what `held` maps, sent without the
+    """Refuse a mapping that `widens` what `held` maps, adding a target, sent without the
     `preview_sha256` of its dry run, and any mapping sent with a hash that is not this
     mapping's on this source. A mapping that only removes targets restricts, and needs
     none."""
-    added = _mapped_pairs(mapping) - _mapped_pairs(held.reads_as)
     if not sent:
-        if added:
+        if widens:
             raise PreconditionFailedError(
                 "reads_as widens who reads the source's copies: send it with dry_run first "
                 "and confirm the preview_sha256 it answers",
@@ -3397,10 +3394,6 @@ def _require_reads_as_confirmed(
             "the new preview_sha256",
             reason="preview_changed",
         )
-
-
-def _mapped_pairs(mapping: Mapping[str, Sequence[str]]) -> set[tuple[str, str]]:
-    return {(label, target) for label, named in mapping.items() for target in named}
 
 
 async def _reads_as_preview(

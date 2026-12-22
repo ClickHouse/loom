@@ -6,7 +6,7 @@
  * mappings, use and delegations to every reader's view, and the roles to an org admin's (a
  * platform admin's list every role the bot is registered with), with no mark of what it
  * leaves out, so the column of use reads "Use within your view" for every reader. Only a
- * platform admin sets a quota or disables a bot, and reads, for each source that maps one
+ * platform admin sets a quota or disables a bot, and counts, for each source that maps one
  * of its identity labels, the principals it maps to and how many of the source's copies
  * each admits.
  */
@@ -307,12 +307,23 @@ function BotDetail({
 
 /** Each identity label the bot declares, with the sources within the reader's view that
  *  map it; a dash from a server a release behind, which lists the labels alone. A platform
- *  admin reads the dry run of the labels instead (`ReadsAsCounts`). */
+ *  admin counts, on request, what each mapping admits (`ReadsAsCounts`); while the count
+ *  runs, and when it fails, the list stays. */
 function ReadsAs({ bot, page, platform }: { bot: AdminBotRow; page: AdminBotsPage; platform: boolean }) {
+  const [counts, setCounts] = useState<BotReadsAsPreview | null>(null);
+  const [counting, setCounting] = useState(false);
+  const [error, setError] = useState<unknown>(null);
   const mappings = bot.reads_as;
   if (page.use_window_s === undefined || mappings === undefined) return <>{DASH}</>;
   if (mappings.length === 0) return <>none</>;
-  if (platform) return <ReadsAsCounts bot={bot} labels={mappings.map((m) => m.label)} />;
+  if (counts) return <ReadsAsCounts preview={counts} />;
+  const count = () => {
+    setCounting(true);
+    setError(null);
+    previewBotReadsAs({ org: bot.org, name: bot.name, labels: mappings.map((m) => m.label) })
+      .then(setCounts, setError)
+      .finally(() => setCounting(false));
+  };
   return (
     <div className="space-y-1">
       <ul className="space-y-1">
@@ -324,43 +335,24 @@ function ReadsAs({ bot, page, platform }: { bot: AdminBotRow; page: AdminBotsPag
         ))}
       </ul>
       {bot.reads_as_complete === false && <p className="text-xs text-text-muted">more mappings than this page shows</p>}
+      {platform && (
+        <BusyButton type="secondary" htmlType="button" onClick={count} busy={counting}>
+          Count items
+        </BusyButton>
+      )}
+      {error !== null && (
+        <p role="alert" className="text-sm text-danger">
+          Couldn't count what {bot.name} reads as: {humanizeError(error, { read: true })}
+        </p>
+      )}
     </div>
   );
 }
 
 /** Each label with each source that maps it, and there each principal with how many of the
  *  source's copies hold a list naming it: the dry run `loom bot create --reads-as … --dry-run`
- *  prints, read when the detail opens. A principal Loom knows as a person admits nothing. */
-function ReadsAsCounts({ bot, labels }: { bot: AdminBotRow; labels: string[] }) {
-  const [preview, setPreview] = useState<BotReadsAsPreview | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const [reads, setReads] = useState(0);
-  const asked = labels.join(",");
-  useAbortableEffect(
-    (signal, live) => {
-      setError(null);
-      previewBotReadsAs({ org: bot.org, name: bot.name, labels: asked.split(",") }, { signal })
-        .then((p) => {
-          if (live()) setPreview(p);
-        })
-        .catch((e) => {
-          if (live()) setError(e);
-        });
-    },
-    [bot.org, bot.name, asked, reads],
-  );
-  if (error)
-    return (
-      <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-danger">
-        <span>
-          Couldn't count what {bot.name} reads as: {humanizeError(error, { read: true })}
-        </span>
-        <Button type="secondary" htmlType="button" onClick={() => setReads((n) => n + 1)}>
-          Retry
-        </Button>
-      </div>
-    );
-  if (preview === null) return <span className="text-text-muted">Counting…</span>;
+ *  prints. A principal Loom knows as a person admits nothing. */
+function ReadsAsCounts({ preview }: { preview: BotReadsAsPreview }) {
   return (
     <div className="space-y-1">
       <ul className="space-y-1">

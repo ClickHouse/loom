@@ -3107,15 +3107,18 @@ mirrored source holds a mapping: an assignment that switches a source to namespa
 access drops it, and a retired row keeps none.
 
 A mapping never names a person: a bot reads as a person only through that person's
-consented delegation. `knowledge.source.update` refuses a `user:` target that is an
-account's verified email or login handle, or a verified alias of one, with 422
-`reads_as_person`, reading the directory as a decision read; an address it cannot
-resolve to one account counts as a person, and a directory it cannot read refuses the
-call. A target that becomes a person after it was mapped admits nothing: the read path
-asks `reader_identity.is_person` for each mapped email, cached per process for
-`LOOM_GRANT_CACHE_TTL_SECONDS` under the org's alias generation, which a link, an unlink
-or an alias change bumps; a failed lookup counts as a person and is not cached.
-`knowledge.source.inspect` lists such targets in `reads_as_person`.
+consented delegation. `knowledge.source.update` refuses a `user:` target the mapping adds
+that is an account's verified email or login handle, or a verified alias of one, with
+422 `reads_as_person`, reading the directory as a decision read, a few addresses at a
+time; an address it cannot resolve to one account counts as a person, and a directory it
+cannot read refuses the call. A target the source already maps is not read again, so a
+change that only removes targets reads no directory. A target that becomes a person
+after it was mapped admits nothing: the read path asks `reader_identity.is_person` for
+each mapped email (a fresh read only for those the item's list names), cached per
+process for `LOOM_GRANT_CACHE_TTL_SECONDS` under the org's alias generation, which a
+link, an unlink or an alias change bumps; a failed lookup counts as a person and is not
+cached. `knowledge.source.inspect` lists such targets in `reads_as_person`, and the
+source's details in the dashboard mark them.
 
 Each mapping that adds a target is a confirmed widening. A dry run (`dry_run`) writes
 nothing and answers, for each label, each target with the number of the source's copies
@@ -3129,7 +3132,13 @@ sent with it is still checked. The governance journal records each `<label>:<tar
 pair added as widening and each removed as restrictive. `bots.create` with `dry_run`
 (`loom bot create --dry-run`) answers the same counts for each source that maps the bot's
 labels within the caller's org-wide view, marking a person target as admitting nothing,
-and saves nothing; Users → Bots shows them to platform admins.
+and saves nothing; Users → Bots counts them for a platform admin who asks.
+
+A replica of a build that stores `reads_as` but does not know `dry_run` stores a mapping
+sent with `dry_run`, unchecked, and names `dry_run` in `ignored_args`. The SDKs raise
+their not-applied error on that answer (`APPLIED_FIELDS`), so a dry run that reaches such
+a replica during a rolling upgrade is reported as a stored mapping, never as a preview;
+remove the mapping again if it was not meant to be stored.
 
 The check fails closed. A stale listing, an `unread` list, an unexpanded or stale group,
 a link-only permission, a permission the store marks deleted (its address may now belong

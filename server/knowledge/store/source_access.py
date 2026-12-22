@@ -247,12 +247,12 @@ async def count_named(
     preview, from the rows ClickHouse holds under either authority."""
     if not copies or not (emails or groups):
         return {}
-    keys = [f"e:{e}" for e in sorted(set(emails))]
+    email_keys = [f"e:{e}" for e in sorted(set(emails))]
     rows = await (ch or _default_client()).query_all(
         "SELECT namespace, source_id, named, count() AS n FROM ("
         "SELECT namespace, right(source_uri, 36) AS source_id, arrayJoin(arrayConcat("
         "arrayMap(k -> concat('user:', substring(k, 3)), "
-        "arrayFilter(k -> has({emails:Array(String)}, k), access_keys)), "
+        "arrayFilter(k -> has({email_keys:Array(String)}, k), access_keys)), "
         "arrayMap(g -> concat('group:', g), arrayFilter(g -> has({groups:Array(String)}, g), "
         "arrayDistinct(JSONExtract(access_json, 'groups', 'Array(String)')))))) AS named "
         "FROM loom.documents FINAL WHERE org = {org:String} "
@@ -265,10 +265,10 @@ async def count_named(
             "org": org,
             "mirrors": sorted({mirror for mirror, _ in copies}),
             "copies": sorted(set(copies)),
-            "emails": keys,
+            "email_keys": email_keys,
             "groups": sorted(set(groups)),
-            "keys": keys + ["group"] * bool(groups),
-            "limit": len(set(copies)) * (len(keys) + len(set(groups))),
+            "keys": email_keys + ["group"] * bool(groups),
+            "limit": len(set(copies)) * (len(email_keys) + len(set(groups))),
         },
     )
     counted: dict[tuple[str, str], dict[str, int]] = {}

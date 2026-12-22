@@ -125,7 +125,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # `ignored_args` alone tells whether `examples` was applied. A server that sets the
     # contract answers it in `contract`. A server a release behind keeps a recording
     # source's config and names `config` in `ignored_args`. A server that stores a bot
-    # mapping echoes it in `reads_as`, `{}` included.
+    # mapping echoes it in `reads_as`, `{}` included. A server a release behind stores a
+    # `reads_as` mapping sent with `dry_run`, unchecked, and names `dry_run` in
+    # `ignored_args`, which alone tells.
     "knowledge.source.update": {
         "repo": "",
         "config": "",
@@ -150,6 +152,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "terms": "contract",
         "deletion_lag_action": "contract",
         "reads_as": "reads_as",
+        "dry_run": "",
     },
     # A server a release behind answers the sources of every state and kind, with an
     # unfiltered `next`, and names `states` and `kinds` in `ignored_args`.

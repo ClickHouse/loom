@@ -66,8 +66,8 @@ function PrivacySummary({ detail, onEdit }: { detail: KnowledgeSourceDetail; onE
 
 /**
  * Who reads a source and what keeps it out, for the place's administrator and a caller who
- * may change its exclusion list: the legal holds that name it, who reads its copies, its
- * retention with the way to change it, and the one list of what it excludes, with each
+ * may change its exclusion list: the legal holds that name it, who reads its copies, the
+ * principals its bot mapping reads them as, its retention with the way to change it, and the one list of what it excludes, with each
  * exclusion rule and the opt-out reaction a Slack source has, then how its documents were
  * retired when the server answers it. Where the source keeps an exclusion list, an
  * excluded document is let back in through `letInButton`. The place's administrator, and a
@@ -126,6 +126,8 @@ export function Access({
   const optout = detail.kind === "slack" ? (detail.optout_reaction ?? "") : "";
   const excludesNothing = !unreadable && (exclusions?.length ?? 0) === 0 && ruleTotal === 0 && !optout;
   const cascade = cascadeLine(detail.cascade);
+  const mapped = Object.entries(detail.reads_as ?? {});
+  const persons = new Set(detail.reads_as_person ?? []);
   return (
     <div className="space-y-4">
       <MetaList>
@@ -160,6 +162,17 @@ export function Access({
             <div key={line}>{line}</div>
           ))}
         </MetaRow>
+        {/* Answered to a namespace admin alone: a person target admits no bot. */}
+        {mapped.length > 0 && (
+          <MetaRow label="Bots read as">
+            {mapped.map(([label, targets]) => (
+              <div key={label}>
+                <span className="font-mono text-xs">{label}</span>:{" "}
+                {targets.map((t) => (persons.has(t) ? `${t} (a person: admits nothing)` : t)).join(", ")}
+              </div>
+            ))}
+          </MetaRow>
+        )}
       </MetaList>
       <ExplainAccess place={{ org, namespace }} caller={caller} />
       {takesControls(detail) ? (

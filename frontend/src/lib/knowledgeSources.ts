@@ -984,6 +984,13 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  admin of the namespace (for a mirrored source, a platform admin alone); absent for
    *  anyone else and from an older server. */
   retirements?: SourceRetirements | null;
+  /** Its `reads_as` mapping: each bot identity label with the principals (`user:<email>`,
+   *  `group:<name>`) a bot declaring it reads the copies as. Answered to the namespace's
+   *  admins alone; null or absent for a source that maps none and to anyone else. */
+  reads_as?: Record<string, string[]> | null;
+  /** The `user:` targets of `reads_as` Loom now knows as a person, which admit no bot;
+   *  answered with `reads_as`. */
+  reads_as_person?: string[] | null;
 }
 
 export interface KnowledgeSourceList {

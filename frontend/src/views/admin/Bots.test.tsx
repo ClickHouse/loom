@@ -10,7 +10,7 @@ import { axeViolations } from "../../test/axe";
 // Users → Bots lists each bot of the reader's view with its ceiling, the server's words for
 // its flags and its use, and opens a detail with what it acts as, its audience groups, key,
 // quota, what it reads as and delegations. Only a platform admin disables a bot, sets a quota,
-// sees the registration command or reads the item counts of what a bot reads as.
+// sees the registration command or counts the items of what a bot reads as.
 
 const api = vi.hoisted(() => ({ adminListBots: vi.fn(), adminDisableBot: vi.fn(), previewBotReadsAs: vi.fn() }));
 vi.mock("../../api", async (orig) => ({ ...(await orig<typeof import("../../api")>()), ...api }));
@@ -245,10 +245,11 @@ describe("Bots detail", () => {
     expect(mappings).toHaveTextContent("support: team/handbook");
     expect(mappings).toHaveTextContent("ops: mapped on no source");
     expect(within(mappings).getByText("more mappings than this page shows")).toBeInTheDocument();
+    expect(within(mappings).queryByRole("button", { name: "Count items" })).toBeNull();
     expect(api.previewBotReadsAs).not.toHaveBeenCalled();
   });
 
-  it("counts for a platform admin the items each principal of each mapping admits, as the dry run does", async () => {
+  it("counts on a platform admin's request the items each principal of each mapping admits, as the dry run does", async () => {
     signIn("platform_admin");
     api.adminListBots.mockResolvedValue(
       page([
@@ -281,16 +282,17 @@ describe("Bots detail", () => {
     });
     render(<Bots />);
     const reads = field(await openDetail(), "Reads as");
+    // The list opens without a count: the counts read the mirrors, so they wait for a press.
+    expect(reads).toHaveTextContent("support: team/handbook");
+    expect(api.previewBotReadsAs).not.toHaveBeenCalled();
+    await userEvent.click(within(reads).getByRole("button", { name: "Count items" }));
     expect(await within(reads).findByText(/group:support \(12 items\)/)).toBeInTheDocument();
     expect(reads).toHaveTextContent("user:ann@example.com (a person: admits nothing)");
     expect(reads).toHaveTextContent("ops: mapped on no source");
-    expect(api.previewBotReadsAs).toHaveBeenCalledWith(
-      { org: "acme", name: "b1", labels: ["support", "ops"] },
-      expect.anything(),
-    );
+    expect(api.previewBotReadsAs).toHaveBeenCalledWith({ org: "acme", name: "b1", labels: ["support", "ops"] });
   });
 
-  it("offers a platform admin a retry when the counts cannot be read", async () => {
+  it("keeps the list and offers the count again when the counts cannot be read", async () => {
     signIn("platform_admin");
     api.adminListBots.mockResolvedValue(
       page([bot({ reads_as: [{ label: "support", sources: [{ namespace: "team", name: "handbook" }] }] })]),
@@ -309,8 +311,11 @@ describe("Bots detail", () => {
     });
     render(<Bots />);
     const reads = field(await openDetail(), "Reads as");
-    const alert = await within(reads).findByRole("alert");
-    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    await userEvent.click(within(reads).getByRole("button", { name: "Count items" }));
+    expect(await within(reads).findByRole("alert")).toHaveTextContent("Couldn't count what b1 reads as");
+    // A server a release behind, or one that cannot count, still shows what maps the labels.
+    expect(reads).toHaveTextContent("support: team/handbook");
+    await userEvent.click(within(reads).getByRole("button", { name: "Count items" }));
     expect(await within(reads).findByText(/group:support \(3 items\)/)).toBeInTheDocument();
     expect(within(reads).getByText("more mappings than this page shows")).toBeInTheDocument();
   });

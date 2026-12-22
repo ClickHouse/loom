@@ -594,8 +594,8 @@ read more:
   `preview_required`, and with a hash of another mapping, or of a source added again
   since, 409 `preview_changed`, so run the dry run again. A mapping that only removes
   targets needs no dry run. Map a service user, a shared mailbox or a group: a `user:`
-  target that is a person's account email, login handle or verified alias is refused
-  with 422 `reads_as_person`.
+  target the mapping adds that is a person's account email, login handle or verified
+  alias is refused with 422 `reads_as_person`.
 
   The answer names, in `labels_without_bot`, each label no active bot of the org
   declares, so a typo shows at once; the mapping is stored either way. Send `reads_as`
@@ -607,7 +607,8 @@ read more:
   The operator sees what a bot's labels read as before saving it:
   `loom bot create --name triage-bot --org acme --reads-as support-desk --dry-run` prints
   each source that maps the label, its targets and the copies each one's list names, and
-  saves nothing. Users → Bots in the dashboard shows the same counts to platform admins.
+  saves nothing. Users → Bots in the dashboard counts the same for a platform admin who
+  asks.
 
 The bot's own token then reads a copy of that source whose list names a mapped email or
 a mapped group, within the bot's roles: a namespace it holds no role on is never read. A

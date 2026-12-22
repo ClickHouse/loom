@@ -1,8 +1,9 @@
-"""A `reads_as` mapping names no person, and one that adds a target is a confirmed widening:
-its dry run answers, per label and target, the copies whose list names the target and the
-hash that confirms the mapping, writing nothing; the change refuses without that hash or
-with a stale one, and a change that only removes targets needs none. The registry, the
-lease, the directory and the copies are fakes."""
+"""A target a `reads_as` mapping adds names no person, and a mapping that adds one is a
+confirmed widening: its dry run answers, per label and target, the copies whose list names
+the target and the hash that confirms the mapping, writing nothing; the change refuses
+without that hash or with a stale one, and a change that only removes targets needs none
+and reads no directory. The registry, the lease, the directory and the copies are
+fakes."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import reader_identity
 from server.auth.reader_identity import ReaderIdentity
 from server.core import request_work
 from server.core.errors import (
@@ -87,7 +89,7 @@ class _World:
         monkeypatch.setattr(source_ops, "sources_lease", lease)
         monkeypatch.setattr(source_ops, "_fresh_under_lease", fresh)
         monkeypatch.setattr(source_ops.store, "insert_source", insert)
-        monkeypatch.setattr(source_ops, "resolve_reader", resolve)
+        monkeypatch.setattr(reader_identity, "resolve_reader", resolve)
         monkeypatch.setattr(source_ops, "items_named", items_named)
         monkeypatch.setattr(source_ops, "_labels_without_bot", without_bot)
 
@@ -104,7 +106,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     return _World(monkeypatch)
 
 
-async def test_a_mapping_that_names_a_person_is_refused_and_writes_nothing(
+async def test_a_mapping_that_adds_a_person_is_refused_and_writes_nothing(
     world: _World,
 ) -> None:
     with pytest.raises(ValidationError) as refused:
@@ -113,7 +115,7 @@ async def test_a_mapping_that_names_a_person_is_refused_and_writes_nothing(
     assert refused.value.extra["reason"] == "reads_as_person"
     assert refused.value.extra["targets"] == [f"user:{PERSON}"]
     assert "consented delegation" in str(refused.value)
-    # Each user target is read; a group is never a person.
+    # Each user target added is read; a group is never a person.
     assert sorted(world.resolved) == [PERSON, SERVICE]
     assert world.written == [] and world.counted == []
     # The dry run refuses it the same way, before anything is counted.
@@ -122,11 +124,33 @@ async def test_a_mapping_that_names_a_person_is_refused_and_writes_nothing(
     assert world.counted == []
 
 
-async def test_a_directory_that_cannot_be_read_refuses_the_mapping(world: _World) -> None:
+async def test_a_directory_that_cannot_be_read_refuses_a_mapping_that_adds_a_user(
+    world: _World,
+) -> None:
     world.directory_down = True
     with pytest.raises(ConnectionError):
         await world.update({"desk": [f"user:{SERVICE}"]}, preview_sha256="0" * 64)
     assert world.written == []
+
+
+async def test_only_the_targets_a_mapping_adds_are_read(world: _World) -> None:
+    """Fails when a change reads the directory for a target the source already maps: a
+    narrowing would then fail while the directory is down, and one keeping a target that
+    has since become a person would be refused rather than stored."""
+    world.held = _source(reads_as={"desk": (f"user:{PERSON}", f"user:{SERVICE}")})
+    world.directory_down = True
+    await world.update({"desk": [f"user:{PERSON}"]})
+    assert world.resolved == [] and [w.reads_as for w in world.written] == [
+        {"desk": (f"user:{PERSON}",)}
+    ]
+    # A widening reads the target it adds alone, under the lease against the fresh row.
+    world.directory_down = False
+    world.held = world.written[-1]
+    previewed = await world.update({"desk": [f"user:{PERSON}", f"user:{SERVICE}"]}, dry_run=True)
+    await world.update(
+        {"desk": [f"user:{PERSON}", f"user:{SERVICE}"]}, preview_sha256=previewed.preview_sha256
+    )
+    assert world.resolved == [SERVICE, SERVICE]
 
 
 async def test_the_dry_run_counts_each_target_and_answers_the_hash_writing_nothing(

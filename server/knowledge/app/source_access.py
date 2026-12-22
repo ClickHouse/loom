@@ -46,6 +46,8 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     is_worker_source,
     json_object,
+    mapped_groups,
+    mapped_users,
     stored_reads_as,
 )
 from server.knowledge.store import mirrors as mirrors_repo
@@ -82,11 +84,8 @@ NO_MAPPING: Final = Mapped()
 def principals_mapped(mapping: Mapping[str, Sequence[str]], labels: Sequence[str]) -> Mapped:
     """What a source's `reads_as` `mapping` maps `labels` to, the union over the labels;
     NO_MAPPING when it maps none of them."""
-    named = {p for label in labels for p in mapping.get(label, ())}
-    return Mapped(
-        frozenset(p.removeprefix("user:") for p in named if p.startswith("user:")),
-        frozenset(p.removeprefix("group:") for p in named if p.startswith("group:")),
-    )
+    picked = {label: mapping.get(label, ()) for label in labels}
+    return Mapped(mapped_users(picked), mapped_groups(picked))
 
 
 def row_principals(row: dict[str, Any], labels: Sequence[str]) -> Mapped:
@@ -713,13 +712,15 @@ async def _bot_admits(
     reads_as: Mapping[str, Sequence[str]],
 ) -> bool:
     """Whether bot `bot` passes `access` through the source's `reads_as` mapping of the
-    labels its row declares: by a mapped email that names no person, or a mapped group
-    the list names whose members row of the source is current and not deleted, whoever
-    its members; never as the list's owner or through a domain."""
+    labels its row declares: by a mapped email the list names that names no person, or a
+    mapped group the list names whose members row of the source is current and not
+    deleted, whoever its members; never as the list's owner or through a domain."""
     from server.auth import bot_flags
 
     mapped = principals_mapped(reads_as, (await bot_flags.for_subject(org, bot)).reads_as)
-    mapped = mapped.without(await persons_among(org, mapped.emails))
+    # Only a mapped email the list names can admit: the others are never looked up.
+    named = mapped.emails.intersection(access.emails)
+    emails = named - await persons_among(org, named)
     wanted = {(copy_namespace, source_id, g) for g in access.groups if g in mapped.groups}
     at = now()
     groups = frozenset(
@@ -727,7 +728,7 @@ async def _bot_admits(
         for row in (await store.group_members(org, sorted(wanted)) if wanted else [])
         if group_current(row, wanted, at)
     )
-    return allows(access, subject=SERVICE_ACCOUNT + bot, emails=mapped.emails, groups=groups)
+    return allows(access, subject=SERVICE_ACCOUNT + bot, emails=emails, groups=groups)
 
 
 def _head_serves(head: store.ReadHead, candidate: dict[str, Any], chunks: bool) -> bool:

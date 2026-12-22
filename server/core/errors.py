@@ -115,10 +115,10 @@ class ValidationError(LoomServerError):
     `discovery_alone`; `reads_as` beside another change than its `dry_run` or
     `preview_sha256` answers `reads_as_alone`, and `dry_run` or `preview_sha256` without
     `reads_as` `nothing_to_preview`. `knowledge.source.update` answers it with `reason`
-    `reads_as_person` and `targets` for a `reads_as` mapping that names a person, a
-    `user:` target that is an account's verified email or login handle or a verified
-    alias of one: map a service identity, a shared identity or a group, and read as a
-    person through their consented delegation; nothing was written.
+    `reads_as_person` and `targets` for a `reads_as` mapping that adds a person, a
+    `user:` target the source did not map that is an account's verified email or login
+    handle or a verified alias of one: map a service identity, a shared identity or a
+    group, and read as a person through their consented delegation; nothing was written.
     `knowledge.source.worker.put` answers it with `field` `access` and `reason`
     `namespace_source` for an access list sent to a source every reader of its namespace
     reads, and `knowledge.bulk_add` with `field` `source` and `reason`
