@@ -746,10 +746,8 @@ def declared_args(raw: dict[Any, Any], model: type[BaseModel]) -> dict[Any, Any]
     """`raw` without every argument `model` does not declare, the keys of `_ANY_OP_KEYS`
     kept. For a call that holds another call (`policy.check`): what it sends under a name
     its model does not declare can be that call, credential and all, and no model reads
-    it."""
-    known = known_fields(model, include_forbidden=True)
-    if known is None:
-        return raw
+    it. A model that keeps undeclared arguments itself declares none here."""
+    known = known_fields(model, include_forbidden=True) or frozenset()
     return {key: value for key, value in raw.items() if key in known or key in _ANY_OP_KEYS}
 
 
@@ -1402,6 +1400,7 @@ __all__ = [
     "UNPLACED_ROW_KEYS",
     "bounded_error",
     "coverage_columns",
+    "declared_args",
     "marked_request_args",
     "project_args",
     "project_result",

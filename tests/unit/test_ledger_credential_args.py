@@ -209,7 +209,31 @@ def test_the_row_of_a_dry_run_of_no_op_is_built_without_the_arguments_it_holds(
             {"args": LONG},
         )
     ]
-    assert rows[0] == rows[1] == rows[2] and "_sha256" in rows[0]
+    assert rows[0] == rows[1] == rows[2]
+    # An `operation` that is no name is left out too, and nothing else is left to digest.
+    assert ("_sha256" in rows[0]) is isinstance(operation, str)
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda secret: {"name": "knowledge.source.rotate", "args": {"credential": secret}},
+        lambda secret: ["knowledge.source.rotate", {"credential": secret}],
+    ],
+    ids=["an-object", "a-list"],
+)
+def test_the_row_of_a_dry_run_keeps_an_operation_that_is_a_name_alone(
+    stored: Callable[[str, dict[str, Any]], dict[str, str]],
+    operation: Callable[[str], Any],
+) -> None:
+    """Fails when the row of a `policy.check` call changes with an `operation` that is no
+    name: the judged call itself can be sent there, and no input model reads it."""
+    own = {"org": "acme", "namespace": "team", "consumer": "sdk"}
+    short, longer = (
+        stored("policy.check", {**own, "operation": operation(s)}) for s in (SHORT, LONG)
+    )
+    assert short == longer == stored("policy.check", own)
+    assert short["consumer"] == "sdk", "a key the transports read stays"
 
 
 def test_the_row_of_a_dry_run_of_a_dry_run_is_built_without_the_call_that_one_holds(
@@ -267,7 +291,6 @@ def test_the_row_of_a_dry_run_keeps_no_argument_the_dry_run_does_not_declare(
     own = {"org": "acme", "namespace": "team", "operation": "knowledge.source.rotate"}
     short, longer = (stored("policy.check", {**own, **held(s)}) for s in (SHORT, LONG))
     assert short == longer == stored("policy.check", own) and "_sha256" in short
-    assert SHORT not in str(short) and "label" not in short and "name" not in short
 
 
 def test_the_row_of_a_dry_run_whose_call_is_no_object_is_built_without_it(

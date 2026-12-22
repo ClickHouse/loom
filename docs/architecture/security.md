@@ -4414,8 +4414,9 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   which takes a credential does not declare and no transport reads, and without an
   undeclared argument whose name marks a credential, so they are the same whatever such
   an argument holds; the row of a `policy.check` call reads the call it judges the same
-  way, and the `error` entry of a call its input model refused names the field and the
-  rule it broke.
+  way, and keeps no argument that op does not declare and no transport reads, nor an
+  `operation` that is no name; and the `error` entry of a call its input model refused
+  names the field and the rule it broke.
 - **Errors.** A 500 carries only the request id, never exception text.
 - **Repository.** `make lint` runs `scripts/gates/check_no_secrets.py` over tracked files.
   It catches prefixed provider keys and tokens, private-key blocks, chat tokens with a 24+
