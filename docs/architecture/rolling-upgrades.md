@@ -13975,7 +13975,7 @@ in ClickHouse as before.
      and `frontend/src/flows/TermDialog.test.tsx` check N's side; the mixed-version gate
      does not check this rule.
 
-619. **`search.query` runs the literal passes by default** (no migration; nothing
+626. **`search.query` runs the literal passes by default** (no migration; nothing
      stored; a default change on `search.query`). N serves a `search.query` that sends
      no `literal` as `literal: "auto"`: the query's identifiers run as whole-identifier
      passes over the documents, their hits rank first, and the similarity floor keeps a
