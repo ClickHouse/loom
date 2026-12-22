@@ -594,7 +594,9 @@ the reranked answers in `reranked`. On either op the report counts in `literal_r
 queries whose literal passes ran (the knowledge leg's `literal` in `coverage` reads `first`
 or `none`), and a query whose passes failed (`dropped`) fails the run, so no report scores
 a failed pass as a ranking without one. A default of `search.query`, such as `literal`, is
-judged on two such reports of one ingest (SciFact holds 300 judged test queries):
+judged on two such reports of one ingest (SciFact holds 300 judged test queries), each
+recording the deployment's reranker with `--setting knowledge_search_rerank_default`, so
+the gate refuses a pair whose reranker changed between the arms:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --fetch scifact
@@ -603,7 +605,7 @@ PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/b
 for arm in off auto; do
   PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
     --namespace beir-scifact --phase search --op search.query --param literal=$arm \
-    --out /tmp/beir_literal_$arm.json
+    --setting knowledge_search_rerank_default --out /tmp/beir_literal_$arm.json
 done
 PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py \
   /tmp/beir_literal_off.json /tmp/beir_literal_auto.json --arm-field literal
@@ -1758,8 +1760,11 @@ command itself; neither is edited by hand.
 `bench/baseline_replay.py` measures a loaded Loom deployment against a baseline search
 system, from a recording of the baseline's queries and the documents it ranked for each,
 and an id map that gives each of those documents its Loom address. It only reads: it writes
-nothing to the server, calls no model and opens no ClickHouse connection. The SDK package
-`loom.parity` holds the implementation and its thresholds.
+nothing to the server and opens no ClickHouse connection. It calls no model, except that
+under `--op search.query` the server reranks each search with its default reranker
+(`knowledge_search_rerank_default`), a model call for each query and namespace when that
+reranker is a model. The SDK package `loom.parity` holds the implementation and its
+thresholds.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py \

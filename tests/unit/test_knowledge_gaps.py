@@ -695,6 +695,7 @@ def test_loom_search_records_a_miss_only_when_every_section_missed(
         ({"similarity": 0.1, "matched_by": ["key"]}, False),
         ({"similarity": 0.1, "matched_by": ["words", "literal"]}, False),
         ({"similarity": 0.5, "matched_by": ["meaning"]}, False),
+        ({"matched_by": ["words"]}, False),
     ],
 )
 def test_loom_search_counts_the_answers_knowledge_search_counts(
@@ -702,7 +703,8 @@ def test_loom_search_counts_the_answers_knowledge_search_counts(
 ) -> None:
     """Fails when a match by words alone that the default `literal: "auto"` serves under
     the similarity floor keeps `search.query` from recording a miss, or when a close hit
-    (one the floor keeps under `off`), a literal match or an exact-key match does not."""
+    (its own similarity at the floor or above), a hit with no similarity, a literal match
+    or an exact-key match does not."""
     from server.memory.api.models_loom_search import SearchInput
     from server.memory.app.loom_search import handler
 

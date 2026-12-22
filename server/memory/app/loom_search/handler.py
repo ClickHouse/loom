@@ -27,7 +27,6 @@ from server.memory.app.loom_search.fanout import (
     SERVED_APPLIED,
     SERVED_LIVE_LEGS,
     SERVED_MEMORY_HITS,
-    knowledge_above_floor,
     memory_section,
     search_sections,
 )
@@ -236,14 +235,26 @@ async def _listing(
 _ANSWER_LED = frozenset({"home_fact_leads", "tracker_verdict_leads"})
 
 
+# The match kinds that answer a query at any similarity, as `knowledge.search` counts them.
+_ANSWER_MATCHES = frozenset({"literal", "key"})
+
+
 def _knowledge_answers(knowledge: dict[str, Any], min_similarity: float) -> bool:
-    """Whether a hit of the served knowledge section answers as `knowledge.search` counts
-    it: a literal or exact-key match, or a hit whose own similarity clears
-    `min_similarity`, the floor under `literal: "off"`. A match by words alone that
-    `auto` keeps under the floor answers nothing."""
-    kept, _ = knowledge_above_floor(knowledge, min_similarity, literal="off")
-    return bool(kept.get("results")) or any(
-        isinstance(h, dict) and "key" in (h.get("matched_by") or ())
+    """Whether a hit of the served knowledge section answers its query. It counts the kinds
+    of answer `knowledge.search` counts (`knowledge_search.answered`), a literal match, an
+    exact-key match or a close hit, but a close hit here is one whose own similarity clears
+    the request's `min_similarity`, not `knowledge.search`'s close-hit threshold. So a
+    match by words alone that `literal: "auto"` keeps under the floor answers nothing; a
+    hit with no similarity answers, as the floor keeps it, and so does any hit under a
+    floor of 0."""
+    return any(
+        isinstance(h, dict)
+        and (
+            min_similarity <= 0
+            or h.get("similarity") is None
+            or not _ANSWER_MATCHES.isdisjoint(h.get("matched_by") or ())
+            or float(h["similarity"]) >= min_similarity
+        )
         for h in knowledge.get("results") or ()
     )
 
