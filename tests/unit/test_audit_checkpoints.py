@@ -87,6 +87,17 @@ def test_seal_chains_and_chain_breaks_detects_tampering_with_the_chain() -> None
 # ----------------------------------------------------------------------
 
 
+# The defaults ClickHouse reads back for the checkpoint columns a row was written without,
+# as every row the previous build wrote is.
+_ADDED_DEFAULTS = {
+    "receipt_count": 0,
+    "receipts_digest": "",
+    "note": "",
+    "key_id": "",
+    "receipts_chain": "",
+}
+
+
 class _CH:
     """A log of (ts, row_hash) rows and a checkpoint table, answered in SQL shape. No live
     replica is listed, so the fleet reads as behind: the windows seal the audit rows
@@ -144,7 +155,7 @@ class _CH:
             ]
         assert "FROM loom.audit_checkpoints" in sql
         rows = sorted(self.checkpoints, key=lambda r: r["window_start"], reverse=True)
-        return rows[: int(params.get("lim") or 10)]
+        return [{**_ADDED_DEFAULTS, **r} for r in rows[: int(params.get("lim") or 10)]]
 
     async def execute(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> None:
         if self.execute_fails:

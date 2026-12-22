@@ -168,8 +168,9 @@ Receipts leave lawfully in two ways, and each leaves a marker in
   time and record hash, one insert per month that holds such receipts, after the step's
   count found any. The seal and the recount read the live receipts and those hashes as
   one set, so an erasure leaves the window's figures as they were sealed. A failed
-  marker insert, or a migration ledger that names no start for the receipt stream, fails
-  the step before anything is deleted.
+  marker insert, one that writes fewer markers than its month holds receipts to delete,
+  or a migration ledger that names no start for the receipt stream, fails the step
+  before anything is deleted.
 - **`expired`**: each pass writes, per stream whose retention is set
   (`LOOM_RETENTION_AUDIT_LOG_DAYS`, `LOOM_RETENTION_READ_RECEIPTS_DAYS`), a marker at the
   last sealed window end at or before one day past its retention's cut. A window ending

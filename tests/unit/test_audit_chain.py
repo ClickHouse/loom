@@ -328,7 +328,7 @@ def test_the_checkpoint_hash_leaves_out_the_receipt_seal_and_the_note() -> None:
     cp = svc.seal(T0, T0 + timedelta(hours=1), 2, "d", "p")
     sealed = replace(cp, receipt_count=4, receipts_digest="x", note="n", key_id="k")
     assert sealed.checkpoint_hash == svc.checkpoint_hash(T0, T0 + timedelta(hours=1), 2, "d", "p")
-    assert chain.recomputes(sealed) and svc.chain_breaks([sealed]) == []
+    assert svc.recomputes(sealed) and svc.chain_breaks([sealed]) == []
 
 
 def _chained(*cps: svc.Checkpoint, before: str = "") -> list[svc.Checkpoint]:

@@ -27,7 +27,7 @@ from datetime import datetime, timedelta
 from typing import Any, Final, Literal
 
 from server.core.datetimes import as_aware_utc, to_naive_utc
-from server.insights.domain.audit_checkpoints import EMPTY_DIGEST, Checkpoint, checkpoint_hash
+from server.insights.domain.audit_checkpoints import EMPTY_DIGEST, Checkpoint, recomputes
 
 AUDIT_CHAIN_MIGRATION: Final = 345
 # Both receipt stores, which the chain seals and every erasure step deletes from, and the
@@ -300,13 +300,6 @@ def positions(chain: Sequence[Checkpoint], first: int) -> list[int]:
             seq, prev = seq + 1, cp.window_start
         out.append(seq)
     return out
-
-
-def recomputes(cp: Checkpoint) -> bool:
-    """The checkpoint's stored hash is the one its fields give."""
-    return cp.checkpoint_hash == checkpoint_hash(
-        cp.window_start, cp.window_end, cp.row_count, cp.rows_digest, cp.prev_checkpoint_hash
-    )
 
 
 def covered_by_signature(

@@ -74,18 +74,28 @@ def test_every_receipt_delete_goes_through_the_marking_helper() -> None:
 
 class _Recorder:
     """Records each statement; the step's count finds `rows`, the ledger names the
-    receipt stream's start (`start`) and two months hold the scope's receipts. A marker
-    insert raises when `fail` is set."""
+    receipt stream's start (`start`) and two months hold `rows` of the scope's receipts
+    each. A marker insert raises when `fail` is set, and writes `short` rows fewer than
+    its month holds, as a retry whose first blocks were dropped as a cut attempt's would;
+    `dedup` holds whether each was sent with a deduplication token."""
 
-    def __init__(self, *, fail: bool = False, rows: int = 1, start: Any = APPLIED) -> None:
-        self.fail, self.rows, self.start = fail, rows, start
+    def __init__(
+        self, *, fail: bool = False, rows: int = 1, start: Any = APPLIED, short: int = 0
+    ) -> None:
+        self.fail, self.rows, self.start, self.short = fail, rows, start, short
         self.commands: list[str] = []
         self.reads: list[str] = []
+        self.dedup: list[bool] = []
 
-    async def execute(self, sql: str, params: Any = None, settings: Any = None) -> None:
-        if self.fail and "audit_removal_markers" in sql:
+    async def execute(self, sql: str, params: Any = None, **kw: Any) -> int:
+        marker = "audit_removal_markers" in sql
+        if self.fail and marker:
             raise RuntimeError("insert failed")
         self.commands.append(" ".join(sql.split()))
+        if not marker:
+            return 0
+        self.dedup.append(kw.get("dedup", True))
+        return self.rows - self.short
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
         self.reads.append(sql)
@@ -96,7 +106,7 @@ class _Recorder:
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> Any:
         self.reads.append(sql)
         if "toYYYYMM(ts) AS m" in sql:
-            return [{"m": 202611}, {"m": 202612}]
+            return [{"m": 202611, "n": self.rows}, {"m": 202612, "n": self.rows}]
         return [{"mutation_id": "m", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}]
 
 
@@ -120,6 +130,16 @@ def test_an_unknown_stream_start_stops_the_delete() -> None:
     assert ch.commands == []
 
 
+def test_a_marker_insert_short_of_its_month_stops_the_delete() -> None:
+    """A month's insert that writes fewer markers than the month holds receipts, as a
+    retry whose first blocks were dropped as a cut attempt's would, stops the step before
+    the delete: none of the receipts left unmarked is removed."""
+    ch = _Recorder(rows=3, short=1)
+    with pytest.raises(removal_markers.MarkersShort):
+        asyncio.run(ledger_steps.delete_read_receipts_by_namespace("acme", "team", ch=ch))
+    assert len(_inserts(ch)) == 1 and ch.commands == _inserts(ch)
+
+
 def test_a_step_that_deletes_nothing_reads_no_receipt_to_mark() -> None:
     """The count comes first: a bounded re-verify of a completed erasure, which finds
     nothing, neither reads the ledger nor writes a marker."""
@@ -135,6 +155,8 @@ def test_the_markers_are_written_a_month_a_statement_before_the_delete() -> None
     assert first == _inserts(ch)[:2] and len(_inserts(ch)) == 4  # two months, two tables
     assert all("toYYYYMM(ts) = {marker_month:UInt32}" in c for c in first)
     assert ch.commands[2].startswith("DELETE FROM loom.read_receipts ")
+    # no token: a retry selects every receipt again, and no block of it is dropped
+    assert ch.dedup == [False] * 4
 
 
 def test_an_org_deletion_marks_its_receipts_with_its_own_predicate() -> None:
@@ -343,9 +365,9 @@ async def test_a_scope_over_months_is_marked_a_month_a_statement(tmp_path: Path)
     sent: list[str] = []
     execute = ch.execute
 
-    async def _execute(sql: str, params: Any = None, **kw: Any) -> None:
+    async def _execute(sql: str, params: Any = None, **kw: Any) -> int:
         sent.append(sql)
-        await execute(sql, params, **kw)
+        return await execute(sql, params, **kw)
 
     ch.execute = _execute  # type: ignore[method-assign]
     await ch.insert(

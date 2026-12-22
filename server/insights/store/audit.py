@@ -478,11 +478,11 @@ def _checkpoint(r: dict[str, Any]) -> Checkpoint:
         rows_digest=str(r["rows_digest"]).rstrip("\x00"),
         prev_checkpoint_hash=str(r["prev_checkpoint_hash"]).rstrip("\x00"),
         checkpoint_hash=str(r["checkpoint_hash"]).rstrip("\x00"),
-        receipt_count=int(r.get("receipt_count") or 0),
-        receipts_digest=str(r.get("receipts_digest") or ""),
-        note=str(r.get("note") or ""),
-        key_id=str(r.get("key_id") or ""),
-        receipts_chain=str(r.get("receipts_chain") or ""),
+        receipt_count=int(r["receipt_count"]),
+        receipts_digest=str(r["receipts_digest"]),
+        note=str(r["note"]),
+        key_id=str(r["key_id"]),
+        receipts_chain=str(r["receipts_chain"]),
     )
 
 

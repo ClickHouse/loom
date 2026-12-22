@@ -7,7 +7,11 @@ an erasure, never as a deletion. Only receipts from the receipt stream's start
 the markers again, which the recount's distinct set absorbs. The verifier drops a marker
 once expiry covers its window; its TTL, past the longest receipt retention the setting
 accepts, is the outer bound, so expiry covers its window first whatever the retention is
-later raised to."""
+later raised to. Each insert goes without a deduplication token, which names each block
+by its index and would drop a retry's first blocks as a cut attempt's, whatever they hold:
+the retry selects every receipt again, and a duplicate marker is absorbed as a step run
+again is. The delete runs only once each month's insert wrote as many rows as the month
+holds receipts to delete."""
 
 from __future__ import annotations
 
@@ -31,12 +35,17 @@ class ReceiptStreamUnknown(RuntimeError):
     while the markers it needs cannot be placed."""
 
 
+class MarkersShort(RuntimeError):
+    """A month's marker insert wrote fewer rows than the month holds receipts to delete:
+    no receipt is deleted while one of them may have no marker."""
+
+
 def _months_sql(table: str, where: str) -> str:
     """The months (`toYYYYMM(ts)`, the tables' partition) holding a receipt of `table`
-    that `where` takes from the stream's start."""
+    that `where` takes from the stream's start, each with its count of them."""
     return (
-        f"SELECT DISTINCT toYYYYMM(ts) AS m FROM {table} "
-        f"WHERE ({where}) AND ts >= {{marker_from:DateTime}} ORDER BY m"
+        f"SELECT toYYYYMM(ts) AS m, count() AS n FROM {table} "
+        f"WHERE ({where}) AND ts >= {{marker_from:DateTime}} GROUP BY m ORDER BY m"
     )
 
 
@@ -60,8 +69,9 @@ async def mark_erased(
     before it: one quorum insert per month that holds such a receipt, each under the
     delete's deadline class, so the marking of a large scope is bounded by its largest
     month. Each statement decides which receipts are marked, so none reads the query
-    condition cache. Raises when the stream's start cannot be read or an insert fails, so
-    the delete never runs unmarked."""
+    condition cache. Raises when the stream's start cannot be read, an insert fails or
+    writes fewer rows than its month's count (`MarkersShort`), so the delete never runs
+    unmarked."""
     ch = ch or _default_client()
     with statement_timeout(class_timeout_s("ddl")), decision_reads():
         start = stream_start(await ch.query_one(RECEIPTS_FROM_SQL))
@@ -75,8 +85,12 @@ async def mark_erased(
         }
         months = await ch.query_all(_months_sql(table, where), params=bound)
         for row in months:
-            await ch.execute(
+            month, n = int(row["m"]), int(row["n"])
+            written = await ch.execute(
                 _insert_sql(table, where),
-                params={**bound, "marker_month": int(row["m"])},
+                params={**bound, "marker_month": month},
                 settings=QUORUM_SETTINGS,
+                dedup=False,
             )
+            if written < n:
+                raise MarkersShort(f"{written} of {n} markers written for {table} in {month}")

@@ -77,6 +77,13 @@ def checkpoint_hash(
     return hashlib.sha256(payload.encode("ascii")).hexdigest()
 
 
+def recomputes(cp: Checkpoint) -> bool:
+    """The checkpoint's stored hash is the one its fields give."""
+    return cp.checkpoint_hash == checkpoint_hash(
+        cp.window_start, cp.window_end, cp.row_count, cp.rows_digest, cp.prev_checkpoint_hash
+    )
+
+
 def seal(
     window_start: datetime,
     window_end: datetime,
@@ -132,11 +139,8 @@ def chain_breaks(checkpoints: list[Checkpoint]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     prev_hash = None
     for cp in checkpoints:
-        recomputed = checkpoint_hash(
-            cp.window_start, cp.window_end, cp.row_count, cp.rows_digest, cp.prev_checkpoint_hash
-        )
         ws = cp.window_start.isoformat()
-        if recomputed != cp.checkpoint_hash:
+        if not recomputes(cp):
             out.append({"window_start": ws, "reason": "checkpoint_hash mismatch"})
         if prev_hash is not None and cp.prev_checkpoint_hash != prev_hash:
             out.append({"window_start": ws, "reason": "chain link mismatch"})

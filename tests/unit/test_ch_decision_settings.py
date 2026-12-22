@@ -431,7 +431,7 @@ async def _receipt_marking(client: _SettingsRecorder) -> None:
 
     async def months(sql: str, params: Any = None, settings: Any = None, **_: Any) -> Any:
         client._record(sql, settings)
-        return [{"m": 202601}]
+        return [_Counts(m=202601)]
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_one", start)

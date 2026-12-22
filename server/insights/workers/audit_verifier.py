@@ -179,12 +179,56 @@ async def run_checkpoints(
         windows_unsigned=result.windows_unsigned, notes_unchecked=result.notes_unchecked
     )
     # --- seal what has closed since ---------------------------------------
-    seq = recounted[-1].seq + 1 if recounted else 1
+    await _seal_closed(
+        cfg,
+        result,
+        chain,
+        seq=recounted[-1].seq + 1 if recounted else 1,
+        tip=chain_mod.receipts_chain_tip(chain, before),
+        signing=signing,
+        receipts_from=receipts_from,
+        now=now,
+        **kw,
+    )
+    expired = await audit_markers.write_expired(now, cfg.window_seconds, coverage, **kw)
+    if "receipts" in expired:
+        try:
+            await audit_markers.drop_covered_erased(expired["receipts"], **kw)
+        except Exception as e:  # noqa: BLE001 — the next advance drops them, their TTL at last
+            log.warning(
+                "audit chain: the covered erased markers were not dropped: %s", type(e).__name__
+            )
+            pass_context.note_failure(e, "erased marker drop")
+
+
+async def _seal_closed(
+    cfg: AuditVerifierConfig,
+    result: AuditVerifierResult,
+    chain: Sequence[Checkpoint],
+    *,
+    seq: int,
+    tip: str,
+    signing: bool,
+    receipts_from: datetime | None,
+    now: datetime,
+    ch: Any = None,
+) -> None:
+    """Seal the windows closed since the newest checkpoint of `chain` (from the earliest
+    audit row when there is none), at chain positions from `seq`, each chaining its
+    receipt seal after `tip` and the windows sealed before it. A window from
+    `receipts_from` seals its receipts too, or its audit rows alone when they cannot be
+    read; with `signing`, each carries a signed note."""
+    from server.insights.app import audit_chain as chain_app
+    from server.insights.domain import audit_chain as chain_mod
+    from server.insights.domain import audit_checkpoints as svc
+    from server.insights.store import audit as audit_repo
+    from server.insights.store import audit_markers
+
+    kw = {"ch": ch} if ch is not None else {}
     last_end = chain[-1].window_end if chain else None
     prev_hash = chain[-1].checkpoint_hash if chain else ""
     # The newest receipt seal, which tells how to read the next window (`seal_bucketed`).
     expected = chain[-1].receipt_count if chain and chain[-1].receipts_digest else None
-    tip = chain_mod.receipts_chain_tip(chain, before)
     first_ts = None if chain else await audit_repo.earliest_audit_ts(**kw)
     for ws, we in svc.windows_to_seal(
         last_end,
@@ -237,15 +281,6 @@ async def run_checkpoints(
         result.windows_sealed += 1
         result.receipts_sealed += sealed
         metrics.record_receipts_sealed(sealed)
-    expired = await audit_markers.write_expired(now, cfg.window_seconds, coverage, **kw)
-    if "receipts" in expired:
-        try:
-            await audit_markers.drop_covered_erased(expired["receipts"], **kw)
-        except Exception as e:  # noqa: BLE001 — the next advance drops them, their TTL at last
-            log.warning(
-                "audit chain: the covered erased markers were not dropped: %s", type(e).__name__
-            )
-            pass_context.note_failure(e, "erased marker drop")
 
 
 async def _receipts_from(*, ch: Any = None) -> datetime | None:

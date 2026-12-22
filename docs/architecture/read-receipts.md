@@ -1830,9 +1830,13 @@ receipt removed, altered or moved across windows after its window closed is a br
   re-verify that finds none reads nothing more. The markers are one quorum insert per
   month that holds such receipts, each under the delete's deadline class, so marking a
   large scope is bounded by its largest month; the predicates compare lower-cased columns
-  with `IN`, so the marker's select uses the same `_lc` indexes as the delete. A failed
-  insert, or a ledger that names no start for the receipt stream, fails the step before
-  the delete. Only receipts from the receipt stream's start (migration 345's apply time,
+  with `IN`, so the marker's select uses the same `_lc` indexes as the delete. Each
+  insert goes without a deduplication token: a token names each block by its index, so a
+  retry after a cut attempt would drop as many of its own blocks, whatever rows they
+  hold, while without one the retry writes every marker again and the recount's distinct
+  set absorbs the duplicates. A failed insert, one whose rows written fall short of its
+  month's count of receipts, or a ledger that names no start for the receipt stream,
+  fails the step before the delete. Only receipts from the receipt stream's start (migration 345's apply time,
   bound as a value) are marked. The verifier deletes a marker once the `expired` marker
   covers its window; its TTL, two days past the longest retention
   `retention_read_receipts_days` accepts, is the outer bound, so the `expired` marker

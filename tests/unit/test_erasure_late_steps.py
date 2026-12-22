@@ -40,12 +40,13 @@ class _StubCH:
         # count=0 also stands for "no Keeper": the claims table is absent.
         return {"n": self.count, "engine": "KeeperMap" if self.count else ""}
 
-    async def execute(self, sql, params=None, settings=None):
+    async def execute(self, sql, params=None, **kw):
         self.commands.append((sql, params or {}))
+        return self.count  # a marker insert writes one marker per receipt its month holds
 
     async def query_all(self, sql, params=None):
         if "toYYYYMM(ts) AS m" in sql:  # one month holds the receipts to mark
-            return [{"m": 202612}]
+            return [{"m": 202612, "n": self.count}]
         return [{"mutation_id": "m", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}]
 
 
