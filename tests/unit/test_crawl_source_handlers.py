@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import json
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -170,17 +169,18 @@ async def test_remove_checks_the_operator_before_and_under_the_lease_and_clears_
 
 @pytest.mark.asyncio
 async def test_a_removal_marks_the_retired_source_for_the_link_repair(
-    world: dict[str, list[Any]], removal: list[str]
+    world: dict[str, list[Any]], removal: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Only a removal writes the mark the governance pass's link repair reads, naming the
     source it retired and when, once that source's row is retired."""
+    monkeypatch.setattr(sources, "naive_utc_now_ms", lambda: datetime(2026, 3, 4, 5, 6, 7, 8000))
     await sources.handle_knowledge_source_remove(_REMOVE)
     (mark,) = [change[REMOVAL_MARK] for change in world["state"] if REMOVAL_MARK in change]
     assert mark["source_id"] == _SOURCE.source_id
-    read = removal_mark(json.dumps({REMOVAL_MARK: mark}), _SOURCE.source_id)
-    assert read is not None and abs((datetime.now(UTC) - read.at).total_seconds()) < 60
+    read = removal_mark(mark, _SOURCE.source_id)
+    assert read is not None and read.at == datetime(2026, 3, 4, 5, 6, 7, 8000, tzinfo=UTC)
     assert not read.done  # the repair has yet to find the source holding nothing
-    assert removal_mark(json.dumps({REMOVAL_MARK: mark}), "another source") is None
+    assert removal_mark(mark, "another source") is None
 
 
 @pytest.mark.asyncio

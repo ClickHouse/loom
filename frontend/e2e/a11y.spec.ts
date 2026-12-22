@@ -1031,6 +1031,15 @@ for (const width of [1400, 375]) {
       }
     });
 
+    test("a Catalogue card's mode advice with its confirm step open", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, catalog: [catalogPages().admin] });
+      await page.goto("/library?sources=open&sources_tab=catalogue");
+      const advice = page.getByRole("region", { name: "runbooks" }).getByRole("region", { name: "Mode advice" });
+      await advice.getByRole("button", { name: "Apply" }).click();
+      await expect(advice.getByRole("group", { name: /^Change documents from/ })).toBeFocused();
+      expect(await violations(page)).toEqual([]);
+    });
+
     test("a source's details", async ({ page }) => {
       await installApi(page, { knowledgeRows: 4, knowledgeSources: sources });
       await page.route("**/v1/knowledge.source.inspect", (route) =>

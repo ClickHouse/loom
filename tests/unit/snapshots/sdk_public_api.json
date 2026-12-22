@@ -3835,14 +3835,16 @@
           "draft",
           "draft_id",
           "machine_authored",
-          "fields"
+          "fields",
+          "fresh"
         ],
         "get_many": [
           "items",
           "fields",
           "reply_chars",
           "include_hidden",
-          "include_superseded"
+          "include_superseded",
+          "fresh"
         ],
         "get_pages": [
           "source_uri",
@@ -3851,7 +3853,8 @@
           "reply_chars",
           "include_hidden",
           "include_superseded",
-          "fields"
+          "fields",
+          "fresh"
         ],
         "grep": [
           "pattern",

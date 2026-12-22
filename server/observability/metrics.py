@@ -105,6 +105,7 @@ _catalog_lint_findings: Any = None
 _catalog_requests: Any = None
 _source_qualification: Any = None
 _source_clock_lag: Any = None
+_mode_advice: Any = None
 _source_fields_dropped: Any = None
 _source_redactions: Any = None
 _source_profile_refused: Any = None
@@ -163,6 +164,7 @@ _live_handle_refusals: Any = None
 _live_registrations_unsafe: Any = None
 _live_owner_notices: Any = None
 _live_verifies: Any = None
+_fetch_fresh: Any = None
 _live_cancels: Any = None
 _upstream_draws: Any = None
 _upstream_throttles: Any = None
@@ -599,8 +601,10 @@ def _init_access_instruments(meter: Any) -> None:
 
 
 def _init_catalog_instruments(meter: Any) -> None:
-    """The instruments of the source card lint, the catalogue's reads and its clocks."""
+    """The instruments of the source card lint, the catalogue's reads, its clocks and its
+    mode advice."""
     global _catalog_lint_findings, _catalog_requests, _source_clock_lag, _source_qualification
+    global _mode_advice
     _catalog_lint_findings = meter.create_counter(
         name="loom.catalog.lint.findings",
         description="Findings the source card lint made of a card write, by rule and action "
@@ -624,6 +628,11 @@ def _init_catalog_instruments(meter: Any) -> None:
         "by clock (content, deletion)",
         unit="s",
         explicit_bucket_boundaries_advisory=_CLOCK_LAG_BOUNDS,
+    )
+    _mode_advice = meter.create_counter(
+        name="loom.mode_advice",
+        description="Moves of the catalogue's mode advice, by event (issued, applied or dismissed)",
+        unit="1",
     )
 
 
@@ -1194,7 +1203,7 @@ def _init_live_instruments(meter: Any) -> None:
     work, such as a connected source's search, is not counted (`public_only`)."""
     global _live_legs, _live_leg_duration, _live_breaker_transitions, _live_cache
     global _live_check_failures, _live_registrations_unsafe, _live_owner_notices
-    global _live_verifies, _live_cancels, _live_handle_refusals
+    global _live_verifies, _live_cancels, _live_handle_refusals, _fetch_fresh
     _live_legs = meter.create_counter(
         name="loom.live.legs",
         description="Live legs the broker ran, by kind, final state and reason",
@@ -1253,6 +1262,17 @@ def _init_live_instruments(meter: Any) -> None:
         description=(
             "Fresh reads of one cited item, by its source kind and outcome: the item's state"
             " upstream, or why none was read"
+        ),
+        unit="1",
+    )
+    # Each document a knowledge.get with `fresh` served, by what its source said now.
+    # Beside `loom.live.verifies`, which counts the reads, it says how often an agent's
+    # stored copy had changed, and counts the documents no read was made for.
+    _fetch_fresh = meter.create_counter(
+        name="loom.fetch.fresh_total",
+        description=(
+            "Documents a knowledge.get with fresh served, by outcome: changed or unchanged,"
+            " the state of one no longer present upstream, or why the source was not read"
         ),
         unit="1",
     )
@@ -2256,6 +2276,20 @@ def record_live_verify(*, kind: str, outcome: str) -> None:
         pass
 
 
+@public_only
+def record_fetch_fresh(*, outcome: str) -> None:
+    """One tick of `loom.fetch.fresh_total` for a document a `knowledge.get` with `fresh`
+    served: `changed` or `unchanged` against its copy while present upstream, else its
+    state (`gone`, `moved`, `no_access`, `unknown`), or a `FreshUnavailableReason`. A
+    mirrored copy is private work, and is not counted. Never raises."""
+    if _fetch_fresh is None:
+        return
+    try:
+        _fetch_fresh.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_live_handle_refusal(*, reason: str) -> None:
     """One tick of `loom.live.handle_refusals`: `org_bytes` or `fleet`. Never raises."""
     if _live_handle_refusals is None:
@@ -2520,6 +2554,19 @@ def record_source_qualification(stage: str, word: str, outcome: str) -> None:
             _source_qualification.add(
                 1, attributes={"stage": stage, "kind": word, "outcome": outcome}
             )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_mode_advice(event: str, n: int = 1) -> None:
+    """Add `n` moves of the catalogue's mode advice. `event`: issued (a daily run gave a
+    move the last one did not), applied (an admin set the move's rung) or dismissed (a
+    move left the advice otherwise). No org, source or rung; a move whose advice was
+    written inside a private scope is not counted. Never raises."""
+    try:
+        if _mode_advice is not None and n > 0:
+            _mode_advice.add(n, attributes={"event": event})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
