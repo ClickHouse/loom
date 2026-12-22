@@ -135,6 +135,9 @@ _BY_NAME: dict[str, Any] = {
     "memory_sha256": "0" * 64,
     "peer_sha256": "0" * 64,
     "cursor": "",
+    # A page handle serves a parked page and runs no search: the search's statements
+    # render with none.
+    "page": "",
     # `audit.list` refuses a call that sends a document check's fields beside each other,
     # and the check needs a namespace admin: its statements render in `_document_check`.
     "document": None,
@@ -832,6 +835,8 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await D.ordinary_live_source_uris(ORG, NS, ["doc://a"], ch=ch)
     # The documents behind a page of search hits, by their addresses.
     await D.page_documents(ORG, [(NS, "doc://a"), ("n2", "doc://b")], ch=ch)
+    # What a named document set holds of the documents a page of its order read.
+    await D.set_members(ORG, [(NS, "doc://a"), ("acl-0", "doc://b")], ch=ch)
     await D.current_document_counts(ORG, [NS, "n2"], ch=ch)
     await D.list_with_chunk_counts(
         ORG,
@@ -2820,9 +2825,10 @@ async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
     in several (S5, S5m), the heads a speaker erasure matches by hash past the preview,
     page by page (S6), the live heads whose older versions an attribution opt-out purges
     (S6v), the map keys of the heads ClickHouse is still owed (S7), the chat member ids
-    stored beside the person's emails, a bound a namespace (S8), and the labels of the
-    documents an earlier answer listed, deleted ones included. S0 runs bare and over an
-    org admin's view, as an org-wide preview reads it."""
+    stored beside the person's emails, a bound a namespace (S8), the text an address still
+    holds below its head, with and without a head (S9), and the labels of the documents an
+    earlier answer listed, deleted ones included. S0 runs bare and over an org admin's
+    view, as an org-wide preview reads it."""
     from server.knowledge.store import documents
     from server.knowledge.store import speaker_matches as store
 
@@ -2845,6 +2851,7 @@ async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
             deleted=False,
             limit=1000,
             after=after,
+            uids=hashed,
             ch=ch,
         )
     await store.versions_naming(
@@ -2863,6 +2870,15 @@ async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.titles_naming_org(ORG, [NS, "n2"], needles, limit_by=200, ch=ch)
     await store.owed_map_keys(ORG, NS, [("doc://a", 3), ("doc://b", 1)], ch=ch)
     await store.stored_ids(ORG, [NS, "n2"], ["ana@acme.com"], limit_by=101, ch=ch)
+    await store.retained_text(
+        ORG,
+        NS,
+        {"doc://a": (3, 7), "doc://b": None},
+        per=64,
+        cap=1_000_000,
+        total=8_000_000,
+        ch=ch,
+    )
     await documents.head_labels(ORG, NS, ["doc://a"], include_superseded=True, ch=ch)
 
 
@@ -3006,17 +3022,20 @@ async def _store_check(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """Every statement of `server.knowledge.store.legal_holds`: a namespace's active holds
-    (and those of several namespaces), their count and the namespaces holding one, a page
-    of holds (named namespaces, then every namespace the org-wide view reads), one hold
-    and the highest number, the holds an erasure marks; the head reads coverage makes (in memory and for a stored page), the
-    let-go set of a release, a hold's documents (all, those waiting, those a removal lets
-    go), the held documents per source tag and the namespace's own retention; what a
-    release lets run (its groups, their addresses, those another hold keeps) and the
-    erasures it lets finish (per erasure, and the addresses another hold keeps), the
-    waiting deletions per hold and per document, the erasures waiting per hold and the one
-    each document waits on, a source's held documents, and the release leg's reads of
-    hold versions and its delete of a scrubbed hold's older versions."""
+    """The reads of `server.knowledge.store.legal_holds` and the release leg's delete: a
+    namespace's active holds (and those of several namespaces), their count and the
+    namespaces holding one, a page of holds (named namespaces, then every namespace the
+    org-wide view reads), one hold and the highest number, the holds an erasure marks; the
+    head reads coverage makes (in memory and for a stored page), the let-go set of a
+    release, a hold's documents (all, those waiting, those a removal lets go), the held
+    documents per source tag and the namespace's own retention; what a release lets run
+    (its groups, their addresses, those another hold keeps) and the erasures it lets
+    finish (per erasure, and the addresses another hold keeps), the waiting deletions per
+    hold and per document, the erasures waiting per hold and the one each document waits
+    on, a source's held documents, the release leg's reads of hold versions and its delete
+    of a scrubbed hold's older versions, and the two reads the record of the holds is kept
+    level by: the recorded holds ClickHouse lacks or holds at an older version, and a page
+    of the walk that records them."""
     from server.knowledge.store import legal_holds as store
 
     other = "n2"
@@ -3064,6 +3083,8 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.holds_versions([(ORG, NS), (ORG, other)], ch=ch)
     await store.scrubbed_with_older(100, ch=ch)
     await store.delete_older_versions(ORG, NS, {7: 1_900_000_000 * 10**9}, ch=ch)
+    await store.behind_record([(ORG, NS, 1, 1)], ch=ch)
+    await store.copy_page(None, ch=ch)
 
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:

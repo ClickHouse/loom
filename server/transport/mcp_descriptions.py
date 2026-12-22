@@ -91,7 +91,19 @@ HELP_ONLY_ARGS: dict[str, tuple[str, ...]] = {
     "memory.get": ("version",),
     "memory.history": ("since", "until", "cursor"),
     "memory.list": ("known_as_of", "cursor"),
-    "search.query": ("min_similarity",),
+    "search.query": (
+        "min_similarity",
+        "namespaces",
+        "search_mode",
+        "lexical_weight",
+        "narrow_spans",
+        "collapse_sections",
+        "session_ids",
+        "source_classes",
+        "formats",
+        "block_types",
+        "brute_force",
+    ),
 }
 
 
@@ -1673,8 +1685,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "wants to audit what's being filtered out."
     ),
     "blacklist.add": (
-        "WHAT: Every later memory write in the pattern's `scope` (this "
-        "namespace by default) whose value matches `pattern` is refused. Refused to a token "
+        "WHAT: Every later memory write in this namespace whose value matches `pattern` "
+        "is refused. Refused to a token "
         "bounded to one user: a pattern refuses every user's writes.\n"
         "WHEN: An explicit 'never remember X' or 'don't store anything about "
         "Y'. Pass `sweep=true` only when the user also asks to forget what is "
@@ -1685,9 +1697,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "memory.apply with action=delete. To keep a name out of the entity graph, a "
         "namespace admin marks it not an entity in the dashboard (Graph view); blacklist.add "
         "refuses every memory write that contains the pattern.\n"
-        "ARGS: pattern; optional pattern_type (substring | regex); scope: "
-        "namespace (default), org (needs org admin) or global (needs platform "
-        "admin); reason; sweep."
+        "ARGS: pattern; optional pattern_type (substring | regex); reason; sweep. A "
+        "pattern for the whole org or deployment is an admin's, added outside the chat."
     ),
     "blacklist.remove": ("Remove a previously-added blacklist pattern."),
     # ---- Erasure / Cost / Audit ----
@@ -2971,15 +2982,16 @@ def every_tag_to_document_search(text: str) -> str:
 # tools the assistant listing has, and says what a citation takes from the result.
 ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     # The answer's citation check matches the statement itself, not a digest the answer
-    # writes (server/assistant/app/citations.py).
+    # writes (`_sql_match` in server/assistant/app/evidence.py).
     "insights.query": (
         "Run one read-only SQL SELECT (or WITH) over the tables insights.catalog lists, "
         "for questions no other read answers: counts, rankings and trends over memories, "
         "conflicts, usage, documents and the request ledger. It reads only this namespace's "
         "rows, deleted and replaced versions excluded (FINAL is applied for you), and "
         "returns at most `limit` rows: aggregate rather than page. A statement over a cap "
-        "fails with the cap it hit; add a time or key filter. Show the statement in the "
-        "answer exactly as sent, in a fenced sql block: that block is its citation."
+        "fails with the cap it hit; add a time or key filter. Show the statement its "
+        "result returns, comment lines included, else the SQL as sent, in a fenced sql "
+        "block: that block is its citation."
     ),
     "namespace.audit": (
         "How a namespace is used, read-only: exact-key reads against searches, hash keys, "
@@ -3180,5 +3192,9 @@ TOOL_DESCRIPTIONS["insights.query"] = (
     "reads only this namespace's rows, deleted and replaced versions excluded "
     "(FINAL is applied for you), and returns at most `limit` rows: aggregate "
     "rather than page. A statement over a cap fails with the cap it hit; add "
-    "a time or key filter. Cite the answer's `sql_digest` with the statement."
+    "a time or key filter. Cite the answer's `sql_digest` with the statement. "
+    "Name document sets in `doc_sets` and read each as `docs_<name>` (source_uri, "
+    "title, tags, source_link, dated_at, created_at); join with `source_uri IN "
+    "(SELECT source_uri FROM docs_<name>)`, and count mirrored documents from the "
+    "set's own columns, since `documents` holds only this namespace's."
 )

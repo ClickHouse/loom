@@ -264,10 +264,10 @@ async def test_a_cut_of_a_pages_list_keeps_its_text_whole(reads: dict[str, Any])
 
 
 async def test_a_read_at_a_past_time_held_as_passages_is_cut_not_refused() -> None:
-    """A read at a past time of a document changed since answers the passages of then,
-    which knowledge.get does not page. Fails when the transport, past the budget, cuts
-    a short text instead of the passages, or refuses the answer naming fields to narrow
-    by that a past-time read refuses (`chars`, `lines`)."""
+    """The transport's second cut of a passages answer at a past time that its handler
+    did not fit: the passages are cut, with no continuation. Fails when the transport,
+    past the budget, cuts a short text instead of the passages, or refuses the answer
+    naming fields to narrow by that a passages answer refuses (`chars`, `lines`)."""
     passages = [
         DocumentPassage(chunk_idx=n, content=f"Passage {n}: " + "the rota. " * 300, doc_version=9)
         for n in range(30)
@@ -289,6 +289,156 @@ async def test_a_read_at_a_past_time_held_as_passages_is_cut_not_refused() -> No
     with pytest.raises(ReplyBudgetTooSmallError) as refused:
         await _guarded(answer, 500)
     assert refused.value.extra["narrow"] == []
+
+
+@pytest.fixture
+def past(monkeypatch: pytest.MonkeyPatch, reads: dict[str, Any]) -> dict[str, Any]:
+    """A read at a past time: the exact answer of the current row, or with `passages` set
+    the passages of an earlier ingestion, a fresh answer each call."""
+    from server.knowledge.app import past_time
+
+    world: dict[str, Any] = {"passages": None}
+
+    async def get_past(input: KnowledgeGetInput) -> KnowledgeGetOutput:
+        if world["passages"] is None:
+            return await past_time._exact(input, reads["own"], past_time._now())
+        return KnowledgeGetOutput(
+            found=True,
+            source_uri=URI,
+            title="Handbook",
+            as_recorded="identified",
+            passages=list(world["passages"]),
+            history_coverage=Coverage(complete=True, summary="the passages recorded then"),
+        )
+
+    monkeypatch.setattr(past_time, "_fenced", AsyncMock(return_value=False))
+    block = Coverage(complete=True, summary="")
+    monkeypatch.setattr(past_time, "_coverage", AsyncMock(return_value=block))
+    monkeypatch.setattr(past_time, "get_past", get_past)
+    return world
+
+
+async def test_a_past_read_of_the_exact_text_pages_at_that_time(past: dict[str, Any]) -> None:
+    """Every page of a read at a past time reads the same instant: its `cut.next` names
+    `known_as_of`, and the pages join to the text byte for byte."""
+    at = datetime(2025, 6, 1, tzinfo=UTC)
+    pages = await _chain(BUDGET, known_as_of=at.isoformat())
+    assert len(pages) >= 4 and "".join(p.content or "" for p in pages) == TEXT
+    assert all(p.as_recorded == "exact" and _measure(p) <= BUDGET for p in pages)
+    for page in pages[:-1]:
+        assert page.cut is not None and page.cut.next is not None
+        assert page.cut.next.arguments["known_as_of"] == at.isoformat()
+        assert page.cut.next.arguments["reply_unit"] == "chars"
+    assert pages[-1].complete is True
+
+
+def _passages(n: int = 30, repeat: int = 300) -> list[DocumentPassage]:
+    return [
+        DocumentPassage(
+            chunk_idx=i, content=f"Passage {i}: " + "the rota. " * repeat, doc_version=9
+        )
+        for i in range(n)
+    ]
+
+
+async def test_a_past_read_held_as_passages_serves_each_passage_once(
+    past: dict[str, Any],
+) -> None:
+    """A read at a past time held as passages pages by passage: each page fits the budget,
+    following `cut.next` as given serves every passage once in order, and a page read
+    after the passages changed says `set_changed`."""
+    past["passages"] = _passages()
+    pages = await _chain(48_000, revision=2)
+    served = [p.chunk_idx for page in pages for p in page.passages or []]
+    assert len(pages) > 1 and served == list(range(30))
+    assert all(_measure(p) <= 48_000 for p in pages)
+    for page in pages[:-1]:
+        assert page.cut is not None and page.cut.next is not None and page.truncated
+        assert page.cut.next.arguments["revision"] == 2
+        assert page.cut.next.arguments["reply_unit"] == "passages"
+    assert pages[-1].cut is None and not any(p.set_changed for p in pages)
+    first = pages[0]
+    assert first.cut is not None and first.cut.next is not None
+    assert first.cut.dropped == 30 - len(first.passages or [])
+
+
+@pytest.mark.parametrize("budget", [None, 1_000_000])
+async def test_a_past_read_held_as_passages_that_is_not_cut_is_not_digested(
+    past: dict[str, Any], monkeypatch: pytest.MonkeyPatch, budget: int | None
+) -> None:
+    """A first page with no budget, or one that holds every passage, names no `cut.next`
+    and compares no `reply_set`: its passages are served whole and never digested."""
+
+    def digested(*_: Any) -> str:
+        raise AssertionError("an answer that is not cut is not digested")
+
+    past["passages"] = _passages()
+    monkeypatch.setattr(document_reads, "reply_digest", digested)
+    whole = await _read(budget, revision=2, reply_chars=budget)
+    assert [p.chunk_idx for p in whole.passages or []] == list(range(30))
+    assert whole.cut is None and not whole.truncated and not whole.set_changed
+
+
+@pytest.mark.parametrize("unit", ["chars", "passages"])
+def test_a_unit_without_a_position_is_refused(unit: str) -> None:
+    """`reply_unit` names what a `reply_offset` counts: sent alone it continues no page, and
+    is refused as the other continuation fields are."""
+    from pydantic import ValidationError
+
+    call = {"org": "acme", "namespace": "team", "source_uri": URI, "reply_unit": unit}
+    with pytest.raises(ValidationError) as refused:
+        KnowledgeGetInput(**call)
+    assert "reply_unit continues a page" in str(refused.value)
+    assert KnowledgeGetInput(**call, reply_offset=0).reply_unit == unit
+
+
+async def test_a_continuation_of_other_passages_serves_these_from_the_first(
+    past: dict[str, Any],
+) -> None:
+    """A page read after the passages changed says `set_changed` and serves the passages
+    from the first, as its offset counts passages it never served; the pages after it count
+    from there and serve each passage once."""
+    past["passages"] = _passages()
+    first = await _read(48_000, revision=2, reply_chars=48_000)
+    assert first.cut is not None and first.cut.next is not None
+    past["passages"] = _passages(repeat=301)
+    pages = await _chain(48_000, **first.cut.next.arguments)
+    assert pages[0].set_changed is True and not any(p.set_changed for p in pages[1:])
+    served = [p.chunk_idx for page in pages for p in page.passages or []]
+    assert served == list(range(30))
+
+
+async def test_a_read_whose_answer_changes_form_between_pages_reads_from_the_start(
+    past: dict[str, Any],
+) -> None:
+    """A write between two pages of a read at a past time can turn an exact text into
+    passages, or passages into a text. The continuation's offset counts the other unit:
+    the page is served from the start with `set_changed`, and the chain from there reads
+    the whole answer once."""
+    at = datetime(2025, 6, 1, tzinfo=UTC).isoformat()
+    text = await _read(BUDGET, known_as_of=at, reply_chars=BUDGET)
+    assert text.cut is not None and text.cut.next is not None
+    past["passages"] = _passages()
+    pages = await _chain(48_000, **{**text.cut.next.arguments, "reply_chars": 48_000})
+    assert pages[0].set_changed is True and pages[0].as_recorded == "identified"
+    served = [p.chunk_idx for page in pages for p in page.passages or []]
+    assert served == list(range(30))
+
+    first = pages[0]
+    assert first.cut is not None and first.cut.next is not None
+    past["passages"] = None
+    pages = await _chain(BUDGET, **{**first.cut.next.arguments, "reply_chars": BUDGET})
+    assert pages[0].set_changed is True and pages[0].as_recorded == "exact"
+    assert pages[0].range is not None and pages[0].range.char_start == 0
+    assert "".join(p.content or "" for p in pages) == TEXT
+
+
+async def test_a_passage_alone_past_the_budget_is_refused(past: dict[str, Any]) -> None:
+    past["passages"] = _passages(n=2)
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        await _read(1_000, revision=2, reply_chars=1_000)
+    assert refused.value.extra["narrow"] == []
+    assert refused.value.extra["min_reply_chars"] > 1_000
 
 
 async def test_a_paged_read_records_its_cut_on_the_ledger_row(

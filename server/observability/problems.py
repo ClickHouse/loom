@@ -107,6 +107,9 @@ class HealthState:
     analysis_error: str = ""
     # The finding's own fix, when it has one.
     analysis_fix: str = ""
+    # How insights.query's document sets reach a statement: `external`, `parameter`,
+    # `none` (the analyst user reads neither), or '' before a probe answered.
+    analysis_doc_set_form: str = ""
     # Native assistant configuration readiness; None when disabled.
     assistant_ok: bool | None = None
     assistant_error: str = ""
@@ -1146,8 +1149,23 @@ def _analysis_problems(settings: Any, state: HealthState) -> list[Problem]:
     """insights.query runs as the analyst user. A finding (the user missing or
     wider than the allowlist) answers ANALYSIS_UNAVAILABLE; a probe that has had
     no answer from ClickHouse for a while answers OVERLOADED, and its fix is
-    ClickHouse's reachability and load, not access."""
+    ClickHouse's reachability and load, not access. A user that serves statements but
+    reads no document set is a warning of its own."""
     del settings
+    if state.analysis_ok is True and state.analysis_doc_set_form == "none":
+        # Statements without sets keep serving: a warning of its own, not a failing user.
+        return [
+            Problem(
+                "analysis_doc_sets_unavailable",
+                "warn",
+                "insights.query doc_sets are unavailable: the analyst user can read neither "
+                "an external table nor a parameter list",
+                "Let the ClickHouse that runs the analyst user's statements accept external "
+                "data or query parameters (docs/reference/sql-surface.md#document-sets); the "
+                "next probe clears this.",
+                source="runtime",
+            )
+        ]
     if state.analysis_ok is True or not state.analysis_error:
         return []
     if state.analysis_ok is None:
@@ -1402,6 +1420,27 @@ def _hidden_text_problems(st: HealthState) -> list[Problem]:
             "reference extractor does), then run `loom docs recheck-hidden --org <org> --apply` to "
             "check the documents it extracted.",
             source="settings",
+        )
+    ]
+
+
+def _rerank_problems(settings: Any) -> list[Problem]:
+    """A rerank token or options entry, or a rerank default, that names no endpoint of the
+    URL map in force, from the environment beside a map an override changed, each with its
+    effect. Names only, never a token or URL. Read from the fields, so any object holding
+    the settings' values is checked."""
+    from server.settings.catalog import rerank_unmatched
+
+    unmatched = rerank_unmatched(settings)
+    if not unmatched:
+        return []
+    return [
+        Problem(
+            "rerank_endpoint_unmatched",
+            "warn",
+            "; ".join(unmatched) + ".",
+            "Add the endpoint to LOOM_RERANK_ENDPOINTS_JSON (`loom settings set "
+            "rerank_endpoints_json`), or remove the entry.",
         )
     ]
 
@@ -1697,6 +1736,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _out_of_date_problems(st)
         + _audit_problems(st)
         + _model_endpoint_problems(settings, st)
+        + _rerank_problems(settings)
         + _egress_problems(settings, st)
         + _pg_repack_problems(st)
     )

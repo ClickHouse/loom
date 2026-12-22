@@ -438,6 +438,15 @@ _PATHS: dict[str, PathRule] = {
             "publishing each one's closed version in its place; the new decision serves"
         ),
     ),
+    "provider.index_reset": PathRule(
+        "replace",
+        frozenset({"loom.chunk_vectors", "loom.memory_vectors", "loom.knowledge_catalog_index"}),
+        "worker",
+        reason=(
+            "clears the old model's indexes at publication. The new indexes are built from "
+            "the published vectors and catalogue cards"
+        ),
+    ),
     "store.derived": PathRule(
         "replace",
         frozenset(
@@ -605,16 +614,27 @@ _PATHS: dict[str, PathRule] = {
             "loom.entity_triple_memories",
             "loom.entity_edges",
             "loom.entity_triples",
+            # A row derived from a decision a provider's terms purge, and its copies.
+            "loom.shared",
+            "loom.shared_versions",
+            "loom.memory_chunk_sources",
+            "loom.memory_user_corrections",
+            "loom.memory_suggestions",
+            "loom.memory_suggestion_rejections",
+            "loom.procedure_runs",
+            "loom.learnings_queue",
             "pg:loom.records",
             "pg:loom.memory_journal",
             "pg:loom.memory_redactions",
             "pg:loom.memory_vector_stage",
             "pg:loom.memory_unconfirmed",
+            "pg:loom.shared_current",
         },
         "worker",
         reason=(
             "removes the decisions mined from a document a recorded removal or erasure took "
-            "out, as that removal's cascade"
+            "out, and for a provider's terms the rows derived from them, as that removal's "
+            "cascade"
         ),
     ),
     "erasure.fence": PathRule(
@@ -699,6 +719,21 @@ _PATHS: dict[str, PathRule] = {
             "drops queue, outbox, delivery, staging, claim and challenge rows once their work "
             "is done, a worker's cursors and owed items, and an account link nothing "
             "activated, or a row the authority holds a copy of; no reader is served them"
+        ),
+    ),
+    "knowledge.catalog_index_purge": PathRule(
+        "housekeeping",
+        frozenset({"loom.knowledge_catalog_index"}),
+        "worker",
+        reason=(
+            "purges catalogue index tombstones past their keep, with the line versions under "
+            "them, and the refresh marker of a namespace whose index holds no other row, at "
+            "each index refresh: a tombstone hides its card from every reader, a marker holds "
+            "a time and whether its refresh finished, and a line a restore brings back for a "
+            "card that is gone gets a new tombstone at the next refresh; also run beside "
+            "`knowledge.source.add`, `knowledge.source.remove` and a `knowledge.source.update` "
+            "that changes a card's `description`, `item_descriptions`, `modes`, `lag_bounds` "
+            "or `terms`, in the index refresh each starts"
         ),
     ),
     "knowledge.gaps_off": PathRule(
@@ -1293,6 +1328,7 @@ async def governed_write[T](
     fields: Sequence[str] = (),
     default: Any = UNREAD,
     below_stored: bool = False,
+    wrote: Callable[[T], bool] | None = None,
     pg_conn: Any = None,
 ) -> T:
     """The one way to write a governance table. `rows` are the rows the write commits,
@@ -1300,7 +1336,9 @@ async def governed_write[T](
     columns of a write that names no key (a statement over many rows), each of which must
     be ordinary; `default` what a runtime override reads as with no row or a cleared one;
     `below_stored` that a row lands only where its key has no stored row (an
-    autoregistration's, versioned below any other), so only those rows are compared.
+    autoregistration's, versioned below any other), so only those rows are compared;
+    `wrote` whether the write's answer says it changed a row, for a write that may find
+    none to change: one that did not records no widening.
     Each key's stored row is compared with its committed one (`governance_fields.classify`):
     `stored` when the caller holds the rows a sequential read just returned, or the reader
     `stored` names for a table whose Postgres head keys its rows otherwise, else read from
@@ -1337,7 +1375,7 @@ async def governed_write[T](
                 result = await write()
         else:
             result = await write()
-    if widening:
+    if widening and (wrote is None or wrote(result)):
         try:
             if pg_conn is None:
                 await record(widening)

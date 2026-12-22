@@ -26,7 +26,7 @@ from server.memory.domain.stewardship import (
 )
 from server.operations.arguments import PerItemInput
 from server.operations.read_projection import ProjectedRow
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 
 class _Target(BaseModel):
@@ -120,7 +120,7 @@ class StewardshipAssignOutput(BaseModel):
     item: StewardshipItem | None = None
 
 
-class StewardshipListInput(ReplyChars, PerItemInput):
+class StewardshipListInput(ReplyResume, PerItemInput):
     """The namespace's items under stewardship: who maintains what, and what needs
     attention. Items with a problem come first, then by state, then by next review."""
 
@@ -163,7 +163,7 @@ class StewardshipListOutput(BaseModel):
     fallback_problem: Problem | None = None
 
 
-class StewardshipGetInput(_Target, ReplyChars, PerItemInput):
+class StewardshipGetInput(_Target, ReplyResume, PerItemInput):
     """One target's assignment, state and newest reviews."""
 
 

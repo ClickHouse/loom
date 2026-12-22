@@ -12,7 +12,7 @@ from server.code.api.models_common import _CodeIdentity, _LessonsOut, _ResultLes
 from server.code.api.models_search import QUERY_MAX_CHARS
 from server.core.content_tag import CONTENT
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyChars, ReplyResume
 
 # ============================================================
 # code.context_pack / code.map
@@ -64,7 +64,7 @@ class CodeContextPackOutput(_LessonsOut):
     _paths: list[str] = PrivateAttr(default_factory=list)
 
 
-class CodeMapInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeMapInput(_CodeIdentity, ReplyResume, PerItemInput):
     # Estimated-token cap on map entries; 0 (default) is unlimited.
     token_budget: int = Field(default=0, ge=0)
     # Only modules and hubs under this repo-relative prefix; '' = the whole repository.
@@ -88,7 +88,7 @@ class CodeMapOutput(BaseModel):
 # ============================================================
 
 
-class CodeContextPacksInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeContextPacksInput(_CodeIdentity, ReplyResume, PerItemInput):
     # At most this many packs per page, newest first (1..200).
     limit: int = Field(default=50, ge=1, le=200)
     # Packs to skip before the page starts.

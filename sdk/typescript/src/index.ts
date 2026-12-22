@@ -15,10 +15,13 @@ export type {
   AssistantAnswer,
   AssistantChat,
   AssistantCitation,
+  AssistantCitationDocSet,
+  AssistantCompletion,
   AssistantEvent,
   AssistantStep,
   AssistantSupport,
   AssistantTurn,
+  AssistantUsage,
 } from "./assistant.js";
 export { ASSISTANT_ROUTE } from "./assistant.js";
 export type { ProbeResult } from "./capabilities.js";
@@ -35,10 +38,14 @@ export type {
 export { LoomClient, readEnv } from "./client.js";
 export type { CredentialOptions, LoginOptions, WhoAmI } from "./credentials.js";
 export { accessToken, defaultProfile, login, logout, StoredLogin, sameServer, whoami } from "./credentials.js";
+export type { DelegationOptions, GrantStore, TokenForOptions } from "./delegation.js";
+export { DelegatedToken, Delegation, MemoryGrantStore } from "./delegation.js";
 export type { ErrorCategory, LoomErrorDetail, LoomErrorOptions } from "./errors.js";
 export {
+  AnswerAlreadyStarted,
   AuthError,
   BackendUnavailable,
+  DelegationRequired,
   errorFromResponse,
   IdempotentConflict,
   IdempotentInProgress,

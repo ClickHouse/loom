@@ -166,10 +166,11 @@ Why this order:
   the row and is served once the caller holds the op's role there. Otherwise the call
   runs as one sent with no key.
 
-**Fail-open gates.** Traffic classification and the rate limiter are availability
-controls. When either raises, the call is admitted and the failure is counted and logged
-at most once a minute (`fail_open.note` in `server/core/fail_open.py`). Authentication
-and authorization fail closed.
+**Fail-open gates.** Traffic classification is an availability control. When it raises,
+the call is admitted as `interactive` and the failure is counted and logged at most once a
+minute (`fail_open.note` in `server/core/fail_open.py`). A rate limiter that raises follows
+`ratelimit_on_error` (`server/core/limiter_errors.py`), which refuses the call with a 503
+by default. Authentication and authorization fail closed.
 
 **Unknown arguments.** Input models ignore unknown top-level keys, so `server/transport/arg_check.py`
 names them: the response carries `ignored_args` (and `did_you_mean` for a close field
@@ -302,8 +303,10 @@ challenge pointing at the protected-resource metadata, so a native connector can
 OAuth server (`mcp_auth.py`).
 
 `tools/list` shows the roster chosen by `LOOM_MCP_TOOLSET` (default `core`) or `?toolset=`
-(`server/operations/toolsets.py`). A roster is visibility only: every op stays callable by
-name, except the ops in `_MCP_HIDDEN_OPS`, which MCP neither lists nor calls (HTTP still
+(`server/operations/toolsets.py`). The byte size of each listing is in the
+[tool-schema footprint](../reference/mcp.md#tool-schema-footprint). A roster is visibility
+only: every op stays callable by name, except the ops in `_MCP_HIDDEN_OPS`, which MCP
+neither lists nor calls (HTTP still
 serves them; `LOOM_MCP_CODE_UPLOAD_TOOLS` serves the two compiler-tier upload ops over MCP
 as well). The toolsets are in the [MCP reference](../reference/mcp.md). Three tools
 have hand-written descriptors: `loom_search` (the `search.query` op, rendered as a text

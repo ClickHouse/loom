@@ -171,6 +171,9 @@ EXEMPT: dict[str, str] = {
     "loom.retention_restamps": "a TTL recalculation's progress per table; holds no content",
     "loom.retention_backfills": "a retention backfill's progress per table; holds no content",
     "loom.machine_identities": "a bot's roles, written only for a registered name, whose row stays",
+    "loom.delegation_consents": (
+        "which bot reads as which person on a name; no content, and the name's erasure deletes it"
+    ),
     "loom.service_accounts": "its authority on a name is its creator's or its own live grant",
     "loom.oauth_state": "flows, clients and refresh tokens for names a registered row holds",
     "loom.user_state": "a person's default pick; no authority",
@@ -235,6 +238,11 @@ PG_EXEMPT: dict[str, str] = {
         "by the namespace erasure"
     ),
     "loom.record_schemas": _CONFIG,
+    "loom.legal_holds": (
+        "the record of the namespace's legal holds, which no request reads: a matter and "
+        "its targets, no document text; a namespace with an active hold is never removed, "
+        "and the namespace erasure scrubs a released hold to its number in both stores"
+    ),
     "loom.knowledge_source_exclusions": (
         "a source's exclusion list; each row names the source id it was written for and a "
         "source reads only a list written for its own id, so a later owner of the name "

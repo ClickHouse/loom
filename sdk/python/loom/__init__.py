@@ -18,17 +18,29 @@ and `.assistant` asks the Loom assistant (`stream` / `ask`).
 
 from loom._version import __version__
 from loom.agent import Agent
-from loom.assistant import AssistantAnswer, AssistantCitation, AssistantStep, AssistantText
+from loom.assistant import (
+    AssistantAnswer,
+    AssistantCitation,
+    AssistantCompletion,
+    AssistantProgress,
+    AssistantStep,
+    AssistantText,
+    AssistantTextRetry,
+    AssistantUsage,
+)
 from loom.capabilities import Capabilities
 from loom.client import OpsClient
 from loom.credentials import login, logout, whoami
 from loom.datapack import Datapack
+from loom.delegation import DelegatedToken, DelegationClient, GrantStore, MemoryGrantStore
 from loom.errors import (
     INVALID_RESPONSE_CODE,
     NETWORK_ERROR_CODE,
+    AnswerAlreadyStarted,
     AuthInsufficient,
     AuthInvalid,
     BackendUnavailable,
+    DelegationRequired,
     ErrorCategory,
     IdempotentConflict,
     Locked,
@@ -59,20 +71,30 @@ __all__ = [
     "ROLE_RANK",
     "Agent",
     "AgentTools",
+    "AnswerAlreadyStarted",
     "AssistantAnswer",
     "AssistantCitation",
+    "AssistantCompletion",
+    "AssistantProgress",
     "AssistantStep",
     "AssistantText",
+    "AssistantTextRetry",
+    "AssistantUsage",
     "AuthInsufficient",
     "AuthInvalid",
     "BackendUnavailable",
     "CallResult",
     "Capabilities",
     "Datapack",
+    "DelegatedToken",
+    "DelegationClient",
+    "DelegationRequired",
     "ErrorCategory",
+    "GrantStore",
     "IdempotentConflict",
     "Locked",
     "LoomError",
+    "MemoryGrantStore",
     "NotAppliedError",
     "NotFound",
     "OlderReplicaError",

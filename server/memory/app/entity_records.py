@@ -26,6 +26,7 @@ from server.auth import machines
 from server.core import leases
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import OverloadedError, ValidationError
+from server.core.listed_names import quoted_name
 from server.core.naming import is_reserved_name
 from server.identity.app.namespace_ontology import entity_kind
 from server.knowledge.app import item_links_write
@@ -105,7 +106,9 @@ async def put_records(
     spec = await entity_kind(org, namespace, kind)
     if spec is None:
         raise ValidationError(
-            f"{kind} is no entity kind of {namespace}", reason="kind_unknown", field="kind"
+            f"{quoted_name(kind)} is no entity kind of {quoted_name(namespace)}",
+            reason="kind_unknown",
+            field="kind",
         )
     if spec.person:
         raise ValidationError(

@@ -98,6 +98,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person proves their own email alias by signing in with it, from a form their
         # browser posts: a ticket in a chat proves nothing.
         "person.alias_confirm",
+        # Only the person approves a bot reading as them, signed in on the page the bot's
+        # link opens: an agent holding the link must not approve it.
+        "delegation.grant",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",
@@ -156,12 +159,46 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "org.get",
         "org.list",
         "org.update",
-        # An org admin's org admins, from the dashboard, the API or an SDK, never an agent's.
+        # An org's administration is an administrator's act, never an agent's: each op
+        # below says what it changes or shows (tests/unit/test_mcp_org_admin_ops_hidden.py
+        # holds every such op hidden or reviewed).
+        # Who administers the org.
         "org.admin.add",
         "org.admin.remove",
-        # An org admin's SCIM token, from the API or an SDK: the issue answers a credential.
+        # Its SCIM token: the issue answers a credential.
         "org.scim.issue",
         "org.scim.revoke",
+        # Its sign-in connection, whose admin group makes org admins; org.sso.set is in
+        # CREDENTIAL_INPUT_OPS.
+        "org.sso.get",
+        "org.sso.delete",
+        # The issuers whose end-user tokens it accepts.
+        "org.issuers.get",
+        "org.issuers.set",
+        "org.issuers.delete",
+        # The mail domains whose people join it at their first sign-in.
+        "org.domain.add",
+        "org.domain.verify",
+        "org.domain.list",
+        "org.domain.remove",
+        # The email aliases an org admin enters for a person and removes: an access list
+        # that names a proved alias admits the person. Their proof is person.alias_confirm.
+        "person.alias_add",
+        "person.alias_remove",
+        # Its default retention: a lower value deletes the older rows of every namespace
+        # that follows it. The read, org.retention, stays callable.
+        "org.set_retention",
+        # Its extraction rules: every extraction model call of the org runs under them as
+        # the operator's text. extraction_policy.get stays callable.
+        "extraction_policy.set",
+        "extraction_policy.clear",
+        # Its model-call switch: on sends the org's data to a model, and off drops queued
+        # extraction work past the deployment's bound. The read, org.model_calls, stays
+        # callable.
+        "org.set_model_calls",
+        # Its accounts: every person's contact email, admin flags and aliases. An agent
+        # reads who reaches one namespace with grants.list.
+        "admin.users",
         # A platform admin's billing read of every org's meters, from the API or an SDK.
         "usage.month",
         # History policy: rules are an operator surface; the dry run
@@ -182,6 +219,11 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "audit.list",
         "cost.summary",
         "ops.health",
+        # The repair queue of failed projections: an org-wide operator view that carries
+        # other namespaces' keys and payloads, and an operator's retry or dismissal.
+        "ops.projection_failures.list",
+        "ops.projection_failures.resolve",
+        "ops.projection_failures.retry",
         # An org-wide operator view; an agent reads one namespace's sources.
         "knowledge.source.list_org",
         # The memory search is collapsed behind loom_search, one parallel
@@ -540,6 +582,19 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
 # Per op, the list arguments an assistant call bounds, with the most values each takes:
 # a worklist call lists one kind's rows.
 ASSISTANT_LIST_CAPS: dict[str, dict[str, int]] = {"namespace.worklist": {"kinds": 1}}
+
+# Per op, every input an assistant call of it may name, in place of the shared set
+# (`server.assistant.app.tools._INPUTS`): an op with a row offers and accepts exactly
+# these, forced and dropped arguments aside, and the op's own input model bounds each. A
+# document search offers its filters, so an answer can search one source, kind, tag,
+# folder or date range; a SQL query offers named document sets, so an answer can count
+# documents by what their text holds, and no other op is sent them.
+ASSISTANT_OP_INPUTS: dict[str, frozenset[str]] = {
+    "knowledge.search": frozenset(
+        {"query", "top_k", "kinds", "sources", "tags", "uri_prefix", "since", "until", "date"}
+    ),
+    "insights.query": frozenset({"sql", "limit", "doc_sets"}),
+}
 
 
 def cap_assistant_lists(op_name: str, arguments: dict[str, object]) -> str | None:

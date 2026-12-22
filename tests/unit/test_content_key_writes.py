@@ -171,8 +171,8 @@ async def test_a_shared_heads_commit_stores_its_row_sealed(monkeypatch: pytest.M
 
 
 class _SealSession:
-    """The boot seal's session: no mark yet, one plain row in each table that holds memory
-    rows, and none in the other tables whose writers seal."""
+    """The boot seal's session: no mark yet, its lock free, one plain row in each table that
+    holds memory rows, and none in the other tables whose writers seal."""
 
     def __init__(self) -> None:
         self.sent: list[tuple[str, tuple[Any, ...]]] = []
@@ -181,7 +181,7 @@ class _SealSession:
         self.sent.append((sql, args))
 
     async def fetchval(self, sql: str, *args: Any) -> bool:
-        return False
+        return "pg_try_advisory_lock" in sql
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         if sql == content_keys._READ_KEYS:
@@ -914,6 +914,56 @@ async def test_a_clickhouse_only_boot_seals_nothing(monkeypatch: pytest.MonkeyPa
     assert await content_keys.seal_at_boot(boot.sealed_tables()) == 0
 
 
+class _BootSession:
+    """A boot's session that answers `fetchval` from `answers` in turn and records every
+    statement."""
+
+    def __init__(self, *answers: Any) -> None:
+        self.answers = list(answers)
+        self.statements: list[str] = []
+
+    async def fetchval(self, sql: str, *_args: Any) -> Any:
+        self.statements.append(sql)
+        return self.answers.pop(0)
+
+    async def execute(self, sql: str, *_args: Any) -> None:
+        self.statements.append(sql)
+
+
+def _boot_on(monkeypatch: pytest.MonkeyPatch, conn: _BootSession) -> None:
+    @contextlib.asynccontextmanager
+    async def session() -> AsyncIterator[Any]:
+        yield conn
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "migration_session", session)
+
+
+async def test_a_boot_after_the_seal_reads_the_mark_and_takes_no_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Processes booting together after the seal do not take turns on its lock."""
+    conn = _BootSession(True)
+    _boot_on(monkeypatch, conn)
+    assert await content_keys.seal_at_boot(boot.sealed_tables()) == 0
+    assert conn.statements == [content_keys._SEALED_MARK]
+
+
+async def test_a_new_deployments_boot_sets_the_mark_without_a_wait_or_a_rewrite(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no page in the tables it seals, the boot has no row to seal or rewrite, so it
+    waits for no older transaction of the server."""
+    conn = _BootSession(False, True, False, True)  # no mark, the lock, no mark, no page
+    _boot_on(monkeypatch, conn)
+    assert await content_keys.seal_at_boot(boot.sealed_tables()) == 0
+    assert conn.statements[2:] == [
+        content_keys._SEALED_MARK,
+        content_keys._NO_PAGES,
+        "INSERT INTO loom.content_seal (done_at) VALUES (now()) ON CONFLICT DO NOTHING",
+    ]
+
+
 def test_ci_runs_the_pg_repack_build_the_image_ships() -> None:
     """pg_repack runs only where its client is the database's extension version: CI's
     client and extension are the image's build, from the archive that keeps it."""
@@ -921,9 +971,13 @@ def test_ci_runs_the_pg_repack_build_the_image_ships() -> None:
     (image,) = re.findall(r"^ARG PG_REPACK_VERSION=(\S+)$", dockerfile, re.M)
     ci = (ROOT / ".github/workflows/ci.yml").read_text()
     start = (ROOT / "dev/ci_start_postgres.sh").read_text()
-    assert re.findall(r"PG_REPACK_VERSION: (\S+)", ci) == [image]
-    assert re.findall(r"PG_REPACK_VERSION:-([^}]+)\}", start) == [image]
-    for text in (dockerfile, ci, start):
+    installer = (ROOT / "dev/ci_pg_repack.sh").read_text()
+    assert "bash dev/ci_pg_repack.sh client" in ci
+    assert 'ci_pg_repack.sh" extension "$NAME"' in start
+    assert re.findall(r"PG_REPACK_VERSION:-([^}]+)\}", installer) == [image]
+    assert installer.count("-repack=$PG_REPACK_VERSION") == 2
+    assert "for db in template1 loom" in installer
+    for text in (dockerfile, installer):
         assert "apt-archive.postgresql.org/pub/repos/apt" in text
         assert "-repack=$PG_REPACK_VERSION" in text or "-repack=${PG_REPACK_VERSION}" in text
 
@@ -1072,14 +1126,20 @@ async def test_the_expiry_sweep_deletes_the_answer_keys_of_past_days(
     assert sent[1] == (idempotency._DROP_PAST_ANSWER_KEYS, (ttl, *election_fence.fence_args()))
 
 
-def test_a_plain_answer_replays_as_stored() -> None:
+def test_an_answer_replays_only_opened() -> None:
+    """The boot seals the answers stored plain before anything serves: a replay opens
+    the stored answer, and one stored plain fails."""
     from server.core import idempotency
+    from server.core.seal import seal_content
 
-    row = {**_STORED_ROW, "response_body": {"value": "v"}, "status_code": 201}
-    conn = _AnswerConn()
-    hit = asyncio.run(idempotency._done_hit(conn, _owner(), row))
+    sealed = {SEALED: seal_content({"value": "v"}, KEY)}
+    row = {**_STORED_ROW, "response_body": sealed, "status_code": 201}
+    hit = asyncio.run(idempotency._done_hit(_AnswerConn(), _owner(), row))
     assert hit is not None and (hit.status_code, hit.body) == (201, {"value": "v"})
-    assert conn.sent == []
+    for body in ({"value": "v"}, ["v"], "v"):
+        plain = {**_STORED_ROW, "response_body": body, "status_code": 201}
+        with pytest.raises(RuntimeError, match="a row stored plain was read; the boot seal"):
+            asyncio.run(idempotency._done_hit(_AnswerConn(), _owner(), plain))
 
 
 @pytest.mark.parametrize("keys", [1, 0])
@@ -1219,7 +1279,10 @@ async def test_a_seal_page_reads_no_document_to_find_its_rows() -> None:
 
     table = sealed_documents.HEADS
     page = content_keys._page(table, None)
-    assert table.sealed_sql not in page
+    assert f"? '{SEALED}'" not in page
+    sealed = f"jsonb_typeof(t.row) = 'object' AND t.row ? '{SEALED}'"
+    plain = content_keys._plain_rows(table)
+    assert f"WHERE NOT ({sealed})" in plain and plain.endswith("FOR UPDATE OF t")
     sent: list[tuple[str, tuple[Any, ...]]] = []
 
     class _PageConn:

@@ -162,12 +162,21 @@ class RequestWork:
     # nothing. Diagnostic suppression must not hide this authorization state.
     mirror_marked: bool = False
     mirror_event_registered: bool = False
+    # The transport answered the call with an error in place of its result
+    # (`withhold_answer`): a step run once the response ended reads its call's answer as
+    # not delivered (`request_tail.after_response`).
+    answer_withheld: bool = False
     # The counts made once a request (`count_once`): a search's scoped and wider passes
     # reach the same count, which the first of them makes.
     counted: set[str] = field(default_factory=set)
     # The live legs the request ran, in the order the broker answered them
     # (`note_live_legs`). A leg holds parameters and items: kept out of the repr.
     live_legs: list[Any] = field(default_factory=list, repr=False)
+    # An assistant answer's ledger facts (`server.assistant.app.ledger_facts`): counts,
+    # states and codes, never text, each flattened onto the row as `out_<key>`.
+    answer_facts: dict[str, str] = field(default_factory=dict)
+    # What the handler adds to its call's audit row beyond its answer (`note_audit`).
+    audit_notes: dict[str, Any] = field(default_factory=dict, repr=False)
 
     def mark(self, name: str) -> float:
         now = time.perf_counter()
@@ -535,6 +544,21 @@ def live_legs() -> tuple[Any, ...]:
     return tuple(bag.live_legs) if bag is not None else ()
 
 
+def note_audit(**fields: Any) -> None:
+    """Keep `fields` for the call's audit row, which its op's `audit_subject` reads
+    (`audit_notes`): what the call did that its answer does not show the caller. Names and
+    flags only: `loom.audit_log` is not covered by erasure. Nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.audit_notes.update(fields)
+
+
+def audit_notes() -> dict[str, Any]:
+    """What `note_audit` kept for this call; empty outside a request."""
+    bag = _current.get()
+    return dict(bag.audit_notes) if bag is not None else {}
+
+
 def bound() -> bool:
     """Whether a request bag is bound, so that `mark_mirrored` would mark it."""
     return _current.get() is not None
@@ -555,6 +579,19 @@ def mark_mirrored() -> bool:
 def mirror_marked() -> bool:
     bag = _current.get()
     return bag is not None and bag.mirror_marked
+
+
+def withhold_answer() -> None:
+    """Note that the call's result does not go out, as its transport answers an error in
+    its place (an MCP batch entry told to send its call alone)."""
+    bag = _current.get()
+    if bag is not None:
+        bag.answer_withheld = True
+
+
+def answer_withheld() -> bool:
+    bag = _current.get()
+    return bag is not None and bag.answer_withheld
 
 
 def flag_response(body: dict[str, Any]) -> dict[str, Any]:

@@ -238,6 +238,14 @@ def _release_erased(namespaces: int) -> tuple[str, tuple[tuple[str, str], ...]]:
     return ("legal_holds.release_erased", (*lease * namespaces, (D, "loom.legal_holds")))
 
 
+def _catalog_index(namespaces: int) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """The catalogue lines deleted, as a lightweight delete, under every erased
+    namespace's index lease, each taken first and released last."""
+    return _usage_events(
+        "knowledge_catalog_index.delete", (L, "loom.knowledge_catalog_index"), namespaces
+    )
+
+
 def _push_delete(namespaces: int) -> tuple[str, tuple[tuple[str, str], ...]]:
     return (
         "knowledge_source_push.delete",
@@ -649,7 +657,6 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.knowledge_held_items"),
             (U, "loom.documents"),
             (L, "loom.documents"),
-            (U, "loom.documents"),  # the user's name on others' documents, as `<erased>`
         ),
     ),
     _DOCUMENT_DRAFTS,
@@ -669,6 +676,8 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
+    # No consent names the user: the step writes nothing.
+    ("delegation_consents.delete", _SILENT),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
     ("verified_by.scrub", ((U, "loom.memory"), (U, "loom.memory_versions"))),
@@ -786,7 +795,6 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.instance_transfer_orgs"),
         ),
     ),
-    ("authority_copy.forget", ()),
 ]
 
 
@@ -805,18 +813,78 @@ def _with_tail(
 def _claims(
     trace: list[tuple[str, tuple[tuple[str, str], ...]]], namespaces: int
 ) -> list[tuple[str, tuple[tuple[str, str], ...]]]:
-    """`trace` with the usage events' delete under one claim per erased namespace, and the
-    legal holds' marks under one lease per erased namespace."""
+    """`trace` with the usage events' delete under one claim per erased namespace, the
+    legal holds' marks under one lease per erased namespace, and the catalogue lines'
+    delete under one index lease per erased namespace, after the source stats'."""
     step = "memory_usage_events.delete"
     usage = _usage_events(step, (D, "loom.memory_usage_events"), namespaces)
     holds = _release_erased(namespaces)
-    return [
-        usage if name == step else holds if name == holds[0] else (name, w) for name, w in trace
-    ]
+    out = [usage if name == step else holds if name == holds[0] else (name, w) for name, w in trace]
+    stats = next(i for i, (name, _) in enumerate(out) if name == "knowledge_source_stats.delete")
+    out.insert(stats + 1, _catalog_index(namespaces))
+    return out
+
+
+PEOPLE = "document_people.scrub"
+COPY = "authority_copy.forget"
 
 
 async def test_user_saga_trace(run: Any) -> None:
-    assert await run("user_id", "alice") == _with_tail(USER_TRACE, USER_BACKENDS)
+    """The user's name on others' documents, as `<erased>`, is rewritten after the last
+    backend's step, and the removal from a pre-copy follows it, before the record of
+    held documents."""
+    assert await run("user_id", "alice") == [
+        *USER_TRACE,
+        *[(b, _SILENT) for b in USER_BACKENDS],
+        (PEOPLE, ((U, "loom.documents"),)),
+        (COPY, _SILENT),  # no pre-copy exists
+        # no namespace of the fakes is held, so the step records no wait
+        ("erasure_hold_waits.record", _SILENT),
+        ("verify.residue", _SILENT),
+    ]
+    assert PEOPLE in run.last["out"].steps_completed
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_a_user_saga_rewrites_the_users_name_on_documents_after_every_step_but_a_pre_copys_removal(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when a step of a user saga other than the removal from a pre-copy, which
+    only a ClickHouse-authority saga runs, follows `document_people.scrub`, or when the
+    saga runs the rewrite anywhere but right after the last backend's step: the step
+    fails while a name is still stored, so only the steps that must follow it stand
+    behind it, the copy's removal, the record of held documents and the census."""
+    from types import SimpleNamespace
+
+    from server.core import pg
+    from server.erasure.app import saga, saga_steps
+
+    calls: list[str] = []
+
+    async def recorded(*, step_name: str, **kw: Any) -> Any:
+        calls.append(step_name)
+        return SimpleNamespace(step=step_name, rows_affected=0, notes="")
+
+    async def noop(*a: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(saga, "_do_step", recorded)
+    monkeypatch.setattr("server.core.namespace_write_marks.bump", noop)
+    names = [name for name, _ in saga_steps.authority_steps(saga_steps.USER_STEPS)]
+    copy = [] if postgres else [COPY]
+    assert names[names.index(PEOPLE) :] == [PEOPLE, *copy] and names.count(PEOPLE) == 1
+    assert PEOPLE in saga_steps.DOCUMENT_STEPS  # a legal hold's release leg runs it
+    assert PEOPLE not in [name for name, _ in saga_steps.NAMESPACE_STEPS]
+    await saga._saga_user_id("o", "alice", completed=set(), row={})
+    assert calls == [
+        *names[: names.index(PEOPLE)],
+        *USER_BACKENDS,
+        PEOPLE,
+        *copy,
+        "erasure_hold_waits.record",
+        "verify.residue",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -839,6 +907,8 @@ async def test_namespace_saga_trace(
         ("media_jobs.cut", _SILENT),
         _ARCHIVE_IMPORTS_NS,
         _push_delete(1 if scope_type == "namespace" else 2),
+        # No consent names the namespace: the step writes nothing.
+        ("delegation_consents.delete", _SILENT),
         (
             "query_history_sources.delete",
             (

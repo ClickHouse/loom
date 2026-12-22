@@ -152,6 +152,8 @@ LOOM_CODE_REPOS_JSON='[
 | `forge`                              | `forgejo` for a Forgejo host: its pull requests are read from the host's API; `git` for a server whose `#N` names a pull request, read from the mirror ([self-hosted servers](../features/code-index/history-and-prs.md#self-hosted-servers)) |
 | `git_proxy_identity`                 | the user name its git presents to an operator's [git proxy](#git-through-a-forward-proxy); unset, the deployment's default                                                                                                                    |
 | `indexer`                            | who builds the index: `local` (default) or `external`, [another Loom instance](#an-entry-indexed-by-another-loom-instance)                                                                                                                    |
+| `trunk`                              | `true` makes the entry its repository's trunk, before one on `master` or `main`: its readers read the branches. With two marked, its branches have no trunk (`several_trunks`)                                                                |
+| `inherits_trunk_access`              | whether a branch entry takes its trunk's readers ([branch inheritance](../architecture/branch-inheritance.md)); unset: true, unless the entry is restricted or its join rule is stricter than the trunk's                                     |
 
 Name a `git_remote` host in ASCII, as punycode for an internationalised name: a page
 add refuses any other, so the two spell a host alike.
@@ -262,6 +264,20 @@ own token reads the repository on its host can still add another of its branches
 `code.repo.add`, into a new standard namespace; that person can already read the
 repository. Set up each configured branch of a private repository in the order above.
 
+`code.repo.add` takes an optional `name`, the stem of the namespace it makes:
+`code-<name>` for a `main` or `master` branch and `code-<name>-<branch>` for any other,
+in place of the last segment of the repository's path. Two repositories whose paths end
+alike (`team-a/api` and `team-b/api`) can then both be added. It is lowercase letters,
+digits and single hyphens between them, at most 56 characters, so a branch's namespace
+stays distinct from the stem's own. The stem is kept on the entry's row (`code_repos.name_stem`), so `code.repo.add_branch` and a
+restart read it back; a branch takes it only while it gives the entry's own namespace.
+Without a name the namespace is derived as before. A name that makes
+a namespace already in use is refused as `REPO_EXISTS`. For an external index, give
+either `name` to derive the namespace or `index_namespace` to specify it in full.
+During a rollout, a named add or a branch that inherits a name can return
+`rollout_incomplete`. Retry once all servers support named adds. Check `skipped` for
+extra branches to add separately with `code.repo.add_branch`.
+
 An entry that names no `scip_producer` keeps `scip_checkout_dir` for C/C++ (see
 [Compiler tier](#compiler-tier)), so name the producer when you prepare that tree for
 another language.
@@ -303,11 +319,18 @@ LOOM_CODE_REPOS_JSON='[
 ]'
 ```
 
+An org can register such an entry itself, with no change to the configuration:
+`code.repo.add` with `indexer: external`
+([self-service repositories](../features/code-index/repositories.md#an-index-another-loom-instance-builds)).
+The add needs `LOOM_CODE_PATHS_APPLY_ENABLED=true` and no sandbox, and changing an entry's
+`indexer` means removing it and adding it again.
+
 This deployment's workers do not clone, fetch or index such an entry, and no replica keeps a
-mirror of it. This build stages the index another instance ships for it
-([shipped index uploads](#shipped-index-uploads)) and applies none of it, so the entry has
-no index: `code.index_status` reports `indexer: external` and, in `quality_warnings`, "No
-index of this entry has been received from its indexer yet."
+mirror of it. Its index is the one another instance ships for it
+([shipped index uploads](#shipped-index-uploads)), which the `code_paths_apply` worker
+applies ([the apply](#the-apply-of-a-shipped-index)). Until the first shipment is applied
+the entry has no index: `code.index_status` reports `indexer: external` and, in
+`quality_warnings`, "No index of this entry has been received from its indexer yet."
 
 - A read that needs git history answers
   `no_git_mirror: acme/code-myrepo is indexed by another Loom instance` on every host,
@@ -342,18 +365,22 @@ reads it; an older build ignores it and clones the entry's remote
 
 The indexer instance uploads the entry's index with `code.paths_ingest`, as a writer on the
 entry's namespace, in parts under one batch id: part 0 carries the header, each part a slice
-of the body (base64 of gzip, one JSON record a line). The operation is off until
-`LOOM_CODE_PATHS_APPLY_ENABLED=true`; off, every part answers 422 `SHIPMENTS_OFF`. A part
-for an entry this deployment indexes answers 422 `INDEXED_HERE`.
+of the body (base64 of gzip, one JSON record a line);
+[`loom code ship`](../features/code-index/shipping.md) is that sender. The operation is off
+until `LOOM_CODE_PATHS_APPLY_ENABLED=true`; off, every part answers 422 `SHIPMENTS_OFF`. A
+part for an entry this deployment indexes answers 422 `INDEXED_HERE`.
 
 - **The header must fit the entry.** Part 0 is refused whole, 422 `INDEXER_MISMATCH`, when
   its format version is not the one this build reads or its shape differs from the entry's:
   the repository (host and path of its remote), namespace, branch, path prefixes, excludes,
   contrib paths, generated-file rule and ignore file. The refusal names the first
   difference, and is recorded on the entry's ingest tier (`kind: shipment`). The indexer's
-  build, extractor stamps and row-shaping settings travel in the header and are not
-  compared. `code.paths_status` without a `batch_id` shows the format version and the shape
-  this deployment holds the entry to, the stamps recorded on it and its newest batch.
+  build, extractor stamps and row-shaping settings travel in the header, and the upload
+  does not compare them: the apply holds a delta to the stamps and settings the entry
+  records ([the apply](#the-apply-of-a-shipped-index)). `code.paths_status` without a
+  `batch_id` shows the format version and the shape this deployment holds the entry to,
+  the stamps and settings recorded on it, the batch it applied last (`index_shipment`) and
+  its newest batch.
 - **A stored header or part never changes.** An upload of the same content again is taken
   and writes nothing; other content under the same batch id or part number answers 422
   `BATCH_CONFLICT`. A part before its batch's part 0 answers 422 `BATCH_NOT_STARTED`. A
@@ -372,7 +399,9 @@ for an entry this deployment indexes answers 422 `INDEXED_HERE`.
   of the namespace that was left is marked `failed`, with an `error` that names the new
   batch, and its parts are deleted. An uploader that lost its parts frees their room by
   starting over, and left parts never count against a start. A left batch that no later
-  batch ends keeps its parts until they expire.
+  batch ends keeps its parts until they expire, each 7 days after it was stored. Under the
+  Postgres authority its job and the hash row of each part it recorded stay until the
+  retention sweep deletes the job.
 - **Staging is transient.** A batch row lasts 30 days in `code_paths_batches` and a part 7
   days in `code_paths_parts`, by their TTLs. Under the Postgres authority a batch is a
   `code_paths` job instead, which `code_pg_retention_sweep` deletes 30 days after its part
@@ -384,6 +413,51 @@ for an entry this deployment indexes answers 422 `INDEXED_HERE`.
 
 With `LOOM_MCP_CODE_UPLOAD_TOOLS=true` both operations are served over MCP too
 ([MCP](../reference/mcp.md)).
+
+#### The apply of a shipped index
+
+The `code_paths_apply` worker runs while `LOOM_CODE_PATHS_APPLY_ENABLED=true`, every 60
+seconds. It takes each namespace's ready batches (every part stored, or the apply begun)
+in the order they were started and merges them into the entry's index with the key-diffs
+the built-in ingest uses: a chunk that only moved keeps its row and its vector, a chunk
+the entry lacks is embedded here, and a replayed batch writes nothing. A batch larger than
+one pass, such as a first index, continues at its cursor in the next pass;
+`code.paths_status` shows `paths_applied`.
+
+- **Who runs it.** ClickHouse-only, the leader runs it, one namespace at a time under the
+  namespace's lease. Under the Postgres authority every workers pod runs it and claims the
+  `code_paths` jobs of its [shard group's](#shard-groups) namespaces, one job of a
+  namespace at a time; a pass hands back a job it did not finish at its cursor, a round
+  still running 30 seconds before the pass's deadline included, and a job whose runs
+  stopped three times without a hand-back (a lost lease, a process that stopped) is failed.
+- **What a delta needs.** A delta applies only on the commit it follows, while no other
+  shipment is half applied, and at the extractor stamps and row-shaping settings the entry
+  records, which the last complete snapshot set from its header. Otherwise it fails with
+  "ship a complete snapshot". A complete snapshot applies at any head and any stamps, and
+  records its header's; this deployment's own build and extractor decide nothing, so a
+  release that moves a stamp leaves an external entry taking deltas. `code.paths_status`
+  without a `batch_id` returns the recorded stamps and `settings`, and no stage or
+  language stamps while no delta applies (before a complete snapshot, or after a pass of
+  this deployment recorded its own stamps), so a sender picks a complete snapshot before a
+  delta would fail.
+- **When the extractors differ.** While the entry's recorded stamps are not this
+  deployment's, `code.index_status` names the stages and language families that differ in
+  `quality_warnings`. The index serves as the indexer built it; constructor coverage, which
+  needs this deployment's parser, answers partial until the indexer ships at its stamps.
+- **What a failure leaves.** A batch that fails part way leaves the rounds it applied
+  under the head before it, and the entry answers `stale_reason: shipment_unfinished`
+  ([freshness](../features/code-index/freshness.md#an-index-another-loom-instance-ships))
+  until a complete snapshot is applied. The failure is recorded on the entry's `ingest`
+  tier with kind `shipment`. An org that takes no work on the cell, an erasure under way
+  and an org whose model calls are switched off leave the batch waiting, not failed.
+
+`loom.code.paths_apply_pending` and `loom.code.paths_apply_lag_seconds` read the backlog
+every pass, and [`LoomCodePathsApplyBehind`](alerts.md#loomcodepathsapplybehind) fires
+when the oldest ready batch has waited more than 15 minutes for 15 minutes. The batches of
+an org that takes no work on the cell, or whose model calls are switched off, wait for
+the org and are left out of both. One pod applies a namespace's batches one after another
+and embeds their new chunks inline, so its rate is bounded by the embedder: under the
+Postgres authority add workers pods to apply more namespaces at once.
 
 ## First index
 
@@ -656,6 +730,14 @@ After the pass it rechecks the memories linked to the namespace's code under the
 worker's per-repository lease, with no model call, so link state does not wait for the
 `memory_code_links` interval; a busy lease or a failed recheck is logged and left to
 that worker.
+
+`loom code backfill`, except with `--phase embed`, and `loom code reconcile --heal` take the
+namespace's refresh lease (`code_refresh:<org>/<namespace>`) too, from before the run
+resolves the head to its end. Each waits for it up to the `code_ingest` deadline, so neither
+a refresh nor, in Postgres mode, the pass indexes the entry beside it, and `loom code ship`
+exits 75 while it writes. When the lease store does not answer, the run stops in Postgres
+mode and goes on without the lease under ClickHouse alone, as a refresh does. A run that
+loses the lease stops; run it again to resume.
 
 Open pull requests are not indexed; the working tree stays the client's own.
 

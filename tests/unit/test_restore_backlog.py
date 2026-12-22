@@ -185,17 +185,17 @@ def test_the_copies_leave_out_a_revision_parked_owing_its_memory_row() -> None:
         )
 
 
-def test_a_sealed_row_is_opened_with_its_key_and_a_plain_one_passes_as_written() -> None:
+def test_each_row_is_opened_with_its_key_and_a_plain_one_is_refused() -> None:
     key = bytes(range(32))
     plain = b'{"value": "plain", "org": "o"}'
     sealed = json.dumps(seal_row({"value": "secret", "org": "o"}, key)).encode()
-    data = plain + b"\x1f\n" + sealed + b"\x1f" + key.hex().encode() + b"\n"
-    first, second = restore_backlog._opened(data).splitlines()
-    assert first == plain
-    assert json.loads(second) == {"value": "secret", "org": "o"}
-    assert restore_backlog._opened(plain + b"\x1f\n") == plain + b"\n"
+    line = sealed + b"\x1f" + key.hex().encode() + b"\n"
+    first, second = restore_backlog._opened(line + line).splitlines()
+    assert json.loads(first) == json.loads(second) == {"value": "secret", "org": "o"}
     with pytest.raises(RuntimeError, match="without its content key"):
         restore_backlog._opened(sealed + b"\x1f-\n")
+    with pytest.raises(RuntimeError, match="stored plain"):
+        restore_backlog._opened(plain + b"\x1f" + key.hex().encode() + b"\n")
 
 
 def test_namespaces_are_batched_whole_by_rows_and_by_the_parameters_bytes(

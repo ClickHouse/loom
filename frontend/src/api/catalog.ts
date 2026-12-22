@@ -99,9 +99,35 @@ export interface QualificationView {
   stage: string;
   api_version: string;
   ran_at: string;
+  /** Whether a run lost a word an earlier run proved under the same spec. */
+  requalify: boolean;
 }
 
-/** A source's contract: its words, bounds, terms and each data set's mode. */
+/** The link template a spec declares, with one `{id}`, and whether its check on the
+ *  spec's recorded fixtures passed; a link resolves through it only then. */
+export interface LinkPatternView {
+  pattern: string;
+  proven: boolean;
+  proven_at: string | null;
+  /** Why the check failed, its rule and fixture file, to a namespace admin; "" otherwise. */
+  reason: string;
+}
+
+/** A revision of a worker source's spec a namespace admin asked to qualify, to a namespace
+ *  admin: its words, link pattern and report, and whether an approval would pass now. */
+export interface RevisionView {
+  spec_digest: string;
+  requested_at: string;
+  words: Record<string, WordView>;
+  link_pattern: LinkPatternView | null;
+  qualification: QualificationView | null;
+  approvable: boolean;
+  /** `revision_unqualified`, `link_pattern_failed` or `rung_unproven`; "" when approvable. */
+  refusal: string;
+}
+
+/** A source's contract: its words, bounds, terms, each data set's mode and what reads do
+ *  once its deletion clock is past its bound. */
 export interface ContractView {
   version: number;
   engine: string;
@@ -111,7 +137,14 @@ export interface ContractView {
   terms: TermsView;
   credential_mode: string;
   data_sets: DataSetView[];
+  /** `flag` shows the clock behind; `withhold` leaves the source's documents out. */
+  deletion_lag_action: string;
   qualification: QualificationView | null;
+  /** When a namespace admin asked for a qualification no turn has reported on yet. */
+  qualify_requested_at: string | null;
+  link_pattern: LinkPatternView | null;
+  /** The revision of the spec that waits for approval, to a namespace admin. */
+  revision: RevisionView | null;
 }
 
 export interface CatalogItem {
@@ -142,17 +175,34 @@ export interface PendingItem {
   age_s: number | null;
 }
 
-/** One example's last run: `ok`, `no_hit` (it found nothing) or `unknown`. */
+/** One example's last run: `ok`, `no_hit` (it failed, `reason` saying why) or `unknown`.
+ *  `card_rank` is the card's place among the catalogue hits for its question: 0 past the
+ *  first ten, null when that search did not rank every card. */
 export interface ExampleResult {
   example: number;
   outcome: string;
   reason: string;
+  card_rank: number | null;
 }
 
 export interface ProbeView {
   ran_at: string;
   failing: boolean;
   examples: ExampleResult[];
+  hit_at_1: number | null;
+}
+
+/** The read that answers an example's question: an op and its arguments. */
+export interface ExpectedCall {
+  op: string;
+  arguments: Record<string, unknown>;
+}
+
+/** What an example's answer must show. */
+export interface ExpectedProperty {
+  min_hits: number;
+  from_source: boolean;
+  contains: string | null;
 }
 
 /** A question the source answers, which the catalogue runs as a plain reader. */
@@ -160,6 +210,8 @@ export interface CardExample {
   query: string;
   tags: string[];
   fields: string[];
+  expected_call: ExpectedCall | null;
+  expected_property: ExpectedProperty | null;
 }
 
 /** A card's archive: `archived` from `archived_on` on, `current` before it; `preferred`
@@ -187,6 +239,54 @@ export interface CardLintFinding {
   action: string;
   field: string;
   detail: string;
+}
+
+/** One parameter of a live operation, as its approved spec declares it. */
+export interface LiveParamView {
+  name: string;
+  /** `string`, `int`, `float`, `bool`, `datetime`, `duration`, `enum`, `array_string` or
+   *  `array_int`. */
+  type: string;
+  required: boolean;
+  /** An enum's allowed values. */
+  values: string[];
+  /** On the first datetime of a pair: the widest span between the two, in seconds. */
+  max_range_s: number | null;
+  /** The other datetime of a range. */
+  pair: string | null;
+  description: string;
+}
+
+/** An approved live operation, with a `live.query` call that can be sent unchanged. */
+export interface LiveOperationView {
+  id: string;
+  /** `<namespace>/<source>/<operation>`: what a call names. */
+  address: string;
+  /** `query`, `get`, `status` or `search`. */
+  kind: string;
+  title: string;
+  description: string;
+  params: LiveParamView[];
+  /** The name and type of each column it answers, in order. */
+  columns: string[][];
+  /** What its last probe found: `ok`, `failing` or `unknown`. */
+  probe_state: string;
+  probed_at: string | null;
+  /** Why the last probe failed; "" when it passed or none ran. */
+  probe_reason: string;
+  example: { op: string; arguments: Record<string, unknown> };
+}
+
+/** What a live source's card adds: the operations its reader may call and the addresses
+ *  of its tables' schema cards. */
+export interface LiveCardView {
+  source_name: string;
+  engine: string;
+  /** The approved spec's digest. */
+  active_spec: string;
+  operations: LiveOperationView[];
+  schema_cards: string[];
+  ad_hoc_sql: boolean;
 }
 
 /** A source's card as `knowledge.source.list`, `.inspect` and a card write answer it. The
@@ -241,6 +341,8 @@ export interface CatalogCard {
    *  `fields` names `contract`, on a repository set's card, and when the source's card
    *  could not be read. */
   contract: ContractView | null;
+  /** A live source's operations and schema cards; null on every other card. */
+  live: LiveCardView | null;
   /** The header of a card an earlier page served, carrying this page's items of it. */
   continued?: boolean;
 }

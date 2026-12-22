@@ -771,11 +771,12 @@ _DISPUTE_READ = " (every claim: memory.definitions.disputes)"
 
 
 def _disputed_payload(
-    *, block: bool, both_hits: bool = False, incomplete: bool = False
+    *, block: bool, both_hits: bool = False, incomplete: bool = False, claim_class: str = ""
 ) -> dict[str, Any]:
     """A `search.query` payload whose first memory hit is a definition another live
     definition disputes, with `definition/b` a hit of its own under `both_hits`.
-    `incomplete` is what each dispute object reads."""
+    `incomplete` is what each dispute object reads, `claim_class` the `source_class` of
+    each other claim."""
     from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
     from server.memory.app.ask.reader_render import render_reader_block
     from server.memory.domain.use_guidance import (
@@ -803,6 +804,7 @@ def _disputed_payload(
             term="Active User",
             applies_to={},
             body=body,
+            source_class=claim_class,
         )
         detail = DefinitionDisputeDetail(
             state="suspected",
@@ -1046,18 +1048,27 @@ def test_the_text_of_a_reviewed_only_search_reads_the_validated_flag() -> None:
 _NOT_RUN_SECTIONS = ("knowledge", "profile", "conversations")
 
 
-def test_an_answer_at_another_time_counts_its_memory_hits_alone() -> None:
-    """Fails when the text of a search at another time, which reads memory alone, prints
-    a zero count for a corpus it did not read."""
+def test_an_answer_at_another_time_counts_the_sections_its_legs_searched() -> None:
+    """Fails when the text of a search at another time prints a zero count for a corpus
+    its coverage names skipped (`not_at_record_time`), or leaves out the documents it
+    searched at the record time."""
     from server.transport.mcp_tools import search_answer
 
+    skipped = {"state": "skipped", "reason": "not_at_record_time"}
+    legs = [
+        {"leg": "memory", "state": "searched"},
+        {"leg": "knowledge", "state": "searched"},
+        {"leg": "profile", **skipped},
+        {"leg": "conversations", **skipped},
+    ]
     payload = {
         **_reviewed_payload(1),
         **{name: {"results": []} for name in _NOT_RUN_SECTIONS},
-        "coverage": {"complete": True, "summary": "", "clock": "record"},
+        "coverage": {"complete": True, "summary": "", "clock": "record", "legs": legs},
     }
     out = search_answer(payload, {"query": "freeze"}, "team")
-    assert str(out["content"][0]["text"]).splitlines()[0] == "loom_search 'freeze': 1 memory hit."
+    first = str(out["content"][0]["text"]).splitlines()[0]
+    assert first == "loom_search 'freeze': 1 memory, 0 knowledge hit."
 
 
 @pytest.mark.parametrize("explain", [False, True])
@@ -1358,6 +1369,37 @@ def test_a_listing_with_more_documents_says_which_call_lists_them() -> None:
         assert text.splitlines()[-1] == KNOWLEDGE_CUT_LINE, uris
     text = search_answer(_listing_page(["docs/a.md"], cut=False), {"query": ""}, "team")
     assert KNOWLEDGE_CUT_LINE not in text["content"][0]["text"]
+
+
+def test_a_cut_listing_text_names_its_next_documents_while_the_cut_names_no_next() -> None:
+    """The text of a cut listing is rendered with the knowledge section's page of its next
+    documents and the reply's notes when the reply kept that page (its cut names no
+    `next`), and without the page when the cut's `next` reads past it."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.mcp_outcome import _kept_hits
+
+    shape = OPERATIONS_BY_NAME["search.query"].reply_shape
+    full = _listing_page(["docs/a.md", "docs/b.md"])
+    note = "search.query: cut_next_dropped (RuntimeError)"
+    knowledge = {**full["knowledge"], "results": full["knowledge"]["results"][:1]}
+    unstored = {
+        **full,
+        "knowledge": knowledge,
+        "cut": {"reason": "reply_budget", "dropped": 1},
+        "degraded": [note],
+    }
+    shown, _ = _kept_hits(full, unstored, shape)
+    assert shown["knowledge"]["cut"] == full["knowledge"]["cut"]
+    assert shown["degraded"] == [note]
+    next_call = {"op": "search.query", "arguments": {"page": "page/c@0"}}
+    parked = {
+        **full,
+        "knowledge": {"results": knowledge["results"]},
+        "cut": {"reason": "reply_budget", "dropped": 1, "next": next_call},
+    }
+    shown, _ = _kept_hits(full, parked, shape)
+    assert "cut" not in shown["knowledge"] and "degraded" not in shown
+    assert len(shown["knowledge"]["results"]) == 1
 
 
 def test_a_page_shows_every_document_it_served() -> None:

@@ -35,9 +35,10 @@ def _now(**changed: str) -> Prints:
         ("class", "container", _now(sig="s2"), True),
         ("class", "container", _now(own="o2"), True),
         ("class", "container", _now(members_sig="m2"), True),
-        # a data leaf changes with its text
+        # a data leaf and a Markdown section change with their text
         ("table", "leaf", _now(), True),
         ("model", "leaf", _now(), True),
+        ("section", "leaf", _now(), True),
         # a file ref never changes
         ("", "file", _now(sig="s2"), False),
     ],
@@ -52,6 +53,7 @@ def test_change_kind_names_the_head_then_columns_then_members() -> None:
     assert d.change_kind("view", BASE, _now()) == "columns"
     assert d.change_kind("class", BASE, _now(members_sig="m2")) == "members"
     assert d.change_kind("model", BASE, _now()) == "members"
+    assert d.change_kind("section", BASE, _now()) == "members"
 
 
 def test_settled_state_reads_the_new_prints() -> None:
@@ -132,6 +134,39 @@ def test_direct_members_without_a_grammar_are_children_heads_or_own_lines() -> N
     assert d.direct_members(message, [message, child], [*text[:2], long, *text[3:]], "proto") == [
         long[: d.MEMBER_CHARS]
     ]
+
+
+@pytest.mark.parametrize(
+    ("before", "now", "shown"),
+    [
+        # one line between equal ones: it and a line on each side
+        (["a", "b", "c", "d"], ["a", "B", "c", "d"], (["a", "b", "c"], ["a", "B", "c"])),
+        # lines added at the end, or to a section that had none
+        (["a", "b"], ["a", "b", "c"], (["b"], ["b", "c"])),
+        ([], ["a"], ([], ["a"])),
+        # a change wider than MEMBERS_MAX: from its start, cut at MEMBERS_MAX
+        (
+            [f"x{i}" for i in range(50)],
+            [f"y{i}" for i in range(50)],
+            ([f"x{i}" for i in range(30)], [f"y{i}" for i in range(30)]),
+        ),
+    ],
+)
+def test_around_change_holds_the_lines_that_differ(
+    before: list[str], now: list[str], shown: tuple[list[str], list[str]]
+) -> None:
+    assert d.around_change(before, now) == shown
+
+
+def test_section_lines_fold_each_line_and_cut_none() -> None:
+    """A section's lines after its heading, subsections included; a long one in pieces
+    of MEMBER_CHARS, not cut at it."""
+    long = "word " * 40
+    lines = ["# Guide", "", "Intro   text.", "## Part", long, "", "# Next"]
+    section = Definition("r.md", "r::Guide", "Guide", start_line=1, end_line=6, kind="section")
+    pieces = d.section_lines(section, lines, "doc")
+    assert pieces[:2] == ["Intro text.", "## Part"]
+    assert pieces[2:] == [long.strip()[: d.MEMBER_CHARS], long.strip()[d.MEMBER_CHARS :]]
 
 
 def test_stale_phrase() -> None:

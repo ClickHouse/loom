@@ -5,7 +5,7 @@ budget, span and one audit row each.
 namespace and the operation's audience, the caller's identity, whether the registration
 serves: `registrations.serving_state`, which refuses a registered upstream whose last
 passing check is past its maximum age), all reads at once, then starts every admitted leg
-in the same loop turn, so their starts differ by less than 50 ms. Each leg then:
+in the same loop turn. Each leg then:
 
 - answers from this process's cache when its operation has a cache time and an entry of
   the same call, by the same principal set, is younger than the leg's serve bound (the
@@ -479,7 +479,7 @@ async def run(legs: Sequence[Leg], deadline: float, reach: LiveReach) -> list[Le
 async def run_service_legs(legs: Sequence[Leg], deadline: float) -> list[LegResult]:
     """`run` for Loom's own legs, under no caller's reach: audited as `live.service_run`,
     and kept out of the request's record, since their results never reach a caller
-    unfiltered."""
+    unfiltered, and out of `loom.live.legs`, which counts callers' legs."""
     with result_lease():
         return await _run(legs, deadline, _SERVICE_REACH, event="live.service_run")
 
@@ -603,14 +603,15 @@ async def _run(
             r = task.result() if task in done else _ended(legs[i], started, "cut_off", "deadline")
         finished.append(r)
     if not service:
+        # Loom's own legs (a probe) stay out of the callers' shares the leg alerts read.
         request_work.note_live_legs(finished)
-    for leg, r in zip(legs, finished, strict=True):
-        metrics.record_live_leg(
-            kind=_metric_kind(leg),
-            state=r.state,
-            reason=outcomes.metric_reason(r.reason),
-            seconds=(r.stats.elapsed_ms if r.stats else 0) / 1000,
-        )
+        for leg, r in zip(legs, finished, strict=True):
+            metrics.record_live_leg(
+                kind=_metric_kind(leg),
+                state=r.state,
+                reason=outcomes.metric_reason(r.reason),
+                seconds=(r.stats.elapsed_ms if r.stats else 0) / 1000,
+            )
     await asyncio.shield(_TASKS.spawn(audit_rows(finished), name=f"{event}.audit"))
     return finished
 

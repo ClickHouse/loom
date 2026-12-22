@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 import jwt as pyjwt
@@ -229,18 +230,33 @@ def test_an_assertion_is_spent_once(bots) -> None:
     assert _with_key(c, assertion).status_code == 401
 
 
+# Each case builds its claims when it runs: an `exp` read at collection drifts from the
+# `iat` read when the case runs.
 @pytest.mark.parametrize(
-    "over",
+    ("over", "why"),
     [
-        {"aud": "https://elsewhere/oauth/token"},  # made for another server
-        {"exp": int(time.time()) + 3600},  # kept, not made for one request
-        {"sub": "admin"},
-        {"iss": "deploy", "sub": "deploy"},  # a bot with no key
+        # made for another server
+        (
+            lambda: {"aud": "https://elsewhere/oauth/token"},
+            "client assertion refused: Audience doesn't match",
+        ),
+        # kept, not made for one request
+        (
+            lambda: {"exp": int(time.time()) + 3600},
+            "the assertion may live at most 5 minutes",
+        ),
+        (lambda: {"sub": "admin"}, "the assertion's sub must be the client"),
+        # a bot with no key
+        (lambda: {"iss": "deploy", "sub": "deploy"}, None),
     ],
+    ids=["aud", "exp", "sub", "no-key"],
 )
-def test_an_assertion_off_its_shape_is_refused(bots, over: dict[str, Any]) -> None:
-    r = _with_key(TestClient(oauth_app()), _assertion(bots["key"], **over), client_id="")
+def test_an_assertion_off_its_shape_is_refused(
+    bots, over: Callable[[], dict[str, Any]], why: str | None
+) -> None:
+    r = _with_key(TestClient(oauth_app()), _assertion(bots["key"], **over()), client_id="")
     assert r.status_code == 401 and r.json()["error"] == "invalid_client"
+    assert r.json().get("error_description") == why
 
 
 def test_only_the_bots_own_key_signs_for_it(bots) -> None:
@@ -506,7 +522,7 @@ def test_a_release_and_a_disable_keep_the_flags_of_the_row(monkeypatch) -> None:
     release of one of its namespaces, and a disable."""
     from contextlib import asynccontextmanager
 
-    from server.auth import grant_claims
+    from server.auth import consent, grant_claims
     from server.identity.app import account_admin
 
     saved: list[dict[str, Any]] = []
@@ -534,6 +550,7 @@ def test_a_release_and_a_disable_keep_the_flags_of_the_row(monkeypatch) -> None:
     monkeypatch.setattr(grant_claims, "bot_change", held)
     monkeypatch.setattr(account_admin, "bot_change", held)
     monkeypatch.setattr(account_admin, "end_tokens", ended)
+    monkeypatch.setattr(consent, "revoke_bot", ended)  # it reads as consenting people
     monkeypatch.setattr(revocation, "wait_out", ended)
     assert asyncio.run(machines.forget_namespace("acme", "docs", ch=_CH())) == ["triage"]
     assert asyncio.run(account_admin.disable_bot("triage", by="ops"))
@@ -618,7 +635,9 @@ def test_two_clients_of_one_job_share_its_token_file(bots, monkeypatch, tmp_path
     monkeypatch.setattr(
         machine.httpx,
         "post",
-        lambda url, *, data, timeout: server.post(url.removeprefix("http://testserver"), data=data),
+        lambda url, *, data, headers, timeout: server.post(
+            url.removeprefix("http://testserver"), data=data, headers=headers
+        ),
     )
     (tmp_path / "oidc").write_text(_ci_token(bots))  # the platform wrote it once
     monkeypatch.setenv("LOOM_WORKLOAD_TOKEN_FILE", str(tmp_path / "oidc"))
@@ -1632,3 +1651,24 @@ def test_the_cached_fleet_keeps_each_migrations_answer_and_no_failed_read(
     assert reads == [305, 306, 306, 306]
     clock.advance(machines.FLEET_CACHE_S)
     assert ask(305) is True and reads[-1] == 305
+
+
+def test_the_cached_fleet_state_tells_a_fleet_behind_from_one_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the cached state answers a fleet that cannot be read as one behind,
+    which a gate deciding what to retire must tell apart, keeps that unread answer, or
+    reads the heartbeats again for a behind answer it holds."""
+    answers: dict[int, bool | None] = {305: False, 306: None}
+    reads: list[int] = []
+
+    async def fleet_state(_ch: Any, migration: int) -> bool | None:
+        reads.append(migration)
+        return answers[migration]
+
+    def ask(migration: int) -> bool | None:
+        return asyncio.run(machines.fleet_state_cached(migration))
+
+    monkeypatch.setattr(machines, "fleet_state", fleet_state)
+    assert (ask(305), ask(305), ask(306), ask(306)) == (False, False, None, None)
+    assert reads == [305, 306, 306]

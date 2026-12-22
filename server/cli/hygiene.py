@@ -1000,27 +1000,57 @@ async def _document_people_left(
     *,
     resume: bool,
 ) -> int:
-    """For a user saga, the document versions of any writer that name the user, before its
-    census, as the person who published them from a draft, protected them or chose their
-    hidden passages (`PERSON_COLUMNS`), which an erasure run by a build with no rewrite for
-    them leaves: counted, and with `resume` rewritten under the saga's documents step, in
-    the Postgres authority's heads and owed rows first, as the step does: a head still
-    naming the user would carry the name into the next version written from it. Then, on
-    every `resume`, the saga's copy step takes the user's namespaces out of a
-    `loom authority migrate` pre-copy. A document under legal hold keeps the name, as the
-    step keeps it. How many are left; 0 for a namespace, whose documents are erased
-    whole."""
-    from server.erasure.app.saga_steps import beside_holds, forget_copy_by_user
+    """For a user saga, the document versions of any writer that name the user, before
+    its census, as the person who published them from a draft, protected them or chose
+    their hidden passages (`PERSON_COLUMNS`), and under the Postgres authority the heads
+    and owed rows that name the user so. They are counted, and with `resume` rewritten
+    under the saga's `document_people.scrub`, the heads and owed rows first, as the step
+    does: a head still naming the user would carry the name into the next version
+    written from it. Then, on every `resume`, the saga's copy step takes the user's
+    namespaces out of a `loom authority migrate` pre-copy. ClickHouse's rewrite runs
+    through `beside_holds`, and its count leaves out the held documents that rewrite
+    keeps: those ClickHouse lists as held, and those at the addresses of
+    `held_by_address`, a document held only through a head committed in Postgres and not
+    yet published among them. The Postgres count and rewrite leave out, by address, the
+    held documents this saga waits on and those a version ClickHouse stores still names
+    the user on with a name set before the census (`held_by_address`, read once for the
+    count, the rewrite and the recount), so a held document both stores name the user on
+    keeps the name in both, and a run after its hold is released counts and rewrites it.
+    The line's `rewrote` adds ClickHouse's versions and the values rewritten in
+    Postgres, one per person column of a head or owed row, so it can be larger than the
+    count. How many are left; 0 for a namespace, whose documents are erased whole."""
+    from server.erasure.app.saga_steps import (
+        DOCUMENT_PEOPLE_STEP,
+        beside_holds,
+        count_pg_document_people_beside_holds,
+        forget_copy_by_user,
+        held_by_address,
+        scrub_pg_document_people_beside_holds,
+    )
     from server.erasure.store import mutations as erasure_mutations
-    from server.erasure.store import steps_living_documents, steps_pg
+    from server.erasure.store import steps_living_documents
 
     if scope_type == "namespace":
         return 0
-    org = str(row["org"])
+    org, user = str(row["org"]), _held_user(scope_type, scope)
+    held = await held_by_address(
+        org,
+        "user_id",
+        user,
+        erasure_id=str(row["id"]),
+        spellings=spellings,
+        names_before=cut,
+        ch=ch,
+    )
+
+    kept = () if held is None else held.docs
 
     async def count() -> int:
-        return await steps_living_documents.count_document_people_before(
-            org, spellings, verified_at=cut, ch=ch
+        versions = await steps_living_documents.count_document_people_before(
+            org, spellings, verified_at=cut, kept=kept, ch=ch
+        )
+        return versions + await count_pg_document_people_beside_holds(
+            org, spellings, held, before=cut
         )
 
     found = await count()
@@ -1029,18 +1059,18 @@ async def _document_people_left(
         return found
 
     async def scrub() -> int:
-        await steps_pg.scrub_pg_document_people(org, spellings, before=cut)
         return await steps_living_documents.scrub_document_people(org, spellings, before=cut, ch=ch)
 
     rewritten = 0
     if found:
         with (
             erasure_mutations.saga_scope(str(row["id"])),
-            erasure_mutations.step_scope("documents.tombstone"),
+            erasure_mutations.step_scope(DOCUMENT_PEOPLE_STEP),
         ):
-            rewritten = await beside_holds(
-                org, scope_type, scope, scrub, user_id=_held_user(scope_type, scope), ch=ch
+            rewritten = await scrub_pg_document_people_beside_holds(
+                org, spellings, held, before=cut
             )
+            rewritten += await beside_holds(org, scope_type, scope, scrub, user_id=user, ch=ch)
     # Even with ClickHouse clean: a run after this step failed has nothing left to rewrite,
     # and the copy may still hold the name.
     await forget_copy_by_user(org, str(scope))
@@ -1497,9 +1527,10 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         "decision_sources lineage edges and the discussion_turns rows of the scope written "
         "before the census; and for a user, the memories of any writer that name them as "
         "their verifier in an attestation made before the census, and the document "
-        "versions of any writer that name them as publisher, protector or hidden-passage "
-        "reviewer before it. A build without those steps left them; --resume deletes them, "
-        "and rewrites to <erased> a user named as verifier or in a document",
+        "versions of any writer, with the Postgres authority's heads and owed rows, that "
+        "name them as publisher, protector or hidden-passage reviewer before it. A build "
+        "without those steps left them; --resume deletes them, and rewrites to <erased> a "
+        "user named as verifier or in a document",
     )
     p_erv.add_argument(
         "--purge",

@@ -88,11 +88,30 @@ invoice. `LOOM_ASSISTANT_ANSWER_CEILING_USD` at zero refuses every answer, and t
 check reports `budget_required`. Model calls never send temperature by default and do not
 retry a paid 400 to learn which fields an endpoint supports. A provider must support the
 streaming tool contract; an incompatible endpoint fails closed.
+With `LOOM_ASSISTANT_PROMPT_CACHE` on (the default), the `anthropic` route marks the
+prompt prefix with `cache_control` and the `bedrock` route with cache points
+([prompt caching](../architecture/assistant.md#prompt-caching)). A Bedrock model or
+inference profile without prompt caching can refuse the cache points, which fails every
+answer with `provider_refused`; run such a model with `LOOM_ASSISTANT_PROMPT_CACHE=false`.
 
 Configure the total deadline, model steps, tool count, context, output, token and
 cost bounds in the [configuration reference](../reference/configuration.md).
 The namespace's assistant share and concurrency limit still apply. Real model
 verification spends budget and needs its owner's authorization.
+
+A request that carries a [turn key](../architecture/assistant.md#turn-keys) is refused
+with a 409 while an answer with the same key from the same caller runs, and for
+`LOOM_ASSISTANT_TURN_KEY_WINDOW_S` seconds (default 3600, 60 to 86400, a live setting)
+after it completes. The window is capped at the 24 hour lifetime of an idempotency row.
+`loom.assistant.duplicate_turns` counts the refused repeats by `state`, and
+`loom.assistant.turn_key_unchecked` the answers that ran because the claim store could not
+answer. A steady rate of the second means the lease store or `loom.idempotency` is
+failing its reads, and repeats run as separate answers until it recovers:
+
+```promql
+sum by (state) (increase(loom_assistant_duplicate_turns_total[1h]))
+sum(increase(loom_assistant_turn_key_unchecked_total[10m])) > 0
+```
 
 Helm's `assistant.nativeEnabled: true` sets the server switch. Put provider credentials in
 the existing release Secret and model settings in `env` or `settingsFile`. Compose

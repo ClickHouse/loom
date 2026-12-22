@@ -18,7 +18,7 @@ from server.core.content_tag import CONTENT
 from server.core.read_envelope import Coverage
 from server.memory.api.models_common import IdentityName, RecordTime
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 SchemaFieldType = Literal["string", "number", "integer", "boolean"]
 
@@ -83,7 +83,7 @@ class MemorySchemaRegisterOutput(BaseModel):
     status: str
 
 
-class MemorySchemaListInput(ReplyChars, PerItemInput):
+class MemorySchemaListInput(ReplyResume, PerItemInput):
     org: str
     namespace: str
     # False lists `active` schemas only; True lists every non-tombstoned status.
@@ -240,7 +240,7 @@ class RecordPredicate(BaseModel):
     value_state: Literal["value", "unknown", "rejected", "absent"] | None = None
 
 
-class MemoryRecordQueryInput(ReplyChars, PerItemInput):
+class MemoryRecordQueryInput(ReplyResume, PerItemInput):
     org: str
     namespace: str
     # The schema whose active records are read.
@@ -298,7 +298,7 @@ class MemoryRecordQueryOutput(BaseModel):
     coverage: Coverage | None = None
 
 
-class MemoryRecordHistoryInput(ReplyChars, PerItemInput):
+class MemoryRecordHistoryInput(ReplyResume, PerItemInput):
     org: str
     namespace: str
     # The record whose stored versions are listed.
@@ -312,7 +312,7 @@ class MemoryRecordHistoryOutput(BaseModel):
     rows: list[MemoryRecordRow]
 
 
-class MemoryRecordConflictsInput(ReplyChars, PerItemInput):
+class MemoryRecordConflictsInput(ReplyResume, PerItemInput):
     """Field-level disagreements recorded when a typed record superseded the
     active record for its logical key: which field, both
     values, both record ids and both citing memories. Filter by schema

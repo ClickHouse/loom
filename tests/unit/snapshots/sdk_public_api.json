@@ -15,7 +15,8 @@
     "mentor_brief",
     "profile",
     "session_protection",
-    "declare_session_protection"
+    "declare_session_protection",
+    "auth"
   ],
   "Agent.methods": {
     "call": [
@@ -113,7 +114,8 @@
     "mentor_brief",
     "profile",
     "session_protection",
-    "declare_session_protection"
+    "declare_session_protection",
+    "auth"
   ],
   "SyncAgent.__init__": [
     "org",
@@ -132,7 +134,8 @@
     "mentor_brief",
     "profile",
     "session_protection",
-    "declare_session_protection"
+    "declare_session_protection",
+    "auth"
   ],
   "clients": {
     "account": {
@@ -163,13 +166,24 @@
           "question",
           "history",
           "namespace",
-          "read_timeout_s"
+          "answer_chars",
+          "turn_key",
+          "read_timeout_s",
+          "request_id",
+          "on_behalf_of",
+          "extra_headers"
         ],
         "stream": [
           "question",
           "history",
           "namespace",
-          "read_timeout_s"
+          "answer_chars",
+          "turn_key",
+          "read_timeout_s",
+          "request_id",
+          "on_behalf_of",
+          "extra_headers",
+          "progress"
         ]
       }
     },
@@ -865,6 +879,27 @@
             ]
           }
         },
+        "delegation": {
+          "class": "DelegationOps",
+          "methods": {
+            "consent_link": [
+              "body",
+              "options"
+            ],
+            "grant": [
+              "body",
+              "options"
+            ],
+            "list": [
+              "body",
+              "options"
+            ],
+            "revoke": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "entity": {
           "class": "EntityOps",
           "methods": {
@@ -1216,6 +1251,10 @@
               "options"
             ],
             "ingest_cancel": [
+              "body",
+              "options"
+            ],
+            "ingest_retry": [
               "body",
               "options"
             ],
@@ -3356,6 +3395,20 @@
         ]
       }
     },
+    "delegation": {
+      "class": "DelegationClient",
+      "methods": {
+        "redeem": [
+          "code",
+          "person"
+        ],
+        "token_for": [
+          "person",
+          "client_state",
+          "refused"
+        ]
+      }
+    },
     "deployment": {
       "class": "DeploymentClient",
       "methods": {
@@ -3599,7 +3652,8 @@
           "include_naming_decisions",
           "retitle_later",
           "reference",
-          "report_id"
+          "report_id",
+          "leave_mirrors"
         ],
         "request_user_id": [
           "user_id",
@@ -3770,7 +3824,8 @@
           "include_turns",
           "turns_cursor",
           "draft",
-          "draft_id"
+          "draft_id",
+          "machine_authored"
         ],
         "get_pages": [
           "source_uri",
@@ -3877,6 +3932,7 @@
           "include_hidden",
           "include_turns",
           "coverage",
+          "machine_authored",
           "extra"
         ],
         "search_page": [
@@ -3897,6 +3953,7 @@
           "include_hidden",
           "include_turns",
           "coverage",
+          "machine_authored",
           "extra"
         ],
         "synthesize": [
@@ -5273,10 +5330,15 @@
   "loom.__all__": [
     "Agent",
     "AgentTools",
+    "AnswerAlreadyStarted",
     "AssistantAnswer",
     "AssistantCitation",
+    "AssistantCompletion",
+    "AssistantProgress",
     "AssistantStep",
     "AssistantText",
+    "AssistantTextRetry",
+    "AssistantUsage",
     "AuthInsufficient",
     "AuthInvalid",
     "BackendUnavailable",
@@ -5284,12 +5346,17 @@
     "Capabilities",
     "DEFAULT_RETRY_POLICY",
     "Datapack",
+    "DelegatedToken",
+    "DelegationClient",
+    "DelegationRequired",
     "ErrorCategory",
+    "GrantStore",
     "INVALID_RESPONSE_CODE",
     "IdempotentConflict",
     "LOOM_TOOL_SPECS",
     "Locked",
     "LoomError",
+    "MemoryGrantStore",
     "NETWORK_ERROR_CODE",
     "NotAppliedError",
     "NotFound",

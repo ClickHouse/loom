@@ -231,13 +231,17 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `LOOM_PGCH_DSN=postgres://app:appdev@127.0.0.1:5433/app` beside the `LOOM_CH_*` of that
   ClickHouse. It skips without them. Remove the container afterwards
   (`docker rm -f -v loom-pgch`, or your `LOOM_PGCH_CONTAINER`).
-- `tests/integration/test_assistant_history.py` asks the assistant a question, so it runs
-  only with `LOOM_TEST_ASSISTANT_OFFLINE=1` in pytest's environment: the caller's
-  statement that the server answers with its offline provider, which calls no model.
-  Start that server with `LOOM_AUTH_REQUIRED=true`, `LOOM_ASSISTANT_ENABLED=true` and
-  `LOOM_ASSISTANT_PROVIDER=fake`. Without the switch the test skips; with it, a server
-  that answers with another model fails the test. CI's isolation gates part runs it
-  against its auth-on server, which runs the assistant on its offline provider.
+- `tests/integration/test_assistant_history.py`,
+  `tests/integration/test_assistant_options.py` and
+  `tests/integration/test_assistant_turn_keys.py` ask the assistant a question, so those
+  cases run only with `LOOM_TEST_ASSISTANT_OFFLINE=1` in pytest's environment: the
+  caller's statement that the server answers with its offline provider, which calls no
+  model. Start that server with `LOOM_AUTH_REQUIRED=true`, `LOOM_ASSISTANT_ENABLED=true`
+  and `LOOM_ASSISTANT_PROVIDER=fake`. Without the switch those cases skip; with it, a
+  server that answers with another model fails them. CI's isolation gates part runs them
+  against its auth-on server, which runs the assistant on its offline provider, and the
+  `integration-postgres` isolation profile runs the turn key file against its own, where
+  a completed answer's marker is a Postgres row.
 - `tests/integration/test_cross_principal_leakage.py` keeps a core list of reads it must
   exercise with a well-formed body. Among them are `namespace.inventory`,
   `namespace.audit`, `mentor.brief`, `curator.status` and `facts.path`, each with a
@@ -253,6 +257,16 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `destructive` stops merges, runs `OPTIMIZE` or deletes whole scopes, `provider` needs a
   real embedder or LLM and skips on the fakes, `recovery` drives a failure and the path
   back from it.
+- **Replicated ClickHouse.** A case marked `replicated_ch` runs against two or three
+  ClickHouse replicas with three Keeper nodes, which CI does not start, so it skips there.
+  Start a stack with `docker compose -f dev/docker-compose.ch-replicas-2.yml up -d --wait`
+  (or `dev/docker-compose.ch-replicas-3.yml`); the `two_replica_shape` and
+  `three_replica_shape` fixtures in `tests/integration/_replica_shapes.py` create the
+  replicated databases and start a server on the first replica, whose boot migrates them,
+  and a case may stop and start a replica. `two_replica_shape_pg` starts its server under
+  the Postgres authority, in databases of its own and a Postgres database it creates on
+  `LOOM_PG_DSN`'s server, and skips without `LOOM_PG_DSN`.
+  `docker compose -f <file> down -v` removes the stack.
 - **The oldest release.** The parts run on the release `latest` names. The
   `integration-oldest` job starts the newest patch release of the oldest minor Loom runs
   on, which is at or above that minor's floor patch

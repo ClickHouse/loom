@@ -143,6 +143,18 @@ export class ValidationError extends LoomError {}
 export class SecretRefused extends ValidationError {}
 /** 401 / 403: no or insufficient authorization for the op / namespace. */
 export class AuthError extends LoomError {}
+/**
+ * `Delegation.tokenFor`: the person has not approved the bot, or their consent ended. Show
+ * them `consentLink`, to them alone; "" when the server signed none.
+ */
+export class DelegationRequired extends AuthError {
+  readonly reason = "delegation_required";
+  readonly consentLink: string;
+  constructor(message: string, consentLink: string, opts: LoomErrorOptions = {}) {
+    super(message, { ...opts, detail: { ...opts.detail, reason: "delegation_required", consent_link: consentLink } });
+    this.consentLink = consentLink;
+  }
+}
 /** 404: the memory, document or namespace is not there. */
 export class NotFound extends LoomError {}
 /** 409 / 412: a version, idempotency or lifecycle precondition failed. */
@@ -160,6 +172,20 @@ export class WrongCell extends PreconditionFailed {
   }
   get cell(): string {
     return String(this.detail.cell ?? "");
+  }
+}
+/**
+ * 409 with code ANSWER_ALREADY_STARTED: an assistant answer with this request's turn key is
+ * running (`reason === "running"`) or completed within the server's turn-key window
+ * (`"completed"`), and nothing ran. `runId` names that answer ('' when the server could not
+ * tell): use it rather than asking again.
+ */
+export class AnswerAlreadyStarted extends PreconditionFailed {
+  get reason(): string {
+    return String(this.detail.reason ?? "");
+  }
+  get runId(): string {
+    return String(this.detail.run_id ?? "");
   }
 }
 /**
@@ -299,6 +325,7 @@ export function errorFromResponse(
   if (status === 404) return new NotFound(message, opts);
   if (status === 409 && code === "IDEMPOTENT_CONFLICT") return new IdempotentConflict(message, opts);
   if (status === 409 && code === "WRONG_CELL") return new WrongCell(message, opts);
+  if (status === 409 && code === "ANSWER_ALREADY_STARTED") return new AnswerAlreadyStarted(message, opts);
   // The store refused an override: no precondition, and not retried.
   if (status === 409 && code === "OVERRIDE_NOT_STORED") return new LoomError(message, opts);
   if (status === 409 || status === 412) return new PreconditionFailed(message, opts);

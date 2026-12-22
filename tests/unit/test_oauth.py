@@ -87,6 +87,16 @@ def test_sign_in_metadata_without_mcp_connect(monkeypatch) -> None:
     assert "authorization_response_iss_parameter_supported" not in md  # no authorize endpoint
 
 
+def test_delegation_lists_the_code_grant_its_bots_redeem_with_mcp_connect_off(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(oauth.settings, "oauth_enabled", False)
+    monkeypatch.setattr(oauth.settings, "auth_delegation_enabled", True)
+    md = oauth.authorization_server_metadata("https://loom.example")
+    assert md["grant_types_supported"].count("authorization_code") == 1
+    assert "authorization_endpoint" not in md and md["response_types_supported"] == []
+
+
 def test_discovery_metadata_shape(monkeypatch) -> None:
     monkeypatch.setattr(oauth.settings, "oauth_enabled", True)
     md = oauth.authorization_server_metadata("https://loom.example")

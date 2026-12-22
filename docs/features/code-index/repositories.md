@@ -60,7 +60,19 @@ With `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` only a platform admin can
 the rules below).
 The remote can be `owner/name` (GitHub shorthand), an HTTPS URL, or an SSH/scp-style
 Git URL. GitHub, GitLab and Bitbucket are labelled explicitly; other servers use the
-generic adapter. Local paths and `file://` URLs are refused. The remote must answer
+generic adapter. Local paths and `file://` URLs are refused. A URL can name its host, an
+IPv6 address, in brackets: `https://[2001:db8::1]:8443/owner/name.git` and
+`ssh://git@[2001:db8::1]:2222/owner/name.git` are stored as written, and the repository
+is named `[2001:db8::1]/owner/name`, with the id a checkout of that remote names. Such
+a host is added by its URL: `git@[2001:db8::1]:owner/name.git` is refused. A URL whose
+port is no number, or whose brackets hold anything but an IPv6 address, is refused with
+`BAD_REPO` in words that hold no part of it. A square bracket stands in a remote only
+around the address in its host position: a remote that holds one anywhere else, written
+or percent-encoded, or an SSH URL whose login holds a percent-encoded `/` or `:`, is
+refused with the same code, and in the same words where no other sentence of the parser
+refuses the value first, so the host and the port git reads from a remote `code.repo.add`
+takes are the ones the repository is named and keyed by. An address with a zone
+(`[2001:db8::1%25eth0]`) is refused. The remote must answer
 `git ls-remote`, using the optional access token for HTTPS or the worker's SSH setup.
 When branch is blank, Loom follows the remote's symbolic `HEAD`; there is no `master`
 assumption. The namespace is `code-<name>` for the default branch,
@@ -90,9 +102,9 @@ chunks carry a vector; until then `code.search` answers lexically
 | Op                          | Role   | Does                                                                                                                                                                                     |
 | --------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings                                |
-| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`                                                     |
+| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`, `indexer`                                          |
 | `code.repo.add_branch`      | admin  | index another branch of a repository you maintain, one whose remote is a path on the server included; it inherits remote, token, prefixes and access, and reuses its source's embeddings |
-| `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`)                                                                                      |
+| `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`), a trunk's with its inheriting branches; or `inherits_trunk_access`                  |
 | `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))                                          |
 | `code.repo.set_documents`   | admin  | turn the repository's Markdown files into documents, in its code namespace or a collection, or off ([Markdown files as documents](#markdown-files-as-documents))                         |
 | `code.repo.remove`          | admin  | retire an index, however it was added; `confirm` must equal the namespace                                                                                                                |
@@ -148,17 +160,30 @@ Rules:
   `mirrors/widgets` and `mirrors/widgets/` are. For any other path the entry's `repo`
   is read as a remote is: `acme/widgets` and `acme.team/api` are GitHub names and
   answer `github`, an HTTPS or SSH remote answers the provider of its host, and a
-  `repo` that reading refuses answers `git`.
+  `repo` that reading refuses answers `git`. An operator's entry whose HTTPS or SSH
+  remote the parser refuses in its last check, with its scheme, host, path and port
+  taken, as for a square bracket in its path, for a percent-encoded square bracket,
+  `/` or `:` in the login of an SSH URL, or for brackets that hold `v`, hex digits, a
+  `.` and more text, answers the provider of that host, `git` for a host other than
+  GitHub, GitLab and Bitbucket, and its `repo` is not read for it. An entry whose
+  remote an earlier check refuses, as for brackets around a host name, a credential,
+  a dot segment in its path or a port that is no number, is read by its `repo`.
 - A branch's row copies the entry's remote, so an entry takes a branch only over a
   remote the registry holds: a path on the server, a `file:///<path>` URL, or a remote
   that `code.repo.add` takes and that holds no credential. Over any other the call
-  answers `REMOTE_REFUSED` before any job, in a sentence that names the entry, says to
-  ask the operator and shows nothing of the remote. User info that can be a credential
-  has a sentence of its own: a user name under `https`, a password under `https` or
-  `ssh`, an `@` in the authority of a `file` URL. Every other such remote is one
-  `code.repo.add` refuses, for example a URL under `http://` or `git+ssh://`, one with
-  a query or a fragment, one whose path holds a dot segment, and a `file` URL with a
-  host, `localhost` included: a repository job mounts the text after `file://` as the
+  answers `REMOTE_REFUSED` before any job, in a sentence that names the entry and shows
+  nothing of the remote: for an operator's entry it says to ask the operator, and for an
+  entry added with `code.repo.add` or `code.repo.add_branch` it names two routes. Where
+  the repository has a remote `code.repo.add` takes, remove the entry and add it by that
+  remote: `code.repo.remove` erases the entry's namespace, and the add builds the index
+  again. Where it has none, as a repository whose path holds a square bracket has none,
+  keep the entry, which stays indexed over its remote, and ask the operator to list the
+  repository over a path on the server: such an entry takes a branch. User info that can
+  be a credential has a sentence of its own: a user name under `https`, a password under
+  `https` or `ssh`, an `@` in the authority of a `file` URL. Every other such remote is
+  one `code.repo.add` refuses, for example a URL under `http://` or `git+ssh://`, one
+  with a query or a fragment, one whose path holds a dot segment, and a `file` URL with
+  a host, `localhost` included: a repository job mounts the text after `file://` as the
   path, so the operator writes the path.
 - Where the deployment's git goes through a forward proxy, `code.repo.add` and
   `code.repo.remote_branches` take a `git_proxy_identity`, the user name the
@@ -296,6 +321,42 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.add" \
 
 The answer names each branch's namespace. Branches it could not add come back in
 `skipped` with the reason.
+
+### An index another Loom instance builds
+
+`code.repo.add` with `indexer: external` registers an entry whose index another Loom
+instance builds and ships here
+([shipped index uploads](../../operations/code-index-operations.md#shipped-index-uploads)).
+Nothing is cloned or fetched for it, so the add needs no sandbox and reads no remote. It
+needs `LOOM_CODE_PATHS_APPLY_ENABLED=true` (`SHIPMENTS_OFF` otherwise) and an explicit
+`branch`, and it takes no `access_token`, `git_proxy_identity` or `branches`: each other
+branch is an entry of its own, added the same way. It counts against the org's limit,
+follows `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY`, and makes its caller the first
+maintainer, as any add does.
+
+A shipment is taken only when its entry's shape matches this one: the repository, the
+namespace, the branch, `path_prefixes`, `exclude`, `embed_exclude`, `include_contrib`,
+`include_contrib_paths`, `exclude_generated` and `ignore_file`. So the add takes each of
+them as the indexer's own entry has it, `index_namespace` included; a blank
+`index_namespace` is the one a local add would get. The name takes the rules of any new
+namespace ([what a new name may claim](../../architecture/security.md#what-a-new-name-may-claim)):
+lowercase letters, digits and hyphens, starting with a letter or digit, so the indexer's own
+entry needs a name of that form too. A collection's name, a name kept for mirrors, code
+stores or single sign-on, and a name already in use in the org are refused.
+`code.paths_status` shows the shape the entry holds a shipment to.
+
+```bash
+curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.add" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org":"acme","repo":"acme/widgets","branch":"main","indexer":"external",
+       "index_namespace":"code-widgets","exclude_generated":false}'
+```
+
+Until its first shipment is applied the entry has no index, and `code.index_status` says
+so. On the indexer instance, [`loom code ship`](shipping.md) sends the index and keeps it
+current. `code.repo.add_branch` refuses it with `INDEXED_ELSEWHERE`. A registry row whose
+`indexer` is neither `local` nor `external`, which only a direct write to the table can
+store, reads as `external`, so nothing clones it, and the server logs a warning for it.
 
 ## Markdown files as documents
 
@@ -777,6 +838,9 @@ until `loom code backfill` runs. Every setting is in the
 A repository's id is derived from the host, owner and name of the entry's remote: its
 `git_remote`, or, when the entry names none, the scalar `LOOM_CODE_GIT_REMOTE` for an
 entry of the scalar repository and the remote derived from its `repo` for any other.
+A host written in brackets is that host with its brackets
+(`[2001:db8::1]/owner/name`): write the remote of an entry on such a host as a URL with
+the brackets, as `code.repo.add` stores one, so the entry has the id a checkout names.
 An entry whose remote is a path on the machine takes its id from its `repo`, read as
 the registry key reads a name: `host/owner/name` has the id a checkout of that
 repository names, and `owner/name` (letters, digits, `_` and `-`, and `.` in the name)
@@ -819,13 +883,15 @@ former one:
 - A memory outside the entry's code namespaces that is tagged `repo:<former id>` is no
   longer linked to the code of the entry's trunk.
 
-An entry's `indexer` key says who builds its index: `local` (the default) or `external`. An
+An entry's `indexer` key says who builds its index: `local` (the default) or `external`, and
+a self-service entry takes it from `code.repo.add`
+([an index another Loom instance builds](#an-index-another-loom-instance-builds)). An
 `external` entry is not cloned, fetched or indexed by this deployment's workers, and no
-replica keeps a mirror of it: another Loom instance builds its index. This build stages what
-that instance ships (`code.paths_ingest`) and applies none of it, so such an entry has no
-index. `code.repos` and `code.index_status` report the entry's `indexer`. A value that is
-neither skips the entry: the server logs the reason once and counts the entry in
-`loom.code.repos_config_errors`. What such an entry refuses is in the
+replica keeps a mirror of it: another Loom instance builds its index, ships it
+(`code.paths_ingest`), and the `code_paths_apply` worker applies it here. `code.repos` and
+`code.index_status` report the entry's `indexer`. A value that is neither skips the entry:
+the server logs the reason once and counts the entry in `loom.code.repos_config_errors`.
+What such an entry refuses, and how its shipments are applied, is in the
 [runbook](../../operations/code-index-operations.md#an-entry-indexed-by-another-loom-instance).
 
 ## Who can read
@@ -884,6 +950,88 @@ the token and grant any change to its row takes
 
 A `code.repo.set_access` row wins over the configured classification and join policy
 and survives restarts. `code.refresh` (writer) and the admin ops always need a grant.
+
+### Branches take their trunk's readers
+
+A branch is read by whoever reads its repository's trunk. A repository with operator
+entries takes its trunk only from them: the entry with `"trunk": true`, else the operator's
+entry on `master` or `main`; with neither, it has no trunk, whatever was added from the
+page. A repository added from the page takes its entry on `master` or `main` registered
+first. A repository with two entries marked `trunk`, two operator entries on `master` and
+`main`, or two page entries on those branches registered in the same second has no trunk,
+and `code.repos` lists its branches with `inheritance_blocked_by: several_trunks`.
+A branch added before a trunk added from the page takes none of that trunk's readers
+(`newer_trunk`). A grant on the trunk, a token claim that names it, a join, an
+org-readable entry and a delegated read within its ceiling all read the branch too, with
+no grant on the branch. This holds only while the branch is classified as its trunk is,
+its join rule is no stricter than the trunk's, and its `inherits_trunk_access` is true.
+Writes and admin ops on a branch keep their own grants, and so does a member's team row
+there.
+
+- `code.repo.add_branch` takes `inherits_trunk_access`, true by default. Send false to
+  keep the new branch's readers its own from creation. On a repository with no trunk yet,
+  and from a branch added before its trunk, true leaves the branch undecided, and the
+  same rule as for a branch registered before the upgrade decides it.
+- An operator entry takes `"inherits_trunk_access": true` or `false`. An entry that
+  leaves it out takes its trunk's readers unless it is restricted or its join rule is
+  stricter.
+- A branch registered before the column existed is undecided, and the code-repos
+  refresher decides it once by the same rule. Until then it keeps its own readers.
+- To keep a branch's readers its own, give it a join rule stricter than its trunk's, or
+  another classification, with `code.repo.set_access`.
+- Branches take their trunk's readers only once every live Loom process runs migration
+  337 ([upgrades](../../operations/upgrades.md#branches-take-their-trunks-readers)).
+
+`code.repos` lists each branch's `inherits_trunk_access`, `inheritance` (`inherits`,
+`from_upgrade` or `off`) and, for `off`, `inheritance_blocked_by`, and the repository's card
+shows one line per branch. A refusal on a branch never names its trunk. How the trunk is
+found and how the gate decides is in
+[branch inheritance](../../architecture/branch-inheritance.md).
+
+#### Changing a repository's access
+
+A change of classification or join rule on the trunk applies to the trunk and to every
+branch that takes its readers, in one `code.repo.set_access` call. Of the branches
+`code.repos` lists to you, the answer names the changed ones in `applied_to` and those
+that keep their own readers in `left_unchanged`. A branch that stops taking the trunk's
+readers while the call runs keeps its own access too. A narrowing change writes the
+branches before the trunk, so a call that stops part way leaves no branch wider than its
+trunk; repeat it. A widening change writes the trunk first, so a call that stops part way
+leaves each branch it had not reached with its own, narrower access: repeated, the call
+names those branches in `left_unchanged` and leaves them, and each is opened or loosened
+on its own. A call that finds the trunk's access changed while it ran answers 503
+`GRANT_BUSY`; send it again. The audit row names every branch the call changed, and
+`audit.list` names to each reader only the branches `code.repos` lists to that reader,
+counting the others in `hidden_branches`.
+
+`code.repos` names each row's trunk in `trunk_namespace`: the row's own namespace on the
+trunk, and empty where the repository has no trunk, on a branch registered before its
+trunk, and on another entry on `master` or `main`. In the card's Settings, the trunk's
+controls say they reach the inheriting branches, and opening a restricted trunk lists the
+branches that keep their own readers and stay as they are. Each branch that keeps its own
+readers has its own controls. Opening one of them asks for that branch's own namespace,
+typed. When opening or loosening the trunk fails on the server's side, the page says that
+a branch the change had not reached keeps its own readers, to be changed on its own row.
+
+A change on a branch that sets it apart from its trunk, classified differently or with a
+stricter join rule, also turns its `inherits_trunk_access` off, and the answer says so in
+`inheritance_turned_off`.
+
+Each branch row has an **Inherit trunk access** switch, which sends `inherits_trunk_access`
+alone:
+
+- Off: the branch's maintainer turns it off in one call.
+- On, on a standard repository: the branch's maintainer turns it on in one call.
+- On, on a restricted repository: only an org admin with a direct admin grant on the
+  branch turns it on (`code.repos` sets `may_turn_on_inheritance` for them). A dry run
+  (`dry_run: true`) answers how many people and accounts with a direct grant on the trunk
+  would read the branch and a `preview_sha256`, and the confirm sends that hash back. If
+  the trunk's grants changed in between, the confirm answers 409 with reason
+  `preview_changed`, and the page previews again.
+
+The switch is off and disabled while something other than its value keeps the branch
+apart from its trunk, such as its classification, its join rule or a trunk added after it:
+its line says why. Turning it on there answers 422 `inherit_not_allowed`.
 
 ## Repository groups
 

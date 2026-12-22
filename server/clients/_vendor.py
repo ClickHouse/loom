@@ -27,6 +27,7 @@ import httpx
 
 from server.clients import upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
+from server.clients._http import SPAN_URL
 from server.core.capped_body import read_capped
 from server.core.upstream_budget import Declared
 from server.settings import settings
@@ -45,6 +46,13 @@ class VendorError(RuntimeError):
         """The vendor refused this request (a 4xx), as opposed to failing to answer."""
         return 400 <= self.status < 500
 
+    @property
+    def failure_dependency(self) -> str | None:
+        """`upstream` for a 5xx, so a background pass holds rather than charge the item;
+        None for an answer about the request, or one that could not be used (a body that
+        is not JSON, a bound passed here). No answer at all is `Unreachable`'s."""
+        return "upstream" if self.status >= 500 else None
+
 
 class RateLimited(VendorError):
     pass
@@ -52,6 +60,10 @@ class RateLimited(VendorError):
 
 class Unreachable(VendorError):
     """No answer came back (a network error): a later try may pass."""
+
+    @property
+    def failure_dependency(self) -> str | None:
+        return "upstream"  # the vendor did not answer
 
 
 class CredentialRefused(VendorError):
@@ -63,7 +75,7 @@ class NotFound(VendorError):
 
 
 class TooLarge(VendorError):
-    pass
+    failure_dependency = None  # the item's own size, with or without a status
 
 
 class Redirected(VendorError):
@@ -222,12 +234,21 @@ async def bearer_get(
     what: str,
     *,
     params: dict[str, Any] | None = None,
+    span_url: str | None = None,
 ) -> dict[str, Any]:
-    """A GET with `token` as the bearer credential, and its JSON object answer."""
+    """A GET with `token` as the bearer credential, and its JSON object answer. Its trace
+    span records `span_url` in place of the URL sent when one is given (`SPAN_URL`)."""
     checked = token if isinstance(token, CheckedAccess) else None
     headers = {} if checked is not None else {"Authorization": f"Bearer {token}"}
     return await request_json(
-        client, "GET", url, what, headers=headers, params=params, checked=checked
+        client,
+        "GET",
+        url,
+        what,
+        headers=headers,
+        params=params,
+        checked=checked,
+        extensions={SPAN_URL: span_url} if span_url else None,
     )
 
 

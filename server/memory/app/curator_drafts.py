@@ -8,8 +8,11 @@ the walk left it. The first step that ends a question gives it its code:
 
 5. the material a call would be shown was shown before, and the question was decided
    on it: `unchanged`, and no call;
-6. one call, answered with one JSON object of an answer, a value and the quotes the
-   value rests on (`curator_prompts.parse_draft`); the value must not read as sensitive;
+6. the material's document is not one that may be a copy of a rolling source, derived
+   again within its window (a Drive copy, or one whose row is not read, ends as
+   `rolling_source`: one read for every question, before any gate or call); then one
+   call, answered with one JSON object of an answer, a value and the quotes the value
+   rests on (`curator_prompts.parse_draft`); the value must not read as sensitive;
 7. each quote stands in the passage it names and in the cited revision of the document
    (`check_citations`);
 8. the gap may still be drafted from, or the report is still open
@@ -51,7 +54,7 @@ from server.core.datetimes import UNIX_EPOCH, to_naive_utc
 from server.core.errors import LoomServerError
 from server.core.naming import is_reserved_name
 from server.knowledge.api.models_citations import Citation, CitationRef
-from server.knowledge.app import report_questions
+from server.knowledge.app import hit_documents, report_questions
 from server.knowledge.app.citations import check_citations
 from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.citations import compared_text
@@ -393,9 +396,10 @@ async def _drafted(
     material: Material,
     work: curator_opinions.ModelWork,
 ) -> str:
-    """Steps 6 to 10 for one question: the code it ends with. A failed call, a call out
-    of time and a store that does not answer end the question for this pass only. A
-    hold on the org's model calls and an erasure are raised to the step."""
+    """Steps 6 to 10 for one question whose material is no rolling copy (`_no_rolling`):
+    the code it ends with. A failed call, a call out of time and a store that does not
+    answer end the question for this pass only. A hold on the org's model calls and an
+    erasure are raised to the step."""
     try:
         text = await _ask(at.org, at.namespace, question.text, material, at.capture, work)
     except customer.HOLDS:
@@ -447,6 +451,55 @@ async def _ready(org: str, namespace: str, work: curator_opinions.ModelWork) -> 
     return await curator_draft_review.fleet_ready()
 
 
+# A question the step may call the model for: its material and the material's hash.
+_Asked = tuple[questions.Question, Material, str]
+
+
+async def _to_ask(at: _Pass, walked: questions.Walk) -> list[_Asked]:
+    """Step 5 for every question `walked` counted as `draftable`, in its order: those with
+    material not decided on before. A question with no material ends as `no_evidence`,
+    and one whose material it was decided on before as `unchanged`."""
+    seen = await _shown_before(at.org, at.namespace)
+    asked: list[_Asked] = []
+    for question, passages in walked.draftable:
+        material = material_of(passages)
+        if material is None:
+            walked.record(question.hash, codes.QUESTION_NO_EVIDENCE)
+            continue
+        shown = material_hash(question.source_id, material)
+        if shown in seen.get(question.hash, ()):
+            walked.record(question.hash, codes.QUESTION_UNCHANGED, shown)
+        else:
+            asked.append((question, material, shown))
+    return asked
+
+
+async def _no_rolling(at: _Pass, walked: questions.Walk, asked: list[_Asked]) -> list[_Asked]:
+    """Step 6's first check, before any gate or call, in one read of every material's
+    document row (`hit_documents.rolling_rows`): those of `asked` whose material is no
+    copy that may be a rolling source's. Material that may be one, or whose row is not
+    read, ends its question as `rolling_source`, remembered with the material; a failed
+    read ends each as `store_busy`, for this pass only."""
+    if not asked:
+        return asked
+    try:
+        found = await hit_documents.rolling_rows(
+            at.org, [(at.namespace, m.key) for _, m, _ in asked]
+        )
+    except Exception as e:  # noqa: BLE001 — a failed read must not fail the pass
+        pass_context.note_failure(e, "draft")
+        for question, _, _ in asked:
+            walked.record(question.hash, codes.QUESTION_STORE_BUSY)
+        return []
+    kept: list[_Asked] = []
+    for question, material, shown in asked:
+        if found.get((at.namespace, material.key)) is False:
+            kept.append((question, material, shown))
+        else:
+            walked.record(question.hash, codes.QUESTION_ROLLING_SOURCE, shown)
+    return kept
+
+
 async def run_step(
     org: str,
     namespace: str,
@@ -468,27 +521,15 @@ async def run_step(
         for question, _ in todo:
             walked.record(question.hash, codes.QUESTION_DRAFT_CAP)
         return
-    seen = await _shown_before(org, namespace)
     capture = await capture_consent.resolve_or_off(org, namespace)
     at = _Pass(org, namespace, began, started_s, capture, walked.built_s, walked.marked_only)
-    calls = 0
-    for n, (question, passages) in enumerate(todo):
-        material = material_of(passages)
-        if material is None:
-            walked.record(question.hash, codes.QUESTION_NO_EVIDENCE)
-            continue
-        shown = material_hash(question.source_id, material)
-        if shown in seen.get(question.hash, ()):
-            walked.record(question.hash, codes.QUESTION_UNCHANGED, shown)
-            continue
-        if calls >= codes.DRAFT_CALLS_A_PASS:
-            continue
+    asked = await _no_rolling(at, walked, await _to_ask(at, walked))
+    for n, (question, material, shown) in enumerate(asked[: codes.DRAFT_CALLS_A_PASS]):
         stopped = await _gate(at, work)
         if stopped:
-            for later, _ in todo[n:] if stopped != _LEFT else ():
+            for later, _, _ in asked[n:] if stopped != _LEFT else ():
                 walked.record(later.hash, stopped)
             break
-        calls += 1
         try:
             code = await _drafted(at, question, material, work)
         except customer.HOLDS:

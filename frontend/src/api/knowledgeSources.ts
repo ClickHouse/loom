@@ -7,6 +7,8 @@ import type {
   AccessRule,
   CapabilityKey,
   EffectiveRetention,
+  FailedCounts,
+  FailureClass,
   HeldAnswer,
   KnowledgeSourceAddResult,
   KnowledgeSourceChannel,
@@ -109,6 +111,10 @@ export interface KnowledgeSourceUpdateChanges {
   /** RE2 patterns of identifiers that look like credentials and are kept as written;
    *  [] clears them. Sent with no other change but `secret_policy`. */
   secret_allow_patterns?: string[];
+  /** A chat source: the authors its copies leave out, member and bot ids and `answer_app`
+   *  for posts whose metadata event type is `loom_answer`; [] keeps everyone. Replaces the
+   *  stored list. */
+  exclude_authors?: string[];
 }
 
 /** What a source's document writes do with a credential-shaped value; "" follows the
@@ -190,6 +196,9 @@ export interface OrgSourceRow {
   rate: KnowledgeSourceRate | null;
   /** Whether the caller administers the row's namespace. */
   can_retry: boolean;
+  /** Its failed items by class; null for a source a worker syncs, a mirrored source, and
+   *  before a turn that read its waits; absent from an older server. */
+  failed_counts?: FailedCounts | null;
 }
 
 /** One live registration with a leg in the last 24 hours or a breaker change in the last 7
@@ -321,18 +330,21 @@ export async function removeKnowledgeSource(
 /** Records a sync request. `acceptAbsent`: the request also accepts the loss of the copies
  *  an assigned source's held retirement keeps, which takes a turn that lists every
  *  document, so `full` is sent true whatever it says. A server a release behind names
- *  `accept_absent` in the answer's `ignored_args` and records a plain full request. */
+ *  `accept_absent` in the answer's `ignored_args` and records a plain full request.
+ *  `retry`: the failure classes whose given-up items get one more try, sent without
+ *  `full`, which the server refuses beside it. */
 export async function syncKnowledgeSourceNow(
   id: Ns,
   name: string,
   full: boolean,
   acceptAbsent = false,
+  retry?: FailureClass[],
 ): Promise<KnowledgeSourceSyncNowResult> {
   return post<KnowledgeSourceSyncNowResult>("/v1/knowledge.source.sync_now", {
     org: id.org,
     namespace: id.namespace,
     name,
-    ...(acceptAbsent ? { full: true, accept_absent: true } : { full }),
+    ...(retry?.length ? { retry } : acceptAbsent ? { full: true, accept_absent: true } : { full }),
   });
 }
 

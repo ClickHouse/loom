@@ -30,6 +30,7 @@ from typing import Any, get_args
 
 from pydantic import BaseModel
 
+from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.invisible_chars import json_literal
 from server.core.naming import SENTINEL
 from server.core.read_envelope import Coverage
@@ -37,6 +38,7 @@ from server.knowledge.api.models_discussion import DiscussionHit, Turn
 from server.knowledge.app.hit_evidence import is_default_next
 from server.knowledge.domain import mark_notes
 from server.memory.api.models_loom_search import DecisionQuoteHit
+from server.memory.domain import prompt_fence
 from server.memory.domain.lineage import citation_prefix
 from server.memory.domain.review_state import Confirmation
 from server.observability.degradations import on_response
@@ -189,13 +191,19 @@ def keep_coverage(output_model: Any, full: Any, leaned: Any) -> Any:
 def tool_text(output_model: Any, leaned: Any) -> str:
     """The text block of a tool result: the result as JSON, after the coverage
     sentence when the answer carries the block, so a reader of the text alone sees what
-    the answer covers first. Non-ASCII text is written as itself, as `structuredContent`
-    carries it, except what renders as nothing or breaks a line (`json_literal`)."""
-    text = json_literal(leaned, default=str)
+    the answer covers first. The text of an item copied from outside Loom or read live is
+    fenced with a nonce drawn for the call (`prompt_fence.fence_untrusted`), and the
+    sentence that says what the fence means leads the block; `structuredContent` is fenced
+    only for a client whose model reads it (`fence_structured`). Non-ASCII text is written
+    as itself, as `structuredContent` carries it, except what renders as nothing or breaks
+    a line (`json_literal`)."""
+    fenced, count = prompt_fence.fence_untrusted(leaned, prompt_fence.new_nonce())
+    text = json_literal(fenced, default=str)
     name = coverage_field(output_model)
     block = leaned.get(name) if name and isinstance(leaned, dict) else None
     summary = block.get("summary") if isinstance(block, dict) else None
-    return f"{summary}\n{text}" if summary else text
+    lines = [prompt_fence.UNTRUSTED_NOTE] if count else []
+    return "\n".join([*lines, *([summary] if summary else []), text])
 
 
 def lean_result(payload: Any, arguments: dict[str, Any] | None) -> Any:
@@ -376,19 +384,21 @@ def mcp_op_result(
     trim: bool = True,
     reads_by_address: bool = True,
 ) -> Any:
-    """The structured result an MCP `tools/call` returns for a registry op:
-    the lean shape, a knowledge.search hit trimmed by `lean_document_hit`
-    (`reads_by_address` false keeps its default `next`), a
-    context.pack cut to its bundle, a memory.for_file without
-    the rows its `rendered` already prints, and the mentor hint as a key —
-    unless the payload already carries it (a pack renders the same line in its
-    `<mentor>` section). `trim` false keeps the empty values `lean` drops: an answer
-    cut for its depth holds a null where each array or object was."""
+    """The structured result an MCP `tools/call` returns for a registry op: the lean
+    shape, a knowledge.search hit trimmed by `lean_document_hit` (`reads_by_address`
+    false keeps its default `next`), a knowledge.get answer without its default evidence
+    values (`drop_evidence_defaults`), a context.pack cut to its bundle, a
+    memory.for_file without the rows its `rendered` already prints, and the mentor hint
+    as a key — unless the payload already carries it (a pack renders the same line in its
+    `<mentor>` section). `trim` false keeps the empty values `lean` drops: an answer cut
+    for its depth holds a null where each array or object was."""
     out = lean_result(result, arguments) if trim else result
     if op_name == "knowledge.search" and trim and not _explained(arguments):
         for hit in out.get("results") or []:  # the lean copy's, not the answer's
             if isinstance(hit, dict):
                 lean_document_hit(hit, reads_by_address=reads_by_address)
+    if op_name == "knowledge.get" and trim and isinstance(out, dict):
+        drop_evidence_defaults(out)  # the lean copy's, as for a hit
     if op_name == "context.pack":
         out = lean_pack(out)
     if op_name == "memory.for_file" and isinstance(out, dict):
@@ -543,6 +553,14 @@ EVIDENCE_DEFAULTS: Mapping[str, Any] = MappingProxyType(
 )
 
 
+def drop_evidence_defaults(answer: dict[str, Any]) -> None:
+    """Delete in place each EVIDENCE_DEFAULTS value `answer`, a document hit or a
+    `knowledge.get` answer, holds."""
+    for key, value in EVIDENCE_DEFAULTS.items():
+        if answer.get(key) == value:
+            del answer[key]
+
+
 def lean_evidence(hit: dict[str, Any], *, reads_by_address: bool = True) -> None:
     """Trim a document hit's evidence in place: the EVIDENCE_DEFAULTS values, a
     `current` lifecycle status, and a `next` that is the default read of the hit's whole
@@ -552,9 +570,7 @@ def lean_evidence(hit: dict[str, Any], *, reads_by_address: bool = True) -> None
     naming any other call or other arguments stays. The passages' authors are named once
     each, by name; `authors_total` still counts the passages. `ref`, `matched_by` and
     `text_range` stay: a reader passes them back."""
-    for key, value in EVIDENCE_DEFAULTS.items():
-        if hit.get(key) == value:
-            del hit[key]
+    drop_evidence_defaults(hit)
     guidance = hit.get("use_guidance")
     lifecycle = guidance.get("lifecycle") if isinstance(guidance, dict) else None
     if isinstance(lifecycle, dict) and lifecycle.get("status") == "current":
@@ -722,6 +738,24 @@ def lean_conversation_hits(section: Any, bodies: Any, home_ns: str = "") -> None
             h.pop("namespace", None)
 
 
+def lean_catalog_hits(section: Any, home_ns: str, *, reads_by_address: bool) -> None:
+    """Trim the catalogue hits in place: `evidence`, which every one holds as
+    `discovery`, a `next` that reads the card at the hit's own address and namespace
+    where the reader was told to read a hit by its address (`reads_by_address`), and
+    `namespace` when it is the caller's home namespace and the hit keeps its `next`,
+    which names it."""
+    hits = section.get("results") if isinstance(section, dict) else None
+    for h in hits if isinstance(hits, list) else ():
+        if not isinstance(h, dict):
+            continue
+        if h.get("evidence") == "discovery":
+            h.pop("evidence")
+        if reads_by_address and is_default_next(h.get("next"), h):
+            del h["next"]
+        if home_ns and "next" in h and h.get("namespace") == home_ns:
+            h.pop("namespace")
+
+
 def lean_search_result(
     payload: Any,
     arguments: dict[str, Any] | None,
@@ -732,7 +766,8 @@ def lean_search_result(
 ) -> Any:
     """`lean_result` for `loom_search`: the structured memory hits drop
     `similarity` (rank_score carries the order), `status` (always active on a
-    served row), `source_class`, `version` (a write receipt, not a read),
+    served row), `source_class` (kept on a hit copied from outside Loom, whose text
+    `fence_structured` fences by it), `version` (a write receipt, not a read),
     `created_at` when the row carries a `valid_at` or `temporal_anchor` and no
     `code_state` (the day a memory that names code was written), `user_id` when
     it is the placeholder of a row no user wrote, and
@@ -760,6 +795,7 @@ def lean_search_result(
         reads_by_address=reads_by_address,
     )
     lean_conversation_hits(out.get("conversations"), bodies, home_ns)
+    lean_catalog_hits(out.get("catalog"), home_ns, reads_by_address=reads_by_address)
     # The answer carries its coverage block whole.
     coverage = payload.get("coverage") if isinstance(payload, dict) else None
     if coverage is not None:
@@ -773,7 +809,9 @@ def lean_search_result(
         if not isinstance(h, dict):
             continue
         for k in SEARCH_HIT_DROP:
-            h.pop(k, None)
+            # A hit copied from outside Loom keeps the class `fence_structured` reads.
+            if k != "source_class" or h.get(k) not in UNTRUSTED_CLASSES:
+                h.pop(k, None)
         if not explain:
             lean_decision(h)
         if i < len(full_hits):
@@ -799,11 +837,31 @@ def lean_search_result(
 # client may surface only the text.
 SINGLE_CHANNEL_AGENTS: frozenset[str] = frozenset({"codex"})
 STRUCTURED_POINTER = "Result in structuredContent."
+# Clients whose model reads `structuredContent`: Claude Code hands its model that half
+# alone, and a single-channel client prints it. Other clients parse it, so theirs is left
+# as the op answers it.
+STRUCTURED_READERS: frozenset[str] = frozenset({"claude-code", *SINGLE_CHANNEL_AGENTS})
+
+
+def fence_structured(resp: dict[str, Any], agent: str) -> dict[str, Any]:
+    """A `tools/call` answer for a client whose model reads `structuredContent`
+    (`STRUCTURED_READERS`): that half with the text of each item copied from outside Loom
+    or read live fenced under a nonce drawn for the call, as the text block is
+    (`tool_text`); the MCP primer says what the fence means. Unchanged otherwise. The
+    `full` profile's `outputSchema` bounds the length of no field a fence lengthens
+    (`mcp_schemas.full_descriptor`)."""
+    result = resp.get("result")
+    if agent not in STRUCTURED_READERS or not isinstance(result, dict) or result.get("isError"):
+        return resp
+    nonce = prompt_fence.new_nonce()
+    fenced, count = prompt_fence.fence_untrusted(result.get("structuredContent"), nonce)
+    return {**resp, "result": {**result, "structuredContent": fenced}} if count else resp
 
 
 def single_channel(resp: dict[str, Any], agent: str) -> dict[str, Any]:
     """Drop the duplicate text block of a `tools/call` answer for a client
-    that reads the whole result (`SINGLE_CHANNEL_AGENTS`)."""
+    that reads the whole result (`SINGLE_CHANNEL_AGENTS`), keeping the note on the fence
+    that leads a text block which fenced an item (`tool_text`)."""
     if agent not in SINGLE_CHANNEL_AGENTS:
         return resp
     result = resp.get("result")
@@ -811,6 +869,10 @@ def single_channel(resp: dict[str, Any], agent: str) -> dict[str, Any]:
         return resp
     if not result.get("structuredContent") or not isinstance(result.get("content"), list):
         return resp
-    if any(c.get("type") != "text" for c in result["content"] if isinstance(c, dict)):
+    content = [c for c in result["content"] if isinstance(c, dict)]
+    if any(c.get("type") != "text" for c in content):
         return resp  # images / resources ride only in content
-    return {**resp, "result": {**result, "content": [{"type": "text", "text": STRUCTURED_POINTER}]}}
+    note = prompt_fence.UNTRUSTED_NOTE
+    fenced = bool(content) and str(content[0].get("text", "")).startswith(note)
+    text = f"{note}\n{STRUCTURED_POINTER}" if fenced else STRUCTURED_POINTER
+    return {**resp, "result": {**result, "content": [{"type": "text", "text": text}]}}

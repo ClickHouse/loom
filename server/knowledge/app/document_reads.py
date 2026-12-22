@@ -17,10 +17,10 @@ from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from server.code.domain import units
-from server.core import invisible_chars
+from server.core import ifc, invisible_chars
 from server.core.cursors import (
     decode_bound_cursor,
     decode_cursor,
@@ -35,14 +35,22 @@ from server.core.errors import (
     ReplyBudgetTooSmallError,
     ValidationError,
 )
-from server.core.evidence import TextRange
-from server.core.read_envelope import Cut, NextCall, ReplyBudget, current_budget
+from server.core.evidence import Authority, SyncedFrom, TextRange, clean_iso
+from server.core.read_envelope import (
+    Cut,
+    NextCall,
+    ReplyBudget,
+    Units,
+    current_budget,
+    reply_digest,
+)
 from server.core.tag_sql import list_tag_filter
 from server.embedding import get_embedder
 from server.knowledge.api.models_anchors import DraftOut, MarkOut
 from server.knowledge.api.models_discussion import DiscussionDocument
 from server.knowledge.api.models_knowledge import (
     GET_NARROW,
+    DocumentPassage,
     HiddenPassageOut,
     KnowledgeGetInput,
     KnowledgeGetOutput,
@@ -62,11 +70,13 @@ from server.knowledge.app import (
     drafts,
     hidden_reads,
     legal_holds,
+    lifecycle,
     links_read,
     list_living,
     marks_read,
     pg_serving,
     source_publication,
+    synced_from,
 )
 from server.knowledge.app.code_readers import readable_repo, repo_display_names
 from server.knowledge.app.document_rules import ReaderDoc, text_owner_of
@@ -84,6 +94,8 @@ from server.knowledge.domain import (
     list_filters,
     list_order,
     mark_notes,
+    provenance,
+    rolling,
     source_fields,
 )
 from server.knowledge.domain.chunk_metadata import read_structure
@@ -106,6 +118,7 @@ from server.operations.read_projection import resolve as _resolve_projection
 
 if TYPE_CHECKING:
     from server.knowledge.app.copy_freshness import Withheld
+    from server.knowledge.domain.discussion import TurnMap
     from server.knowledge.store.documents import DocumentHead, DocumentListRow, DocumentRow
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
@@ -149,6 +162,31 @@ BAD_RESUME = (
     "returned, unchanged"
 )
 Key = tuple[str, str]  # (namespace, source_uri)
+# What the continuation of a read at a past time counts on each form of its answer: the
+# text's characters, or the passages of an earlier ingestion.
+_PAST_UNITS: Mapping[str, Literal["chars", "passages"]] = {
+    "exact": "chars",
+    "identified": "passages",
+}
+# The fields a continuation of a read at a past time sends: without them it reads from
+# the start.
+_CONTINUATION = ("reply_offset", "reply_set", "reply_unit")
+
+
+async def rolling_window(
+    org: str, namespace: str, metadata: Mapping[str, Any]
+) -> rolling.Rolling | None:
+    """The window a document's copy is under (`rolling.document_rolling`): its
+    `source_terms` stamp, or for an unstamped Drive copy its source's, the one its
+    `source_name` names in `namespace`. The source is read only when the copy may be
+    rolling (`rolling.may_be_rolling`); a failed read raises."""
+    if not rolling.may_be_rolling(metadata):
+        return None
+    from server.knowledge.store import sources as source_store
+
+    name = str(metadata.get("source_name") or "")
+    src = await source_store.get_source(org, namespace, name) if name else None
+    return rolling.document_rolling(metadata, src)
 
 
 async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
@@ -170,8 +208,9 @@ async def document_heads(
 ) -> dict[str, DocumentHead]:
     """Each live document's row version, stored `content_sha256`, user and revision,
     read where its last write is and without its title or text; a source with no live
-    document is absent, and so is a copy of an assigned source nobody verified within
-    the bound."""
+    document is absent, and so is a document a read leaves out: a copy of an assigned
+    source nobody verified within the bound, or a document of a native source withheld
+    past its deletion bound."""
     from server.knowledge.store import documents as documents_repo
 
     served = await copy_freshness.served(org, namespace, source_uris)
@@ -440,7 +479,8 @@ async def run_checked_list(
     if input.org != plan.org:
         raise ValueError("document read scope changed")
     # Whatever the mirror plan does: the copies of an assigned source nobody verified
-    # within the bound are left out of the namespaces' own documents.
+    # within the bound, and the documents of a native source withheld past its deletion
+    # bound, are left out of the namespaces' own documents.
     withheld = await copy_freshness.withheld(input.org, request.namespaces)
     selection = await list_living.select(
         input, request.namespaces, repo_id=request.repo_id, unknown=request.repo_unknown
@@ -866,7 +906,7 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
         document_rules.require_person("include_hidden")
     plan = await source_access.prepare(input.org, [input.namespace])
     doc = None
-    # A withheld copy is not read: the outline goes on as for an address that holds
+    # A withheld document is not read: the outline goes on as for an address that holds
     # nothing.
     if not await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         with own_write_reads():
@@ -1013,18 +1053,32 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     """Fetch an ordinary document or one current, admitted source copy, whole or the
     `chars` or `lines` asked, a page at a time past the reply budget (`_fit_page`); with
     `known_as_of` or `revision`, the namespace's own document as recorded then
-    (`past_time.get_past`). A meeting or chat document answers its `discussion`, with a
-    page of turns when `include_turns`."""
-    from server.knowledge.app import past_time, source_access
+    (`past_time.get_past`), paged the same way when that is its text, and a passage at a
+    time when it is the passages of an earlier ingestion (`_fit_passages`). A meeting or
+    chat document answers its `discussion`, with a page of turns when `include_turns`. The
+    address of a catalogue card of the namespace the reader is shown answers the card
+    (`catalog_fetch`); any other is a document's."""
+    from server.knowledge.app import catalog_fetch, source_access
 
+    address = catalog_fetch.card_of(input)
+    # The card is read before its refused fields are checked: an address that names no
+    # card the reader is shown is a document's, which takes them.
+    card = await catalog_fetch.get(input, address) if address is not None else None
+    if card is not None:
+        catalog_fetch.check(input)
+        _check_lines(input)
+        _check_chars(input)
+        _fit_page(card, input)
+        return card
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
     past = input.known_as_of is not None or input.revision is not None
     _check_turns(input, past=past)
-    _check_lines(input, past=past)
-    _check_chars(input, past=past)
+    _check_lines(input)
+    _check_chars(input)
+    _check_machine(input, past=past)
     if past:  # marks describe the document now: a read of the past carries none
-        return await past_time.get_past(input)
+        return await _past_answer(input)
     key = (input.namespace, input.source_uri)
     # Beside the row's read: the namespace's own document is the usual answer.
     marks_task = asyncio.create_task(_marks(input.org, key))
@@ -1047,22 +1101,27 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         # A stale cursor is refused here, before any read the gather starts.
         start = discussion_hits.turns_start(row, input.turns_cursor) if row is not None else 0
         reads = None if mirrored else await _draft_reads(drafts_task)  # a copy holds none
-        # The turn map is read beside the marks or the replacers, not after them.
+        # The turn map is read beside the marks or the replacers, and a live document's
+        # source evidence beside the marks, not after them.
         if row is not None and row.superseded_at is None:
             stored = (row.namespace, row.source_uri)  # a mirrored copy's marks are its own
             here = row.namespace == input.namespace
-            page, rules, output.discussion = await asyncio.gather(
+            page, rules, (output.discussion, turn_map), evidence = await asyncio.gather(
                 _page_marks(input.org, stored, marks_task if stored == key else None),
                 _review_rules(input.org, row.namespace, rules_task if here else None),
                 _discussion(input, row, start),
+                _source_evidence(input, row, output.metadata or {}, mirrored=mirrored),
             )
+            output.synced_from, output.authority = evidence
+            _without_machine_text(input, output, row, turn_map)  # before the marks' lines
             _living(output, row, page, rules, reads)
         else:  # a deleted address names its replacer, as after a rename; it has no marks
             _drop(marks_task)
             _drop(rules_task)
-            replacers, output.discussion = await asyncio.gather(
+            replacers, (output.discussion, turn_map) = await asyncio.gather(
                 links_read.replacers(input.org, [key]), _discussion(input, row, start)
             )
+            _without_machine_text(input, output, row, turn_map)
             output.replaced_by = links_read.replaced_by_out(replacers.get(key))
         if not mirrored:  # a mirrored copy holds no drafts
             await _drafts(input.org, output, row, reads)
@@ -1075,6 +1134,26 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         _drop(marks_task)
         _drop(rules_task)
         _drop(drafts_task)
+
+
+async def _past_answer(input: KnowledgeGetInput) -> KnowledgeGetOutput:
+    """The namespace's own document as recorded at `known_as_of` or `revision`
+    (`past_time.get_past`), paged by characters when that is its text and a passage at a
+    time when it is the passages of an earlier ingestion."""
+    from server.knowledge.app import past_time
+
+    output = await past_time.get_past(input)
+    unit = _PAST_UNITS.get(output.as_recorded)
+    if unit is not None and input.reply_unit not in (None, unit):
+        # The document was written again between two pages and the answer changed
+        # form: the continuation counts nothing of it, so the read starts again.
+        output.set_changed = True
+        input = input.model_copy(update=dict.fromkeys(_CONTINUATION))
+    if unit == "chars":
+        _fit_page(output, input)
+    elif unit == "passages":
+        _fit_passages(output, input)
+    return output
 
 
 async def _fetched(
@@ -1112,6 +1191,55 @@ async def _fetched(
     return row, output, True
 
 
+async def _source_evidence(
+    input: KnowledgeGetInput, row: DocumentRow, metadata: dict[str, Any], *, mirrored: bool
+) -> tuple[SyncedFrom | None, Authority]:
+    """Where the copy the live `row` holds came from, with `metadata` its parsed metadata,
+    and how the admin of the namespace it is read in (a mirrored copy's too) graded that
+    source, as a search hit of the document says them (`synced_from.of_document`,
+    `lifecycle.read_source_grade`). A document no source wrote reads nothing more, nor does
+    a repository's file, whose `repo:` name no source can carry: both are `unrated`."""
+    found = await synced_from.of_document(
+        input.org, input.namespace, input.source_uri, row, metadata, mirrored=mirrored
+    )
+    if found is None or not found.name or found.kind == source_fields.REPO_FILE_KIND:
+        return found, "unrated"
+    grade = await lifecycle.read_source_grade(
+        input.org, input.namespace, found.name, op="knowledge.get"
+    )
+    return found, grade
+
+
+def _without_machine_text(
+    input: KnowledgeGetInput,
+    output: KnowledgeGetOutput,
+    row: DocumentRow | None,
+    turn_map: TurnMap | None,
+) -> None:
+    """With `machine_authored: exclude`, leave the text bots or agents wrote out of
+    `output`'s: the turns of a meeting or chat they wrote, by its `turn_map` (read with its
+    turns, `_discussion`), a turn that states no kind taking the document's
+    (`row.author_kind`), or the whole text of a document one of them wrote that has no
+    map to cut by (another document, a map that is missing or unread); `machine_omitted`
+    counts the turns, or 1 for a whole document."""
+    served = output._served
+    if input.machine_authored != "exclude" or row is None or served is None:
+        return
+    if turn_map is not None:
+        ranges = provenance.machine_turns(turn_map, row.author_kind)
+    elif ifc.machine_authored(row.author_kind):
+        ranges = [(0, len(row.content))]
+    else:
+        return
+    if not ranges:
+        return
+    served = provenance.without_ranges(served, ranges)
+    output._served, output._hidden_cuts = served, served.cuts
+    output.content, output.body_total = served.text, len(served.text)
+    output.line_count = doc_lines.line_count(served.text)
+    output.machine_omitted = len(ranges) if turn_map is not None else 1
+
+
 async def _draft_reads(started: asyncio.Task[drafts.GetReads]) -> drafts.GetReads | None:
     """The drafts reads `started` beside the row's; None, after a degradation note, when
     they failed."""
@@ -1134,9 +1262,9 @@ async def _drafts(
     if reads is None:
         return
     owner = output.text_owner
-    synced_from = owner.source_name if owner is not None and owner.kind == "source" else ""
+    source = owner.source_name if owner is not None and owner.kind == "source" else ""
     try:
-        served = await reads.served(org, row, synced_from=synced_from)
+        served = await reads.served(org, row, synced_from=source)
     except Exception as e:  # noqa: BLE001 — a failed drafts read leaves the drafts out, never fails the get
         degradations.partial("knowledge.get", "drafts_unread", error_summary(e))
         return
@@ -1145,22 +1273,27 @@ async def _drafts(
 
 async def _discussion(
     input: KnowledgeGetInput, row: DocumentRow | None, start: int
-) -> DiscussionDocument | None:
+) -> tuple[DiscussionDocument | None, TurnMap | None]:
     """The meeting or chat fields of the row the read answers, its turns from `start`
-    with `include_turns`; None without a row. A failed map read fails a read that asked
-    for turns, which an answer without them would misstate; any other read answers
-    without `discussion`, and `degraded` names `discussion_unread`."""
-    if row is None:
-        return None
+    with `include_turns`, and the turn map they come from, read with its turns for
+    `machine_authored: exclude` too (`_without_machine_text` cuts by them); (None, None)
+    without a row or for a document that is no meeting or chat. A failed map read fails a
+    read that asked for turns, which an answer without them would misstate; any other
+    read answers with neither, and `degraded` names `discussion_unread`."""
+    if row is None or not discussion_hits.kind_of(row):
+        return None, None
+    with_turns = input.include_turns or input.machine_authored == "exclude"
     try:
-        return await discussion_hits.document_discussion(
-            input.org, row, include_turns=input.include_turns, start=start
+        turn_map = await discussion_hits.turn_map_of(input.org, row, with_turns=with_turns)
+        found = await discussion_hits.document_discussion(
+            input.org, row, turn_map, include_turns=input.include_turns, start=start
         )
     except Exception as e:  # a failed map read must not fail a get that asked for no turns
         if input.include_turns:
             raise
         degradations.partial("knowledge.get", "discussion_unread", error_summary(e))
-        return None
+        return None, None
+    return found, turn_map
 
 
 def _price_turn_read(input: KnowledgeGetInput, row: DocumentRow | None) -> None:
@@ -1174,28 +1307,35 @@ def _price_turn_read(input: KnowledgeGetInput, row: DocumentRow | None) -> None:
         )
 
 
-def _check_lines(input: KnowledgeGetInput, *, past: bool) -> None:
-    """Refuse `lines` at a past time, and a range `doc_lines.check_range` refuses."""
-    if input.lines is None:
-        return
-    if past:
-        raise PastTimeUnsupportedError(doc_lines.RANGE_PAST_TIME)
-    doc_lines.check_range(input.lines.start, input.lines.end)
+def _check_lines(input: KnowledgeGetInput) -> None:
+    """Refuse a range of `lines` `doc_lines.check_range` refuses."""
+    if input.lines is not None:
+        doc_lines.check_range(input.lines.start, input.lines.end)
 
 
-def _check_chars(input: KnowledgeGetInput, *, past: bool) -> None:
-    """Refuse `chars` with `lines`, at a past time and ending before it starts, and a
-    continuation into a cut item, which a read of one document never names."""
+def _check_chars(input: KnowledgeGetInput) -> None:
+    """Refuse `chars` with `lines` and ending before it starts, and a continuation into a
+    cut item, which a read of one document never names: neither a text nor a passage is
+    clipped."""
     if input.reply_item_offset:
         raise ValidationError(BAD_RESUME, reason="bad_resume")
     if input.chars is None:
         return
     if input.lines is not None:
         raise ValidationError(CHARS_WITH_LINES, reason="chars_with_lines")
-    if past:
-        raise PastTimeUnsupportedError(doc_lines.RANGE_PAST_TIME)
     if input.chars.end is not None and input.chars.end < input.chars.start:
         raise ValidationError(BAD_CHARS, reason="bad_chars")
+
+
+def _check_machine(input: KnowledgeGetInput, *, past: bool) -> None:
+    """Refuse `machine_authored: exclude` at a past time, which serves the text whole, and
+    with `include_turns`, whose turn ranges count the text the cut shortens."""
+    if input.machine_authored != "exclude":
+        return
+    if past:
+        raise PastTimeUnsupportedError(provenance.EXCLUDE_PAST_TIME)
+    if input.include_turns:
+        raise ValidationError(provenance.EXCLUDE_WITH_TURNS, reason="include_turns_with_exclude")
 
 
 def _check_turns(input: KnowledgeGetInput, *, past: bool) -> None:
@@ -1384,8 +1524,8 @@ async def ordinary_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
 
 async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
     """The namespace's own document at the address; None for an address that holds
-    nothing, and for a copy of an assigned source nobody verified within the bound,
-    which is not read."""
+    nothing, and for a copy of an assigned source nobody verified within the bound or a
+    document of a native source withheld past its deletion bound, which is not read."""
     # served: hidden_text.served
     from server.knowledge.store import documents as documents_repo
 
@@ -1441,6 +1581,9 @@ def _get_output(
         superseded=row.superseded_at is not None,
         doc_id=row.doc_id,
         revision=row.revision,
+        source_class=row.source_class,
+        author_kind=row.author_kind,
+        evidence_class=row.evidence_class,
         format=row.format or None,
         parser=row.parser or None,
         coverage=extraction,
@@ -1448,6 +1591,7 @@ def _get_output(
         content_sha256=row.content_sha256 or None,
         source_link=link,
         source_modified_at=date,
+        created_at=clean_iso(metadata.get(source_fields.CREATED_KEY)),
         hidden_omitted=s.omitted,
         hidden_note=mark_notes.hidden_omitted_note(s.omitted),
         bidi_controls=0 if paged else len(invisible_chars.BIDI.findall(s.text)),
@@ -1505,7 +1649,7 @@ def _fit_page(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
         output.cut = Cut(
             reason=budget.cut_reason,
             remaining=req.end - page.end,
-            next=_next_call(input, page.end - req.start, first),
+            next=_next_call(input, page.end - req.start, first, "chars"),
         )
 
 
@@ -1586,30 +1730,110 @@ def _without_text(
             "cut": Cut(
                 reason="transport_ceiling",
                 remaining=total,
-                next=_next_call(input, total, "0" * fetch_page.DIGEST_CHARS),
+                next=_next_call(input, total, "0" * fetch_page.DIGEST_CHARS, "chars"),
             ),
         }
     )
     return units.reply_chars(skeleton.model_dump(mode="json"))
 
 
-def _next_call(input: KnowledgeGetInput, offset: int, digest: str) -> NextCall:
-    """The call that reads the span on from `offset` characters into it: the same address,
-    the fields that select the same text and span, the call's own `reply_chars`, and the
-    digest of the text this page read."""
+def _next_call(
+    input: KnowledgeGetInput, offset: int, digest: str, unit: Literal["chars", "passages"]
+) -> NextCall:
+    """The call that reads on from `offset` `unit`s into the span (characters) or the
+    passages: the same address, the fields that select the same text and span, the call's
+    own `reply_chars`, and the digest of what this page read. A read at a past time also
+    names the instant and the unit, since the answer there can change form between pages
+    (`KnowledgeGetInput.reply_unit`)."""
     arguments: dict[str, Any] = {"source_uri": input.source_uri, "namespace": input.namespace}
     if input.include_superseded:
         arguments["include_superseded"] = True
     if input.include_hidden:
         arguments["include_hidden"] = True
+    if input.machine_authored != "demote":
+        arguments["machine_authored"] = input.machine_authored
     if input.reply_chars is not None:
         arguments["reply_chars"] = input.reply_chars
     if input.chars is not None:
         arguments["chars"] = input.chars.model_dump()
     if input.lines is not None:
         arguments["lines"] = input.lines.model_dump()
+    # Every page of a read at a past time reads the same instant.
+    if input.known_as_of is not None:
+        arguments["known_as_of"] = input.known_as_of.isoformat()
+    if input.revision is not None:
+        arguments["revision"] = input.revision
+    if input.known_as_of is not None or input.revision is not None:
+        arguments["reply_unit"] = unit
     arguments.update(reply_offset=offset, reply_set=digest)
     return NextCall(op="knowledge.get", arguments=arguments)
+
+
+def _fit_passages(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
+    """Serve in `output`, a read at a past time held as passages of an earlier ingestion,
+    the passages from `reply_offset` on that the reply budget leaves room for once every
+    other field is filled, and for a cut the `cut.next` that reads on: `reply_offset` counts
+    passages, and `reply_set` digests the passages read. A continuation whose `reply_set`
+    names other passages, or a page of the text the read answered before the document was
+    written again, counts nothing of these: they are served from the first, with
+    `set_changed`, and the pages after count from there. With no budget the page is every
+    passage from the offset. A passage is never clipped: one that alone overflows refuses
+    with `ReplyBudgetTooSmallError`. The passages are digested only for a `reply_set` to
+    compare or a cut to name."""
+    budget = current_budget()
+    if budget.chars is None and input.reply_offset is None:
+        return  # nothing to cut, skip or compare
+    held = output.passages or []
+    digest = _passages_digest(held) if input.reply_set is not None else None
+    changed = digest is not None and input.reply_set != digest
+    if changed:
+        output.set_changed = True
+    offset = 0 if changed else input.reply_offset or 0
+    rest = output.passages = held[offset:]
+    if budget.chars is None or not rest:
+        return
+    assert budget.bound_by is not None  # a budget that holds chars names what set it
+    skeleton = output.model_copy(
+        update={
+            "passages": [],
+            "truncated": True,
+            "set_changed": True,
+            "cut": Cut(
+                reason="transport_ceiling",
+                dropped=len(rest),
+                next=_next_call(
+                    input, offset + len(rest), "0" * fetch_page.DIGEST_CHARS, "passages"
+                ),
+            ),
+        }
+    )
+    used = units.reply_chars(skeleton.model_dump(mode="json")) + fetch_page.PAGE_MARGIN_CHARS
+    k = 0
+    for passage in rest:
+        used += units.reply_chars(passage.model_dump(mode="json")) + 2  # its separator
+        if used > budget.chars:
+            break
+        k += 1
+    if k == 0:
+        raise ReplyBudgetTooSmallError(
+            min_reply_chars=used,
+            bound_by=budget.bound_by,
+            chars=budget.chars,
+            narrow=(),
+        )
+    if k < len(rest):
+        output.passages = rest[:k]
+        output.truncated = True
+        output.cut = Cut(
+            reason=budget.cut_reason,
+            dropped=len(rest) - k,
+            next=_next_call(input, offset + k, digest or _passages_digest(held), "passages"),
+        )
+
+
+def _passages_digest(passages: Sequence[DocumentPassage]) -> str:
+    """The `reply_set` that names a read's passages, as its continuation compares them."""
+    return reply_digest(Units(None, "", [p.model_dump(mode="json") for p in passages]))
 
 
 def _in_span(
@@ -1642,8 +1866,8 @@ async def served_chunks(
     chunks the original hid were left out. A chunk the original hid is read only with
     `include_hidden` (a person's read), and any chunk with a hidden-text reason is led by
     its label for the model. Empty for a document chunked under another model, until
-    `loom rechunk`, and for a copy of an assigned source nobody verified within the
-    bound."""
+    `loom rechunk`, and for a copy of an assigned source nobody verified within the bound
+    or a document of a native source withheld past its deletion bound."""
     # served: hidden_text.served
     from server.knowledge.store import chunks as knowledge_repo
 

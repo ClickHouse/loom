@@ -36,6 +36,7 @@ from server.knowledge.app import (
 from server.knowledge.app import sources as app
 from server.knowledge.app.discussion_writes import write_item as real_write_item
 from server.knowledge.app.document_removals import RemoveResult
+from server.knowledge.domain import failures
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DiscussionItem, TurnMap
 from server.knowledge.domain.legal_holds import HeldSet, held_set_of
@@ -572,6 +573,56 @@ def test_a_day_that_lost_a_message_with_no_thread_in_its_span_is_removed(
         r for r in _requests_of(world, "conversations.history") if "inclusive" in r.url.params
     ]
     assert reread and reread[0].url.params["oldest"] == _ts(slack_domain.day_start(DAY.date()))
+
+
+def _answer(at: datetime, text: str) -> dict[str, Any]:
+    """A post the answer app wrote, marked as such in its metadata."""
+    meta = {"event_type": slack_domain.ANSWER_APP_EVENT, "event_payload": {}}
+    return _msg(at, text, "U0000APP1", bot_id="B0000APP1", metadata=meta)
+
+
+@pytest.mark.parametrize(
+    ("ready", "authors", "removed"),
+    [
+        (True, [slack_domain.ANSWER_APP_AUTHOR], True),
+        (True, [], False),  # the source keeps the app's posts
+        (False, [slack_domain.ANSWER_APP_AUTHOR], False),  # an older build still copies them
+    ],
+)
+def test_a_stored_day_left_with_only_excluded_posts_is_removed_naming_their_entry(
+    world: _World,
+    docs: _Docs,
+    monkeypatch: pytest.MonkeyPatch,
+    ready: bool,
+    authors: list[str],
+    removed: bool,
+) -> None:
+    """Fails when a channel-day copy whose every kept message an excluded author wrote
+    stays searchable, or is removed under another cause, another entry, an empty list or
+    before every live process leaves those authors out."""
+    gate = {"ready": False}
+
+    async def fleet(migration: int) -> bool:
+        return gate["ready"]
+
+    monkeypatch.setattr(source_sync_slack, "fleet_at_cached", fleet)
+    src = _added(world)
+    world.slack.messages[DESIGN] = [_answer(DAY, "Refunds take five days.")]
+    _turn(world, src, monkeypatch)  # before the gate the app's posts are copied
+    uri = _day_uri(DESIGN, DAY)
+    assert docs.written() == [uri]
+    world.set_controls(src)
+    world.controls[src.name]["exclude_authors"] = authors
+    gate["ready"] = ready
+    world.slack.messages[DESIGN].append(_answer(DAY + timedelta(hours=1), "Returns too."))
+    world.advance(4000)
+    _turn(world, src, monkeypatch)
+    if removed:
+        assert docs.removals == [("excluded_author", [uri])]
+        assert docs.removal_rules == [slack_domain.ANSWER_APP_AUTHOR]
+        assert docs.written() == [uri]
+    else:
+        assert docs.removals == [] and docs.written() == [uri, uri]
 
 
 # ---- archived copies --------------------------------------------------------------------
@@ -1207,6 +1258,50 @@ def test_the_reply_round_rereads_an_older_thread_and_rewrites_an_edited_reply(
     assert result.kind_state["slack_reply_edits_reflected_at"]  # an empty round is served
 
 
+def test_store_failures_in_a_row_in_a_reply_round_ask_the_store_and_the_round_goes_on(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the re-read's writes skip the check `sync_item` runs on its own: three
+    store failures in a row stop the round, and every later one stops it at once, though
+    the store answers its check."""
+    from server.core.errors import BackendUnavailableError
+    from server.knowledge.app import dependency_checks
+
+    src = _added(world)
+    old = world.now[0] - timedelta(days=10)
+    threads = [
+        _thread(world, DESIGN, old + timedelta(hours=h), [old + timedelta(hours=h, minutes=5)])
+        for h in range(4)
+    ]
+    _turn(world, src, monkeypatch)
+    uris = sorted(docs.written())
+    assert len(uris) == 4
+    for ts in threads:
+        world.slack.threads[(DESIGN, ts)][1]["text"] = "reply edited"
+    world.advance(900)
+    asked: list[str] = []
+
+    async def down(dep: str, **_: Any) -> bool:
+        asked.append(dep)
+        return False
+
+    async def write_item(src: KnowledgeSource, f: Any, item: DiscussionItem, **kw: Any) -> bool:
+        if item.meta.address in uris[:3]:
+            raise BackendUnavailableError("the store did not take the write")
+        return await docs.write_item(src, f, item, **kw)
+
+    monkeypatch.setattr(dependency_checks, "down", down)
+    monkeypatch.setattr(source_sync_slack.discussion_writes, "write_item", write_item)
+    written = len(docs.items)
+    result = _turn(world, src, monkeypatch)
+    assert asked == ["store"]
+    assert [item.meta.address for _, item, _ in docs.items[written:]] == [uris[3]]
+    assert result.streak == 0 and result.dependency_hold is None
+    # charged once the store answered, as `sync_item`'s check charges them
+    reasons = {result.waits[f"{DESIGN}/{ts}"][2] for ts in threads[:3]}
+    assert reasons == {"write_failed:BackendUnavailableError"}
+
+
 def test_the_quota_spreads_a_round_over_its_target_at_the_measured_spacing() -> None:
     def turn_with(gap: float, started: str = "") -> Any:
         rounds = {k: source_sync_slack._round_state({"started": started}) for k in ("r",)}
@@ -1236,7 +1331,7 @@ def test_the_served_reply_time_is_the_mark_at_or_before_the_cursor() -> None:
 
 def test_a_walk_s_start_retries_its_channel_s_given_up_items_once() -> None:
     result = source_sync.TurnResult()
-    spent = source_sync._WAIT_PASSES
+    spent = failures.GIVE_UP_PASSES
     result.waits = {
         f"{DESIGN}/1.000001": ["r", spent, "http_503"],
         f"{DESIGN}/2.000002": ["r", spent, "too_large"],
@@ -1259,7 +1354,7 @@ def test_a_given_up_thread_is_fetched_once_more_after_its_channel_s_next_walk_st
     alone, and the walk's grant lets the next listing fetch and write it."""
     src = _added(world)
     ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
-    fid, passes = f"{DESIGN}/{ts}", source_sync._WAIT_PASSES
+    fid, passes = f"{DESIGN}/{ts}", failures.GIVE_UP_PASSES
     for _ in range(passes):
         world.slack.queue("conversations.replies", httpx.Response(503))
     statuses = []

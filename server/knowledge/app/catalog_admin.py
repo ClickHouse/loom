@@ -21,9 +21,11 @@ import functools
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, get_args
 
 from pydantic import BaseModel
+from pydantic import ValidationError as ModelError
+from pydantic_core.core_schema import ErrorType
 
 from server.auth import authz, machines
 from server.core import ch
@@ -58,6 +60,9 @@ from server.settings import settings
 
 CATALOG_CARDS_MIGRATION: Final = 284  # the migration that creates the card table
 _IDENTITY = frozenset({"org", "namespace", "name"})
+# The pydantic rules whose message names the rule and its bounds, never the value; a
+# validator's own text (`value_error`, `assertion_error`, a custom type) may quote it.
+_RULE_ERRORS: Final = frozenset(get_args(ErrorType)) - {"value_error", "assertion_error"}
 _INSTRUCTS = "a card describes data and instructs no agent"
 # The tail of a refusal's message, by the rule of its first refusing finding.
 _WHY: Mapping[str, str] = {
@@ -92,6 +97,8 @@ class CardUpdate:
     changes: Callable[[CardContext, Mapping[str, Any]], Mapping[str, Any]]
     # What runs once a write changed one of the entry's columns, after the sources lease.
     after: Callable[[KnowledgeSource], None] | None = None
+    # The card columns whose change runs `after`; empty for the columns its fields name.
+    after_on: tuple[str, ...] = ()
     # The fields whose changes read `ctx.names`, when sent.
     needs_names: tuple[str, ...] = ()
     # Whether the entry's changes read `ctx.detail`.
@@ -153,8 +160,37 @@ def _text_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
     return {name: columns[name] for name in sent}
 
 
-def _example_changes(_ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
-    """The sent examples, which replace the stored ones whole."""
+def _check_calls(src: KnowledgeSource, examples: Sequence[card.CardExample]) -> None:
+    """Each expected call as the probe sends it (`catalog_probe.call_input`): 422
+    `BAD_CONFIG` with reason `example_call_arguments` and the field for one whose
+    arguments its op does not take or refuses, naming the first problem and no value."""
+    from server.knowledge.app import catalog_probe  # catalog_probe imports this module
+
+    for i, example in enumerate(examples):
+        if example.expected_call is None:
+            continue
+        try:
+            catalog_probe.call_input(src, example)
+            continue
+        except ValidationError as e:
+            problem = e.message
+        except ModelError as e:
+            first = e.errors(include_input=False)[0]
+            said = first["msg"] if first["type"] in _RULE_ERRORS else "holds a value the op refuses"
+            problem = f"{'.'.join(map(str, first['loc']))} {said}"
+        field = f"examples[{i}].expected_call.arguments"
+        raise BadConfigError(
+            f"{field} do not fit {example.expected_call.op}: {problem}",
+            reason="example_call_arguments",
+            field=field,
+        )
+
+
+def _example_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
+    """The sent examples, which replace the stored ones whole, once each expected call
+    fits its op."""
+    assert ctx.src is not None  # a repository set writes through _place_card, which takes none
+    _check_calls(ctx.src, sent["examples"])
     return {"examples": card.examples_json(sent["examples"])}
 
 
@@ -162,6 +198,14 @@ def _start_probe(src: KnowledgeSource) -> None:
     from server.knowledge.app import catalog_probe  # catalog_probe imports this module
 
     catalog_probe.start(src)
+
+
+def start_index(src: KnowledgeSource) -> None:
+    """The catalogue index of the source's namespace refreshed, beside the caller."""
+    # catalog_section reads the catalogue, which imports this module
+    from server.knowledge.app import catalog_section
+
+    catalog_section.start_refresh(src.org, src.namespace)
 
 
 def _preferred_entry(namespace: str, entry: str) -> str:
@@ -214,14 +258,27 @@ def _lifecycle_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, A
 # Every card field of knowledge.source.update. A change that adds one appends its entry,
 # and `update_card` writes every sent card field of every entry in one row.
 CARD_UPDATES: tuple[CardUpdate, ...] = (
-    CardUpdate(_TEXT_FIELDS, _text_changes),
+    # The text a card's index line holds: its description's first sentence and its items'.
+    CardUpdate(
+        _TEXT_FIELDS,
+        _text_changes,
+        after=start_index,
+        after_on=("description", "item_descriptions"),
+    ),
     CardUpdate(
         ("archived_on", "preferred_sources"),
         _lifecycle_changes,
         needs_names=("preferred_sources",),
     ),
     CardUpdate(("examples",), _example_changes, after=_start_probe),
-    CardUpdate(contract_admin.CONTRACT_FIELDS, contract_admin.changes, needs_detail=True),
+    # A contract change moves the mode and tier the card's index line shows.
+    CardUpdate(
+        contract_admin.CONTRACT_FIELDS,
+        contract_admin.changes,
+        after=start_index,
+        after_on=contract_choice.CONTRACT_COLUMNS,
+        needs_detail=True,
+    ),
 )
 CARD_FIELDS = tuple(f for u in CARD_UPDATES for f in u.fields)
 REPO_CARD_FIELDS = ("description", "tags", "item_descriptions")  # a repository set takes no grade
@@ -333,16 +390,22 @@ def _examples(fields: Mapping[str, Any]) -> list[card.CardExample]:
     return list(fields.get("examples") or ())
 
 
+def _example_texts(fields: Mapping[str, Any]) -> list[tuple[str, str, int]]:
+    """(field, text, bound) of each text the examples in `fields` show (`example_texts`)."""
+    examples = enumerate(_examples(fields))
+    return [t for i, e in examples for t in card.example_texts(e, f"examples[{i}]")]
+
+
 def linked_hosts(fields: Mapping[str, Any]) -> tuple[str, ...]:
-    """The hosts the texts and the examples' questions in `fields` link to."""
-    texts = [text for _, text, _ in _texts(fields)] + [e.query for e in _examples(fields)]
+    """The hosts the texts and the examples' texts in `fields` link to."""
+    texts = [text for _, text, _ in (*_texts(fields), *_example_texts(fields))]
     hosts = (h for text in texts for h in card.link_hosts(text))
     return tuple(dict.fromkeys(h for h in hosts if h))
 
 
 def _lint(fields: Mapping[str, Any], origins: Sequence[str] | None) -> list[LintFinding]:
     """The lint of the texts, tags and examples in `fields`; an empty text is not linted,
-    and an example's question takes the refusing rules alone."""
+    and an example's texts take the refusing rules alone."""
     names, said = registry_names(), phrases()
     found = card.check_tags(fields.get("tags") or (), field="tags")
     for key, tags in (fields.get("item_tags") or {}).items():
@@ -358,15 +421,16 @@ def _lint(fields: Mapping[str, Any], origins: Sequence[str] | None) -> list[Lint
         )
     for i, example in enumerate(_examples(fields)):
         found += card.check_example_tags(example.tags, field=f"examples[{i}].tags")
-        question = card.lint(
-            example.query,
-            field=f"examples[{i}].query",
-            max_chars=card.EXAMPLE_QUERY_MAX,
+    for field, text, most in _example_texts(fields):
+        findings = card.lint(
+            text,
+            field=field,
+            max_chars=most,
             origins=origins,
             registry_names=names,
             phrases=said,
         )
-        found += card.refusing(question)
+        found += card.refusing(findings)
     return found
 
 
@@ -470,7 +534,8 @@ def summary_for(
         authority=shown.authority,
     )
     for i, example in enumerate(shown.examples):
-        found = caught_in(example.query, f"examples[{i}].query", card.EXAMPLE_QUERY_MAX)
+        parts = card.example_texts(example, f"examples[{i}]")
+        found = [f for field, text, most in parts for f in caught_in(text, field, most)]
         caught += found
         if not found:
             summary.examples.append(example)
@@ -488,9 +553,15 @@ def summary_for(
     return summary
 
 
+def shown_card(row: Mapping[str, Any] | None) -> SourceCardSummary:
+    """A stored card as every reader is shown it, its item texts included: what its
+    catalogue index lines say."""
+    return summary_for(_fields(row), admin=False, items=True, item_maps_for_all=True)
+
+
 def shown_examples(raw: str) -> list[card.CardExample]:
     """A card's stored examples (`raw`) as its answers show them (`summary_for`): each one
-    whose query no refusing finding holds now. The probe runs these, so each of its
+    whose texts no refusing finding holds now. The probe runs these, so each of its
     results indexes the list a reader sees."""
     stored = CardFields(examples=tuple(card.parse_examples(raw)))
     return summary_for(stored, admin=False).examples
@@ -716,10 +787,15 @@ async def update_card(
 
 
 def _after(src: KnowledgeSource, before: Mapping[str, Any], row: Mapping[str, Any]) -> None:
-    """Each entry's `after` whose columns the write changed, once."""
-    for u in CARD_UPDATES:
-        if u.after is not None and any(before[f] != row[f] for f in u.fields):
-            u.after(src)
+    """Each `after` of an entry whose `after_on` columns the write changed, once, however
+    many such entries name it."""
+    hooks = [
+        u.after
+        for u in CARD_UPDATES
+        if u.after is not None and any(before[c] != row[c] for c in u.after_on or u.fields)
+    ]
+    for hook in dict.fromkeys(hooks):
+        hook(src)
 
 
 async def check_add_card(

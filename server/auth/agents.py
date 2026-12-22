@@ -68,6 +68,39 @@ def trust_of(subject_: str) -> str:
     return found[0] if found else ""
 
 
+def bot_of(auth: AuthInfo | None) -> str:
+    """The bot behind a call, as authz reads an `sa:` subject (the part before a second
+    colon): the bot of an `sa:<bot>` subject; else of `impersonated_by` when it is
+    `sa:<bot>` (a trusted caller acting for a person on the bot's behalf); else of a
+    delegation token's `act`, the bot that reads as the person; else "". Reads the token
+    only. The ledger, the read receipts and the bot's own quota name this one bot."""
+    if auth is None:
+        return ""
+    for principal in (auth.subject, auth.impersonated_by, auth.act):
+        if principal.startswith("sa:"):
+            return principal.removeprefix("sa:").partition(":")[0]
+    return ""
+
+
+def person_read(op_name: str, auth: AuthInfo | None, traffic_class: str) -> bool:
+    """Whether `ratelimit_on_error: admit_interactive` admits the call while the limiter
+    fails: a read-only op by a person's own token (no service account, no
+    `impersonated_by`, no bot behind it) in the interactive class ('' when unclassified).
+    A delegation token is never one: the bot it names in `act` is behind the call."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME.get(op_name)
+    return (
+        op is not None
+        and op.read_only
+        and auth is not None
+        and not auth.is_service_account
+        and not auth.impersonated_by
+        and not bot_of(auth)
+        and traffic_class in ("", "interactive")
+    )
+
+
 # The ops an agent calls on its own namespace although they need `admin`: it holds
 # the owner's `admin` grant there (`ensure_namespace`), which its token names as a
 # writer's. Nobody sits at a dashboard for such a namespace, so its owner settles it.

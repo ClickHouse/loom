@@ -34,7 +34,7 @@ from server.memory.domain.session_brief import (
 )
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 MAX_EVENTS = 4000
 # Each prefix is one primary-key range of the list's read.
@@ -127,7 +127,7 @@ class SessionBriefSaveOutput(BaseModel):
     stats: SessionBriefStats = Field(default_factory=SessionBriefStats)
 
 
-class SessionBriefGetInput(_Identity, ReplyChars, PerItemInput):
+class SessionBriefGetInput(_Identity, ReplyResume, PerItemInput):
     """Load a brief: by `brief_key`, else the newest brief a given session
     wrote (`from_session`), else the newest for `project`."""
 
@@ -209,7 +209,7 @@ class SessionBriefGetOutput(BaseModel):
     repos: list[str] = Field(default_factory=list)
 
 
-class SessionBriefListInput(_Identity, ReplyChars, PerItemInput):
+class SessionBriefListInput(_Identity, ReplyResume, PerItemInput):
     # Only briefs of this project; empty = every project.
     project: str = Field(default="", max_length=120)
     # True = only the calling agent's briefs; default every agent's.

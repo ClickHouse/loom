@@ -71,6 +71,7 @@ ENTRY_LIFE_MAX_S = 30 * 86400.0
 # tests/unit/test_no_clear_on_full.py keeps it equal to the names in the code.
 CACHE_NAMES = frozenset(
     {
+        "assistant.prompt_prefixes",
         "auth.account_active",
         "auth.aliases",
         "auth.attempts_over",
@@ -91,6 +92,8 @@ CACHE_NAMES = frozenset(
         "auth.tenancy_absent",
         "auth.tenancy_elsewhere",
         "auth.tenancy_not_held",
+        "budget.bot",
+        "budget.bot_failed_at",
         "budget.failed_at",
         "budget.namespace",
         "code.agent_use",
@@ -167,6 +170,7 @@ CACHE_NAMES = frozenset(
         "code.table_counts",
         "code.tsconfig",
         "code.unit_risk",
+        "code.unknown_indexer_logged",
         "code.unsandboxed_logged",
         "code.why_horizon",
         "code.workspace",
@@ -218,8 +222,11 @@ CACHE_NAMES = frozenset(
         "knowledge.slack_member_identities",
         "knowledge.slack_people",
         "knowledge.unread_rate_budgets",
+        "knowledge.withholding_sources",
+        "knowledge.withholding_sources_last_good",
         "knowledge.worker_screen_policy",
         "live.breakers",
+        "live.card_operations",
         "live.fresh_sync_asked",
         "live.registration_heads",
         "live.registration_pins",

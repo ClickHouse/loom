@@ -74,16 +74,70 @@ class FilesMixin(CodeRepoBase):
             {"org": org, "ns": ns, "path": path, "model": embedding_model},
         )
 
+    async def live_chunks_for_paths(
+        self, org: str, ns: str, paths: list[str], embedding_model: str
+    ) -> dict[str, list[dict[str, Any]]]:
+        """`live_chunks_for_path` for a list of paths in one statement per 100, routed
+        back per path; every requested path present (an empty list for one with no live
+        chunk). What `loom code ship` reads to build a path's record."""
+        out: dict[str, list[dict[str, Any]]] = {str(p): [] for p in paths}
+        table = _chunk_table(embedding_model)
+        for batch in _batched(sorted(out), 100):
+            rows = await self._ch.query_all(
+                f"""
+                SELECT * EXCEPT (embedding) FROM {table} FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND path IN {{paths:Array(String)}}
+                  AND embedding_model = {{model:String}}
+                  AND tombstoned_at IS NULL
+                """,
+                {"org": org, "ns": ns, "paths": batch, "model": embedding_model},
+            )
+            for r in rows:
+                out.setdefault(str(r["path"]), []).append(r)
+        return out
+
+    async def paths_written_since(
+        self, org: str, ns: str, version: int, embedding_model: str, tier: str
+    ) -> list[str]:
+        """Every path with a row of the eight index tables written after `version`, a live
+        row or a tombstone, in order: the paths whose rows changed since then, whatever
+        changed them. The chunks are `embedding_model`'s, the symbols and edges `tier`'s.
+        One statement, which reads the `path` and `version` columns of the namespace's rows
+        without `FINAL`: the newest version of a row that changed is newer than `version`,
+        whether or not its older ones are merged away. What `loom code ship` adds to a
+        delta."""
+        tables = {
+            "loom.code_files": "",
+            _chunk_table(embedding_model): "AND embedding_model = {model:String}",
+            "loom.code_symbols": "AND tier = {tier:String}",
+            "loom.code_edges": "AND tier = {tier:String}",
+            "loom.code_call_sites_unresolved": "",
+            "loom.code_caller_guards": "",
+            "loom.code_test_facets": "",
+            "loom.code_contract_facets": "",
+        }
+        legs = " UNION ALL ".join(
+            f"SELECT path FROM {table} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+            f" AND version > {{version:UInt64}} {only}"
+            for table, only in tables.items()
+        )
+        rows = await self._ch.query_all(
+            f"SELECT DISTINCT path FROM ({legs}) ORDER BY path",
+            {"org": org, "ns": ns, "version": version, "model": embedding_model, "tier": tier},
+        )
+        return [str(r["path"]) for r in rows]
+
     async def live_chunk_index_for_path(
         self, org: str, ns: str, path: str, embedding_model: str
     ) -> list[dict[str, Any]]:
-        """(chunk_id, start_line, end_line, doc_lines, version) of one path's live
-        chunks — what the content-addressed reconcile in ingest compares
-        on. The full rows for the chunks it then rewrites (moved spans,
-        tombstones) come from `chunks_full_by_ids`."""
+        """(chunk_id, start_line, end_line, kind, doc_lines, indexed_commit, version) of
+        one path's live chunks — what the content-addressed reconcile in ingest compares
+        on (`indexed_commit` only the apply of a shipped index). The full rows for the
+        chunks it then rewrites (moved spans, tombstones) come from `chunks_full_by_ids`."""
         return await self._ch.query_all(
             """
-            SELECT chunk_id, start_line, end_line, kind, doc_lines, version
+            SELECT chunk_id, start_line, end_line, kind, doc_lines, indexed_commit, version
             FROM loom.code_chunks FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND path = {path:String}
@@ -103,7 +157,8 @@ class FilesMixin(CodeRepoBase):
         for batch in _batched(sorted(out), 100):
             rows = await self._ch.query_all(
                 """
-                SELECT chunk_id, start_line, end_line, kind, doc_lines, version, path
+                SELECT chunk_id, start_line, end_line, kind, doc_lines, indexed_commit,
+                       version, path
                 FROM loom.code_chunks FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
                   AND path IN {paths:Array(String)}

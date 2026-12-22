@@ -8,7 +8,7 @@ from typing import Any, Final, Literal, get_args
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.naming import declared_id
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 # `memory_key` and `user_id` live only on loom.agent_events, not the MV grain —
 # grouping or filtering by either switches cost.summary to a direct
@@ -59,7 +59,7 @@ def _default_group_by() -> list[GroupDim]:
     return ["operation"]
 
 
-class CostSummaryInput(ReplyChars):
+class CostSummaryInput(ReplyResume):
     """Cost rollup over a date window.
 
     Set `namespace=None` (or omit) to aggregate across all the org's
@@ -168,6 +168,11 @@ class CostSummaryRow(BaseModel):
     # on roll-up rows — read the totals instead.
     cache_hits: int = 0
     cache_saved_usd: float = 0.0
+    # Prompt tokens this row's model calls read from, and wrote to, a provider's prompt
+    # cache (both lifetimes); grouped by `model`, that model's own. Events-scan and turn,
+    # run and session rows only; 0 on roll-up rows, as `cache_hits` is.
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
     # Estimated tokens of what these ops handed back to the agent (UTF-8 bytes / 4 by
     # content class). Events-scan only; null on roll-up rows. Rows an older build wrote
     # count characters / 4 (`build_commit` tells them apart).
@@ -260,7 +265,7 @@ class CostSummaryOutput(BaseModel):
 
 
 # namespace=None returns an org-wide rollup across every namespace in the org.
-class BudgetStatusInput(ReplyChars):
+class BudgetStatusInput(ReplyResume):
     org: str
     namespace: str | None = None
     # Named end user's daily budget within namespace; omitted returns namespace totals.
@@ -369,7 +374,7 @@ class CostRecordTurnsOutput(BaseModel):
 AgentGroupDim = Literal["namespace", "agent", "day", "model", "consumer", "session_id", "prompt_id"]
 
 
-class CostAgentSummaryInput(ReplyChars):
+class CostAgentSummaryInput(ReplyResume):
     """The coding agent's own spend (loom.agent_turn_usage)
     over a date window — the series `cost.summary` does not cover, which
     prices what LOOM spends upstream. `namespace=None` aggregates the

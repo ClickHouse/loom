@@ -6,7 +6,7 @@
 
 import { PROVIDER_LABELS } from "./connections";
 import { NotAppliedError, notApplied } from "./notApplied";
-import { fmtInt, listTimeTitle, momentAhead, relativeTime, sentenceCase, utcDate } from "./format";
+import { andList, fmtInt, listTimeTitle, momentAhead, relativeTime, sentenceCase, utcDate } from "./format";
 import { parseChTime } from "./chTime";
 import { ApiError } from "./errors";
 import { wieldedRoles } from "./role";
@@ -38,7 +38,7 @@ export interface KnowledgeSourceSync {
   /** When the worker last finished a turn on the source; "" = never. */
   last_synced_at: string;
   /** ok · failed · rate_limited · credential_invalid · credential_revoked · provider_removed ·
-   *  upstream_budget_unavailable; "" = never run. A source assigned to a worker subject also
+   *  upstream_budget_unavailable · dependency_hold; "" = never run. A source assigned to a worker subject also
    *  answers importing · needs_reconnect · blocked · revoked. */
   status: string;
   /** Only on an assigned source: why it is `blocked` or `failed`; "" on any other status. */
@@ -109,6 +109,20 @@ export interface KnowledgeSourceSync {
   /** With `revoked_since`: when the source's copies are deleted for good unless the token
    *  is rotated first; "" otherwise. Absent from an older server. */
   revoked_purge_at?: string;
+  /** Drive only: when the source's rolling window began to apply; "" for a source that is
+   *  not rolling and before every server keeps the window. Absent from an older server. */
+  rolling_since?: string;
+  /** Drive only: the copies derived again before their window ended, since the source
+   *  began rolling. Absent from an older server. */
+  rederived_total?: number;
+  /** A shared Drive source in its namespace only: the age in seconds of the oldest copy
+   *  within its window, as the governance pass last read it; 0 with none and for every
+   *  other source. Absent from an older server. */
+  max_derived_age_s?: number;
+  /** A shared Drive source in its namespace only, 0 for every other: the copies removed
+   *  at their window's end, a day before it, with none derived again, since the source
+   *  began rolling. Absent from an older server. */
+  purged_unrederived?: number;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -138,6 +152,12 @@ export interface KnowledgeSourceSync {
   /** Documents the last turn did not write because the source's secret policy refuses
    *  a document that holds a credential-shaped value. */
   documents_refused?: number;
+  /** The dependency the source's sync waits for while it does not answer; null or absent
+   *  when none is held. */
+  dependency_hold?: DependencyHold | null;
+  /** The source's failed items by class; null before a turn that read its waits, absent
+   *  from an older server. */
+  failed_counts?: FailedCounts | null;
   /** Links the last turn stored, tombstoned, refused for an attribute, address or validity
    *  not of its type, and cut at the per-item cap. Absent from an older server; 0 for a
    *  source the server shows no counts of (one that does not take controls). */
@@ -170,6 +190,26 @@ export function linkCounts(
       .sort(([a], [b]) => a.localeCompare(b)),
   };
 }
+
+/** A dependency outage holding a source's sync: the next try is at `until`. */
+export interface DependencyHold {
+  /** embedder · extractor · store · upstream; a later server may send another. */
+  dependency: string;
+  since: string;
+  until: string;
+  backoff_s: number;
+}
+
+/** A source's failed items: given up for their own failure (`item`), given up while a
+ *  dependency did not answer (`dependency`), and waiting for another try (`queued`). */
+export interface FailedCounts {
+  item: number;
+  dependency: number;
+  queued: number;
+}
+
+/** The failure classes `knowledge.source.sync_now` re-queues with `retry`. */
+export type FailureClass = "dependency" | "item";
 
 /** Who reads the copies a source stores, as the server states it in codes. A later server
  *  may send a code this dashboard does not know; `accessRuleWords` words each. */
@@ -485,6 +525,10 @@ export interface KnowledgeSource {
   secret_policy?: string;
   /** How many allow patterns the source keeps; the patterns are not answered. */
   secret_allow_pattern_count?: number;
+  /** A chat source, to a namespace admin: the authors left out of its copies, member and
+   *  bot ids and `answer_app` for posts whose metadata event type is `loom_answer`; null or
+   *  absent otherwise. */
+  exclude_authors?: string[] | null;
   created_by: string;
   created_at: string;
   sync: KnowledgeSourceSync;
@@ -505,8 +549,8 @@ export interface KnowledgeSource {
   /** How many documents the source's exclusion list keeps out of it; 0 for a source with
    *  no list and for a list the server cannot read. Absent from an older server. */
   excluded?: number;
-  /** Whether decisions are mined from the source's documents; false on a mirrored or
-   *  assigned source, which is never mined. Absent from an older server. */
+  /** Whether decisions are mined from the source's documents; false on a mirrored,
+   *  assigned or rolling Drive source, which is never mined. Absent from an older server. */
   mine_decisions?: boolean;
   /** A shared source of a native kind's options, to a caller shown its items; null for a
    *  source that takes none, absent from an older server. */
@@ -567,6 +611,11 @@ export interface KnowledgeSourceKindOptions {
   author_tags?: boolean | null;
   /** gdrive: whether each file's copy ends with its comments; absent from an older server. */
   include_comments?: boolean | null;
+  /** gdrive: the rolling window in days; absent from an older server. */
+  rolling_days?: number | null;
+  /** gdrive: whether a copy is derived again before its window ends; absent from an older
+   *  server. */
+  rolling_rederive?: boolean | null;
   /** slack: who reads the copies of the private channels it reads; absent for public channels. */
   private_channels?: { access: PrivateAccess } | null;
   /** slack: a person stated that the namespace's readers are its private channels' audience. */
@@ -617,9 +666,99 @@ export function commentsChoice(s: Pick<KnowledgeSource, "kind" | "kind_options">
 }
 
 /** Whether a source has a mining switch: a shared source its namespace reads, on a server
- *  that states the value. A mirrored or assigned source is never mined. */
-export function hasMiningSwitch(s: Pick<KnowledgeSource, "credential_mode" | "access" | "mine_decisions">): boolean {
-  return s.credential_mode === "shared" && s.access === "namespace" && s.mine_decisions !== undefined;
+ *  that states the value. A mirrored, assigned or rolling source is never mined. */
+export function hasMiningSwitch(
+  s: Pick<KnowledgeSource, "kind" | "credential_mode" | "access" | "mine_decisions" | "worker_subject">,
+): boolean {
+  return s.credential_mode === "shared" && s.access === "namespace" && s.mine_decisions !== undefined && !isRolling(s);
+}
+
+/** The least and most days of a rolling Drive source's window, and the window of one that
+ *  sets none. */
+export const ROLLING_DAYS_MIN = 2;
+export const ROLLING_DAYS_MAX = 30;
+export const ROLLING_DEFAULT_DAYS = 28;
+export const ROLLING_DAYS_LABEL = "Rolling window (days)";
+export const ROLLING_DAYS_HELP = `${ROLLING_DAYS_MIN} to ${ROLLING_DAYS_MAX} days. Each copy is derived again before it is this old.`;
+export const ROLLING_DAYS_PROBLEM = `Rolling window: ${ROLLING_DAYS_MIN} to ${ROLLING_DAYS_MAX} days.`;
+export const ROLLING_REDERIVE_LABEL = "Re-derive copies within the window";
+export const ROLLING_REDERIVE_HELP =
+  "On: each copy is fetched and derived again before its window ends. Off: no copy is derived again; one changes only when its file does.";
+/** Why a rolling source has no mining switch. */
+export const ROLLING_NOT_MINED = "Off: rolling sources are not mined";
+/** A connected or crawl Drive source's window: the defaults, which it cannot change. */
+export const ROLLING_DEFAULT_LINE = `Copies re-derived before they are ${ROLLING_DEFAULT_DAYS} days old: the default for this source type`;
+
+/** The kinds whose sources are rolling, as the server's `rolling.rolling_kind` reads each
+ *  kind's spec (tests/unit/test_rolling_domain.py keeps the two equal). */
+export const ROLLING_KINDS: readonly string[] = ["gdrive"];
+
+/** Whether a source derives each copy again within a rolling window: every source of a
+ *  rolling kind the sync writes, not one assigned to a worker subject. */
+export function isRolling(s: Pick<KnowledgeSource, "kind" | "worker_subject">): boolean {
+  return ROLLING_KINDS.includes(s.kind) && !s.worker_subject;
+}
+
+/** A shared Drive source's window as stored; null for any other source, and from a server
+ *  that does not answer it. */
+export function rollingChoice(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options">,
+): { days: number; rederive: boolean } | null {
+  const days = isRolling(s) ? s.kind_options?.rolling_days : undefined;
+  if (typeof days !== "number") return null;
+  return { days, rederive: s.kind_options?.rolling_rederive !== false };
+}
+
+/** Whether the days field holds a window a source may set. */
+export function rollingDaysValid(text: string): boolean {
+  const t = text.trim();
+  if (!/^\d+$/.test(t)) return false;
+  const n = Number(t);
+  return n >= ROLLING_DAYS_MIN && n <= ROLLING_DAYS_MAX;
+}
+
+/** A rolling source's window, for its details: whether copies are derived again within it,
+ *  and how many were; a connected or crawl source's defaults. "" for any other. */
+export function rollingLine(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options" | "credential_mode"> & {
+    sync?: { rederived_total?: number } | null;
+  },
+): string {
+  if (!isRolling(s)) return "";
+  const choice = rollingChoice(s);
+  const count = s.sync?.rederived_total ? `; ${fmtInt(s.sync.rederived_total)} re-derived` : "";
+  if (choice === null) return s.credential_mode === "shared" ? "" : `${ROLLING_DEFAULT_LINE}${count}`;
+  if (!choice.rederive) return `${fmtInt(choice.days)}-day window; copies are not re-derived`;
+  return `Copies re-derived before they are ${fmtInt(choice.days)} days old${count}`;
+}
+
+/** How long ago a copy `seconds` old was derived: whole days, hours under a day. */
+function derivedAgo(seconds: number): string {
+  const days = Math.floor(seconds / 86_400);
+  if (days > 0) return `${fmtInt(days)} ${days === 1 ? "day" : "days"} ago`;
+  const hours = Math.floor(seconds / 3_600);
+  if (hours > 0) return `${hours} ${hours === 1 ? "hour" : "hours"} ago`;
+  return "under an hour ago";
+}
+
+/** A rolling source's copies as the governance pass last read them: how old the oldest
+ *  is, and how many were removed at their window's end with none derived again; "" before
+ *  it read any. A strict source derives none again, so its removed copies are only said
+ *  to have reached their window's end. */
+export function rollingAgeLine(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options"> & {
+    sync?: Pick<KnowledgeSourceSync, "max_derived_age_s" | "purged_unrederived"> | null;
+  },
+): string {
+  const age = s.sync?.max_derived_age_s ?? 0;
+  const purged = s.sync?.purged_unrederived ?? 0;
+  const strict = rollingChoice(s)?.rederive === false;
+  const parts: string[] = [];
+  if (age > 0) parts.push(`Oldest copy derived ${derivedAgo(age)}`);
+  if (purged > 0) {
+    parts.push(`${fmtInt(purged)} removed ${strict ? "at their window's end" : "before they were re-derived"}`);
+  }
+  return parts.join("; ");
 }
 
 /** A document a source wrote, as knowledge.source.inspect lists it. */
@@ -833,6 +972,9 @@ export interface KnowledgeSourceProbe {
   channels?: KnowledgeSourceChannel[];
   participants?: "" | "available" | "unavailable";
   missing_scope?: string;
+  /** A recording source read by scope: the people whose meetings it reads; `documents`
+   *  then counts the newest month of the first of them. Null otherwise. */
+  users?: number | null;
 }
 
 export interface KnowledgeSourceAddResult {
@@ -951,8 +1093,11 @@ export interface KnowledgeSourceSyncNowResult extends Pick<SourceCopies, "copies
    *  when the request waits for the sync worker's next pass. Absent from an older server. */
   starts_after?: string;
   /** The request fields the server that answered did not read: one a release behind
-   *  names `accept_absent` here and records a plain full request. */
+   *  names `accept_absent` here and records a plain full request, and `retry`, recording
+   *  a plain request. */
   ignored_args?: string[];
+  /** With `retry`: the items of each class asked for that get one more try. */
+  requeued?: Partial<Record<FailureClass, number>> | null;
 }
 
 /** What `knowledge.source.update` answers a pause or a resume of a worker source. */
@@ -1244,6 +1389,7 @@ export const ITEM_LABELS: Record<string, string> = {
   project: "Project",
   channel: "Channel",
   name_contains: "name contains",
+  kinds: "file types",
   modified_after: "changed after",
   in: "in folder",
 };
@@ -1253,12 +1399,15 @@ export function sourceConfigText(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
-/** A stored item as a label, retaining its id and filter values. */
+/** A stored item as a label, retaining its id and filter values; a Drive filter's `kinds`
+ *  as the add form's file type patterns. */
 export function sourceItemText(item: Record<string, unknown>): string {
   const { type, recursive, ...rest } = item;
   const label = (key: string) => ITEM_LABELS[key] ?? key;
+  const text = (key: string, value: unknown) =>
+    key === "kinds" && Array.isArray(value) ? fileTypePatterns(value.map(String)) : sourceConfigText(value);
   const fields = Object.entries(rest).map(([key, value]) =>
-    key === "id" ? sourceConfigText(value) : `${label(key)}: ${sourceConfigText(value)}`,
+    key === "id" ? sourceConfigText(value) : `${label(key)}: ${text(key, value)}`,
   );
   return [label(String(type)), ...fields, ...(recursive ? ["(with subfolders)"] : [])].join(" ");
 }
@@ -1458,7 +1607,15 @@ export const STORE_WORDS = {
   required: "Loom needs a finished Zoom check first.",
   stale: "The Zoom check is older than 7 days.",
   notApplied: "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… after the upgrade.",
+  scoped: "A source that reads people's meetings does not follow Zoom's deletions.",
 } as const;
+
+/** Whether a recording source's config reads people's meetings rather than the meeting
+ *  ids it lists: the Zoom check asks about meetings by id, so the server refuses such a
+ *  source the check and following Zoom's deletions. */
+export function readsPeople(config: Record<string, unknown> | null | undefined): boolean {
+  return (config?.scope ?? "ids") !== "ids";
+}
 
 /** The words of the follow-the-store fields, for a write an older server did not apply. */
 export const STORE_FIELD_LABELS: Readonly<Record<string, string>> = {
@@ -2007,6 +2164,14 @@ export function outsideBound(sync: Pick<KnowledgeSourceSync, "outside_bound" | "
   return `${turns} than the bound: its copies will be ${then} between turns.`;
 }
 
+/** The dependencies a held sync waits for, as the badge names them. */
+export const DEPENDENCY_WORDS: Record<string, string> = {
+  embedder: "the embedding model",
+  extractor: "file reading",
+  store: "Loom's database",
+  upstream: "the upstream service",
+};
+
 /** The last sync as one badge. A turn that ended `ok` with a `cut_reason` reads
  *  "Incomplete", with what stopped it and when it goes on (`cutLine`); one with an
  *  `error` and no reason left a note and reads "Synced with a note", whatever the text
@@ -2076,6 +2241,15 @@ export function syncBadge(
           paused_until: ahead(sync.paused_until),
           next_due_at: ahead(sync.next_due_at),
         }),
+      };
+    }
+    case "dependency_hold": {
+      const hold = sync.dependency_hold;
+      const next = listTimeTitle(hold?.until);
+      return {
+        text: `Waiting for ${DEPENDENCY_WORDS[hold?.dependency ?? ""] ?? "a dependency"}`,
+        tone: "warn",
+        tip: `Nothing is charged to the items; the next try is ${next ? `at ${next}` : "at the next pass"}.`,
       };
     }
     case "upstream_budget_unavailable":
@@ -2242,25 +2416,115 @@ export const KIND_OPTIONS = SOURCE_KINDS.map((k) => ({
   label: k === "recording" ? "Zoom transcripts" : k === "slack" ? KIND_LABEL.slack : PROVIDER_LABELS[k],
 }));
 
-/** The file kinds a shared folder's `include` takes, with the words the form shows. */
-export const INCLUDE_OPTIONS = [
-  { value: "docs", label: "Documents" },
-  { value: "slides", label: "Presentations" },
-  { value: "pdf", label: "PDF files" },
-  { value: "pptx", label: ".pptx decks" },
-  { value: "docx", label: ".docx documents" },
-  { value: "sheets", label: "Spreadsheets" },
-  { value: "xlsx", label: ".xlsx workbooks" },
-  { value: "md", label: "Markdown files" },
-  { value: "txt", label: "Text files" },
-  { value: "csv", label: "CSV files" },
-  { value: "html", label: "HTML files" },
-] as const;
+/** A file type a Drive source's `include` takes: its key, the pattern the form shows for
+ *  it, and any other extension the form takes for it. */
+export interface FileType {
+  value: string;
+  pattern: string;
+  also?: readonly string[];
+}
+
+/** The file types a Drive source's `include` takes, in the server's order
+ *  (GDRIVE_MIME_TYPES). Google's own files have no extension: they take the ones the Drive
+ *  desktop client shows for them. The list is closed: the server lists Drive by MIME type,
+ *  and each type has an extractor. */
+export const FILE_TYPES: readonly FileType[] = [
+  { value: "docs", pattern: "*.gdoc" },
+  { value: "slides", pattern: "*.gslides" },
+  { value: "pdf", pattern: "*.pdf" },
+  { value: "pptx", pattern: "*.pptx" },
+  { value: "docx", pattern: "*.docx" },
+  { value: "sheets", pattern: "*.gsheet" },
+  { value: "xlsx", pattern: "*.xlsx" },
+  { value: "md", pattern: "*.md", also: ["markdown"] },
+  { value: "txt", pattern: "*.txt" },
+  { value: "csv", pattern: "*.csv" },
+  { value: "html", pattern: "*.html", also: ["htm"] },
+];
 
 /** The kinds a folder takes unless its form says otherwise: the server's default
  *  `include` (GDRIVE_DEFAULT_INCLUDE), which leaves .docx, the spreadsheets and the text
  *  files out. */
 export const DEFAULT_INCLUDE = ["docs", "slides", "pdf", "pptx"] as const;
+
+/** The patterns of `include`, in FILE_TYPES order, comma-separated; a key this dashboard
+ *  does not know is kept as it came, last. */
+export function fileTypePatterns(include: readonly string[]): string {
+  const known = FILE_TYPES.filter((t) => include.includes(t.value)).map((t) => t.pattern);
+  const other = include.filter((k) => !FILE_TYPES.some((t) => t.value === k));
+  return [...known, ...other].join(", ");
+}
+
+/** What the File types field holds for a new source: DEFAULT_INCLUDE's patterns. */
+export const DEFAULT_FILE_TYPES = fileTypePatterns(DEFAULT_INCLUDE);
+
+/** Every extension the form takes, to the key it names. */
+const FILE_TYPE_BY_EXTENSION: ReadonlyMap<string, string> = new Map(
+  FILE_TYPES.flatMap((t) => [t.pattern.slice(2), ...(t.also ?? [])].map((ext) => [ext, t.value] as const)),
+);
+
+/** The File types field read: the keys it names in FILE_TYPES order, each once; the
+ *  extensions Loom does not read (".zip"); and the tokens that name no type, each as
+ *  typed: a file's name ("report.pdf"), a path ("docs/*.pdf") or a wildcard ("*"). */
+export interface ParsedFileTypes {
+  include: string[];
+  unknown: string[];
+  notTypes: string[];
+}
+
+/** Reads the patterns typed into the File types field, separated by commas, semicolons
+ *  (a file dialog's `*.pdf;*.docx`) or spaces. Each may be written `*.ext`, `.ext` or
+ *  `ext`, in any case, or as its `include` key (`docs`, `slides`, `sheets`), the name the
+ *  API and the CLI give it. */
+export function parseFileTypes(text: string): ParsedFileTypes {
+  const named = new Set<string>();
+  const unknown = new Set<string>();
+  const notTypes = new Set<string>();
+  for (const token of text.split(/[\s,;]+/).filter(Boolean)) {
+    const ext = token.toLowerCase().replace(/^\*?\./, "");
+    const value = FILE_TYPE_BY_EXTENSION.get(ext) ?? FILE_TYPES.find((t) => t.value === token.toLowerCase())?.value;
+    if (value) named.add(value);
+    // A dot left after the leading one is a file's name, not its type.
+    else if (!ext || /[.*?\/\\[\]{}]/.test(ext)) notTypes.add(token);
+    else unknown.add(`.${ext}`);
+  }
+  return {
+    include: FILE_TYPES.filter((t) => named.has(t.value)).map((t) => t.value),
+    unknown: [...unknown],
+    notTypes: [...notTypes],
+  };
+}
+
+/** The File types field's refusal when it names no type. */
+export const NO_FILE_TYPE = "Name at least one file type.";
+
+/** The types Loom reads, as the field's refusal ends with them. */
+export const FILE_TYPES_SUPPORTED = `Use ${FILE_TYPES.slice(0, -1)
+  .map((t) => t.pattern)
+  .join(", ")} or ${FILE_TYPES.at(-1)?.pattern}.`;
+
+/** What keeps the File types field from being sent; "" when every pattern names a type
+ *  and at least one does. */
+export function fileTypesProblem(text: string): string {
+  const { include, unknown, notTypes } = parseFileTypes(text);
+  const problems: string[] = [];
+  if (notTypes.length)
+    problems.push(
+      `${andList(notTypes)} ${notTypes.length > 1 ? "are not file types" : "is not a file type"}: name each file type, such as *.pdf, not a file name, a path or a wildcard.`,
+    );
+  if (unknown.length) problems.push(`Loom can't read ${andList(unknown)} files from Drive.`);
+  if (problems.length) return problems.join(" ");
+  return include.length ? "" : NO_FILE_TYPE;
+}
+
+/** The File types field with `value`'s pattern added at its end; unchanged when it names
+ *  that type already. */
+export function addFileType(text: string, value: string): string {
+  const type = FILE_TYPES.find((t) => t.value === value);
+  if (!type || parseFileTypes(text).include.includes(value)) return text;
+  const typed = text.trim().replace(/[,;]$/, "").trimEnd();
+  return typed ? `${typed}, ${type.pattern}` : type.pattern;
+}
 
 /** Each kind's id fields live side by side, so switching the kind keeps them; only the
  *  chosen kind's are sent, and the credential is cleared. `credentialMode` is the account:
@@ -2274,7 +2538,9 @@ export interface SourceForm {
   links: string;
   /** gdrive: folder ids or folder links, one per line or comma-separated. */
   folders: string;
-  include: string[];
+  /** gdrive: the file types to pull as typed, patterns separated by commas, semicolons or
+   *  spaces (`parseFileTypes`). */
+  fileTypes: string;
   /** linear: project ids (UUIDs). */
   projects: string;
   /** notion: page ids and database ids, or their links. */
@@ -2320,13 +2586,6 @@ export interface SourceForm {
   followStore: boolean;
 }
 
-/** `include` with `kind` ticked or unticked, always in INCLUDE_OPTIONS order, so a box
- *  unticked and ticked again gives the form the check passed. */
-export function toggleInclude(include: readonly string[], kind: string): string[] {
-  const next = include.includes(kind) ? include.filter((k) => k !== kind) : [...include, kind];
-  return INCLUDE_OPTIONS.map((o) => o.value).filter((v) => next.includes(v));
-}
-
 export function emptySourceForm(): SourceForm {
   return {
     name: "",
@@ -2335,7 +2594,7 @@ export function emptySourceForm(): SourceForm {
     inputMode: "ids",
     links: "",
     folders: "",
-    include: [...DEFAULT_INCLUDE],
+    fileTypes: DEFAULT_FILE_TYPES,
     projects: "",
     pages: "",
     databases: "",
@@ -2661,13 +2920,15 @@ function configProblems(f: SourceForm): string[] {
     const links = sourceLinks(f.links);
     const problems = links.length ? [] : ["Paste at least one content link."];
     problems.push(...sourceLinkProblems(f.kind, links));
-    if (f.kind === "gdrive" && !f.include.length) problems.push("Pick at least one file kind.");
+    const fileTypes = f.kind === "gdrive" ? fileTypesProblem(f.fileTypes) : "";
+    if (fileTypes) problems.push(fileTypes);
     return problems;
   }
   switch (f.kind) {
     case "gdrive": {
       const problems = idProblems(folderIds(f.folders), FOLDER_ID_RE, "folder", "a folder id");
-      if (f.include.length === 0) problems.push("Pick at least one file kind.");
+      const fileTypes = fileTypesProblem(f.fileTypes);
+      if (fileTypes) problems.push(fileTypes);
       return problems;
     }
     case "linear":
@@ -2744,7 +3005,7 @@ function addRetention(
 function sourceConfig(f: SourceForm): Record<string, unknown> {
   switch (f.kind) {
     case "gdrive":
-      return { folder_ids: folderIds(f.folders), include: [...f.include] };
+      return { folder_ids: folderIds(f.folders), include: parseFileTypes(f.fileTypes).include };
     case "linear":
       return { project_ids: projectIds(f.projects) };
     case "notion":
@@ -2829,7 +3090,10 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
     name: normalisedName(f.name),
     kind: f.kind,
     ...(f.inputMode === "links" && f.kind !== "recording"
-      ? { links: sourceLinks(f.links), ...(f.kind === "gdrive" ? { include: [...f.include] } : {}) }
+      ? {
+          links: sourceLinks(f.links),
+          ...(f.kind === "gdrive" ? { include: parseFileTypes(f.fileTypes).include } : {}),
+        }
       : { config: sourceConfig(f) }),
     ...(f.credentialMode === "connected"
       ? { credential_mode: "connected" as const }
@@ -3179,11 +3443,23 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   remove_items: "the items to remove",
   mine_decisions: MINE_DECISIONS_LABEL,
   backfill_days: "the days of earlier threads to read",
-  include: "the file kinds to pull",
+  include: "the file types to pull",
   kind_options: "the source's options",
   secret_policy: "the secret policy",
   secret_allow_patterns: "the allow patterns",
+  exclude_authors: "the authors to leave out",
 };
+
+/** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`
+ *  out of a chat source. */
+export const ANSWER_APP_AUTHOR = "answer_app";
+
+/** The `exclude_authors` a chat source's form sends: the `loom_answer` entry when `app` is
+ *  on, then each member or bot id typed one per line, blank lines and repeats dropped. */
+export function excludedAuthors(app: boolean, ids: string): string[] {
+  const typed = nonBlankLines(ids).filter((id) => id !== ANSWER_APP_AUTHOR);
+  return [...new Set([...(app ? [ANSWER_APP_AUTHOR] : []), ...typed])];
+}
 
 /** The secret policies a namespace admin picks from, in the order the dialog lists them. */
 export const SECRET_POLICY_OPTIONS = [
@@ -3197,8 +3473,8 @@ export const SECRET_POLICY_OPTIONS = [
   { value: "refuse", label: "Refuse the document", hint: "A document that holds one is not stored." },
 ] as const;
 
-/** The allow patterns a textarea holds: one per line, blank lines dropped. */
-export function allowPatterns(text: string): string[] {
+/** A textarea's lines, each trimmed, blank lines dropped. */
+export function nonBlankLines(text: string): string[] {
   return text
     .split("\n")
     .map((line) => line.trim())
@@ -3214,7 +3490,7 @@ export const SOURCE_ADD_LABELS: Readonly<Record<string, string>> = {
 /** The next step after an add stored without the field: the source exists, so adding it
  *  again answers 409. A field no dashboard control sets on every source that exists (the
  *  repository, the members' statement, the mining switch, the days of earlier threads, the
- *  file kinds) has none: its line ends at what the source lacks. */
+ *  file types) has none: its line ends at what the source lacks. */
 export const SOURCE_FIELD_THEN: Readonly<Partial<Record<string, string>>> = {
   recording_links: "Turn recording links on once every replica runs this build.",
   retention: "Open Privacy and retention… after the upgrade.",
@@ -3325,6 +3601,15 @@ export function retiredMessage(
 /** "40 documents" / "1000+ documents". */
 export function probeCount(p: KnowledgeSourceProbe): string {
   return `${p.documents}${p.more ? "+" : ""} ${p.documents === 1 && !p.more ? "document" : "documents"}`;
+}
+
+/** What a probe reaches, after `subject` ("Reachable: it"): what it lists, or for a source
+ *  read by scope the people it reads, then what the newest month of the first of them
+ *  lists, so one person's month never reads as the whole source. */
+export function probeReach(p: KnowledgeSourceProbe, subject: string): string[] {
+  if (p.users == null) return [`${subject} lists ${probeCount(p)}.`];
+  const people = p.users === 1 ? "1 person" : `${p.users} people`;
+  return [`${subject} reads the meetings of ${people}.`, `In the newest month of the first of them: ${probeCount(p)}.`];
 }
 
 /** The signed-in caller as one comparable string: a source view or dialog keyed by it
@@ -3832,8 +4117,16 @@ export function ruleLabel(rule: { kind: string; value: Record<string, string>; n
   return UNREADABLE_RULE;
 }
 
+/** The days a recording source lists back when its config names none. */
+export const BACKFILL_DAYS = 30;
+
+/** The days a source lists back: its config's `backfill_days`, else `BACKFILL_DAYS`. */
+export function backfillDaysOf(config: Record<string, unknown> | null | undefined): number {
+  const days = config?.backfill_days;
+  return typeof days === "number" && Number.isInteger(days) ? days : BACKFILL_DAYS;
+}
+
 const STORE_STILL: Record<string, { it: string; that: string }> = {
-  recording: { it: "Zoom still lists it (last 30 days)", that: "that Zoom still lists (last 30 days)" },
   gdrive: { it: "Drive still has it", that: "that Drive still has" },
   notion: { it: "Notion still has it", that: "that Notion still has" },
   linear: { it: "Linear still has it", that: "that Linear still has" },
@@ -3841,18 +4134,23 @@ const STORE_STILL: Record<string, { it: string; that: string }> = {
 };
 
 /** The store in a let-back-in or rule-removal sentence, as the SDK's CLI words it
- *  (`cli_source_rules.STORE_STILL`): "if Zoom still lists it (last 30 days)", "2 that Drive
- *  still has". */
-export function storeStill(kind: string): { it: string; that: string } {
+ *  (`cli_source_rules.STORE_STILL`): "if Zoom still lists it (last 30 days)", with the days
+ *  a recording source lists back, "2 that Drive still has". */
+export function storeStill(kind: string, backfillDays = BACKFILL_DAYS): { it: string; that: string } {
+  if (kind === "recording")
+    return {
+      it: `Zoom still lists it (last ${backfillDays} days)`,
+      that: `that Zoom still lists (last ${backfillDays} days)`,
+    };
   return STORE_STILL[kind] ?? { it: "the store still has it", that: "that the store still has" };
 }
 
 /** The confirm before a document rule is removed: the document it deleted for good is read
  *  again if the store still has it. */
-export function letBackInRuleConfirm(title: string, source: string, kind: string) {
+export function letBackInRuleConfirm(title: string, source: string, kind: string, backfillDays = BACKFILL_DAYS) {
   return {
     title: `Let '${title}' back in?`,
-    message: `It was deleted for good. ${source} reads it again at its next sync if ${storeStill(kind).it}, and mines its decisions again if mining is on.`,
+    message: `It was deleted for good. ${source} reads it again at its next sync if ${storeStill(kind, backfillDays).it}, and mines its decisions again if mining is on.`,
     confirmLabel: LET_BACK_IN,
   };
 }

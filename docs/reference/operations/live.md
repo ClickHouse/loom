@@ -36,7 +36,7 @@ Run approved live operations and get current rows from a namespace's live source
 | `truncated` | `bool` |  |
 | `cut` | `Cut \| None` |  |
 | `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
-| `namespaces_unread_count` | `int \| None` | How many namespaces the caller may read that the read did not. |
+| `namespaces_unread_count` | `int \| None` | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike and never named. |
 | `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
 | `request_id` | `str` | The request's id, which every statement's query id and log comment carry. |
 | `calls` | `list[LiveCallResult]` | Each call's answer, in the request's order. |
@@ -202,6 +202,9 @@ List the namespace's live sources.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `fields` | `list[str] \| None` | `None` |  |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -214,7 +217,7 @@ List the namespace's live sources.
 
 ## `live.source.remove`
 
-Remove a live source and its stored credential; without `apply`, say what would be removed.
+Remove a live source, its stored credential and its schema cards: every document under `live-card:<name>:`, whoever wrote it and whether or not a source holds the name, except one a legal hold keeps.
 
 `POST /v1/live.source.remove` · not served over MCP · role `admin` · write · audited · experimental
 
@@ -223,7 +226,7 @@ Remove a live source and its stored credential; without `apply`, say what would 
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | required | The source's name in the namespace. |
-| `apply` | `bool` | `False` | Remove it; default false, which only says what would be removed. |
+| `apply` | `bool` | `False` | Remove it and delete every document under `live-card:<name>:` but one a legal hold keeps; default false, which only says what would be removed. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -231,7 +234,9 @@ Remove a live source and its stored credential; without `apply`, say what would 
 | `dry_run` | `bool` |  |
 | `name` | `str` |  |
 | `operations` | `int` | The approved spec's operations the source held. |
-| `summary` | `str` | One sentence saying what was, or would be, removed. |
+| `cards_retired` | `int` | Schema cards an applied remove retired from search, or a dry run says it would retire, for a name no source holds too. |
+| `cards_kept` | `int` | Schema cards an applied remove kept in search, or a dry run says it would keep: under a legal hold, or while the legal holds could not be read, as the summary names them. |
+| `summary` | `str` | What was, or would be, removed, then what becomes of the source's schema cards. |
 
 ## `live.source.rotate`
 

@@ -33,7 +33,9 @@ from __future__ import annotations
 
 import asyncio
 import functools
-from collections.abc import Callable, Mapping, Sequence
+import heapq
+import itertools
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, Protocol, cast
@@ -67,6 +69,7 @@ from server.knowledge.api.models_catalog import (
     ClockView,
     KnowledgeCatalogInput,
     KnowledgeCatalogOutput,
+    ModeView,
     PendingItem,
     ProbeView,
     PushedSet,
@@ -92,11 +95,18 @@ from server.knowledge.domain import card_tags, catalog_fill, contract_choice, ki
 from server.knowledge.domain.catalog_card import (
     CHANNEL_ITEM,
     PENDING_NOTICE,
+    CardType,
+    IndexCardType,
     ShownVisibility,
     Viewer,
+    card_of_key,
     counted_per_item,
+    index_item_line,
+    index_key,
+    index_line,
     missing,
     named_fields,
+    rung_text,
     visible_item,
 )
 from server.knowledge.domain.catalog_fill import CatalogPosition, Entry, PageTooSmall
@@ -112,6 +122,7 @@ from server.knowledge.domain.sources import (
     is_worker_source,
     item_key,
     json_object,
+    private_slack,
     sync_of_state,
 )
 from server.knowledge.store import catalog as catalog_store
@@ -137,20 +148,45 @@ _ASKED_ONLY: frozenset[CatalogField] = frozenset({"contract"})
 REPOSITORY_KIND = "repository"  # a repository document set's kind
 # The input fields a refusal of a budget too small offers to narrow the answer by.
 NARROW = ("sources", "kinds", "fields", "include_items")
+INDEX_ITEMS_PER_SOURCE = 200  # not a setting: item lines one source gives the catalogue index
+
+
+@dataclass(frozen=True, slots=True)
+class IndexLine:
+    """One card's line for the catalogue index (`catalog_section`), with no visibility
+    applied: the section serves a matched line only through the card a reader is shown.
+    `card_key` is `index_key(<card>, item_key)`, `<card>` the card a hit fetches."""
+
+    card_type: IndexCardType
+    card_key: str
+    name: str  # what a query names to match the line exactly
+    line: str
+    source_id: str = ""
+    item_key: str = ""
 
 
 class CardProvider(Protocol):
     """Cards of another type (a repository set, a registration) for every answer, read for
-    the request's principal (`current_auth`)."""
+    the request's principal (`current_auth`), and their index lines, read for no one."""
 
-    async def cards(self, org: str, namespaces: Sequence[str]) -> list[CatalogCard]: ...
+    async def cards(
+        self, org: str, namespaces: Sequence[str], *, names: Collection[str] = ()
+    ) -> list[CatalogCard]:
+        """The cards of `namespaces`, only those named in `names` when given, which the
+        provider leaves out before it builds any card."""
+        ...
+
+    async def index_lines(self, org: str, namespace: str) -> list[IndexLine]: ...
 
 
 _providers: list[CardProvider] = []
 
 
 def register_provider(provider: CardProvider) -> None:
-    _providers.append(provider)
+    """Add `provider`'s cards to every answer; one of a type already registered is kept
+    once, since the composition root may wire a process again."""
+    if not any(type(p) is type(provider) for p in _providers):
+        _providers.append(provider)
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,28 +265,34 @@ class _StatsRead:
 
 
 def _generations(
-    namespace: str, clocked: Mapping[tuple[str, str], Clocked], want: _Want, now: datetime
+    namespace: str,
+    clocked: Mapping[tuple[str, str], Clocked],
+    kinds: Sequence[StatKind],
+    now: datetime,
 ) -> dict[GenerationOf, datetime]:
-    """The generations the clocks rows name that a card reads: none of a kind no part
-    asks for, nor one that no longer stands at `now`, whose rows the TTL may have taken in
-    part."""
+    """The generations of `kinds` the clocks rows name: none that no longer stands at
+    `now`, whose rows the TTL may have taken in part."""
     out: dict[GenerationOf, datetime] = {}
     for (_, sid), (_, body) in clocked.items():
         st = catalog_stats.standing(body)
         named = {"item": st.items, "count": st.count_generation}
-        for kind in want.kinds:
+        for kind in kinds:
             if (held := catalog_stats.stands(named[kind], now)) is not None:
                 out[(namespace, sid, kind)] = held.at
     return out
 
 
 async def _read_stats(
-    org: str, namespace: str, source_ids: Sequence[str], want: _Want, pin: datetime | None
+    org: str,
+    namespace: str,
+    source_ids: Sequence[str],
+    kinds: Sequence[StatKind],
+    pin: datetime | None,
 ) -> _StatsRead:
     """The stats of `source_ids` in `namespace`: the newest clocks rows, then the rows of
-    the generations they name, by key. A later page reads the generations the newest
-    clocks rows written at or before `pin` name, so its entries sort by the counts its
-    first page read, and serves of their rows only those the generations standing now
+    the generations of `kinds` they name, by key. A later page reads the generations the
+    newest clocks rows written at or before `pin` name, so its entries sort by the counts
+    its first page read, and serves of their rows only those the generations standing now
     hold too (`catalog_stats.read_held`), so no page admits a reader through an item or
     an access list gone since. The sources a cut at STATS_READ_MAX reaches answer their
     clocks alone, with no item and no count, never a partial figure."""
@@ -260,9 +302,9 @@ async def _read_stats(
 
     latest, clocked = await catalog_stats.latest_and_pinned(clocks, pin)
     now = utc_now()
-    read = _generations(namespace, clocked, want, now)
+    read = _generations(namespace, clocked, kinds, now)
     held = await catalog_stats.read_held(
-        org, read, read if pin is None else _generations(namespace, latest, want, now)
+        org, read, read if pin is None else _generations(namespace, latest, kinds, now)
     )
     out = {
         sid: _Stats(body, counted=(namespace, sid, "count") in held.whole)
@@ -321,7 +363,7 @@ async def _stats(
     if not srcs or not want.stats:
         return _StatsRead()
     try:
-        return await _read_stats(org, namespace, [s.source_id for s in srcs], want, pin)
+        return await _read_stats(org, namespace, [s.source_id for s in srcs], want.kinds, pin)
     except Exception as e:  # noqa: BLE001 — the stats must not fail the cards
         degradations.partial(OP, "stats_unread", e)
         return None
@@ -358,7 +400,10 @@ def _probe(
     probe = catalog_probe.parse_probe(ran[1]) if ran else None
     if ran and probe and probe.examples_sha256 == catalog_probe.examples_sha256(summary.examples):
         card.probe = ProbeView(
-            ran_at=as_aware_utc(ran[0]), failing=probe.failing, examples=list(probe.results)
+            ran_at=as_aware_utc(ran[0]),
+            failing=probe.failing,
+            examples=list(probe.results),
+            hit_at_1=probe.hit_at_1,
         )
     if src.access == NAMESPACE_ACCESS and (listed := rows.get((src.source_id, "fields"))):
         seen = catalog_probe.parse_seen(listed[1])
@@ -398,7 +443,7 @@ async def _mirrored(
         return _Mirrored(unread=True)  # an unbound direct call reads no mirror
     try:
         with sequential_reads(), private_work():
-            read = await _read_stats(org, mirror, shown, want, pin)
+            read = await _read_stats(org, mirror, shown, want.kinds, pin)
     except Exception:  # noqa: BLE001 — a failed mirror read leaves the mirror's items out
         degradations.partial("knowledge", "mirror_unread")
         return _Mirrored(unread=True)
@@ -415,17 +460,29 @@ async def _mirrored(
     return _Mirrored(stats, admitted, unread=unread, cut=read.cut, newest=read.newest)
 
 
+def _tier(src: KnowledgeSource, mode: ModeView) -> modes.QualityTier | None:
+    """The quality tier of the source's card at its card mode `mode`
+    (`contract_view.card_mode`), on the card and on its index line alike; a source's
+    documents can always be fetched by address."""
+    return modes.quality_tier(
+        contract_view.rung_of(mode.computed),
+        mirrored=src.access != NAMESPACE_ACCESS,
+        fetchable=True,
+    )
+
+
 def _clock(clock: modes.Clock) -> ClockView:
     return ClockView(at=clock.at, bound_s=clock.bound_s, state=clock.state)
 
 
 def _judged_clocks(
-    src: KnowledgeSource, stats: _Stats | None, now: datetime
+    src: KnowledgeSource, stats: _Stats | None, now: datetime, action: modes.DeletionAction
 ) -> modes.Clocks | None:
-    """The clocks of the source's newest clocks row, each state judged at `now`
-    (`catalog_stats.judged`); None without a row this build reads."""
-    found = catalog_stats.clocks_from_body(stats.body) if stats else None
-    return catalog_stats.judged(src, found, now) if found else None
+    """The clocks of the source's newest clocks row, each state judged at `now` under the
+    card's deletion `action` (`catalog_stats.judged`); None without a row this build
+    reads."""
+    found = modes.clocks_from_body(stats.body) if stats else None
+    return catalog_stats.judged(src, found, now, deletion_action=action) if found else None
 
 
 def _clocks(
@@ -511,6 +568,10 @@ def _description(summary: SourceCardSummary, key: str) -> str | None:
     return (summary.item_descriptions or {}).get(key)
 
 
+def _item_name(row: ShownStat) -> str:
+    return row["item_name"] or row["item_key"]
+
+
 def _item(
     row: ShownStat,
     shown: Sequence[ShownStat],
@@ -529,7 +590,7 @@ def _item(
     listing, content = states
     item = CatalogItem(
         key=row["item_key"],
-        name=row["item_name"] or row["item_key"],
+        name=_item_name(row),
         visibility=visibility,
         follow_state=row["follow_state"],
         confirmation=row["confirmation"],
@@ -706,7 +767,8 @@ def _card(
     follow-mode source's followed channels are counted there too."""
     mirrored = src.access != NAMESPACE_ACCESS
     stats, viewer = seen.stats, seen.viewer
-    clocks = _judged_clocks(src, stats, now)
+    read = contract_choice.UNREAD if stored is None else stored
+    clocks = _judged_clocks(src, stats, now, read.deletion_lag_action)
     counted = stats is not None and stats.counted
     visible = [r for r in stats.counts if seen.count(r, mirrored)] if counted and stats else []
     rows = _items(src, summary, seen, visible, clocks, want=want, now=now)
@@ -737,13 +799,10 @@ def _card(
         # The same view list and inspect answer, the admin's choice included. Unread
         # columns read every data set at `none`, never a guess above the choice, and show
         # no contract, whose terms and bounds would leave the admin's out.
-        read = contract_choice.UNREAD if stored is None else stored
         contract = contract_view.view(src, detail or {}, read, admin=seen.admin)
         if want.has("mode"):
             card.mode = contract_view.card_mode(contract)
-            card.quality_tier = modes.quality_tier(
-                contract_view.rung_of(card.mode.computed), mirrored=mirrored, fetchable=True
-            )
+            card.quality_tier = _tier(src, card.mode)
         if want.has("capabilities"):
             card.capabilities = contract.words
         if want.has("data_sets"):
@@ -954,11 +1013,144 @@ async def cards_for(
     return read.cards
 
 
-async def full_card(org: str, namespace: str, source: str) -> CatalogCard | None:
-    """The one card of `source` as the request's principal reads it, every part but the
-    contract filled and every item listed; None when it is absent."""
-    found = await cards_for(org, [namespace], sources=[source])
+async def provided_cards(
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    sources: Sequence[str] = (),
+    source_kinds: Sequence[str] = (),
+    parts: frozenset[CatalogField] | None = None,
+) -> list[CatalogCard]:
+    """Every registered provider's cards of `namespaces` as the request's principal reads
+    them. Each provider builds only the cards `sources` names (`CardProvider.cards`'
+    `names`), and the kinds in `source_kinds`, when given, narrow them as a source's card
+    is narrowed. A provider fills no optional part but `mode`, which `parts` without it
+    leaves out."""
+    cards: list[CatalogCard] = []
+    for provider in _providers:
+        cards += [
+            c
+            for c in await provider.cards(org, namespaces, names=sources)
+            if not source_kinds or c.kind in source_kinds
+        ]
+    if parts is not None and "mode" not in parts:
+        # Copies: a provider may keep the cards it returns for its next reader.
+        return [c.model_copy(update={"mode": None, "quality_tier": None}) for c in cards]
+    return cards
+
+
+async def full_card(
+    org: str, namespace: str, card: str, card_type: CardType = "source"
+) -> CatalogCard | None:
+    """The one card of `card_type` named `card` as the request's principal reads it: a
+    source's from the namespace's sources, every part but the contract filled and every
+    item listed, another type's from the providers; None when it is absent."""
+    if card_type == "source":
+        found = await cards_for(org, [namespace], sources=[card])
+    else:
+        provided = await provided_cards(org, [namespace], sources=[card])
+        found = [c for c in provided if c.type == card_type]
     return found[0] if found else None
+
+
+async def index_lines(org: str, namespace: str) -> list[IndexLine]:
+    """The namespace's index lines, with no visibility applied, in the order a bound on
+    their number keeps them (`_bound_order`): a line of each active source's card, of at
+    most INDEX_ITEMS_PER_SOURCE items of each source shown to every reader of the namespace,
+    those a listing of several sources lists (`_indexed_items`). A card's line shows the
+    mode and tier its card shows, the admin's choice included (`contract_view`). A
+    mirrored source's items get none: their names come from its mirror and stay there
+    (docs/architecture/document-sources.md), and its card's line holds the configured
+    name and description alone. Nor do the channels of a Slack source that reads private
+    channels, which list and inspect show to the namespace's admins alone. Each registered
+    provider adds its lines (`CardProvider.index_lines`). A read that fails raises, so the
+    caller keeps the lines it has."""
+    srcs = await source_store.list_sources(org, namespace)
+    lines = await _source_lines(org, namespace, srcs) if srcs else []
+    for provider in _providers:
+        lines += await provider.index_lines(org, namespace)
+    return _bound_order(lines)
+
+
+def _bound_order(lines: Sequence[IndexLine]) -> list[IndexLine]:
+    """`lines` with every card's own line first, then the lines of the cards' items and
+    operations in turn, one of each card at a time, each card's in its order: a bound on
+    the namespace's lines cuts the last ones of each card, never a card's own line nor
+    every item or operation of the cards listed last."""
+    own: list[IndexLine] = []
+    parts: dict[tuple[IndexCardType, str], list[IndexLine]] = {}
+    for line in lines:
+        if line.card_type in ("item", "operation"):
+            card = card_of_key(line.card_key, line.item_key)
+            parts.setdefault((line.card_type, card), []).append(line)
+        else:
+            own.append(line)
+    turns = itertools.zip_longest(*parts.values())
+    return own + [line for turn in turns for line in turn if line is not None]
+
+
+async def _source_lines(
+    org: str, namespace: str, srcs: Sequence[KnowledgeSource]
+) -> list[IndexLine]:
+    # Whose items get lines: a private channel's name is not a reader's to learn here.
+    shared = [s.source_id for s in srcs if s.access == NAMESPACE_ACCESS and not private_slack(s)]
+
+    async def items() -> dict[str, _Stats]:
+        return (await _read_stats(org, namespace, shared, ("item",), None)).stats if shared else {}
+
+    rows, states, stats = await asyncio.gather(
+        catalog_store.read_shown_cards(
+            org, namespace, [(s.name, s.source_id) for s in srcs], maps=catalog_store.ITEM_MAPS
+        ),
+        source_store.read_states_of(org, {(namespace, s.name): s.source_id for s in srcs}),
+        items(),
+    )
+    lines: list[IndexLine] = []
+    for src in srcs:
+        row = rows.get((src.name, src.source_id))
+        card = catalog_admin.shown_card(row)
+        state = states.get((namespace, src.name))
+        detail = json_object(state.get("detail", "")) if state else {}
+        # The card's own mode, over its stored contract: the admin's chosen rung, as a
+        # reader of the card is shown it (`_card`).
+        contract = contract_view.view(src, detail, contract_choice.card_contract(row), admin=False)
+        mode = contract_view.card_mode(contract)
+        line = index_line(
+            src.name, src.kind, rung_text(mode.computed), _tier(src, mode), card.description
+        )
+        lines.append(IndexLine("source", src.name, src.name, line, src.source_id))
+        held = stats.get(src.source_id)
+        said = card.item_descriptions or {}
+        for row in _indexed_items(held.items if held is not None else [], said, _followed(src)):
+            key, name = row["item_key"], _item_name(row)
+            item = index_item_line(src.name, name, src.kind, said.get(key))
+            lines.append(
+                IndexLine("item", index_key(src.name, key), name, item, src.source_id, key)
+            )
+    return lines
+
+
+def _indexed_items(
+    rows: Sequence[ShownStat],
+    described: Mapping[str, str],
+    followed: Callable[[str], bool] | None,
+) -> list[ShownStat]:
+    """The items of one source that get an index line, at most INDEX_ITEMS_PER_SOURCE, of
+    those a listing of several sources lists (`_items`): no channel waiting for its notice,
+    and no channel the source follows (`followed`) that no description names, so whether
+    a followed channel is a hit does not depend on the other cards a search reads. The
+    described ones first, then by name, so the same listing keeps the same lines."""
+    listed = [
+        r
+        for r in rows
+        if r["confirmation"] != PENDING_NOTICE
+        and (followed is None or described.get(r["item_key"]) or not followed(r["item_key"]))
+    ]
+    return heapq.nsmallest(
+        INDEX_ITEMS_PER_SOURCE,
+        listed,
+        key=lambda r: (r["item_key"] not in described, _item_name(r), r["item_key"]),
+    )
 
 
 async def _namespaces(input: KnowledgeCatalogInput) -> list[str]:
@@ -1166,9 +1358,9 @@ async def _answer(input: KnowledgeCatalogInput) -> KnowledgeCatalogOutput:
     read.add(sets)
     if position is not None:
         _check_chain(position, read.newest)
-    cards = list(read.cards)
-    for provider in _providers:
-        cards += await provider.cards(input.org, namespaces)
+    cards = read.cards + await provided_cards(
+        input.org, namespaces, sources=input.sources, source_kinds=input.kinds, parts=want.parts
+    )
     ranks = {ns: i for i, ns in enumerate(namespaces)}
     every = catalog_page.entries(cards, read.lines, read.pushed, ranks)
     reason = next((r for r in _UNREAD_REASONS if r in read.unread), None)
@@ -1232,7 +1424,7 @@ async def contract_incidents(
     first (`catalog_store.contract_incidents`): a source removed since its last refresh,
     or one of a deactivated namespace, which no pass refreshes, is none, and is left out
     before the rows are cut to `limit`. A failing probe's detail is its line, such as
-    "1 of 3 examples found nothing". The sources are read without their secrets,
+    "1 of 3 examples failed". The sources are read without their secrets,
     items or options (`coverage_sources_in`)."""
     rows = await catalog_store.contract_incidents(org, scope=scope, scope_params=scope_params)
     if not rows:

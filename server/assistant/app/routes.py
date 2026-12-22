@@ -19,11 +19,14 @@ import logging
 from collections.abc import AsyncIterator, Mapping
 from typing import Any, NoReturn
 
+import pydantic
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.requests import ClientDisconnect
 
-from server.assistant.app import outcomes, runtime, service
+from server.assistant.api.models import AskOptions
+from server.assistant.app import outcomes, runtime
+from server.auth import agents
 from server.auth.authz import ActedForRefused, check_acted_for
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
@@ -43,15 +46,16 @@ from server.core.errors import (
     LoomServerError,
     ValidationError,
 )
+from server.core.listed_names import names_fit
 from server.core.naming import sent_name_refusal
 from server.core.ratelimit import admit_route
 from server.core.request_ids import bind_request, request_id_from
 from server.identity.app.caller_home import default_namespace
 from server.identity.app.restricted_access import note_restricted_access
 from server.identity.app.traffic_class_registry import classify, classify_cached
-from server.observability import cost_accumulator, genai, sli
+from server.observability import budget, cost_accumulator, genai, sli
 from server.observability.budgets import ledger_budget_ms
-from server.observability.ledger import emit_agent_event
+from server.observability.ledger import acting_party, emit_agent_event
 from server.observability.run_context import set_ledger_run
 from server.observability.traffic_class import (
     bind_claimed_class,
@@ -125,7 +129,10 @@ async def _bearer(request: Request) -> AuthInfo:
     """The caller, or its refusal: a refused credential, or none where auth is required."""
     # `op`: the route's rows count as assistant.ask's in the request metrics.
     auth = await verify_bearer_header(
-        request.headers.get("Authorization"), acts_for_end_users=True, surface="op"
+        request.headers.get("Authorization"),
+        acts_for_end_users=True,
+        surface="op",
+        serves_delegation=True,
     )
     if auth is None and settings.auth_actually_required():
         raise missing_bearer(surface="op")  # a 401, so the dashboard signs in again
@@ -209,7 +216,7 @@ class _Row:
                 success=error is None,
                 error_code=code,
                 error=None if code == _CLIENT_CLOSED else error,
-                impersonated_by=self.auth.impersonated_by or "",
+                impersonated_by=acting_party(self.auth),
                 # The caller's own client asked: its tool calls are `loom-assistant`'s.
                 subject=self.auth.subject,
                 transport="http",
@@ -254,20 +261,35 @@ def _sli() -> tuple[str, int]:
 
 class _Held:
     """What one admitted answer holds until its response ends: its answer slot in this
-    web process (`runtime.Ticket`), one of the org's held slots, and its row."""
+    web process (`runtime.Ticket`), one of the org's held slots, and its row. The answer
+    carries the row's request id and the `loom` keys this build does not read."""
 
-    def __init__(self, ticket: runtime.Ticket, row: _Row, slots: contextlib.ExitStack) -> None:
+    def __init__(
+        self,
+        ticket: runtime.Ticket,
+        row: _Row,
+        slots: contextlib.ExitStack,
+        ignored_args: list[str],
+    ) -> None:
         self.ticket, self.row, self.slots = ticket, row, slots
-        self.answer = runtime.Answer(mirrored=ticket.mirrored)
+        self.answer = runtime.Answer(
+            mirrored=ticket.mirrored, request_id=row.request_id, ignored_args=ignored_args
+        )
         self.finished = False  # the stream reached its end, or its error event
 
-    def close(self, error: BaseException | None) -> None:
-        self.ticket.release()
-        self.slots.close()
-        # The answer's id from the answer itself: a streamed body runs in a task of its
-        # own, whose context this row does not see.
-        set_ledger_run(self.answer.run_id)
-        self.row.write(error)
+    async def close(self, error: BaseException | None) -> None:
+        """Give everything back and write the row. The turn key is released first (a
+        completed answer's key is ended by `turn_keys.complete`), and the rest is given
+        back even when a cancel ends that release's wait."""
+        try:
+            await self.ticket.end_turn()
+        finally:
+            self.ticket.release()
+            self.slots.close()
+            # The answer's id from the answer itself: a streamed body runs in a task of
+            # its own, whose context this row does not see.
+            set_ledger_run(self.answer.run_id)
+            self.row.write(error)
 
 
 class _AnswerStream(StreamingResponse):
@@ -310,7 +332,7 @@ class _AnswerStream(StreamingResponse):
                 # ASGI 2.3 can absorb a disconnect without raising it to the response.
                 error = asyncio.CancelledError()
             try:
-                self.held.close(error)
+                await self.held.close(error)
             except request_tail.RequiredTailError:
                 if error is None:
                     raise
@@ -326,6 +348,37 @@ async def _body(request: Request) -> dict[str, Any]:
     return payload
 
 
+# As the op transport refuses an unread argument name it cannot list
+# (`arg_check.unlisted_names_refusal`), before anything is spent.
+_UNLISTED_OPTIONS = (
+    "the loom options hold keys this build does not read that are not valid UTF-8 or too "
+    "long to list; remove or shorten them. Nothing ran"
+)
+
+
+def ask_options(raw: Any) -> tuple[AskOptions, list[str]]:
+    """The body's `loom` object as the answer's options, and the keys of it this build
+    does not read, each as `loom.<key>`. Absent: the defaults. Not an object, a value an
+    option refuses, or unread keys that cannot all be listed (`names_fit`): 422
+    `option_invalid`."""
+    if raw is None:
+        return AskOptions(), []
+    if not isinstance(raw, dict):
+        raise ValidationError("the loom options must be a JSON object", reason="option_invalid")
+    # Every key the model does not declare, transport and identity names too: inside
+    # `loom` they are options this build does not know.
+    ignored = sorted(f"loom.{key}" for key in raw if key not in AskOptions.model_fields)
+    if not names_fit(ignored):
+        raise ValidationError(_UNLISTED_OPTIONS, reason="option_invalid")
+    try:
+        options = AskOptions.model_validate(raw)
+    except pydantic.ValidationError as e:
+        first = e.errors()[0]
+        name = ".".join(str(part) for part in first["loc"])
+        raise ValidationError(f"loom.{name}: {first['msg']}", reason="option_invalid") from e
+    return options, ignored
+
+
 def _charge(
     auth: AuthInfo, namespace: str, payload: dict[str, Any], slots: contextlib.ExitStack
 ) -> ratelimit.CallerCharge:
@@ -335,7 +388,9 @@ def _charge(
     context than this one, and the answer's tool calls must not read this charge as
     theirs (`ratelimit.org_charged`)."""
     early_class, _source = classify_cached(_classed(auth), auth.org, namespace or None, payload)
-    charge = ratelimit.charge_route(runtime.ASSISTANT_OP, auth, traffic_class=early_class)
+    charge = ratelimit.charge_route(
+        runtime.ASSISTANT_OP, auth, traffic_class=early_class, bot=agents.bot_of(auth)
+    )
     slots.callback(charge.settle)
     return charge
 
@@ -353,9 +408,10 @@ def _sent_namespace(row: _Row) -> str:
 @router.post("/v1/assistant/chat/completions")
 async def chat_completions(request: Request) -> Any:
     """One answer from the Loom assistant. Body: OpenAI's chat request (`messages`,
-    `stream`); any `model`, `conversation_id`, system message, tool or file is ignored.
-    The caller needs `viewer` on the namespace. Every response echoes the answer's
-    request id, the caller's `X-Request-Id` when it is one short token."""
+    `stream`) and the answer's options in `loom` (`AskOptions`); any `model`,
+    `conversation_id`, system message, tool or file is ignored. The caller needs `viewer`
+    on the namespace. Every response echoes the answer's request id, the caller's
+    `X-Request-Id` when it is one short token."""
     bearer, request_id = await _identified(request)
     # An org-wide token's `*` is no org a row can name, as the op transport keeps it out.
     org_seen = "-" if bearer.org == "*" else bearer.org
@@ -372,6 +428,8 @@ async def chat_completions(request: Request) -> Any:
         runtime.refuse_org_wide(auth)  # before anything reads under the org
         admission.identify(auth.org)  # the org holds the body's bytes as they arrive
         payload = await _body(request)
+        # Refused before anything is spent on the answer.
+        options, ignored = ask_options(payload.get("loom"))
         org = auth.org
         charge = _charge(auth, row.sent, payload, slots)
         namespace = _sent_namespace(row) or await default_namespace(auth, org)
@@ -392,8 +450,9 @@ async def chat_completions(request: Request) -> Any:
             traffic_class=current_traffic_class(),
             org_tier=not charge.drew_org,
         )
+        await budget.admit_bot_of(auth, org)  # the daily cost of a bot behind the call
         slots.enter_context(tenant_slots.hold(org))
-        ticket = await runtime.open_answer(auth, org, namespace)
+        ticket = await runtime.open_answer(auth, org, namespace, turn_key=options.turn_key)
         charge.kept = True  # the answer opened: the early charge is spent
     except (LoomServerError, HTTPException, PermissionError) as e:
         slots.close()
@@ -405,20 +464,20 @@ async def chat_completions(request: Request) -> Any:
         # INTERNAL_ERROR as the op transport records it, or HTTP_499 for a cancellation.
         row.write(e)
         _raise_failure(e, row.request_id)
-    held = _Held(ticket, row, slots)
+    held = _Held(ticket, row, slots, ignored)
     try:
         await note_restricted_access(
             auth, op=runtime.ASSISTANT_OP, org=org, namespace=namespace, transport="http"
         )
     except BaseException as e:  # noqa: BLE001 — `_raise_failure` raises it, answered or as it is
-        held.close(e)
+        await held.close(e)
         _raise_failure(e, row.request_id)
     # Only a streamed answer sends its steps and the end of its text while it runs (a whole
     # one sends neither).
     if payload.get("stream"):
-        chunks = runtime.stream(ticket, messages, held.answer, live=True)
+        chunks = runtime.stream(ticket, messages, held.answer, live=True, options=options)
         return _AnswerStream(_streamed(chunks, held), held)
-    return await _whole(runtime.stream(ticket, messages, held.answer), held)
+    return await _whole(runtime.stream(ticket, messages, held.answer, options=options), held)
 
 
 async def _streamed(chunks: AsyncIterator[bytes], held: _Held) -> AsyncIterator[bytes]:
@@ -434,7 +493,7 @@ async def _streamed(chunks: AsyncIterator[bytes], held: _Held) -> AsyncIterator[
                 publication.commit()
             if chunk == b"data: [DONE]\n\n":
                 await chunks.aclose()  # type: ignore[attr-defined]
-                held.close(None)
+                await held.close(None)
                 await request_tail.publish_current()
             yield chunk
     except (ClientDisconnect, request_tail.RequiredTailError):
@@ -444,7 +503,7 @@ async def _streamed(chunks: AsyncIterator[bytes], held: _Held) -> AsyncIterator[
         # names as an internal error.
         failure = e if isinstance(e, LoomServerError) else _internal(e, held.row.request_id)
         await chunks.aclose()  # type: ignore[attr-defined]
-        held.close(e)
+        await held.close(e)
         await request_tail.settle_current()
         held.finished = True
         yield runtime.error_event(failure)
@@ -466,16 +525,19 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
                 error = e
                 raise
             finally:
-                held.close(error)
+                await held.close(error)
             publication.commit()
     except BaseException as e:  # noqa: BLE001 — `_raise_failure` raises it, answered or as it is
         _raise_failure(e, held.row.request_id)
+    done = answer.completion
+    assert done is not None, "an answer that ended passed its checks"
     return JSONResponse(
         {
             **({"mirrored": True} if answer.mirrored else {}),
             "id": answer.run_id,
             "object": "chat.completion",
-            "model": service.current_definition().model,
+            # The model the answer ran on, not the one the settings name now.
+            "model": done.model,
             "choices": [
                 {
                     "index": 0,
@@ -486,11 +548,15 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
             "citations": [c.model_dump() for c in answer.citations],
             "support": answer.support,
             "unknown_names": answer.unknown_names,
+            "searched": answer.searched,
+            "coverage": answer.coverage.model_dump(mode="json") if answer.coverage else None,
             "usage": {
                 "prompt_tokens": answer.prompt_tokens,
                 "completion_tokens": answer.completion_tokens,
                 "total_tokens": answer.prompt_tokens + answer.completion_tokens,
             },
+            "completion": done.model_dump(),
+            **({"ignored_args": answer.ignored_args} if answer.ignored_args else {}),
         },
         headers={"X-Request-Id": held.row.request_id},
     )

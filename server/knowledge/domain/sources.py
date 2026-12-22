@@ -23,10 +23,13 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
-from server.core.errors import BadConfigError
+from server.core.errors import BadConfigError, ValidationError
+from server.knowledge.domain import failures, recording_scope
 from server.knowledge.domain.access_list import AccessList
+from server.knowledge.domain.refusal_text import shown, unknown_keys
+from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
 from server.settings import settings
 from server.tracker.domain.sources import SOURCE_NAME_RE
 
@@ -70,11 +73,6 @@ MAX_PROJECTS = 20  # not a setting: the add op's wire contract (1 to 20 projects
 # A page store's page and database ids, together, at most.
 MAX_PAGE_STORE_IDS = 20  # not a setting: the add op's wire contract, few enough to probe each
 
-# Zoom recording registrations use numeric meeting ids.
-RECORDING_ID_RE = {
-    "zoom": re.compile(r"[0-9]{9,12}"),
-}
-MAX_RECORDING_IDS = 20  # not a setting: the add op's wire contract (1 to 20 ids)
 # The title a recording turn gives a transcript from its listing (source_sync_recording),
 # which names the meeting: "Meeting <id> <YYYY-MM-DD HH:MM> UTC".
 LISTING_TITLE_RE = re.compile(
@@ -137,6 +135,12 @@ ACCESS_SWITCH_MIGRATION = 311
 # MIRRORED_ACCESS. An older build would rewrite such a row without its options, and its
 # sync would check the token against the public scope set.
 SLACK_PRIVATE_MIGRATION = 320
+# The migration whose build first keeps a Drive source's copies under a rolling window
+# (`server.knowledge.domain.rolling`): a source takes `rolling_days` and
+# `rolling_rederive`, and a turn starts the window's clock, derives copies again and
+# purges the versions below them, only once every live process runs it, since an older
+# build reads neither option and cannot answer the removal cause `rolling_expired`.
+GDRIVE_ROLLING_MIGRATION = 328
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -198,11 +202,37 @@ SYNC_WORKER_ACTOR = "worker:knowledge-source-sync"
 # to the pass as a synced document's belongs to the worker.
 REPO_DOCUMENTS_ACTOR = "worker:code-repo-documents"
 
+# The actor a live source's schema cards are written as (`server.live.app.cards`): one
+# document per allowed table, at `live-card:<source>:<db.table>`, rebuilt from the
+# table's comments and the live source's approved spec. No token writes as it, and no
+# other writer may change or delete what is at that prefix (LIVE_CARD_LOCKED): a card's
+# text changes only through what a namespace admin approves.
+LIVE_CARDS_ACTOR = "worker:live-schema-cards"
+# The review route of its writes and deletes: the text's owner, never refused.
+LIVE_CARDS_REVIEW_ROUTE = "internal:live-schema-cards"
+
+
+def require_live_card_writer(source_uri: str, writer: str) -> None:
+    """Refuse a write, move, restore or delete at a live source's schema-card address by
+    any writer but the cards writer: a card's text comes from the table's comments and
+    the live source's approved spec, which only a namespace admin changes. A text write
+    that leaves the card exactly as it is and sends no links and no change note, such as
+    a rechunk's, does not call it (`writes._plan`). Erasure, retention and namespace
+    deletion call no write route and are not refused."""
+    if source_uri.startswith(LIVE_CARD_ROOT) and writer != LIVE_CARDS_ACTOR:
+        raise ValidationError(
+            f"{source_uri!r} is a live source's schema card; it is rebuilt from the table's "
+            "comments and the live source's approved spec. Change those instead.",
+            code="LIVE_CARD_LOCKED",
+        )
+
+
 # The actors whose documents keep the `source_*` metadata their writer recorded, each
 # with what the refusal of a change calls it.
 SOURCE_METADATA_OWNERS = {
     SYNC_WORKER_ACTOR: "a document source's sync",
     REPO_DOCUMENTS_ACTOR: "the code index, from a repository's Markdown file",
+    LIVE_CARDS_ACTOR: "a live source's schema cards",
 }
 
 # The sync state of a source lives in loom.code_index_state under this key, and in
@@ -217,7 +247,16 @@ SYNC_STATE_COPY = "knowledge_source_copy"
 # each entry is a row of loom.cursor_entries, so a write changes only the entries that
 # changed. The other fields stay in the head's `detail`.
 DOCUMENT_MAPS = frozenset(
-    {"mined", "extract_waits", "file_waits", "pictures_checked", "child_pages", "worker_copies"}
+    {
+        "mined",
+        "extract_waits",
+        "file_waits",
+        "pictures_checked",
+        "child_pages",
+        "worker_copies",
+        "rolling_purge_below",
+        "rolling_expired",
+    }
 )
 
 
@@ -309,21 +348,6 @@ class KnowledgeSource:
     # The namespace's mirror, which the sync sets before a mirrored source's turn; never
     # stored.
     mirror: str = ""
-
-
-def shown(value: Any) -> str:
-    """A refused value as a message quotes it: at most 40 characters of it, quoted, a cut
-    one marked, so a refusal never grows with what a caller sent."""
-    if isinstance(value, str):
-        return repr(value) if len(value) <= 40 else f"{value[:40]!r}…"
-    text = repr(value)
-    return text if len(text) <= 40 else f"{text[:40]}…"
-
-
-def unknown_keys(keys: list[str]) -> str:
-    """Unknown keys as a refusal names them: the first, quoted, and how many more."""
-    more = f" and {len(keys) - 1} more" if len(keys) > 1 else ""
-    return f"key {shown(keys[0])}{more}"
 
 
 def normalize_name(name: str) -> str:
@@ -559,27 +583,7 @@ def _notion_config(config: dict[str, Any]) -> dict[str, Any]:
 
 
 def _recording_config(config: dict[str, Any]) -> dict[str, Any]:
-    unknown = sorted(set(config) - {"provider", "ids"})
-    if unknown:
-        raise BadConfigError(f"unknown config {unknown_keys(unknown)}")
-    provider = config.get("provider")
-    if not isinstance(provider, str) or provider not in RECORDING_ID_RE:
-        raise BadConfigError("config.provider: one of " + ", ".join(RECORDING_ID_RE))
-    id_re = RECORDING_ID_RE[provider]
-    raw_ids = config.get("ids")
-    if not isinstance(raw_ids, list) or not raw_ids:
-        raise BadConfigError(f"config.ids: a list of 1 to {MAX_RECORDING_IDS} ids")
-    ids: list[str] = []
-    for raw in raw_ids:
-        # A meeting id may come as a JSON number; a bool is no id.
-        value = str(raw) if isinstance(raw, int) and not isinstance(raw, bool) else raw
-        if not isinstance(value, str) or not id_re.fullmatch(value):
-            raise BadConfigError(f"config.ids: {shown(raw)} is not a meeting id (digits)")
-        if value not in ids:
-            ids.append(value)
-    if len(ids) > MAX_RECORDING_IDS:
-        raise BadConfigError(f"config.ids: at most {MAX_RECORDING_IDS} ids")
-    return {"provider": provider, "ids": ids}
+    return recording_scope.stored(recording_scope.parse(config)[0])
 
 
 def parse_items(
@@ -881,6 +885,14 @@ def is_worker_source(src: KnowledgeSource) -> bool:
     )
 
 
+def always_withholds(src: KnowledgeSource) -> bool:
+    """Whether reads leave the source's copies out once its deletion clock is past its
+    bound, whatever its admin chose: a mirrored source's, each judged by its listing, and
+    a worker's, judged by its copy stamps. A native source's documents in its namespace
+    are left out only when its admin chose to withhold them."""
+    return src.access != NAMESPACE_ACCESS or is_worker_source(src)
+
+
 def wire_kind(src: KnowledgeSource) -> str:
     """The kind a source's listings answer: any worker marker reads as `mcp`, so a client
     can tell every worker row apart."""
@@ -958,11 +970,14 @@ def governed(src: KnowledgeSource) -> bool:
 
 def mines(src: KnowledgeSource) -> bool:
     """Whether the sync worker mines `src`'s documents for decisions: a source this
-    build serves, with `mine_decisions` on. A mirrored document is shown only to the
-    readers its list admits and a decision row to every reader of the namespace, and a
-    source assigned to a worker subject is written by that subject's uploads: neither
-    is mined, whatever the row holds."""
-    return served(src) and src.mine_decisions
+    build serves, with `mine_decisions` on, that is not rolling. A mirrored document is
+    shown only to the readers its list admits and a decision row to every reader of the
+    namespace, a source assigned to a worker subject is written by that subject's
+    uploads, and a decision would outlive a rolling source's copy: none is mined, whatever
+    the row holds."""
+    from server.knowledge.domain import rolling  # rolling imports this module
+
+    return served(src) and src.mine_decisions and rolling.rolling_of(src) is None
 
 
 def mirror_synced(src: KnowledgeSource) -> bool:
@@ -1129,8 +1144,24 @@ def id_list_config(src: KnowledgeSource) -> dict[str, Any] | None:
     if not served(src):
         return None
     if src.kind == "recording":
-        return src.config
+        # A scope a build without it would read as an id list is stored with `kind` empty.
+        return src.config if recording_scope.is_id_list(src.config) else None
     return config_from_items(src.kind, src.items, include_in(src.config))
+
+
+def stale_walk_keys(src: KnowledgeSource) -> tuple[str, ...]:
+    """The sync-state keys `src` keeps none of: a recording source that lists meeting ids
+    walks no windows, so the keys of a walk by scope it ran before go
+    (`recording_scope.WALK_KEYS`); () for every other source."""
+    if src.kind == "recording" and recording_scope.is_id_list(src.config):
+        return recording_scope.WALK_KEYS
+    return ()
+
+
+def answered_config(src: KnowledgeSource) -> dict[str, Any]:
+    """The `config` an op answers of `src`: a recording source's whole config, every other
+    source's id-list config, else {}."""
+    return src.config if src.kind == "recording" else (id_list_config(src) or {})
 
 
 def stored_config(src: KnowledgeSource) -> dict[str, Any]:
@@ -1146,6 +1177,36 @@ def json_object(raw: str) -> dict[str, Any]:
     except (ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+# The sync state's mark of a source `knowledge.source.remove` retired: its id and when, as
+# {"source_id": ..., "at": ISO time}, and "done_at" once the governance pass's link repair
+# (`source_governance._retired_links`) left the source holding no item. Only a removal
+# writes it, so the repair reaches no other retirement.
+REMOVAL_MARK = "removal"
+
+
+class RemovalMark(NamedTuple):
+    """A removal's mark as a sync state holds it (`REMOVAL_MARK`)."""
+
+    at: datetime
+    done: bool  # the link repair left the source holding no item
+
+
+def removal_mark(detail: str, source_id: str) -> RemovalMark | None:
+    """The mark in the stored sync state `detail` that `knowledge.source.remove` retired
+    the source `source_id` (`REMOVAL_MARK`); None when it names no removal, another
+    source's, or a time it cannot read."""
+    mark = json_object(detail).get(REMOVAL_MARK)
+    if not isinstance(mark, dict) or mark.get("source_id") != source_id:
+        return None
+    try:
+        at = datetime.fromisoformat(str(mark.get("at")))
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        return None
+    return RemovalMark(at, isinstance(mark.get("done_at"), str))
 
 
 # The key of a source's stored options (`options_json`) that turns `discover_org_wide`
@@ -1179,8 +1240,9 @@ BUDGET_UNAVAILABLE = "upstream_budget_unavailable"
 # The statuses of a last turn that did not fail, in both modes: `provider_removed` ends
 # only a meet recording source's turn, which the sync does not count as failed, and
 # `upstream_budget_unavailable` a turn that sent nothing while the budget store did not
-# answer, which the next pass tries again.
-PASSED_STATUSES = ("", "ok", "provider_removed", BUDGET_UNAVAILABLE)
+# answer, which the next pass tries again; `dependency_hold` a turn a dependency outage
+# stopped, which charged no item and tries again once the hold ends.
+PASSED_STATUSES = ("", "ok", "provider_removed", BUDGET_UNAVAILABLE, "dependency_hold")
 
 # The files of one source whose write a required regression suite holds are recorded
 # in its sync state up to this many; past it a held file is counted and not recorded.
@@ -1188,12 +1250,14 @@ CHECKS_HELD_RECORDED = 500  # not a setting: it bounds one source's stored sync 
 # The held files a source's status lists, by address; `checks_held_total` counts all.
 CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely on
 
-# The parts of a stored sync state a reader sees, with their types. The rest
-# (`full`, `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
-# `request_idle_at`, `push_delivered_at`, `cut_at`, and a page store's `child_pages`) is
-# the worker's own bookkeeping, and an assigned source's `rate_budget` its admin's
-# declared rate, which inspect answers to an admin. `checks_held` and
-# `checks_held_total` are derived from the stored record of held files (`sync_of`).
+# The parts of a stored sync state a reader sees, with their types. The rest (`full`,
+# `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
+# `retry_classes`, `retry_for`, `request_idle_at`, `push_delivered_at`, `cut_at`, and a
+# page store's `child_pages`) is the worker's own bookkeeping, a removed source's
+# `removal` the governance pass's (`REMOVAL_MARK`), and an assigned source's
+# `rate_budget` its admin's declared rate, which inspect answers to an admin.
+# `checks_held` and `checks_held_total` are derived from the stored record of held files
+# (`sync_of`).
 SYNC_FIELDS: dict[str, type] = {
     "requested_at": str,
     "last_synced_at": str,
@@ -1231,6 +1295,9 @@ SYNC_FIELDS: dict[str, type] = {
     "secrets_masked": int,
     "secrets_held": int,
     "documents_refused": int,
+    # The dependency a held turn waits for, shown while the status names it
+    # (`dependency_hold_of`). The failed items by class are counted when read (`sync_of`).
+    "dependency_hold": dict,
     # The links the last turn's writes stored, tombstoned, refused for an attribute or an
     # address, cut at the per-item cap, and refused by the relation registry by reason.
     "links_written": int,
@@ -1238,15 +1305,34 @@ SYNC_FIELDS: dict[str, type] = {
     "links_invalid": int,
     "links_capped": int,
     "links_refused": dict,
+    # A rolling source's: the copies derived again since it began rolling, and when its
+    # window began to apply ('' while it is not rolling); the age of its oldest live copy
+    # and the copies the governance pass removed at their window's end, none derived again.
+    "rederived_total": int,
+    "rolling_since": str,
+    "max_derived_age_s": int,
+    "purged_unrederived": int,
+    # A recording source read by scope's walk: the days and users its current listing
+    # covers and has listed, when it last listed a user's window to its end, the windows
+    # a turn walked again for an expired page token, and the users the store does not
+    # know. The cursor itself (`window_cursor`, answered as `window_phase` and
+    # `window_end`), `users_gone` and `config_sha256` are the worker's.
+    "days_listed": int,
+    "days_total": int,
+    "users_walked": int,
+    "users_total": int,
+    "window_advanced_at": str,
+    "page_token_expired": int,
+    "users_not_found": int,
 }
 
 
 def meeting_id_of(metadata: Mapping[str, Any], title: str) -> str:
     """A stored recording transcript's meeting id: `metadata["source_meeting_id"]` when it
-    is a string `RECORDING_ID_RE["zoom"]` accepts, else the id in a listing title
+    is a string `recording_scope.ID_RE["zoom"]` accepts, else the id in a listing title
     (`LISTING_TITLE_RE`), else ''. A title a speaker erasure rewrote names none."""
     stated = metadata.get("source_meeting_id")
-    if isinstance(stated, str) and RECORDING_ID_RE["zoom"].fullmatch(stated):
+    if isinstance(stated, str) and recording_scope.ID_RE["zoom"].fullmatch(stated):
         return stated
     found = LISTING_TITLE_RE.match(title or "")
     return found.group(1) if found else ""
@@ -1264,8 +1350,15 @@ def sync_of(detail: str) -> dict[str, Any]:
 
 
 def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
-    """`sync_of` of a stored sync state already decoded."""
+    """`sync_of` of a stored sync state already decoded. The failed items by class are
+    counted from the waits it keeps (`failures.failed_counts`), so a build that rewrites
+    the waits and knows no counts never leaves stale ones beside them."""
     shown = {k: v for k, t in SYNC_FIELDS.items() if isinstance(v := state.get(k), t)}
+    if dependency_hold_of(state) is None:
+        shown.pop("dependency_hold", None)
+    if isinstance(waits := state.get("file_waits"), dict):
+        shown["failed_counts"] = failures.failed_counts(waits)
+    shown.update(recording_scope.window_shown(state.get("window_cursor")))
     cut_at = state.get("cut_at")
     of_last_turn = isinstance(cut_at, str) and cut_at == state.get("last_synced_at")
     if not of_last_turn or shown.get("cut_reason") not in CUT_REASONS:
@@ -1277,6 +1370,17 @@ def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
     if isinstance(blocked, list) and (reasons := [r for r in blocked if isinstance(r, str)]):
         shown["status"], shown["reason"] = "blocked", reasons[0]
     return shown
+
+
+def dependency_hold_of(state: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The dependency hold a sync state records, while its status names it: a build that
+    knows no hold rewrites the status and leaves the key, which then holds nothing, and so
+    does a hold a turn set after a turn-wide status ended it (a rate limit, a refused
+    credential: `TurnResult.set_dependency_hold`)."""
+    held = state.get("dependency_hold")
+    if not isinstance(held, dict) or state.get("status") != "dependency_hold":
+        return None
+    return held
 
 
 def checks_held_shown(state: dict[str, Any]) -> dict[str, Any]:
@@ -1344,9 +1448,31 @@ def _aware(stored: Any) -> datetime | None:
     return at if at.tzinfo is not None else None
 
 
+def full_request_waits(
+    detail: Mapping[str, Any], cursor: recording_scope.WindowCursor | None
+) -> bool:
+    """Whether the sync state `detail` of a source of any kind holds a full sync request
+    that no full listing has taken; `cursor` is its `window_cursor` decoded. A recording
+    walk by scope takes every request made before it began, also when its last turn ends
+    short and leaves that request recorded, so a request waits only when it was made after
+    the running walk began, or after the last one began when none runs. A source that
+    walks no windows holds a waiting request until a turn serves it."""
+    asked = detail.get("requested_at")
+    if not (detail.get("full") and asked):
+        return False
+    began = (
+        cursor.started_at
+        if cursor is not None and cursor.phase == "full"
+        else _aware(detail.get("full_walked_from"))
+    )
+    at = _aware(asked)
+    return began is None or (at is not None and at > began)
+
+
 # What a namespace's readers see of a mirrored source's sync: never its counts, its
-# reasons or its error text, which describe what the mirror holds.
-_MIRRORED_SYNC_SHOWN = frozenset({"requested_at", "last_synced_at", "status"})
+# reasons or its error text, which describe what the mirror holds. Its upstream hold, a
+# dependency and its times, describes none of it.
+_MIRRORED_SYNC_SHOWN = frozenset({"requested_at", "last_synced_at", "status", "dependency_hold"})
 # What the extraction leg records about documents that wait. With mining off none
 # waits and the leg leaves the source out, so the stored values describe nothing.
 _WAITING_TO_BE_MINED = frozenset({"pending_extract", "extract_error"})
@@ -1382,7 +1508,7 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
     days = settings.knowledge_source_revoked_purge_days
     if (due := revoked_purge_at(shown.get("revoked_since"), days)) is not None:
         shown["revoked_purge_at"] = due.isoformat()
-    if not src.mine_decisions:
+    if not mines(src):
         return {k: v for k, v in shown.items() if k not in _WAITING_TO_BE_MINED}
     return shown
 
@@ -1409,6 +1535,7 @@ __all__ = [
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_FORMATS",
     "GDRIVE_FORMATS_MIGRATION",
+    "GDRIVE_ROLLING_MIGRATION",
     "GDRIVE_MIME_TYPES",
     "ITEM_FIELDS",
     "KINDS",
@@ -1424,7 +1551,6 @@ __all__ = [
     "MAX_ITEMS",
     "MAX_PAGE_STORE_IDS",
     "MAX_PROJECTS",
-    "MAX_RECORDING_IDS",
     "MAX_SLACK_CHANNELS",
     "MAX_WALK_FOLDERS",
     "MIRRORED_ACCESS",
@@ -1441,7 +1567,6 @@ __all__ = [
     "REASON_MIRRORED_SOURCES_OFF",
     "REASON_WORKER_COPIES_OFF",
     "REASON_WORKER_PAUSED",
-    "RECORDING_ID_RE",
     "REVOKED_CLOCK_KEYS",
     "REVOKED_PURGE_MIGRATION",
     "SAMPLE_ITEMS",
@@ -1463,8 +1588,10 @@ __all__ = [
     "channel_ids",
     "check_filters",
     "config_from_items",
+    "dependency_hold_of",
     "discovers_org_wide",
     "fits_id_list",
+    "full_request_waits",
     "governed",
     "has_home",
     "home",
@@ -1502,6 +1629,7 @@ __all__ = [
     "source_metadata",
     "source_tag",
     "source_tags",
+    "stale_walk_keys",
     "state_key",
     "stored_config",
     "stored_uri",

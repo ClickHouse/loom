@@ -1,0 +1,12 @@
+{
+  "op": "delegation.list",
+  "request": {
+    "org": "acme",
+    "scope": "own"
+  },
+  "refusal": {
+    "status": 403,
+    "code": "AUTH_INSUFFICIENT",
+    "why": "The bots that read as a person are listed to that person's own sign-in session, and every leg of the test reads with a viewer token no person signed in for."
+  }
+}

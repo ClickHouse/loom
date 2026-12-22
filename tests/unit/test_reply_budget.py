@@ -4,13 +4,14 @@ shape, measured as each transport sends it."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from typing import Any
 
 import pytest
 
 from server.code.domain.units import reply_chars
-from server.core.errors import ReplyBudgetTooSmallError
+from server.core.errors import BackendUnavailableError, ReplyBudgetTooSmallError
 from server.core.read_envelope import (
     NextCall,
     ReplyBudget,
@@ -27,6 +28,7 @@ from server.operations.reply_shape import ReplyShape
 from server.settings import settings
 from server.transport.reply_budget import (
     CLIP_MARKER,
+    CUT_NEXT_DROPPED,
     DEFAULT_SHAPE,
     HTTP_MEASURE,
     MIN_MARGIN_CHARS,
@@ -366,6 +368,81 @@ async def test_a_reply_within_its_budget_names_the_rest_its_parker_names():
         return None
 
     assert (await _fit(payload, 10_000, ITEMS, park=done)).payload is payload
+
+
+async def _refused(dropped: list[Any], kept: int) -> NextCall | None:
+    raise RuntimeError("insert refused")
+
+
+async def test_a_parker_that_cannot_store_cuts_with_no_next_and_says_so(caplog):
+    """A parker whose page cannot be stored leaves the reply cut with no `next`, logged,
+    and the reply's `degraded` names it after the notes the answer carried. The request's
+    own notes gain nothing, which a later parker of the reply would store with its page.
+    A continuation that is no parker's is no page handle: its failure fails the fit."""
+    from server.observability import degradations
+
+    degradations.begin()
+    payload = {"results": _hits(10), "degraded": ["rerank: input_order_kept"]}
+    budget = HTTP_MEASURE.whole(payload) // 2
+    with caplog.at_level("WARNING", logger="server.transport.reply_budget"):
+        fitted = await _fit(payload, budget, ITEMS, park=_refused)
+    assert HTTP_MEASURE.whole(fitted.payload) <= budget
+    assert fitted.payload["cut"]["dropped"] > 0 and "next" not in fitted.payload["cut"]
+    assert fitted.payload["degraded"] == [
+        "rerank: input_order_kept",
+        f"memory.search: {CUT_NEXT_DROPPED} (RuntimeError)",
+    ]
+    assert "insert refused" in caplog.text
+    assert degradations.current() == []
+
+    def broken(args: Any, result: Any, kept: int) -> NextCall | None:
+        raise RuntimeError("no such cursor")
+
+    with pytest.raises(RuntimeError, match="no such cursor"):
+        await _fit(payload, budget, dataclasses.replace(ITEMS, resume=broken))
+
+
+async def test_a_parker_that_cannot_store_is_tried_once_however_far_the_cut_steps_back(caplog):
+    """The note of a failed store can outgrow the `next` the cut was measured with: each
+    step back cuts the reply with no `next` again, and never tries the store again."""
+    tries: list[int] = []
+
+    async def refused(dropped: list[Any], kept: int) -> NextCall | None:
+        tries.append(kept)
+        raise BackendUnavailableError("the page store refused the insert " + "x" * 200)
+
+    payload = {"results": _hits(60, 10)}
+    budget = HTTP_MEASURE.whole(payload) // 2
+    with caplog.at_level("WARNING", logger="server.transport.reply_budget"):
+        fitted = await _fit(payload, budget, ITEMS, park=refused)
+    served = len(fitted.payload["results"])
+    assert HTTP_MEASURE.whole(fitted.payload) <= budget
+    assert len(tries) == 1 and served < tries[0], "the cut stepped back past the failed store"
+    assert fitted.payload["cut"]["dropped"] == 60 - served and "next" not in fitted.payload["cut"]
+    assert caplog.text.count("reply cut page not stored") == 1
+
+
+async def test_a_cut_that_names_no_next_keeps_the_continuation_a_next_reads_past():
+    """A continuation of the answer's own that a cut's `next` reads past (a listing's page
+    of its next documents, which a parked page continues to) goes when the cut names a
+    `next`, and stays when it names none, so the reply still names where the answer goes
+    on."""
+    shape = ReplyShape(
+        kind="items", paths=("knowledge.results",), replaced_by_next=("knowledge.cut",)
+    )
+    own = {"reason": "limit", "next": {"op": "search.query", "arguments": {"page": "page/l@0"}}}
+    payload = {"knowledge": {"results": _hits(10), "cut": own}}
+    budget = HTTP_MEASURE.whole(payload) // 2
+
+    async def parks(dropped: list[Any], kept: int) -> NextCall | None:
+        return NextCall(op="search.query", arguments={"page": "page/c@0"})
+
+    parked = await _fit(payload, budget, shape, park=parks, op="search.query")
+    assert "cut" not in parked.payload["knowledge"]
+    assert parked.payload["cut"]["next"]["arguments"] == {"page": "page/c@0"}
+    unstored = await _fit(payload, budget, shape, park=_refused, op="search.query")
+    assert unstored.payload["knowledge"]["cut"] == own and "next" not in unstored.payload["cut"]
+    assert HTTP_MEASURE.whole(unstored.payload) <= budget
 
 
 async def test_a_page_within_its_budget_that_names_its_rest_is_no_counted_cut(monkeypatch):
@@ -835,6 +912,34 @@ async def test_a_cut_of_another_section_keeps_the_reader_block():
     assert 0 < len(fitted.payload["knowledge"]["results"]) < 10
 
 
+def _folded(n: int) -> list[dict[str, Any]]:
+    return [
+        {**hit, "alternates": [{"ref": f"copy-{hit['key']}", "why": "same_text"}]}
+        for hit in _hits(n)
+    ]
+
+
+async def test_a_cut_of_folded_hits_leaves_out_the_count_of_their_copies():
+    """`dedupe_collapsed` counts the copies of every hit an answer held: a cut that leaves
+    out a hit leaves it out, so the copies a page of the cut counts are counted once. A
+    cut of another section of `search.query` keeps the knowledge section's count."""
+    knowledge = OPERATIONS_BY_NAME["knowledge.search"].reply_shape
+    unified = OPERATIONS_BY_NAME["search.query"].reply_shape
+    assert knowledge is not None and unified is not None
+    payload = {"results": _folded(10), "dedupe_collapsed": {"same_text": 10}}
+    fitted = await _fit(payload, HTTP_MEASURE.whole(payload) // 2, knowledge)
+    assert 0 < len(fitted.payload["results"]) < 10
+    assert "dedupe_collapsed" not in fitted.payload
+    section = {"results": _folded(3), "dedupe_collapsed": {"same_text": 3}}
+    payload = {"knowledge": section, "tracker": {"results": _hits(10)}}
+    fitted = await _fit(payload, HTTP_MEASURE.whole(payload) - 1_000, unified)
+    assert fitted.payload["knowledge"] == section
+    assert 0 < len(fitted.payload["tracker"]["results"]) < 10
+    payload = {"knowledge": {**section, "results": _folded(10)}}
+    fitted = await _fit(payload, HTTP_MEASURE.whole(payload) // 2, unified)
+    assert "dedupe_collapsed" not in fitted.payload["knowledge"]
+
+
 async def test_a_cut_the_answer_carried_is_merged_with_the_fits():
     payload = {"results": _hits(20), "truncated": True, "cut": {"reason": "cap", "dropped": 5}}
     fitted = await _fit(payload, HTTP_MEASURE.whole(payload) // 2, ITEMS)
@@ -855,4 +960,4 @@ async def test_a_default_cut_never_shortens_an_envelope_field():
     assert fitted.payload["ignored_args"] == payload["ignored_args"]
     assert fitted.payload["degraded"] == payload["degraded"]
     assert 0 < len(fitted.payload["entries"]) < 6
-    assert fitted.kept == {"entries": (len(fitted.payload["entries"]), 6)}
+    assert fitted.kept == {"entries": (0, len(fitted.payload["entries"]), 6)}
