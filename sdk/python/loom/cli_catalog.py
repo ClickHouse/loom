@@ -45,8 +45,8 @@ PRINTED_PARTS: Final = ("items", "mode", "probe", "rate", "cost_30d")
 CATALOG_HELP: Final = """\
 Each source's catalogue card in the namespaces you read (knowledge.catalog): its name, kind
 and type, the mode it is read at, how current it is, the documents you may read and the
-first sentence of its description, a line when its examples found nothing or its fields
-are no longer provided, and for a namespace admin its spend over 30 days and its upstream
+first sentence of its description, a line when its examples failed or its fields are no
+longer provided, and for a namespace admin its spend over 30 days and its upstream
 budget; then the repository document sets and each namespace's largest pushed sets.
 --lint adds, for a namespace admin, the findings on each card's texts: `refuse` keeps a
 text from being saved or served, `advise` does not. --source and --kind keep the sources
@@ -152,14 +152,14 @@ def _rate_line(rate: Mapping[str, Any]) -> str:
 
 
 def _probe_line(card: Mapping[str, Any]) -> str | None:
-    """The examples that found nothing and the fields no longer provided; None when the
-    probe flags nothing."""
+    """The examples that failed and the fields no longer provided; None when the probe
+    flags nothing."""
     probe = card.get("probe") or {}
     outcomes = [e.get("outcome") for e in probe.get("examples") or []]
     missing = [str(f) for f in card.get("missing_fields") or []]
     parts = []
-    if probe.get("failing") and (found_nothing := outcomes.count("no_hit")):
-        parts.append(f"{found_nothing} of {len(outcomes)} examples found nothing")
+    if probe.get("failing") and (failed := outcomes.count("no_hit")):
+        parts.append(f"{failed} of {len(outcomes)} examples failed")
     if missing:
         parts.append(f"missing fields: {', '.join(missing)}")
     return f"  probe: {'; '.join(parts)}" if parts else None

@@ -94,6 +94,9 @@ Then it writes from each build and reads from the other, and checks:
   started again beside that entry, lists it with its upstream id, and the runbook's
   rollback check counts it (all of it skipped where N-1 carries the person sources gate
   migration; the listing noted, not judged, where N-1 runs no keep-out of upstream ids);
+- a bot quota N stores (`daily_requests: 1`, a `ratelimit.subject` override) refuses the
+  bot's second call on N, and a base build that does not read the kind serves every call
+  of the bot on its org and subject tiers (skipped where N-1 carries the bot quota);
 - while N-1 serves, N answers a bot's delegation code redemption and token exchange at
   `/oauth/token` with a 503 `temporarily_unavailable` and a 30-second retry before it
   reads the bot's key proof, and once N-1 stops answers both `unauthorized_client`, as
@@ -369,6 +372,10 @@ UID_ROLLBACK_CHECK = (
     "SELECT count() FROM loom.speaker_suppressions FINAL\n"
     "WHERE state = 'active' AND notEmpty(uid_sha256)"
 )
+# How long a process may take to read a row of loom.code_repos, and to ask the fleet
+# again after it: the default of `code_repos_refresh_seconds`, which no build of the gate
+# changes, and one read's own time.
+REGISTRY_WAIT_S = 35.0
 
 
 _PORTS: list[int] = []
@@ -809,7 +816,9 @@ class Scenario:
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
         self.person_sources_wait_for_the_fleet()
+        self.bot_quota_across()
         self.delegation_waits_for_the_fleet()
+        self.branch_inheritance_waits_for_the_fleet()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
@@ -2096,6 +2105,50 @@ class Scenario:
         login = MachineLogin(self.builds[build].url, name, key_source=("LOOM_CLIENT_KEY", key_pem))
         return login.token()
 
+    def bot_quota_across(self) -> None:
+        """A bot quota is a `ratelimit.subject` override, which a build that does not know
+        the kind never reads: past `daily_requests: 1`, N refuses the bot's call with 429
+        `bot_daily_requests`, while N-1 serves the bot's calls on the org and subject tiers
+        alone. A base build that carries the bot quota is no such replica."""
+        if (self.builds["N-1"].tree / "server" / "core" / "bot_quota.py").exists():
+            print("  skip  bot quota: N-1 carries it")
+            return
+        operator = mint(self.org, "*", role="platform_admin", subject="gate-operator", person=True)
+        ns = self.ident["namespace"]
+        name = f"gate-quota-{uuid.uuid4().hex[:8]}"
+        bot = {"name": name, "org": self.org, "namespace_roles": [f"{ns}=viewer"]}
+        self.call("N", "admin/bots.create", {**bot, "generate_key": True}, operator)
+        quota = {"org": self.org, "subject": f"sa:{name}"}
+        self.call("N", "admin/ratelimit.set", {**quota, "daily_requests": 1}, operator)
+        token = mint(self.org, ns, role="viewer", subject=f"sa:{name}")
+        read = {**self.ident, "memory_key": "gate/bot-quota"}
+
+        def reason(build: str) -> str:
+            """'' for a call `build` serves (the key is absent, so 404 serves it too), else
+            a 429's reason or the status."""
+            r = httpx.post(
+                f"{self.builds[build].url}/v1/memory.get",
+                json=read,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+            if r.status_code in (200, 404):
+                return ""
+            detail = r.json().get("detail") if r.status_code == 429 else None
+            return str((detail or {}).get("reason") or r.status_code)
+
+        try:
+            on_new = [reason("N") for _ in range(2)]
+            self.check(
+                on_new == ["", "bot_daily_requests"],
+                f"N refuses a bot's call past its daily requests {on_new}",
+            )
+            on_base = [reason("N-1") for _ in range(3)]
+            self.check(on_base == [""] * 3, f"N-1 serves the bot past N's quota {on_base}")
+        finally:
+            self.call("N", "admin/ratelimit.set", {**quota, "clear": True}, operator)
+            self.call("N", "admin/bots.disable", {"name": name}, operator)
+
     def flagged_bots_wait_for_the_fleet(self) -> None:
         """While N-1 serves, N refuses to register a read-only, grants-only or strict bot
         (422 naming the gate migration): N-1 would serve its token wider than its flag
@@ -2287,6 +2340,107 @@ class Scenario:
                 all(a[:2] == (400, "unauthorized_client") for a in answers),
                 f"N reaches delegation, off here, once N-1 stops {answers}",
             )
+        finally:
+            base.start()
+
+    def branch_inheritance_waits_for_the_fleet(self) -> None:
+        """No build serves a repository branch to its trunk's reader while N-1 serves: N-1
+        knows no branch inheritance, and N applies it only once `machines.fleet_at` says
+        every live process runs its migration, so both refuse the reader a branch stored
+        to take the trunk's readers and serve them the trunk. N-1's access change copies
+        the branch's row whole and keeps the stored value. A branch row written without
+        the column, as N-1 adds one, reads undecided and N's refresher decides it. Once
+        N-1 stops, N serves the reader the branch. A base build that carries the
+        migration is no such replica."""
+        base = self.builds["N-1"]
+        if any((base.tree / "schemas" / "migrations").glob("*_branch_inheritance.sql")):
+            print("  skip  branch inheritance: N-1 carries the migration")
+            return
+        trunk, added, older = "code-gate-main", "code-gate-26-3", "code-gate-26-1"
+
+        def entry(namespace: str, branch: str, **column: int) -> dict[str, Any]:
+            return {
+                "org": self.org,
+                "namespace": namespace,
+                "repo": "acme/gate",
+                "git_remote": "https://example.com/acme/gate.git",
+                "git_branch": branch,
+                "row_kind": "page",
+                "classification": "standard",
+                "join_policy": "open",
+                "created_by": "gate",
+                **column,
+            }
+
+        directory = [
+            {
+                "org": self.org,
+                "namespace": ns,
+                "owner_email": "gate",
+                "kind": "code",
+                "classification": "standard",
+                "join_policy": "open",
+                "visibility": "private",
+            }
+            for ns in (trunk, added, older)
+        ]
+        # The trunk; a branch added with the value set; one N-1 adds, without the column.
+        registry = [
+            entry(trunk, "main", inherits_trunk_access=2),
+            entry(added, "26.3", inherits_trunk_access=1),
+            entry(older, "26.1"),
+        ]
+        for table, rows in (("loom.namespaces", directory), ("loom.code_repos", registry)):
+            lines = "\n".join(json.dumps(row) for row in rows)
+            sql(self.ch_port, f"INSERT INTO {table} FORMAT JSONEachRow\n{lines}")
+
+        def stored(namespace: str) -> str:
+            return sql(
+                self.ch_port,
+                "SELECT inherits_trunk_access FROM loom.code_repos FINAL"
+                " WHERE org = {org:String} AND namespace = {ns:String}",
+                {"org": self.org, "ns": namespace},
+            )
+
+        reader = mint(
+            self.org, trunk, role="viewer", subject="gate-reader@example.com", person=True
+        )
+
+        def reads(build: str, namespace: str) -> int:
+            return httpx.post(
+                f"{self.builds[build].url}/v1/code.index_status",
+                json={"org": self.org, "namespace": namespace},
+                headers={"Authorization": f"Bearer {reader}"},
+                timeout=CALL_TIMEOUT_S,
+            ).status_code
+
+        time.sleep(REGISTRY_WAIT_S)  # every build reads the rows
+        answers = {b: (reads(b, trunk), reads(b, added)) for b in ("N-1", "N")}
+        self.check(
+            all(t == 200 and a == 403 for t, a in answers.values()),
+            f"each build serves the reader the trunk and refuses the branch while N-1 "
+            f"serves {answers}",
+        )
+        maintainer = mint(self.org, added, subject="gate-maintainer@example.com", person=True)
+        body = {"org": self.org, "namespace": added, "classification": "standard"}
+        try:
+            self.call("N-1", "code.repo.set_access", {**body, "join_policy": "open"}, maintainer)
+        except AssertionError as refusal:
+            first = str(refusal).partition(chr(10))[0][:200]
+            self.check(False, f"N-1 sets the branch's access ({first})")
+        self.check(stored(added) == "1", "N-1's access change keeps the stored value")
+        deadline = time.monotonic() + 2 * REGISTRY_WAIT_S
+        while stored(older) == "2" and time.monotonic() < deadline:
+            time.sleep(2)  # until N's refresher decides it
+        self.check(stored(older) == "1", f"N decides the branch N-1 added ({stored(older)})")
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S + REGISTRY_WAIT_S
+            got = reads("N", added)
+            while got == 403 and time.monotonic() < deadline:
+                time.sleep(2)  # until N-1's stop row lands and N asks the fleet again
+                got = reads("N", added)
+            self.check(got == 200, f"N serves the reader the branch once N-1 stops ({got})")
         finally:
             base.start()
 

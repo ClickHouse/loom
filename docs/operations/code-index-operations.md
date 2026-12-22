@@ -152,6 +152,8 @@ LOOM_CODE_REPOS_JSON='[
 | `forge`                              | `forgejo` for a Forgejo host: its pull requests are read from the host's API; `git` for a server whose `#N` names a pull request, read from the mirror ([self-hosted servers](../features/code-index/history-and-prs.md#self-hosted-servers)) |
 | `git_proxy_identity`                 | the user name its git presents to an operator's [git proxy](#git-through-a-forward-proxy); unset, the deployment's default                                                                                                                    |
 | `indexer`                            | who builds the index: `local` (default) or `external`, [another Loom instance](#an-entry-indexed-by-another-loom-instance)                                                                                                                    |
+| `trunk`                              | `true` makes the entry its repository's trunk, before one on `master` or `main`: its readers read the branches. With two marked, its branches have no trunk (`several_trunks`)                                                                |
+| `inherits_trunk_access`              | whether a branch entry takes its trunk's readers ([branch inheritance](../architecture/branch-inheritance.md)); unset: true, unless the entry is restricted or its join rule is stricter than the trunk's                                     |
 
 Name a `git_remote` host in ASCII, as punycode for an internationalised name: a page
 add refuses any other, so the two spell a host alike.

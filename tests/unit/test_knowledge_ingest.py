@@ -1510,10 +1510,11 @@ def test_an_upload_is_admitted_as_an_op_is(
     assert world.uploads == {} and hashlib.sha256(SQL).hexdigest() not in world.originals
 
 
-def test_an_upload_is_admitted_when_the_limiter_fails_and_the_failure_is_counted(
+def test_an_upload_the_limiter_cannot_meter_is_refused_unless_an_operator_opts_in(
     client: Any, world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.core import fail_open, ratelimit
+    from server.core import limiter_errors, ratelimit
+    from server.settings import settings
 
     class _Broken:
         def check(self, *a: Any, **k: Any) -> Any:
@@ -1522,10 +1523,21 @@ def test_an_upload_is_admitted_when_the_limiter_fails_and_the_failure_is_counted
         check_caller = check
 
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: _Broken())
-    before = fail_open.counts().get("rate_limit", 0)
+    monkeypatch.setattr(limiter_errors, "_gates", {})
+    monkeypatch.setattr(limiter_errors, "_totals", {})
+    r = _post(client, SQL)
+    assert r.status_code == 503
+    assert r.json()["detail"]["reason"] == "rate_limiter_unavailable"
+    assert world.uploads == {}
+    assert limiter_errors.totals() == {("knowledge.add", "refused"): 1}
+    monkeypatch.setattr(settings, "ratelimit_on_error", "admit")
     assert _post(client, SQL).status_code == 201
-    # The early charge and the namespace tier each fail open and are each counted.
-    assert fail_open.counts()["rate_limit"] == before + 2
+    # The early charge and the namespace tier each meet the error and are each counted,
+    # under the op whose buckets the route draws.
+    assert limiter_errors.totals() == {
+        ("knowledge.add", "refused"): 1,
+        ("knowledge.add", "admitted"): 2,
+    }
 
 
 def test_a_job_erased_while_it_runs_publishes_nothing_and_writes_no_row(

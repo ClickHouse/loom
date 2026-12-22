@@ -619,7 +619,9 @@ def test_two_clients_of_one_job_share_its_token_file(bots, monkeypatch, tmp_path
     monkeypatch.setattr(
         machine.httpx,
         "post",
-        lambda url, *, data, timeout: server.post(url.removeprefix("http://testserver"), data=data),
+        lambda url, *, data, headers, timeout: server.post(
+            url.removeprefix("http://testserver"), data=data, headers=headers
+        ),
     )
     (tmp_path / "oidc").write_text(_ci_token(bots))  # the platform wrote it once
     monkeypatch.setenv("LOOM_WORKLOAD_TOKEN_FILE", str(tmp_path / "oidc"))

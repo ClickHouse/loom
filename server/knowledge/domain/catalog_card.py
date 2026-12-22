@@ -2,8 +2,9 @@
 the prefixes Loom sets itself, the lint that refuses text that instructs agents or links
 to another origin and advises on text that does not say what a source holds, the merge of
 an update over a stored card (docs/features/knowledge.md, Source cards), and a card's
-examples: the questions its probe runs, the fields they rely on and when a probe flags the
-card (Card examples and field checks). Pure: the caller passes the origins, the operation
+examples: the questions its probe runs, the read each expects and what its answer shows,
+the fields they rely on and when a probe flags the card (Card examples and field checks,
+Example questions). Pure: the caller passes the origins, the operation
 names and the phrases in force. A card's line for the catalogue index and the `catalog://`
 address of a card (Catalogue hits)."""
 
@@ -13,12 +14,12 @@ import functools
 import hashlib
 import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Annotated, Literal, NamedTuple, Protocol, get_args
+from typing import Annotated, Any, Literal, NamedTuple, Protocol, get_args
 from urllib.parse import quote, unquote, urlsplit
 
-from pydantic import AfterValidator, Field, StringConstraints
+from pydantic import AfterValidator, Field, StringConstraints, model_validator
 from pydantic import ValidationError as ModelError
 
 from server.core.content_tag import CONTENT
@@ -418,6 +419,99 @@ ExampleField = Annotated[
     str, StringConstraints(min_length=1, max_length=FIELD_MAX), AfterValidator(_field_name)
 ]
 
+# The reads an example's expected call may make: each a plain reader's read of documents.
+ExpectedOp = Literal["search.query", "knowledge.search", "knowledge.get", "knowledge.list"]
+EXPECTED_CALL_OPS: tuple[str, ...] = get_args(ExpectedOp)
+# The arguments the probe sets itself, or that would widen a read past the card's
+# namespace and what its plain readers see.
+RESERVED_ARGUMENTS = frozenset(
+    {
+        "org",
+        "namespace",
+        "namespaces",
+        "namespace_scope",
+        "glossary_namespaces",
+        "agent",
+        "user_id",
+        "session_id",
+        "session_ids",
+        "run_id",
+        "include_scoped",
+        "include_hidden",
+    }
+)
+ARGUMENTS_MAX_KEYS = 16  # not a setting: the card wire contract
+ARGUMENTS_MAX_BYTES = 4096  # not a setting: the card wire contract, as compact JSON
+ARGUMENTS_MAX_DEPTH = 4  # not a setting: the card wire contract, lists and objects in one argument
+ARGUMENT_TEXT_MAX = 300  # not a setting: the card wire contract, one string of the arguments
+EXPECTED_HITS_MAX = 50  # not a setting: the card wire contract
+CONTAINS_MAX = 200  # not a setting: the card wire contract
+
+
+def _compact(value: Any) -> str:
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False, sort_keys=True)
+
+
+def _depth(value: Any) -> int:
+    """How many lists and objects `value` nests, a scalar none, read without recursion."""
+    deepest, pending = 0, [(value, 0)]
+    while pending:
+        item, level = pending.pop()
+        if isinstance(item, Mapping):
+            item = item.values()
+        elif not isinstance(item, list):
+            continue
+        deepest = max(deepest, level + 1)
+        pending += [(inner, level + 1) for inner in item]
+    return deepest
+
+
+class ExpectedCall(ClosedModel):
+    op: ExpectedOp = Field(description="The read an agent makes to answer the question.")
+    arguments: Annotated[dict[str, Any], CONTENT] = Field(
+        default_factory=dict,
+        max_length=ARGUMENTS_MAX_KEYS,
+        description="The op's arguments, at most 16 and 4,096 bytes as JSON, with no org, "
+        "namespace, scope or identity field; query defaults to the example's question.",
+    )
+
+    @model_validator(mode="after")
+    def _bounded(self) -> ExpectedCall:
+        if taken := sorted(RESERVED_ARGUMENTS & self.arguments.keys()):
+            raise ValueError(
+                f"arguments may not set {', '.join(taken)}: the probe reads the card's "
+                "namespace as a plain reader"
+            )
+        # Before the JSON size, whose encoder recurses once a level.
+        depth = max(map(_depth, self.arguments.values()), default=0)
+        if depth > ARGUMENTS_MAX_DEPTH:
+            raise ValueError(
+                f"an argument nests {depth} levels of lists and objects; at most "
+                f"{ARGUMENTS_MAX_DEPTH}"
+            )
+        size = len(_compact(self.arguments).encode())
+        if size > ARGUMENTS_MAX_BYTES:
+            raise ValueError(f"arguments are {size} bytes as JSON; at most {ARGUMENTS_MAX_BYTES}")
+        return self
+
+
+class ExpectedProperty(ClosedModel):
+    min_hits: int = Field(
+        default=1,
+        ge=1,
+        le=EXPECTED_HITS_MAX,
+        description="Hits the answer must hold, 1 to 50.",
+    )
+    from_source: bool = Field(
+        default=True, description="Count only hits from this source, which carry its tag."
+    )
+    contains: Annotated[str | None, CONTENT] = Field(
+        default=None,
+        min_length=1,
+        max_length=CONTAINS_MAX,
+        description="Text one counted hit must hold, compared in any case.",
+    )
+
 
 class CardExample(ClosedModel):
     query: Annotated[str, CONTENT] = Field(
@@ -437,22 +531,82 @@ class CardExample(ClosedModel):
         description="Fields the question relies on, at most 8, each a facet tag's prefix "
         "such as label or state.",
     )
+    expected_call: ExpectedCall | None = Field(
+        default=None,
+        description="The read that answers the question; null runs a search of the "
+        "source's copies for it, kept to its tags.",
+    )
+    expected_property: ExpectedProperty | None = Field(
+        default=None,
+        description="What the answer must show; null asks for one hit from the source.",
+    )
 
 
 _EXAMPLE_KEYS = frozenset(CardExample.model_fields)
+# The keys of each part of an example that is an object of its own.
+_EXAMPLE_PART_KEYS = {
+    "expected_call": frozenset(ExpectedCall.model_fields),
+    "expected_property": frozenset(ExpectedProperty.model_fields),
+}
 
 
 def examples_json(examples: Sequence[CardExample]) -> str:
-    """The stored form of a card's examples: compact JSON."""
-    dumped = [e.model_dump(mode="json") for e in examples]
+    """The stored form of a card's examples: compact JSON, each without the fields it
+    leaves null, so an example that sets no expected call or property keeps the bytes
+    an earlier build wrote."""
+    dumped = [e.model_dump(mode="json", exclude_none=True) for e in examples]
     return json.dumps(dumped, separators=(",", ":"), ensure_ascii=False)
+
+
+def _strings(value: Any, at: str) -> Iterator[tuple[str, str]]:
+    """Each string `value` holds at any depth, with where it sits: a mapping's keys and
+    values at `<at>.<key>`, a list's items at `<at>[<i>]`."""
+    if isinstance(value, str):
+        yield at, value
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            yield f"{at}.{key}", str(key)
+            yield from _strings(item, f"{at}.{key}")
+    elif isinstance(value, list):
+        for i, item in enumerate(value):
+            yield from _strings(item, f"{at}[{i}]")
+
+
+def example_texts(example: CardExample, field: str) -> list[tuple[str, str, int]]:
+    """(field, text, bound) of each text an example shows its readers: its question, each
+    string of its expected call's arguments (the op's field names aside, which the op
+    checks) and the text its property looks for. `field` is the example's, such as
+    `examples[2]`."""
+    texts = [(f"{field}.query", example.query, EXAMPLE_QUERY_MAX)]
+    if example.expected_call is not None:
+        at = f"{field}.expected_call.arguments"
+        for name, value in example.expected_call.arguments.items():
+            texts += [(f, t, ARGUMENT_TEXT_MAX) for f, t in _strings(value, f"{at}.{name}")]
+    if example.expected_property is not None and example.expected_property.contains:
+        contains = example.expected_property.contains
+        texts.append((f"{field}.expected_property.contains", contains, CONTAINS_MAX))
+    return texts
+
+
+def _known(entry: Mapping[str, Any]) -> dict[str, Any]:
+    """A stored example over the keys CardExample declares, and its expected call and
+    property each over theirs."""
+    out: dict[str, Any] = {}
+    for key, value in entry.items():
+        if key not in _EXAMPLE_KEYS:
+            continue
+        if (part := _EXAMPLE_PART_KEYS.get(key)) is not None and isinstance(value, dict):
+            value = {k: v for k, v in value.items() if k in part}
+        out[key] = value
+    return out
 
 
 def parse_examples(raw: str) -> list[CardExample]:
     """The examples a stored JSON list holds, at most EXAMPLES_MAX, each read over the keys
-    CardExample declares: a key a later build added is left out, so its example is read as
-    this build's part of it, and an entry that does not validate is skipped. [] for text
-    that is no JSON list."""
+    CardExample, ExpectedCall and ExpectedProperty declare (`_known`): a key a later build
+    added, at the top or inside the expected call or property, is left out, so its example
+    is read as this build's part of it, and an entry that does not validate is skipped. []
+    for text that is no JSON list."""
     try:
         found = json.loads(raw or "[]")
     except ValueError:
@@ -462,7 +616,7 @@ def parse_examples(raw: str) -> list[CardExample]:
         if not isinstance(entry, dict):
             continue
         try:
-            out.append(CardExample(**{k: v for k, v in entry.items() if k in _EXAMPLE_KEYS}))
+            out.append(CardExample(**_known(entry)))
         except ModelError:
             continue
     return out[:EXAMPLES_MAX]
@@ -495,18 +649,19 @@ ProbeOutcome = Literal["ok", "no_hit", "unknown"]
 
 
 def failing(outcomes: Iterable[ProbeOutcome], missing_fields: Sequence[str]) -> bool:
-    """Whether a probe flags its card: an example that found nothing, or a field missing.
-    An example the probe could not run (`unknown`) flags nothing, so an outage of a
-    provider every search needs flags no card."""
+    """Whether a probe flags its card: an example that failed (`no_hit`: its read found
+    nothing, missed its expected property or was refused), or a field missing. An example
+    the probe could not run (`unknown`) flags nothing, so an outage of a provider every
+    search needs flags no card."""
     return any(o == "no_hit" for o in outcomes) or bool(missing_fields)
 
 
 def probe_line(outcomes: Sequence[ProbeOutcome], missing_fields: Sequence[str]) -> str:
     """A failing probe in one line, naming no question and counting no copy: how many
-    examples found nothing, then the missing fields."""
+    examples failed, then the missing fields."""
     parts = []
     if no_hit := sum(o == "no_hit" for o in outcomes):
-        parts.append(f"{no_hit} of {len(outcomes)} examples found nothing")
+        parts.append(f"{no_hit} of {len(outcomes)} examples failed")
     if missing_fields:
         parts.append(f"fields missing: {', '.join(missing_fields)}")
     return "; ".join(parts)

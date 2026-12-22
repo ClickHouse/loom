@@ -2092,11 +2092,14 @@ two entries is the page shown. The panel has three tabs, for every reader, the o
   tags, document count, the four clocks (each "<Clock>: <state> · at <time> · within
   <bound>"), capability words, archive, the first 10 items (**Show all** lists the rest),
   the summary line of a source that follows more channels than it lists, waiting
-  channels, and a warning when the card's examples found nothing or its fields are no
-  longer provided. The repository document sets and the pushed sets follow. A namespace
-  admin's cards add the spend over 30 days, the upstream rate and the card's lint
-  findings, and **Edit card…** on a source's card; the tab shows only what the answer
-  carries, so a reader sees what the API answers them. With no source it names
+  channels, a warning when the card's examples failed or its fields are no longer
+  provided (to a namespace admin, each failing example's question and why, such as
+  "found fewer than 2 hits"; to anyone else, the counts), and "Hit@1 3 of 5", how many
+  examples find the card first among the catalogue hits for their question. The
+  repository document sets and the pushed sets follow. A namespace admin's cards add
+  the spend over 30 days, the upstream rate and the card's lint findings, and **Edit
+  card…** on a source's card; the tab shows only what the answer carries, so a reader
+  sees what the API answers them. With no source it names
   `knowledge.source.add`; past 20 pages of cards it says more exist and names
   `loom sources catalog`; a failed read shows the error with its request id, and a
   server without the catalogue has no Catalogue tab.
