@@ -632,19 +632,21 @@ async def test_a_tier_nothing_here_can_run_holds_back_no_watch(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("by_path", [False, True], ids=["branch-of-a-mirror", "added-by-path"])
-@pytest.mark.parametrize("sandbox", [False, True], ids=["no-sandbox", "sandbox"])
+@pytest.mark.parametrize("host", ["no-sandbox", "sandbox", "signed-in", "unlisted"])
 async def test_a_first_run_the_entry_cannot_get_here_holds_back_no_watch(
     fake: Fake,
     history: tuple[str, list[str]],
     monkeypatch: pytest.MonkeyPatch,
-    sandbox: bool,
+    host: str,
     by_path: bool,
 ) -> None:
     """Loom Lite with code_scip_full on and uploads off, an entry added through
     `code.repo.add` over a local mirror whose tree has a root CMakeLists.txt. Without the
     sandbox code_scip_full skips it, so the watch on the head the fast tier reached is
     delivered. With the sandbox it waits for C++'s first run. No worker reads an entry added
-    by path without the sandbox, the Python one, which builds nothing, included."""
+    by path without the sandbox, the Python one, which builds nothing, included, nor once
+    sign-in is on or its directory is off LOOM_CODE_LOCAL_ROOTS."""
+    from server.code.app.index import local_paths
     from server.code.app.index import sandbox as sandbox_mod
     from server.code.domain.index import repos
     from server.settings import LITE_DEFAULTS, settings
@@ -657,7 +659,10 @@ async def test_a_first_run_the_entry_cannot_get_here_holds_back_no_watch(
     monkeypatch.setattr(settings, "code_scip_apply_enabled", False)
     monkeypatch.setattr(settings, "code_scip_full_enabled", True)
     monkeypatch.setattr(settings, "code_scip_py_delta_enabled", True)
-    monkeypatch.setattr(sandbox_mod, "_available", sandbox)
+    monkeypatch.setattr(sandbox_mod, "_available", host != "no-sandbox")
+    monkeypatch.setattr(local_paths, "single_user_only", lambda: host != "signed-in")
+    roots = "" if host == "unlisted" else str(Path(fake.git_dir).parent)
+    monkeypatch.setattr(settings, "code_local_roots", roots)
     cfg = dataclasses.replace(
         repos.repo_for_namespace(ORG, NS), source="registry", git_remote=fake.git_dir
     )
@@ -670,7 +675,7 @@ async def test_a_first_run_the_entry_cannot_get_here_holds_back_no_watch(
     fake.state = {"git_head": {"value": b}}
     out = await h.handle_code_coverage_watch(_watch(b))
     assert out.commit_coverage is not None
-    if sandbox:
+    if host != "no-sandbox" and not (by_path and host in ("signed-in", "unlisted")):
         waits = ["C++", "Python"] if by_path else ["C++"]
         assert not out.ready and out.commit_coverage.waiting_on == waits
         assert (await svc.notify_once()).emitted == 0 and not fake.events

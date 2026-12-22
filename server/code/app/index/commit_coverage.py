@@ -24,6 +24,7 @@ covered or ready until the shipment has reached its end (`SHIPMENT_UNFINISHED`).
 
 from __future__ import annotations
 
+import asyncio
 import math
 import re
 from typing import Any
@@ -195,7 +196,8 @@ async def commit_coverage(
 
     waiting: list[str] = [] if fast else ["fast tier"]
     known = fast is not None
-    unfed = tier_health.unfed_producers(cfg) if tiers else frozenset()
+    # off the loop: the rule of an entry added by path looks at the disk
+    unfed = await asyncio.to_thread(tier_health.unfed_producers, cfg) if tiers else frozenset()
     for t in tiers:
         wm = str(t.get("commit") or "")
         cov = await covered(git_dir, commit, wm) if wm and not outside else None
