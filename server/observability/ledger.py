@@ -273,7 +273,8 @@ def emit_agent_event(
 
     Absent accumulator → zero cost/token attribution. `raw_args` is the
     request's argument object; only its allow-listed projection reaches the
-    row (event_args.project_args). Never the text.
+    row (event_args.project_args). Never the text, and nothing of a field the
+    op marks as carrying a credential.
     """
     from server.observability.consumer import startup_recall
 
@@ -308,7 +309,8 @@ def emit_agent_event(
             redact_args(
                 raw_args, str(identity.get("org") or ""), str(identity.get("namespace") or "")
             )
-            or {}
+            or {},
+            op.input_model if op is not None else None,
         )
         if raw_args
         else {}

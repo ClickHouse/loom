@@ -202,7 +202,7 @@ async def handle_policy_check(input: PolicyCheckInput) -> PolicyCheckOutput:
         user_id=input.user_id,
         session_id=input.session_id,
         operation=input.operation,
-        args=project_args(input.args),
+        args=project_args(input.args, op.input_model if op is not None else None),
         now=input.at,
         actor=str(getattr(auth, "subject", "") or "") if auth is not None else "",
         exposed_as=(input.agent or "-", input.user_id or "-", input.session_id or "-"),

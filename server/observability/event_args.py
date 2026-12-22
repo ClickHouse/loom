@@ -23,7 +23,9 @@ keeps. Three classes, by field NAME, independent of operation:
 
 Every event also carries `_sha256`: a digest of the whole argument object
 with the identity fields removed, so an exact repeat of a call is one
-equality on the map.
+equality on the map. The fields the op marks as carrying a credential are
+left out first (`server.core.credential_fields`): neither the digest nor an
+entry says anything of a password, a token or a secret.
 
 Pure: no I/O, never raises on odd input (a projection failure must not drop
 the event). Bounded: at most `_MAX_ENTRIES` keys, each value bounded.
@@ -39,6 +41,7 @@ from types import MappingProxyType
 from typing import Any
 
 from server.auth.directory import DirectoryNotWired, directory
+from server.core.credential_fields import without_credentials
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.operations.toolsets import ASSISTANT_FOUND_FIELD
 from server.settings.catalog import DOC_SETS_CEILING
@@ -681,17 +684,20 @@ def redact_args(raw_args: dict[str, Any] | None, org: str, namespace: str) -> di
     return out
 
 
-def project_args(raw: Any) -> dict[str, str]:
+def project_args(raw: Any, model: type | None = None) -> dict[str, str]:
     """Return the bounded `args` map for one request's arguments.
 
     Accepts anything (a dict body, a pydantic model already dumped, or
-    garbage) and always returns a plain `dict[str, str]`.
+    garbage) and always returns a plain `dict[str, str]`. `model` is the input
+    model of the op called: the fields it marks as carrying a credential are
+    left out, at any depth, before anything is digested or rendered.
     """
     if not isinstance(raw, dict) or not raw:
         return {}
     out: dict[str, str] = {}
     try:
-        stripped = {k: v for k, v in raw.items() if k not in IDENTITY_KEYS}
+        sent = without_credentials(model, raw)
+        stripped = {k: v for k, v in sent.items() if k not in IDENTITY_KEYS}
         if stripped:
             out["_sha256"] = _digest(_canonical(stripped))
         for key in sorted(stripped):
