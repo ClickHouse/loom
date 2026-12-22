@@ -6686,7 +6686,7 @@ in ClickHouse as before.
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
      lists' copies (rule 460), `heads_copied:record_schemas`, the record schemas' copy (rule
-     487), `heads_copied:legal_holds`, the legal holds' copy into their record (rule 611),
+     487), `heads_copied:legal_holds`, the legal holds' copy into their record (rule 612),
      `heads_copied:records` and `heads_copied:record_fields`, the record heads' and
      their field rows' copies (rule 553), `table_copied:instances`, which copies every
      process's heartbeat row, stopped and old ones too, before the first beat and keeps the
@@ -13394,7 +13394,21 @@ in ClickHouse as before.
      `tests/unit/test_parked_refs.py` checks that N serves the alternates the caller
      still reads, and the mixed-version gate does not check this rule.
 
-609. **A user erasure rewrites the user's name on other writers' documents in a step of
+609. **What an answer searched** (no migration; wire change). N's `assistant.ask`, its
+     whole chat response and its stream's `loom.citations` event carry `searched` and
+     `coverage`. N-1 sends neither, and N's Python and TypeScript SDKs read them as
+     empty and null. N's Python, TypeScript, Rust and Go SDK readers skip a `loom.*`
+     event they do not know, so an event a later server adds changes nothing in the
+     answer they read. The document search's filters, which the model may send, are
+     offered by the replica that runs the answer: an N-1 replica offers fewer and
+     reports nothing of them. The answer's ledger facts `out_searched_count`,
+     `out_coverage_complete` and `out_coverage_legs` are keys of the row's existing map,
+     with no DDL, and a row an N-1 replica writes lacks them. Nothing is stored for an
+     answer, so erasure is unchanged. `tests/unit/test_assistant_contract.py` and
+     `tests/unit/test_sdk_assistant_client.py` check that an answer from an older server
+     reads as empty and null, and the mixed-version gate does not check this rule.
+
+610. **A user erasure rewrites the user's name on other writers' documents in a step of
      its own** (`document_people.scrub` in `steps_completed` and among the steps
      `erasure.request` answers; no migration, no stored form): N's user erasure runs the
      step after the external backends and every delete but the removal from a
@@ -13424,7 +13438,7 @@ in ClickHouse as before.
      and `tests/unit/test_restore_reconcile.py` check N's side; the mixed-version gate
      does not check this rule.
 
-610. **A replay after a Postgres restore rewrites an erased user's name on the restored
+611. **A replay after a Postgres restore rewrites an erased user's name on the restored
      heads and owed rows of other writers' documents**
      (`loom reconcile --restored postgres` and
      `loom erasure-re-verify --completed-since`; no migration, no stored form, no step
@@ -13452,7 +13466,7 @@ in ClickHouse as before.
      `tests/integration/test_document_drafts.py` check N's side; the mixed-version gate
      does not check this rule.
 
-611. **The record of the legal holds** (Postgres `loom.legal_holds`, migration
+612. **The record of the legal holds** (Postgres `loom.legal_holds`, migration
      `143_legal_holds.sql`; the one-time step `heads_copied:legal_holds`; no ClickHouse
      migration, no wire field): under the Postgres authority every hold write of N
      inserts its ClickHouse row and then records it in Postgres, the higher version kept,
@@ -13475,7 +13489,7 @@ in ClickHouse as before.
      `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
      does not check this rule.
 
-612. **A namespace erasure beside a legal hold deletes the Postgres rows of the originals
+613. **A namespace erasure beside a legal hold deletes the Postgres rows of the originals
      it erased** (`pg_document_catalog.delete` under the Postgres authority; no migration,
      no stored form, no step name): in a held namespace of a namespace erasure's scope
      N's step deletes the catalog row of each original whose bytes are gone and that no
@@ -13492,7 +13506,7 @@ in ClickHouse as before.
      `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
      does not check this rule.
 
-613. **The time of a knowledge head's first commit** (`first_committed_at` on
+614. **The time of a knowledge head's first commit** (`first_committed_at` on
      `loom.knowledge_heads`, Postgres migration `144_knowledge_head_first_commit.sql`):
      no build writes the column. Each insert of a head names its columns, so a head
      either build inserts takes the column's default, the time of that insert, and no

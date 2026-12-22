@@ -344,6 +344,13 @@ A successful `search.query` or `knowledge.search` row whose served document hits
 copies carries `out_dedupe_collapsed`, how many their `alternates` hold, summed over the
 reasons; the request's `exclude` is stored as its count, never the refs.
 
+An `assistant.ask` row, the op's and the assistant chat route's alike, carries both keys
+for the union of the coverage blocks the answer's searches returned, and
+`out_searched_count`, how many distinct sets of filters its document searches used
+([what an answer searched](../../architecture/assistant.md#what-an-answer-searched)).
+A failed answer's row carries them for the searches it made before it failed. A
+mirrored answer's row is marked and holds none of them.
+
 Code spans record exclusive stage milliseconds in `out_stage_ms` when the request
 has no response stage partition. The ledger includes spans after the retrieval
 handler's trace snapshot, including inline lesson reads. Concurrent spans can
