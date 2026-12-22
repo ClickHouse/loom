@@ -391,12 +391,13 @@ def reduce_whole_text(field: str) -> str:
 
 # ---- ad hoc SQL: why a statement was refused, and the sentence that says so
 
-# The rule an ad hoc statement broke: one the statement's text shows (the first six and
+# The rule an ad hoc statement broke: one the statement's text shows (the first seven and
 # `syntax`, and a table function, by-name lookup, connection detail or subquery the text
 # holds), or one the target's plan of it shows.
 GuardRule = Literal[
     "multiple_statements",
     "leading_keyword",
+    "pg_leading_keyword",
     "show_target",
     "settings_clause",
     "format_clause",
@@ -422,6 +423,10 @@ GUARD_SENTENCES: Final[Mapping[GuardRule, str]] = {
     "leading_keyword": (
         "Ad hoc SQL runs SELECT, WITH … SELECT, DESCRIBE, SHOW TABLES, SHOW DATABASES, SHOW "
         "COLUMNS, SHOW CREATE and EXPLAIN ESTIMATE only. This statement starts with {subject}."
+    ),
+    "pg_leading_keyword": (
+        "Ad hoc SQL on a Postgres source runs SELECT, WITH, VALUES and TABLE only. This "
+        "statement starts with {subject}."
     ),
     "show_target": (
         "DESCRIBE, SHOW COLUMNS and SHOW CREATE TABLE take one allowed table name here."

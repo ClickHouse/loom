@@ -27737,12 +27737,12 @@ class LiveReceipt(TypedDict, total=False):
 
 
 class LiveSourceAddInput(TypedDict, total=False):
-    "Register a ClickHouse database for live reads, or re-add one to change it. Loom runs"
+    "Register a ClickHouse or Postgres database for live reads, or re-add one to change"
 
     org: Required[str]
     namespace: Required[str]
     name: Required[str]
-    engine: NotRequired[Literal["clickhouse"]]
+    engine: NotRequired[Literal["clickhouse", "postgres"]]
     credential_mode: NotRequired[Literal["service", "connected", "obo", "none"]]
     host: NotRequired[Optional[str]]
     port: NotRequired[Optional[int]]
@@ -27775,12 +27775,12 @@ class LiveLimits(TypedDict, total=False):
 
 
 class LiveSourceAddBody(TypedDict, total=False):
-    "Register a ClickHouse database for live reads, or re-add one to change it. Loom runs"
+    "Register a ClickHouse or Postgres database for live reads, or re-add one to change"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     name: Required[str]
-    engine: NotRequired[Literal["clickhouse"]]
+    engine: NotRequired[Literal["clickhouse", "postgres"]]
     credential_mode: NotRequired[Literal["service", "connected", "obo", "none"]]
     host: NotRequired[Optional[str]]
     port: NotRequired[Optional[int]]

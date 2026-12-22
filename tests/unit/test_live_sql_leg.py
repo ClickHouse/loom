@@ -133,7 +133,11 @@ def rows(monkeypatch: pytest.MonkeyPatch, engine: SqlEngine) -> dict[tuple[str, 
     monkeypatch.setattr(
         query.engines,
         "adapter",
-        lambda e: SimpleNamespace(runner=None, sql_runner=engine) if e == "clickhouse" else None,
+        lambda e: (
+            SimpleNamespace(runner=None, sql_runner=engine, dialect="clickhouse")
+            if e == "clickhouse"
+            else None
+        ),
     )
     return held
 

@@ -309,7 +309,9 @@ def _kept_golden(head: SourceRow, results: list[CheckResult], *, moved: bool) ->
     golden check never ran on another target."""
     if moved:
         return results
-    golden = [r for r in checks.results_of(head.check_items) if r.code == "golden"]
+    golden = [
+        r for r in checks.results_of(head.check_items, engine=head.engine) if r.code == "golden"
+    ]
     return checks.merge(golden, results)
 
 
@@ -649,7 +651,11 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
             metrics.record_live_check_failure(reason="timeout")
             raise ValidationError(_timeout_text(current), reason="check_timeout")
         results, version, objects_json = ran
-        golden = [r for r in checks.results_of(current.check_items) if r.code == "golden"]
+        golden = [
+            r
+            for r in checks.results_of(current.check_items, engine=current.engine)
+            if r.code == "golden"
+        ]
         results = checks.merge(golden, results)
         ok = all(r.ok for r in results)
         row = await registrations.write_next(
@@ -1181,7 +1187,9 @@ def _diff_output(
 def _golden_stands(row: SourceRow) -> bool:
     """Whether the golden check passed on the registration's target as it is: a move to
     another target drops it."""
-    return any(r.code == "golden" and r.ok for r in checks.results_of(row.check_items))
+    return any(
+        r.code == "golden" and r.ok for r in checks.results_of(row.check_items, engine=row.engine)
+    )
 
 
 async def handle_set_spec(input: LiveSourceSetSpecInput) -> LiveSourceSetSpecOutput:
@@ -1281,7 +1289,7 @@ async def handle_approve(input: LiveSourceApproveInput) -> LiveSourceRow:
         if cur.active_spec and cur.active_spec != input.digest:
             prior = await spec_store.rows(org, ns, name, cur.active_spec)
             rows += spec_store.retired_rows(prior, actor=actor, now=now)
-        results = checks.merge(checks.results_of(cur.check_items), [result])
+        results = checks.merge(checks.results_of(cur.check_items, engine=cur.engine), [result])
         # The golden check proves the operations, not the rest of the checklist: when
         # the checks last ran and last passed stay as they were.
         row = await registrations.write_next(
@@ -1291,7 +1299,9 @@ async def handle_approve(input: LiveSourceApproveInput) -> LiveSourceRow:
             active_spec=input.digest,
             pending_spec="",
             generation=cur.generation + 1,
-            check_items=json.dumps(checks.merge_items(cur.check_items, [result], login=cur.login)),
+            check_items=json.dumps(
+                checks.merge_items(cur.check_items, [result], login=cur.login, engine=cur.engine)
+            ),
             check_state=checks.registration_state(results, spec_ready=True),
         )
     approved = SourceRow.of(row)

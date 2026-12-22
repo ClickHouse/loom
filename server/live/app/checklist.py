@@ -150,7 +150,7 @@ async def _vetted(org: str, hosts: Sequence[str]) -> tuple[str, list[str]]:
     return next((r for r, _ in vetted if r), ""), [address for _, address in vetted]
 
 
-async def _reach(c: Candidate) -> tuple[list[CheckResult], str]:
+async def reach(c: Candidate) -> tuple[list[CheckResult], str]:
     """Items 1 and 2: (results, the vetted address the login goes to, "" when one failed)."""
     refusal, addresses = await _vetted(c.org, (c.host, *c.replica_hosts))
     if refusal:
@@ -169,7 +169,7 @@ async def run_full(
     connection: a target lost after the login fails the items it no longer answers, each
     in its fixed words. `principal`: the principal set the run is for, whose tag the
     target counts its statements under."""
-    results, address = await _reach(c)
+    results, address = await reach(c)
     if not address:
         return results, "", "[]"
     async with AsyncExitStack() as stack:

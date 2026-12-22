@@ -106,29 +106,36 @@ class LiveLimits(ClosedModel):
 
 
 class LiveSourceAddInput(PerItemInput):
-    """Register a ClickHouse database for live reads, or re-add one to change it. Loom runs
-    the checklist (the host, TLS, the login and the user's read-only checks) before it
-    stores anything, and seals the credential. On a re-add, every field left out keeps its
-    stored value."""
+    """Register a ClickHouse or Postgres database for live reads, or re-add one to change
+    it. Loom runs the checklist (the host, TLS, the login and the user's or role's
+    read-only checks) before it stores anything, and seals the credential. On a re-add,
+    every field left out keeps its stored value."""
 
     org: str
     namespace: str
     name: str = Field(pattern=NAME_PATTERN, description="The source's name in the namespace.")
-    engine: Literal["clickhouse"] = Field(default="clickhouse", description="The database engine.")
+    engine: Literal["clickhouse", "postgres"] = Field(
+        default="clickhouse", description="The database engine; default clickhouse."
+    )
     credential_mode: CredentialMode = Field(
         default="service", description="Whose credential the source reads with; default service."
     )
     host: _Host | None = Field(default=None, description="The database's host name or IP literal.")
-    # None after a re-add's merge takes the engine's default port (ClickHouse 8443).
+    # None after a re-add's merge takes the engine's default port.
     port: int | None = Field(
-        default=None, ge=1, le=65535, description="The HTTP interface port; default 8443."
+        default=None,
+        ge=1,
+        le=65535,
+        description="The port: ClickHouse's HTTP interface, default 8443, or Postgres's, "
+        "default 5432.",
     )
     secure: bool = Field(default=True, description="Whether the connection uses TLS; default true.")
     database: str | None = Field(
         default=None,
         min_length=1,
         max_length=128,
-        description="The default database; default `default`.",
+        description="The database: ClickHouse's default one, default `default`; required "
+        "for Postgres.",
     )
     login: str | None = Field(
         default=None, min_length=1, max_length=128, description="The database user Loom logs in as."
@@ -141,7 +148,8 @@ class LiveSourceAddInput(PerItemInput):
     objects: list[_Object] = Field(
         default_factory=list,
         max_length=OBJECTS_MAX,
-        description="The `<db>.<table>` tables and views the source may read.",
+        description="The `<db>.<table>` (ClickHouse) or `<schema>.<table>` (Postgres) tables "
+        "and views the source may read.",
     )
     replica_hosts: list[_Host] = Field(
         default_factory=list,

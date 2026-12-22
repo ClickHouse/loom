@@ -714,6 +714,42 @@ never ran there, and the registration reads `pending` until its spec is approved
 new target. `live.source.add`, `.rotate` and `.remove` are kept off MCP: the first two
 carry a credential, and a person removes a source.
 
+### Postgres
+
+`server/live/app/engines/postgres.py` registers the Postgres engine
+([guide](../guides/live-postgres-registration.md)): a service login, port 5432 by
+default, `database`, `login` and `objects` required, and ClickHouse's own fields
+(`cluster_reads`, `required_filters`, `value_columns`, `attested_objects`,
+`replica_hosts`) refused. Its adapter names its SQL dialect, which the guard, the spec
+parser and the ad hoc path lex with (`sqltext.lex(text, dialect)`).
+
+- **Checklist.** Items 1 to 3 are the host, TLS and login items above; TLS verifies the
+  certificate against the registered host on a connection to the pinned address. Items 4
+  to 13 read the catalog on the login's connection in one read-only transaction, each
+  statement under its own savepoint and `SET LOCAL statement_timeout = '10s'`, and
+  `server/live/domain/pgcheck.py` judges them: read-only by default, no attribute that
+  bypasses privileges, no listed predefined role, no write privilege on a table or
+  sequence, no `SELECT` outside the objects, no `CREATE` on a schema or the database, no
+  foreign server or `dblink` function it may use, a statement timeout of the role's own
+  at most `max_execution_s`, a connection limit of 1 to 32, and each object readable. A failing item names up to 10
+  of what it found and the statements that fix them, every name quoted. A catalog read
+  that fails fails its item as unread.
+- **Calls.** A pool per (org, source id, generation, pinned address) and process, at
+  most 64, up to `limits.max_in_flight` connections each, opened as calls need them and
+  closed after 60 s idle. A call draws on the upstream budget before it takes a
+  connection, then runs `BEGIN READ ONLY`, prepares its one statement through the
+  extended protocol, which refuses a second command, checks an operation's header
+  against its declared columns, reads 256 rows at a time and rolls back. The released
+  connection runs `DISCARD ALL`, or is terminated when that fails. Every connection
+  starts with `standard_conforming_strings` on, so the server reads a string as the
+  guard did. A leg cut at its deadline answers at once, while the driver cancels the
+  statement behind it (`cancel_confirmed` null). The role's connection limit reads
+  `skipped: budget` and counts no breaker failure; a failure is classed by its SQLSTATE
+  alone, and no server message is logged or answered.
+- **Golden check.** Each operation, bound to its golden parameters, is prepared in one
+  read-only transaction on one connection; the attributes the server describes must
+  equal the declared columns, one row is fetched, and the transaction rolls back.
+
 ### Specs and approval
 
 A registration's named operations are its spec (`server/live/domain/spec.py`).
@@ -1008,6 +1044,10 @@ runs this build. A `live.source.list` whose `fields` names a column an earlier b
 not serve, such as a namespace admin's `breaker`, `rate` or `pending`, is refused there
 with 422 naming it in `unknown_fields`; the dashboard's Health → Sources then reads the
 list again with every column, which that build answers without the column.
+A Postgres registration adds no column: an earlier build refuses `engine: postgres` at
+add with 422, its check pass leaves the row alone, and a call to the source reads
+`unavailable: registration_refused`, as for any engine a build does not serve, so add a
+Postgres source once every replica runs this build.
 
 A live source's cards add no table: the schema cards are knowledge documents and the
 catalogue lines are rows of the catalogue index. An earlier build has no live provider,

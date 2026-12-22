@@ -111,6 +111,25 @@ def _normalised(raw: Sequence[Any]) -> tuple[JsonValue, ...]:
     return tuple(normalise(v) for v in raw)
 
 
+def distinct_names(header: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    """An ad hoc statement's header with a repeated name told apart by a `_<n>` suffix no
+    other column has (`SELECT n, n` answers `n` and `n_2`): a row is keyed by name."""
+    taken = {name for name, _ in header}
+    if len(taken) == len(header):
+        return list(header)
+    seen: set[str] = set()
+    last: dict[str, int] = {}
+    out: list[tuple[str, str]] = []
+    for name, type_name in header:
+        unique = name
+        while unique in seen or (unique != name and unique in taken):
+            last[name] = last.get(name, 1) + 1
+            unique = f"{name}_{last[name]}"
+        seen.add(unique)
+        out.append((unique, type_name))
+    return out
+
+
 class TableBuilder:
     """A leg's result, built row by row as it is read.
 

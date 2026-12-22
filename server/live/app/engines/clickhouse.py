@@ -581,31 +581,17 @@ def decode_row(types: Sequence[str]) -> Callable[[Sequence[Any]], tuple[JsonValu
 # ---- failures
 
 
-def _declared(row: SourceRow, op: Operation | None) -> frozenset[str]:
-    """The names an error may be reported by: the operation's columns and parameters,
-    and the allowed objects and their columns."""
-    names: set[str] = set()
-    if op is not None:
-        names.update(name for name, _ in op.columns)
-        names.update(p.name for p in op.params)
-    for obj in schema_text.objects_from_json(row.objects_json):
-        names.update((obj.object, obj.object.rpartition(".")[2]))
-        names.update(c.name for c in obj.columns)
-    names.discard("")
-    return frozenset(names)
-
-
 def error_class(
     exc: BaseException, row: SourceRow, op: Operation | None
 ) -> tuple[outcomes.UpstreamClass, str | None]:
     """The class of a statement's failure, and the first quoted name in its text that
-    the source declares (`_declared`), else None. A setting the client judged
+    the source declares (`schema_text.declared_names`), else None. A setting the client judged
     unchangeable is `access_denied`. The text is read for that match only."""
     if isinstance(exc, ProgrammingError):
         cls: outcomes.UpstreamClass = "access_denied"
     else:
         cls = outcomes.upstream_class(error_code(exc))
-    names = _declared(row, op)
+    names = schema_text.declared_names(row.objects_json, op)
     for found in _QUOTED.finditer(str(exc)):
         if (token := found.group(1) or found.group(2)) in names:
             return cls, token
@@ -781,25 +767,6 @@ async def _cancel_detached(row: SourceRow, ctx: LegContext, qid: str, op: str) -
 # ---- the runners
 
 
-def _distinct_names(header: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
-    """An ad hoc statement's header with a repeated name told apart by a `_<n>` suffix no
-    other column has (`SELECT n, n` answers `n` and `n_2`): a row is keyed by name."""
-    taken = {name for name, _ in header}
-    if len(taken) == len(header):
-        return list(header)
-    seen: set[str] = set()
-    last: dict[str, int] = {}
-    out: list[tuple[str, str]] = []
-    for name, type_name in header:
-        unique = name
-        while unique in seen or (unique != name and unique in taken):
-            last[name] = last.get(name, 1) + 1
-            unique = f"{name}_{last[name]}"
-        seen.add(unique)
-        out.append((unique, type_name))
-    return out
-
-
 async def _read(
     row: SourceRow,
     ctx: LegContext,
@@ -812,7 +779,7 @@ async def _read(
     call's row bound and `live_result_max_bytes`, and within what the process may hold of
     results. An operation's statement must answer its declared columns
     (`columns_mismatch` else); an ad hoc one answers its own, each name distinct
-    (`_distinct_names`)."""
+    (`jsonrows.distinct_names`)."""
     async with (
         client_for(row, row.host) as client,
         stream_rows(
@@ -831,7 +798,7 @@ async def _read(
                 detail={"class": "columns_mismatch", "identifier": ""},
             )
         builder = jsonrows.TableBuilder(
-            op.columns if op is not None else _distinct_names(stream.header),
+            op.columns if op is not None else jsonrows.distinct_names(stream.header),
             fields=leg.fields,
             max_bytes=settings.live_result_max_bytes,
             max_rows=leg.max_rows,

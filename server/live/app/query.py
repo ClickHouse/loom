@@ -487,10 +487,11 @@ async def _resolve_sql(org: str, call: LiveCallIn, call_id: str, reach: LiveReac
         return _registration_refused(call_id, address, source, **adhoc)
     adapter = engines.adapter(reg.engine)
     if adapter is None or adapter.sql_runner is None or not source_handlers.ad_hoc_allowed(row):
-        named = await asyncio.to_thread(_named, sql, row.database)
+        dialect = adapter.dialect if adapter is not None else "clickhouse"
+        named = await asyncio.to_thread(_named, sql, row.database, dialect)
         rewrite = await suggestion_rewrite(row, named, reach, None)
         return _refused(call_id, address, source, "sql_disabled", rewrite, **adhoc)
-    checked = await asyncio.to_thread(_checked, sql, row)
+    checked = await asyncio.to_thread(_checked, sql, row, adapter.dialect)
     if not isinstance(checked, sqltext.Lexed):
         refusal, named = checked
         _log_refusal(refusal, reg)
@@ -515,16 +516,19 @@ async def _resolve_sql(org: str, call: LiveCallIn, call_id: str, reach: LiveReac
 # statement near its bound takes tens of milliseconds.
 
 
-def _named(sql: str, default_db: str) -> suggest.Asked:
+def _named(sql: str, default_db: str, dialect: sqltext.Dialect) -> suggest.Asked:
     """What `sql` names, for a refusal's suggestions."""
-    return suggest.asked(sql, sqltext.lex_or_empty(sql), default_db)
+    return suggest.asked(sql, sqltext.lex_or_empty(sql, dialect), default_db)
 
 
-def _checked(sql: str, row: SourceRow) -> sqltext.Lexed | tuple[GuardRefusal, suggest.Asked]:
-    """`sql` as the guard's text rules pass it, else the rule it breaks, a DESCRIBE or SHOW
-    of a table the source does not allow included, and what it names."""
-    tokens = sqltext.lex(sql)
-    lexed = sqltext.check(sql, tokens)
+def _checked(
+    sql: str, row: SourceRow, dialect: sqltext.Dialect
+) -> sqltext.Lexed | tuple[GuardRefusal, suggest.Asked]:
+    """`sql` as the guard's text rules pass it in the engine's `dialect`, else the rule it
+    breaks, a DESCRIBE or SHOW of a table the source does not allow included, and what it
+    names."""
+    tokens = sqltext.lex(sql, dialect)
+    lexed = sqltext.check(sql, tokens, dialect)
     if isinstance(lexed, GuardRefusal):
         refusal = lexed
     elif lexed.target is None or sqltext.qualify(lexed.target, row.database) in row.objects:
