@@ -614,7 +614,8 @@ class ModeMove(BaseModel):
     # The figures the advice read, by name, such as live_calls_per_day or sync_cost_usd;
     # null for anyone but a namespace or platform admin.
     signals: dict[str, float] | None = None
-    # Whether the caller may set the data set's mode: a namespace or platform admin.
+    # Whether the caller holds the namespace's admin grant, the check knowledge.source.update
+    # makes.
     applicable: bool = False
 
 

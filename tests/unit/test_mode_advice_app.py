@@ -1,7 +1,8 @@
 """The daily advice leg over fake stores: one generation of one row per source, a marker
-row when no move holds, a failed signal read leaving the moves that need it out, the
-namespace's lease and the pass's deadline, the statement deadline over the reads, the
-governance pass running the leg last, and `clear` after an admin's mode change."""
+row when no move holds, a failed signal read writing nothing, the namespace's lease and
+the pass's deadline, the statement deadline over the reads, nothing written before the
+replicas run the stats table's migration, the governance pass running the leg last, and
+`clear` after an admin's mode change."""
 
 from __future__ import annotations
 
@@ -18,7 +19,8 @@ from typing import Any
 import pytest
 
 from server.core import ch, leases
-from server.knowledge.app import catalog_admin, contract_view, mode_advice
+from server.core.errors import BackendUnavailableError
+from server.knowledge.app import catalog_admin, catalog_stats, contract_view, mode_advice
 from server.knowledge.domain import modes
 from server.knowledge.domain.contract_choice import DEFAULT_DATA_SET, CardContract
 from server.knowledge.domain.mode_advice import Advice, Move, advice_json, parse_advice
@@ -112,6 +114,7 @@ class _World:
     newest: dict[tuple[str, str], tuple[datetime, str]] = field(default_factory=dict)
     fail: set[str] = field(default_factory=set)
     busy: bool = False
+    fleet: bool = True  # every live replica runs the stats table's migration
     written: list[list[dict[str, Any]]] = field(default_factory=list)
     asked: dict[str, Any] = field(default_factory=dict)
     seen: list[tuple[str, float | None, str]] = field(default_factory=list)
@@ -176,6 +179,9 @@ class _World:
         async def work_refused() -> list[str]:
             return []
 
+        async def require_stats_fleet() -> bool:
+            return self.fleet
+
         monkeypatch.setattr(store, "advised_at", advised_at)
         monkeypatch.setattr(store, "newest_of", newest_of)
         monkeypatch.setattr(store, "read_shown_cards", read_shown_cards)
@@ -187,6 +193,7 @@ class _World:
         monkeypatch.setattr(mode_advice.leases, "cluster_lease", cluster_lease)
         monkeypatch.setattr(mode_advice.contract_view, "standing", standing)
         monkeypatch.setattr(mode_advice.org_registry, "work_refused", work_refused)
+        monkeypatch.setattr(catalog_stats, "require_stats_fleet", require_stats_fleet)
         monkeypatch.setattr(mode_advice, "utc_now", lambda: NOW)
         monkeypatch.setattr(
             mode_advice.metrics, "record_mode_advice", lambda e, n=1: self.events.append((e, n))
@@ -238,16 +245,20 @@ def test_a_busy_slow_live_source_is_advised_and_a_quiet_one_gets_a_marker(
     assert world_.asked["lags"] == {busy.source_id: 3600, quiet.source_id: 3600}
 
 
-def test_a_failed_receipts_read_leaves_the_demote_signals_unread(world_: _World) -> None:
+def test_a_failed_signal_read_writes_nothing_and_the_namespace_stays_due(
+    world_: _World,
+) -> None:
     src = _src("archive")
     world_.standings = {"archive": _standing(None)}  # read at index
     world_.details = {"archive": COVERED}
     world_.costs = {src.source_id: (4.0, 2.0)}
-    world_.fail = {"reads"}
-    assert _advise([src]) == 0
-    assert world_.bodies()["archive"] == Advice(30)
-    # The same figures with the receipts read: the copies go.
-    world_.fail, world_.written = set(), []
+    world_.fail = {"reads", "live_legs"}
+    with pytest.raises(BackendUnavailableError, match="the signal reads failed: reads, live_legs"):
+        _advise([src])
+    # No generation, no dismissal: the stored moves stand until a pass reads every figure.
+    assert world_.written == [] and world_.events == []
+    # The same figures with every read answered: the copies go.
+    world_.fail = set()
     assert _advise([src]) == 1
     advice = world_.bodies()["archive"]
     assert advice is not None and [m.rule for m in advice.moves] == ["demote_live"]
@@ -294,6 +305,37 @@ def test_a_namespace_advised_since_the_pass_looked_is_not_advised_again(
 def _pass(world: _World, srcs: list[KnowledgeSource], stop_at: float) -> mode_advice.Tally:
     world.standings = {s.name: _standing(Rung("live")) for s in srcs}
     return asyncio.run(mode_advice.run_pass(_Reads(srcs), stop_at=stop_at))  # type: ignore[arg-type]
+
+
+def test_a_failed_signal_read_is_noted_and_the_next_namespace_is_advised(
+    world_: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        mode_advice.pass_context, "note_failure", lambda e, what: noted.append((what, str(e)))
+    )
+    failing, fine = _src("a", namespace="a-first"), _src("b", namespace="b-second")
+    note = world_.note
+
+    def first_legs_fail(name: str) -> None:
+        note(name)
+        if name == "live_legs" and [n for n, _, _ in world_.seen].count(name) == 1:
+            raise RuntimeError("the first namespace's live leg read failed")
+
+    monkeypatch.setattr(world_, "note", first_legs_fail)
+    tally = _pass(world_, [failing, fine], stop_at=time.monotonic() + 60)
+    assert noted == [("mode advice", "the signal reads failed: live_legs")]
+    assert [rows[0]["namespace"] for rows in world_.written] == ["b-second"]
+    assert tally.namespaces == 1
+
+
+def test_nothing_is_read_or_written_before_the_replicas_run_the_stats_migration(
+    world_: _World,
+) -> None:
+    world_.fleet = False
+    tally = _pass(world_, [_src("issues")], stop_at=time.monotonic() + 60)
+    assert tally.counts() == {"advice_namespaces": 0, "advice_moves": 0}
+    assert world_.written == [] and world_.seen == []
 
 
 def test_a_held_lease_skips_the_namespace(world_: _World) -> None:
@@ -354,7 +396,8 @@ def test_the_governance_pass_runs_the_advice_leg_last_with_its_own_stop(
     monkeypatch.setattr(mode_advice, "run_pass", leg("advice", mode_advice.Tally(1, 2)))
     counts = asyncio.run(source_governance.run_pass())
     assert [name for name, _ in order] == ["sources", "release", "catalog", "optout", "advice"]
-    assert order[-1] == ("advice", 1000.0 + 600 - 180)
+    # Three statement deadlines in turn and a margin before the pass's end.
+    assert order[-1] == ("advice", 1000.0 + 600 - 240)
     assert counts["advice_namespaces"] == 1 and counts["advice_moves"] == 2
 
 
@@ -390,7 +433,10 @@ def test_clear_keeps_the_other_data_sets_moves_and_counts_applied_or_dismissed(
     src = _src("tracker")
     a, b, c = _move("a", Rung("index")), _move("b", Rung("index")), _move("c", Rung("index"))
     world_.newest = {(src.source_id, "advice"): _stored(a, b, c)}
-    asyncio.run(mode_advice.clear(src, {"a": Rung("index"), "b": None}))
+    with ch.query_tag("knowledge.source.update req-1"):
+        asyncio.run(mode_advice.clear(src, {"a": Rung("index"), "b": None}))
+    # A step of the request's statements: the op and the request id stay first.
+    assert [tag for _, _, tag in world_.seen] == ["knowledge.source.update req-1 mode_advice"]
     (rows,) = world_.written
     (row,) = rows
     assert parse_advice(row["body"]) == Advice(30, (c,))

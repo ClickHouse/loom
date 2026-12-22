@@ -2,8 +2,8 @@
 process on a server that requires a token: a source read live whose legs are busy and
 slow is advised to move to the copies its terms allow, a viewer reads the move without
 its figures or Apply, a namespace admin reads both, a writer's mode change is refused and
-leaves the advice, and the admin's change to the move's target clears it without moving
-the daily run's clock."""
+leaves the advice, and the admin's change to the move's target, recorded by one audit
+row, clears it without moving the daily run's clock."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import pytest
 
 from tests.integration._catalog import person, post
 from tests.integration._catalog import served as served  # the fixture
+from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
 UPDATE = "knowledge.source.update"
@@ -89,6 +90,18 @@ async def _advice(client: Any, bearer: str, org: str, ns: str) -> dict[str, Any]
     return card["mode_advice"]
 
 
+async def _audited(src: Any, request_id: str) -> list[dict[str, Any]]:
+    """The update audit rows the request left in the source's namespace."""
+    from server.core.ch import get_client
+
+    return await get_client().query_all(
+        "SELECT row_hash FROM loom.audit_log WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND event_type = {event:String}"
+        " AND request_id = {rid:String}",
+        params={"org": src.org, "ns": src.namespace, "event": UPDATE, "rid": request_id},
+    )
+
+
 async def _stored_moves(src: Any) -> list[Any]:
     from server.knowledge.domain.mode_advice import parse_advice
     from server.knowledge.store import catalog as catalog_store
@@ -101,8 +114,9 @@ async def _stored_moves(src: Any) -> list[Any]:
 
 # Fails when busy, slow live legs give no move, the move is not cut to the terms' window,
 # a viewer reads its figures or Apply, an admin lacks either, a writer's change is taken
-# or clears the advice, the admin's change to the target leaves it, or the clear moves
-# the daily run's clock so the namespace is advised again within the day.
+# or clears the advice, the admin's change to the target is not audited once or leaves
+# the advice, or the clear moves the daily run's clock so the namespace is advised again
+# within the day.
 async def test_an_admin_applies_the_advised_move_and_the_advice_clears(served: Any) -> None:
     from server.knowledge.app import mode_advice
 
@@ -148,6 +162,12 @@ async def test_an_admin_applies_the_advised_move_and_the_advice_clears(served: A
     assert r.status_code == 200, r.text[:500]
     (data_set,) = r.json()["contract"]["data_sets"]
     assert data_set["mode"]["computed"] == move["to"]
+    rid = r.headers["X-Request-Id"]
+    # The op's audit row is sent through the async insert queue: it lands with a flush.
+    audited = await eventually(
+        lambda: _audited(src, rid), max_wait=30.0, description="the update's audit row"
+    )
+    assert len(audited) == 1, audited
     assert await _stored_moves(src) == []
     assert await _advice(served, admin, org, ns) is None
     # The cleared generation keeps the day's clock: the next pass does not advise again.

@@ -50,7 +50,8 @@ longer provided, a line per data set advised to move to another mode, and for a 
 admin its spend over 30 days and its upstream budget; then the repository document sets
 and each namespace's largest pushed sets. An admin applies a move with
 `loom call knowledge.source.update`, sending the move's `to` (under --json) as the data
-set's value in `modes`.
+set's value in `modes`; on a rolling Drive source, which refuses `modes`, sending its
+`to.days` as `kind_options:='{"rolling_days": N}'`.
 --lint adds, for a namespace admin, the findings on each card's texts: `refuse` keeps a
 text from being saved or served, `advise` does not. --source and --kind keep the sources
 named. --json prints the operation's answers as one JSON array, one answer per page read,

@@ -565,9 +565,10 @@ data set, the first rule that holds and gives one:
 
 A move's target is one the admin could set: its words proven, at most the lower of the
 capability and terms ceilings (`check_choice`), a cache within the permission bound, and
-above (a promotion) or below (a demotion) the rung the data set is read at now. A rule
-that reads a figure that could not be read gives nothing, and a failed read leaves its
-figures unread for every source of the namespace. A leg, a receipt and a ledger row name
+above (a promotion) or below (a demotion) the rung the data set is read at now. A failed
+read writes nothing for the namespace: its stored moves stand, no move is counted
+dismissed, the failure is noted on the pass, and the namespace stays due for the next
+pass, so a transient error drops no move for a day. A leg, a receipt and a ledger row name
 no data set, so the figures are a source's, and a source that declares more than one data
 set gets no move. A mirrored source's copies are read and paid for in its mirror, which
 the leg does not read, so it is never advised to drop them. A rolling Drive source's mode
@@ -578,8 +579,11 @@ Each run writes one generation of one `advice` row per source to
 namespace under the lease `mode-advice:<org>:<namespace>`, which another replica holding
 it leaves to a later pass. A namespace is due when one of its active sources has no
 generation from the last day, the oldest first. The leg runs after every other leg of the
-pass and starts no namespace in its last 180 seconds. Only the leg and an admin's mode
-change write advice; a card read never does.
+pass and starts no namespace in its last 240 seconds: a namespace's reads take three
+steps of up to 60 seconds each (its newest advice, its cards and sync states, its
+signals), then the write. The leg reads and writes nothing until every live replica runs
+the stats table's migration, so every build that erases a namespace deletes its advice.
+Only the leg and an admin's mode change write advice; a card read never does.
 
 The card's `mode_advice` holds the newest generation's moves that still apply: a move
 shows while its data set is read at the move's `current` rung and its `to` is a rung the
@@ -598,8 +602,8 @@ either call commits, the source's advice is written again without the moves of t
 sets it set, one millisecond after the generation it replaces so the daily clock stays.
 The counter `loom.mode_advice` counts each move `issued` by a run, `applied` when the rung
 set is the move's target and `dismissed` when the admin set another rung or a later run
-no longer gives it; each run logs `mode advice computed` with the namespace, its sources
-and moves, and the names of the reads that failed.
+no longer gives it. Each run logs `mode advice computed` with the namespace, its sources
+and moves, and a failed read is logged by name.
 
 ## The four clocks
 

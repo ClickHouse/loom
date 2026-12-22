@@ -4375,7 +4375,7 @@
           "default": 1.0,
           "minimum": 0,
           "type": "number",
-          "description": "An indexed or rolling data set read fewer times a week than this over a whole window, whose sync cost at least knowledge_mode_advice_demote_min_cost_usd, is advised to move to live."
+          "description": "Advised to move to live: an indexed or rolling data set read fewer times a week than this over a whole window, whose sync cost is at least knowledge_mode_advice_demote_min_cost_usd."
         },
         "knowledge_mode_advice_latency_share": {
           "default": 0.5,

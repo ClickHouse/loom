@@ -4196,9 +4196,9 @@ settings:
   # permission lag bound is advised to move to a cache. [live]
   # knowledge_mode_advice_cache_repeat_share: 0.3
 
-  # An indexed or rolling data set read fewer times a week than this over a whole
-  # window, whose sync cost at least knowledge_mode_advice_demote_min_cost_usd, is
-  # advised to move to live. [live]
+  # Advised to move to live: an indexed or rolling data set read fewer times a week than
+  # this over a whole window, whose sync cost is at least
+  # knowledge_mode_advice_demote_min_cost_usd. [live]
   # knowledge_mode_advice_demote_reads_per_week: 1.0
 
   # US dollars of embedding and extraction spend over the window that make a seldom-read

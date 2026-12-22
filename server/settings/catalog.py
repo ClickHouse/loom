@@ -3654,9 +3654,8 @@ class KnowledgeSettings(BaseModel):
     knowledge_mode_advice_cache_repeat_share: Annotated[float, LIVE] = Field(
         default=0.30, gt=0, le=1
     )
-    # An indexed or rolling data set read fewer times a week than this over a whole
-    # window, whose sync cost at least knowledge_mode_advice_demote_min_cost_usd, is
-    # advised to move to live.
+    # Advised to move to live: an indexed or rolling data set read fewer times a week than this
+    # over a whole window, whose sync cost is at least knowledge_mode_advice_demote_min_cost_usd.
     knowledge_mode_advice_demote_reads_per_week: Annotated[float, LIVE] = Field(default=1.0, ge=0)
     # US dollars of embedding and extraction spend over the window that make a seldom-read
     # data set's copies worth dropping.

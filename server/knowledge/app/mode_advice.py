@@ -6,8 +6,9 @@ the moves that still apply (`card_advice`), and an admin's mode change clears th
 settles (`clear`).
 
 Only the governance pass's advice leg (`run_pass`) and `clear` write: a card read never
-does. A signal read that fails leaves its figures unread for every source of the
-namespace, and no rule that needs them gives a move.
+does, and the leg writes nothing until every live replica runs the stats table's
+migration. A signal read that fails writes nothing for the namespace, which stays due for
+the next pass: a transient error drops no move for a day.
 """
 
 from __future__ import annotations
@@ -21,8 +22,10 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Final
 
 from server.core import leases, org_registry
-from server.core.ch import query_tag, statement_timeout
+from server.core.background import gather_or_cancel
+from server.core.ch import query_step_tag, query_tag, statement_timeout
 from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
+from server.core.errors import BackendUnavailableError
 from server.knowledge.api.models_catalog import ModeAdvice, ModeMove
 from server.knowledge.app import contract_view
 from server.knowledge.domain import contract_choice, rolling
@@ -39,7 +42,12 @@ from server.knowledge.domain.mode_advice import (
     without,
 )
 from server.knowledge.domain.modes import Rung
-from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource, json_object
+from server.knowledge.domain.sources import (
+    FIRST_FULL_KEY,
+    NAMESPACE_ACCESS,
+    KnowledgeSource,
+    json_object,
+)
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import mode_signals
 from server.knowledge.store import sources as source_store
@@ -55,13 +63,13 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 ADVICE_EVERY_S: Final = 86_400  # not a setting: the signals are daily figures
-ADVICE_STATEMENT_S: Final = 60  # not a setting: each signal read's deadline
-# not a setting: the latest a namespace may start before the pass ends: its reads' 60 s,
-# the write and the lease, with margin
-ADVICE_NAMESPACE_S: Final = 180
+ADVICE_STATEMENT_S: Final = 60  # not a setting: each read's deadline
+# Not a setting: the latest a namespace may start before the pass ends. Its reads run in
+# three steps of ADVICE_STATEMENT_S each (its newest advice, its cards and sync states, its
+# signals), then the lease and the write take the margin.
+ADVICE_NAMESPACE_S: Final = 3 * ADVICE_STATEMENT_S + 60
 LEASE_TTL_S: Final = 300  # not a setting: above a namespace's reads and write
 QUERY_TAG: Final = "knowledge.mode_advice"
-_FIRST_FULL_KEY: Final = "first_full_at"  # the sync state's end of the first full listing
 
 
 def lease_name(org: str, namespace: str) -> str:
@@ -109,8 +117,15 @@ async def run_pass(reads: PassReads, *, stop_at: float) -> Tally:
     in an active namespace, whose oldest generation is ADVICE_EVERY_S old or that has a
     source with none, oldest first, under the namespace's lease (another replica holding
     it: the namespace waits for a later pass). No namespace starts past `stop_at`; one
-    that fails is noted on the pass and does not stop the others."""
+    that fails is noted on the pass and does not stop the others. Nothing is read or
+    written until every live replica runs the stats table's migration, so every build
+    that erases a namespace deletes its advice."""
+    # Imported here: the stats module reaches the source write path, which imports this.
+    from server.knowledge.app import catalog_stats
+
     tally = Tally()
+    if not await catalog_stats.require_stats_fleet():
+        return tally
     refused = await org_registry.work_refused()
     srcs = list(org_registry.taken(await reads.active_sources(), refused, lambda s: s.org))
     inactive = await reads.inactive_namespaces({(s.org, s.namespace) for s in srcs})
@@ -148,7 +163,7 @@ async def _read[T](name: str, read: Awaitable[T], unreadable: list[str]) -> T | 
     """`read`'s answer; None, with `name` in `unreadable`, when it failed."""
     try:
         return await read
-    except Exception as e:  # noqa: BLE001 — an unread signal gives no move that needs it
+    except Exception as e:  # noqa: BLE001 — every failed read is named before the namespace stops
         unreadable.append(name)
         log.warning("mode advice: the %s read failed: %s", name, type(e).__name__)
         return None
@@ -157,7 +172,7 @@ async def _read[T](name: str, read: Awaitable[T], unreadable: list[str]) -> T | 
 def _covered(detail: Mapping[str, object], since: datetime) -> bool:
     """Whether the source's first full listing ended by `since`: its copies existed for
     the whole window."""
-    ended = parse_iso_aware(detail.get(_FIRST_FULL_KEY))
+    ended = parse_iso_aware(detail.get(FIRST_FULL_KEY))
     return ended is not None and ended <= since
 
 
@@ -170,11 +185,11 @@ async def _signals(
     *,
     days: int,
     now: datetime,
-) -> tuple[dict[str, Signals], list[str]]:
-    """{source id: its figures} and the names of the reads that failed: the three
-    namespace-wide reads at once. A mirrored source's indexed reads and spend are its
-    mirror's, which this read does not reach: they are unread, so no move drops its
-    copies."""
+) -> dict[str, Signals]:
+    """{source id: its figures}: the three namespace-wide reads at once, each one's
+    failure logged; when one failed, BackendUnavailableError naming them. A mirrored
+    source's indexed reads and spend are its mirror's, which this read does not reach:
+    they are unread, so no move drops its copies."""
     own = [s.source_id for s in srcs if s.access == NAMESPACE_ACCESS]
     lags = {sid: st.bounds.permissions_s for sid, st in standings.items()}
     unreadable: list[str] = []
@@ -187,23 +202,25 @@ async def _signals(
         ),
         _read("live_legs", broker.leg_signals(org, namespace, days=days, lags=lags), unreadable),
     )
+    if reads is None or costs is None or legs is None:
+        raise BackendUnavailableError(f"the signal reads failed: {', '.join(unreadable)}")
     since = now - timedelta(days=days)
     out: dict[str, Signals] = {}
     for src in srcs:
         sid = src.source_id
         home = src.access == NAMESPACE_ACCESS
-        leg = (legs or {}).get(sid)
+        leg = legs.get(sid)
         out[sid] = Signals(
-            live_calls_per_day=None if legs is None else (leg.calls / days if leg else 0.0),
+            live_calls_per_day=leg.calls / days if leg else 0.0,
             live_p95_share=leg.p95_share if leg else None,
             rate_limited_share=leg.rate_limited_share if leg else None,
             repeat_share=leg.repeat_share if leg else None,
-            reads_per_week=(reads.get(sid, 0) * 7 / days) if reads is not None and home else None,
-            sync_cost_usd=sum(costs.get(sid, (0.0, 0.0))) if costs is not None and home else None,
-            identity_skips=None if legs is None else (leg.identity_skips if leg else 0),
+            reads_per_week=reads.get(sid, 0) * 7 / days if home else None,
+            sync_cost_usd=sum(costs.get(sid, (0.0, 0.0))) if home else None,
+            identity_skips=leg.identity_skips if leg else 0,
             window_covered=home and _covered(details.get(sid, {}), since),
         )
-    return out, unreadable
+    return out
 
 
 def _moves(standing: contract_view.Standing, signals: Signals, t: Thresholds) -> list[Move]:
@@ -220,8 +237,8 @@ async def advise_namespace(org: str, namespace: str, srcs: Sequence[KnowledgeSou
     source written in one insert, under the namespace's lease (LeaseBusy when another
     replica holds it); the moves written, or None when every source was advised within
     ADVICE_EVERY_S, by another replica since the pass looked. Each statement has
-    ADVICE_STATEMENT_S. The sources' cards and sync states are required: their failed
-    read raises, and nothing is written."""
+    ADVICE_STATEMENT_S. Every read is required: a failed one raises, and nothing is
+    written, so the namespace stays due."""
     ids = [s.source_id for s in srcs]
     async with leases.cluster_lease(lease_name(org, namespace), ttl_s=LEASE_TTL_S, wait_s=0):
         with query_tag(QUERY_TAG), statement_timeout(ADVICE_STATEMENT_S):
@@ -229,7 +246,7 @@ async def advise_namespace(org: str, namespace: str, srcs: Sequence[KnowledgeSou
             now = utc_now()
             if not any(_due(_at(previous, s.source_id), now) for s in srcs):
                 return None
-            cards, states = await asyncio.gather(
+            cards, states = await gather_or_cancel(
                 catalog_store.read_shown_cards(
                     org, namespace, [(s.name, s.source_id) for s in srcs]
                 ),
@@ -248,9 +265,7 @@ async def advise_namespace(org: str, namespace: str, srcs: Sequence[KnowledgeSou
                 for s in srcs
             }
             days = settings.knowledge_mode_advice_window_days
-            signals, unreadable = await _signals(
-                org, namespace, srcs, standings, details, days=days, now=now
-            )
+            signals = await _signals(org, namespace, srcs, standings, details, days=days, now=now)
             t = thresholds()
             advice = {
                 s.source_id: Advice(
@@ -290,7 +305,6 @@ async def advise_namespace(org: str, namespace: str, srcs: Sequence[KnowledgeSou
             "namespace": namespace,
             "sources": len(srcs),
             "moves": moves,
-            "unreadable": unreadable,
         },
     )
     return moves
@@ -343,7 +357,7 @@ async def clear(src: KnowledgeSource, applied: Mapping[str, Rung | None]) -> Non
     failure is logged, never raised: the change is committed, and the next daily run
     recomputes the advice."""
     try:
-        with query_tag(QUERY_TAG):
+        with query_step_tag("mode_advice"):
             rows = await catalog_store.newest_of(
                 src.org, src.namespace, [src.source_id], ("advice",)
             )

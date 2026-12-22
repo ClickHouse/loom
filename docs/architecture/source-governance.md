@@ -480,7 +480,7 @@ the release leg (what released legal holds let go), then the catalogue leg
 ([card tags](#card-tags)), then the opt-out leg
 ([attribution opt-out](#attribution-opt-out-leg)), and last the advice leg
 ([mode advice](source-contract.md#mode-advice)), which starts no namespace in the pass's
-last 3 minutes. The sources leg starts no source past half the pass's deadline and the
+last 4 minutes. The sources leg starts no source past half the pass's deadline and the
 rolling leg none past 70% of it. A failed sources or rolling leg is noted on the pass and
 the release leg still runs; a failed catalogue, opt-out or advice leg is noted and the
 other legs' counts stand. Five deployment-wide reads (the active sources, the governance
