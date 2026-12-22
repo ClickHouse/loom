@@ -104,8 +104,8 @@ CARDS_RUN_STEPS: Final = 33
 VALUES_S: Final = 20.0
 # not a setting: the rows a value read scans at most, far below a pinned max_rows_to_read
 VALUE_SCAN_ROWS: Final = 100_000
-# not a setting: tries to take the live.cards claim after a change; a change the run
-# that holds it does not build waits for the next change
+# not a setting: tries to take the live.cards claim after a change; a change missed by
+# the run that holds it waits for the next change
 CARDS_LEASE_TRIES: Final = 3
 # not a setting: the wait between those tries; a remove refused while a cards step holds
 # the claim retries after it
