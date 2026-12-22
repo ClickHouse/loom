@@ -376,15 +376,14 @@ def mcp_op_result(
     trim: bool = True,
     reads_by_address: bool = True,
 ) -> Any:
-    """The structured result an MCP `tools/call` returns for a registry op:
-    the lean shape, a knowledge.search hit trimmed by `lean_document_hit`
-    (`reads_by_address` false keeps its default `next`), a knowledge.get answer without
-    its default evidence values (`drop_evidence_defaults`), a
-    context.pack cut to its bundle, a memory.for_file without
-    the rows its `rendered` already prints, and the mentor hint as a key —
-    unless the payload already carries it (a pack renders the same line in its
-    `<mentor>` section). `trim` false keeps the empty values `lean` drops: an answer
-    cut for its depth holds a null where each array or object was."""
+    """The structured result an MCP `tools/call` returns for a registry op: the lean
+    shape, a knowledge.search hit trimmed by `lean_document_hit` (`reads_by_address`
+    false keeps its default `next`), a knowledge.get answer without its default evidence
+    values (`drop_evidence_defaults`), a context.pack cut to its bundle, a
+    memory.for_file without the rows its `rendered` already prints, and the mentor hint
+    as a key — unless the payload already carries it (a pack renders the same line in its
+    `<mentor>` section). `trim` false keeps the empty values `lean` drops: an answer cut
+    for its depth holds a null where each array or object was."""
     out = lean_result(result, arguments) if trim else result
     if op_name == "knowledge.search" and trim and not _explained(arguments):
         for hit in out.get("results") or []:  # the lean copy's, not the answer's

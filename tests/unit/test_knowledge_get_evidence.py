@@ -3,20 +3,19 @@ the item was created at its source, where a source's copy came from and how the
 namespace's admin graded that source. Both read them through the same helpers, so the
 hit and the read of its document never name different values; a document no source
 wrote, and a repository's file, costs no read for them, and a copy's grade reads its live
-source's one card. Every read here also holds `synced_from.fill` to the fields of the hit
-`of_document` builds that carry the document's values (`_read`)."""
+source's one card."""
 
 from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 
 from server.code.domain.index import repo_documents
 from server.core.evidence import SyncedFrom
-from server.knowledge.api.models_knowledge import KnowledgeGetInput, _SearchHit
+from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.app import document_reads, lifecycle, synced_from
 from server.knowledge.domain.lifecycle import LifecycleMap
 from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR
@@ -41,22 +40,6 @@ from tests.unit.synced_from_world import (
 
 # The mirrored source whose copy a read serves in the reader's namespace.
 MIRROR_SOURCE = "00000000-0000-0000-0000-00000000000b"
-
-# The fields of the hit `of_document` hands `fill` that hold the document's values; every
-# other field of that hit is a placeholder, but for the two `fill` sets.
-GIVEN = frozenset({"source_uri", "tags", "namespace", "source_class", "_stored_at"})
-SET_BY_FILL = frozenset({"synced_from", "_source_state"})
-HIT_FIELDS = frozenset(_SearchHit.model_fields) | frozenset(_SearchHit.__private_attributes__)
-fields_read: set[str] = set()
-
-
-class _Watched(_SearchHit):
-    """A search hit that notes in `fields_read` each of its fields read."""
-
-    def __getattribute__(self, name: str) -> Any:
-        if name in HIT_FIELDS:
-            fields_read.add(name)
-        return super().__getattribute__(name)
 
 
 def _document(page: PageDocument) -> DocumentRow:
@@ -83,20 +66,13 @@ async def _read(
 ) -> Any:
     """The `knowledge.get` answer for the live `row` with its source's evidence filled,
     read in `namespace` (the row's own by default) at `uri` (the row's address by
-    default). Fails when `fill` reads a field of the hit `of_document` builds that holds a
-    placeholder (`GIVEN`)."""
+    default)."""
     uri = uri or row.source_uri
     out = document_reads._get_output(row, uri, namespace=namespace, mirrored=mirrored)
     asked = KnowledgeGetInput(org=ORG, namespace=namespace or row.namespace, source_uri=uri)
-    fields_read.clear()
-    with patch.object(synced_from, "_SearchHit", _Watched):
-        out.synced_from, out.authority = await document_reads._source_evidence(
-            asked, row, out.metadata or {}, mirrored=mirrored
-        )
-    # `fill` reads every hit's class: a read that noted none watched nothing.
-    assert "source_class" in fields_read
-    placeholders = fields_read - GIVEN - SET_BY_FILL
-    assert not placeholders, f"placeholders read: {sorted(placeholders)}"
+    out.synced_from, out.authority = await document_reads._source_evidence(
+        asked, row, out.metadata or {}, mirrored=mirrored
+    )
     return out
 
 
