@@ -413,7 +413,7 @@ def test_the_journal_files() -> None:
         "336_delegation_gate.sql",
         "337_sender_constrained_gate.sql",
         "338_agent_spend_by_bot.sql",
-        "338_ingestion_failure_class_route_format.sql",
+        "339_ingestion_failure_class_route_format.sql",
     ]
 
 

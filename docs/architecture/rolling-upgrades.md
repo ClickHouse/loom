@@ -14150,8 +14150,8 @@ in ClickHouse as before.
      checks that a quota N stores refuses the bot's call on N and that N-1 serves the same
      bot's calls.
 
-631. **The route format and failure class of an ingest job**
-     (`338_ingestion_failure_class_route_format.sql`; additive columns). N queues each
+632. **The route format and failure class of an ingest job**
+     (`339_ingestion_failure_class_route_format.sql`; additive columns). N queues each
      ingest job with `route_format`, the format its run routes it by
      (`job_routes.route_format`; '' for a job no extractor service takes), as a
      ClickHouse column and a key of the Postgres row, and its ingest queue read leaves
