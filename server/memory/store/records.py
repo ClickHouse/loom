@@ -107,7 +107,8 @@ def _close_kind_records(writers: str) -> str:
 _TOMBSTONE_KIND_RECORDS = _close_kind_records(_LIVE_WRITERS)
 # One writer's active records at a key from before a version: those a delete of the
 # writer's row at that version closed. `loom restore-carry` closes them in a copy that
-# holds no row of the key (`close_writer_records`), and counts them first.
+# holds no row of the key, counting them first, or an older head of it
+# (`close_writer_records`).
 _CLOSE_WRITER_RECORDS = (
     _CLOSE_ACTIVE_RECORD_OF
     + """
@@ -564,8 +565,9 @@ async def close_writer_records(
     """Close, tombstoned, the active records of `schema` that `writer` (agent, user and
     session) wrote under the key before `version`, as a delete of its row at that version
     closed them (`tombstone_kind_records`), on the ClickHouse authority: `loom
-    restore-carry` in a copy that holds no row of the key. A record written or updated at
-    or after it is a later write's. Returns how many; without `apply`, counted and left."""
+    restore-carry` in a copy that holds no row of the key, or a head of it older than the
+    delete. A record written or updated at or after it is a later write's. Returns how
+    many; without `apply`, counted and left."""
     ch = ch or _default_client()
     agent, user_id, session_id = writer
     params: dict[str, Any] = {

@@ -1307,7 +1307,7 @@ def _answer(
     )
 
 
-def _called(r: dict[str, Any], at: datetime, calls: list[_Call], *, named: bool = False) -> bool:
+def _called(r: dict[str, Any], at: datetime, calls: list[_Call], *, named: bool) -> bool:
     """Whether a `memory.delete` call of its key, from the tombstone's second `at` on,
     asked for the tombstone `r`; with `named`, one whose row names it. A call removes one
     row at most, under its own agent and session or, when those hold none, one of the

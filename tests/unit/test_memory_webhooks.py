@@ -716,6 +716,50 @@ async def test_a_carried_tombstone_is_traced_retired_strictly_and_never_announce
 
 
 @pytest.mark.asyncio
+async def test_a_carried_delete_retires_by_the_types_it_removed_under_a_head_of_another(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`loom restore-carry` carries a delete of a procedure and a decision at a key over
+    the copy's older semantic head: the deleted writer's records below the delete's
+    version and the procedure's runs recorded by its time go, as the delete removed them."""
+    from server.memory.app import handlers, set_chunks
+    from server.memory.domain.delete_marks import restore_carry_trace
+
+    closed: list[tuple[str, int]] = []
+    runs: list[datetime] = []
+
+    async def close(*a: Any, schema: str, version: int, **_: Any) -> int:
+        closed.append((schema, version))
+        return 1
+
+    async def ran(org: str, ns: str, key: str, before: datetime, **_: Any) -> int:
+        runs.append(before)
+        return 1
+
+    async def done(*a: Any, **k: Any) -> int:
+        return 0
+
+    async def no_dependents(*a: Any, **k: Any) -> tuple[int, int]:
+        return 0, 0
+
+    monkeypatch.setattr(handlers, "get_client", lambda: None)
+    monkeypatch.setattr(memory_repo, "tombstone_embeddings_for_key", done)
+    monkeypatch.setattr(memory_repo, "tombstone_kind_records", None)  # never called
+    monkeypatch.setattr(memory_repo, "close_writer_records", close)
+    monkeypatch.setattr(memory_repo, "delete_procedure_runs_before", ran)
+    monkeypatch.setattr(memory_repo, "delete_procedure_runs_by_key", None)  # never called
+    monkeypatch.setattr(memory_repo, "downgrade_consolidated_dependents", no_dependents)
+    monkeypatch.setattr(set_chunks, "tombstone_set_chunks", done)
+    monkeypatch.setattr(set_chunks, "tombstone_row_chunks", done)
+    monkeypatch.setattr(set_chunks, "copy_heads_chunks", done)
+    deleted = datetime(2026, 1, 2)
+    trace = restore_carry_trace("2026-01-03T00:00:00+00:00", 30, None, 10, deleted)
+    head = _memory_row("k", version=31, memory_type="semantic", source_trace=trace)
+    await handlers.retire_tombstoned(head, before=deleted, types={"procedural", "decision"})
+    assert closed == [("decision", 30)] and runs == [deleted]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize(
     ("fails", "memory_type"),

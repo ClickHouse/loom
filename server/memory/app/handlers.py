@@ -2001,8 +2001,9 @@ async def _retire_derived(
     carries, bound it as they bound that delete: vectors and records below the version,
     chunks and runs by the time. A backup that copied the derived tables after a later
     write holds that write's rows, which the delete never removed. Its records are the
-    row's writer's, of the row's type and of `types`, those of the rows the delete
-    removed: a copy's head older than it may be of another type."""
+    row's writer's, and they and a procedure's runs go by the row's type and by `types`,
+    those of the rows the delete removed: a copy's head older than it may be of another
+    type."""
     import server.memory.store as memory_repo
 
     ch = get_client()
@@ -2055,7 +2056,7 @@ async def _retire_derived(
     # the key (`keep_runs`). Best-effort unless strict: the tombstone above is the erasure
     # of record; a ledger failure is logged, not raised, and namespace erasure sweeps it
     # anyway.
-    if existing.memory_type == "procedural" and not keep_runs:
+    if "procedural" in {existing.memory_type, *types} and not keep_runs:
         try:
             if before is None:
                 await memory_repo.delete_procedure_runs_by_key(

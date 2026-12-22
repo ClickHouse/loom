@@ -1201,8 +1201,14 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   made (the extraction's forget, a procedure's supersession), or older than the audit log
   keeps, is unproven too. A delete of a row stored with no hash is told by the hash of its
   value; once a redaction replaced that value, any such tombstone in a scope with a point
-  refusal is matched, and needs a call as above. Neither holds for the tombstone
-  `memory.move` wrote of the key it moved, whose row names the row it moved to
+  refusal is matched, and needs a call as above. So is a delete of an object whose stored
+  hash no refusal holds (the store serves it without its null fields, and the delete
+  refused the value it served), by the hash of the value it serves. Once a redaction
+  replaced the value of such a tombstone, it is a delete only when the audit row of a
+  `memory.delete` call names its version, agent and session; a `memory.clear`, or a call
+  of an older build whose row names no answer, does not, and the file leaves it out
+  without a line: delete the key in the copy if its writer did. None of these holds for
+  the tombstone `memory.move` wrote of the key it moved, whose row names the row it moved to
   (`duplicate_of`) where the version below it names none or another, when that row,
   followed through each later move under the identity it moved in (or, when no row of it
   holds the row a merge or a duplicate's write named, the one other identity that does),
