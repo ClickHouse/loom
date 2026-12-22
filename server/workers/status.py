@@ -182,6 +182,7 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
             "tags_pending",
             "cards_refreshed",
             "cards_probed",
+            "index_refreshed",
             "optout_namespaces",
             "optout_rewritten",
         }

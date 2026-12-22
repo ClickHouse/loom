@@ -643,13 +643,16 @@ class _Lane:
     world: _World
     clock: list[float]
     source: KnowledgeSource
+    tally: catalog_leg.Tally = field(default_factory=catalog_leg.Tally)  # the last pass's
 
     async def run(self, seconds: float = 100.0) -> int:
         """How many times one pass read the namespace's cards."""
         before = self.world.reads
         self.clock[0] += 60
-        tally = catalog_leg.Tally()
-        await catalog_leg.index_lane(PassReads(), [], stop_at=self.clock[0] + seconds, tally=tally)
+        self.tally = catalog_leg.Tally()
+        await catalog_leg.index_lane(
+            PassReads(), [], stop_at=self.clock[0] + seconds, tally=self.tally
+        )
         return self.world.reads - before
 
 
@@ -680,6 +683,21 @@ def lane(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Lane:
     monkeypatch.setattr(source_store, "all_active_sources", all_active_sources)
     monkeypatch.setattr(source_store, "inactive_namespaces", inactive_namespaces)
     return out
+
+
+async def test_a_pass_counts_each_namespace_it_refreshed(lane: _Lane) -> None:
+    """Fails when the lane counts its refreshes nowhere: a pass whose only work was a
+    refresh would report none, and the worker would wait its idle interval. A refresh that
+    ran counts; a namespace not due and one whose lease another refresh holds do not."""
+    assert await lane.run() == 1
+    assert lane.tally.indexed == 1 and lane.tally.counts()["index_refreshed"] == 1
+    assert lane.tally.any() and not lane.tally.behind
+    assert await lane.run() == 0  # its marker is a minute old: not due
+    assert lane.tally.indexed == 0 and not lane.tally.any()
+    lane.clock[0] += catalog_leg.INDEX_REVISIT_S  # due again, its lease held elsewhere
+    lane.world.held.add(catalog_section.index_lease(ORG, NS))
+    assert await lane.run() == 0
+    assert lane.tally.indexed == 0 and not lane.tally.any()
 
 
 async def test_a_refresh_that_failed_or_stopped_at_its_bound_is_taken_again_next_pass(
