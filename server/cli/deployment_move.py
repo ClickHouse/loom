@@ -839,7 +839,8 @@ def _print_next(source: Side, target: Side, steps: Steps) -> None:
         # Lite with auth off and no sealing root seals under its root secret.
         print(
             "  LOOM_SEALING_SECRET=<the same value as LOOM_JWT_SECRET, which sealed Lite's "
-            "saved credentials; to turn auth on, keep it and give LOOM_JWT_SECRET a new value>"
+            "saved credentials; to turn auth on, keep it, give LOOM_JWT_SECRET a new value, "
+            "and run `loom signing-key record-root && loom deployment publish --yes` with it>"
         )
     elif settings.sealing_secret:
         print("  LOOM_SEALING_SECRET=<the same sealing root as the source>")

@@ -852,8 +852,10 @@ def lite(stores: Stores, work: Path) -> None:
     dst = Deployment.clickhouse("lite-target", work, ch, pg)
     # Lite with auth off sealed its saved credentials under its root secret: the moved
     # deployment keeps that as its sealing root, as the move's settings say, and turns auth
-    # on under a root secret of its own.
+    # on under a root secret of its own, recorded and published as a new root is.
     dst.env["LOOM_SEALING_SECRET"] = (path / "loom.key").read_text().strip()
+    dst.loom("signing-key", "record-root")
+    dst.loom("deployment", "publish", "--yes")
     _check(dst, exp, {}, ch, took, _lite_token(dst), shape="clickhouse+postgres", code=code)
     dst.stop()
     # The moved directory refuses to serve and names its release on that directory; once

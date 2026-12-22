@@ -109,8 +109,10 @@ The root secret is the one in Lite's `loom.key` (unless `LOOM_JWT_SECRET` was se
 Lite): set it as `LOOM_JWT_SECRET`, so every token Lite issued still verifies. Lite with
 auth off and no `LOOM_SEALING_SECRET` seals the credentials saved in it under that root
 secret, so the settings name it as `LOOM_SEALING_SECRET` too, and the target opens them;
-to turn auth on there, keep `LOOM_SEALING_SECRET` and give `LOOM_JWT_SECRET` a new value.
-A Lite that set a sealing root names that one.
+to turn auth on there, keep `LOOM_SEALING_SECRET`, give `LOOM_JWT_SECRET` a new value and
+run `loom signing-key record-root && loom deployment publish --yes` with it, as for any
+[new root secret](deployment.md#identity-and-authentication), before the target starts;
+the tokens Lite issued stop verifying. A Lite that set a sealing root names that one.
 
 ## A self-managed ClickHouse to ClickHouse Cloud
 
