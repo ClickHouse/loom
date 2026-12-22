@@ -270,9 +270,10 @@ _DEFINITION = (
 _MARK = "a mark or draft Loom keeps on the document, written in Loom or worded by Loom"
 _LINE = (
     "a line Loom words around a section's heading, which over MCP names a copied "
-    "document's file by its field and leaves its title out (`text_owner.noted`); the row "
-    "serves the path and the title fenced beside it, and the `rendered` block, which MCP "
-    "serves in place of the rows, follows the line with them, fenced (`Noted.line`)"
+    "document's file by its field and leaves its title out (`text_owner.noted`): a "
+    "location sits beside the row's fenced `text_owner` and title, and a line a reader "
+    "prints with no `text_owner` beside it is followed by the path and the title, each "
+    "fenced on the line (`Noted.line`)"
 )
 _COVERING = "server.knowledge.api.models_covering"
 _ANCHORS = "server.knowledge.api.models_anchors"

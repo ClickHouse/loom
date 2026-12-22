@@ -6,6 +6,7 @@ escaping of every line an agent reads."""
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any
 
 import pytest
@@ -24,7 +25,8 @@ from server.knowledge.domain.section_split import body_sha256, hashed_sections
 from server.knowledge.store import documents, pg_documents
 from server.knowledge.store.documents import SectionSlice
 from server.knowledge.store.pg_documents import Head
-from server.memory.domain.prompt_fence import fence_untrusted
+from server.memory.domain import prompt_fence
+from server.memory.domain.prompt_fence import UNTRUSTED_NOTE, fence_untrusted
 from server.operations.base import Role
 from tests.unit._covering_world import ORG, RID, SESSION, TRUNK, World, indexed, page_document
 from tests.unit._hook_world import (
@@ -409,32 +411,47 @@ async def test_marks_of_a_repository_document_read(monkeypatch: pytest.MonkeyPat
 
 
 NONCE = "0a1b2c3d"
+_FIELD = "the file `text_owner.repo_path` names"
+_FENCE = re.compile(r"<<data (\w+) ([0-9a-f]{8})>>\s(.*?)\s<</data \2>>", re.S)
 
 
 def _data(label: str, text: str) -> str:
     return f"<<data {label} {NONCE}>>\n{text}\n<</data {NONCE}>>"
 
 
+def _on_line(label: str, text: str) -> str:
+    """`text` fenced on a printed line, under the nonce drawn from it."""
+    nonce = prompt_fence.new_nonce(text)
+    return f"<<data {label} {nonce}>> {text} <</data {nonce}>>"
+
+
 @pytest.mark.asyncio
-async def test_a_copied_document_s_rows_name_its_file_by_the_field_over_mcp(
+async def test_a_copied_document_s_printed_lines_carry_its_path_and_title_fenced_over_mcp(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Over MCP (a budget that fences copied text), the rows of a copied repository
-    document name its file by `text_owner.repo_path` in their location, lines, pointer,
-    note, checkout lines and edit lines, and a copied page's rows leave its title out of
-    theirs; each row names its class, so the reply fences its title, `text_owner.repo_path`
-    and `local_path`. Fails with the rows built from the owner as it is (`_Doc.owner`)."""
+    """Over MCP (a budget that fences copied text), the lines a reader prints of a copied
+    document's rows with no `text_owner` beside them (line, short line, pointer, note,
+    checkout and edit lines) follow the field they name its file by with the path, fenced;
+    a copied page's line follows with the title its location leaves out, fenced; the text
+    shown is fenced, each under a nonce drawn from what it fences, so a second read prints
+    the same lines; and the documents header leads with the markers sentence. The row's
+    location, which its `text_owner` rides beside, names the file by the field alone, and
+    each row names its class, so a reply fences its `text_owner.repo_path`, `local_path`
+    and title. Fails with the rows built from the owner as it is (`_Doc.owner`) or their
+    printed lines naming the field with no path."""
     copied_hook_world(monkeypatch)
     with bind_budget(ReplyBudget(fences_copied_text=True)):
         got = await _hook()
+        assert await _hook() == got
     nearest, shown = got.rows
-    field = "the file `text_owner.repo_path` names"
-    assert nearest.location == f"{field} › Token validation"
-    assert nearest.line == f"  - {field} › Token validation (describes validateToken)"
-    assert nearest.pointer == f"    Read it in your checkout: {field} › Token validation"
-    assert nearest.note.endswith(f"fix {field} in code-widgets and commit)")
+    path = " (text_owner.repo_path: " + _on_line("repo_path", "docs/specs/auth.md") + ")"
+    assert nearest.location == f"{_FIELD} › Token validation"
+    assert nearest.line == f"  - {_FIELD} › Token validation (describes validateToken){path}"
+    assert nearest.short_line == f"  - {_FIELD} › Token validation{path}"
+    assert nearest.pointer == f"    Read it in your checkout: {_FIELD} › Token validation{path}"
+    assert nearest.note.endswith(f"fix {_FIELD} in code-widgets and commit){path}")
     assert nearest.checkout is not None
-    worded = [
+    printed = [
         nearest.line,
         nearest.short_line,
         nearest.pointer,
@@ -442,13 +459,21 @@ async def test_a_copied_document_s_rows_name_its_file_by_the_field_over_mcp(
         nearest.checkout.changes,
         nearest.checkout.predates,
     ]
-    assert not [w for w in worded if "docs/specs/auth.md" in w]
+    assert all(line.endswith(path) for line in printed if _FIELD in line)
+    assert not [line for line in printed if "docs/specs/auth.md" in _FENCE.sub("", line)]
     assert shown.location == "[specs/billing.md] › Rounding"
-    assert "Billing spec" not in shown.substituted + shown.line
+    title = " (title: " + _on_line("title", "Billing spec") + ")"
+    assert shown.line == f"  - [specs/billing.md] › Rounding (covers src/**){title}"
+    assert "Billing spec" not in _FENCE.sub("", shown.substituted + shown.short_line)
+    body = "    Amounts are rounded half to even, to the cent, before tax is added."
+    nonce = prompt_fence.new_nonce(body)
+    assert shown.text == f"<<data content {nonce}>>\n{body}\n<</data {nonce}>>"
+    assert got.header == f"{UNTRUSTED_NOTE}\nDocs covering src/auth/token.ts (Loom):"
     (sym,) = got.anchored
     (section,) = sym.sections
     assert section.source_class == "imported"
-    assert section.edit_line.startswith(f"{field} › Token validation describes validateToken")
+    assert section.edit_line.startswith(f"{_FIELD} › Token validation describes validateToken")
+    assert section.edit_line.endswith(path) and section.edit_line_short.endswith(path)
     fenced, _ = fence_untrusted([r.model_dump() for r in got.rows], NONCE)
     assert fenced[0]["text_owner"]["repo_path"] == _data("repo_path", "docs/specs/auth.md")
     assert fenced[0]["local_path"] == _data("local_path", "docs/specs/auth.md")

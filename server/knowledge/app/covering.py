@@ -725,7 +725,17 @@ def _hook_lines(v: CoveringRowView) -> HookLines:
             checks=v.checks,
         )
     )
-    return HookLines(*_escaped([lines.line, lines.short_line, lines.pointer, lines.note]))
+    n = v.noted
+    return HookLines(
+        *_escaped(
+            [
+                n.line(lines.line, titled=True),
+                n.line(lines.short_line),
+                n.line(lines.pointer),
+                n.line(lines.note),
+            ]
+        )
+    )
 
 
 async def _section_text(org: str, v: CoveringRowView) -> str:
@@ -753,11 +763,13 @@ def _local_path(v: CoveringRowView, repo: Repository) -> str:
     return v.owner.repo_path if own else ""
 
 
-def _checkout(location: str, mark: ServedMark, note: str) -> CheckoutLinesOut:
+def _checkout(
+    location: str, mark: ServedMark, note: str, printed: Noted | None = None
+) -> CheckoutLinesOut:
+    """A mark's checkout lines; with `printed`, as its document's lines print them."""
     lines = mark_notes.checkout_lines(location, mark, note=note)
-    changes, predates, *still = _escaped(
-        [lines.changes, lines.predates, *lines.still_names.values()]
-    )
+    worded = [lines.changes, lines.predates, *lines.still_names.values()]
+    changes, predates, *still = _escaped([printed.line(w) for w in worded] if printed else worded)
     return CheckoutLinesOut(
         marking_commit=lines.marking_commit,
         gone_names=list(lines.gone_names),
@@ -781,7 +793,7 @@ def _row_checkout(v: CoveringRowView, local_path: str) -> CheckoutLinesOut | Non
     if not local_path or mark is None:
         return None
     out = marks_read.mark_out(v.document_marks, mark, owner=v.noted.owner, mode=v.write_mode)
-    return _checkout(v.out.location, mark, out.note)
+    return _checkout(v.out.location, mark, out.note, v.noted)
 
 
 async def _document_marks(org: str, repo: Repository, path: str) -> list[HookMarkRow]:
@@ -836,8 +848,8 @@ def _anchored_section(v: CoveringRowView, symbol: str) -> AnchoredSection:
     o = v.out
     edit, short = _escaped(
         [
-            mark_notes.edit_line(o.location, symbol, v.noted.owner, v.write_mode),
-            mark_notes.edit_line_short(o.location, symbol),
+            v.noted.line(mark_notes.edit_line(o.location, symbol, v.noted.owner, v.write_mode)),
+            v.noted.line(mark_notes.edit_line_short(o.location, symbol)),
         ]
     )
     return AnchoredSection(
@@ -1004,44 +1016,19 @@ def _marks_part(
     return list(marks[:kept]), escape_invisible(left)
 
 
-def _shown(rows: _Rows, nonce: str) -> _Rows:
-    """`rows` as the block prints them: each row's lines, the label and the text as its
-    document's `Noted` prints them, which fences a copied document's under `nonce` in a
-    reply that fences copied text; the rows' own fields keep them as they are."""
-    lines = [
-        HookLines(
-            line=v.noted.line(h.line, nonce, titled=True),
-            short_line=h.short_line,
-            pointer=v.noted.line(h.pointer, nonce),
-            note=v.noted.line(h.note, nonce),
-        )
-        for v, h in zip(rows.views, rows.lines, strict=True)
-    ]
-    if rows.text_at is None:
-        return replace(rows, lines=lines)
-    noted = rows.views[rows.text_at].noted
-    return replace(
-        rows,
-        lines=lines,
-        text=noted.text(rows.text, nonce),
-        substituted=noted.line(rows.substituted, nonce),
-    )
-
-
 def _rows_part(
-    rows: _Rows, shown: _Rows, fit: Fit, repo: Repository, path: str, total: int
+    rows: _Rows, fit: Fit, repo: Repository, path: str, total: int
 ) -> tuple[list[HookDocumentRow], list[str], str]:
-    """The rows the budget kept, their lines as the block prints them (`shown`) and the
-    line that names the others."""
+    """The rows the budget kept, their printed lines and the line that names the
+    others."""
     out: list[HookDocumentRow] = []
     printed: list[str] = []
     for i in range(fit.rows_kept):
         v, h = rows.views[i], rows.lines[i]
-        with_text = fit.text and i == rows.text_at
-        text, label = (rows.text, rows.substituted) if with_text else ("", "")
+        text, label = (rows.text, rows.substituted) if fit.text and i == rows.text_at else ("", "")
         out.append(_hook_row(v, h, repo, text=text, label=label))
-        text = "\n".join(x for x in (shown.substituted, shown.text) if x) if with_text else ""
-        printed += _printed(shown.lines[i], nearest=i == 0, text=text)
+        shown = "\n".join(x for x in (label, text) if x)
+        printed += _printed(h, nearest=i == 0, text=shown)
     if not out or total <= fit.rows_kept:
         return out, printed, ""
     left = mark_notes.overflow_line(total - fit.rows_kept, path, repo.code_namespace, edit=False)
@@ -1058,27 +1045,23 @@ def _assemble(
     budget: int,
 ) -> HookDocuments:
     """The marks part then the documents part, as far as `budget` keeps them; the
-    overflow lines and the branch sentence print outside it. The documents part prints
-    each row as its document's `Noted` does under one nonce (`_shown`), led by the line
-    that says what the fence markers mean when a row may be fenced, and the budget counts
-    the lines as printed."""
-    nonce = prompt_fence.new_nonce()
-    shown = _shown(rows, nonce)
-    header = escape_invisible(mark_notes.documents_header(path))
+    overflow lines and the branch sentence print outside it. The documents header leads
+    with the line that says what the fence markers mean when a row's printed lines fence
+    its document (`Noted`)."""
     fenced = [prompt_fence.UNTRUSTED_NOTE] if any(v.noted.fences for v in rows.views) else []
     headers: dict[PieceKind, str] = {
         "mark": escape_invisible(mark_notes.marks_header(path)),
-        "row": "\n".join([*fenced, header]),
+        "row": "\n".join([*fenced, escape_invisible(mark_notes.documents_header(path))]),
     }
     pieces = [Piece("mark", (m.line,)) for m in marks] + [
-        Piece("row", (h.line, *([h.note] if h.note else []))) for h in shown.lines
+        Piece("row", (h.line, *([h.note] if h.note else []))) for h in rows.lines
     ]
-    text = "\n".join(x for x in (shown.substituted, shown.text) if x)
+    text = "\n".join(x for x in (rows.substituted, rows.text) if x)
     fit = fit_documents(
         headers=headers, pieces=pieces, text=text, text_row=rows.text_at, budget=budget
     )
     kept_marks, marks_more = _marks_part(marks, fit.marks_kept, repo, path)
-    kept_rows, printed, more = _rows_part(rows, shown, fit, repo, path, total)
+    kept_rows, printed, more = _rows_part(rows, fit, repo, path, total)
     lines: list[str] = []
     if kept_marks:
         lines += [
@@ -1097,7 +1080,7 @@ def _assemble(
     rendered = "\n".join(lines)
     return HookDocuments(
         rows=kept_rows,
-        header=header if kept_rows else "",
+        header=headers["row"] if kept_rows else "",
         more=more,
         marks=kept_marks,
         marks_header=headers["mark"] if kept_marks else "",
@@ -1153,8 +1136,12 @@ async def hook_documents(
         _repository_documents(org, found) if off else _none(),
     )
     label = ""
-    if text and text_at is not None and any(v.stale_text for v in views[:text_at]):
-        label = escape_invisible(mark_notes.hook_substituted(views[text_at].out.location))
+    if text and text_at is not None:
+        shown = views[text_at].noted
+        if any(v.stale_text for v in views[:text_at]):
+            located = mark_notes.hook_substituted(views[text_at].out.location)
+            label = escape_invisible(shown.line(located))
+        text = shown.text(text)
     part = _assemble(
         _Rows(views, lines, text_at, text, label),
         marks,

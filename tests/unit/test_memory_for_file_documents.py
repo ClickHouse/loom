@@ -18,7 +18,7 @@ from server.knowledge.app.covering import HookDocuments
 from server.knowledge.domain.mark_notes import BRANCH_FIX_ONCE
 from server.memory.api.models_for_file import MemoryForFileInput, MemoryForFileOutput
 from server.memory.app import for_file as mff
-from server.memory.domain.prompt_fence import UNTRUSTED_NOTE
+from server.memory.domain.prompt_fence import UNTRUSTED_NOTE, new_nonce
 from server.memory.domain.request_repo import set_request_client
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
@@ -191,6 +191,11 @@ _FIELD = "the file `text_owner.repo_path` names"
 _FENCE = re.compile(r"<<data (\w+) ([0-9a-f]{8})>>\s(.*?)\s<</data \2>>", re.S)
 
 
+def _on_line(label: str, text: str) -> str:
+    nonce = new_nonce(text)
+    return f"<<data {label} {nonce}>> {text} <</data {nonce}>>"
+
+
 @pytest.mark.asyncio
 async def test_a_copied_document_s_rendered_lines_are_fenced_over_mcp(
     monkeypatch: pytest.MonkeyPatch, memory: list[dict[str, Any]]
@@ -198,9 +203,10 @@ async def test_a_copied_document_s_rendered_lines_are_fenced_over_mcp(
     """Over MCP the answer keeps `rendered` alone of the documents part, with no row or
     `text_owner` beside it: a line that names a copied repository document's file by its
     field is followed by the path, fenced, a copied page's line by the title it leaves
-    out, fenced, the text shown is fenced, all under one nonce, and the block says what
-    the markers mean first. Fails with the lines printed as the rows hold them, the text
-    shown unfenced, or the markers unexplained."""
+    out, fenced, and the text shown is fenced, each under a nonce drawn from what it
+    fences, and the part leads with the sentence that says what the markers mean. Fails
+    with the lines printed as the rows' locations name the document, the text shown
+    unfenced, or the markers unexplained."""
     copied_hook_world(monkeypatch)
     with bind_budget(ReplyBudget(fences_copied_text=True)):
         out = await mff.handle_memory_for_file(_input())
@@ -208,13 +214,9 @@ async def test_a_copied_document_s_rendered_lines_are_fenced_over_mcp(
     assert "documents" not in leaned and "documents_rendered" not in leaned
     text = lean_results.tool_text(MemoryForFileOutput, leaned)
     rendered = json.loads(text.splitlines()[-1])["rendered"]
-    fences = _FENCE.findall(rendered)
-    ((_, nonce, _), *_) = fences
-    assert {n for _, n, _ in fences} == {nonce}
-    path = (
-        f" (text_owner.repo_path: <<data repo_path {nonce}>> docs/specs/auth.md <</data {nonce}>>)"
-    )
-    title = f" (title: <<data title {nonce}>> Billing spec <</data {nonce}>>)"
+    path = " (text_owner.repo_path: " + _on_line("repo_path", "docs/specs/auth.md") + ")"
+    title = " (title: " + _on_line("title", "Billing spec") + ")"
+    body = "    Amounts are rounded half to even, to the cent, before tax is added."
     lines = rendered.splitlines()
     assert lines[:4] == [
         UNTRUSTED_NOTE,
@@ -226,9 +228,9 @@ async def test_a_copied_document_s_rendered_lines_are_fenced_over_mcp(
     assert lines[5] == f"  - [specs/billing.md] › Rounding (covers src/**){title}"
     assert lines[6].startswith("    (nearer sections are possibly")
     assert lines[7:] == [
-        f"<<data content {nonce}>>",
-        "    Amounts are rounded half to even, to the cent, before tax is added.",
-        f"<</data {nonce}>>",
+        f"<<data content {new_nonce(body)}>>",
+        body,
+        f"<</data {new_nonce(body)}>>",
         BRANCH_FIX_ONCE,
     ]
     outside = _FENCE.sub("", rendered)

@@ -74,40 +74,45 @@ def as_noted(owner: TextOwner, source_class: str, *, fenced: bool) -> TextOwner:
 
 @dataclass(frozen=True)
 class Noted:
-    """A document as the lines Loom words about it name it, and how a block of those lines
-    printed for a reader served no row beside them (`memory.for_file`'s `rendered`) holds
-    them (`line`, `text`). Built by `noted`, the one place that decides whether a reply
-    fences a document's copied text."""
+    """A document as the lines Loom words about it name it, and those lines as a reader
+    served no `text_owner` beside them reads them: a file hook's printed lines and the
+    `rendered` block of `memory.for_file` (`line`, `text`). Built by `noted`, the one place
+    that decides whether a reply fences a document's copied text."""
 
     # The owner and the title the lines name: in a reply that fences copied text, a copied
     # document's repository path by its field (`as_noted`) and no title.
     owner: TextOwner
     title: str
-    # Whether a printed block fences what it prints of the document.
+    # Whether the printed lines fence what they print of the document.
     fences: bool
-    # What a printed block follows a line with, fenced: the title the lines leave out
-    # where they would name one (`mark_notes.location` names a repository's file by its
-    # path alone), and the repository path. '' for none.
+    # What a printed line is followed by, fenced: the title the lines leave out where they
+    # would name one (`mark_notes.location` names a repository's file by its path alone),
+    # and the repository path. '' for none.
     left_out_title: str
     repo_path: str
 
-    def line(self, line: str, nonce: str, *, titled: bool = False) -> str:
-        """`line`, which names the document, as a printed block holds it: when the block
-        fences the document, followed by the title it leaves out (`titled`, the row's own
-        line) and by the repository path it names by its field (`named_path`), each
-        fenced on the line under `nonce`."""
+    def line(self, line: str, *, titled: bool = False) -> str:
+        """`line`, which names the document, as a printed line: when the lines fence the
+        document, followed by the title it leaves out (`titled`, the row's own line) and
+        by the repository path it names by its field (`named_path`), each fenced on the
+        line under a nonce drawn from its text (`prompt_fence.new_nonce`), so the same row
+        prints the same line in every block."""
         if not self.fences:
             return line
         title = ""
         if titled and self.left_out_title:
+            nonce = prompt_fence.new_nonce(self.left_out_title)
             fenced = prompt_fence.fence_data("title", self.left_out_title, nonce)
             title = " (title: " + fenced.replace("\n", " ") + ")"
-        return line + title + named_path(line, self.repo_path, nonce)
+        path = named_path(line, self.repo_path, prompt_fence.new_nonce(self.repo_path))
+        return line + title + path
 
-    def text(self, text: str, nonce: str) -> str:
-        """The document's `text` as a printed block holds it: fenced as data under `nonce`
-        when the block fences the document."""
-        return prompt_fence.fence_data("content", text, nonce) if self.fences and text else text
+    def text(self, text: str) -> str:
+        """The document's `text` as printed: fenced as data under a nonce drawn from it
+        when the lines fence the document."""
+        if not self.fences or not text:
+            return text
+        return prompt_fence.fence_data("content", text, prompt_fence.new_nonce(text))
 
 
 def noted(owner: TextOwner, source_class: str, title: str, *, fenced: bool) -> Noted:

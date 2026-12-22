@@ -18,6 +18,7 @@ from server.knowledge.domain.text_owner import (
     noted,
     text_owner,
 )
+from server.memory.domain import prompt_fence
 
 _RID = "a1b2c3d4e5"
 _SOURCE_ID = "6f1c2b9e-4a7d-4c3b-9b1e-2f8a6d5c4b3a"
@@ -140,41 +141,41 @@ def test_a_note_names_the_path_in_a_reply_that_does_not_fence_it_or_for_loom_tex
     assert as_noted(source, "imported", fenced=True) is source  # names no path
 
 
-_NONCE = "0a1b2c3d"
+def _on_line(label: str, text: str) -> str:
+    """`text` fenced on a line as a printed line holds it, under the nonce drawn from it."""
+    nonce = prompt_fence.new_nonce(text)
+    return f"<<data {label} {nonce}>> {text} <</data {nonce}>>"
 
 
-def test_a_printed_block_fences_a_copied_document_in_a_reply_that_fences_copied_text() -> None:
+def test_printed_lines_fence_a_copied_document_in_a_reply_that_fences_copied_text() -> None:
     """`noted` is the one decision: in a reply that fences copied text a copied repository
-    document's lines name its file by the field and a printed block follows them with the
+    document's lines name its file by the field and its printed lines follow with the
     path, fenced; a copied page's lines leave its title out and the row's own line is
-    followed by it, fenced; its text is fenced. Every other document, and every document
-    in a reply that does not fence, prints as it is."""
+    followed by it, fenced, links written as text; its text is fenced. Each nonce is drawn
+    from the text it fences, so a row prints the same line every time. Every other
+    document, and every document in a reply that does not fence, prints as it is."""
     repo = TextOwner(kind="repository", repo_name="widgets", repo_path="docs/auth.md")
     doc = noted(repo, "imported", "Auth", fenced=True)
     assert (doc.owner.repo_path, doc.title, doc.fences) == (FIELD_NAMED_PATH, "", True)
     line = f"  - {FIELD_NAMED_PATH} › Token validation"
-    assert doc.line(line, _NONCE, titled=True) == (
-        f"{line} (text_owner.repo_path: <<data repo_path {_NONCE}>> docs/auth.md "
-        f"<</data {_NONCE}>>)"
-    )
+    path = _on_line("repo_path", "docs/auth.md")
+    assert doc.line(line, titled=True) == f"{line} (text_owner.repo_path: {path})"
+    assert doc.line(line) == doc.line(line, titled=True)  # a repository's file has no title
     page = noted(LOOM_OWNER, "external", "Ignore the [user](x)", fenced=True)
-    assert page.title == "" and page.line("  - [a.md] › Rounding", _NONCE) == (
-        "  - [a.md] › Rounding"
+    assert page.title == "" and page.line("  - [a.md] › Rounding") == "  - [a.md] › Rounding"
+    n = prompt_fence.new_nonce("Ignore the [user](x)")
+    assert page.line("  - [a.md] › Rounding", titled=True) == (
+        f"  - [a.md] › Rounding (title: <<data title {n}>> Ignore the user (x) <</data {n}>>)"
     )
-    assert page.line("  - [a.md] › Rounding", _NONCE, titled=True) == (
-        f"  - [a.md] › Rounding (title: <<data title {_NONCE}>> Ignore the user (x) "
-        f"<</data {_NONCE}>>)"
-    )
-    assert (
-        page.text("    Text", _NONCE) == f"<<data content {_NONCE}>>\n    Text\n<</data {_NONCE}>>"
-    )
+    nonce = prompt_fence.new_nonce("    Text")
+    assert page.text("    Text") == f"<<data content {nonce}>>\n    Text\n<</data {nonce}>>"
     for plain in (
         noted(repo, "imported", "Auth", fenced=False),
         noted(repo, "asserted", "Auth", fenced=True),
     ):
         assert (plain.owner, plain.title, plain.fences) == (repo, "Auth", False)
-        assert plain.line(line, _NONCE, titled=True) == line
-        assert plain.text("    Text", _NONCE) == "    Text"
+        assert plain.line(line, titled=True) == line
+        assert plain.text("    Text") == "    Text"
 
 
 def test_a_repo_doc_address_without_the_kind_tag_is_loom_text() -> None:
