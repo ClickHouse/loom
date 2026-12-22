@@ -1903,10 +1903,12 @@ partway, is refused.
 
 The ablation arms prove their lever from each call's ledger row, which the run reads from
 the bench server's ClickHouse: a run whose ClickHouse cannot be reached refuses before any
-model request. A row written by an older build lacks the values those proofs read, so run
-the ablation arms once every replica of the bench server runs this build. The ledger
-writes its rows asynchronously: the run polls every 5 seconds for up to 120 seconds until
-each call's row has landed, and a call whose row has not fails its proof.
+model request. A row written by an older build lacks the values those proofs read, and a
+live query's row written by one lacks the count of what it sent upstream, which B's proof
+reads for the trial's upstream calls. Run `b`, `aa` and the ablation arms once every
+replica of the bench server runs this build. The ledger writes its rows asynchronously:
+the run polls every 5 seconds for up to 120 seconds until each call's row has landed, and
+a call whose row has not fails its proof.
 
 `prove` proves a finished run's arms again from its folder alone, offline:
 

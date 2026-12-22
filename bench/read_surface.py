@@ -63,7 +63,7 @@ from typing import Any, Final, Literal
 import httpx
 
 from bench._gate import GATE_REPEATS, judged_set_size
-from bench.ablation_proofs import ledger_count, prove_lever
+from bench.ablation_proofs import prove_lever
 from bench.agent_arms import (
     ABLATIONS,
     EMPTY_INPUT_SCHEMA,
@@ -108,9 +108,11 @@ from bench.goal_records import (
     Proof,
     Row,
     TrialRecord,
+    ledger_count,
     load_plan,
     load_proofs,
     read_jsonl,
+    row_lacks,
     write_jsonl,
     write_proofs,
 )
@@ -1193,6 +1195,8 @@ class RoutedDispatcher:
 LEDGER_POLL_S: Final = 5.0
 LEDGER_SETTLE_S: Final = 120.0
 LEDGER_LOOKBACK_S: Final = 60  # the ledger read starts this long before the run did
+# A live query row's count of the statements or requests its calls sent upstream.
+UPSTREAM_CALLS: Final = "out_upstream_calls"
 FAILURES_KEPT: Final = 20
 FAILURES_PRINTED: Final = 5
 # The label judge's prompt for an answer drawn from several sources, and the explanation
@@ -1642,7 +1646,9 @@ def _ledger_failures(
     sent: Collection[str], rows: Sequence[LedgerRow], corpus_namespace: str
 ) -> list[Failure]:
     """Each Loom call that reached the server (`sent`, by tool-call id) owns exactly one
-    ledger row, in the corpus namespace, and each row has its call."""
+    ledger row, in the corpus namespace, and each row has its call. A successful live
+    query's row records what it sent upstream (`UPSTREAM_CALLS`), which the trial's
+    upstream calls count."""
     by_call: dict[str, list[LedgerRow]] = {}
     for r in rows:
         by_call.setdefault(r.tool_call_id, []).append(r)
@@ -1661,6 +1667,12 @@ def _ledger_failures(
                     f"namespace {corpus_namespace}",
                 )
             )
+        elif (
+            matched[0].operation == "live.query"
+            and matched[0].success
+            and UPSTREAM_CALLS not in matched[0].args
+        ):
+            found.append((call_id, row_lacks(UPSTREAM_CALLS)))
     found += [
         (call_id, "a Loom call the transcript does not hold")
         for call_id in sorted(by_call.keys() - set(sent))
@@ -2001,7 +2013,7 @@ def build_row(
     reach, selection_error = in_reach(trial, cohort)
     offered = [len(h.offered) for h in r.heads]
     live_calls = sum(
-        ledger_count(row.args.get("out_upstream_calls")) or 0
+        ledger_count(row.args.get(UPSTREAM_CALLS)) or 0
         for row in ledger
         if row.operation == "live.query"
     )

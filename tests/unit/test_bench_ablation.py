@@ -157,7 +157,7 @@ def _dispatcher(arm: str | None, server: Server, prompt_id: str = PROMPT) -> Mcp
         cast(McpSession, server),
         namespace=CORPUS,
         meta={"prompt_id": prompt_id},
-        ablation=None if arm is None else ABLATIONS[arm],
+        ablation=None if arm is None else ABLATIONS.get(arm),
     )
 
 
@@ -604,7 +604,8 @@ def _trial(arm: str, calls: Sequence[CallTrace], prompt_id: str = PROMPT, **kw: 
 def _run_calls(
     arm: str, calls: Sequence[tuple[str, dict[str, Any]]], answer: Answer = _answer
 ) -> tuple[TrialRecord, dict[str, list[LedgerRow]]]:
-    """One trial of `arm` making `calls` through the dispatcher, and its ledger rows."""
+    """One trial of `arm` making `calls` through the dispatcher, and its ledger rows;
+    `b` sets no switch."""
     server = Server(answer)
     dispatcher = _dispatcher(arm, server)
     traces: list[CallTrace] = []
@@ -786,9 +787,15 @@ LACKS = "written by a build that does not record it"
             [SEARCH],
             lambda t, ledger: (
                 t,
-                _edit_row(ledger, 0, out_coverage_legs="memory=searched,live:tickets=searched"),
+                _edit_row(ledger, 0, out_coverage_legs="memory=searched,live=searched"),
             ),
-            "a live leg ran: live:tickets=searched",
+            "a live leg ran: live=searched",
+        ),
+        (
+            "b_fanout",
+            [SEARCH],
+            lambda t, ledger: (t, _edit_row(ledger, 0, out_coverage_legs="memory=searched,+2")),
+            "coverage legs cut: cannot show no live leg ran",
         ),
         (
             "b_fanout",
@@ -826,9 +833,37 @@ def test_a_row_of_another_op_than_its_call_fails() -> None:
     )
 
 
+def test_a_skipped_live_leg_shows_the_fanout_off() -> None:
+    trial, ledger = _run_calls("b_fanout", [SEARCH])
+    skipped = _edit_row(ledger, 0, out_coverage_legs="memory=searched,live=skipped:not_asked")
+    assert _prove("b_fanout", trial, skipped)[:2] == (True, [])
+
+
 def test_an_arm_with_no_call_that_reached_the_server_is_not_proved() -> None:
     proved, failures, _ = _prove("b_rank", _trial("b_rank", []), {})
     assert (proved, failures) == (False, ["no Loom call reached the server"])
+
+
+def test_an_arm_whose_every_trial_broke_is_not_proved() -> None:
+    trial, ledger = _run_calls("b_snippet", [SEARCH])
+    proved, failures, proof = _prove("b_snippet", dataclasses.replace(trial, broken="x"), ledger)
+    assert (proved, failures, proof.calls) == (False, ["no Loom call reached the server"], 0)
+    assert proof.broken == {"item-1": "x"}
+
+
+@pytest.mark.parametrize("arm", ["b", "b_table"])
+def test_a_live_query_row_without_its_upstream_calls_fails_the_arm(arm: str) -> None:
+    """The trial's upstream calls count what each live query's row says it sent: a row
+    that does not say would count as none."""
+    trial, ledger = _run_calls(arm, [LIVE])
+    assert _prove(arm, trial, ledger)[:2] == (True, [])
+    unrecorded = _edit_row(ledger, 0, drop="out_upstream_calls")
+    assert _prove(arm, trial, unrecorded)[1] == [
+        f"{PROMPT}/toolu_1: row lacks out_upstream_calls: {LACKS}"
+    ]
+    # A refused live query sent nothing upstream, and its row records no answer.
+    refused = {PROMPT: [dataclasses.replace(unrecorded[PROMPT][0], success=False)]}
+    assert _prove(arm, trial, refused)[:2] == (True, [])
 
 
 @pytest.mark.parametrize(("refused", "trials", "interpretable"), [(1, 20, True), (2, 39, False)])

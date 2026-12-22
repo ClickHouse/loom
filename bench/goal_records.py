@@ -178,6 +178,17 @@ class LedgerRow:
     args: Mapping[str, str]  # the row's args map
 
 
+def ledger_count(text: str | None) -> int | None:
+    """A count a ledger row's `args` holds as decimal digits; None for a value that is
+    absent or no count."""
+    return int(text) if text is not None and text.isdecimal() else None
+
+
+def row_lacks(key: str) -> str:
+    """Why a proof fails a ledger row without `key`, which it reads."""
+    return f"row lacks {key}: written by a build that does not record it"
+
+
 # A failure a proof found in one trial: the call it names (None for the trial as a
 # whole) and why.
 Failure = tuple[str | None, str]

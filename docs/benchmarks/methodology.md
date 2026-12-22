@@ -784,7 +784,9 @@ no number, when:
 - in `b`, `aa` or an ablation arm: the tool definitions the runner built differ from the
   plan's tools for the arm, a per-system read tool is called, a Loom call that reached
   the server owns no ledger row, several, or one outside the corpus namespace, a ledger
-  row has no call in the transcript, or the ledger read hit its cap.
+  row has no call in the transcript, a successful live query's row does not record what
+  it sent upstream (`out_upstream_calls`, which the trial's upstream calls count), or the
+  ledger read hit its cap.
 
 Residual write and lookup calls, Loom writes the dispatcher refused before sending, and
 tool searches are counted apart beside the proof; none of them fails it.
@@ -812,7 +814,7 @@ when:
 - a successful row of an op the switch reaches lacks the key the arm's rule reads, which
   a build that does not record it never writes;
 - the arm's rule fails on a successful row;
-- no Loom call of the arm reached the server.
+- no Loom call of the arm reached the server, as when every trial is a broken run.
 
 | Arm          | Every row shows                                                                                                                                                                                                                                    |
 | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -820,7 +822,7 @@ when:
 | `b_table`    | `format` `table` on each search, and `out_format` `table` on each live query, or empty when no call returned rows                                                                                                                                  |
 | `b_evidence` | `fields` holding the names the runner sent for the op                                                                                                                                                                                              |
 | `b_snippet`  | For each record read whole: one runner call and one row per page, page spans that run on from 0 without a gap (`out_char_start`, `out_char_end`), a last page that is `out_complete` at the record's `out_body_total`, and as many characters read |
-| `b_fanout`   | No live leg in a search's `out_coverage_legs` other than a skipped one, no `live_sources` on a document search, at most one call per live query (`out_calls`), and each trial's listing hash the plan's                                            |
+| `b_fanout`   | No live leg in a search's `out_coverage_legs` other than a skipped one and no list the ledger cut (`+N`), no `live_sources` on a document search, at most one call per live query (`out_calls`), and each trial's listing hash the plan's          |
 
 `b_fanout`'s guard answers a search that sets `live`, a document search that names
 `live_sources`, or a live query of more than one call, with a refusal that names the

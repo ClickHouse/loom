@@ -25,6 +25,8 @@ from bench.goal_records import (
     Failure,
     LedgerRow,
     TrialRecord,
+    ledger_count,
+    row_lacks,
 )
 from bench.goal_report import RULES
 
@@ -80,7 +82,7 @@ def prove_lever(
                 ]
         if arm == "b_rank" and vectors:
             found += [
-                (r.tool_call_id, _lacks(VECTOR_LEGS))
+                (r.tool_call_id, row_lacks(VECTOR_LEGS))
                 for r in ledger.get(t.prompt_id, ())
                 if r.success and _knowledge_leg(r) and VECTOR_LEGS not in r.args
             ]
@@ -96,7 +98,8 @@ def prove_lever(
             f"{t.prompt_id}{'' if call_id is None else '/' + call_id}: {reason}"
             for call_id, reason in found
         ]
-    if checked and not any(c.forwarded for t in checked for c in t.calls):
+    # Broken trials are not checked, so an arm whose every trial broke has no call to prove.
+    if trials and not any(c.forwarded for t in checked for c in t.calls):
         failures.append("no Loom call reached the server")
     share = None
     if ablation.fanout_guard and trials:
@@ -142,16 +145,21 @@ def _row_failures(arm: str, r: LedgerRow) -> list[str]:
         return _expect(args, "out_format", ("table", ""))
     if arm == "b_evidence" and (sent := switch_value(op, "fields", MINIMAL_FIELDS)) is not None:
         if "fields" not in args:
-            return [_lacks("fields")]
+            return [row_lacks("fields")]
         kept = set(args["fields"].split(","))
         return [] if kept == set(sent) else [f"fields {args['fields']}, not {','.join(sent)}"]
     if arm == "b_fanout" and op in SEARCH_OPS:
-        found = [
-            f"a live leg ran: {entry}"
-            for entry in filter(None, args.get("out_coverage_legs", "").split(","))
-            if entry.split("=", 1)[0].split(":", 1)[0] == "live"
-            and entry.partition("=")[2].split(":", 1)[0] != "skipped"
+        legs = [
+            e.partition("=") for e in filter(None, args.get("out_coverage_legs", "").split(","))
         ]
+        found = [
+            f"a live leg ran: live={state}"
+            for leg, _, state in legs
+            if leg == "live" and state.split(":", 1)[0] != "skipped"
+        ]
+        # The ledger counts the legs a long list leaves out as `+N`: any could be live.
+        if legs and legs[-1][0].startswith("+"):
+            found.append("coverage legs cut: cannot show no live leg ran")
         # A document search's coverage names its documents leg alone: the live sources
         # it asked for show as the count of its `live_sources`, absent when none were.
         if op == "knowledge.search" and args.get("live_sources", "0") != "0":
@@ -159,7 +167,7 @@ def _row_failures(arm: str, r: LedgerRow) -> list[str]:
         return found
     if arm == "b_fanout" and op == "live.query":
         if "out_calls" not in args:
-            return [_lacks("out_calls")]
+            return [row_lacks("out_calls")]
         calls = ledger_count(args["out_calls"])
         return [] if calls in (0, 1) else [f"{args['out_calls']} calls in one"]
     return []
@@ -185,7 +193,9 @@ def _chain_failures(
             start = ledger_count(last.get("out_char_start"))
             stop = ledger_count(last.get("out_char_end"))
             if start is None or stop is None:
-                found.append(f"{where}: page {page}: {_lacks('out_char_start and out_char_end')}")
+                found.append(
+                    f"{where}: page {page}: {row_lacks('out_char_start and out_char_end')}"
+                )
                 break
             if start != end:
                 found.append(f"{where}: page {page} starts at {start}, not {end}")
@@ -196,7 +206,7 @@ def _chain_failures(
             if last is None or last.get("out_complete") != "true":
                 found.append(f"{where}: its last page is not complete")
             if last is None or "out_body_total" not in last:
-                found.append(f"{where}: {_lacks('out_body_total')}")
+                found.append(f"{where}: {row_lacks('out_body_total')}")
             elif last["out_body_total"] != str(total):
                 found.append(
                     f"{where}: its rows' body_total is {last['out_body_total']}, not {total}"
@@ -232,15 +242,5 @@ def _knowledge_leg(r: LedgerRow) -> bool:
 
 def _expect(args: Mapping[str, str], key: str, allowed: Sequence[str]) -> list[str]:
     if key not in args:
-        return [_lacks(key)]
+        return [row_lacks(key)]
     return [] if args[key] in allowed else [f"{key} {args[key] or '(empty)'}, not {allowed[0]}"]
-
-
-def _lacks(key: str) -> str:
-    return f"row lacks {key}: written by a build that does not record it"
-
-
-def ledger_count(text: str | None) -> int | None:
-    """A count a ledger row's `args` holds as decimal digits; None for a value that is
-    absent or no count."""
-    return int(text) if text is not None and text.isdecimal() else None

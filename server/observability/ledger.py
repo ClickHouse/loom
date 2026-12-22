@@ -251,9 +251,7 @@ def _live_query_measures(result: Any) -> dict[str, str]:
         if (fmt := _rows_format(_read(call, "rows")))
     }
     upstream = sum(
-        sent
-        for call in calls
-        if is_count(sent := _read(_read(call, "stats"), "upstream_calls")) and sent > 0
+        sent for call in calls if is_count(sent := _read(_read(call, "stats"), "upstream_calls"))
     )
     return {
         "out_calls": str(len(calls)),
