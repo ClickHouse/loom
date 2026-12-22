@@ -856,19 +856,20 @@ whoever wrote it: the prefix is the source's, which the lock keeps every other w
 changing, and the admin's remove is the request that deletes what is there, such as a
 document an earlier build let another writer put there. Each delete runs as the cards
 writer, which the lock requires, so the tombstone revision names it, and its
-`knowledge.delete` audit row names the admin who sent the remove; a run's retirement names
-the cards writer in both. For a live source it then writes the tombstone under the
-namespace's claim, waiting up to 5 s for it, which a retirement never holds. The answer's
-`cards_retired` counts the cards retired. A card a legal hold keeps stays and is counted
-in `cards_kept`, as is one kept while the holds could not be read, which the `summary`
-names apart. A failed retirement, or a tombstone refused after it (the namespace's claim
-still held, an erasure of the namespace), fails the remove, which may be sent again, and
-schedules a cards run, which writes the cards of the source that still serves again. A
-remove of a name no source holds retires what is left under it: a card a released hold
-kept, or one an earlier build's remove left. A dry run counts the documents under the
-prefix and those a legal hold would keep (all of them while the holds cannot be read, as
-the delete then refuses), so its `summary`, `cards_retired` and `cards_kept` say what the
-applied remove would. The op's client timeout is 180 s, and its latency budget 170 s.
+`knowledge.delete` audit row names the admin who sent the remove, on a single-user server
+its one user (`acting_actor`); a run's retirement names the cards writer in both. For a
+live source it then writes the tombstone under the namespace's claim, waiting up to 5 s
+for it, which a retirement never holds. The answer's `cards_retired` counts the cards
+retired. A card a legal hold keeps stays and is counted in `cards_kept`, as is one kept
+while the holds could not be read, which the `summary` names apart. A failed retirement,
+or a tombstone refused after it (the namespace's claim still held, an erasure of the
+namespace), fails the remove, which may be sent again, and schedules a cards run, which
+writes the cards of the source that still serves again. A remove of a name no source holds
+retires what is left under it: a card a released hold kept, or one an earlier build's
+remove left. A dry run counts the documents under the prefix and those a legal hold would
+keep (all of them while the holds cannot be read, as the delete then refuses), so its
+`summary`, `cards_retired` and `cards_kept` say what the applied remove would. The op's
+client timeout is 180 s, and its latency budget 170 s.
 
 `LiveCards` is the catalogue's provider of live sources (`catalog.register_provider`): a
 card of type `registration` per live registration, read in three statements whatever

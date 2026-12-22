@@ -82,7 +82,7 @@ from server.live.store import sources
 from server.live.store import specs as spec_store
 from server.live.store.remote_clickhouse import CREDENTIAL_PURPOSE
 from server.live.store.specs import ActiveOp
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import acting_actor, writer_actor
 from server.memory.domain.provenance import source_class_for
 from server.observability import metrics
 from server.operations.base import Role
@@ -795,7 +795,7 @@ async def handle_remove(input: LiveSourceRemoveInput) -> LiveSourceRemoveOutput:
         head = await registrations.row(org, ns, name, fresh=True)
         serving = head is not None and not head.deleted
         try:
-            left = await cards.retire_registration(org, ns, name)
+            left = await cards.retire_registration(org, ns, name, requester=acting_actor())
             if not serving:
                 return answer(None, 0, left)
             async with registrations.writing(org, ns, wait_s=registrations.WRITE_WAIT_S):

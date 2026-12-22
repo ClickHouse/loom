@@ -75,7 +75,7 @@ from server.live.domain.model import Operation, SourceRow
 from server.live.store import remote_clickhouse, specs
 from server.live.store.specs import ActiveOp
 from server.llm import customer
-from server.memory.app.provenance import acting_as, writer_actor
+from server.memory.app.provenance import acting_as
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -307,12 +307,12 @@ class Retirement(NamedTuple):
         return self.held + self.unread
 
 
-async def _retire(org: str, ns: str, uri: str) -> Retirement:
+async def _retire(org: str, ns: str, uri: str, requester: str = "") -> Retirement:
     """Deleting the card at `uri` as the cards writer, which the lock requires, with the
-    audit row the transport writes for `knowledge.delete`. The row names who asked for the
-    delete: the caller of an applied remove, which may delete a card another writer
-    stored, and the cards writer in a run, which carries no caller. A legal hold keeps the
-    card, as do holds that cannot be read."""
+    audit row the transport writes for `knowledge.delete`. The row names `requester`, who
+    asked for the delete: the caller of an applied remove, which may delete a card another
+    writer stored; '' in a run, which carries no caller, names the cards writer. A legal
+    hold keeps the card, as do holds that cannot be read."""
     from server.core.errors import HoldsUnreadableError, LegalHoldError
     from server.core.pg_lease import PublicationPending
     from server.knowledge.api.models_knowledge import KnowledgeDeleteInput
@@ -340,7 +340,7 @@ async def _retire(org: str, ns: str, uri: str) -> Retirement:
             "knowledge.delete",
             org=org,
             namespace=ns,
-            actor=writer_actor(LIVE_CARDS_ACTOR),
+            actor=requester or LIVE_CARDS_ACTOR,
             subject={"source_uri": uri},
         )
     return Retirement(retired=int(deleted))
@@ -473,15 +473,18 @@ async def refresh_schema_cards(
     )
 
 
-async def retire_registration(org: str, ns: str, name: str) -> Retirement:
+async def retire_registration(org: str, ns: str, name: str, *, requester: str) -> Retirement:
     """Retiring every document under the source's card prefix, whoever wrote it,
-    RETIRE_AT_ONCE at a time. The prefix is the source's own, which no other writer may
-    change: an admin's applied remove calls it under `retiring`, before it writes the
-    tombstone, and for a name no source holds, so a card a released hold kept, or one an
-    earlier build's remove left, goes with a remove sent again. An error fails the remove,
-    which the admin sends again."""
+    RETIRE_AT_ONCE at a time, each audited as `requester`, the admin who sent the remove.
+    The prefix is the source's own, which no other writer may change: an admin's applied
+    remove calls it under `retiring`, before it writes the tombstone, and for a name no
+    source holds, so a card a released hold kept, or one an earlier build's remove left,
+    goes with a remove sent again. An error fails the remove, which the admin sends
+    again."""
     have = await _stored(org, ns, schema_cards.card_prefix(name))
-    done = await bounded_gather(RETIRE_AT_ONCE, (_retire(org, ns, uri) for uri in sorted(have)))
+    done = await bounded_gather(
+        RETIRE_AT_ONCE, (_retire(org, ns, uri, requester) for uri in sorted(have))
+    )
     return Retirement(
         sum(r.retired for r in done), sum(r.held for r in done), sum(r.unread for r in done)
     )
