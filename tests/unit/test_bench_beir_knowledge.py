@@ -178,7 +178,15 @@ _HIT = [{"source_uri": "beir:d1"}]
             {
                 "results": _HIT,
                 "reranked_by": "x",
-                "coverage": {"legs": [{"leg": "knowledge", "rerank": {"endpoint": "x"}}]},
+                "coverage": {
+                    "legs": [
+                        {
+                            "leg": "knowledge",
+                            "state": "searched",
+                            "rerank": {"endpoint": "x", "state": "applied"},
+                        }
+                    ]
+                },
             },
             "names none",
         ),
@@ -301,7 +309,10 @@ def test_a_search_query_arm_is_held_to_its_named_reranker() -> None:
     leg = {"leg": "knowledge", "state": "searched", "literal": "none"}
     answer = {"knowledge": {"results": hits}, "coverage": {"legs": [leg]}}
     queries, qrels, params = {"q1": "x"}, {"q1": {"d1": 1}}, {"rerank": "builtin:openai"}
-    with pytest.raises(SystemExit, match="the arm names 'builtin:openai': it did not run"):
+    with pytest.raises(
+        SystemExit,
+        match="the arm names 'builtin:openai', which was applied to no answer: it did not run",
+    ):
         bk.search(lambda p, b: answer, "o", "beir-x", queries, qrels, params, "search.query")
     answer["knowledge"]["reranked_by"] = "builtin:openai"
     leg["rerank"] = {"endpoint": "builtin:openai", "state": "applied"}
@@ -329,7 +340,9 @@ def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_defau
     answer = {"knowledge": {"results": hits}, "coverage": {"legs": [leg]}}
     queries, qrels = {"q1": "x"}, {"q1": {"d1": 1}}
     with pytest.raises(
-        SystemExit, match="knowledge_search_rerank_default names 'builtin:openai': it did not run"
+        SystemExit,
+        match="knowledge_search_rerank_default names 'builtin:openai', which was applied to no"
+        " answer: it did not run",
     ):
         bk.search(
             lambda p, b: answer,

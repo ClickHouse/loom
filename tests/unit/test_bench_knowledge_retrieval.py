@@ -346,8 +346,8 @@ def test_the_corpus_check_returns_the_chunk_count_the_run_measured() -> None:
 def _under(reranker: str, state: str = "applied") -> tuple[dict, dict]:
     """The section fields and the coverage of an answer under the reranker `reranker` in
     force ("" for none), as the server serves them: the knowledge leg names it in `rerank`,
-    whether it reordered the head (`state` `applied`) or was skipped, and the section names
-    it in `reranked_by` when it reordered the head."""
+    whether it was applied (`state` `applied`) or skipped, and the section names it in
+    `reranked_by` when it was applied."""
     leg: dict = {"leg": "knowledge", "state": "searched"}
     if reranker:
         leg["rerank"] = {"endpoint": reranker, "state": state}
@@ -371,8 +371,18 @@ def _under(reranker: str, state: str = "applied") -> tuple[dict, dict]:
             0,
             r"^answers ran under \['builtin:openai'\], though the arm names 'none'$",
         ),
-        ("builtin:openai", {"": 1}, 0, "names 'builtin:openai': it did not run$"),
-        ("builtin:openai", {"builtin:openai": 2}, 0, "names 'builtin:openai': it did not run$"),
+        (
+            "builtin:openai",
+            {"": 1},
+            0,
+            "names 'builtin:openai', which was applied to no answer: it did not run$",
+        ),
+        (
+            "builtin:openai",
+            {"builtin:openai": 2},
+            0,
+            "names 'builtin:openai', which was applied to no answer: it did not run$",
+        ),
         ("builtin:openai", {"builtin:openai": 2}, 1, None),
         (
             "builtin:openai",
@@ -391,7 +401,7 @@ def _under(reranker: str, state: str = "applied") -> tuple[dict, dict]:
         "baseline",
         "baseline-reranked",
         "baseline-under-a-skipped-reranker",
-        "rerank-never-ran",
+        "rerank-not-in-force",
         "rerank-skipped-on-every-answer",
         "rerank-ran-once-skipped-once",
         "another-ran",
@@ -401,10 +411,10 @@ def _under(reranker: str, state: str = "applied") -> tuple[dict, dict]:
 def test_an_arm_whose_reranker_did_not_run_as_it_says_fails(
     rerank: str, in_force: dict[str, int], reranked: int, why: str | None
 ) -> None:
-    """Fails when an arm passes though a named reranker was applied to no answer, not in
-    force or skipped on every one, one was applied under `none`, or an answer ran under
-    another reranker than the one it names or under none; or when a reranker applied to
-    one answer and skipped on another fails it."""
+    """Fails when an arm passes though a named reranker was applied to no answer (not in
+    force, or skipped on every one), a reranker was applied under `none`, or an answer ran
+    under another reranker than the one the arm names or under none; or when a reranker
+    applied to one answer and skipped on another fails it."""
     from bench.knowledge_retrieval import check_reranked
 
     if why:
@@ -522,10 +532,14 @@ def test_a_search_query_arm_scores_the_knowledge_section_it_asks_for_alone() -> 
     [
         ("builtin:openai", "builtin:openai", None),
         ("none", "", None),
-        ("builtin:openai", "", "the arm names 'builtin:openai': it did not run"),
+        (
+            "builtin:openai",
+            "",
+            "the arm names 'builtin:openai', which was applied to no answer: it did not run",
+        ),
         ("none", "builtin:openai", "names none"),
     ],
-    ids=["rerank-ran", "baseline", "rerank-never-ran", "baseline-reranked"],
+    ids=["rerank-ran", "baseline", "rerank-not-in-force", "baseline-reranked"],
 )
 def test_a_search_query_arm_that_names_a_reranker_is_held_to_it(
     named: str, reranked_by: str, why: str | None
@@ -571,7 +585,8 @@ def test_a_search_query_arm_that_names_a_reranker_is_held_to_it(
         (
             "builtin:openai",
             "",
-            "knowledge_search_rerank_default names 'builtin:openai': it did not run",
+            "knowledge_search_rerank_default names 'builtin:openai', which was applied to no"
+            " answer: it did not run",
         ),
         ("", "builtin:openai", "knowledge_search_rerank_default names none"),
         ("none ", "builtin:openai", "knowledge_search_rerank_default names none"),
@@ -599,8 +614,8 @@ def test_a_search_query_arm_that_leaves_rerank_out_is_held_to_the_recorded_defau
 ) -> None:
     """Fails when a `search.query` arm that leaves `rerank` out writes a report though its
     answers disagree with the default reranker the run recorded: a default the server
-    refused, or skipped on a read that may call no model, ran as no reranker, so an arm
-    of `knowledge_search_rerank_default` would compare two runs of none; an answer
+    refused, or did not consult on a read that may call no model, ran as no reranker, so
+    an arm of `knowledge_search_rerank_default` would compare two runs of none; an answer
     under another reranker ran at another default."""
     queries = [
         {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
@@ -636,7 +651,7 @@ def test_a_search_query_run_is_held_to_the_recorded_default_on_every_answer(
 ) -> None:
     """Fails when a `search.query` run passes though one answer ran under the recorded
     default reranker and another under the previous default, as a replica that has not
-    yet read the change answers: another reranker, reordering or skipped, or none at all.
+    yet read the change answers: another reranker, applied or skipped, or none at all.
     The gate would judge the mixed run as the recorded default's arm. A second answer the
     default was skipped on (too few hits, a timeout) ran under it and passes."""
     queries = [

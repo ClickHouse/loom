@@ -416,13 +416,13 @@ def check_reranked(
     answer, such as one not in force (`builtin:openai` on a read that may call no model, a
     recorded default the server refused) or one skipped on every query; an answer under
     another reranker or under none, such as one from a replica that has not yet read a
-    change of the default. A reranker skipped on a query (too few hits, a timeout) names
-    none, so a rerank arm needs one reranked answer, not every one."""
+    change of the default. A reranker skipped on a query (too few hits, a timeout) leaves
+    `reranked_by` empty, so a rerank arm needs one reranked answer, not every one."""
     if rerank == "none" and reranked:
         raise SystemExit(f"{reranked} answers name a reranker, though {named_by} names none")
     if rerank != "none" and not reranked:
         raise SystemExit(
-            f"no answer names a reranker, though {named_by} names {rerank!r}: it did not run"
+            f"{named_by} names {rerank!r}, which was applied to no answer: it did not run"
         )
     if others := sorted(set(in_force) - {"" if rerank == "none" else rerank}):
         served = [name or "none" for name in others]
@@ -455,7 +455,7 @@ def sent_params(op: Op, params: dict) -> dict:
 
 class Hits(NamedTuple):
     """One search's hits, best first, the reranker in force ("" when none), whether it was
-    applied to them and whether its literal passes ran."""
+    applied to them and whether the search's literal passes ran."""
 
     hits: list[dict]
     reranker: str

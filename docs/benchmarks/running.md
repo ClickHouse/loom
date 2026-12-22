@@ -634,13 +634,14 @@ report counts the reranked answers in `reranked` and records the reranker in for
 (`knowledge_search_rerank_default`) in `settings`, an admin read as with `--setting`, so
 the gate refuses a pair whose reranker changed between the arms. The run fails when the
 answers disagree with that record: a reranker set that was applied to no answer, because
-the server refused the name or a read that may call no model consults no default; none set
-though an answer was reranked; or an answer that ran under another reranker or under none,
-as one from a replica that has not yet read a change of the setting does. An arm that
-names a reranker, or `none`, fails the run when the answers say otherwise, as on
-`knowledge.search`. A reranker pair on `search.query` names `rerank` in both arms
-(`--param rerank=none` on the baseline, or the reranker in force): a baseline that leaves
-`rerank` out runs at the deployment default, which may be the treatment's reranker.
+the server refused the name, a read that may call no model consults no default, or it was
+skipped on every query; none set though an answer was reranked; or an answer that ran
+under another reranker or under none, as one from a replica that has not yet read a change
+of the setting does. An arm that names a reranker, or `none`, fails the run when the
+answers say otherwise, as on `knowledge.search`. A reranker pair on `search.query` names
+`rerank` in both arms (`--param rerank=none` on the baseline, or the reranker in force): a
+baseline that leaves `rerank` out runs at the deployment default, which may be the
+treatment's reranker.
 
 On either op the report counts in `literal_ran` the queries whose literal passes ran
 (the knowledge leg's `literal` in `coverage` reads `first` or `none`), and a query whose
