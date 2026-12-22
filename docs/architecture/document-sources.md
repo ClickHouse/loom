@@ -4003,30 +4003,43 @@ installation of a GitHub App that the deployment's operator creates and installs
   `created:` and `author:` tags; `author_tags` covers issue threads while it is unset.
   Comments are read only for an issue whose listing counts some, newest first in pages
   of 100, until the bodies read reach the document's byte bound or after 50 pages;
-  the ones not read are counted as cut. An issue's revision is its `updated_at`, so an
-  edit that does not move it, as a comment's own edit may not, reaches the copy at the
-  issue's next change.
+  the ones not read are counted as cut. A page of issues or comments over the client's
+  8 MiB bound is asked again in pages of 25, then 5 (`github_issues.PAGE_SIZES`): only a
+  page of 5 over it fails, the comments' issue given up as `too_large` and the
+  listing's repository `no_access` with reason `too_large`. An issue's revision is its
+  `updated_at`, so an edit that does not move it, as a comment's own edit may not,
+  reaches the copy at the issue's next change.
 - **People.** Each author and commenter is a participant keyed by GitHub's numeric user
-  id (`store_kind: github`; the turn map's `uid:github:<id>` speaker key), with a bot or
-  App account marked non-human. Every write goes through `native_write.write_native`,
-  which runs the speaker suppression, so a person's erasure finds their comments and
-  its keep-out leaves them out of every later write
+  id as `id:<n>` (`store_kind: github`; the turn map's `uid:github:id:<n>` speaker key),
+  a form no login takes, so a person erasure that gives `github:id:<n>` never matches a
+  login of digits, which the code plane's change history keys as `github:<login>`. A bot
+  or App account is marked non-human. Every write goes through
+  `native_write.write_native`, which runs the speaker suppression, so a person's erasure
+  finds their comments and its keep-out leaves them out of every later write
   ([speaker erasure](speaker-erasure.md)).
 - **The listing.** Each repository is listed by `updated_at`, oldest first, from its
-  stamp (`since`, which GitHub reads inclusively), following each page's `Link` next URL,
-  which must stay on the API host and the listing's path. After each page whose issues
-  were all handled, the stamp moves to that page's newest `updated_at` less
-  `source_sync.STAMP_SKEW_S`, never past the listing's start less the same margin and
-  never backward, so a turn the pass's bound cuts resumes at the last whole page. Once
-  an issue of the listing waits (its comments could not be read, its write failed), the
-  stamp stays below that issue's `updated_at` over every later page, so the next listing
-  names it again, and the listing does not count as one that reached its end. A wait or
-  a held write recorded at a change time the listing passed without naming its issue is
-  dropped: the issue was deleted, transferred or can no longer be read, or it changed and
-  is named again at its new time. So is one of an issue that is ignored now, and one of
-  a repository that is no longer an item. A turn goes through the repositories from where
-  the last one stopped (`github_next`). An unchanged issue costs no request beyond its
-  page.
+  stamp (`since`, which GitHub reads inclusively). Each later page is a new listing from
+  one second before the newest `updated_at` the page before reached, the issues it names
+  again passed over: GitHub's `Link` next URL pages by offset, and an issue changed
+  between two requests moves to the end of the order, so the link would pass over the
+  issue after the page. The link, which must stay on the API host and the listing's
+  path, is followed only when a page reached no later change than the one before it, a
+  run of changes in one second longer than a page. The pass's document and time bounds
+  are checked before each page, so a listing of unchanged issues, which fetches nothing,
+  stops at them too. After each page whose issues were all handled, the stamp moves to
+  that page's newest `updated_at` less `source_sync.STAMP_SKEW_S`, never past the
+  listing's start less the same margin and never backward, so a turn the pass's bound
+  cuts resumes at the last whole page. Once an issue of the listing waits (its comments
+  could not be read, its write failed), the stamp stays below that issue's `updated_at`
+  over every later page, so the next listing names it again, and the listing does not
+  count as one that reached its end. A wait or a held write recorded at a change time
+  the listing passed without naming its issue is dropped: the issue was deleted,
+  transferred or can no longer be read, or it changed and is named again at its new
+  time. So is one of an issue that is ignored now, and one of a repository that is no
+  longer an item. A turn goes through the repositories in turn order, starting after the
+  last one the turn before began (`github_next`), so a repository whose listing takes
+  several turns does not hold back the ones after it; it resumes from its own stamp when
+  the rotation reaches it again. An unchanged issue costs no request beyond its page.
 - **Full listings.** A listing by `since` names only issues changed after the stamp, so
   an issue that did not change, such as one whose write a required suite held and has
   since passed, or one given up before a full sync request, is reached by a full listing
@@ -4054,12 +4067,16 @@ installation of a GitHub App that the deployment's operator creates and installs
   from the items, renamed, or no longer the installation's, and of an issue deleted,
   transferred or ignored after it was written, stay searchable to the namespace's
   readers. Removing the source retires its copies.
-- **Access.** A repository the installation lists is read. One it does not list is
-  looked up, since a list that stopped early can miss one: it is read when GitHub
-  answers it to the token, as public or, with the attestation, private. A repository the
-  turn cannot read, or whose listing fails, is `no_access` with a reason (`http_404`,
-  `http_502`, `private_unattested`): it keeps its stamp and copies, the others are read,
-  and the turn fails naming it (`no_access: <owner>/<name>`).
+- **Access.** A turn reads the installation's list of repositories only as far as it
+  names the source's: it stops once it named each of them, or once its pages left
+  outnumber the ones it has not named, each of which costs one lookup instead. A
+  repository the list names is read. One it does not name is looked up: it is read when
+  GitHub answers it to the token, as public or, with the attestation, private. A
+  repository the turn cannot read, or whose listing fails, is `no_access` with a reason
+  (`http_<status>` for GitHub's answer, `unreachable`, `too_large`, `bad_answer` for an
+  answer that could not be read, or `private_unattested`): it keeps its stamp and
+  copies, the others are read, and the turn fails naming it
+  (`no_access: <owner>/<name>`).
 - **Rate limits.** Each request draws from the upstream budget by class (`rest`,
   `graphql`, `token`) before it is sent. A 403 or 429 that GitHub marks as a rate limit
   (no requests left, `retry-after`, or a message naming the limit, which

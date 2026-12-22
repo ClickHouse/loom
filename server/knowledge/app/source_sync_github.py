@@ -3,18 +3,22 @@ GitHub App installation (`server.clients.github_issues`). The pass, its bounds, 
 and the state it records are `server.knowledge.app.source_sync`'s; this module lists,
 fetches and writes the issues of one source.
 
-Each turn mints an installation token, reads the installation's repositories, then lists
-each repository's issues changed since its own stamp, oldest change first, pull requests
-left out. An issue whose stored copy has the listed revision is skipped without a fetch;
-a changed one has its comments read (only when it has any), is composed with them as its
-turns and written through `native_write`, so the namespace's speaker suppression and
-keep-out apply to every write. The stamp moves after each page whose issues were all
-handled, to the page's latest change less a margin and never past the listing's start
-less the same margin, so a turn that stops resumes from the last whole page; once an
-issue of the listing waits, the stamp stays below that issue's change, so the next
-listing names it again. A wait or a held write recorded at a change the listing passed
-without naming its issue is dropped: the issue is gone, or listed again at its new
-change. The repositories are read in turn order from where the last turn stopped.
+Each turn mints an installation token, reads the installation's list of repositories as
+far as it names the source's, then lists each repository's issues changed since its own
+stamp, oldest change first, pull requests left out. Each page after the first is asked
+from the change time the page before reached, so an issue changed between two requests,
+which moves to the end of the order, shifts no other past the listing; the pass's bounds
+are checked before each page. An issue whose stored copy has the listed revision is
+skipped without a fetch; a changed one has its comments read (only when it has any), is
+composed with them as its turns and written through `native_write`, so the namespace's
+speaker suppression and keep-out apply to every write. The stamp moves after each page
+whose issues were all handled, to the page's latest change less a margin and never past
+the listing's start less the same margin, so a turn that stops resumes from the last
+whole page; once an issue of the listing waits, the stamp stays below that issue's
+change, so the next listing names it again. A wait or a held write recorded at a change
+the listing passed without naming its issue is dropped: the issue is gone, or listed
+again at its new change. The repositories are read in turn order, the next turn starting
+after the last one this turn began.
 
 A repository whose last full listing is older than the full interval, whose ignore lists
 changed, or that a full sync request or a released held issue names, is then listed
@@ -27,7 +31,8 @@ A repository the installation lists, or one GitHub answers the token for (a list
 stopped early can miss one), is read, unless it is private and no person attested that
 the namespace's readers are its audience. A rate limit and a refused credential end the
 turn; a repository the turn cannot read, or whose listing fails, is `no_access` with the
-reason in its state, fails the turn and keeps its stamp, and the others are read.
+reason in its state, fails the turn and keeps its stamp, and the others are read. A page
+past the client's byte bound is asked again in smaller pages first.
 """
 
 from __future__ import annotations
@@ -57,6 +62,9 @@ log = logging.getLogger("loom.knowledge.source_sync")
 REPOSITORIES = "github_repositories"  # the sync-state key of each repository's own state
 NEXT = "github_next"  # the sync-state key of the repository the next turn starts with
 LISTING = "list"  # a repository's `phase` while a full listing of it is under way
+# How far before the latest change of a page the next page is asked from: GitHub's times
+# are to the second, and the issues of that second the page held are passed over.
+_PAGE_OVERLAP = timedelta(seconds=1)
 
 
 def application(credential: str) -> github_feed.Application:
@@ -96,7 +104,9 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         if isinstance(stored_states, dict)
         else {}
     )
-    opened = await _installation(src, result)
+    items = [i for i in src.items if i.get("type") == "repository" and i.get("id")]
+    keys = [str(i["id"]) for i in items]
+    opened = await _installation(src, run, result, keys)
     if opened is None:
         return result
     inst, by_name = opened
@@ -104,8 +114,6 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     copies = Counter(_repository_of(k) for k in stored)
     # A held issue a required suite released is named by a full listing alone.
     released = {_repository_of(k) for k in result.checks_released}
-    items = [i for i in src.items if i.get("type") == "repository" and i.get("id")]
-    keys = [str(i["id"]) for i in items]
     # No listing names an issue of a repository no longer an item: its waits and held
     # writes say nothing any more.
     named = set(keys)
@@ -129,21 +137,29 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
             repo.counts["unchanged"] = result.unchanged - unchanged
         _counted(repo, copies, stored)
         _logged(src, repo)
+        # Each repository keeps its own cursor: one the turn stopped in resumes from it
+        # when the rotation reaches it again, and the ones after it are not held back.
+        next_key = keys[(start + n + 1) % len(keys)]
         if not go_on:
             break
-        next_key = keys[(start + n + 1) % len(keys)]
     result.kind_state[REPOSITORIES] = kept
     result.kind_state[NEXT] = next_key
     return result
 
 
 async def _installation(
-    src: KnowledgeSource, result: sync.TurnResult
+    src: KnowledgeSource, run: sync.Pass, result: sync.TurnResult, keys: Collection[str]
 ) -> tuple[Installation, dict[str, InstalledRepo]] | None:
-    """The installation's token and the repositories it lists, by name; None when the
-    credential or a rate limit ends the turn, with the reason in `result`."""
+    """The installation's token and the repositories its list names, by name, read as far
+    as it names the source's `keys`; None when the credential or a rate limit ends the
+    turn, with the reason in `result`."""
     try:
-        app = application(source_ops.credential_of(src, warn=False))
+        credential = await source_ops.credential_for(src, deadline=run.budget.stop_after)
+    except (ValidationError, TimeoutError):
+        result.fail("credential_invalid", "the source connection is unavailable")
+        return None
+    try:
+        app = application(credential if isinstance(credential, str) else "")
     except ValueError:
         # Fail closed: a credential that no longer opens is never read as "no auth".
         result.fail("credential_invalid", "the stored credential no longer opens; rotate it")
@@ -151,7 +167,7 @@ async def _installation(
     try:
         inst = await github_issues.installation(app)
         # A list that stopped early is no evidence: `_access` asks GitHub of one it misses.
-        installed, _complete = await github_issues.installed_repositories(inst)
+        installed, _complete = await github_issues.installed_repositories(inst, keys)
     except github_issues.PermissionRefused as e:
         result.fail("credential_invalid", "write permission: " + ", ".join(e.names))
         return None
@@ -255,12 +271,26 @@ async def _listing(
     After each page whose issues were all handled the cursor moves (`_stamp`), held below
     the change of the listing's first issue that waits."""
     stamp = str(repo.state.get(cursor) or "")
-    since, url = (stamp if sync.valid_stamp(stamp) else ""), ""
+    floor = stamp if sync.valid_stamp(stamp) else ""
+    since, url, size = floor, "", github_issues.PAGE_SIZES[0]
+    reached: datetime | None = None  # the latest change a page of this listing reached
     repo.held_at = ""
-    unnamed = _recorded_since(repo.key, result, since)
+    unnamed = _recorded_since(repo.key, result, floor)
     while True:
+        if bound := run.cut_by():
+            # Checked before each page: a page of unchanged issues fetches nothing, so no
+            # `sync.sync_item` meets the bound. The cursor holds the last whole page.
+            result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
+            return None
         try:
-            page = await github_issues.issue_page(inst, repo.key, since=since, url=url)
+            page = await github_issues.issue_page(
+                inst, repo.key, since=since, url=url, per_page=size
+            )
+        except github_issues.TooLarge:
+            if not (size := github_issues.smaller_page(size)):
+                return _no_access(result, repo, "too_large")
+            url = ""  # the same page again, from where it started, smaller
+            continue
         except github_issues.RateLimited:
             _limited(result, repo.state)
             return None
@@ -269,16 +299,25 @@ async def _listing(
             return None
         except github_issues.VendorError as e:
             # This repository's listing failed: its cursor stays, the others are read.
-            return _no_access(result, repo, f"http_{e.status}")
+            return _no_access(result, repo, _reason(e))
         for entry in page.issues:
             if not await _issue(src, inst, repo, entry, stored, run, result):
                 return None
         _forget_passed(repo, result, unnamed, page.newest if page.next_url else "")
         if newest := repo.held_at or page.newest:
-            repo.state[cursor] = _stamp(newest, started, since)
+            repo.state[cursor] = _stamp(newest, started, floor)
         if not page.next_url:
             return not repo.held_at
-        url = page.next_url
+        # The next page is asked from the second before this one's latest change: a next
+        # link pages by offset, and an issue changed since this page was asked moves to
+        # the end of the order, so the link would pass over the issue after this page.
+        # The link is followed only when this page reached no later change than the one
+        # before it, a run of changes in one second longer than a page.
+        newest_at = parse_iso_aware(page.newest)
+        if newest_at is not None and (reached is None or newest_at > reached):
+            since, url, reached = sync.stamp_of(newest_at - _PAGE_OVERLAP), "", newest_at
+        else:
+            url = page.next_url
 
 
 def _listed_whole(state: dict[str, Any], started: str) -> None:
@@ -350,13 +389,23 @@ async def _access(
             result.fail("credential_invalid", sync.client_error(e))
             return None
         except github_issues.VendorError as e:
-            return _no_access(result, repo, f"http_{e.status}")
+            return _no_access(result, repo, _reason(e))
     repo.state["repo_id"] = found.repo_id
     # A stored attestation covers the private repositories it was given for, by GitHub's
     # id: never one that turned private, or was made again, since.
     if found.private and found.repo_id not in github.attested_ids(src.kind_options):
         return _no_access(result, repo, "private_unattested")
     return True
+
+
+def _reason(e: github_issues.VendorError) -> str:
+    """Why a request for a repository failed, as its state names it: `http_<status>` for
+    an answered status, else what kept an answer from being read."""
+    if isinstance(e, github_issues.Unreachable):
+        return "unreachable"
+    if isinstance(e, github_issues.TooLarge):
+        return "too_large"
+    return f"http_{e.status}" if e.status else "bad_answer"
 
 
 def _no_access(result: sync.TurnResult, repo: _Repository, reason: str) -> bool:

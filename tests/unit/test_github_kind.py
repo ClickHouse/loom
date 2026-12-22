@@ -110,8 +110,8 @@ def test_the_document_carries_the_exact_dates_and_names_people_by_user_id() -> N
     assert doc.counts["cut_comments"] == 3
     assert doc.turn_map is not None
     people = {(p.name, p.store_id, p.store_kind) for p in doc.turn_map.participants}
-    assert people == {("ana", "501", "github"), ("ben", "502", "github")}
-    assert {"uid:github:501", "uid:github:502"} <= set(doc.turn_map.speaker_keys())
+    assert people == {("ana", "id:501", "github"), ("ben", "id:502", "github")}
+    assert {"uid:github:id:501", "uid:github:id:502"} <= set(doc.turn_map.speaker_keys())
     # Author ids are keys, never text.
     assert "501" not in doc.text and "502" not in doc.text
 

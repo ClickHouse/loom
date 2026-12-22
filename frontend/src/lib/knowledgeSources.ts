@@ -1623,7 +1623,7 @@ export const PRIVACY_AND_RETENTION = "Privacy and retention…";
 /** How long a source with no retention of its own keeps its documents, after "kept",
  *  by kind; the SDK's `loom sources show` prints the same (`cli_sources.KEPT_WHILE`, tests/unit/test_source_retention_words.py). */
 export const KEPT_WHILE: Record<string, string> = {
-  github: "while GitHub has them",
+  github: "until someone deletes them in Loom",
   recording: "until someone deletes them in Loom",
   gdrive: "while Drive has them",
   slack: "while Slack has them",

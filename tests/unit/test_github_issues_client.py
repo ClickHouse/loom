@@ -7,6 +7,7 @@ scope (`draw_scope`)."""
 
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import replace
 from typing import Any
@@ -130,6 +131,29 @@ async def test_the_installation_s_repositories_are_read_page_by_page(fake: FakeG
         ("acme/r3", False),
     ]
     assert len(fake.requests) == 3
+
+
+async def test_the_installation_s_list_stops_where_a_lookup_of_each_one_missing_costs_less(
+    fake: FakeGitHub,
+) -> None:
+    for n in range(249):
+        fake.repo(f"acme/r{n:03d}")  # with acme/api, three pages of 100
+
+    async def listed(*wanted: str) -> tuple[list[str], bool, int]:
+        fake.requests.clear()
+        found, complete = await github_issues.installed_repositories(_inst(), wanted)
+        return [r.full_name for r in found], complete, len(fake.requests)
+
+    # Named on the first page: no other is asked.
+    names, complete, asked = await listed("acme/r000")
+    assert (len(names), complete, asked) == (100, False, 1)
+    # Two pages left and one repository missing: one lookup costs less than the pages.
+    assert (await listed("acme/r150"))[1:] == (False, 1)
+    # Three missing: every page is read, and the list is complete.
+    names, complete, asked = await listed("acme/r150", "acme/r220", "acme/elsewhere")
+    assert (len(names), complete, asked) == (250, True, 3)
+    found, complete = await github_issues.installed_repositories(_inst())
+    assert len(found) == 250 and complete
 
 
 async def test_a_failed_page_leaves_the_list_incomplete_and_a_rate_limit_raises(
@@ -289,6 +313,25 @@ async def test_comments_are_read_newest_first_until_the_byte_bound(fake: FakeGit
     assert len(fake.requests) == 2
     first = fake.requests[0]
     assert first.method == "POST" and first.url.path == "/graphql"
+
+
+async def test_a_comment_page_past_the_byte_bound_is_asked_again_smaller(
+    fake: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake.issue(REPO, 1, updated=1)
+    for n in range(30):
+        fake.comment(REPO, 1, body=f"{n:03d}" + "x" * 997, minute=n)
+    # 30 comments and 25 pass the bound, 5 do not.
+    monkeypatch.setattr(github_issues, "PAGE_MAX_BYTES", 20_000)
+    nodes, total = await github_issues.comments(_inst(), REPO, 1, max_bytes=1_000_000)
+    assert total == 30 and [n["body"][:3] for n in nodes] == [f"{n:03d}" for n in range(30)]
+    sizes = [json.loads(r.content)["variables"]["last"] for r in fake.requests]
+    assert sizes == [100, 25, 5, 5, 5, 5, 5, 5]
+    # Past the smallest page the comments are too large.
+    monkeypatch.setattr(github_issues, "PAGE_MAX_BYTES", 2_000)
+    with pytest.raises(github_issues.TooLarge):
+        await github_issues.comments(_inst(), REPO, 1, max_bytes=1_000_000)
+    assert [github_issues.smaller_page(n) for n in github_issues.PAGE_SIZES] == [25, 5, 0]
 
 
 async def test_a_comment_query_error_is_a_vendor_error_or_a_rate_limit(fake: FakeGitHub) -> None:

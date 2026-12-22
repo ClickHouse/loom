@@ -19,7 +19,7 @@ import json
 import math
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
@@ -44,7 +44,10 @@ from server.core.upstream_budget import Declared
 API = github_feed.API
 GRAPHQL = API + "/graphql"
 PAGE_MAX_BYTES = 8 * 1024 * 1024  # not a setting: one page of 100 issues with their bodies
-COMMENT_PAGE = 100  # not a setting: the API's page ceiling
+# not a setting: the sizes an issue or comment page is asked in, the API's ceiling first;
+# each next one once a page passed PAGE_MAX_BYTES (`smaller_page`).
+PAGE_SIZES = (100, 25, 5)
+REPOSITORY_PAGE = 100  # not a setting: the API's page ceiling
 MAX_COMMENT_PAGES = 50  # not a setting: past it the oldest comments are counted as cut
 MAX_REPOSITORY_PAGES = 100  # not a setting: an installation's list past it reads incomplete
 REQUEST_TIMEOUT_S = 15  # not a setting: per request, inside the turn's budget
@@ -211,6 +214,12 @@ async def _send(
         raise VendorError(f"{what}: body is not JSON") from None
 
 
+def smaller_page(size: int) -> int:
+    """The page size to ask after a page of `size` passed PAGE_MAX_BYTES; 0 after the
+    smallest of PAGE_SIZES."""
+    return next((n for n in PAGE_SIZES if n < size), 0)
+
+
 def _inside(url: str, path: re.Pattern[str], what: str) -> str:
     """`url`, a next link; VendorError when it leaves this host or the path it continues."""
     parsed = httpx.URL(url)
@@ -281,13 +290,18 @@ def _installed(raw: Any) -> InstalledRepo | None:
         return None
 
 
-async def installed_repositories(inst: Installation) -> tuple[list[InstalledRepo], bool]:
+async def installed_repositories(
+    inst: Installation, wanted: Collection[str] | None = None
+) -> tuple[list[InstalledRepo], bool]:
     """The repositories the installation can read, and whether that list is complete: every
-    page answered. A rate limit and a refused token raise; any other failure ends the list
-    incomplete."""
+    page answered. With `wanted` (lower-cased `owner/name`), it stops once it named each
+    of them, or once more of its pages are left than names it has not reached, since a
+    `repository` lookup of each of those costs fewer requests. A rate limit and a refused
+    token raise; any other failure ends the list incomplete."""
     found: list[InstalledRepo] = []
-    url = f"{API}/installation/repositories?per_page=100"
-    for _ in range(MAX_REPOSITORY_PAGES):
+    missing = set(wanted) if wanted is not None else None
+    url = f"{API}/installation/repositories?per_page={REPOSITORY_PAGE}"
+    for read in range(1, MAX_REPOSITORY_PAGES + 1):
         try:
             data, headers = await _send("GET", url, inst.token, "rest", "github repositories")
             if not isinstance(data, dict) or not isinstance(data.get("repositories"), list):
@@ -297,9 +311,16 @@ async def installed_repositories(inst: Installation) -> tuple[list[InstalledRepo
             raise
         except VendorError:
             return found, False
-        found.extend(r for r in map(_installed, data["repositories"]) if r is not None)
+        page = [r for r in map(_installed, data["repositories"]) if r is not None]
+        found.extend(page)
         if not url:
             return found, True
+        if missing is not None:
+            missing.difference_update(r.full_name for r in page)
+            total = data.get("total_count")
+            left = math.ceil(total / REPOSITORY_PAGE) - read if type(total) is int else 0
+            if not missing or left > len(missing):
+                return found, False
     return found, False
 
 
@@ -315,11 +336,17 @@ async def repository(inst: Installation, full_name: str) -> InstalledRepo:
 
 
 async def issue_page(
-    inst: Installation, full_name: str, *, since: str, url: str = "", newest_first: bool = False
+    inst: Installation,
+    full_name: str,
+    *,
+    since: str,
+    url: str = "",
+    newest_first: bool = False,
+    per_page: int = PAGE_SIZES[0],
 ) -> IssuePage:
     """One page of the repository's issues, oldest change first (`newest_first`: the
-    other way), from `since` (inclusive) when set, or the page at `url`, a next URL this
-    listing gave."""
+    other way), `per_page` of them from `since` (inclusive) when set, or the page at
+    `url`, a next URL this listing gave."""
     what = "github issues"
     params: dict[str, Any] | None = None
     if url:
@@ -327,7 +354,7 @@ async def issue_page(
     else:
         url = f"{API}/repos/{github_values.repository(full_name)}/issues"
         direction = "desc" if newest_first else "asc"
-        params = {"state": "all", "sort": "updated", "direction": direction, "per_page": 100}
+        params = {"state": "all", "sort": "updated", "direction": direction, "per_page": per_page}
         if since:
             params["since"] = since
     data, headers = await _send("GET", url, inst.token, "rest", what, params=params)
@@ -351,27 +378,27 @@ async def comments(
 ) -> tuple[list[dict[str, Any]], int]:
     """The issue's comments, oldest first, and how many it has. Read newest first, a page
     at a time, until the bodies read reach `max_bytes` or after MAX_COMMENT_PAGES pages, so
-    the ones left out are the oldest."""
+    the ones left out are the oldest; a page past PAGE_MAX_BYTES is asked again smaller,
+    and TooLarge only past the smallest."""
     what = "github comments"
     owner, name = github_values.repository(full_name).split("/")
     pages: list[list[dict[str, Any]]] = []
-    total, read, before = 0, 0, None
-    for _ in range(MAX_COMMENT_PAGES):
-        variables = {
-            "owner": owner,
-            "name": name,
-            "number": number,
-            "last": COMMENT_PAGE,
-            "before": before,
-        }
-        data, _ = await _send(
-            "POST",
-            GRAPHQL,
-            inst.token,
-            "graphql",
-            what,
-            body={"query": _COMMENTS_QUERY, "variables": variables},
-        )
+    total, read, before, size = 0, 0, None, PAGE_SIZES[0]
+    while len(pages) < MAX_COMMENT_PAGES:
+        variables = {"owner": owner, "name": name, "number": number, "last": size, "before": before}
+        try:
+            data, _ = await _send(
+                "POST",
+                GRAPHQL,
+                inst.token,
+                "graphql",
+                what,
+                body={"query": _COMMENTS_QUERY, "variables": variables},
+            )
+        except TooLarge:
+            if not (size := smaller_page(size)):
+                raise
+            continue
         found = _comments_of(data, what)
         nodes = [n for n in found.get("nodes") or () if isinstance(n, dict)]
         total = found["totalCount"] if isinstance(found.get("totalCount"), int) else len(nodes)
@@ -407,12 +434,13 @@ def _comments_of(data: Any, what: str) -> dict[str, Any]:
 
 __all__ = [
     "API",
-    "COMMENT_PAGE",
     "DEFAULT_RETRY_AFTER_S",
     "GRAPHQL",
     "MAX_COMMENT_PAGES",
     "METHOD_CLASSES",
     "PAGE_MAX_BYTES",
+    "PAGE_SIZES",
+    "REPOSITORY_PAGE",
     "REQUIRED",
     "UNRECOGNISED_PERMISSION",
     "CredentialRefused",
@@ -432,4 +460,5 @@ __all__ = [
     "installed_repositories",
     "issue_page",
     "repository",
+    "smaller_page",
 ]

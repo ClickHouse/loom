@@ -106,7 +106,7 @@ def test_a_turn_writes_every_issue_of_each_repository_and_no_pull_request(
     assert meta["source_status"] == "current"
     # The comment's author is keyed by user id, so the person erasure finds them.
     turn_map = world.turn_maps["github://acme/api/issues/1"]
-    assert {"uid:github:501", "uid:github:502"} <= set(turn_map.speaker_keys())
+    assert {"uid:github:id:501", "uid:github:id:502"} <= set(turn_map.speaker_keys())
     states = _repositories(world)
     assert states[API]["status"] == "ok" and states[API]["documents"] == 1
     assert states[WEB]["documents"] == 1 and states[API]["repo_id"] == 1000
@@ -153,9 +153,11 @@ def test_the_stamp_follows_each_whole_page_and_a_cut_turn_resumes_from_it(
     monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 400)
     _sync()
     assert len(world.upserts) == 400
-    # The fifth page's first issue met the pass bound: the stamp is the fourth page's.
+    # Each page after the first starts again at the issue the page before ended on, so
+    # four pages name 397 issues; the fifth met the pass bound: the stamp is the fourth's.
+    assert _listings(hub, API)[:3] == ["", "2026-01-01T01:39:59.000Z", "2026-01-01T03:18:59.000Z"]
     state = _repositories(world)[API]
-    assert state["stamp"] == "2026-01-01T06:39:00.000Z"  # at(400) less a minute
+    assert state["stamp"] == "2026-01-01T06:36:00.000Z"  # at(397) less a minute
     assert "listed_at" not in state
     started = state["first_listing_at"]
     hub.requests.clear()
@@ -164,7 +166,8 @@ def test_the_stamp_follows_each_whole_page_and_a_cut_turn_resumes_from_it(
     assert len(world.upserts) == 1050
     # The first listing resumed and ended: a full one from its first turn's start, so
     # no listing from the first page follows it.
-    assert _listings(hub, API) == ["2026-01-01T06:39:00.000Z"]
+    listings = _listings(hub, API)
+    assert listings[0] == "2026-01-01T06:36:00.000Z" and "" not in listings
     state = _repositories(world)[API]
     newest = parse_iso_aware(at(1050))
     assert newest is not None
@@ -366,7 +369,8 @@ def test_the_sync_block_shows_each_repository(world: _World, hub: FakeGitHub) ->
 
 
 def _listings(hub: FakeGitHub, full_name: str) -> list[str]:
-    """The `since` of each listing of the repository's first page, '' for none."""
+    """The `since` of each page of the repository's issues asked by its name, '' for none:
+    every page but one a next link names."""
     return [
         r.url.params.get("since", "")
         for r in hub.requests
@@ -452,7 +456,12 @@ def test_a_full_listing_the_pass_cuts_resumes_from_its_own_cursor(
     world.upserts.clear()
     hub.requests.clear()
     _sync()
-    assert _listings(hub, API) == ["2026-01-01T04:09:00.000Z", "2026-01-01T01:39:00.000Z"]
+    # The listing of changes, then the full listing from its cursor, over two pages.
+    assert _listings(hub, API) == [
+        "2026-01-01T04:09:00.000Z",
+        "2026-01-01T01:39:00.000Z",
+        "2026-01-01T03:17:59.000Z",
+    ]
     assert len(world.upserts) == 100  # issues 149 to 248
     state = _repositories(world)[API]
     assert (state["phase"], state["full_since"], state["status"]) == ("", "", "ok")
@@ -546,3 +555,171 @@ def test_a_given_up_issue_is_tried_again_by_the_next_full_listing(
     _sync()
     assert list(_upserted(world)) == ["github://acme/api/issues/1"]
     assert hub.graphql_numbers() == [1, 1]
+
+
+def test_an_issue_changed_between_two_pages_moves_no_other_past_the_listing(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    hub.page_size = 2
+    for n in range(1, 6):
+        hub.issue(API, n, updated=9 + n)
+    answer = hub.answer
+    pages: list[str] = []
+
+    def edited_after_the_first_page(request: httpx.Request) -> httpx.Response:
+        response = answer(request)
+        if request.url.path.endswith("/issues"):
+            pages.append(request.url.params.get("since", ""))
+            if len(pages) == 1:
+                # Issue 1 moves to the end of the order: an offset next link would now
+                # start past issue 3.
+                hub.issue(API, 1, updated=30)
+        return response
+
+    monkeypatch.setattr(hub, "answer", edited_after_the_first_page)
+    _sync()
+    written = [inp.source_uri for inp, _ in world.upserts]
+    assert sorted(set(written)) == [github.address(API, n) for n in range(1, 6)]
+    # Issue 1 at its first change, then at its new one; every later page by change time.
+    assert written.count(github.address(API, 1)) == 2
+    assert pages[1] == "2026-01-01T00:10:59.000Z"  # a second before issue 2's change
+    state = _repositories(world)[API]
+    assert state["status"] == "ok" and state["documents"] == 5
+
+
+def test_a_listing_of_unchanged_issues_stops_at_the_time_bound_between_pages(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.index.pass_budget import PassBudget
+
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    for n in range(1, 251):
+        hub.issue(API, n, updated=n)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 400)
+    _sync()
+    assert len(world.upserts) == 250
+    _ask_full(world)
+    hub.requests.clear()
+    world.upserts.clear()
+    # The time budget runs out once the listing of changes and one page of the full
+    # listing, every issue on it unchanged, were asked.
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: len(_listings(hub, API)) >= 2)
+    _sync()
+    assert world.upserts == [] and _listings(hub, API) == ["2026-01-01T04:09:00.000Z", ""]
+    detail = _detail(world)
+    assert detail["status"] != "rate_limited" and detail["cut_reason"] == "time"
+    state = _repositories(world)[API]
+    assert (state["phase"], state["full_since"]) == ("list", "2026-01-01T01:39:00.000Z")
+    assert state["status"] == "ok"
+    # The next turn resumes the full listing from its cursor, not from the first page.
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: False)
+    hub.requests.clear()
+    _sync()
+    listings = _listings(hub, API)
+    assert listings[:2] == ["2026-01-01T04:09:00.000Z", "2026-01-01T01:39:00.000Z"]
+    assert "" not in listings
+    assert _repositories(world)[API]["phase"] == ""
+
+
+def test_a_page_past_the_byte_bound_is_asked_again_in_smaller_pages(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.clients import github_issues
+
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    for n in range(1, 31):
+        hub.issue(API, n, updated=n, body=f"Report {n}. " + "x" * 1000)
+    # 30 issues and 25 pass the bound, 5 do not.
+    monkeypatch.setattr(github_issues, "PAGE_MAX_BYTES", 20_000)
+    _sync()
+    assert len(world.upserts) == 30
+    sizes = [r.url.params["per_page"] for r in hub.requests if r.url.path.endswith("/issues")]
+    assert sizes[:3] == ["100", "25", "5"] and set(sizes[2:]) == {"5"}
+    assert _repositories(world)[API]["status"] == "ok"
+    # Past the smallest page, the repository is `no_access` and keeps its stamp.
+    stamp = _repositories(world)[API]["stamp"]
+    hub.issue(API, 31, updated=40, body="y" * 5000)
+    monkeypatch.setattr(github_issues, "PAGE_MAX_BYTES", 2_000)
+    _sync()
+    state = _repositories(world)[API]
+    assert (state["status"], state["status_reason"], state["stamp"]) == (
+        "no_access",
+        "too_large",
+        stamp,
+    )
+
+
+def test_a_turn_cut_inside_a_repository_starts_the_next_turn_after_it(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for n in range(1, 151):
+        hub.issue(API, n, updated=n)
+    hub.issue(WEB, 1, updated=5)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 100)
+    _sync()
+    assert {inp.source_uri.rpartition("/issues")[0] for inp, _ in world.upserts} == {
+        "github://acme/api"
+    }
+    assert _detail(world)["github_next"] == WEB
+    hub.requests.clear()
+    _sync()
+    # The repository after the cut one is read first; the cut one resumes after it.
+    listed = [r.url.path for r in hub.requests if r.url.path.endswith("/issues")]
+    assert listed[0] == f"/repos/{WEB}/issues"
+    assert github.address(WEB, 1) in _upserted(world)
+    assert _repositories(world)[API]["stamp"] > "2026-01-01T01:39:00.000Z"
+
+
+def test_the_installation_s_list_is_read_only_as_far_as_it_names_the_items(
+    world: _World, hub: FakeGitHub
+) -> None:
+    for n in range(250):
+        hub.repo(f"acme/r{n:03d}")
+    hub.issue(API, 1, updated=10)
+    _sync()
+    # Both items are on the list's first page: its two other pages are not asked.
+    assert hub.paths().count("/installation/repositories") == 1
+    assert _repositories(world)[WEB]["status"] == "ok"
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (httpx.ConnectError("refused"), "unreachable"),
+        (httpx.Response(200, content=b"<html>"), "bad_answer"),
+        (httpx.Response(503), "http_503"),
+    ],
+)
+def test_a_listing_that_fails_names_why(
+    world: _World,
+    hub: FakeGitHub,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: httpx.Response | Exception,
+    reason: str,
+) -> None:
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    hub.issue(API, 1, updated=10)
+    served = hub.answer
+
+    def failing(request: httpx.Request) -> httpx.Response:
+        if not request.url.path.endswith("/issues"):
+            return served(request)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(hub, "answer", failing)
+    _sync()
+    state = _repositories(world)[API]
+    assert (state["status"], state["status_reason"]) == ("no_access", reason)
+
+
+def test_a_credential_no_root_opens_is_logged_for_the_operator(
+    world: _World, hub: FakeGitHub, caplog: pytest.LogCaptureFixture
+) -> None:
+    world.sources = [dataclasses.replace(world.sources[0], credential_enc="not-sealed-here")]
+    with caplog.at_level("WARNING"):
+        _sync()
+    assert _detail(world)["status"] == "credential_invalid" and hub.requests == []
+    assert any("opens under no root" in r.getMessage() for r in caplog.records)

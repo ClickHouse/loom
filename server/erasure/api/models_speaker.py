@@ -85,7 +85,8 @@ class SpeakerIdentifiersInput(ClosedModel):
             default_factory=list,
             max_length=MAX_IDENTIFIERS,
             description="The person's accounts in sources that name authors by an account, each "
-            "KIND:ID as the source writes it (github:octo), at most 20. Default [].",
+            "KIND:ID as the source writes it: github:octo for a GitHub login, github:id:501 "
+            "for GitHub's numeric user id; at most 20. Default [].",
         )
     )
     left_out_slack_user_ids: list[_SlackId] = Field(

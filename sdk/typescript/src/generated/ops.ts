@@ -6527,7 +6527,7 @@ export interface SpeakerIdentifiersInput {
   slack_user_ids?: string[];
   /** Names exactly as transcripts show them; a name can match other people of the same name. */
   speaker_names?: string[];
-  /** The person's accounts in sources that name authors by an account, each KIND:ID as the source writes it (github:octo), at most 20. Default []. */
+  /** The person's accounts in sources that name authors by an account, each KIND:ID as the source writes it: github:octo for a GitHub login, github:id:501 for GitHub */
   upstream_ids?: string[];
   /** Slack member ids the preview found from an email that are not this person's, such as another member's account under a reused email: they match no document, thou */
   left_out_slack_user_ids?: string[];
@@ -11374,9 +11374,9 @@ export interface KnowledgeSourceAddInput {
   namespace: string;
   /** Source name: 2-32 lower-case letters, digits, - or _, starting with a letter; trimmed and lower-cased. */
   name: string;
-  /** The source kind: `gdrive` (a shared-folder store), `linear` (a project tracker's project documents), `notion` (a page store's pages and databases), `recording`  */
+  /** The source kind: `gdrive` (a shared-folder store), `github` (the issues of repositories a read-only GitHub App installation reads), `linear` (a project tracker' */
   kind: string;
-  /** The things the source reads, each an object with a `type`: 1-300 for gdrive, 1-20 for linear, 1-20 for notion and 1-50 for slack; gdrive: {type: folder, id, rec */
+  /** The things the source reads, each an object with a `type`: 1-300 for gdrive and github, 1-20 for linear, 1-20 for notion and 1-50 for slack; gdrive: {type: fold */
   items?: Array<Record<string, unknown>> | null;
   /** Links to folders, files, documents, slides, pages, databases, projects or Slack channels, read as items (`knowledge.source.parse_links`); an unreadable link ref */
   links?: string[] | null;
@@ -11838,7 +11838,7 @@ export interface KnowledgeSourceSync {
   checks_held?: DocumentChecksHeld[];
   /** How many files a required regression suite holds, the ones `checks_held` does not list included. 0 when none is held, and for a source whose copies are in a mir */
   checks_held_total?: number;
-  /** github only: each repository item as the sync passes left it, by name. Empty for other kinds and before the first pass. */
+  /** github only: each repository the source has read, as the sync passes left it, by name, those removed from its items included, whose copies stay. Empty for other */
   repositories?: KnowledgeSourceRepositoryState[];
   /** How many credential-shaped values the source's documents hold aside (`hold` secret policy), counted to 201: `knowledge.source.held` lists them. `knowledge.sourc */
   held_now?: number | null;
@@ -11877,7 +11877,7 @@ export interface KnowledgeSourceSyncFields {
 
 export interface KnowledgeSourceRepositoryState {
   repository: string;
-  status?: "ok" | "no_access" | "withdrawn_pending" | "rate_limited" | "";
+  status?: "ok" | "no_access" | "rate_limited" | "";
   reason?: string;
   reset_at?: string;
   last_synced_at?: string;

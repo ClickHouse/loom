@@ -24904,10 +24904,10 @@ class KnowledgeSourceSyncFields(TypedDict, total=False):
 
 
 class KnowledgeSourceRepositoryState(TypedDict, total=False):
-    "One repository of a github source, as its sync passes left it. Ids, times and"
+    "One repository of a github source as its sync passes left it: ids, times and counts."
 
     repository: Required[str]
-    status: NotRequired[Literal["ok", "no_access", "withdrawn_pending", "rate_limited", ""]]
+    status: NotRequired[Literal["ok", "no_access", "rate_limited", ""]]
     reason: NotRequired[str]
     reset_at: NotRequired[str]
     last_synced_at: NotRequired[str]

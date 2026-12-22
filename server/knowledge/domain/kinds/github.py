@@ -47,6 +47,10 @@ ITEM_TYPE = "issue_thread"
 REPOSITORY_TAG, STATE_TAG, LABEL_TAG = "repository:", "state:", "label:"
 MAX_LABELS = 100  # not a setting: the API's own ceiling on an issue's labels
 MAX_KEY_CHARS = 16 * 1024  # not a setting: a PEM private key, with room to spare
+# How a participant's store id names GitHub's numeric user id, `id:<n>`: a form no login
+# takes (a login holds no `:`), so the upstream id `github:id:<n>` is never a login's
+# `github:<login>`, as the code plane's change history keys the same kind.
+USER_ID_PREFIX = "id:"
 # Both forms the App's settings page shows, its numeric id and its client id, sign its
 # assertion.
 _APP_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
@@ -162,8 +166,11 @@ def ignored(entry: Mapping[str, Any], item: Mapping[str, Any]) -> Ignored:
 
 
 def _user_id(user: Any, key: str) -> str:
+    """The user's numeric id under `key` as a store id (`USER_ID_PREFIX`); '' without one."""
     value = user.get(key) if isinstance(user, Mapping) else None
-    return str(value) if isinstance(value, int) and not isinstance(value, bool) else ""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return f"{USER_ID_PREFIX}{value}"
+    return ""
 
 
 def _at(text: Any) -> datetime:
@@ -176,7 +183,8 @@ def record_of(
     entry: Mapping[str, Any], comments: Sequence[Mapping[str, Any]], full_name: str
 ) -> IssueRecord:
     """The issue as the composer reads it: each author named by login and keyed by the
-    numeric user id (the issue's REST `user.id`, a comment author's `databaseId`)."""
+    numeric user id (the issue's REST `user.id`, a comment author's `databaseId`) as
+    `id:<n>`."""
     user = entry.get("user")
     state = str(entry.get("state") or "")
     reason = str(entry.get("state_reason") or "")
@@ -355,6 +363,7 @@ __all__ = [
     "ITEM_TYPE",
     "PRIVATE_REPOSITORIES_ATTESTED",
     "SPEC",
+    "USER_ID_PREFIX",
     "AppCredential",
     "address",
     "attestation",

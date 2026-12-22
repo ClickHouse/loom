@@ -1331,8 +1331,9 @@ A user or namespace erasure removes whole rows; it never removes one person's tu
 a transcript, a Slack thread or an issue's comments other people also wrote in.
 `erasure.speaker_preview` lists where one person's words and items are: an admin names
 the person by email (the most precise), Slack member id, an account in another source
-(`upstream_ids`, `KIND:ID` such as `github:octo`) or the name transcripts show, and Loom
-answers, per namespace:
+(`upstream_ids`, `KIND:ID` such as the login `github:octo`, or `github:id:501` for the
+numeric user id a GitHub source's issues key people by) or the name transcripts show, and
+Loom answers, per namespace:
 
 - each account it matched, with the step that found it: a Slack member id stored beside
   the person's email (`email`) or found by the Slack lookup by email in each workspace

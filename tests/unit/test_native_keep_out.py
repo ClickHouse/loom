@@ -96,17 +96,17 @@ def test_every_participant_is_keyed_by_its_upstream_user_id() -> None:
     composed = compose_issue(record, IgnoreLists(), store_kind="github")
     assert composed is not None
     assert [(p.store_id, p.store_kind) for p in composed.participants] == [
-        ("501", "github"),
-        ("502", "github"),
+        ("id:501", "github"),
+        ("id:502", "github"),
     ]
     keys = composed.turn_map(topic="t", item_time=composed.turns[0].said_at or record.opened_at)
-    assert {"uid:github:501", "uid:github:502"} <= set(keys.speaker_keys())
+    assert {"uid:github:id:501", "uid:github:id:502"} <= set(keys.speaker_keys())
 
 
 def test_a_kept_out_commenter_s_turns_are_left_out_of_every_write(
     world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _keep_out(monkeypatch, _entry(uids=("github:502",)))
+    _keep_out(monkeypatch, _entry(uids=("github:id:502",)))
     hub.issue(REPO, 1, updated=10)
     hub.comment(REPO, 1, body="Ben says the planner is fine.", login="ben", user_id=502)
     hub.comment(REPO, 1, body="Cy says it is not.", login="cy", user_id=503)
@@ -126,7 +126,7 @@ def test_a_kept_out_commenter_s_turns_are_left_out_of_every_write(
 def test_a_kept_out_issue_author_leaves_no_author_stamp_or_tag(
     world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _keep_out(monkeypatch, _entry(uids=("github:501",)))
+    _keep_out(monkeypatch, _entry(uids=("github:id:501",)))
     hub.issue(REPO, 1, updated=10, body="Ana's own words.")
     hub.comment(REPO, 1, body="Cy says it is not.", login="cy", user_id=503)
     _sync()
@@ -134,6 +134,24 @@ def test_a_kept_out_issue_author_leaves_no_author_stamp_or_tag(
     assert "Ana's own words." not in inp.content
     assert "source_author" not in inp.metadata
     assert not any(t.startswith("author:") for t in inp.tags)
+
+
+def test_a_login_of_digits_never_matches_the_user_whose_numeric_id_it_spells(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The login `502`, as the change history keys it, is another person than user 502.
+    _keep_out(monkeypatch, _entry(uids=("github:502",)))
+    hub.issue(REPO, 1, updated=10)
+    hub.comment(REPO, 1, body="Ben says the planner is fine.", login="ben", user_id=502)
+    _sync()
+    [(inp, _)] = world.upserts
+    assert "Ben says the planner is fine." in inp.content
+    [ben] = [p for p in world.turn_maps[URI].participants if p.name == "ben"]
+    nobody = sm.ClearPerson.of([], [], [])
+    assert not nobody.with_uids(["github:502"]).has_uid(ben.store_kind, ben.store_id)
+    assert nobody.with_uids(["github:id:502"]).has_uid(ben.store_kind, ben.store_id)
+    # No text names an account by its numeric id, so it adds no form to search for.
+    assert keep_out.forms_of(keep_out.Identifiers(upstream_ids=["github:id:502"]), []) == ()
 
 
 def test_a_version_writing_the_person_s_form_at_an_erased_address_is_held(

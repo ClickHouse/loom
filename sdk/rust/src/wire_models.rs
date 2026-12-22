@@ -63303,8 +63303,6 @@ pub enum KnowledgeSourceRepositoryStateStatus {
     Ok,
     #[serde(rename = "no_access")]
     NoAccess,
-    #[serde(rename = "withdrawn_pending")]
-    WithdrawnPending,
     #[serde(rename = "rate_limited")]
     RateLimited,
     #[serde(rename = "")]

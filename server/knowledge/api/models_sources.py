@@ -67,6 +67,8 @@ from server.knowledge.domain.sources import (
     MAX_DEPTH,
     MAX_FOLLOW_GLOBS,
     MAX_GLOB_CHARS,
+    MAX_IGNORE_CHARS,
+    MAX_IGNORE_ENTRIES,
     MAX_ITEMS,
     MAX_PAGE_STORE_IDS,
     MAX_PROJECTS,
@@ -718,17 +720,18 @@ class KnowledgeSourceRepository(BaseModel):
 
 
 class KnowledgeSourceRepositoryState(BaseModel):
-    """One repository of a github source, as its sync passes left it. Ids, times and
-    counts only."""
+    """One repository of a github source as its sync passes left it: ids, times and counts.
+
+    The repository may be one the source no longer names: its copies stay under it."""
 
     # owner/name, lower-cased.
     repository: str
     # ok: its last listing reached its end; no_access: it could not be read (`reason`);
-    # withdrawn_pending: the installation no longer lists it, until a listing confirms
-    # it; rate_limited: GitHub limited the requests until `reset_at`; '' before a pass
-    # read it.
-    status: Literal["ok", "no_access", "withdrawn_pending", "rate_limited", ""] = ""
-    # Why it is not `ok`, as a code; '' for `ok`.
+    # rate_limited: GitHub limited the requests until `reset_at`; '' before a pass read
+    # it.
+    status: Literal["ok", "no_access", "rate_limited", ""] = ""
+    # Why it is `no_access`: http_<status> for GitHub's answer, unreachable, too_large,
+    # bad_answer (an answer that could not be read) or private_unattested; '' for `ok`.
     reason: str = ""
     # With `rate_limited`: when the budget lets its next request out, ISO UTC; else ''.
     reset_at: str = ""
@@ -1262,8 +1265,9 @@ class KnowledgeSourceSync(BaseModel):
     )
     repositories: list[KnowledgeSourceRepositoryState] = Field(
         default_factory=list,
-        description="github only: each repository item as the sync passes left it, by name. "
-        "Empty for other kinds and before the first pass.",
+        description="github only: each repository the source has read, as the sync passes "
+        "left it, by name, those removed from its items included, whose copies stay. Empty "
+        "for other kinds and before the first pass.",
     )
     held_now: int | None = Field(
         default=None,
@@ -1845,14 +1849,19 @@ class KnowledgeSourceListOutput(BaseModel):
 
 _ITEMS_DESCRIPTION = (
     f"The things the source reads, each an object with a `type`: "
-    f"1-{MAX_ITEMS} for gdrive, 1-{MAX_PROJECTS} for linear, 1-{MAX_PAGE_STORE_IDS} "
-    f"for notion and 1-{MAX_SLACK_CHANNELS} for slack; gdrive: "
+    f"1-{MAX_ITEMS} for gdrive and github, 1-{MAX_PROJECTS} for linear, "
+    f"1-{MAX_PAGE_STORE_IDS} for notion and 1-{MAX_SLACK_CHANNELS} for slack; gdrive: "
     f"{{type: folder, id, recursive (default false; subfolders to a depth of "
     f"{MAX_DEPTH}, at most {MAX_WALK_FOLDERS} subfolders per source)}}, "
     f"{{type: file, id}}, "
     f"{{type: shared_drive, id}} (a folder of the same id given beside it adds nothing), "
     f"{{type: filter, any of name_contains (the store matches it at the start of a word in "
     f"the name), kinds (as include), modified_after (YYYY-MM-DD), in (a folder id)}}; "
+    f"github: {{type: repository, owner, name (or id `<owner>/<name>` alone), and any of "
+    f"ignore_labels, ignore_issue_authors and ignore_comment_authors: lists of at most "
+    f"{MAX_IGNORE_ENTRIES} labels or logins of 1 to {MAX_IGNORE_CHARS} characters, compared "
+    f"without case}}: an issue with an ignored label or author is not written, and an "
+    f"ignored commenter's comments are left out; "
     f"notion: {{type: page | database, id}}; "
     f"linear: {{type: project, id (a UUID) or slug_id (the 12 hex characters a project "
     f"link ends with)}}; slack: {{type: channel, id (C…)}}, and at most one {{type: follow, "
@@ -1941,7 +1950,8 @@ class KnowledgeSourceAddInput(PerItemInput):
     )
     kind: str = Field(
         ...,
-        description="The source kind: `gdrive` (a shared-folder store), `linear` (a project "
+        description="The source kind: `gdrive` (a shared-folder store), `github` (the issues "
+        "of repositories a read-only GitHub App installation reads), `linear` (a project "
         "tracker's project documents), `notion` (a page store's pages and databases), "
         "`recording` (Zoom recording transcripts) or `slack` (public Slack channels, read "
         "with an internal app's bot token). Meet transcripts and notes use `gdrive`.",

@@ -8,9 +8,10 @@ public key) and states `permissions`. `repos` are the repositories by `owner/nam
 id, whether they are private and whether the installation lists them; the installation's
 list is paged `repo_page_size` at a time, and a repository it does not list is looked up
 only when it is public. `issues[full_name]` are a repository's issues, pull requests among
-them as the API lists them, sorted by `updated_at` and paged `page_size` at a time with
-next links that carry a cursor. `comments[(full_name, number)]` are an issue's comments,
-oldest first, read newest first a page at a time by the GraphQL query. `queue(path,
+them as the API lists them, sorted by `updated_at` when asked and paged `page_size` (or the
+request's smaller `per_page`) at a time, with next links that carry an offset into that
+order, as GitHub's do. `comments[(full_name, number)]` are an issue's comments, oldest
+first, read newest first a page at a time by the GraphQL query. `queue(path,
 response)` answers the next request to `path` with `response` instead.
 """
 
@@ -248,17 +249,19 @@ class FakeGitHub:
             reverse=newest_first,
         )
         start = int(params.get("after", "0") or 0)
-        page = listed[start : start + self.page_size]
+        per_page = int(params.get("per_page", "100"))
+        size = min(self.page_size, per_page)
+        page = listed[start : start + size]
         headers = {}
-        if start + self.page_size < len(listed):
+        if start + size < len(listed):
             query = httpx.QueryParams(
                 {
                     "state": "all",
                     "sort": "updated",
                     "direction": params.get("direction", "asc"),
-                    "per_page": "100",
+                    "per_page": str(per_page),
                     **({"since": since} if since else {}),
-                    "after": str(start + self.page_size),
+                    "after": str(start + size),
                 }
             )
             url = f"https://api.github.com/repositories/{self.repos[name].repo_id}/issues?{query}"

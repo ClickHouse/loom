@@ -79,7 +79,7 @@ KEPT_WHILE: Final[Mapping[str, str]] = MappingProxyType(
         "slack": "while Slack has them",
         "notion": "while Notion has them",
         "linear": "while Linear has them",
-        "github": "while GitHub has them",
+        "github": "until someone deletes them in Loom",
     }
 )
 # What a recording source that follows the store keeps, after "kept".
