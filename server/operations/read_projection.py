@@ -53,16 +53,18 @@ LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
 )
 
 
-# What a `knowledge.get` answer keeps under `fields`: whether it was found, its address and
-# the namespace it is read in; what says which answer it is (`replaced_by` for a renamed
-# address, `your_draft` and `draft` for a document held as a draft, and `as_recorded`,
-# `since` and `history_coverage` on a read at another time, whose answer alone carries
-# them); what says which span of the text it holds and how the read continues (`cut`
-# holds the one continuation); and its `source_class`, by which the prompt fence tells the
-# text of a document copied from outside Loom (`prompt_fence.fence_untrusted`).
+# What a `knowledge.get` answer, and each item of a read of several, keeps under `fields`:
+# whether it was found or deferred, its address and the namespace it is read in; what says
+# which answer it is (`replaced_by` for a renamed address, `your_draft` and `draft` for a
+# document held as a draft, and `as_recorded`, `since` and `history_coverage` on a read at
+# another time, whose answer alone carries them); what says which span of the text it
+# holds and how the read continues (`cut` holds the one continuation); and its
+# `source_class`, by which the prompt fence tells the text of a document copied from
+# outside Loom (`prompt_fence.fence_untrusted`).
 FETCH_ALWAYS: frozenset[str] = frozenset(
     {
         "found",
+        "deferred",
         "source_uri",
         "namespace",
         "source_class",

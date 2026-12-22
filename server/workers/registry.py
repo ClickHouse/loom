@@ -100,11 +100,11 @@ class WorkerSpec:
     # (`pass_context.mark_behind()`); None → `interval_seconds`. A worker that catches up
     # in bounded passes runs the next one soon instead of an interval later.
     behind_interval_seconds: float | None = None
-    # A code worker whose work is per entry and reads the entry's mirror, or is claimed as
-    # Postgres jobs whose lease fences its writes: it runs on every workers pod, whether or
-    # not it leads, where `leader.runs_shards()`, over the code entries the pod owns (the
-    # mirrors follow the shard) or the jobs of its shard group's namespaces; elsewhere with
-    # the leader like any worker.
+    # A worker whose work is fenced per entry: it runs on every workers pod whether or not
+    # it leads, where `leader.runs_shards()`; elsewhere with the leader like any worker. The
+    # code workers place entries by mirror (`shards.owned`) or claim the Postgres jobs of
+    # their shard group's namespaces under each job's lease; the source sync ranks sources
+    # per pod and leases each turn.
     sharded: bool = False
 
     def deadline_seconds(self, git_fetch_timeout_s: float | None = None) -> float:
@@ -879,6 +879,9 @@ _WORKERS: tuple[_Worker, ...] = (
         behind_interval="knowledge_source_sync_held_interval_seconds",
         # the pass stops starting sources at three quarters of it
         max_pass_setting="knowledge_source_sync_max_pass_seconds",
+        # every workers pod runs it under the Postgres authority, each turn fenced by its
+        # source's lease; the leader alone otherwise (`leader.runs_shards`)
+        sharded=True,
     ),
     # Gives the transcripts an older build wrote their turn maps: Zoom by one re-fetch while
     # the store has them, Drive Meet exports from their stored text. Writes turn maps only.

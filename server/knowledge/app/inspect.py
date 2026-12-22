@@ -50,6 +50,7 @@ from server.core.diagnostics import private_work
 from server.core.document_formats import serves_documents
 from server.core.errors import BACKEND_NOT_NOW, ValidationError
 from server.core.past_time import bound_time
+from server.core.read_envelope import current_budget
 from server.embedding import get_embedder
 from server.identity.api.models_namespace_catalog import NamespaceAuditInput
 from server.identity.app.namespace_audit import handle_namespace_audit
@@ -108,6 +109,7 @@ from server.knowledge.domain.check_rules import Key
 from server.knowledge.domain.document_review import NO_RULES, ReviewRules
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.mark_notes import ReaderVerdict
+from server.knowledge.domain.text_owner import as_noted
 from server.knowledge.store import chunk_terms as chunk_terms_store
 from server.knowledge.store import document_drafts, document_parses, pg_documents, pg_jobs
 from server.knowledge.store import documents as documents_repo
@@ -1178,6 +1180,7 @@ class _Inspect:
             doc = InspectDocument(
                 source_uri=uri,
                 title=str(r["title"]),
+                source_class=str(r["source_class"]),
                 format=str(r["doc_format"]),
                 source_scheme=str(r["source_scheme"]),
                 version=int(r["version"]),
@@ -1320,6 +1323,7 @@ class _Inspect:
         doc = InspectDocument(
             source_uri=str(r["source_uri"]),
             title=str(r["title"]),
+            source_class=str(r["source_class"]),
             format=str(r["doc_format"]),
             source_scheme=str(r["source_scheme"]),
             version=int(r["version"]),
@@ -1363,7 +1367,9 @@ class _Inspect:
                 actor=document_rules.review_actor(),
             )
         mode = mark_notes.write_mode(owner, verdict)
-        outs = marks_read.mark_outs(served, owner=owner, mode=mode)
+        # Over MCP the notes name a copied path by its field, which the reply fences.
+        noted = as_noted(owner, doc.source_class, fenced=current_budget().fences_copied_text)
+        outs = marks_read.mark_outs(served, owner=noted, mode=mode)
         outs.sort(key=lambda m: (m.since, m.mark_id), reverse=True)
         doc.stale_history = outs[: marks_read.HISTORY_MAX]
         doc.stale_history_more = len(outs) > marks_read.HISTORY_MAX

@@ -315,14 +315,16 @@ async def staged_clone(cfg: Any, repo: Any) -> str:
             Path.cwd(),
             cfg.git_remote,
         )
+    from server.code.app.index.gitrepo import shown_remote
+
     if not indexed:
-        await set_stage(repo, cfg.org, cfg.namespace, "cloning", remote=cfg.git_remote)
+        await set_stage(repo, cfg.org, cfg.namespace, "cloning", remote=shown_remote(cfg))
     reason = await clone_and_pin(cfg)
     if reason:
         if not indexed:
             await set_stage(repo, cfg.org, cfg.namespace, "error", reason=reason)
         return reason  # logged by the mirror job
-    await repo.set_state(cfg.org, cfg.namespace, "repo_remote", cfg.git_remote)
+    await repo.set_state(cfg.org, cfg.namespace, "repo_remote", shown_remote(cfg))
     await repo.set_state(cfg.org, cfg.namespace, "repo_branch", cfg.git_branch)
     logger.info("bootstrap: cloned %s -> %s", cfg.git_remote, cfg.git_dir)
     return ""
@@ -351,9 +353,12 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
     another Loom instance indexes is not cloned: no lock is taken and no directory made."""
     from server.code.app.index.git_proxy import GitProxyRefused, refused_by_proxy
     from server.code.app.index.gitrepo import (
+        PATH_NOT_MOUNTED,
+        PathNotMounted,
         auth_env,
+        is_path_entry,
+        job_access,
         job_remote,
-        remote_access,
         upload_pack_args,
     )
     from server.code.app.index.sandbox import SandboxRequiredError, run_job
@@ -380,6 +385,7 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
         await asyncio.to_thread(set_repo_dir_mode, tmp)
         # The clone runs as a repository job: the empty target its one writable path.
         remote = job_remote(cfg.git_remote)
+        access = await job_access(remote, cfg.git_proxy_identity, by_path=is_path_entry(cfg))
         done = await run_job(
             ["git", "clone", "-c", "gc.auto=0", "-c", "maintenance.auto=false"]
             # `--no-local`: a clone from a local path copies its loose objects as they
@@ -389,7 +395,7 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
             env=auth_env(cfg.github_token, remote),
             timeout_s=settings.code_bootstrap_clone_timeout_s,
             writable=[Path(tmp)],
-            **remote_access(remote, cfg.git_proxy_identity),
+            **access,
         )
         if done.returncode != 0:
             # The reason reaches `/v1/health?include=mirrors` without a token: git's
@@ -417,6 +423,8 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
         return e.message  # a fixed sentence: the host is Health's to name, to an admin
     except GitProxyRefused as e:
         return e.reason  # a fixed sentence: it names settings, no path and no remote
+    except PathNotMounted:
+        return PATH_NOT_MOUNTED  # a fixed sentence: it holds no path
     except OSError as e:
         # The reason reaches `code.repos` and `/v1/health?include=mirrors`: the kind; the
         # mirror's path is logged.
@@ -443,7 +451,10 @@ async def fetch_mirror(cfg: Any) -> str:
                 cfg.git_branch,
                 token=cfg.github_token,
                 proxy_identity=cfg.git_proxy_identity,
+                by_path=gitrepo.is_path_entry(cfg),
             )
+    except gitrepo.PathNotMounted:
+        return gitrepo.PATH_NOT_MOUNTED
     except gitrepo.GitError as e:
         # As for a clone: git's message is logged, the reason is fixed.
         logger.warning("mirror fetch failed: %s", e)

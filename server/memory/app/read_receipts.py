@@ -418,6 +418,11 @@ def note_card(namespace: str, card_type: str, name: str) -> None:
         add_note(notes, CATALOG_CARD, namespace, card_receipt_key(card_type, name), Noted())
 
 
+def card_item(namespace: str, card_type: str, name: str) -> Item:
+    """A catalogue card as an answer's item, as `note_card` notes it."""
+    return Item(CATALOG_CARD, namespace, card_receipt_key(card_type, name))
+
+
 # ------------------------------------------------------------------------ the wrapper
 
 
@@ -982,9 +987,24 @@ def source_copy_item(copy: ReceiptedDocument) -> Item:
 
 def knowledge_get_items(input: Any, out: Any) -> list[Item] | None:
     """knowledge.get: the source's copy the answer serves (`_source_copy`); None for a
-    namespace's own document, which the handler notes."""
-    copy = out._source_copy
-    return None if copy is None else [source_copy_item(copy)]
+    namespace's own document or a card, which the handler notes. A read of several
+    documents (`items`): each item it serves, as such a read names it, its own document at
+    its revision; never a deferred item, which the call may have read and noted."""
+    if input.items is None:
+        copy = out._source_copy
+        return None if copy is None else [source_copy_item(copy)]
+    return [_fetched_item(item) for item in out.items or () if item.found and not item.deferred]
+
+
+def _fetched_item(item: Any) -> Item:
+    """The stored item a served `knowledge.get` item names: a source's copy, a card or the
+    namespace's own document."""
+    if item._source_copy is not None:
+        return source_copy_item(item._source_copy)
+    card: Item | None = item._card
+    if card is not None:
+        return card
+    return Item(DOCUMENT, item.namespace, item.source_uri, int(item.revision or 0))
 
 
 def knowledge_list_items(input: Any, out: Any) -> list[Item]:
