@@ -391,11 +391,12 @@ A `search.query` or `knowledge.search` reply cut to its budget never parks the l
 it leaves out with the rest: it stores them as one handle and names, in `cut.next_live`,
 the page read that returns them,
 `{"org": ..., "handle": ..., "offset": 0, "limit": <every row>}`, with the search's
-`reply_chars` when it sent one. It pages objects whatever the search's `format`; a later
-page read may send `"format": "table"`. Each row is one hit: `rank` (its place in the
-answer's live list), `id`, `title`, `url`, `provider`, `content`, `source_class`,
-`source_namespace` and `source_name`. Its `source_class` is `external`, so an MCP reply
-fences each row's title and excerpt as the search reply does
+`reply_chars` when it sent one and the `audience` the search named by its argument, header
+or token, whose principal set the handle is stored under. It pages objects whatever the
+search's `format`; a later page read may send `"format": "table"`. Each row is one hit:
+`rank` (its place in the answer's live list), `id`, `title`, `url`, `provider`, `content`,
+`source_class`, `source_namespace` and `source_name`. Its `source_class` is `external`, so
+an MCP reply fences each row's title and excerpt as the search reply does
 ([copied text](provenance.md#copied-text-reaching-a-model)), in rows of objects or in a
 table. Such a page is fitted to its budget as it is sent, fences and the line before the
 text that says what they mean included, so the call `cut.next_live` names answers within

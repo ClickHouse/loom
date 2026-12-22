@@ -703,6 +703,27 @@ async def test_live_hits_a_cut_left_out_are_stored_as_one_handle_of_the_callers(
     assert call is not None and set(call.arguments) == {"org", "handle", "offset", "limit"}
 
 
+async def test_live_hits_cut_under_an_audience_read_on_under_the_same_audience(
+    stored_handles: list[dict[str, Any]],
+) -> None:
+    """Fails when the call that reads a live handle drops the audience the cut search
+    named: the handle is stored under who asked for whom (`principal_of`), so a read
+    without it would find no handle. A search that named none names none."""
+    hits = [LiveSearchHit.model_validate(_live_hit(2))]
+    input = SearchInput(org=ORG, namespace=NS, query="q", audience="user:alice")
+    with reach.bound(reach.Reach(org=ORG, audience=reach.parse_audience("user:alice"))):
+        call = await parked.park_live(hits, start=2, auth=_auth(), input=input)
+    assert call is not None and call.arguments["audience"] == "user:alice"
+    # The read the call makes is bound to the audience it names.
+    named = reach.parse_audience(call.arguments["audience"])
+    with reach.bound(reach.Reach(org=ORG, audience=named)):
+        reader = principal_of(_auth())
+    assert stored_handles[0]["owner"].principal == reader != principal_of(_auth())
+    plain = SearchInput(org=ORG, namespace=NS, query="q")
+    call = await parked.park_live(hits, start=2, auth=_auth(), input=plain)
+    assert call is not None and "audience" not in call.arguments
+
+
 async def test_live_hits_with_no_handle_name_no_live_call(
     stored_handles: list[dict[str, Any]],
     monkeypatch: pytest.MonkeyPatch,

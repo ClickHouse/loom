@@ -98,7 +98,7 @@ from server.knowledge.app.session_search import excerpt_needles
 from server.knowledge.domain.search_order import Order
 from server.knowledge.domain.session_refs import parse_ref
 from server.live.app import broker, handles
-from server.memory.api.models_loom_search import SearchInput, SearchOutput
+from server.memory.api.models_loom_search import LiveSearchHit, SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import search_pages
 from server.memory.app.loom_search.fanout import (
@@ -121,6 +121,7 @@ from server.tracker.app import parked_reads as tracker_reads
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
+    from server.knowledge.api.models_live_search import KnowledgeLiveHit
     from server.knowledge.app.knowledge_search import SearchRequest
     from server.knowledge.app.source_access import ReadPlan
 
@@ -150,7 +151,8 @@ LIVE_HIT_COLUMNS: Final = (
     "source_namespace",
     "source_name",
 )
-# The arguments of a cut search that the read of its live handle repeats (`live_next`).
+# The arguments of a cut search that the read of its live handle repeats as sent
+# (`live_next`), beside the audience the request named.
 _LIVE_CONTINUED: Final = frozenset({"org", "reply_chars"})
 # The call arguments a parked list leaves out: the page itself, and the budget, which each
 # page call sends again.
@@ -666,7 +668,7 @@ def live_parker(op: str) -> Callable[[Any, AuthInfo | None, BaseModel], Any]:
     return factory
 
 
-def _live_hits(op: str, result: Any) -> list[Any]:
+def _live_hits(op: str, result: Any) -> list[LiveSearchHit | KnowledgeLiveHit]:
     """The live hits of `result`, `op`'s answer, in the order its reply serves them; none
     of an answer that is no output model, such as a stored answer replayed."""
     answer = KnowledgeSearchOutput if op == "knowledge.search" else SearchOutput
@@ -675,7 +677,7 @@ def _live_hits(op: str, result: Any) -> list[Any]:
 
 
 async def park_live(
-    hits: Sequence[Any],
+    hits: Sequence[LiveSearchHit | KnowledgeLiveHit],
     *,
     start: int,
     auth: AuthInfo | None,
@@ -691,8 +693,8 @@ async def park_live(
     hit names a namespace (`@me` of a caller who is no end user), the caller's reach
     cannot be read, or the handle is refused (`handles.store` counts the refusal) or fails
     to store (logged). No live hit, text or locator, enters a parked list."""
-    reach = broker.request_reach(auth)
-    if reach.unreadable:
+    live_reach = broker.request_reach(auth)
+    if live_reach.unreadable:
         return None
     org = input.org
     rows: dict[str, list[dict[str, Any]]] = {}
@@ -714,8 +716,9 @@ async def park_live(
             )
     if not rows:
         return None
-    # `knowledge.search` takes no agent.
-    owner = handles.owner_of(reach, agent=str(getattr(input, "agent", "") or "-"))
+    # `KnowledgeSearchInput` declares no agent.
+    agent = input.agent if isinstance(input, SearchInput) else ""
+    owner = handles.owner_of(live_reach, agent=agent or "-")
     held = handles.HandleRows(rows_by_namespace=rows, columns=LIVE_HIT_COLUMNS)
     try:
         [ref] = await handles.store(org, [held], owner=owner, ttl_s=settings.live_handle_ttl_s)
@@ -739,16 +742,18 @@ def _live_namespace(auth: AuthInfo | None, org: str, named: str) -> str:
 
 def live_next(call: Mapping[str, Any], handle: str, rows: int) -> NextCall:
     """The `live.query` call that reads the `rows` rows of the live handle `handle`, for the
-    search whose arguments as sent are `call`: all of them, in its org and within its
-    `reply_chars` when it sent one. It pages objects, the default, whatever the search's
-    `format`: each build of a rolling upgrade fences a page of objects by its rows' class
-    (rolling upgrades, rule 661). The parker and the transport's placeholder
-    (`reply_budget`) both build it here."""
+    search whose arguments as sent are `call`: all of them, in its org, within its
+    `reply_chars` when it sent one, and for the audience the request named by its argument,
+    header or token (`reach.sent_argument`), whose principal set the handle is stored
+    under. It pages objects, the default, whatever the search's `format`: each build of a
+    rolling upgrade fences a page of objects by its rows' class (rolling upgrades, rule
+    661). The parker and the transport's placeholder (`reply_budget`) both build it here."""
     arguments: dict[str, Any] = {"handle": handle, "offset": 0, "limit": rows}
     if org := call.get("org"):
         arguments = {"org": org, **arguments}
     if (reply_chars := call.get("reply_chars")) is not None:
         arguments["reply_chars"] = reply_chars
+    arguments.update(reach.sent_argument())
     return NextCall(op="live.query", arguments=arguments)
 
 
