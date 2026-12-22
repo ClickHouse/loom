@@ -511,14 +511,9 @@ def mint_token(
         payload["bot_flags"] = dict(bot_flags)
     if sign_in_client:
         payload[SIGN_IN_CLIENT_CLAIM] = sign_in_client
-    if act:
-        payload["act"] = {"sub": act}
-    if delegation_id:
-        payload["delegation_id"] = delegation_id
+    payload.update(_delegation_token_claims(act, delegation_id, consent_exp))
     if cnf_jkt:
         payload["cnf"] = {"jkt": cnf_jkt}
-    if consent_exp is not None:
-        payload["consent_exp"] = consent_exp
     if ttl_seconds is not None:
         payload["exp"] = now + ttl_seconds
     if secret is not None:
@@ -1291,6 +1286,21 @@ def _consumer_claim(raw: Any) -> str:
 
 
 CAPTURE_ORIGINS = frozenset({"claude-code", "codex"})
+
+
+def _delegation_token_claims(
+    act: str | None, delegation_id: str | None, consent_exp: int | None
+) -> dict[str, Any]:
+    """A delegation token's claims (`mint_token`): the bot as RFC 8693's `act` object, the
+    consent it reads under, and when that consent expires; none that is not given."""
+    claims: dict[str, Any] = {}
+    if act:
+        claims["act"] = {"sub": act}
+    if delegation_id:
+        claims["delegation_id"] = delegation_id
+    if consent_exp is not None:
+        claims["consent_exp"] = consent_exp
+    return claims
 
 
 def _label_claims(
