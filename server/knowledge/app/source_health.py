@@ -16,8 +16,18 @@ null, with a degraded note when a row of the page would have shown a rate; a liv
 that fails reads empty with a degraded note. Neither fails the page; a failed state read
 fails it, since no state can be shown without it.
 
-The cursor is bound to (op, org, rows) under the server's MAC, and the scope filter runs
-on every page, so a cursor shows nothing the caller's scope does not.
+A synced call may filter by `kinds`, which the registry read applies, and by `states`,
+which each row's state decides: a filtered page reads at most `SCAN_PAGES` pages of
+sources, so it may hold fewer rows than its size, or none, with `next` set. The first
+synced page also answers the totals of every page in the scope, filters aside, in one read
+beside the page's; the rows need nothing from it, so a totals read that fails reads null
+with a degraded note and fails nothing.
+
+The cursor is bound to (op, org, rows) under the server's MAC, and to the filters when one
+is set, and the scope filter runs on every page, so a cursor shows nothing the caller's
+scope does not. An unfiltered cursor binds what a build without the filters bound.
+Each page also names the sync turns each pod that runs them runs at once
+(`sync_concurrency`), as the answering replica reads the setting.
 """
 
 from __future__ import annotations
@@ -37,23 +47,29 @@ from server.core.read_envelope import NextCall
 from server.knowledge.api.models_source_health import (
     OrgLiveRow,
     OrgSourceRow,
+    OrgSourceTotals,
     SourceListOrgInput,
     SourceListOrgOutput,
 )
 from server.knowledge.app import sync_health
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain.sync_health import success_age_s
 from server.knowledge.store import sources as store
 from server.live.app import broker, registrations
 from server.live.app.broker import LiveLegState
 from server.observability import degradations
 from server.operations.base import Role
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
 _OP = "knowledge.source.list_org"
 # The position before the first row.
 _START = ("", "")
-# A page's rows and the (namespace, name) of its last when more follow.
+# Pages of sources a call filtered by state reads at most, so a rare state costs more
+# calls rather than a longer one.
+SCAN_PAGES = 2  # not a setting: bounds a filtered call's reads
+# A page's rows and the (namespace, name) the next page starts after, when more follow.
 _Page = tuple[SourceListOrgOutput, tuple[str, str] | None]
 # What a synced page reads at once: its sync states, its budgets (the error when unread),
 # then whether the caller administers each of its namespaces.
@@ -78,13 +94,24 @@ async def handle_knowledge_source_list_org(input: SourceListOrgInput) -> SourceL
     scope = await context.resolve_org_scope(input.org)
     if not scope.accessible:
         return SourceListOrgOutput()
-    bound = (_OP, input.org, input.rows)
+    bound = (_OP, input.org, input.rows, *_filters(input))
     after = _START
     if input.cursor:
         namespace, name = json.loads(decode_bound_key(input.cursor, bound))
         after = (str(namespace), str(name))
-    page = _live_page if input.rows == "live" else _synced_page
-    out, last = await page(input.org, scope, after, input.page_size)
+    if input.rows == "live":
+        out, last = await _live_page(input.org, scope, after, input.page_size)
+    elif input.cursor:
+        out, last = await _synced_page(input, scope, after)
+    else:
+        # The first page's totals are read beside it, under the same scope.
+        (out, last), totals = cast(
+            tuple[_Page, OrgSourceTotals | None],
+            await gather_or_cancel(_synced_page(input, scope, after), _totals(input.org, scope)),
+        )
+        out.totals = totals
+    # The value in force on this replica, which adopts an override within a refresh.
+    out.sync_concurrency = int(settings.knowledge_source_sync_concurrency)
     if last is not None:
         cursor = encode_bound_key(bound, json.dumps(list(last)))
         out.next = NextCall(
@@ -93,13 +120,56 @@ async def handle_knowledge_source_list_org(input: SourceListOrgInput) -> SourceL
     return out
 
 
+def _filters(input: SourceListOrgInput) -> tuple[str, ...]:
+    """What a cursor binds of the filters: none when neither is set, so an unfiltered
+    cursor reads back on a build without them; else each as its sorted distinct values."""
+    if not (input.states or input.kinds):
+        return ()
+    return tuple(json.dumps(sorted(set(f or ()))) for f in (input.states, input.kinds))
+
+
+async def _totals(org: str, scope: context.OrgScopeFilter) -> OrgSourceTotals | None:
+    """The totals of every page in `scope`, or None noted `totals_unread`."""
+    try:
+        totals = await store.org_sources_totals(org, scope)
+    except Exception as e:  # noqa: BLE001 — the totals must not fail the page; they read null
+        log.info("%s: totals unread: %s", _OP, error_summary(e))
+        degradations.partial(_OP, "totals_unread", type(e).__name__)
+        return None
+    return OrgSourceTotals(sources=totals.sources, failing=totals.failing)
+
+
 async def _synced_page(
-    org: str, scope: context.OrgScopeFilter, after: tuple[str, str], size: int
+    input: SourceListOrgInput, scope: context.OrgScopeFilter, after: tuple[str, str]
 ) -> _Page:
-    found = await store.org_sources_page(org, scope, after, limit=size + 1)
-    rows = found[:size]
+    """`page_size` rows at most past `after`, of the input's kinds and states. A page
+    filtered by state reads on while it is short, `SCAN_PAGES` pages of sources at most;
+    the next starts after the last source it read, kept or not."""
+    size, wanted = input.page_size, set(input.states or ())
+    out = SourceListOrgOutput()
+    for _ in range(SCAN_PAGES if wanted else 1):
+        found = await store.org_sources_page(
+            input.org, scope, after, limit=size + 1, kinds=input.kinds
+        )
+        batch = found[:size]
+        more = len(found) > size
+        for at, row in enumerate(await _synced_rows(input.org, batch)):
+            after = (row.namespace, row.name)
+            if wanted and row.state not in wanted:
+                continue
+            out.sources.append(row)
+            if len(out.sources) == size:
+                return out, (after if more or at + 1 < len(batch) else None)
+        if not more:
+            return out, None
+    return out, after
+
+
+async def _synced_rows(org: str, rows: list[domain.KnowledgeSource]) -> list[OrgSourceRow]:
+    """The rows of `rows`, in order, from one read of their sync states and one of their
+    budgets, beside their namespaces' admin checks."""
     if not rows:
-        return SourceListOrgOutput(), None
+        return []
     spaces = sorted({s.namespace for s in rows})
     # A connected source's budget is its owner's account connection's: none is read or shown.
     rated = {s.source_id for s in rows if s.credential_mode != "connected"}
@@ -125,14 +195,18 @@ async def _synced_page(
         shown, rates = set(), {}
     budgets = {i: r for i, r in rates.items() if i in shown}
     now = utc_now()
-    health = sync_health.health_rows(
-        rows, states, {i: r.paused_until for i, r in budgets.items()}, now
+    details = {
+        s.source_id: domain.json_object(states.get((s.namespace, s.name), {}).get("detail", ""))
+        for s in rows
+    }
+    health = sync_health.health_of_details(
+        rows, details, {i: r.paused_until for i, r in budgets.items()}, now
     )
-    out = SourceListOrgOutput()
+    out: list[OrgSourceRow] = []
     for s in rows:
         h = health[s.source_id]
-        sync = domain.sync_shown(s, states.get((s.namespace, s.name), {}).get("detail", ""))
-        out.sources.append(
+        sync = domain.sync_shown_state(s, details[s.source_id])
+        out.append(
             OrgSourceRow(
                 namespace=s.namespace,
                 name=s.name,
@@ -151,10 +225,12 @@ async def _synced_page(
                 status=str(sync.get("status", "")),
                 disabled=sync.get("disabled"),
                 dependency_hold=sync.get("dependency_hold"),
+                # As `sync_of` reads it: none for a record this build cannot read.
+                probe=sync.get("probe"),
+                last_success_age_s=success_age_s(s, details[s.source_id], h, now),
             )
         )
-    more = len(found) > size
-    return out, ((rows[-1].namespace, rows[-1].name) if more else None)
+    return out
 
 
 async def _budgets(

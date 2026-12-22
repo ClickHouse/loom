@@ -1,19 +1,23 @@
-"""`knowledge.source.list_org` over fakes of its reads: pages bound to (op, org, rows), each
-row's state, last sync and bound as `sync_health.health_rows` judges them, the rate as
-`rate_view` shows it to a namespace's admins alone, the error a namespace's readers are
-shown, a page's state, budget and admin reads run at once and a read that fails the call
-stops the others, a budget read that fails reads null, noted when a row would have shown a
-rate, a live read that fails reads empty with a note, and a live page keeps the legs of the
-registrations that stand in the active namespaces. The Postgres page binds its key and the scope; the ClickHouse
-statement is pinned in `test_knowledge_sources_ch_path`. CH-free."""
+"""`knowledge.source.list_org` over fakes of its reads: pages bound to (op, org, rows) and
+to the filters when one is set, each row's state, last sync and bound as
+`sync_health.health_rows` judges them, its success age and probe, the rate as `rate_view`
+shows it to a namespace's admins alone, the error a namespace's readers are shown, a page's
+state, budget and admin reads run at once and a read that fails the call stops the others,
+a budget read that fails reads null, noted when a row would have shown a rate, a live read
+that fails reads empty with a note, and a live page keeps the legs of the registrations
+that stand in the active namespaces. A state filter reads at most `SCAN_PAGES` pages of
+sources, and the first synced page's totals read the page's scope, null with a note when
+that read fails. The Postgres page and totals bind their key and the scope; the ClickHouse
+statements are pinned in `test_knowledge_sources_ch_path`. CH-free."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from pydantic import ValidationError as PydanticValidationError
@@ -21,10 +25,14 @@ from pydantic import ValidationError as PydanticValidationError
 from server.auth import authz, context
 from server.auth.context import OrgScopeFilter
 from server.auth.jwt import AuthInfo
+from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.errors import AuthInsufficientError, ValidationError
-from server.core.read_envelope import Envelope, NextCall
+from server.core.paths import REPO_ROOT
+from server.core.read_envelope import Envelope, NextCall, SourceState
 from server.knowledge.api.models_source_health import (
     OrgLiveRow,
+    OrgSourceRow,
+    OrgSourceTotals,
     SourceListOrgInput,
     SourceListOrgOutput,
 )
@@ -32,15 +40,24 @@ from server.knowledge.api.models_sources import (
     DependencyHoldOut,
     FailedCountsOut,
     KnowledgeSourceDisabled,
+    ProbeOut,
 )
 from server.knowledge.app import source_health, sync_health
 from server.knowledge.app.sync_health import RateState
-from server.knowledge.domain.sources import DISABLED_ACTION, MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.domain.source_probe_state import REASONS
+from server.knowledge.domain.sources import (
+    DISABLED_ACTION,
+    MIRRORED_ACCESS,
+    PASSED_STATUSES,
+    KnowledgeSource,
+    wire_kind,
+)
 from server.knowledge.store import sources as store
 from server.live.app import broker, registrations
 from server.live.app.broker import LiveLegState
 from server.observability import degradations
 from server.operations.base import Role
+from server.settings import settings
 
 ORG = "acme"
 NOW = datetime.now(UTC).replace(microsecond=0)
@@ -77,6 +94,9 @@ class World:
         self.inactive: set[str] = set()
         self.auth: AuthInfo | None = None
         self.calls: dict[str, int] = {"states": 0, "rates": 0}
+        # Each registry page read: (after, kinds), and the scope each totals read took.
+        self.pages: list[tuple[tuple[str, str], tuple[str, ...] | None]] = []
+        self.totals: list[Any] = []
         # The sources whose budgets were read.
         self.rated: list[str] = []
         self.checking = 0
@@ -94,11 +114,24 @@ class World:
         self.reading.discard(name)
 
     async def page(
-        self, org: str, scope: Any, after: tuple[str, str], *, limit: int
+        self,
+        org: str,
+        scope: Any,
+        after: tuple[str, str],
+        *,
+        limit: int,
+        kinds: list[str] | None = None,
     ) -> list[KnowledgeSource]:
         assert (org, scope) == (ORG, _SCOPE)
+        self.pages.append((after, tuple(kinds) if kinds is not None else None))
         ordered = sorted(self.sources, key=lambda s: (s.namespace, s.name))
-        return [s for s in ordered if (s.namespace, s.name) > after][:limit]
+        kept = [s for s in ordered if kinds is None or wire_kind(s) in kinds]
+        return [s for s in kept if (s.namespace, s.name) > after][:limit]
+
+    async def org_totals(self, org: str, scope: Any) -> store.OrgTotals:
+        assert org == ORG
+        self.totals.append(scope)
+        return store.OrgTotals(len(self.sources), 1)
 
     async def states_of(
         self, org: str, sources: dict[tuple[str, str], str]
@@ -155,6 +188,7 @@ class World:
 def world(monkeypatch: pytest.MonkeyPatch) -> World:
     w = World()
     monkeypatch.setattr(store, "org_sources_page", w.page)
+    monkeypatch.setattr(store, "org_sources_totals", w.org_totals)
     monkeypatch.setattr(store, "read_states_of", w.states_of)
     monkeypatch.setattr(sync_health, "rate_states", w.rate_states)
     monkeypatch.setattr(authz, "row_in_scope", w.row_in_scope)
@@ -304,6 +338,219 @@ async def test_a_row_carries_its_failed_items_by_class_as_its_readers_see_them(
     assert rows["counted"].failed_counts == FailedCountsOut(**counts)
     assert rows["unread"].failed_counts is None, "before a turn that read its waits"
     assert rows["mirrored"].failed_counts is None
+
+
+def _with(state: dict[str, str], **extra: Any) -> dict[str, str]:
+    return {**state, "detail": json.dumps({**json.loads(state["detail"]), **extra})}
+
+
+async def test_a_row_carries_its_probe_and_its_success_age(world: World) -> None:
+    """Fails when a row's age runs from its last turn rather than its last ok one, when a
+    source that never succeeded reads no age or 0, when a malformed probe fails the page or
+    shows, or a probe shows on a row whose details its readers are not shown."""
+    at = (NOW - timedelta(minutes=30)).isoformat()
+    probe = {"status": "failed", "at": at, "failures": 3, "reason": "credential_refused"}
+    created = NOW - timedelta(days=2)
+    world.sources = [
+        _source("a", name, created_at=created)
+        for name in ("ok", "failing", "never", "later", "broken", "new")
+    ]
+    world.sources += [
+        _source("a", "worker", credential_mode="worker", worker_subject="sa:bot"),
+        _source("b", "mirrored", access=MIRRORED_ACCESS, created_at=created),
+    ]
+    recent = NOW - timedelta(minutes=5)
+    failed = _state("failed", recent, "http_403")
+    world.states = {
+        ("a", "ok"): _state("ok", NOW - timedelta(minutes=10)),
+        ("a", "failing"): _with(
+            failed, last_ok_at=(NOW - timedelta(hours=2)).isoformat(), probe=probe
+        ),
+        ("a", "never"): failed,
+        ("a", "later"): _with(failed, probe={**probe, "reason": "r" * 40}),
+        ("a", "broken"): _with(failed, probe={**probe, "status": "exploded"}),
+        ("a", "worker"): _with(
+            _state("ok", recent), verified_at=(NOW - timedelta(minutes=20)).isoformat()
+        ),
+        ("b", "mirrored"): _with(failed, probe=probe),
+    }
+    rows = {r.name: r for r in (await _list()).sources}
+    assert {n: r.last_success_age_s for n, r in rows.items()} == {
+        "ok": 600,
+        "failing": 7200,
+        "never": 2 * 86_400,
+        "later": 2 * 86_400,
+        "broken": 2 * 86_400,
+        "new": 2 * 86_400,
+        "worker": 1200,
+        "mirrored": 2 * 86_400,
+    }
+    assert rows["failing"].probe == ProbeOut(
+        status="failed", at=at, failures=3, reason="credential_refused"
+    )
+    assert rows["later"].probe == ProbeOut(status="failed", at=at, failures=3, reason="")
+    assert [rows[n].probe for n in ("ok", "never", "broken", "new", "worker", "mirrored")] == [
+        None
+    ] * 6
+    assert world.calls == {"states": 1, "rates": 1}
+
+
+def test_the_row_states_its_freshness_once_and_the_answer_pages_by_next() -> None:
+    """Fails when the row grows a second word or bound for what `state` and `lag_bound_s`
+    already say, or the answer a second way on beside `next`."""
+    assert "health" not in OrgSourceRow.model_fields
+    assert [f for f in OrgSourceRow.model_fields if "bound" in f] == ["lag_bound_s"]
+    assert "next_cursor" not in SourceListOrgOutput.model_fields
+
+
+def _filtered(world: World, matching: set[str], count: int) -> None:
+    """`count` sources of namespace a, r01 up, those named in `matching` failing."""
+    world.sources = [_source("a", f"r{i:02}") for i in range(1, count + 1)]
+    recent = NOW - timedelta(minutes=10)
+    world.states = {
+        ("a", s.name): _state("failed" if s.name in matching else "ok", recent)
+        for s in world.sources
+    }
+
+
+async def test_a_state_filter_pages_matching_rows_and_reads_at_most_scan_pages(
+    world: World,
+) -> None:
+    """Fails when a filtered page holds a row of another state, reads more than
+    `SCAN_PAGES` pages of sources, or ends the walk at a short or empty page that has more
+    to read after it."""
+    _filtered(world, {"r01", "r02", "r05", "r12"}, 12)
+    pages: list[list[str]] = []
+    reads: list[int] = []
+    out = await _list(page_size=2, states=["not_syncing"])
+    while True:
+        pages.append([r.name for r in out.sources])
+        reads.append(len(world.pages))
+        world.pages.clear()
+        assert all(r.state == "not_syncing" for r in out.sources)
+        if out.next is None:
+            break
+        assert out.next.arguments["states"] == ["not_syncing"]
+        out = await _list(**{k: v for k, v in out.next.arguments.items() if k != "org"})
+    assert pages == [["r01", "r02"], ["r05"], [], ["r12"]]
+    assert reads == [1, source_health.SCAN_PAGES, source_health.SCAN_PAGES, 1]
+    assert source_health.SCAN_PAGES == 2
+
+
+async def test_a_page_filled_mid_batch_reads_on_from_its_last_row(world: World) -> None:
+    """Fails when the rows after the one that filled a page are skipped."""
+    _filtered(world, {"r01", "r03", "r04"}, 4)
+    first = await _list(page_size=2, states=["not_syncing"])
+    assert [r.name for r in first.sources] == ["r01", "r03"]
+    assert first.next is not None
+    second = await _list(**{k: v for k, v in first.next.arguments.items() if k != "org"})
+    assert [r.name for r in second.sources] == ["r04"] and second.next is None
+
+
+async def test_a_kinds_filter_reaches_the_registry_read(world: World) -> None:
+    world.sources = [
+        _source("a", "drive"),
+        _source("a", "chat", kind="slack"),
+        _source("a", "worker", credential_mode="worker", worker_subject="sa:bot"),
+    ]
+    out = await _list(kinds=["slack", "mcp"])
+    assert [(r.name, r.kind) for r in out.sources] == [("chat", "slack"), ("worker", "mcp")]
+    assert world.pages == [(("", ""), ("slack", "mcp"))]
+
+
+@pytest.mark.parametrize(
+    ("issued", "sent"),
+    [
+        ({"states": ["behind"]}, {"states": ["not_syncing"]}),
+        ({"states": ["behind"]}, {}),
+        ({}, {"states": ["behind"]}),
+        ({"kinds": ["gdrive"]}, {"kinds": ["slack"]}),
+        ({"kinds": ["gdrive"]}, {"kinds": ["gdrive"], "states": ["behind"]}),
+    ],
+)
+async def test_a_cursor_reads_back_only_under_its_filters(
+    world: World, issued: dict[str, Any], sent: dict[str, Any]
+) -> None:
+    world.sources = [_source("a", n) for n in ("x", "y", "z")]
+    world.states = {("a", n): _state("ok", NOW - timedelta(hours=6)) for n in ("x", "y", "z")}
+    first = await _list(page_size=1, **issued)
+    assert first.next is not None
+    cursor = first.next.arguments["cursor"]
+    with pytest.raises(ValidationError):
+        await _list(page_size=1, cursor=cursor, **sent)
+    # The same filters, in another order or repeated, read it back.
+    again = {k: list(reversed(v)) * 2 for k, v in issued.items()}
+    assert (await _list(page_size=1, cursor=cursor, **again)).sources
+
+
+async def test_an_unfiltered_cursor_binds_what_a_build_without_filters_binds(
+    world: World,
+) -> None:
+    """Fails when a cursor an earlier build issued stops reading back during a rollout."""
+    world.sources = [_source("a", n) for n in ("x", "y")]
+    earlier = encode_bound_key((source_health._OP, ORG, "synced"), json.dumps(["a", "x"]))
+    out = await _list(cursor=earlier)
+    assert [r.name for r in out.sources] == ["y"]
+    first = await _list(page_size=1)
+    assert first.next is not None
+    assert decode_bound_key(first.next.arguments["cursor"], (source_health._OP, ORG, "synced"))
+
+
+async def test_the_first_synced_page_answers_the_totals_of_its_scope(world: World) -> None:
+    """Fails when a later page or the live table reads the totals again, the totals read
+    another scope than the page's, or the filters narrow them."""
+    world.sources = [_source("a", n) for n in ("x", "y", "z")]
+    first = await _list(page_size=1, kinds=["slack"])
+    assert first.totals == OrgSourceTotals(sources=3, failing=1)
+    assert world.totals == [_SCOPE]
+    first = await _list(page_size=1)
+    assert first.next is not None
+    later = await _list(page_size=1, cursor=first.next.arguments["cursor"])
+    live = await _list(rows="live")
+    assert (later.totals, live.totals) == (None, None)
+    assert world.totals == [_SCOPE, _SCOPE]
+
+
+async def test_unread_totals_read_null_with_a_note(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a failed totals read fails the first page, whose rows need nothing from it."""
+    world.sources = [_source("a", "x")]
+
+    async def fails(org: str, scope: Any) -> store.OrgTotals:
+        raise TimeoutError("totals")
+
+    monkeypatch.setattr(store, "org_sources_totals", fails)
+    out = await _list()
+    assert ([r.name for r in out.sources], out.totals) == (["x"], None)
+    assert degradations.current() == ["knowledge.source.list_org: totals_unread (TimeoutError)"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"kinds": [f"k{i}" for i in range(17)]},
+        {"kinds": ["k" * 65]},
+        {"kinds": [""]},
+        {"kinds": []},
+        {"states": ["stale"]},
+        {"states": []},
+        {"page_size": 201},
+        {"rows": "live", "states": ["behind"]},
+        {"rows": "live", "kinds": ["gdrive"]},
+    ],
+)
+def test_filters_outside_their_bounds_are_refused(body: dict[str, Any]) -> None:
+    with pytest.raises(PydanticValidationError):
+        SourceListOrgInput(org=ORG, **body)
+
+
+def test_filters_inside_their_bounds_are_taken() -> None:
+    every = list(get_args(SourceState))
+    taken = SourceListOrgInput(
+        org=ORG, states=every, kinds=[f"k{i}" for i in range(15)] + ["k" * 64]
+    )
+    assert taken.states == every and len(taken.kinds or ()) == 16
 
 
 async def test_a_row_names_its_status_the_admin_action_and_the_dependency_held(
@@ -540,6 +787,15 @@ async def test_the_answer_is_an_envelope_with_no_unread_count(world: World) -> N
     assert out.coverage is None and out.cut is None
 
 
+@pytest.mark.parametrize("rows", ["synced", "live"])
+async def test_each_page_names_the_sync_turns_a_pod_runs_at_once(
+    world: World, monkeypatch: pytest.MonkeyPatch, rows: str
+) -> None:
+    # The value in force on the answering replica, a runtime override included.
+    monkeypatch.setattr(settings, "knowledge_source_sync_concurrency", 8)
+    assert (await _list(rows=rows)).sync_concurrency == 8
+
+
 async def test_only_an_org_wide_admin_lists_the_org(world: World) -> None:
     world.sources = [_source("a", "x")]
     scoped = AuthInfo(
@@ -598,3 +854,98 @@ async def test_the_postgres_page_binds_its_key_and_the_scope(
     assert "(namespace, name) > ($2, $3) AND namespace = ANY($4::text[])" in sql
     assert sql.endswith("ORDER BY namespace, name LIMIT $5")
     assert args == (ORG, "a", "x", ["a", "b"], 3)
+
+
+async def test_the_postgres_page_binds_its_kinds_after_the_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.store import pg_sources
+
+    monkeypatch.setattr(store.pg, "enabled", lambda: True)
+    seen: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        seen.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg_sources.pg, "fetch", fetch)
+    scope = OrgScopeFilter(
+        accessible=True,
+        where=" AND namespace IN {ns_list:Array(String)}",
+        params={"ns_list": ["a"]},
+    )
+    assert await store.org_sources_page(ORG, scope, ("", ""), limit=3, kinds=["mcp"]) == []
+    [(sql, args)] = seen
+    assert "AND namespace = ANY($4::text[]) AND CASE WHEN" in sql
+    assert (
+        "THEN 'mcp' ELSE (CASE WHEN source_kind = '' THEN kind ELSE source_kind END) END "
+        "= ANY($5::text[])"
+    ) in sql
+    assert sql.endswith("ORDER BY namespace, name LIMIT $6")
+    assert args == (ORG, "", "", ["a"], ["mcp"], 3)
+
+
+async def test_the_postgres_totals_scope_the_registry_and_read_the_sync_heads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the scope's terms leave the registry's subquery, where `namespace` would
+    name two columns, or the totals read the heads before their copy is done."""
+    from server.core import pg_cursors
+    from server.knowledge.store import pg_sources
+
+    monkeypatch.setattr(store.pg, "enabled", lambda: True)
+    copies: list[str] = []
+
+    async def done(copy: str) -> None:
+        copies.append(copy)
+
+    seen: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetchrow(sql: str, *args: Any) -> dict[str, int]:
+        seen.append((sql, args))
+        return {"sources": 4, "failing": 2}
+
+    monkeypatch.setattr(pg_cursors, "require_done", done)
+    monkeypatch.setattr(pg_sources.pg, "fetchrow", fetchrow)
+    scope = OrgScopeFilter(
+        accessible=True,
+        where=" AND namespace IN {ns_list:Array(String)}",
+        params={"ns_list": ["a", "b"]},
+    )
+    assert await store.org_sources_totals(ORG, scope) == store.OrgTotals(4, 2)
+    [(sql, args)] = seen
+    inner = sql[sql.index("FROM (") : sql.index(") s LEFT JOIN")]
+    assert "NOT n.active) AND namespace = ANY($4::text[])" in inner
+    assert "c.status <> ALL($3::text[])" in sql and "c.consumer = $2" in sql
+    assert args == (ORG, store.SYNC_STATE_CONSUMER, list(store.PASSED_STATUSES), ["a", "b"])
+    assert copies == [store.SYNC_STATE_COPY]
+
+
+def test_the_namespace_tab_counts_failing_sources_by_the_passed_statuses() -> None:
+    """Fails when the dashboard's copy of the passing statuses, which a namespace admin's
+    totals line counts failing sources by, drifts from the set the org-wide totals read."""
+    tab = REPO_ROOT / "frontend/src/views/admin/HealthSources.tsx"
+    found = re.search(r"const PASSED_STATUSES = new Set\(\[(.*?)\]\)", tab.read_text(), re.S)
+    assert found is not None, f"PASSED_STATUSES is no longer a Set literal in {tab.name}"
+    assert sorted(re.findall(r'"([^"]*)"', found.group(1))) == sorted(PASSED_STATUSES)
+
+
+_WORDS = REPO_ROOT / "frontend/src/lib/sourceHealthWords.ts"
+
+
+def test_the_state_filter_offers_the_states_the_op_takes() -> None:
+    """Fails when the dashboard's State filter offers a state `states` refuses, or leaves
+    out one it takes."""
+    found = re.search(r"const SOURCE_STATES = \[(.*?)\] as const", _WORDS.read_text(), re.S)
+    assert found is not None, f"SOURCE_STATES is no longer an array literal in {_WORDS.name}"
+    assert re.findall(r'"([^"]*)"', found.group(1)) == list(get_args(SourceState))
+
+
+def test_the_dashboard_words_every_probe_reason_its_status_does_not() -> None:
+    """Fails when a probe records a reason the Probe cell has no words for, so it reads a
+    failure without its cause: every code but a passing probe's, a timeout's and a kind's
+    with no probe, which their status already words."""
+    found = re.search(r"PROBE_REASON_WORDS[^=]*= \{(.*?)\};", _WORDS.read_text(), re.S)
+    assert found is not None, f"PROBE_REASON_WORDS is no longer an object literal in {_WORDS.name}"
+    worded = re.findall(r"^\s*(\w+):", found.group(1), re.M)
+    assert sorted(worded) == sorted(REASONS - {"", "timeout", "kind_unsupported"})

@@ -40,9 +40,9 @@ from server.code.domain.anchor import Definition, bare_name
 from server.code.domain.anchor_state import fingerprint
 
 # Bump with any rule below and with any change to the prints a row holds (a tree-sitter
-# lane's `Definition.head_hash` included): rows printed under another version are
-# printed again.
-PRINTS_VERSION: Final = 3
+# lane's `Definition.head_hash` and `docless_own_hash` included): rows printed under
+# another version are printed again.
+PRINTS_VERSION: Final = 4
 
 
 class Prints(NamedTuple):
@@ -146,19 +146,19 @@ def _scanner(syntax: CommentSyntax) -> re.Pattern[str]:
 _SCANNERS: Final = {language: _scanner(s) for language, s in COMMENT_SYNTAX.items()}
 _OPERATORS: Final = frozenset("-+*/%=<>!&|^~?.")
 _SIGNS: Final = frozenset("-+")
-# the operator characters that join no operator with a sign after them, but in the cases
-# below: `x = -1` is `x=-1`, while `- -1` is not `--1` and PostgreSQL reads `%-` and `?-`
-# as one operator each. PostgreSQL joins a sign to any operator that holds one of
-# ~ ! @ # % ^ & | ` ? (`!=`, `@>`, `~=`), into one it has not got, so a statement edited
-# between `!= -1` and `!=-1` reads unchanged, as does HCL's `<<-EOT` heredoc opener
-# edited to `<< -EOT`
+# The operator characters after which a space before a sign is layout: `x = -1` prints
+# as `x=-1`. Every other character of `_OPERATORS` keeps that space: `- -1` is not `--1`,
+# and PostgreSQL reads `%-` and `?-` as one operator each. So `!= -1` and `!=-1` read the
+# same, as do `a <-> b` and `a < -> b` and HCL's `<<-EOT` and `<< -EOT`, though PostgreSQL
+# reads `!=-` and `<->` as one operator each and HCL reads `<<-` as one heredoc opener.
 _BEFORE_SIGN: Final = frozenset("=<>*/")
-# over the lines before they are folded, so a string ends at its line: a string, and
-# whitespace with punctuation on either side of it, which `_kept` drops unless it is
-# between two operator characters that can join. Each whitespace alternative matches a
-# run only from its first character (`(?<!` before a possessive `\s++`): one free to
-# start inside a run would read the rest of it again from each of its characters,
-# quadratic in a run between two words, which neither matches
+# The layout pass. It runs before the text is folded, so a string ends at its line. It
+# matches a string, which `_kept` keeps as written, and whitespace beside punctuation,
+# which `_kept` drops unless it lies between two operator characters (except a space
+# before a sign after a `_BEFORE_SIGN` character). Each whitespace alternative starts only
+# at a run's first character (a lookbehind that refuses `\s`, before a possessive `\s++`):
+# one free to start inside a run would read the rest of it again from each of its
+# characters, quadratic in a run between two words, which neither matches.
 _LAYOUT: Final = {
     language: re.compile(
         f"(?P<string>{_strings(COMMENT_SYNTAX[language])})"

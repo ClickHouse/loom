@@ -43,6 +43,20 @@ SERVER = ROOT / "server"
 KINDS = ("copy", "org_deletion", "ch_only", "classification")
 
 MOVED: dict[str, dict[str, str]] = {
+    "audit_keys": {
+        # _READ_SQL, every process's read of the table.
+        "server/core/audit_keys.py:<module>": "pg:server.core.pg_audit_keys.rows",
+        "server/core/audit_keys.py:_ch_ensure": "pg:server.core.audit_keys._pg_ensure",
+        "server/core/audit_keys.py:_drop_older": "pg:server.core.pg_audit_keys.blank",
+        "server/core/audit_keys.py:rotate": "pg:server.core.pg_audit_keys.rotate",
+        # `loom secrets reseal`: `reseal_postgres` reseals the Postgres rows.
+        "server/core/audit_keys.py:reseal": "ch_only",
+        "server/cli/secrets.py:_reseal_registry": "ch_only",
+        "server/core/audit_keys.py:copy_step": "copy",
+        "server/core/sealed_columns.py:<module>": "classification",
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
     "auth_attempts": {
         "server/auth/attempts.py:<module>": "ch_only",
         "server/auth/attempts.py:_tallies": "pg:server.auth.pg_attempts.counts",
@@ -76,9 +90,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/keyring.py:listing": "pg:server.auth.pg_keyring.listing",
         "server/auth/keyring.py:_copy_page": "copy",
         "server/auth/keyring.py:_delete_rows": "copy",
-        # SEALED's entry, which reseal_all skips under Postgres.
-        "server/cli/secrets.py:<module>": "ch_only",
-        "server/cli/secrets.py:_check_previous": "pg:server.auth.pg_keyring.root_record",
+        # The registry's entries: `reseal_all` skips the ClickHouse one under Postgres, where
+        # `reseal_postgres` and `credentials.list` read the Postgres one.
+        "server/core/sealed_columns.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
         # keyring_not_loaded's ClickHouse wording.
@@ -267,9 +281,11 @@ MOVED: dict[str, dict[str, str]] = {
         ),
         # `_SOURCES`'s sessions, read by `_pg_page` under Postgres.
         "server/cli/cell_scim.py:<module>": "pg:server.auth.pg_oauth_store.live_sessions",
-        # SEALED's entry, skipped under Postgres, where `_lapsing_grants` reads when the
-        # last of them lapses.
+        # STORED's entry, skipped under Postgres, where `_pg_grants` reads the grants
+        # (`pg_oauth_store.sealed_grants`); `credentials.list` lists no session's refresh
+        # token.
         "server/cli/secrets.py:<module>": "ch_only",
+        "server/core/sealed_columns.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
@@ -322,9 +338,9 @@ MOVED: dict[str, dict[str, str]] = {
         # The copy's source, which the migration fence admits the files on before it copies.
         "server/insights/store/provider_configuration.py:clickhouse_configurations": "copy",
         "server/insights/store/provider_configuration.py:copy_step": "copy",
-        # SEALED's entries, which `reseal_all` skips under Postgres, where PG_SEALED's are
-        # resealed by `reseal_postgres`.
-        "server/cli/secrets.py:<module>": "ch_only",
+        # The registry's entries: `reseal_all` skips STORED's under Postgres, where
+        # `reseal_postgres` reseals STORED_PG's and `credentials.list` reads them.
+        "server/core/sealed_columns.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },

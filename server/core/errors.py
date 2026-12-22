@@ -184,7 +184,9 @@ class ValidationError(LoomServerError):
     read: the same answer whether the source does not exist or sits where the caller
     cannot read. `search.query` answers it with `reason` `sources_without_section` and
     `field` for `sources` or `kinds` sent with `sections` that hold no section they
-    filter (`knowledge`, `catalog`, or the live sources).
+    filter (`knowledge`, `catalog`, or the live sources). A read that takes `fields`
+    answers it with `reason` `unknown_field`, `field` (the first unknown name sent),
+    `unknown_fields` and `known_fields` for a name the op does not serve, before any read.
     `insights.query` answers it with `reason` `limit_exceeded` (`field` `doc_sets`) for
     more document sets than `insights_doc_sets_max`, and with a search's refusals of a
     set's fields (its `limit_exceeded` and `unknown_source` for `sources` and `kinds`
@@ -1815,6 +1817,11 @@ class BackendUnavailableError(LoomServerError):
     still land), and `reason: "bot_not_told"` when it was recorded but no code could be
     signed for the bot. A resend finds the link spent: ask the bot for a new link, whose
     approval records or renews the consent.
+    Any op that opens or seals a stored credential answers it with `reason:
+    "sealing_unavailable"` and a 30 s wait while its process's key manager has not
+    unwrapped the sealing root (LOOM_SEALING_KMS_KEY): resend once it answers. A signer of
+    audit notes answers it with `reason: "audit_key_unavailable"` and a 5 s wait while no
+    audit key is active or its private part does not open there.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of
@@ -1842,8 +1849,22 @@ class BackendUnavailableError(LoomServerError):
 
     A change that holds a claim of `server.auth.grant_claims` (operation `grant_change`)
     answers it when it outruns the claim's bound, with `outcome_unknown: true` when the
-    bound cut a Postgres commit's wait: the change may be in force, and is read before it
-    is sent again.
+    bound cut a Postgres commit's wait or a ClickHouse write or DDL statement whose
+    attempt had started (the client cannot tell whether it reached the server): the
+    change may be in force, and is read before it is sent again. After a cut statement
+    `retry_after_s` is the statement's bound, the longest the server runs a statement it
+    waits on; a mutation the statement queued is applied after that.
+
+    A block that holds a claim of `server.core.leases` (`holding`, `holding_all`) answers
+    it when it outruns the claim's bound (`ClaimExpired`), with `outcome_unknown: true`
+    when the bound cut a write that may be in force: a Postgres commit that was sent, a
+    document's publication, a ClickHouse write or DDL statement whose attempt had started,
+    or under a claim that settles its writes an insert ClickHouse has not answered. A
+    block of such a claim that returns with an insert unanswered answers it the same way
+    (`LeaseUnavailable`). With an insert unanswered the claim's keys are left to expire,
+    and `retry_after_s` is the claim's TTL; after a cut statement it is the statement's
+    bound. The write is read before the call is sent again. An op that answers a claim's
+    expiry with an error of its own carries that error's fields instead.
 
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
     answers it with `reason: "governance_outbox_unavailable"` when its governance record
@@ -2303,6 +2324,8 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "INTEGRATION_NOT_CONFIGURED": ("configuration", False),
     "MODEL_CALLS_DISABLED": ("configuration", False),
     "NO_SIGNING_KEY": ("configuration", False),
+    # Nothing that must be sealed is stored until an operator sets a sealing root.
+    "NO_ROOT_SECRET": ("configuration", False),
     # The router's lookup before any cell is registered: a settled answer, not an outage.
     "NO_CELL": ("configuration", False),
     # The router's operator API with no LOOM_ROUTER_OPERATOR_SHA256: nothing was done.

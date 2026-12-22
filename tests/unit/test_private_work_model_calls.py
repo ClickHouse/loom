@@ -826,7 +826,14 @@ def mirrored_answer(
             org=org, namespace="open", operation=runtime.ASSISTANT_OP, capture_level="off"
         )
         ticket = runtime.Ticket(
-            org, "open", "t", 0, "viewer", mirrored=True, reads_mirrors=reads_mirrors
+            org,
+            "open",
+            "t",
+            0,
+            "viewer",
+            mirrored=True,
+            reads_mirrors=reads_mirrors,
+            reader_digest="reader",
         )
         asked = [{"role": "user", "content": question}]
         async for _ in runtime.stream(ticket, asked, runtime.Answer()):

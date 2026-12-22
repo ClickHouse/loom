@@ -983,18 +983,19 @@ Test-time learning from memory: the nearest memories tagged as examples (default
 | `namespace_scope` | `Literal['this', 'all_mine']` | `'this'` | `this` searches `namespace`; `all_mine` also the caller's own namespaces (up to the fan-out cap), but labels are read from `namespace` only. |
 | `min_margin` | `float` | `0.0` | Below this normalised top-vote margin the prediction is reported but `abstain` is set, so a caller can fall back to its own reasoning. |
 | `max_block_chars` | `int` | `6000` | Character budget of `few_shot_block`; the nearest example is always included. |
+| `page` | `str` | `''` | A page an earlier answer's `cut.next` names: the examples a reply budget left out of it, each read again by key under the caller's access now, with no search. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `query` | `str` | The query, echoed. |
 | `demonstrations` | `list[DemonstrationRow]` | The labelled examples used, nearest first, at most `k`. |
-| `votes` | `dict[str, float]` | label -> normalised similarity-weighted vote (sums to 1 when any) |
-| `predicted_label` | `str` | The label with the largest vote; "" when no labelled example was found. |
+| `votes` | `dict[str, float]` | label -> normalised similarity-weighted vote (sums to 1 when any); empty on a page, whose examples were counted in the first answer's vote. |
+| `predicted_label` | `str` | The label with the largest vote; "" when no labelled example was found, and on a page. |
 | `margin` | `float` | The top vote minus the runner-up (votes sum to 1); 1.0 when only one label voted. |
-| `abstain` | `bool` | True when no labelled example was found or `margin` is below `min_margin`; the prediction is still returned. |
-| `abstain_reason` | `str` | `no_examples`, `no_labelled_examples` or `low_margin`; "" when not abstaining. |
-| `few_shot_block` | `str` | The examples as `Input:` / `Label:` pairs for a prompt, nearest first, within `max_block_chars`. |
+| `abstain` | `bool` | True when no labelled example was found, `margin` is below `min_margin` (the prediction is still returned), or a `page` is no longer available. |
+| `abstain_reason` | `str` | `no_examples`, `no_labelled_examples` or `low_margin`; on a page, `page_expired` when the page is unknown, not yet stored or expired: call again without `page`. "" when not abstaining. |
+| `few_shot_block` | `str` | The examples as `Input:` / `Label:` pairs for a prompt, nearest first, within `max_block_chars`; absent from a reply a reply budget cut, since it would show the examples the cut left out. |
 | `examined` | `int` | How many nearest memories were examined and how many carried a label. |
 | `labelled` | `int` | How many of them carried a label (the demonstrations used, at most `k`). |
 
@@ -1241,8 +1242,8 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 | `in_instruction_file_dropped` | `int` | Rows left out because an instruction file of the request's repository (the `X-Loom-Repo` header) already carries them, at their current text, in a file the request's client loads. |
 | `namespaces_skipped` | `list[str]` | The memory namespaces the caller took up that `include_taken_up` left unread: the read stops at three. |
 | `documents` | `list[HookDocumentRow]` | The covering sections the documents part of `rendered` prints (at most three), nearest first. |
-| `documents_header` | `str` | `Docs covering <path> (Loom):` when `documents` is not empty. |
-| `documents_rendered` | `str` | The documents part as it ends `rendered`, after a blank line. |
+| `documents_header` | `str` | `Docs covering <path> (Loom):` when `documents` is not empty, after the line that says what the fence markers mean when a row printed fences its document. |
+| `documents_rendered` | `str` | The documents part as it ends `rendered` over HTTP, after a blank line. |
 | `documents_more` | `str` | `N more covering sections: loom_op knowledge.covering {...}`. |
 | `documents_tokens_estimate` | `int` | Size of `documents_rendered` at 4 chars per token. |
 | `document_marks` | `list[HookMarkRow]` | The open marks of the repository document read, in text order. |
@@ -2572,7 +2573,7 @@ Search the namespace's memories.
 | `include_duplicates` | `bool` | `False` | A `status='duplicate'` row (set-time dedup at 0.97 cosine named its canonical in `duplicate_of`) is not served; its canonical takes the slot, disclosed on the hit as `resolved_from`. |
 | `include_superseded` | `bool` | `False` | A `status='superseded'` row (a later write replaced it) is not served unless asked. |
 | `include_proposed` | `bool` | `False` | `status='proposed'` rows (facts on trial; a human administrator accepts one, no policy does) are served only here, when asked. |
-| `explain` | `bool \| None` | `None` | Carry per-hit `explanation` and `score_components`. |
+| `explain` | `bool \| None` | `None` | Carry per-hit `explanation` and `score_components`: only `true` does; unset and `false` send neither. |
 | `legs` | `list[Literal['memory', 'sessions']] \| None` | `None` | The legs the caller can show. |
 | `auto_touch` | `bool` | `True` | Record append-only recall usage for every returned row (powers recall_count / last_recalled_at via loom.memory_usage_*, no read-path mutation of loom.memory). |
 | `user_id` | `str \| None` | `None` | filter by user_id (for preference recall) |
@@ -2721,7 +2722,7 @@ Same shape as memory.search, less `coverage`; returns the vector leg's per-candi
 | `include_duplicates` | `bool` | `False` | A `status='duplicate'` row (set-time dedup at 0.97 cosine named its canonical in `duplicate_of`) is not served; its canonical takes the slot, disclosed on the hit as `resolved_from`. |
 | `include_superseded` | `bool` | `False` | A `status='superseded'` row (a later write replaced it) is not served unless asked. |
 | `include_proposed` | `bool` | `False` | `status='proposed'` rows (facts on trial; a human administrator accepts one, no policy does) are served only here, when asked. |
-| `explain` | `bool \| None` | `None` | Carry per-hit `explanation` and `score_components`. |
+| `explain` | `bool \| None` | `None` | Carry per-hit `explanation` and `score_components`: only `true` does; unset and `false` send neither. |
 | `legs` | `list[Literal['memory', 'sessions']] \| None` | `None` | The legs the caller can show. |
 | `auto_touch` | `bool` | `True` | Record append-only recall usage for every returned row (powers recall_count / last_recalled_at via loom.memory_usage_*, no read-path mutation of loom.memory). |
 | `user_id` | `str \| None` | `None` | filter by user_id (for preference recall) |

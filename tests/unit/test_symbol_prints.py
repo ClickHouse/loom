@@ -335,8 +335,9 @@ def test_the_layout_pass_prints_what_its_backtracking_form_prints(path: str) -> 
 def test_a_long_whitespace_run_prints_in_linear_time() -> None:
     """A run between two words is matched by no alternative of the layout pass; an
     alternative free to start inside it would read the rest of the run again from each
-    of its characters, quadratic in its length."""
-    src = "CREATE TABLE orders (\n  id" + " " * 200_000 + "INT,\n  total INT\n);\n"
+    of its characters, quadratic in its length. 12,000 spaces take milliseconds when
+    linear and seconds when quadratic, so a regression fails rather than hangs."""
+    src = "CREATE TABLE orders (\n  id" + " " * 12_000 + "INT,\n  total INT\n);\n"
     fa = file_at("db/w.sql", src.encode())
     (table,) = [d for d in fa.defs if d.kind == "table"]
     started = time.monotonic()
@@ -471,7 +472,7 @@ def test_the_prints_change_only_with_prints_version(path: str) -> None:
     src = _FILES[path][1]
     texts = [src, *(src.replace(old, new) for p, old, new, _ in _EDITS if p == path)]
     pinned = fingerprint([v for text in texts for v in _prints(path, text)])[:16]
-    assert (PRINTS_VERSION, pinned) == (3, _PINNED.get(path)), (
+    assert (PRINTS_VERSION, pinned) == (4, _PINNED.get(path)), (
         "symbol prints changed: bump PRINTS_VERSION in server/code/domain/symbol_prints.py"
         " and re-pin"
     )

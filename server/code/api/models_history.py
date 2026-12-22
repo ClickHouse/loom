@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 from pydantic import (
     BaseModel,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     field_validator,
     model_serializer,
@@ -28,6 +29,7 @@ from server.code.domain.index.remote import RepoReference
 from server.code.domain.index.symbol_history import PR_WINDOW
 from server.core.content_tag import CONTENT
 from server.operations.arguments import PerItemInput
+from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars, ReplyResume
 from server.tasks.api.models_run import LinkedRun
 
@@ -130,6 +132,11 @@ class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, PerItemInput):
     # whitespace / rename-only, touches_symbol, named); false returns the
     # ranked candidate dicts unmarked
     marks: bool = True
+    # A page an earlier answer's `cut.next` names: the candidates a reply budget left out
+    # of it, each read again by its PR number under the caller's access now, with no scan,
+    # rerank or model call. Empty runs the bisect. An unknown or expired page answers
+    # `unknown` with the cause `page_expired`.
+    page: str = Field(default="", max_length=120, json_schema_extra=MCP_HIDDEN)
     # "name at least one of symbols, paths, issue_number" is the handler's
     # check, raised after the namespace gate
 
@@ -183,7 +190,9 @@ class CodeBisectCandidatesOutput(BaseModel):
     # no changed files), or `none`
     candidates_from: str = "tracker"
     # Why the answer is thin or empty: tracker_unbound | tracker_unavailable |
-    # no_failing_version | no_resolved_paths | introduced_commit_known | caused_by_edge.
+    # no_failing_version | no_resolved_paths | introduced_commit_known | caused_by_edge; on
+    # a page, page_expired (the page is gone: run the bisect again) | changed_since_page (a
+    # candidate's PR is no longer read where the bisect read it, and is left out).
     causes: list[str] = Field(default_factory=list)
     # always lower_bound: the upstream file list and the diff text are what
     # was searched; an empty answer excludes nothing
@@ -278,6 +287,12 @@ class CodeBisectCandidatesOutput(BaseModel):
     # The window's lower bound (ISO-8601 UTC); "" when releases bounded the scan or no
     # lower bound was given.
     after: str = ""
+    # The tracker namespace each candidate's PR was read from, by PR number, "" for the
+    # repository's own PR ledger: where a page reads a candidate a reply budget cut
+    # (`code.app.parked_reads`). Private, never on the wire.
+    _read_in: dict[int, str] = PrivateAttr(default_factory=dict)
+    # Where a reply budget's cut of a page continues in its parked list (`parked.park`).
+    _parked_page: tuple[str, list[int], int | None] | None = PrivateAttr(default=None)
 
 
 class CodeBackportGapInput(_CodeIdentity, ReplyResume, PerItemInput):

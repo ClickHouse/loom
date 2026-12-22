@@ -20,6 +20,7 @@ from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.principals import READS_AS_MAX_LABELS
+from server.core.read_envelope import SourceState
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_catalog import (
     ArchivedOnField,
@@ -58,6 +59,7 @@ from server.knowledge.domain.slack import EXCLUDE_AUTHOR_RE, EXCLUDE_AUTHORS_MAX
 from server.knowledge.domain.source_controls import MAX_RETENTION_DAYS
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.source_exclusions import MAX_ADDRESSES
+from server.knowledge.domain.source_probe_state import ProbeStatus
 from server.knowledge.domain.source_rules import MAX_RULE_CHANGES, NOTE_CHARS
 from server.knowledge.domain.sources import (
     MAX_BACKFILL_DAYS,
@@ -65,6 +67,8 @@ from server.knowledge.domain.sources import (
     MAX_DEPTH,
     MAX_FOLLOW_GLOBS,
     MAX_GLOB_CHARS,
+    MAX_IGNORE_CHARS,
+    MAX_IGNORE_ENTRIES,
     MAX_ITEMS,
     MAX_PAGE_STORE_IDS,
     MAX_PROJECTS,
@@ -700,6 +704,47 @@ _DISCOVER_ORG_WIDE = (
 )
 
 
+class KnowledgeSourceRepository(BaseModel):
+    """One repository of a github source, as a probe found it."""
+
+    # owner/name, lower-cased.
+    repository: str
+    # GitHub's id of the repository.
+    id: int = 0
+    # A private repository's issues are read only once a person attests that the
+    # namespace's readers are its intended audience.
+    private: bool = False
+    # Whether it is the source's installation's: named by the pages of the installation's
+    # list the probe read, or private, since the token reads no other private one. A public
+    # repository the list does not name is read too.
+    installed: bool = False
+
+
+class KnowledgeSourceRepositoryState(BaseModel):
+    """One repository of a github source as its sync passes left it: ids, times and counts.
+
+    The repository may be one the source no longer names: its copies stay under it."""
+
+    # owner/name, lower-cased.
+    repository: str
+    # ok: the last turn that reached it read it (an issue of it may still wait);
+    # no_access: it could not be read (`reason`); rate_limited: GitHub limited the
+    # requests until `reset_at`; '' before a pass read it.
+    status: Literal["ok", "no_access", "rate_limited", ""] = ""
+    # Why it is `no_access`: http_<status> for GitHub's answer, unreachable, too_large,
+    # bad_answer (an answer that could not be read) or private_unattested; '' for `ok`.
+    reason: str = ""
+    # With `rate_limited`: when the budget lets its next request out, ISO UTC; else ''.
+    reset_at: str = ""
+    # When its last listing that reached its end started, ISO UTC: every change made
+    # before it is in its copies. '' before one.
+    last_synced_at: str = ""
+    # Where its next listing starts: changes from this time on, ISO UTC.
+    stamp: str = ""
+    # Its issues the source stores.
+    documents: int = 0
+
+
 class KnowledgeSourceProbe(BaseModel):
     """What a probe that succeeded found; a probe that fails refuses the call."""
 
@@ -708,7 +753,9 @@ class KnowledgeSourceProbe(BaseModel):
     # (recording; for a recording source read by scope, the meetings of the newest month
     # of the first person it reads, never the whole scope: `users` says how many people it
     # reads); each project's first page (linear); the listed pages and the first 100 pages
-    # of each of up to three databases (notion); slack: 0 (a probe reads no message).
+    # of each of up to three databases (notion); the issues among the five issues and pull
+    # requests changed last of the first repository a turn reads (github); slack: 0 (a
+    # probe reads no message).
     documents: int = 0
     # True when more documents match than were listed, so `documents` is a lower bound.
     more: bool = False
@@ -716,7 +763,8 @@ class KnowledgeSourceProbe(BaseModel):
     # channels are in `channels`.
     sample: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Items the probe checked: every item of the probed set while there are at most 20,
-    # else the 20 given or added last; every channel of a slack source.
+    # else the 20 given or added last; every channel of a slack source and every
+    # repository of a github source.
     checked: int = 0
     # True when the probed items were more than the 20 checked.
     sampled: bool = False
@@ -733,6 +781,10 @@ class KnowledgeSourceProbe(BaseModel):
     # Recording source read by scope: the people whose meetings it reads, exclusions
     # removed; null otherwise.
     users: int | None = None
+    # github only: every repository item checked, with whether it is private and
+    # whether it is the installation's (named by the pages of the installation's list
+    # the probe read, or private); [] for other kinds.
+    repositories: list[KnowledgeSourceRepository] = Field(default_factory=list)
 
 
 class KnowledgeSourceFollow(BaseModel):
@@ -835,6 +887,32 @@ class KnowledgeSourceDisabled(BaseModel):
     at: str = Field(..., description="When Loom recorded the disabled answer, ISO UTC.")
 
 
+class ProbeOut(BaseModel):
+    """A document source's last probe (`source_probe_state.ProbeRecord`)."""
+
+    status: ProbeStatus = Field(
+        ...,
+        description="How the probe ended: ok, failed, timeout (past its bound), unconfigured "
+        "(the source's kind has no probe) or skipped (it told nothing of whether the upstream "
+        "works: the budget refused it, the upstream throttled it or the budget's store did "
+        "not answer).",
+    )
+    at: str = Field(..., description="When the probe ended, ISO UTC.")
+    failures: int = Field(
+        0,
+        ge=0,
+        description="The failed and timed-out probes since the last passing probe or the "
+        "last turn that ended ok, whichever is later.",
+    )
+    reason: str = Field(
+        "",
+        description="A fixed code: credential_invalid, credential_refused, unreachable, "
+        "unknown_user, upstream_disabled, timeout, rate_limited, budget_unavailable or "
+        "kind_unsupported; '' for a passing probe and for a code this server does not know. "
+        "Never upstream text.",
+    )
+
+
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
@@ -851,15 +929,16 @@ class KnowledgeSourceSync(BaseModel):
     # `revoked_purge_at`), upstream_budget_unavailable (the budget store did not answer,
     # so nothing was sent; the next pass retries), dependency_hold (a dependency did not
     # answer, so the pass stopped and charged no item: see `dependency_hold`),
-    # upstream_disabled (the upstream's admin turned its API off: no turn runs until an
-    # admin updates the source, asks for a sync or a check of the upstream API passes;
-    # `disabled` names what to do), or blocked while Loom cannot read what governs the
-    # source's documents (nothing is fetched, written or deleted until it can); for a
-    # source assigned to a worker subject ok, importing (the listing goes on in the next
-    # sync pass), failed (retried by itself), needs_reconnect, blocked or
-    # upstream_disabled (a person must act, then ask for a sync) or revoked (access was
-    # withdrawn at the provider: assign the source again); '' = never run, or released by
-    # a passing check and not synced since.
+    # credential_unavailable (the deployment's sealing root is not available; the next
+    # pass retries), upstream_disabled (the upstream's admin turned its API off: no turn
+    # runs until an admin updates the source, asks for a sync, or a check or scheduled
+    # probe of the upstream API passes; `disabled` names what to do), or blocked while
+    # Loom cannot read what governs the source's documents (nothing is fetched, written or
+    # deleted until it can); for a source assigned to a worker subject ok, importing (the
+    # listing goes on in the next sync pass), failed (retried by itself), needs_reconnect,
+    # blocked or upstream_disabled (a person must act, then ask for a sync) or revoked
+    # (access was withdrawn at the provider: assign the source again); '' = never run, or
+    # released by a passing check or probe and not synced since.
     status: str = ""
     # Why the source is `blocked`: retention_unreadable, exclusion_rules_unreadable,
     # holds_unreadable or suppression_unreadable for a source whose copies live in the
@@ -1187,6 +1266,12 @@ class KnowledgeSourceSync(BaseModel):
         "`checks_held` does not list included. 0 when none is held, and for a source "
         "whose copies are in a mirror.",
     )
+    repositories: list[KnowledgeSourceRepositoryState] = Field(
+        default_factory=list,
+        description="github only: each repository the source has read, as the sync passes "
+        "left it, by name, those removed from its items included, whose copies stay. Empty "
+        "for other kinds and before the first pass.",
+    )
     held_now: int | None = Field(
         default=None,
         description="How many credential-shaped values the source's documents hold aside "
@@ -1205,10 +1290,41 @@ class KnowledgeSourceSync(BaseModel):
         description="With status upstream_disabled: the reason, what an admin does and when "
         "it was recorded; null otherwise.",
     )
+    probe: ProbeOut | None = Field(
+        default=None,
+        description="The source's last probe: a passing check that released it from "
+        "upstream_disabled, or a scheduled probe while its last turn failed or its upstream "
+        "API is turned off. Null before one, for a stored record this server cannot read, "
+        "and for a source not shown to every reader of its namespace (mirrored, connected, "
+        "crawl or a worker's).",
+    )
     failed_counts: FailedCountsOut | None = Field(
         default=None,
         description="The source's failed items by class; null before a turn that read its "
         "waits, and for a source whose copies are in a mirror.",
+    )
+    health: SourceState | None = Field(
+        default=None,
+        description="How current the source's copies are, by the rule a read's coverage and "
+        "the catalogue card use: current, behind, not_syncing, paused (its admin paused it, "
+        "or, for a namespace admin, its upstream budget is paused) or unknown (no sync state "
+        "yet, or a status this server does not know). Null for a source not shown to every "
+        "reader of its namespace (mirrored, connected, crawl or a worker's), and on every "
+        "read but knowledge.source.list.",
+    )
+    last_success_age_s: int | None = Field(
+        default=None,
+        ge=0,
+        description="Seconds since the source's last successful sync pass, or since it was "
+        "registered when none has succeeded; a failing source's age runs from its last "
+        "successful pass. Null when no time is known, where health is null, and on every "
+        "read but knowledge.source.list.",
+    )
+    lag_bound_s: int | None = Field(
+        default=None,
+        description="Seconds the source's copies may age before it reads behind. Null when "
+        "its admin paused it or it reads unknown, where health is null, and on every read "
+        "but knowledge.source.list.",
     )
     cut_reason: str = Field(
         default="",
@@ -1436,8 +1552,8 @@ class KnowledgeSourcePrivateAccess(ClosedModel):
 class KnowledgeSourceKindOptions(ClosedModel):
     """Options of a shared source of a native kind.
 
-    The native kinds are `gdrive`, `linear`, `notion`, `recording` and `slack`. Each null
-    keeps the stored value on update and takes the kind's default on add."""
+    The native kinds are `gdrive`, `github`, `linear`, `notion`, `recording` and `slack`.
+    Each null keeps the stored value on update and takes the kind's default on add."""
 
     author_tags: bool | None = Field(
         default=None,
@@ -1478,6 +1594,12 @@ class KnowledgeSourceKindOptions(ClosedModel):
         description="slack, add only: a person states that the namespace's readers are the "
         "private channels' intended audience; required for private_channels access "
         "namespace; refused over MCP (a person gives it).",
+    )
+    private_repositories_attested: bool | None = Field(
+        default=None,
+        description="github: a person states that the namespace's readers are the intended "
+        "audience of the source's private repositories, required when the probe finds one "
+        "it does not cover; refused over MCP (a person gives it).",
     )
 
 
@@ -1730,14 +1852,19 @@ class KnowledgeSourceListOutput(BaseModel):
 
 _ITEMS_DESCRIPTION = (
     f"The things the source reads, each an object with a `type`: "
-    f"1-{MAX_ITEMS} for gdrive, 1-{MAX_PROJECTS} for linear, 1-{MAX_PAGE_STORE_IDS} "
-    f"for notion and 1-{MAX_SLACK_CHANNELS} for slack; gdrive: "
+    f"1-{MAX_ITEMS} for gdrive and github, 1-{MAX_PROJECTS} for linear, "
+    f"1-{MAX_PAGE_STORE_IDS} for notion and 1-{MAX_SLACK_CHANNELS} for slack; gdrive: "
     f"{{type: folder, id, recursive (default false; subfolders to a depth of "
     f"{MAX_DEPTH}, at most {MAX_WALK_FOLDERS} subfolders per source)}}, "
     f"{{type: file, id}}, "
     f"{{type: shared_drive, id}} (a folder of the same id given beside it adds nothing), "
     f"{{type: filter, any of name_contains (the store matches it at the start of a word in "
     f"the name), kinds (as include), modified_after (YYYY-MM-DD), in (a folder id)}}; "
+    f"github: {{type: repository, owner, name (or id `<owner>/<name>` alone), and any of "
+    f"ignore_labels, ignore_issue_authors and ignore_comment_authors: lists of at most "
+    f"{MAX_IGNORE_ENTRIES} labels or logins of 1 to {MAX_IGNORE_CHARS} characters, compared "
+    f"without case}}: an issue with an ignored label or author is not written, and an "
+    f"ignored commenter's comments are left out; "
     f"notion: {{type: page | database, id}}; "
     f"linear: {{type: project, id (a UUID) or slug_id (the 12 hex characters a project "
     f"link ends with)}}; slack: {{type: channel, id (C…)}}, and at most one {{type: follow, "
@@ -1826,7 +1953,8 @@ class KnowledgeSourceAddInput(PerItemInput):
     )
     kind: str = Field(
         ...,
-        description="The source kind: `gdrive` (a shared-folder store), `linear` (a project "
+        description="The source kind: `gdrive` (a shared-folder store), `github` (the issues "
+        "of repositories a read-only GitHub App installation reads), `linear` (a project "
         "tracker's project documents), `notion` (a page store's pages and databases), "
         "`recording` (Zoom recording transcripts) or `slack` (public Slack channels, read "
         "with an internal app's bot token). Meet transcripts and notes use `gdrive`.",
@@ -1869,7 +1997,9 @@ class KnowledgeSourceAddInput(PerItemInput):
     credential: str = Field(
         "",
         description="The source's read-only credential (gdrive: a service account's JSON key, "
-        "with the folders shared to the account read-only; linear: a read-only API key of an "
+        "with the folders shared to the account read-only; github: a GitHub App's "
+        "{app_id, installation_id, private_key}, its installation reading issues and "
+        "metadata and nothing more; linear: a read-only API key of an "
         "account that sees the projects; notion: an integration token with read content "
         "access, the pages and databases shared to it; recording: a server-to-server app's "
         "{account_id, client_id, client_secret} with read-only "
@@ -2254,7 +2384,8 @@ class KnowledgeSourceUpdateOutput(BaseModel):
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
     author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
     # What the probe of the added items found, or with none added, of the kept file items
-    # a changed `include` probes; nothing checked when neither ran.
+    # a changed `include` probes; nothing checked when neither ran. A github attestation
+    # given in the call probes every repository the source then holds, which it covers.
     probe: KnowledgeSourceProbe = Field(default_factory=KnowledgeSourceProbe)
     copies: str = Field(default="", description=_COPIES)
     copies_withheld_at: str = Field(
@@ -2687,14 +2818,15 @@ class KnowledgeSourceCheckOutput(BaseModel):
     # (recording; for a recording source read by scope, the meetings of the newest month
     # of the first person it reads, never the whole scope: `users` says how many people it
     # reads); each project's first page (linear); the listed pages and the first 100 pages
-    # of each of up to three databases (notion).
+    # of each of up to three databases (notion); the issues among the five issues and pull
+    # requests changed last of the first repository a turn reads (github).
     documents: int = 0
     # True when more documents match than were listed, so `documents` is a lower bound.
     more: bool = False
     # Up to five document titles, most recently changed first.
     sample: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Items the probe checked: every item while there are at most 20, else the 20
-    # added last.
+    # added last; every repository of a github source.
     checked: int = 0
     # True when the source holds more items than were checked.
     sampled: bool = False
@@ -2717,6 +2849,10 @@ class KnowledgeSourceCheckOutput(BaseModel):
     # Recording source read by scope: the people whose meetings it reads, exclusions
     # removed; null otherwise.
     users: int | None = None
+    # github only: every repository item, with whether it is private and whether it is
+    # the installation's (named by the pages of the installation's list the probe read,
+    # or private); [] for other kinds.
+    repositories: list[KnowledgeSourceRepository] = Field(default_factory=list)
 
 
 class KnowledgeSourceRotateInput(PerItemInput):

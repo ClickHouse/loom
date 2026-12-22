@@ -219,11 +219,11 @@ async def approved_hosts(*, ch: _CHClient | None = None) -> dict[str, frozenset[
 
 
 async def sealed_keys(*, ch: _CHClient | None = None) -> list[dict[str, Any]]:
-    """The key of every registration that holds a sealed credential, for `loom secrets
-    reseal`; a removed one holds none."""
+    """The key and sealed credential of every registration that holds one, for `loom
+    secrets reseal`; a removed one holds none."""
     return await (ch or _default_client()).query_all(
-        f"SELECT org, namespace, source_name FROM {TABLE} FINAL WHERE credential_enc != '' "
-        "ORDER BY org, namespace, source_name"
+        f"SELECT org, namespace, source_name, credential_enc FROM {TABLE} FINAL "
+        "WHERE credential_enc != '' ORDER BY org, namespace, source_name"
     )
 
 

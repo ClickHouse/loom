@@ -94,6 +94,27 @@ prompt prefix with `cache_control` and the `bedrock` route with cache points
 inference profile without prompt caching can refuse the cache points, which fails every
 answer with `provider_refused`; run such a model with `LOOM_ASSISTANT_PROMPT_CACHE=false`.
 
+In a namespace with documents, an answer's system block also holds the source catalogue
+and the namespace's guide ([corpus context](../architecture/assistant.md#corpus-context)),
+each within a live setting:
+
+| Setting                        | Default | Bounds       | Past the bound                                                                       |
+| ------------------------------ | ------- | ------------ | ------------------------------------------------------------------------------------ |
+| `LOOM_ASSISTANT_CATALOG_CHARS` | 12,000  | 1,000–64,000 | item descriptions, then item names, then counts and dates, with a line counting them |
+| `LOOM_ASSISTANT_GUIDE_CHARS`   | 8,000   | 0–32,000     | the guide is cut at a line break, with a note; 0 leaves it out                       |
+
+Both bounds count characters, headings and fences included, so a guide bound too small to
+hold the guide's heading and fence also leaves the guide out. A character takes up to 4
+bytes of UTF-8, so at their defaults the two take 20,000 to 80,000 bytes of
+`LOOM_ASSISTANT_MAX_CONTEXT_BYTES` (100,000 bytes). Every model turn sends the system
+block again: a turn's request is checked against `LOOM_ASSISTANT_MAX_TOKENS` and its cost
+reserved against `LOOM_ASSISTANT_ANSWER_CEILING_USD` by its size in bytes, and the input
+the turn was billed for, cache reads included, counts toward the token bound after it. A
+namespace whose catalogue and guide fill their bounds therefore brings an answer of
+several turns to `token_budget` or `cost_ceiling` sooner: raise the context, token and
+cost bounds before these two. Each process keeps a catalogue and a guide it read for 60
+seconds, so an edit of a source's card or of the guide shows in answers within a minute.
+
 Configure the total deadline, model steps, tool count, context, output, token and
 cost bounds in the [configuration reference](../reference/configuration.md).
 The namespace's assistant share and concurrency limit still apply. Real model

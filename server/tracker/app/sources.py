@@ -36,6 +36,7 @@ from server.core.errors import (
     caller_text,
 )
 from server.core.listed_names import quoted_name
+from server.core.secrets_at_rest import SealingUnavailable, root_names
 from server.identity.api.models import NamespaceDeleteInput
 from server.identity.app import namespace as namespace_ops
 from server.observability import degradations
@@ -652,6 +653,60 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
     )
 
 
+@dataclasses.dataclass(frozen=True)
+class CredentialFacts:
+    """A tracker source as the credential inventory lists it, from what the listing
+    reads: its name, where its entry comes from (`config`, `registry`), the tracker
+    namespaces it feeds, how it is read (`mapping`, `views`) and its feed's last run.
+    `feed` is None when no run was reported; `feed_read` is false when the report could
+    not be read, which says nothing of a run."""
+
+    org: str
+    name: str
+    origin: str
+    namespaces: tuple[str, ...]
+    mode: str
+    feed: dict[str, Any] | None
+    feed_read: bool
+
+
+async def credential_facts(
+    org: str | None, names: Collection[str] | None = None
+) -> list[CredentialFacts]:
+    """Each tracker source of `org`, or of every org with None, in (org, name) order; with
+    `names`, only the sources so named, whose feeds alone are read."""
+    from server.tracker.app import registry_sources
+    from server.tracker.domain import sources
+
+    await registry_sources.refresh_db_sources()
+    every = sources.endpoints().values() if org is None else sources.endpoints_for(org).values()
+    by_org: dict[str, list[Any]] = {}
+    for ep in every:
+        if ep.org and (org is None or ep.org == org) and (names is None or ep.name in names):
+            by_org.setdefault(ep.org, []).append(ep)
+    fed: dict[str, list[str]] = {}
+    for (entry_org, ns), entry in sources.namespace_entries().items():
+        if entry_org in by_org:
+            fed.setdefault(entry.source, []).append(ns)
+    out: list[CredentialFacts] = []
+    for one in sorted(by_org):
+        endpoints = sorted(by_org[one], key=lambda ep: ep.name)
+        feeds = await _feed_views(one, sorted({ep.name for ep in endpoints}))
+        out += [
+            CredentialFacts(
+                org=one,
+                name=ep.name,
+                origin=sources.source_origin(ep.key),
+                namespaces=tuple(sorted(fed.get(ep.key, ()))),
+                mode="mapping" if ep.mapping_json else "views",
+                feed=None if feeds is None else feeds.get(ep.name),
+                feed_read=feeds is not None,
+            )
+            for ep in endpoints
+        ]
+    return out
+
+
 def _mapping_view(raw: str) -> dict[str, Any] | None:
     if not raw:
         return None
@@ -778,7 +833,8 @@ async def _admit_namespace(org: str, spec: dict[str, Any]) -> dict[str, Any] | N
 
 def _join_policy(spec: dict[str, Any], replaces: dict[str, Any] | None) -> str:
     """A namespace's join rule: `approval` for a restricted one, or the `closed` rule of
-    the soft-deleted row it takes back; the spec's own rule, `open` by default, otherwise."""
+    the soft-deleted restricted row it takes back; otherwise the spec's own rule, `open`
+    by default."""
     from server.identity.domain.take_back import kept_join_rule
 
     if spec["restricted"]:
@@ -1498,20 +1554,24 @@ async def _authority(org: str, name: str, need: Need) -> tuple[str, DbSource]:
 
 
 def _unopened_refusal(name: str) -> ValidationError:
-    """The refusal of a call that would use a source's stored password while no secret
-    of this process opens it: the call would sign in with none and answer the source's
-    own authentication error."""
+    """The refusal of a call that would use a source's stored password while no root of
+    this process opens it: the call would sign in with none and answer the source's own
+    authentication error."""
     return ValidationError(
-        f"the password stored for tracker source {quoted_name(name)} opens with neither "
-        "this deployment's root secret nor its previous one; enter the credential again with "
-        "tracker.source.rotate, or ask the operator to set LOOM_JWT_SECRET_PREVIOUS to the "
-        "secret that sealed it and run `loom secrets reseal`",
+        f"the password stored for tracker source {quoted_name(name)} does not open with "
+        f"{root_names()}; enter the credential again with tracker.source.rotate, or ask the "
+        "operator to set the previous root to the one that sealed it and run "
+        "`loom secrets reseal`",
         code="CREDENTIAL_REFUSED",
     )
 
 
 def _stored_password(src: DbSource) -> str:
-    """`src`'s stored password, opened; refuses one that does not open."""
+    """`src`'s stored password, opened, for a probe that connects with it: a probe with
+    the empty one fails at the source. SealingUnavailable (503) while it waits for the key
+    manager; refuses one that does not open."""
+    if src.password_waits:
+        raise SealingUnavailable()
     if src.password_unopened:
         raise _unopened_refusal(src.name)
     return src.password
@@ -1727,6 +1787,8 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
         )
     if sources.credential_unopened(key):
         raise _unopened_refusal(name)
+    if sources.credential_waits(key):
+        raise SealingUnavailable()
     # One deadline for the contract read and every audience check after it
     deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
     entries = [e for e in sources.namespace_entries_for(input.org).values() if e.source == key]

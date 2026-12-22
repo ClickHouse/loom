@@ -28,20 +28,24 @@ the namespace does not hold yet, so a failed one is resumed by running it again.
 A search over a namespace that does not hold exactly this corpus, embedded with
 the server's current model, fails the run, and so does one that finds nothing.
 `--param KEY=VALUE` sets one ranking knob of `knowledge.search`, as
-`knowledge_retrieval.py` does, except `collapse_sections`, which the harness
-fixes; filters, scope, depth and order are refused. `--setting NAME` records the value
-in force of a runtime setting in the report, as `knowledge_retrieval.py` does, for an
-arm set through `loom settings set`. An arm that names no reranker
-runs with `rerank="none"`, whatever the deployment default. A run records the
-server's embedding model and build and the corpus, queries and judgements it
-scored, and refuses a fake embedder; a hybrid or lexical arm whose lexical leg
-never fired, and an arm whose reranker did not run as it says
-(`check_reranked`), fail. `--op search.query` scores the knowledge section of
-`search.query` instead, as `knowledge_retrieval.py --op search.query` does: under the
-similarity floor, with that op's own defaults, its knobs only, and the deployment's
-default reranker, which the report records in `settings`. On either op, `literal_ran`
-counts the queries whose literal passes ran, and a query whose passes failed fails the
-run.
+`knowledge_retrieval.py` does, except `collapse_sections`, which the harness holds:
+false on `knowledge.search`, and on `search.query` at that op's default, so the section
+is judged as an agent gets it; filters, scope, depth, order and reply shape are refused.
+`--setting NAME` records the value in force of a runtime setting in the report, as
+`knowledge_retrieval.py` does, for an arm set through `loom settings set`. An arm on
+`knowledge.search` that leaves `rerank` out runs with `rerank="none"`, whatever the
+deployment default. A run records the server's embedding model and build and the corpus,
+queries and judgements it scored, and refuses a fake embedder; a hybrid or lexical arm
+whose lexical leg never fired fails, and so does an arm whose reranker did not run as it
+says (`check_reranked`).
+
+`--op search.query` scores the knowledge section of `search.query` instead, as
+`knowledge_retrieval.py --op search.query` does: under the similarity floor, with that
+op's own defaults and its knobs only. An arm that leaves `rerank` out runs at the
+deployment's default reranker, none unless one is set, which the report records in
+`settings`; one that names a reranker, or `none`, fails when it did not run as it says,
+as on `knowledge.search`. On either op, `literal_ran` counts the queries whose literal
+passes ran, and a query whose passes failed fails the run.
 
 A search returns at most 100 hits, which are chunks: recall@100 is over the
 documents they hold (`depth` in the report: 100 when every passage is one chunk,
@@ -256,7 +260,7 @@ def search(
     rows = []
     reranked = lexical_fired = literal_ran = 0
     sent = sent_params(op, params)
-    # Each document is scored once already; `search.query` takes no such field.
+    # Each document scores once already; `search.query` keeps its default, as an agent gets it.
     fixed = {"collapse_sections": False} if op == "knowledge.search" else {}
     for qid, text in queries.items():
         body = {
@@ -280,7 +284,8 @@ def search(
     mode = params.get("search_mode", KnowledgeSearchInput.model_fields["search_mode"].default)
     if mode != "semantic" and not lexical_fired:
         raise SystemExit("the lexical leg never fired: the arm ran as semantic")
-    if op == "knowledge.search":
+    # Only a `search.query` arm that leaves `rerank` out omits it: it runs at the default.
+    if "rerank" in sent:
         check_reranked(sent["rerank"], reranked)
     keys = rows[0]["metrics"]
     means = {k: round(sum(r["metrics"][k] for r in rows) / len(rows), 4) for k in keys}
@@ -295,10 +300,11 @@ def search(
 
 
 def arm_params(pairs: list[str], op: Op = "knowledge.search") -> dict:
-    """`parse_params`, refusing `collapse_sections` too: the harness scores documents."""
+    """`parse_params`, refusing `collapse_sections`, which the harness holds on either op."""
     params = parse_params(pairs, op)
     if "collapse_sections" in params:
-        raise SystemExit("--param collapse_sections is refused: the harness fixes it")
+        held = "false" if op == "knowledge.search" else f"{op}'s default"
+        raise SystemExit(f"--param collapse_sections is refused: the harness holds it at {held}")
     return params
 
 

@@ -12,7 +12,7 @@ from typing import Annotated, Final
 from pydantic import AfterValidator, Field, StringConstraints, model_validator
 
 from server.core.input_bounds import ClosedModel
-from server.knowledge.domain.contract_choice import ContractChange
+from server.knowledge.domain.contract_choice import CACHE_TTL_MAX_S, CACHE_TTL_MIN_S, ContractChange
 from server.knowledge.domain.modes import DeletionAction, Rung, RungName
 from server.knowledge.domain.source_contract import ClockName, CredentialMode, Storage, Terms
 
@@ -21,8 +21,6 @@ LAG_BOUND_MIN_S: Final = 60  # not a setting: below a minute no clock is measure
 # `knowledge_source_deletion_lag_max_seconds`
 LAG_BOUND_MAX_S: Final = 31_536_000
 ROLLING_DAYS_MAX: Final = 3650  # not a setting: the wire's bound on a rolling window
-CACHE_TTL_MIN_S: Final = 60  # not a setting: the wire's bounds on a cache's time to live
-CACHE_TTL_MAX_S: Final = 86_400  # not a setting: the upper of those bounds, one day
 MODES_MAX: Final = 16  # not a setting: a spec declares at most 16 data sets
 # not a setting: the words one declared data set names, above the words any worker knows
 # yet, so a word a later worker declares never fails its commit

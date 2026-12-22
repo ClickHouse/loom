@@ -319,6 +319,19 @@ def test_every_assistant_op_says_how_its_receipt_shows_it_found_nothing(op: Any)
         assert _field_type(op.output_model, "found") is bool, name
 
 
+def test_a_search_of_memory_and_documents_counts_the_hits_of_both() -> None:
+    from server.observability.event_args import project_result
+
+    assert "search.query" in CITABLE
+    result = {
+        "memory": {"results": [{"memory_key": "a"}, {"memory_key": "b"}]},
+        "knowledge": {"results": [{"source_uri": "kb://acme/guide.md"}]},
+    }
+    assert project_result(result, op_name="search.query")["out_hits"] == "3"
+    empty = {"memory": {"results": []}, "knowledge": {"results": []}}
+    assert project_result(empty, op_name="search.query")["out_hits"] == "0"
+
+
 def test_call_receipts_name_the_ops_that_found_data() -> None:
     calls = rule.derive(
         [

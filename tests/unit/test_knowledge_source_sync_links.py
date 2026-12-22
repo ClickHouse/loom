@@ -62,6 +62,7 @@ def _record(state: str, revision: int = 1) -> DerivationRecord:
         user_id="-",
         session_id="-",
         version=1,
+        failed_alone=False,
     )
 
 

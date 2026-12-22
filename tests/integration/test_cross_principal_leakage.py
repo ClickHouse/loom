@@ -2950,6 +2950,155 @@ def test_guarded_write_names_nothing_across_namespaces(control_plane_url, seed, 
     assert not seed.leaked(r.text) and before["content_sha256"] not in r.text
 
 
+def test_fetch_items_of_another_namespace_answer_as_missing_addresses(
+    control_plane_url, seed, tokens
+) -> None:
+    """A `knowledge.get` with `items` sent from namespace B, naming A's canary document
+    in namespace A beside an address A holds nothing at, answers both alike: not found,
+    with no nonce. A, sending the same items, reads its canary, so the check is not
+    vacuous."""
+    absent = f"{seed.document_uri}-absent-{uuid.uuid4().hex[:6]}"
+
+    def fetched(who: str, namespace: str) -> httpx.Response:
+        body = {
+            "org": seed.org,
+            "namespace": namespace,
+            "items": [
+                {"source_uri": seed.document_uri, "namespace": seed.ns_a},
+                {"source_uri": absent, "namespace": seed.ns_a},
+            ],
+        }
+        return _past_own_pace(control_plane_url, tokens[who], "knowledge.get", body)
+
+    a = fetched("a_writer", seed.ns_a)
+    assert a.status_code == 200 and seed.leaked(a.text), a.text[:200]
+    assert [i["found"] for i in a.json()["items"]] == [True, False], a.text[:300]
+    for who in ("b_writer", "b_viewer"):
+        r = fetched(who, seed.ns_b)
+        assert r.status_code == 200, (who, r.text[:200])
+        assert not seed.leaked(r.text), (who, seed.leaked(r.text))
+        canary, missing = r.json()["items"]
+        assert canary == {**missing, "source_uri": seed.document_uri}, (who, canary, missing)
+        assert canary["found"] is False
+
+
+def test_a_fresh_read_of_another_namespace_tells_nothing_of_it(
+    control_plane_url, seed, tokens
+) -> None:
+    """Fails when `knowledge.get` with `fresh` tells a caller of namespace B more of A's
+    canary document than the read without it: B's read of A answers the refusal it gets
+    without `fresh`, and B's `items` naming A's document answer as the missing address
+    beside it, with no fresh field. A, reading its own document with `fresh`, is served
+    it with `fresh_unavailable` (no source wrote it), so the check is not vacuous."""
+    absent = f"{seed.document_uri}-absent-{uuid.uuid4().hex[:6]}"
+    single = {"org": seed.org, "namespace": seed.ns_a, "source_uri": seed.document_uri}
+
+    def fetched(who: str, namespace: str) -> httpx.Response:
+        body = {
+            "org": seed.org,
+            "namespace": namespace,
+            "fresh": True,
+            "items": [
+                {"source_uri": seed.document_uri, "namespace": seed.ns_a},
+                {"source_uri": absent, "namespace": seed.ns_a},
+            ],
+        }
+        return _past_own_pace(control_plane_url, tokens[who], "knowledge.get", body)
+
+    own = _past_own_pace(
+        control_plane_url, tokens["a_writer"], "knowledge.get", {**single, "fresh": True}
+    )
+    assert own.status_code == 200 and seed.leaked(own.text), own.text[:200]
+    assert own.json()["fresh_unavailable"] == "no_binding", own.text[:300]
+    for who in ("b_writer", "b_viewer", "other_org"):
+        plain = _past_own_pace(control_plane_url, tokens[who], "knowledge.get", single)
+        asked = _past_own_pace(
+            control_plane_url, tokens[who], "knowledge.get", {**single, "fresh": True}
+        )
+        assert asked.status_code == plain.status_code, (who, asked.text[:300], plain.text[:300])
+        assert not seed.leaked(asked.text), (who, seed.leaked(asked.text))
+        if asked.status_code == 200:  # another org's token reads its own org
+            out = asked.json()
+            assert out["found"] is False and not {"fresh", "fresh_unavailable"} & set(out), out
+        else:
+            assert asked.json()["detail"].get("code") == plain.json()["detail"].get("code"), (
+                who,
+                asked.text[:300],
+            )
+    for who in ("b_writer", "b_viewer"):
+        r = fetched(who, seed.ns_b)
+        assert r.status_code == 200, (who, r.text[:200])
+        assert not seed.leaked(r.text), (who, seed.leaked(r.text))
+        canary, missing = r.json()["items"]
+        assert canary == {**missing, "source_uri": seed.document_uri}, (who, canary, missing)
+        assert canary["found"] is False and "fresh_unavailable" not in canary, canary
+
+
+async def test_a_fresh_read_of_a_mirrored_copy_kept_from_the_caller_reads_no_source(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Fails when `knowledge.get` with `fresh` of a mirrored copy whose stored access list
+    keeps it from the caller answers otherwise than an address never written, or reads
+    the copy's source for it: no `live.leg` audit row names that request. The copy is a
+    source sync's under a bound source, so the control holds: the person the list admits
+    is served the copy, and that read leaves a `live.leg` row."""
+    from server.knowledge.domain.access_list import AccessList
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org, ns = unique_org("leak-mirror-fresh"), f"team-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    at = {"org": org, "namespace": ns}
+    synced = {
+        "source_kind": "gdrive",
+        "source_name": "mirrored",
+        "ingested_from": "synthetic-file",
+        "source_revision": "2026-02-01T09:00:00.000Z",
+    }
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(
+            org,
+            ns,
+            f"{nonce} rota of the north gate",
+            AccessList(owner="source-owner"),
+            actor=SYNC_WORKER_ACTOR,
+            metadata=synced,
+        )
+    owner = mint_test_token(
+        org=org,
+        namespaces=[ns],
+        roles=["viewer"],
+        subject="source-owner",
+        is_service_account=False,
+        session_id=str(uuid.uuid4()),
+    )
+    outsider = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="outsider")
+
+    def get(token: str, uri: str) -> httpx.Response:
+        body = {**at, "source_uri": uri, "fresh": True}
+        r = _post(control_plane_url, token, "knowledge.get", body)
+        assert r.status_code == 200, r.text[:300]
+        return r
+
+    def legs(r: httpx.Response) -> int:
+        found = ch_client.query(
+            "SELECT count() FROM loom.audit_log WHERE org = {org:String} "
+            "AND event_type = 'live.leg' AND request_id = {rid:String}",
+            parameters={"org": org, "rid": r.headers["X-Request-Id"]},
+        )
+        return int(found.result_rows[0][0])
+
+    asked, never = get(outsider, copy.public_uri), get(outsider, "gdrive:never-written")
+    held, absent = asked.json(), never.json()
+    assert held["found"] is False and nonce not in asked.text, held
+    assert {**held, "source_uri": ""} == {**absent, "source_uri": ""}, (held, absent)
+    served = get(owner, copy.public_uri)
+    assert served.json()["found"] is True and nonce in served.text, served.text[:300]
+    wait_until(lambda: legs(served), description="the admitted read's live.leg row")
+    assert legs(asked) == 0
+
+
 def test_grep_and_the_folder_listing_name_and_count_nothing_of_another_namespace(
     control_plane_url, seed, tokens
 ) -> None:
@@ -15717,6 +15866,95 @@ async def test_knowledge_catalog_of_a_mirrored_namespace_out_of_reach_answers_as
     for trace in (ns_a, copy.mirror, copy.source, f"private-{tag}", item_name):
         assert trace not in theirs.text, trace
 
+    # The catalogue read an answer makes before it plans, under an answer token of B,
+    # answers A as the namespace nobody has.
+    answer_b = _answer_token(org, ns_b, f"viewer-{tag}@example.com")
+    read = {"org": org, "namespace": ns_b, "include_items": True, "fields": ["items"]}
+    theirs = _post(control_plane_url, answer_b, "knowledge.catalog", {**read, "namespaces": [ns_a]})
+    absent = _post(
+        control_plane_url, answer_b, "knowledge.catalog", {**read, "namespaces": [nobody]}
+    )
+    assert theirs.status_code == absent.status_code == 200, theirs.text[:300]
+    assert theirs.json() == absent.json()
+    for trace in (ns_a, copy.mirror, copy.source, f"private-{tag}", item_name):
+        assert trace not in theirs.text, trace
+
+
+def _answer_token(org: str, namespace: str, subject: str) -> str:
+    """A token shaped as one answer's: `viewer` on `namespace` alone, under the
+    assistant's consumer and an answer's token id."""
+    from server.auth.answer_tokens import ANSWER_JTI_PREFIX
+    from server.auth.jwt import mint_token
+    from server.observability.consumer import ASSISTANT_CONSUMER
+
+    return mint_token(
+        subject,
+        org,
+        [namespace],
+        ["viewer"],
+        ttl_seconds=600,
+        is_service_account=False,
+        consumer=ASSISTANT_CONSUMER,
+        jti=f"{ANSWER_JTI_PREFIX}{uuid.uuid4().hex}",
+    )
+
+
+def test_an_answer_tokens_loom_search_reads_its_own_namespace_alone(
+    control_plane_url, mint_test_token
+) -> None:
+    """An answer token of namespace A calls `loom_search` on the assistant connection
+    naming namespace B. Fails when the answer serves B's canary or does not name the
+    dropped `namespace` in `ignored_args`; the same search names no `ignored_args` when
+    it sends no namespace, and serves A's canary (the positive control). The query holds
+    no canary: the answer's text repeats it."""
+    org, tag = unique_org("leak-answer-search"), uuid.uuid4().hex[:6]
+    ns_a, ns_b = f"ans-a-{tag}", f"ans-b-{tag}"
+    mine, theirs = _canary(), _canary()
+    writer = mint_test_token(org=org, namespaces=[ns_a, ns_b], roles=["writer"], subject="writer")
+    for ns, nonce in ((ns_a, mine), (ns_b, theirs)):
+        body = {"org": org, "namespace": ns, "agent": "writer", "memory_key": "deploy/window"}
+        value = f"deploy window held by {nonce}"
+        r = _post(control_plane_url, writer, "memory.set", {**body, "value": value})
+        assert r.status_code == 200, r.text
+    answer = _answer_token(org, ns_a, f"asker-{tag}@example.com")
+
+    def search(**named: str) -> dict[str, Any]:
+        with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+            r = c.post(
+                "/mcp?toolset=assistant",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "loom_search",
+                        "arguments": {"query": "deploy window held", **named},
+                    },
+                },
+                headers={
+                    "Authorization": f"Bearer {answer}",
+                    "Accept": "application/json, text/event-stream",
+                },
+            )
+        assert r.status_code == 200, r.text[:400]
+        result: dict[str, Any] = r.json()["result"]
+        assert result.get("isError") is not True, r.text[:400]
+        return result
+
+    def hits(result: dict[str, Any]) -> str:
+        return json.dumps(result["structuredContent"]["memory"].get("results") or [])
+
+    def served_mine() -> dict[str, Any] | None:
+        got = search()
+        return got if mine in hits(got) else None
+
+    own = wait_until(served_mine, description="the answer's search serves its own canary")
+    assert "namespace" not in (own["structuredContent"].get("ignored_args") or [])
+    named = search(namespace=ns_b)
+    assert mine in hits(named)
+    assert theirs not in json.dumps(named)
+    assert "namespace" in named["structuredContent"]["ignored_args"]
+
 
 async def test_knowledge_catalog_spend_out_of_reach_answers_as_missing(
     control_plane_url, mint_test_token
@@ -15920,12 +16158,12 @@ async def test_a_live_search_operation_serves_no_row_outside_its_reach(
 
     org = await _searchable(served, mint_test_token, live_targets, ["role:writer"])
     writer = _live_targets.token(mint_test_token, org, NS, "writer")
-    rows = (await _live_search(served, writer, org, NS))["live"]["rows"]
+    rows = (await _live_search(served, writer, org, NS))["live"]["op_results"]
     assert [r["id"] for r in rows] == ["1"], rows
     for role, ns in (("viewer", NS), ("writer", "other")):
         bearer = _live_targets.token(mint_test_token, org, ns, role)
         out = await _live_search(served, bearer, org, ns)
-        assert not (out.get("live") or {}).get("rows") and _live_legs(out) == {}, out
+        assert not (out.get("live") or {}).get("op_results") and _live_legs(out) == {}, out
         assert "errors.example.com" not in json.dumps(out), (role, ns)
 
 

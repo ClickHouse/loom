@@ -303,6 +303,16 @@ async def test_named_repositories_replace_the_namespaces(world: World) -> None:
 
 
 @pytest.mark.asyncio
+async def test_an_unknown_repository_is_quoted_without_its_user_info(world: World) -> None:
+    named = "https://ci:made-up@git.example/acme/nope.git"
+    _, out, run = await _drafts(code_repos=[named, "acme/api"])
+    read = "https://git.example/acme/nope.git"
+    assert _skips(out) == [("repository_unknown", read)]
+    assert run.skipped == [f"code: repository {read} is unknown or not readable"]
+    assert "made-up" not in out.model_dump_json()
+
+
+@pytest.mark.asyncio
 async def test_a_repository_not_indexed_yet_drafts_after_its_first_index(world: World) -> None:
     world.repos = [SHOP, API]
     world.heads[API.code_namespace] = ""

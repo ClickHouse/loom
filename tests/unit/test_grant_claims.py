@@ -11,15 +11,17 @@ from typing import Any
 import pytest
 
 from server.auth import grant_claims
-from server.core import pg
+from server.core import ch, pg
 from server.core.errors import BackendUnavailableError, GrantBusyError
 from server.core.leases import LeaseUnavailable
 from server.identity.api.models_grants import GrantsApproveInput, GrantsCreateInput
 from server.identity.app import grants as grants_app
 from server.identity.domain.grants import GrantState
 from server.identity.store import grants as grants_repo
+from tests.unit.ch_fake import UnansweredDriver
 from tests.unit.claims_fake import MemoryClaims
-from tests.unit.pg_pool_fake import LostAnswers, pooled
+from tests.unit.clock_fake import ManualClock
+from tests.unit.pg_pool_fake import SilentStandbys, pooled
 
 # A revoke reads no directory ties (`conftest.no_directory_ties`) nor the code
 # registry (`conftest.off_code_repos`) here.
@@ -98,15 +100,9 @@ async def test_a_change_cut_off_from_its_commit_on_may_be_in_force(
     """The change's bound can end a commit's standby wait before the client's command
     timeout does: the statement is committed on the primary and its answer is never heard."""
 
-    class _SilentStandbys(LostAnswers):
-        async def commit(self) -> None:
-            self.landed += self._open or []
-            self._open = None
-            await asyncio.Event().wait()
-
     released = _held(monkeypatch)
     monkeypatch.setattr(grant_claims, "CHANGE_S", 0.05)
-    conn = _SilentStandbys()
+    conn = SilentStandbys()
     pooled(monkeypatch, conn)
     with pytest.raises(BackendUnavailableError) as cut:
         async with grant_claims.model_calls_change("acme"):
@@ -114,6 +110,32 @@ async def test_a_change_cut_off_from_its_commit_on_may_be_in_force(
     assert conn.landed == ["UPDATE t SET a = 1"] and len(released) == 1
     assert cut.value.extra["outcome_unknown"] is True
     assert "may be in force" in cut.value.message
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("statement", "may_land"),
+    [("INSERT INTO loom.t (a) SELECT 1", True), ("SELECT 1", False)],
+)
+async def test_a_change_cut_off_at_a_clickhouse_write_may_be_in_force(
+    monkeypatch: pytest.MonkeyPatch, pg_clock: ManualClock, statement: str, may_land: bool
+) -> None:
+    """The change's bound can cut a ClickHouse statement whose attempt had started: a write
+    may run on the server all the same, for as long as its own bound, and a read leaves
+    nothing."""
+    released = _held(monkeypatch)
+    client = ch.CHClient()
+    client._client = UnansweredDriver()  # type: ignore[assignment]
+    send = client.execute if may_land else client.query_all
+    with pytest.raises(BackendUnavailableError) as cut:
+        async with grant_claims.grant_change("acme", "team", "alice"):
+            # A second before the change's end, so its bound comes before the statement's.
+            await asyncio.sleep(grant_claims.CHANGE_S - 1)
+            await send(statement)
+    assert len(released) == 1
+    assert cut.value.extra["outcome_unknown"] is may_land
+    assert ("may be in force" in cut.value.message) is may_land
+    assert cut.value.extra["retry_after_s"] == (grant_claims._STATEMENT_S if may_land else 1)
 
 
 def test_changes_of_different_grants_do_not_wait_on_each_other() -> None:

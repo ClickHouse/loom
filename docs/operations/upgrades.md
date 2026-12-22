@@ -732,6 +732,67 @@ WHERE lower(subject) = 'public' AND revoked_at IS NULL AND status = 'active';
 Under the Postgres memory authority, run the same two statements in Postgres, without
 `FINAL`.
 
+## The sealing root
+
+From this release stored credentials, signing keys and the audit key open only under the
+sealing root, `LOOM_SEALING_SECRET` (or a key manager's `LOOM_SEALING_KMS_KEY`), or under
+`LOOM_SEALING_SECRET_PREVIOUS` while it replaces one, never under the signing root
+`LOOM_JWT_SECRET` ([the sealing root](../architecture/security.md#the-sealing-root)). A
+server with auth on does not start without a sealing root. `LOOM_JWT_SECRET_PREVIOUS` and
+the chart's `secrets.jwtSecretPrevious` are removed: the signing root seals no stored
+value, so replacing it reseals nothing.
+
+Loom 1.5.0 introduced the sealing root and still opens values under `LOOM_JWT_SECRET`, so
+upgrade through it. On 1.5.0, before upgrading to this release:
+
+1. Set the sealing root. The 1.5.0 installer appends one to a kept `.env` that has none; on
+   Helm set `secrets.sealingSecret` ([Kubernetes](./kubernetes.md)). Set it together with
+   the upgrade to 1.5.0, in one roll. On a deployment already at 1.5.0, roll it first as
+   `LOOM_SEALING_SECRET_PREVIOUS` alone, which opens and never seals, then move it to
+   `LOOM_SEALING_SECRET` in a second roll, so no replica seals under a root another replica
+   does not hold. Replace `LOOM_JWT_SECRET` in a separate upgrade: while a sealing root is
+   set and a replica of an earlier build still runs, the `loom secrets reseal --dry-run` a
+   signing-root publish runs first exits 2.
+2. Once every replica runs 1.5.0, run `loom secrets reseal --to-sealing-root`. It moves
+   every stored value another root opens to the sealing root, keeping its creation time.
+   It exits 2 while a replica still runs an earlier build or the key manager has not
+   answered, and 3 while a model change is pending: run it again. The chart's
+   `post-upgrade` Job runs it on its own, and so does the 1.5.0 installer once it has
+   started the stack; with `LOOM_SKIP_START=1` that installer prints the commands to run
+   after `up`.
+3. Sync every tracker feed repository, as [the rotation
+   steps](./deployment.md#identity-and-authentication) give: the reseal does not reach a
+   feed's token.
+4. `loom secrets reseal --check-open` exits 0 once every stored value opens under the
+   sealing root. Under the Postgres authority it also names the SSO sessions' refresh
+   grants issued before the reseal: their identity-provider token stays under
+   `LOOM_JWT_SECRET`, unresealed, until the grant lapses, 30 days after it was issued.
+
+This release's installer runs that check on the installed 1.5.0 before it changes a file,
+and refuses the upgrade while it fails, with `.env`, `compose.yaml` and `VERSION` as they
+were. It refuses too while `.env` names no sealing root, asking for the deployment's
+`LOOM_SEALING_SECRET` (or `LOOM_SEALING_KMS_KEY`) back in `.env`. Below 1.5.0 it installs
+neither 1.5.0 nor a later release, since it does not set the root or reseal: it names
+1.5.0's own installer, which does both,
+`https://github.com/ClickHouse/loom/releases/download/v1.5.0/install.sh`. The chart runs
+the check with this release's build in a `pre-upgrade` Job ahead of every other hook Job,
+and the upgrade fails while it does; Argo CD skips that Job, so there step 4 is the only
+check ([Kubernetes](./kubernetes.md)). Under the Postgres authority that can take up to 30
+days after the reseal, while the grants step 4 names lapse.
+
+Once every replica runs this release, run `loom secrets reseal --check-open` on it again.
+During the roll, a 1.5.0 replica whose read of the fleet fails, or finds no live replica,
+seals what it saves under `LOOM_JWT_SECRET` until its next keyring refresh, and this
+release opens none of it. The check names each such value: enter it again. Under the
+Postgres authority a session's refresh grant it names is not entered again: that session
+signs in again at its next refresh.
+
+A rollback to 1.5.0 needs no step: it opens values under the sealing root. Below 1.5.0,
+first roll back to 1.5.0 with the sealing root still set, then, on its build, set
+`LOOM_SEALING_SECRET_PREVIOUS` to the sealing root, unset `LOOM_SEALING_SECRET`, roll the
+replicas and run `loom secrets reseal`, which moves every value back under
+`LOOM_JWT_SECRET`.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor
@@ -780,6 +841,38 @@ Two changes to the same flow in that release need no notice, and are listed here
 A client that builds the `speaker` request itself, and the SDK and CLI of an earlier release, send
 the old form, which that release refuses; the SDK's `speaker_request_from_preview`, the CLI and the
 dashboard of that release send the new one.
+
+## Sync concurrency
+
+Document source sync turns run side by side on every workers pod, and the document bound
+is a turn's own:
+
+- Under the Postgres authority every workers pod runs the `knowledge_source_sync` worker,
+  whether or not it leads; under ClickHouse-only the leader alone runs it. Each runs up to
+  `knowledge_source_sync_concurrency` turns at once (4 by default, 1 to 64), the sources
+  with a sync request first. A source never runs two turns at once: a turn takes its
+  source's lease without waiting, and a pod leaves a source that another pod's pass
+  turned within half the sync interval. A leader of the previous release runs its own
+  pass beside the new pods during the rollout and takes the same leases
+  ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules)).
+- The Slack token lanes are gone. A Slack source's turns share
+  `knowledge_source_sync_concurrency` with every other kind, and the upstream budget
+  paces each token. A deployment whose Slack sources turned in up to 16 lanes side by side
+  now runs 4 turns at once on each workers pod;
+  `loom settings set knowledge_source_sync_concurrency 16` restores 16 on each, and 16
+  divided by the number of workers pods gives the earlier total.
+- `knowledge_source_sync_documents_per_turn` (500 by default) replaces
+  `knowledge_source_sync_documents_per_pass` (40 by default). It bounds each turn's own
+  fetches, writes and retirements, where the old setting bounded the whole pass; the
+  pass's retirement of removed sources and its decision mining share one more budget of
+  that size, and the sync requests' turns of a process share one per sync interval. A
+  value under the old name, stored with `loom settings set` or given in the environment
+  or the settings file, is ignored, and each process logs it once. The previous release
+  reads only the old name: a deployment that changed the bound gives both names in its
+  environment or settings file until every replica runs this release, then removes the
+  old one.
+- A turn writes its listed items newest first, so a backfill's newest documents are
+  searchable first and an item edited during it is stored at its new revision.
 
 ## Upgrade procedure
 

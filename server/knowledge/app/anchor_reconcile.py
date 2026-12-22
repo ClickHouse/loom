@@ -46,7 +46,7 @@ from server.knowledge.app.anchor_pass import DIRTY_GRACE_S, AnchorPassResult
 from server.knowledge.app.anchoring import RevisionPlan, WaveReads
 from server.knowledge.app.document_effects import WAVE_MAX
 from server.knowledge.domain import anchor_grammar, marks
-from server.knowledge.domain.anchor_check import CURSOR_NS
+from server.knowledge.domain.anchor_check import CURSOR_NS, FOCUS_PREFIX, focus_kind
 from server.knowledge.domain.document_links import LinkWarning
 from server.knowledge.domain.marks import iso, parsed_at
 from server.knowledge.store import document_parses, documents
@@ -57,7 +57,6 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-FOCUS_PREFIX = "focus/"
 FOCUS_DOCS_MAX = 1_000  # not a setting: documents one focus item holds
 PROBE_EVERY_S = 600  # not a setting: crash-repair probe period per resting org
 PROBE_KEYS_MAX = 10_000  # not a setting: candidate keys one probe reads
@@ -145,9 +144,8 @@ async def _queue_decisions_behind(org: str) -> None:
     reach them only at its next cycle."""
     if not await _links_open(org) or org in _DECISIONS_QUEUED:
         return
-    pending = await code.worker_cursors(
-        f"{FOCUS_PREFIX}{org}/{DECISIONS_ITEM}/", namespace=CURSOR_NS
-    )
+    found = await code.worker_cursors(f"{FOCUS_PREFIX}{org}/{DECISIONS_ITEM}/", namespace=CURSOR_NS)
+    pending = {n: raw for n, raw in found.items() if focus_kind(org, n) == DECISIONS_ITEM}
     if not pending:
         await _focus_item(org, DECISIONS_ITEM, {"decisions_behind": True, "after": None})
     for name, raw in pending.items():
@@ -256,8 +254,10 @@ async def _focused(org: str, result: AnchorPassResult, *, until: float) -> bool:
     """Serve the org's focus items until `until`: a documents item whole, its documents'
     edges and the pages built from them observed too; a namespace, repository or
     decisions item one page. An item of a kind this build does not know is left to the
-    build that wrote it. False when `until` came first."""
-    items = await code.worker_cursors(f"{FOCUS_PREFIX}{org}/", namespace=CURSOR_NS)
+    build that wrote it, and an item of another org to that org's turn (`focus_kind`).
+    False when `until` came first."""
+    found = await code.worker_cursors(f"{FOCUS_PREFIX}{org}/", namespace=CURSOR_NS)
+    items = {n: raw for n, raw in found.items() if focus_kind(org, n) is not None}
     for name, raw in sorted(items.items()):
         if time.monotonic() >= until:
             return False

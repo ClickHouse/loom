@@ -1185,6 +1185,25 @@ class CostOps:
         )
 
 
+class CredentialsOps:
+    """The `credentials.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def list(
+        self, body: _ops.CredentialsListBody | None = None, /, **options: Any
+    ) -> _ops.CredentialsListOutput:
+        """`credentials.list`."""
+        return cast(
+            "_ops.CredentialsListOutput",
+            await self._agent.call("credentials.list", body, **options),
+        )
+
+
 class CuratorOps:
     """The `curator.*` operations."""
 
@@ -5409,6 +5428,7 @@ _GROUPS: dict[str, Any] = {
     "context": ContextOps,
     "conversation": ConversationOps,
     "cost": CostOps,
+    "credentials": CredentialsOps,
     "curator": CuratorOps,
     "decision": DecisionOps,
     "delegation": DelegationOps,
@@ -5471,6 +5491,7 @@ class OpsClient:
     context: ContextOps
     conversation: ConversationOps
     cost: CostOps
+    credentials: CredentialsOps
     curator: CuratorOps
     decision: DecisionOps
     delegation: DelegationOps

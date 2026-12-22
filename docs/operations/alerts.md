@@ -398,16 +398,18 @@ Causes and remedies:
   window; a source with many busy channels needs more turns for one walk. Raise
   `knowledge_source_sync_max_pass_seconds`, or lower
   `knowledge_source_sync_full_interval_seconds` so each walk starts sooner (every source
-  then lists in full more often). A spent `knowledge_source_sync_documents_per_pass`
-  holds writes back too.
-- **More Slack sources than one pass turns.** One Slack app token's sources turn one
-  after another, and up to 16 tokens turn side by side: about 5 typical sources per token
-  and 80 in all at the defaults. Past that, each pass starts the sources it has time for
-  and the next pass resumes at the first that did not start, so `last_synced_at` of the
-  Slack sources falls further behind than one pass plus the sync interval. Split a
-  token's sources over more Slack apps (each app is its own lane and its own Slack
-  limits), or raise `knowledge_source_sync_max_pass_seconds`: each 600 s more turns about
-  5 more sources per token.
+  then lists in full more often). A spent `knowledge_source_sync_documents_per_turn`
+  holds a turn's writes back too.
+- **More sources than the passes turn.** Each workers pod runs up to
+  `knowledge_source_sync_concurrency` sync turns at once (4 by default), Slack and every
+  other kind alike: about 20 typical Slack sources a pass on each pod at the defaults.
+  Past that, each pass starts the sources it has time for and the next pass resumes at
+  the first that did not start, so `last_synced_at` of the Slack sources falls further
+  behind than one pass plus the sync interval. Raise `knowledge_source_sync_concurrency`,
+  add a workers pod, or raise `knowledge_source_sync_max_pass_seconds`: each 600 s more
+  holds about 5 more Slack turns one after another, about 20 more sources a pass on each
+  pod at the default concurrency. When one token's turns end `rate_limited`, split its
+  sources over more Slack apps, each with its own Slack limits.
 - **A walk that grows with the source's age.** The walk lists every message since each
   channel was added, so an old, busy source's walk needs more turns each month
   ([sizing](../guides/slack-channels.md#sizing)).
@@ -1418,6 +1420,24 @@ Restore the column, view or grant on the target, or set a spec that matches the 
 and approve it; the next probe reads `ok`. Golden parameters should answer well inside 60
 seconds.
 
+## LoomCredentialRotationDue
+
+At least one stored credential is older than `credential_max_age_days`. The
+`credential_upkeep` worker counts them each hour on the workers-lease holder, by kind, and
+the gauge `loom.credentials.overdue` reports the count for two hours after a pass. A
+credential's age counts from the owning scope's last rotation: a source's, repository's or
+registration's from when its value was sealed, a connected account's from when it was
+connected, and a delegation's from its consent. A reseal (`loom secrets reseal`) keeps the
+age, so it does not clear the alert.
+
+First step: open Users → Credentials with Overdue only, or run `loom call credentials.list
+overdue_only:=true` as an org admin (`scope=deployment` as a platform admin for every org).
+Each overdue row names its kind, owner and holder, and how its value goes. Replace each
+value through its holder (for example `knowledge.source.rotate` or `live.source.rotate`),
+have its owner reconnect a connected account, or rotate a signing key or save the model
+configuration again, which retires the old value. The mark clears at the next hourly count.
+Set `credential_max_age_days` to 0 to turn the mark and the alert off.
+
 ## LoomUpstreamThrottled
 
 For 30 minutes, one upstream's method class kept stopping callers: a draw on its
@@ -1429,10 +1449,12 @@ source worker reports for its turns
 ([remote holders](../architecture/upstream-budgets.md#remote-holders)). The metrics count
 draws outside private work only, so a connected source's draws raise nothing here.
 
-First step: as a namespace admin, the Library's Sources page shows a Rate column. A paused
-source reads "Paused until" with the time its budget lets the next request out, the same
-time its sync status names; a throttled one reads how many rate limits it met in 24
-hours. `loom knowledge source list` answers each entry's `rate` in its JSON, and
+First step: for an org admin, Health → Sources with its State filter set to Paused lists
+the paused sources of the namespaces the admin administers. A paused source's Rate column
+reads "Paused until" with the time its budget lets the next request out, the same time its
+sync status names; a throttled one reads how many rate limits it met in 24 hours. A
+namespace admin finds the same Rate column on the Library's Sources page.
+`loom knowledge source list` answers each entry's `rate` in its JSON, and
 `loom knowledge source inspect` prints a `rate:` line.
 
 Across the deployment: the alert's labels name only the upstream (`kind`) and the method
@@ -1511,10 +1533,13 @@ Causes and remedies:
 - A budget pause: the upstream's rate limit keeps the source's turns waiting
   ([LoomUpstreamThrottled](#loomupstreamthrottled)); lower the declared rate or spread the
   sources over credentials.
-- More work than one pass reaches: the pass's document or time bound ends it before every
-  source has had a turn within its bound, and the late sources are the ones it did not
-  reach. A turn the bound cuts short still ends ok and dates its source. Raise
-  `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS` or
+- More work than the passes reach: each workers pod (the leader alone without Postgres)
+  runs up to `LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY` turns at once, and a pass starts no
+  turn once its time bound is spent, so the late sources are the ones no pass started in
+  time. A turn that its own document bound
+  (`LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN`) cuts short still ends ok, with
+  `cut_reason` `documents`, and dates its source, so raising that bound does not clear
+  this alert. Raise `LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY`, add a workers pod, raise
   `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, or split a source that takes most of the
   pass.
 

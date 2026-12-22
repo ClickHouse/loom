@@ -227,13 +227,14 @@ Rank PRs that may have introduced a bug; Loom does not test or reproduce it.
 | `rescan` | `bool` | `False` | Run the scan even when the record already names the culprit (an introducing commit or a `caused_by` edge) — to check a pin; `introduced_commit` / `named_by_graph` still say what the record holds |
 | `limit` | `int` | `10` | At most this many candidates (1–25). |
 | `marks` | `bool` | `True` | Marks on the candidates (backport, revert, reverted, re-land, whitespace / rename-only, touches_symbol, named); false returns the ranked candidate dicts unmarked |
+| `page` | `str` | `''` | A page an earlier answer's `cut.next` names: the candidates a reply budget left out of it, each read again by its PR number under the caller's access now, with no scan, rerank or model call. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `verdict` | `str` | candidates \| no_candidates \| already_bisected \| graph_named \| unknown |
 | `candidates_from` | `str` | Where the candidates came from — `tracker` (its PR diff scan), `code_history` (loom's own PR ledger of the repository, when no tracker is linked or it holds no changed files), or `none` |
-| `causes` | `list[str]` | Why the answer is thin or empty: tracker_unbound \| tracker_unavailable \| no_failing_version \| no_resolved_paths \| introduced_commit_known \| caused_by_edge. |
+| `causes` | `list[str]` | Why the answer is thin or empty: tracker_unbound \| tracker_unavailable \| no_failing_version \| no_resolved_paths \| introduced_commit_known \| caused_by_edge; on a page, page_expired (the page is gone: run the bisect again) \|… |
 | `epistemic` | `str` | always lower_bound: the upstream file list and the diff text are what was searched; an empty answer excludes nothing |
 | `candidates` | `list[dict[str, Any]]` | {pr_number, title, author, merged_at, minor_version, matched_paths, matched_symbols, matched_patterns, added_patterns, kind change\|meta, has_test, url, score, merge_commit_sha, merge_sha_source stored\|mirror\|"", named_by?}; with `marks`… |
 | `marks` | `dict[str, Any]` | what the marks stage did: {status ok\|skipped\|ledger_failed, git_calls, demoted, promoted, relands} |
@@ -1820,7 +1821,7 @@ Add a repository's branch as a new read-only index.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `repo` | `str` | required | GitHub owner/name or an HTTPS/SSH Git URL. |
+| `repo` | `str` | required | GitHub owner/name or an HTTPS/SSH Git URL; on a single-user server also an absolute path, or its file:// URL, under a directory LOOM_CODE_LOCAL_ROOTS lists. |
 | `branch` | `str` | `''` | Blank asks the remote for its symbolic default branch. |
 | `name` | `str` | `''` | The stem of the index's namespace: `code-<name>` for a `main` or `master` branch, `code-<name>-<branch>` for any other, in place of the last segment of the repository's path. |
 | `join_policy` | `Literal['open', 'approval']` | `'open'` | `open`: any org member joins at once; `approval`: a maintainer approves each request. |
@@ -1843,11 +1844,11 @@ Add a repository's branch as a new read-only index.
 | --- | --- | --- |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `repo` | `str` | Stable repository identity. |
+| `repo` | `str` | Stable repository identity: owner/name on GitHub, host/owner/name on another host, `local/<10 hex>/<name>` for a repository added by path. |
 | `remote` | `str` |  |
 | `provider` | `str` |  |
 | `branch` | `str` | The branch the new index follows. |
-| `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository, `closed` for a branch of a closed one or a name taken back from a closed one). |
+| `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository and for a path `code.repo.add` registers, `closed` for a branch `code.repo.add_branch` adds to a closed one and for a name taken back from a closed restricted one). |
 | `classification` | `str` | The classification as registered: `standard` or `restricted`. |
 | `index_stage` | `str` | queued at creation; the worker moves it (see CodeRepoSummary.stage) |
 | `my_role` | `str` | `admin` when the caller became the index's first maintainer (a delegated token: the account that created it did); '' for a caller with no subject. |
@@ -1872,11 +1873,11 @@ Index another branch of a repository the caller maintains.
 | --- | --- | --- |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `repo` | `str` | Stable repository identity. |
+| `repo` | `str` | Stable repository identity: owner/name on GitHub, host/owner/name on another host, `local/<10 hex>/<name>` for a repository added by path. |
 | `remote` | `str` |  |
 | `provider` | `str` |  |
 | `branch` | `str` | The branch the new index follows. |
-| `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository, `closed` for a branch of a closed one or a name taken back from a closed one). |
+| `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository and for a path `code.repo.add` registers, `closed` for a branch `code.repo.add_branch` adds to a closed one and for a name taken back from a closed restricted one). |
 | `classification` | `str` | The classification as registered: `standard` or `restricted`. |
 | `index_stage` | `str` | queued at creation; the worker moves it (see CodeRepoSummary.stage) |
 | `my_role` | `str` | `admin` when the caller became the index's first maintainer (a delegated token: the account that created it did); '' for a caller with no subject. |
@@ -1894,7 +1895,7 @@ What a Git remote shows before anything is written — every branch with its hea
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The org adding the repository. |
-| `repo` | `str` | required | GitHub owner/name or an HTTPS/SSH Git URL. |
+| `repo` | `str` | required | GitHub owner/name or an HTTPS/SSH Git URL; on a single-user server also an absolute path, or its file:// URL, under a directory LOOM_CODE_LOCAL_ROOTS lists. |
 | `access_token` | `str` | `''` | Token for a private HTTPS remote; used once. |
 | `git_proxy_identity` | `str` | `''` | The user name this read presents to the deployment's git proxy; only a platform admin may set it. |
 | `query` | `str` | `''` | Case-insensitive substring of the branch name to match. |
@@ -1903,7 +1904,7 @@ What a Git remote shows before anything is written — every branch with its hea
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `org` | `str` | The tenant (first element of the identity tuple). |
-| `repo` | `str` | Stable repository identity. |
+| `repo` | `str` | Stable repository identity: owner/name on GitHub, host/owner/name on another host, `local/<10 hex>/<name>` for a repository added by path. |
 | `remote` | `str` |  |
 | `provider` | `str` |  |
 | `warnings` | `list[str]` |  |

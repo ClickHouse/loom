@@ -27,7 +27,7 @@ tests:
               method_class: default
             exp_annotations:
               summary: The notion upstream's default budget is exhausted
-              description: "For 30 minutes callers stopped on the budget, or the upstream kept answering rate limits. Library → Sources shows which source is paused or throttled; the runbook lists the paused and throttled budgets by org and credential."
+              description: "For 30 minutes callers stopped on the budget, or the upstream kept answering rate limits. Health → Sources filtered to Paused lists the paused sources of the namespaces you administer, with their end times, and Library → Sources shows a namespace's; the runbook lists the paused and throttled budgets by org and credential."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomupstreamthrottled
   - name: the upstream answers three rate limits in every 15 minutes
     interval: 1m
@@ -48,7 +48,7 @@ tests:
               method_class: conversations.history
             exp_annotations:
               summary: The slack upstream's conversations.history budget is exhausted
-              description: "For 30 minutes callers stopped on the budget, or the upstream kept answering rate limits. Library → Sources shows which source is paused or throttled; the runbook lists the paused and throttled budgets by org and credential."
+              description: "For 30 minutes callers stopped on the budget, or the upstream kept answering rate limits. Health → Sources filtered to Paused lists the paused sources of the namespaces you administer, with their end times, and Library → Sources shows a namespace's; the runbook lists the paused and throttled budgets by org and credential."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomupstreamthrottled
   - name: draws granted at once or after a wait fire nothing
     interval: 1m

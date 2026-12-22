@@ -28,7 +28,7 @@ search = Operation(
             "tracker.results",
             "catalog.results",
         ),
-        narrow=("top_k", "sections", "bodies"),
+        narrow=("top_k", "sections", "bodies", "fields", "snippet_chars"),
         # The memory section's reader block repeats its hits' excerpts, and the knowledge
         # section's fold count counts the copies of every hit it held: a page of the cut
         # counts those of the hits it serves.

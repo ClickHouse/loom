@@ -16,8 +16,9 @@ ledger. `loom_op {op: "help", query}` (or an unknown op) answers a compact
 catalog: op names, required and optional args and one line of
 purpose. Ops hidden from MCP (`is_hidden`) stay hidden: they are not in
 the catalog and the rewritten call meets the same "not available" refusal a
-direct call does. A connection whose resolved toolset is `readonly` routes
-read ops only.
+direct call does. A connection whose resolved toolset is read-only in every part
+(`readonly`, `context`) routes read ops only, and on `context` a direct call of any
+other op is refused as `loom_op` refuses it (`context_write_refusal`).
 
 The module also holds the renderer every listing-facing text goes through
 (`name_ops_for_listing`, `keep_first_marks`): tool and field descriptions, the
@@ -45,8 +46,15 @@ from server.live.api.models_sources import APPROVE_COMMAND, APPROVE_PLACE
 from server.observability import invocation
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME, retains_no_payload
-from server.operations.toolsets import hidden_from_mcp, resolve_toolset
+from server.operations.toolsets import (
+    CONTEXT_TOOLSET,
+    READ_ONLY_TOOLSETS,
+    hidden_from_mcp,
+    resolve_toolset,
+    toolset_parts,
+)
 from server.transport.mcp_config import _TRANSPORT_ERROR_ID, _ok
+from server.transport.mcp_descriptions import EMPTY_RESULT_RULE, HELP_ONLY_ARGS, TOOL_DESCRIPTIONS
 from server.transport.mcp_ledger import emit_token_refusal
 
 LOOM_OP_TOOL_NAME = "loom_op"
@@ -71,8 +79,6 @@ def _stray(args: dict[str, Any], reads: frozenset[str]) -> list[str]:
 def _purpose(op: Any) -> str:
     """The catalog's line for an op: the first sentence of its MCP description, which is
     written for an agent, else of its input model's docstring, else of its handler's."""
-    from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
-
     text = TOOL_DESCRIPTIONS.get(op.name, "")
     if not text:
         for doc in (op.input_model.__doc__, op.handler.__doc__):
@@ -99,7 +105,6 @@ def _row(op: Any, purpose: str | None = None) -> dict[str, Any]:
     The row names every arg the listed schema has, then the hidden ones
     `HELP_ONLY_ARGS` names, so the call after a help call needs no second help."""
     from server.transport.arg_feedback import optional_args, shaped
-    from server.transport.mcp_descriptions import HELP_ONLY_ARGS
 
     model = op.input_model
     row: dict[str, Any] = {"op": op.name, "required": [shaped(model, n) for n in _required(op)]}
@@ -111,13 +116,23 @@ def _row(op: Any, purpose: str | None = None) -> dict[str, Any]:
     return row
 
 
-def routes_writes(toolset: str | None) -> bool:
-    """Whether `loom_op` on this connection's ``?toolset=`` routes a write op
-    (a read-only connection routes read ops only). Resolved as the listing is,
-    so a deployment whose default is `readonly` routes reads only too."""
+def _resolved_parts(toolset: str | None) -> tuple[str, ...]:
+    """The parts of the toolset a connection's ``?toolset=`` resolves to, as the listing
+    resolves it: a deployment default of `readonly` or `context` counts too."""
     from server.settings import settings
 
-    return resolve_toolset(toolset, settings.mcp_toolset) != "readonly"
+    return toolset_parts(resolve_toolset(toolset, settings.mcp_toolset))
+
+
+def _reads_only(parts: tuple[str, ...]) -> bool:
+    return all(part in READ_ONLY_TOOLSETS for part in parts)
+
+
+def routes_writes(toolset: str | None) -> bool:
+    """Whether `loom_op` on this connection's ``?toolset=`` routes a write op: not when
+    every part of the resolved toolset is read-only (`readonly`, `context`), so
+    `core+context` routes writes by role and `context` alone does not."""
+    return not _reads_only(_resolved_parts(toolset))
 
 
 def is_hidden(name: str) -> bool:
@@ -231,16 +246,30 @@ _EXAMPLES: tuple[tuple[str, str], ...] = (
 )
 
 
-def loom_op_description(listed: Set[str], *, writes: bool) -> str:
+def loom_op_description(listed: Set[str], *, writes: bool, read_surface: bool = False) -> str:
     """`loom_op`'s text for a listing whose tool names are ``listed`` and whose
-    `routes_writes` is ``writes``."""
+    `routes_writes` is ``writes``. ``read_surface``: the listing has a `context` part, so
+    the text routes counts of documents matching text to `insights.query` document sets,
+    says issues and releases are read with the typed tools, names the help call and gives
+    a catalogue read as its example, with no memory example and no namespace sentence; the
+    empty-result rule follows the example. It names no write op on either listing."""
+    kind = "op" if writes else "read op"  # a read-only connection routes reads only
+    if read_surface:
+        # compact keeps about the first 280 characters: the routing, the help call and the
+        # example
+        return (
+            f"Run a Loom {kind} by its dotted name. Count documents matching text with "
+            "insights.query doc_sets. Issues and releases are read with loom_search and "
+            'loom_fetch. Unsure? {"op": "help", "query": "<words>"} lists ops.\n'
+            'Example: {"op": "knowledge.catalog", "arguments": {}}. Prefer a listed tool when '
+            f"one fits. {EMPTY_RESULT_RULE}"
+        )
     shown = []
     for name, what in _EXAMPLES:
         op = OPERATIONS_BY_NAME[name]
         if op.mcp_tool_name not in listed and _routed(op, writes):
             shown.append(f"{what} ({name})")
     such_as = f" Also: {'; '.join(shown)}." if shown else ""
-    kind = "op" if writes else "read op"  # a read-only connection routes reads only
     # compact keeps about the first 280 chars, so the help call, the example call and
     # what this connection routes come first.
     return (
@@ -471,6 +500,9 @@ _INSTEAD: dict[str, str] = {
     "knowledge.source.list_org": operator_read(
         "on the dashboard's Health → Sources page", "the CLI's `loom call` with this operation"
     ),
+    "credentials.list": operator_read(
+        "on the dashboard's Users → Credentials", "the CLI's `loom call` with this operation"
+    ),
     "erasure.suppressions_remove": (
         "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "
         "erasures, under Words kept out after erasures, or with `loom erasure suppressions "
@@ -682,6 +714,11 @@ _PERSON_FIELD_INSTEAD = {
         "source add --namespace <ns> --name <source> --private-channels namespace "
         f"--audience-attested`. {_NO_WORKAROUND}"
     ),
+    "private_repositories_attested": (
+        "A person attests that the namespace's readers may read the source's private "
+        "repositories with `loom knowledge source add` (or `update`) `--namespace <ns> "
+        f"--name <source> --private-repositories-attested`. {_NO_WORKAROUND}"
+    ),
     "classification": (
         "A person restricts a namespace over HTTP, with `loom namespace set <namespace> "
         f"classification=restricted --apply`. {_NO_WORKAROUND}"
@@ -758,6 +795,53 @@ def hidden_refusal(
         "code": "OP_NOT_ON_MCP",
         "instead": instead,
     }
+
+
+# Where a write a read-only connection refuses is served instead.
+_WRITES_ELSEWHERE = "a connection on ?toolset=core+context routes writes by role"
+
+
+def unreachable_body(name: str, op: Operation | None, writes: bool) -> dict[str, Any]:
+    """The refusal of a call naming `name` on a connection whose `routes_writes` is
+    `writes`, when no op `loom_op` routes there answers to it: `op` is the op it names, a
+    write on a connection that routes reads only, or None for a name no op answers to.
+    `did_you_mean` and `ops` hold the routed ops closest to the name, searched only for
+    a name the answer can repeat (`shown_name`), with their arguments, so the retry
+    needs no help call."""
+    routed = [o.name for o in ALL_OPERATIONS if _routed(o, writes)]
+    # The search is linear in the name: it runs only on a name the answer can repeat.
+    near = (
+        difflib.get_close_matches(name, routed, n=5, cutoff=0.6)
+        if shown_name(name) is not None
+        else []
+    )
+    where = f" on a read-only connection; {_WRITES_ELSEWHERE}" if op is not None else ""
+    return {
+        "error": f"no op {quoted_name(name)} reachable here{where}",
+        "code": UNKNOWN_OP,
+        "did_you_mean": near,
+        "ops": [_row(OPERATIONS_BY_NAME[n]) for n in near[:3]],
+        "hint": 'loom_op {"op": "help", "query": "<words>"} lists ops',
+    }
+
+
+def context_write_refusal(
+    req_id: Any, op: Operation | None, toolset: str | None, auth: Any
+) -> dict[str, Any] | None:
+    """The answer to a direct `tools/call` of ``op`` on a connection whose toolset has a
+    `context` part and routes reads only, when ``op`` is not a read (every write, and
+    `assistant.ask`, which is not idempotent): the refusal `loom_op` answers there,
+    ledgered as its refusal is. None otherwise: for a call that names no op or a hidden
+    one, which `_call_tool` answers; on `readonly` alone, which keeps its rule that every
+    op not hidden is callable by tool name; and on a union with a part that writes, which
+    serves by role. ``auth`` is the verified token (None in open mode)."""
+    if op is None or op.read_only or is_hidden(op.name):
+        return None
+    parts = _resolved_parts(toolset)
+    if CONTEXT_TOOLSET not in parts or not _reads_only(parts):
+        return None
+    emit_token_refusal(op.name, auth, error_code=UNKNOWN_OP)
+    return _result(req_id, unreachable_body(op.mcp_tool_name, op, writes=False), error=True)
 
 
 def _envelope_refusal(keys: list[str], reads: str, hint: str) -> dict[str, Any]:
@@ -886,13 +970,18 @@ def route(
     `tools/call` for a real op; or `(req, response)` for help, and for the refusal of a
     hidden, unknown or unrouted op, a key the call's kind does not read
     (`_envelope_refusal`), a help query that cannot be listed or a non-object `arguments`.
-    `auth` is the verified token (None in open mode) a refusal is ledgered as.
-    ``toolset`` and ``schema_profile`` are the URL's selectors."""
+    A direct call of a tool whose op `loom_op` would not route on a `context` connection
+    gets the same refusal (`context_write_refusal`), so both come before the call's
+    namespace screen. `auth` is the verified token (None in open mode) a refusal is
+    ledgered as. ``toolset`` and ``schema_profile`` are the URL's selectors."""
     if not isinstance(req, dict) or req.get("method") != "tools/call":
         return req, None
     params = req.get("params")
-    if not isinstance(params, dict) or params.get("name") != LOOM_OP_TOOL_NAME:
+    if not isinstance(params, dict):
         return req, None
+    if params.get("name") != LOOM_OP_TOOL_NAME:
+        op = TOOLS_BY_NAME.get(str(params.get("name") or ""))
+        return req, context_write_refusal(req.get("id"), op, toolset, auth)
     args = params.get("arguments") or {}
     if not isinstance(args, dict):
         return req, None  # `_call_tool` answers INVALID_PARAMS
@@ -923,21 +1012,7 @@ def route(
     if op is None or not _routed(op, writes):
         if op is not None:  # a write on a read-only connection
             emit_token_refusal(op.name, auth, error_code=UNKNOWN_OP)
-        routed = [o.name for o in ALL_OPERATIONS if _routed(o, writes)]
-        # The search is linear in the name: it runs only on a name the answer can repeat.
-        searched = shown_name(name) is not None
-        near = difflib.get_close_matches(name, routed, n=5, cutoff=0.6) if searched else []
-        body = {
-            "error": f"no op {quoted_name(name)} reachable here"
-            + (" on a read-only connection" if op is not None else ""),
-            "code": UNKNOWN_OP,
-            "did_you_mean": near,
-            # The near ops' args ride the refusal, so the retry needs no help
-            # call.
-            "ops": [_row(OPERATIONS_BY_NAME[n]) for n in near[:3]],
-            "hint": 'loom_op {"op": "help", "query": "<words>"} lists ops',
-        }
-        return req, _result(req.get("id"), body, error=True)
+        return req, _result(req.get("id"), unreachable_body(name, op, writes), error=True)
     raw = args.get("arguments") or {}  # an empty value is no arguments, as for a listed tool
     stray = _stray(args, _OP_KEYS)
     if stray or not isinstance(raw, dict):

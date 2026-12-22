@@ -15,6 +15,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from server.operations.reply_shape import ReplyResume
+
 
 class DelegationConsentLinkInput(BaseModel):
     """Ask for a link a person opens to approve this bot reading as them. Called by the bot
@@ -80,7 +82,7 @@ class DelegationGrantOutput(BaseModel):
     )
 
 
-class DelegationListInput(BaseModel):
+class DelegationListInput(ReplyResume):
     """List the live consents that let bots read as people, each cut to the caller's view
     of the org: the caller's own, or as an org admin every person's."""
 
@@ -100,10 +102,10 @@ class DelegationListInput(BaseModel):
     limit: int = Field(
         default=50, ge=1, le=200, description="Consents per page; 50 by default, at most 200."
     )
-    # The urlsafe base64 of the last row's key: a bot's name, a person's subject, an id.
-    cursor: str = Field(
-        default="", max_length=4096, description="The `next_cursor` of the previous page."
-    )
+    # The urlsafe base64 of the last row's key: a bot's name, a person's subject, an id. No
+    # length bound of its own: no rule bounds a subject, and the request body's cap bounds
+    # the cursor as it does every field.
+    cursor: str = Field(default="", description="The `next_cursor` of the previous page.")
 
 
 class DelegationRow(BaseModel):

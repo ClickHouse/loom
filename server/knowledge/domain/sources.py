@@ -25,9 +25,10 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any, Literal, NamedTuple
 
+from server.core import github_values
 from server.core.errors import BadConfigError, ValidationError
 from server.core.principals import READS_AS_LABEL, READS_AS_LABEL_RULE, READS_AS_MAX_LABELS
-from server.knowledge.domain import failures, recording_scope
+from server.knowledge.domain import failures, recording_scope, source_probe_state
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.refusal_text import shown, unknown_keys
 from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
@@ -36,7 +37,7 @@ from server.tracker.domain.sources import SOURCE_NAME_RE
 
 # The kinds a source may be. Each has a config parser here and a probe in
 # `server.knowledge.app.source_probes`.
-KINDS = ("gdrive", "linear", "notion", "recording", "slack")
+KINDS = ("gdrive", "github", "linear", "notion", "recording", "slack")
 
 # The shared-folder store's type of a folder: a folder, never a file the sync reads.
 _FOLDER_MIME = "application/vnd.google-apps.folder"
@@ -146,11 +147,20 @@ GDRIVE_ROLLING_MIGRATION = 328
 # a claim lists the word only once every live process runs it, since an older build
 # refuses the commit, and the turn's ending is lost until its claim lapses.
 UPSTREAM_DISABLED_MIGRATION = 343
+# The migration whose build first knows the `github` kind: its `repository` items, its
+# App credential and its `private_repositories_attested` option. A `github` source is
+# added or changed only once every live process runs it, since an older build would list
+# the row with a kind it does not know and drop its items on an update.
+GITHUB_SOURCE_MIGRATION = 345
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
 MAX_CONFIRM_CHANNELS = 100  # not a setting: the update op's wire contract
 _GLOB_RE = re.compile(rf"[a-z0-9_*?-]{{1,{MAX_GLOB_CHARS}}}")
+# A GitHub repository item's ignore lists: labels and logins, each matched without case.
+MAX_IGNORE_ENTRIES = 50  # not a setting: the add and update ops' wire contract
+MAX_IGNORE_CHARS = 256  # not a setting: the add and update ops' wire contract
+IGNORE_LISTS = ("ignore_labels", "ignore_issue_authors", "ignore_comment_authors")
 
 # A source's items, at most.
 MAX_ITEMS = 300  # not a setting: the add and update ops' wire contract
@@ -170,6 +180,7 @@ ITEM_FIELDS: dict[str, dict[str, frozenset[str]]] = {
         "shared_drive": frozenset({"id"}),
         "filter": frozenset({"name_contains", "kinds", "modified_after", "in"}),
     },
+    "github": {"repository": frozenset({"id", "owner", "name", *IGNORE_LISTS})},
     "notion": {"page": frozenset({"id"}), "database": frozenset({"id"})},
     "linear": {"project": frozenset({"id", "slug_id"})},
     # `read_from` is accepted as list answers it and dropped: the server stamps it.
@@ -263,6 +274,9 @@ DOCUMENT_MAPS = frozenset(
         "rolling_expired",
     }
 )
+# The sync state's end of a source's first full listing that completed, set once: a source
+# without it is still backfilling (mode advice demotes none such).
+FIRST_FULL_KEY = "first_full_at"
 
 
 # `KnowledgeSource.access`: who a source's documents are shown to.
@@ -499,6 +513,8 @@ def parse_config(kind: str, config: dict[str, Any]) -> dict[str, Any]:
             "a slack source takes channel items or links, not config; backfill_days is its "
             "own field"
         )
+    if kind == "github":
+        raise BadConfigError("a github source takes repository items, not config")
     raise BadConfigError(f"no config rule for kind {shown(kind)}")
 
 
@@ -670,6 +686,8 @@ def _item(kind: str, raw: Any, where: str, *, private: bool = False) -> dict[str
         return _channel_item(raw, where, private=private)
     if item_type == "follow":
         return _follow_item(raw, where)
+    if item_type == "repository":
+        return _repository_item(raw, where)
     item_id = raw.get("id")
     if item_type in ("page", "database"):
         normal = _page_store_id(item_id) if isinstance(item_id, str) else ""
@@ -745,6 +763,42 @@ def _follow_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
             )
         item[key] = list(dict.fromkeys(g.strip().lower() for g in globs))
     return item
+
+
+def _repository_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
+    """A GitHub repository by its owner and name, its `id` the two lower-cased as
+    `<owner>/<name>`; an item that names neither takes them from its `id`. A sent `id`
+    must name the same repository. Each ignore list is stripped, each entry once whatever
+    its case, and stored lower-cased: GitHub compares labels and logins without case."""
+    owner, name, sent = raw.get("owner"), raw.get("name"), raw.get("id")
+    if owner is None and name is None and isinstance(sent, str) and sent.count("/") == 1:
+        owner, name = sent.split("/")
+    full = f"{owner}/{name}" if isinstance(owner, str) and isinstance(name, str) else ""
+    try:
+        github_values.repository(full)
+    except github_values.FeedInputError:
+        raise BadConfigError(f"{where}: owner and name of a GitHub repository") from None
+    key = full.lower()
+    if sent is not None and (not isinstance(sent, str) or sent.lower() != key):
+        raise BadConfigError(f"{where}.id: {shown(sent)} is not {owner}/{name}")
+    item: dict[str, Any] = {"type": "repository", "id": key, "owner": owner, "name": name}
+    for listed in IGNORE_LISTS:
+        if listed in raw:
+            item[listed] = _ignore_list(raw[listed], f"{where}.{listed}")
+    return item
+
+
+def _ignore_list(raw: Any, where: str) -> list[str]:
+    """An ignore list as stored: stripped, lower-cased, each entry once, in the order
+    given."""
+    if not isinstance(raw, list) or len(raw) > MAX_IGNORE_ENTRIES:
+        raise BadConfigError(f"{where}: a list of at most {MAX_IGNORE_ENTRIES} entries")
+    if not all(isinstance(e, str) for e in raw):
+        raise BadConfigError(f"{where}: each entry a string of 1 to {MAX_IGNORE_CHARS} characters")
+    entries = [e.strip().lower() for e in raw]
+    if not all(0 < len(e) <= MAX_IGNORE_CHARS for e in entries):
+        raise BadConfigError(f"{where}: each entry 1 to {MAX_IGNORE_CHARS} characters")
+    return list(dict.fromkeys(entries))
 
 
 def channel_items(items: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -1217,11 +1271,10 @@ class RemovalMark(NamedTuple):
     done: bool  # the link repair left the source holding no item
 
 
-def removal_mark(detail: str, source_id: str) -> RemovalMark | None:
-    """The mark in the stored sync state `detail` that `knowledge.source.remove` retired
-    the source `source_id` (`REMOVAL_MARK`); None when it names no removal, another
-    source's, or a time it cannot read."""
-    mark = json_object(detail).get(REMOVAL_MARK)
+def removal_mark(mark: object, source_id: str) -> RemovalMark | None:
+    """The mark `mark`, a sync state's `REMOVAL_MARK` member, that `knowledge.source.remove`
+    retired the source `source_id`; None when it names no removal, another source's, or
+    a time it cannot read."""
     if not isinstance(mark, dict) or mark.get("source_id") != source_id:
         return None
     try:
@@ -1326,7 +1379,7 @@ def stored_reads_as(options: Mapping[str, Any]) -> dict[str, tuple[str, ...]] | 
 
 # Which bound cut a source's last turn short; '' means the turn ran to its end. A closed
 # set: nothing else is written or answered.
-CUT_DOCUMENTS = "documents"  # the pass's document bound was spent
+CUT_DOCUMENTS = "documents"  # the turn's document bound (the pass's if mirrored) was spent
 CUT_TIME = "time"  # the pass's time budget was spent
 CUT_RATE_LIMITED = "rate_limited"  # the source limited the requests
 # The source's own reader stopped before the end of its listing: a listing the store
@@ -1340,6 +1393,13 @@ CUT_REASONS = (CUT_DOCUMENTS, CUT_TIME, CUT_RATE_LIMITED, CUT_READER_BOUND, CUT_
 # A turn's status when the upstream budget store did not answer: nothing more was sent,
 # no item is charged a pass for it, and the next pass tries again.
 BUDGET_UNAVAILABLE = "upstream_budget_unavailable"
+# A turn's status while the deployment's sealing root is not available (its key manager has
+# not answered): the stored credential may be under it, so nothing was read or sent, and the
+# next pass tries again.
+CREDENTIAL_UNAVAILABLE = "credential_unavailable"
+SEALING_UNAVAILABLE = (
+    "the sealing root is not available; the source resumes when the key manager answers"
+)
 # The statuses of a last turn that did not fail, in both modes: `provider_removed` ends
 # only a meet recording source's turn, which the sync does not count as failed, and
 # `upstream_budget_unavailable` a turn that sent nothing while the budget store did not
@@ -1371,10 +1431,8 @@ CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely 
 # `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
 # `retry_classes`, `retry_for`, `request_idle_at`, `push_delivered_at`, `cut_at`,
 # `LAST_OK_AT`, and a page store's `child_pages`) is the worker's own bookkeeping, a
-# removed source's `removal` the governance pass's (`REMOVAL_MARK`), the `probe` record
-# of a passing check that released a source from `UPSTREAM_DISABLED` the check's, and an
-# assigned source's `rate_budget` its admin's declared rate, which inspect answers to an
-# admin.
+# removed source's `removal` the governance pass's (`REMOVAL_MARK`), and an assigned
+# source's `rate_budget` its admin's declared rate, which inspect answers to an admin.
 # `checks_held` and `checks_held_total` are derived from the stored record of held files
 # (`sync_of`).
 SYNC_FIELDS: dict[str, type] = {
@@ -1443,8 +1501,11 @@ SYNC_FIELDS: dict[str, type] = {
     "window_advanced_at": str,
     "page_token_expired": int,
     "users_not_found": int,
-    # With `UPSTREAM_DISABLED`: {reason, action, at}.
+    # With `UPSTREAM_DISABLED`: {reason, action, at}; and the last probe's record: a
+    # passing check that released the source from `UPSTREAM_DISABLED`, or a scheduled
+    # probe while it failed (`source_probe_state`).
     "disabled": dict,
+    "probe": dict,
 }
 
 
@@ -1481,10 +1542,12 @@ def sync_of(detail: str) -> dict[str, Any]:
     """The parts of a stored sync state a reader sees, each of its type; {} before
     any request or pass. The cut reason is the last turn's alone: a turn that stamps
     `last_synced_at` and leaves `cut_at` (a build without the field wrote it) shows none,
-    and neither does a stored word outside `CUT_REASONS`. The files a required
-    regression suite holds are listed by address, at most `CHECKS_HELD_SHOWN`, each
-    with the hash results are recorded under; `checks_held_total` counts every one, the
-    ones past the record's bound included."""
+    and neither does a stored word outside `CUT_REASONS`. The probe is shown as
+    `source_probe_state.record_of` reads it, its failures as they stand
+    (`source_probe_state.standing`): none for a record it cannot read, and an unknown
+    reason as ''. The files a required regression suite holds are listed by address, at
+    most `CHECKS_HELD_SHOWN`, each with the hash results are recorded under;
+    `checks_held_total` counts every one, the ones past the record's bound included."""
     return sync_of_state(json_object(detail))
 
 
@@ -1503,6 +1566,8 @@ def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
     if not of_last_turn or shown.get("cut_reason") not in CUT_REASONS:
         shown.pop("cut_reason", None)
     shown.update(checks_held_shown(state))
+    if repositories := repositories_shown(state):
+        shown["repositories"] = repositories
     # Governed state Loom could not read blocks the source whatever its last turn did:
     # governance can block a source whose sync is off.
     blocked = state.get("blocked")
@@ -1511,6 +1576,13 @@ def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
     shown.pop("disabled", None)
     if shown.get("status") == UPSTREAM_DISABLED and (off := disabled_record(state)) is not None:
         shown["disabled"] = off
+    # A malformed probe record reads as none (`source_probe_state.record_of`), and a turn
+    # that ended ok since it ends its failures in a row, as the next probe counts them.
+    probed = source_probe_state.standing(
+        source_probe_state.record_of(shown.pop("probe", None)), state.get(LAST_OK_AT)
+    )
+    if probed is not None:
+        shown["probe"] = source_probe_state.as_detail(probed)
     return shown
 
 
@@ -1536,6 +1608,43 @@ def disabled_record(state: Mapping[str, Any]) -> dict[str, str] | None:
         "action": str(off.get("action") or "")[:200],
         "at": str(off.get("at") or ""),
     }
+
+
+# A github repository's status in its source's sync state: read, not readable (a refusal,
+# a private repository with no attestation), or paused by a rate limit.
+REPOSITORY_STATUSES = ("ok", "no_access", "rate_limited")
+
+
+def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """A github source's repositories as its sync block serves them, by name: each one's
+    status and why, when a rate limit lets its reads go on, when its last listing that
+    reached its end started, the stamp its next listing starts from and its stored
+    copies. Ids, times and counts only; [] for any other source."""
+    found = state.get("github_repositories")
+    if not isinstance(found, Mapping):
+        return []
+
+    def text(entry: Mapping[str, Any], key: str) -> str:
+        value = entry.get(key)
+        return value if isinstance(value, str) else ""
+
+    out = []
+    for name, entry in sorted(found.items()):
+        if not isinstance(entry, Mapping):
+            continue
+        status, documents = text(entry, "status"), entry.get("documents")
+        out.append(
+            {
+                "repository": name,
+                "status": status if status in REPOSITORY_STATUSES else "",
+                "reason": text(entry, "status_reason"),
+                "reset_at": text(entry, "reset_at"),
+                "last_synced_at": text(entry, "listed_at"),
+                "stamp": text(entry, "stamp"),
+                "documents": documents if type(documents) is int else 0,
+            }
+        )
+    return out
 
 
 def checks_held_shown(state: dict[str, Any]) -> dict[str, Any]:
@@ -1657,7 +1766,12 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
     """The sync state the namespace's readers are shown for `src` (`sync_of`), with when a
     revoked token's copies are deleted for good (`revoked_purge_at`), derived from the
     setting as it is now and never stored."""
-    shown = sync_of(detail)
+    return sync_shown_state(src, json_object(detail))
+
+
+def sync_shown_state(src: KnowledgeSource, state: dict[str, Any]) -> dict[str, Any]:
+    """`sync_shown` of a stored sync state already decoded."""
+    shown = sync_of_state(state)
     if not served(src):
         return {k: v for k, v in shown.items() if k in _MIRRORED_SYNC_SHOWN}
     days = settings.knowledge_source_revoked_purge_days
@@ -1688,11 +1802,14 @@ __all__ = [
     "DISCOVER_ORG_WIDE",
     "DOCUMENTS_BEFORE_GATE",
     "DOCUMENT_MAPS",
+    "FIRST_FULL_KEY",
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_FORMATS",
     "GDRIVE_FORMATS_MIGRATION",
     "GDRIVE_ROLLING_MIGRATION",
     "GDRIVE_MIME_TYPES",
+    "GITHUB_SOURCE_MIGRATION",
+    "IGNORE_LISTS",
     "ITEM_FIELDS",
     "KINDS",
     "KIND_OPTIONS_MIGRATION",
@@ -1705,6 +1822,8 @@ __all__ = [
     "MAX_DOCUMENTS_MIGRATION",
     "MAX_FOLDERS",
     "MAX_BACKFILL_DAYS",
+    "MAX_IGNORE_CHARS",
+    "MAX_IGNORE_ENTRIES",
     "MAX_ITEMS",
     "MAX_PAGE_STORE_IDS",
     "MAX_PROJECTS",
@@ -1727,6 +1846,7 @@ __all__ = [
     "REASON_MIRRORED_SOURCES_OFF",
     "REASON_WORKER_COPIES_OFF",
     "REASON_WORKER_PAUSED",
+    "REPOSITORY_STATUSES",
     "REVOKED_CLOCK_KEYS",
     "REVOKED_PURGE_MIGRATION",
     "SAMPLE_ITEMS",
@@ -1785,6 +1905,7 @@ __all__ = [
     "private_access",
     "private_slack",
     "prompt_not_before",
+    "repositories_shown",
     "revoked_clock_cleared",
     "revoked_purge_at",
     "same_address_copies",
@@ -1803,6 +1924,7 @@ __all__ = [
     "sync_of",
     "sync_of_state",
     "sync_shown",
+    "sync_shown_state",
     "takes_later_matches",
     "turn_mapped",
     "unique_items",

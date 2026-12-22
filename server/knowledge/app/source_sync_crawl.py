@@ -190,7 +190,7 @@ async def turn(
             sync.start_waits(result, detail)
         source = dataclasses.replace(source, mirror=mirror)
         result.mirror = mirror
-        await sync.rolling_turn(source, detail, run, result)
+        await sync.rolling_turn(source, detail, result)
         async with private_sync.mirror_costs(
             source.org, mirror, sync.WORKER, source_id=source.source_id
         ):
@@ -257,8 +257,10 @@ async def _publish(
         copies = await store.every_copy(source.org, *home(source))
     stored = sync.index_with_room(result, copies)
     people = {person.id: person for person in expansion.people}
+    # Newest first, as every kind's turn writes: a turn cut at its bound leaves the oldest.
     listed = {
-        mirror_uri(sync.source_uri_of(file.metadata), source.source_id): file for file in files
+        mirror_uri(sync.source_uri_of(file.metadata), source.source_id): file
+        for file in sync.newest_first(files, key=lambda f: f.metadata)
     }
     # Narrow every old ACL before fresh content or a complete-listing proof can land,
     # against the list the storage authority holds, a commit not yet published included.

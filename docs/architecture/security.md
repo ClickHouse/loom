@@ -89,10 +89,17 @@ on the org's host, or `oauth_login_provider: oidc`, it starts a round trip of it
 `delegation`, that names the link's org; otherwise its password form signs in to that org
 alone. Either way the sign-in passes the checks every sign-in does (the org host's org, the
 SCIM refusal, an account whose login handle no token carries), keeps no identity provider
-token and mints no Loom token. The page then refuses a person revoked outright or by a
-cutoff after the sign-in, and refuses while the revocation list is not loaded. Its Approve
-records nothing through an org connection that no longer serves at the version the sign-in
-started at, as a connect approval mints nothing then.
+token and mints no Loom token. Each of its routes, and the identity provider's callback,
+checks that this cell holds the link's org and that the org is active before it reads an
+account or records anything (`tenancy.ensure_held` with no principal, so nothing is
+placed), as the op gate checks it for `delegation.grant`. A link names the org of a bot
+this cell holds, but the token endpoint signs links too (a `delegation_required` answer's
+link, a renewal link) with no cell check, so for a bot of a suspended org this is the
+check that refuses. A link of an org that is suspended, has no registry row or is held
+elsewhere signs no one in and records nothing. The page then refuses a person revoked
+outright or by a cutoff after the sign-in, and refuses while the revocation list is not
+loaded. Its Approve records nothing through an org connection that no longer serves at the
+version the sign-in started at, as a connect approval mints nothing then.
 
 **Mirrored reader identity.** `server/auth/reader_identity.py` selects the person a
 credential may read document permission lists as. A primary sign-in token with `sid`
@@ -1373,7 +1380,8 @@ exist:
 - `memory.provenance` serves the namespace, id and key a copy was made from only to a
   caller who reads that namespace at viewer, and `memory.proposals` (a stated memory's
   source) and `knowledge.citations.check` answer a reference into a namespace the caller
-  does not read as one that does not exist. The three ask one check
+  does not read as one that does not exist, and so does `knowledge.get` for an item of
+  `items` in another namespace than the call's. The four ask one check
   (`restricted_access.reads_named_namespace`), and a restricted namespace that passes
   writes its own `namespace.restricted_access` row. A row's `source_trace` is its
   writer's own text and is served as written, so the dashboard's **Propose to
@@ -1738,8 +1746,10 @@ and the handler of `namespace.register` for an update of a namespace that is reg
 and the handler of `code.draft_doc` asks for the namespace it writes to: the one the call
 names, else the repository's trunk. A call to such an op whose handler admits the caller
 on no single namespace is judged by no namespace's rules
-([history policies](../features/tasks-and-decisions.md#history-policies) lists them). In
-`enforce`:
+([history policies](../features/tasks-and-decisions.md#history-policies) lists them). The
+handler of `knowledge.get` with `items` asks for each other namespace an item is read in,
+once it has admitted the caller there as a viewer and before it reads any item
+(`policy_gate.gate_namespace`). In `enforce`:
 
 - a denial is 403 `POLICY_FORBIDDEN`;
 - an evaluation error denies a write-shaped op (`writer` or above) and allows a read.
@@ -2219,6 +2229,9 @@ device approval and refresh grants. `verified_email` is optional session metadat
 Keeper record and `loom.oauth_state` (`String DEFAULT ''`). A build without the field can
 read the record and drop it on rewrite; the receiving build treats omission as empty and
 checks the actual subject and accounts, never a guessed email or a verification exemption.
+With single sign-on off, a refresh of a grant that came through no org connection and
+carries a verified email is refused, as one that holds an identity provider token is: the
+session signed in through single sign-on, and nothing vouches for it.
 The held compare-and-set value remains the exact raw value read. A local provisioning
 outage uses the existing refresh put-back path, preserving the same token, family and
 current sealed upstream credential. Account activity and roles are still rechecked, so
@@ -2680,6 +2693,159 @@ peer on its network reaches it: it runs as plain auth off, and the person's deci
 need a server listening on loopback (`loom serve`, `make server`). The dashboard offers
 the decisions only on a page this machine loaded from a single-user server it alone
 reaches (`window.__LOOM_SINGLE_USER`).
+
+### A path the one user names
+
+`code.repo.add` and `code.repo.remote_branches` take a path on the server's disk from
+one caller: the one user, on a call over the HTTP op transport from a loopback peer,
+and only under a directory `LOOM_CODE_LOCAL_ROOTS` lists
+([adding a checkout](../features/code-index/repositories.md#a-checkout-on-a-single-user-server)).
+The reasons, and what bounds the read:
+
+- **Why only the one user.** A path names a file tree of the machine the server runs
+  on. On a server with members, a member who could name one would have the server read
+  another tenant's checkout, or its own disk, into an index that member reads. The one
+  user already reads that disk. Every other caller (a call with a token, a server with
+  sign-in on, one bound, published or proxied beyond this machine, a peer that is not
+  loopback, a transport with no HTTP peer) gets the one refusal every server gives a
+  path, that a repository must use HTTPS or SSH, before the server resolves, stats or
+  opens anything: the answer does not say whether a path exists, or that this server
+  takes paths (`repo_admin._named_remote`).
+- **Why only under a listed directory.** Any process on the machine that calls the HTTP
+  port decides as the user (above), and the port forwards and containers listed there
+  make a caller from elsewhere a loopback peer. The list is the operator's bound on what
+  such a caller can have indexed: it is empty by default, set in the server's
+  environment, read at start and resolved once. A path is admitted as written, with no
+  link in it followed (`local_paths.admit`): it must be under a listed directory as
+  text, and each of its parts below that directory is opened inside the one before it
+  and refused where it is a link. So the walk looks at nothing outside the listed
+  directories, whatever the parts of the path are or become while it runs. Of two
+  listed directories where one is under the other the server keeps the outer one, so
+  a path is walked from a directory that stands under no other listed one. What the
+  answer tells of the disk:
+  - A path that is not under a listed directory as written gets one sentence whether
+    it is there or not, with nothing read from the disk. The sentence shows the list as
+    the server resolved it, which is the spelling to write a path under.
+  - A path with a `.` or `..` segment is refused as written, with nothing read: a `..`
+    is applied on the disk after the links before it, so the text would no longer say
+    where the path is.
+  - A link under a listed directory gets one sentence wherever it leads: to a path
+    under the list or outside it, to nothing, or back to itself. That holds for a link
+    in the path, and for a link at a place every job hides under the listed directory
+    or above such a place (below): a job hides that place where the link leads, so
+    while the link stands no path under that listed directory is taken, and the
+    sentence names the place. A caller who can write under a listed directory learns
+    nothing about a path outside the list from the answer. To answer, the server
+    resolves the listed directory, its own home and Loom's own directories (the
+    mirrors, the checkouts, the env file), which the operator configures: that bound
+    holds while none of those is written through a link that leads into a listed
+    directory.
+  - A path under a listed directory that passes through no link gets its reason: it
+    is not there, is no directory, holds no repository, is one the server has no
+    permission to look at, or is in a place every job hides. The user, and any caller
+    that decides as the user, learns that much of what a listed directory holds. The
+    look at the repository goes through the directory the walk opened, so the answer
+    describes that directory even where the path is swapped for a link meanwhile.
+- **What confines the read is the mount.** The check runs before the job, and the path
+  can change between the two. A job that reads a path under a listed directory mounts
+  that directory read-only, never the path (`gitrepo.remote_access`), with no network
+  and at most one writable directory: the clone's target, or the mirror for a fetch. A
+  link put at the path afterwards that leads out of the listed directory reaches,
+  inside the job, only what every repository job mounts: the host's system paths, the
+  server's Python and the toolchains on the job's `PATH`. It reaches no other
+  directory of the disk. The list is resolved once, at start, so a directory above a
+  listed one that is replaced by a link afterwards moves what the job mounts. So a
+  listed directory, and each directory above it, must be writable only by the account
+  the server runs as. This holds for every entry whose remote is a path that a job
+  reads under a listed directory it mounts, an operator's included. No job mounts a
+  listed directory that is the server's home or above it, a system path, inside
+  Loom's data, not there, or one the server cannot resolve or look at. A job that
+  mounts a listed directory hides some places under it: the directory's `var`, the
+  `var` of the server's working directory and install root, Loom's mirrors and
+  checkouts. It hides each where the place leads, so no job mounts a listed directory
+  under which such a place is a link or passes through one. A path under such a
+  directory or in such a place is refused at the add, an entry added by path there is
+  not read (`local_paths.path_entry_skip`), and an operator's entry there is read with
+  its own path mounted, as an entry under no listed directory is, since the operator
+  wrote that path. The path of an entry added by path is never a job's mount: each of
+  its jobs asks again when it starts, and does not start where no listed directory is
+  mounted over the path by then, whatever the rule answered before
+  (`gitrepo.remote_access`). So a link put under the listed directory between the two
+  stops the read; it does not move it. Without the sandbox there is no mount, so a
+  path is refused whatever `LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` says.
+- **The repository's own config.** The checkout has a git config of its own, which can
+  name programs and remotes. Loom starts no git process on that repository outside a
+  job: each read (`ls-remote`, the clone, a fetch) runs git's `upload-pack` on it inside
+  the job. A program started there has no network, the listed directory read-only, and
+  the job's writable directory: none for `ls-remote`, the clone's target, or the
+  mirror for a fetch. The sandbox protects nothing past that directory. The server's
+  git reads a mirror outside any job, as a plain process, so a program that ran once
+  inside a clone or a fetch could leave configuration or a hook in the mirror that
+  runs outside it. That holds for every mirror, a network remote's included. What
+  keeps a checkout's config from running a program inside the job is git: the host's
+  git must be a release whose `upload-pack` fetches no object the repository lacks
+  from a promisor remote. Each such job also carries `GIT_NO_LAZY_FETCH=1`, which asks
+  the same of a git that knows the variable. Loom checks the host's git for neither.
+  So list only directories whose checkouts the account that runs the server would run
+  git in itself, and keep the host's git at such a release. The sandbox
+  suite builds a checkout whose config sets `core.fsmonitor`, `core.hooksPath`,
+  `core.sshCommand`, `uploadpack.packObjectsHook` and a promisor remote with an
+  `ext::` URL, removes an object, and fails when a read of it leaves a file of that
+  program in the listed directory, the clone's target or the mirror, or when the
+  mirror takes one of those keys or a hook
+  (`tests/unit/test_repo_job_sandbox_hostile.py`). It shows that for the git of the
+  host it runs on.
+- **What reading the checkout stores.** The index holds what the branch has committed,
+  as for a remote. `admit` opens each directory of the path below the listed one, then
+  reads, in the directory it reached, the type of `.git`, `HEAD` and `objects`, and,
+  where `.git` is a regular file, its first 4,096 bytes, opened without following a
+  link. A `.git` that is a link is not followed. A clone or fetch that fails stores, in
+  the `fetch` tier's health record and the pass's errors, the step, the entry's name and
+  git's exit code (`gitrepo.failed_read`). git's words, which name the path and can
+  quote a line of a file under it, go to the server log alone.
+- **Where the path is stored and shown.** The entry's remote is the path as written,
+  with a repeated or trailing `/` dropped (`loom.code_repos.git_remote`). The answer of
+  the add, and of a branch added to the entry, returns it to the one user. Where the URL
+  of a network remote is shown to the namespace's viewers ([above](#the-gate)), in what
+  `code.repos` and `code.index_status` return (the `repo_remote` state, the detail of
+  the `cloning` stage, the `fetch` tier's health record), the entry's name stands for
+  the path (`gitrepo.shown_remote`): once sign-in is on, those viewers are whoever an
+  admin admits, not the one who named the path. A stored path holds no character from
+  U+0000 to U+001F, no U+007F, none from U+0080 to U+009F and no lone surrogate (U+D800
+  to U+DFFF), which stands in a file name for a byte that is not UTF-8; any other
+  character, a Unicode format character included, is stored and shown as written. The
+  entry's name holds the first ten hex digits of the SHA-256 of the stored path,
+  computed with no key, so whoever reads the name can test a path they guess against it.
+  The audit row of the add holds the name and the namespace, not the path as typed. A
+  refusal names the path the caller sent and can name the listed directories, a place
+  every job hides under one, and for a linked worktree the path of its main repository,
+  read from the worktree's `.git` file. The user and any caller that decides as the user
+  read a refusal.
+- **When sign-in is turned on.** The entry and its index stay, and its namespace is
+  `approval` or stricter until an admin opens it: no member joins without an admin,
+  whatever the add asked for. Its path is no longer read: the ingest pass, a host's
+  mirror round, a history read's clone, the compiler tiers and `loom code init`,
+  `reconcile` and `backfill` skip or refuse it with a fixed sentence that holds no path
+  (`local_paths.path_entry_skip`), and `code.repo.add_branch` on it answers
+  `REMOTE_REFUSED` to an admin of the namespace, who is not the one who named the path.
+  That op asks who calls before it asks the entry's rule: for a caller that is not the
+  one user the settings alone answer, so nothing of the disk is read, the sandbox is not
+  asked, and the answer does not tell what a job mounts. The same holds once the server
+  is bound, published or proxied beyond this machine, once the directory leaves the
+  list, and on a host without the sandbox. A registry entry with a local remote and
+  another name, such as a branch added to an operator entry over a path, is not under
+  this rule: the operator configured its path. The name form is kept for entries added
+  by path. No network remote takes it: `code.repo.add` refuses a remote that reads as
+  one, such as `https://local/<10 hex>/<name>`. An operator entry over a path that is
+  named in that form takes no added branch, whose row would read as an entry added by
+  path: `code.repo.add_branch` answers `REMOTE_REFUSED` and says to rename it. An
+  entry's name is one path. The mirror, the branches listed as indexed, the trunk a
+  branch takes its readers from and the maintainers are per name, and the name holds ten
+  hex digits of the path's hash, so two paths can get one. An add by path, its branch
+  listing and a branch added to its entry answer `BAD_REPO`, in a sentence that holds no
+  path, where another entry of the org, an operator's included, holds the name over
+  another path or remote. The add claims the name with no branch from that check to its
+  row, so of two such adds at once, on whatever branches, one lands.
 
 ### What a new name may claim
 
@@ -3732,10 +3898,12 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   read's result is among their messages, and each namespace whose stored text a tool's
   result holds, noted inside the tool call where the text goes into its answer or to a
   model (`endpoint_posture.watch_quotes`): the tracker a code search's history records
-  were read from, the code namespace and the trackers a `memory.ask` record answer
-  quotes, the namespaces of a code read's lessons, and what the call's own model calls
-  carried. A result holding records of a kind the call noted no namespace for (a code
-  search's tracker records; a record answer's code items or tracker records, by its
+  were read from, the trackers a `search.query` tracker section read (those the caller
+  may read, up to a cap, whatever namespace it addresses), the code namespace and the
+  trackers a `memory.ask` record answer quotes, the namespaces of a code read's lessons,
+  and what the call's own model calls carried. A result holding records of a kind the
+  call noted no namespace for (a code search's or a search's tracker records, a later
+  search page's among them; a record answer's code items or tracker records, by its
   keys) counts as no single namespace, whatever else the call noted. An answer whose token
   reads mirrored sources (a namespace with them, asked under session protection) counts as
   carrying a mirror's text from its first turn: its tools serve those documents under the
@@ -4219,25 +4387,26 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   (`require_real_signing_secret`). `loom doctor` and `/v1/health` flag it elsewhere
   (`dev_jwt_secret`).
 - **Stored tokens.** Private-repository tokens, tracker-source passwords, document-source
-  credentials (`loom.knowledge_sources.credential_enc` and `secret_enc`) and provider
-  keys are encrypted at rest with a key derived from `LOOM_JWT_SECRET` and a
-  per-purpose salt (`seal` and `unseal` in `server/core/secrets_at_rest.py`), as are
-  the signing keys in `loom.signing_keys`. A rotation keeps them usable when the old
-  secret is set as `LOOM_JWT_SECRET_PREVIOUS` and `loom secrets reseal` is run; a changed
-  secret without that makes them undecryptable: re-enter each credential where an
-  operation takes one (a repository entry is removed and added again) and re-mint
-  tokens. A removed repository's
-  `loom.code_repos` row keeps no token: `code.repo.remove` writes it empty. A removed
-  tracker source's `loom.qa_sources` row keeps no password: `tracker.source.remove`
-  writes it empty. A mapping or an audience change (`tracker.source.set_mapping`,
-  `tracker.source.set_audience`) writes the sealed password its row held, sealed again
-  under the root secret when only `LOOM_JWT_SECRET_PREVIOUS` opens it. One that neither
-  secret opens stays in the row as it is, through an audience change too, and opens again
-  under the secret that sealed it. While it does not open, Loom builds no client for the
-  source: a process that holds none answers its namespaces as unavailable, and
-  `tracker.source.inspect` by name, `tracker.source.check` and
+  credentials (`loom.knowledge_sources.credential_enc` and `secret_enc`), provider keys,
+  the signing keys in `loom.signing_keys` and the audit key are sealed at rest under the
+  sealing root, with a Fernet key derived from the root and a per-purpose salt (`seal` and
+  `unseal` in `server/core/secrets_at_rest.py`), so one purpose's value never opens as
+  another's. The roots are in [the sealing root](#the-sealing-root) below. A value no root
+  opens is entered again where an operation takes one (a repository entry is removed and
+  added again). A removed repository's `loom.code_repos` row keeps no token:
+  `code.repo.remove` writes it empty. A removed tracker source's `loom.qa_sources` row
+  keeps no password: `tracker.source.remove` writes it empty. A mapping or an audience
+  change (`tracker.source.set_mapping`, `tracker.source.set_audience`) writes the sealed
+  password its row held, sealed again under the sealing root when another root opens
+  it. One that no root opens stays in the row as it is, through an audience change too,
+  and opens again under the root that sealed it. While it does not open, Loom builds no
+  client for the source: a process that holds none answers its namespaces as unavailable,
+  and `tracker.source.inspect` by name, `tracker.source.check` and
   `tracker.source.set_mapping` answer `CREDENTIAL_REFUSED` before the source is asked.
-  `tracker.source.rotate` enters the credential again.
+  `tracker.source.rotate` enters the credential again. A sign-in session's refresh
+  token from the identity provider is sealed the same way. When it does not open, the
+  session is refused at its next refresh and its owner signs in again, whether single
+  sign-on is on or off, and a sign-in in flight starts again.
 - **Ledger arguments.** `loom.agent_events` stores free-text arguments as
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`).
 - **Errors.** A 500 carries only the request id, never exception text.
@@ -4264,6 +4433,139 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   [transport property tests](../development/testing.md#sdk-transport-properties). The headers
   of `TransportOptions.headers` live in a private field beside the key, and `redactHeaders`
   is called only for a line that is written.
+
+### The sealing root
+
+A stored value is sealed under the sealing root, `LOOM_SEALING_SECRET` or the root an
+external key manager unwraps from `LOOM_SEALING_KMS_KEY`, and opens under it or under the
+root it replaced, `LOOM_SEALING_SECRET_PREVIOUS`, while a reseal moves values off that
+one. The signing root, `LOOM_JWT_SECRET`, opens no stored value, so a leaked signing root
+opens none, and replacing it leaves every stored value opening. With no sealing root
+nothing sealed is stored, and a server with auth on does not start. With auth off a write
+that would seal a value answers 422 `NO_ROOT_SECRET`: a credential, the model settings, a
+document whose screening holds a span. The insights analyst's secrets are not drawn, so
+insights queries are unavailable. A handle a caller holds and hands back (a sign-in
+cookie, a page cursor, a signup link) is no stored value: it is sealed under the signing
+root alone (`seal_handle`, `open_sealed`), so it never waits for the key manager and opens
+on every replica while they roll a sealing root, and with no signing root none is sealed or
+opened. With auth off a token grants nothing a tokenless call lacks, so the two roots may
+be equal: Loom Lite passes its directory's signing root as the sealing root when none is
+set, and `make bootstrap` and `loom up` set an auth-off `.env`'s signing root as its
+sealing root when the `.env` predates one.
+
+- **Key manager.** `LOOM_SEALING_KMS_COMMAND` is a JSON array, the argv of a command that
+  reads the wrapped `LOOM_SEALING_KMS_KEY` on stdin and writes the root (at least 32
+  bytes) on stdout. Each process runs it once at boot, a `loom` command before it opens
+  the saved model configuration, with a 30 s timeout, and after a failure again on a
+  backoff of 30 s up to 10 minutes, one run at a time; its output is never logged, and it
+  runs without the process's `LOOM_*` variables and model provider keys. While it has not
+  answered, every seal or unseal that needs the root answers 503 `BACKEND_UNAVAILABLE`
+  (`reason: "sealing_unavailable"`), a document source's turn ends
+  `credential_unavailable`, and `/v1/health` raises `sealing_root` (error). Tokens and
+  every other read keep serving. A process that starts meanwhile serves: a saved model
+  configuration sealed under the root holds model work (503, retried) until it opens; the
+  signing keyring, the tracker sources and the repositories load the values under it
+  unopened. A write that would carry such a value forward (a tracker source's audience
+  or mapping, a repository's new branch) and a read or probe of such a tracker source
+  answer 503, which the source's breaker does not count. No clone, fetch or forge read of
+  such a repository runs: the PR history pass skips it with a note, and a `loom code`
+  command that would clone, fetch or read its forge exits 2. An RS256 signing
+  key whose private half waits for the root verifies from its public half; a token of an
+  HS256 key answers 503 `AUTH_UNAVAILABLE` with `Retry-After: 30`. Each is read again
+  once the key manager answers. An SSO sign-in that keeps the identity provider's refresh
+  token answers 503 before it exchanges the provider's code, and so do a session's and a
+  connected account's refresh before the provider rotates theirs; a sign-in that meets
+  the outage after the exchange revokes the token at the provider. A value is never
+  sealed under the signing root instead.
+- **Readiness.** The `sealing_root` check is a startup gate. It refuses both
+  `LOOM_SEALING_SECRET` and `LOOM_SEALING_KMS_KEY` set, a key without its command, a
+  `LOOM_SEALING_SECRET` shorter than 32 bytes, and, with auth on, no sealing root or a
+  sealing root, current or previous, equal to `LOOM_JWT_SECRET`.
+  `LOOM_SEALING_SECRET_PREVIOUS` beside the current root opens and never seals, which is
+  how a new root reaches every replica before any replica seals under it
+  ([deployment](../operations/deployment.md#identity-and-authentication)). A root the key
+  manager unwraps after the gate passed and that equals the signing root is refused too,
+  and `/v1/health` raises `sealing_root` (error) naming the clash.
+- **Reseal.** `loom secrets reseal` seals again under the sealing root every stored value
+  `LOOM_SEALING_SECRET_PREVIOUS` opens, keeping each value's creation time. A row its scan
+  reads under the sealing root takes no lease and is not read again, so a reseal with
+  nothing to move, such as the chart's hook on an upgrade that changes no root, reads each
+  registry once. `--check` exits 1 while a value, or a sign-in in flight, opens only under
+  the previous root, or a value opens under neither root, which a mistyped previous root
+  makes of every value under the replaced one: whether the previous root may be removed.
+  `--check-open` exits 1 while a stored value opens under neither sealing root and 2
+  whenever it could not run, under the Postgres authority while the upgrade's copy of a
+  table it reads there has not passed among them, writing nothing; an upgrade from the
+  release that still opened values under the signing root runs it first
+  ([upgrades](../operations/upgrades.md)). An upgrade runs it on the stores the previous
+  release left, so it registers no participant and opens no saved model configuration:
+  one that does not open is named with the other values. Under the Postgres authority the
+  sessions' refresh grants are not resealed: a session's next refresh writes its grant
+  under the sealing root, and the others lapse 30 days after their token was issued.
+  `--check` counts those under the previous root, and `--check-open` names those under
+  none. Exit 2 is a refusal to start (a missing root, a sealing configuration readiness
+  refuses, the key manager), also when the saved model configuration a reseal or `--check`
+  opens first waits for the key manager, and exit 3 a pending model change; nothing was
+  written in either.
+  A tracker feed's token is in its team's record database, which neither the reseal nor
+  `loom doctor` reads: each of these says so in one line, and a `loom tracker-feed sync`
+  of the repository seals it again.
+- **Health and doctor.** `/v1/health` raises `sealing_root` (error) on a sealing
+  configuration the process refuses, auth on with no root among them, and while the key
+  manager has not answered. `loom doctor`'s `sealing_root` line fails on a refused
+  configuration or a key manager that did not answer, warns while no root is set (auth
+  off) or values remain under the previous root (it counts them by root) or under none
+  (to enter again), and passes otherwise. A value no root opens counts
+  `loom.secrets.unseal_failed{purpose}`.
+
+### Audit key
+
+The deployment's audit key is an Ed25519 key in `loom.audit_keys` (Postgres's table of
+the same name under its authority) that signs audit notes in the signed-note format: the
+text, a blank line, then one `— loom.audit <base64(key hash, signature)>` line per signer,
+the key hash being the first 4 bytes of SHA-256 over `loom.audit`, a newline, the byte
+0x01 and the public key (`server/core/audit_keys.py`). So a note verifies with the public
+key alone, and `verify_note` answers True only when at least one line is by a given key
+and every such line verifies: an unsigned or stripped note is False. The private part is
+sealed (purpose `audit_key`) and moves with every reseal, which deletes the key's earlier
+versions; the public part is in the clear. The credential upkeep worker makes the first
+key, and `loom secrets rotate --audit-key` makes the next, which signs from two keyring
+refresh intervals on, so every process reads it before any note carries it. A compromised
+sealing root needs this rotation too. A retired key keeps its private part for a day, so
+it can co-sign the note that records its rotation, then the worker blanks it; its public
+part stays, so every earlier note still verifies. `credentials.list` lists the key not
+retired (kind `audit_key`, owned by the deployment), the active one or, after a rotation,
+the one waiting to sign, without its private part; a retired key is not listed.
+
+### Credential inventory
+
+Every column holding a sealed value is one entry of `server/core/sealed_columns.py`:
+`STORED` for ClickHouse and `STORED_PG` for Postgres under its authority. `loom secrets
+reseal` walks the registry, and a removed repository's or tracker source's row
+(`clear_retired`) is written empty there, whichever root opens it. One under the current
+seal root or none is counted apart, as a removed row to clear, and `--check` fails only on
+one another root opens; `--check-open` and the doctor do not count it. Each entry that holds a credential names its kind and its owning
+scope: a namespace, the org, or the deployment. An entry's `in_force` filter (a signing
+key not retired, the committed model configuration) names the rows whose value serves
+now: the inventory and its hourly count read those alone, and the reseal reads every row.
+
+`credentials.list` ([Credential inventory](../features/credentials.md)) reads each entry
+keyset-paged by its key, beside the sources synced through a sync-worker profile, the
+read-service connections, the bot keys, the delegations (read through
+`server.auth.consent` with the caller's view, as `delegation.list` reads them) and the
+tracker sources. A row is listed to the admins of its owning scope and of each namespace
+one of its uses names, cut to the reader's view (`server/identity/domain/credentials.py`):
+the deployment's to platform admins, the org's to its admins and platform admins, a
+namespace's to the admins whose view holds it. A bot key never reaches a namespace admin,
+and its rows are not read for one; a delegation reaches only an admin whose view holds one
+of its namespaces. A call that names `holders` reads only those holders' rows, by each
+entry's namespace and name columns, and no row source whose rows name no holder. A row the
+view leaves out is not counted, does not shorten a page and never names a cursor, and a
+view that cannot be told lists no namespace-owned row or delegation and shows no use. The
+store selects a value's first 12 characters, whose creation time dates it, and the value
+itself only to tell which root verifies it (`sealed_root`, which decrypts nothing, once
+the row is shown); neither leaves the handler. Each kind's removal is in the feature
+page's table, and the line on uses is the same bytes in every view.
 
 ## Invariants
 

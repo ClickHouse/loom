@@ -1409,6 +1409,21 @@ type CoveringAnchor = wire.CoveringAnchor
 // CoveringRow is a model used by Loom operations.
 type CoveringRow = wire.CoveringRow
 
+// CredentialEntry is a model used by Loom operations.
+type CredentialEntry = wire.CredentialEntry
+
+// CredentialHolder is a model used by Loom operations.
+type CredentialHolder = wire.CredentialHolder
+
+// CredentialUse is a model used by Loom operations.
+type CredentialUse = wire.CredentialUse
+
+// CredentialsListInput is the request to credentials.list.
+type CredentialsListInput = wire.CredentialsListInput
+
+// CredentialsListOutput is the response from credentials.list.
+type CredentialsListOutput = wire.CredentialsListOutput
+
 // CrossRepoBlock is a model used by Loom operations.
 type CrossRepoBlock = wire.CrossRepoBlock
 
@@ -1934,11 +1949,23 @@ type FactsTraverseOutput = wire.FactsTraverseOutput
 // FailedCountsOut is a model used by Loom operations.
 type FailedCountsOut = wire.FailedCountsOut
 
+// FeedReference is a model used by Loom operations.
+type FeedReference = wire.FeedReference
+
+// FetchItem is a model used by Loom operations.
+type FetchItem = wire.FetchItem
+
+// FetchItemOut is a model used by Loom operations.
+type FetchItemOut = wire.FetchItemOut
+
 // FindingEvidence is a model used by Loom operations.
 type FindingEvidence = wire.FindingEvidence
 
 // FindingSection is a model used by Loom operations.
 type FindingSection = wire.FindingSection
+
+// Fresh is a model used by Loom operations.
+type Fresh = wire.Fresh
 
 // Gap is a model used by Loom operations.
 type Gap = wire.Gap
@@ -2857,6 +2884,12 @@ type KnowledgeSourceRemoveInput = wire.KnowledgeSourceRemoveInput
 
 // KnowledgeSourceRemoveOutput is the response from knowledge.source.remove.
 type KnowledgeSourceRemoveOutput = wire.KnowledgeSourceRemoveOutput
+
+// KnowledgeSourceRepository is a model used by Loom operations.
+type KnowledgeSourceRepository = wire.KnowledgeSourceRepository
+
+// KnowledgeSourceRepositoryState is a model used by Loom operations.
+type KnowledgeSourceRepositoryState = wire.KnowledgeSourceRepositoryState
 
 // KnowledgeSourceRotateInput is the request to knowledge.source.rotate.
 type KnowledgeSourceRotateInput = wire.KnowledgeSourceRotateInput
@@ -4094,6 +4127,12 @@ type Message = wire.Message
 // MineEntry is a model used by Loom operations.
 type MineEntry = wire.MineEntry
 
+// ModeAdvice is a model used by Loom operations.
+type ModeAdvice = wire.ModeAdvice
+
+// ModeMove is a model used by Loom operations.
+type ModeMove = wire.ModeMove
+
 // ModeView is a model used by Loom operations.
 type ModeView = wire.ModeView
 
@@ -4586,6 +4625,9 @@ type OrgSetRetentionOutput = wire.OrgSetRetentionOutput
 // OrgSourceRow is a model used by Loom operations.
 type OrgSourceRow = wire.OrgSourceRow
 
+// OrgSourceTotals is a model used by Loom operations.
+type OrgSourceTotals = wire.OrgSourceTotals
+
 // OrgSsoConnection is a model used by Loom operations.
 type OrgSsoConnection = wire.OrgSsoConnection
 
@@ -4768,6 +4810,9 @@ type PrecisionBucket = wire.PrecisionBucket
 
 // Principal is a model used by Loom operations.
 type Principal = wire.Principal
+
+// ProbeOut is a model used by Loom operations.
+type ProbeOut = wire.ProbeOut
 
 // ProbeView is a model used by Loom operations.
 type ProbeView = wire.ProbeView
@@ -6431,6 +6476,9 @@ type WorkerProfilesInput = wire.WorkerProfilesInput
 // WorkerProfilesOutput is a model used by Loom operations.
 type WorkerProfilesOutput = wire.WorkerProfilesOutput
 
+// WorkerReference is a model used by Loom operations.
+type WorkerReference = wire.WorkerReference
+
 // WorkerRegisterInput is a model used by Loom operations.
 type WorkerRegisterInput = wire.WorkerRegisterInput
 
@@ -6532,6 +6580,7 @@ type Client struct {
 	Context          ContextService
 	Conversation     ConversationService
 	Cost             CostService
+	Credentials      CredentialsService
 	Curator          CuratorService
 	Decision         DecisionService
 	Delegation       DelegationService
@@ -6593,6 +6642,7 @@ func (c *Client) initServices() {
 	c.Context = ContextService{client: c.clientTransport}
 	c.Conversation = ConversationService{client: c.clientTransport}
 	c.Cost = CostService{client: c.clientTransport}
+	c.Credentials = CredentialsService{client: c.clientTransport}
 	c.Curator = CuratorService{client: c.clientTransport}
 	c.Decision = DecisionService{client: c.clientTransport}
 	c.Delegation = DelegationService{client: c.clientTransport}
@@ -6678,6 +6728,9 @@ type ConversationService struct{ client *clientTransport }
 
 // CostService provides the operations on Client.Cost.
 type CostService struct{ client *clientTransport }
+
+// CredentialsService provides the operations on Client.Credentials.
+type CredentialsService struct{ client *clientTransport }
 
 // CuratorService provides the operations on Client.Curator.
 type CuratorService struct{ client *clientTransport }
@@ -8606,6 +8659,16 @@ func (s CostService) Summary(ctx context.Context, in CostSummaryInput) (*CostSum
 	return callOperation[CostSummaryOutput](s.client, ctx, "cost.summary", in)
 }
 
+// List calls credentials.list.
+// Use WithInput to supply additional request fields.
+func (s CredentialsService) List(ctx context.Context, opts ...Option[CredentialsListInput]) (*CredentialsListOutput, error) {
+	in := applyOptions(opts)
+	if len(in.Org) == 0 && s.client.identity.Org != "" {
+		in.Org = Some(s.client.identity.Org)
+	}
+	return callOperation[CredentialsListOutput](s.client, ctx, "credentials.list", in)
+}
+
 // OpinionsRequest calls curator.opinions_request.
 func (s CuratorService) OpinionsRequest(ctx context.Context, in CuratorOpinionsRequestInput) (*CuratorOpinionsRequestOutput, error) {
 	if in.Namespace == "" {
@@ -9601,9 +9664,12 @@ func (s KnowledgeService) GapsList(ctx context.Context, opts ...Option[Knowledge
 
 // Get calls knowledge.get.
 // Use WithInput to supply additional request fields.
+// If sourceURI is empty, options or the server supply the value.
 func (s KnowledgeService) Get(ctx context.Context, sourceURI string, opts ...Option[KnowledgeGetInput]) (*KnowledgeGetOutput, error) {
 	in := applyOptions(opts)
-	in.SourceURI = sourceURI
+	if sourceURI != "" {
+		in.SourceURI = Ptr(sourceURI)
+	}
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}
@@ -14701,6 +14767,7 @@ var operationPolicies = map[string]operationPolicy{
 	"cost.budget_status":                     {idempotent: true, readOnly: true, replays: true},
 	"cost.record_turns":                      {idempotent: true, readOnly: false, replays: true},
 	"cost.summary":                           {idempotent: true, readOnly: true, replays: true},
+	"credentials.list":                       {idempotent: true, readOnly: false, replays: true},
 	"curator.opinions_request":               {idempotent: true, readOnly: false, replays: true},
 	"curator.status":                         {idempotent: true, readOnly: false, replays: true},
 	"decision.outcome":                       {idempotent: false, readOnly: false, replays: true},
@@ -15237,13 +15304,14 @@ var pastTimeOperations = map[string]pastTimeOperation{
 // entries[].<name>.
 var appliedFieldOperations = map[string][]appliedField{
 	"audit.list":                             {{"document", ""}, {"document_day", ""}, {"document_source", ""}, {"reply_offset", ""}},
+	"code.bisect_candidates":                 {{"page", ""}},
 	"code.review_brief":                      {{"order", ""}, {"reply_offset", ""}},
 	"code.repo.set_documents":                {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}, {"description", "card"}, {"item_descriptions", "card"}, {"tags", "card"}},
 	"code.repo.set_pr_decisions":             {{"read_back", "read_back"}},
 	"collection.settings_set":                {{"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"dry_run", ""}},
 	"conversation.search":                    {{"page", ""}},
 	"cost.summary":                           {{"measures", ""}, {"reply_offset", ""}},
-	"decision.precedents":                    {{"namespaces", ""}},
+	"decision.precedents":                    {{"namespaces", ""}, {"page", ""}},
 	"decision.record":                        {{"depends_on", ""}, {"supersedes", ""}},
 	"erasure.list":                           {{"person_email", ""}, {"reply_offset", ""}},
 	"facts.traverse":                         {{"closure", ""}, {"reply_offset", ""}},
@@ -15256,10 +15324,11 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.source.add":                   {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}},
 	"knowledge.source.sync_now":              {{"qualify", ""}, {"profile_digest", ""}},
 	"knowledge.source.update":                {{"repo", ""}, {"config", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"modes", "contract"}, {"lag_bounds", "contract"}, {"terms", "contract"}, {"deletion_lag_action", "contract"}, {"reads_as", "reads_as"}},
+	"knowledge.source.list_org":              {{"kinds", ""}, {"states", ""}},
 	"knowledge.add":                          {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
 	"knowledge.bulk_add":                     {{"entries[].derived_from", "sources_linked"}, {"entries[].expected_revision", "outcomes"}, {"entries[].replaces", "replaces_linked"}},
 	"knowledge.delete":                       {{"expected_revision", "outcome"}},
-	"knowledge.get":                          {{"chars", ""}, {"draft", ""}, {"draft_id", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lines", ""}, {"machine_authored", ""}, {"reply_unit", ""}, {"turns_cursor", ""}, {"reply_offset", ""}},
+	"knowledge.get":                          {{"chars", ""}, {"draft", ""}, {"draft_id", ""}, {"fresh", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"items", "items"}, {"lines", ""}, {"machine_authored", ""}, {"reply_unit", ""}, {"turns_cursor", ""}, {"reply_offset", ""}},
 	"knowledge.catalog":                      {{"cursor", ""}},
 	"knowledge.citations.check":              {{"include_turns", ""}, {"reply_offset", ""}},
 	"knowledge.grep":                         {{"include_hidden", ""}, {"reply_offset", ""}},
@@ -15274,6 +15343,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.update_metadata":              {{"auto_anchors", ""}, {"check", ""}, {"confirm", "confirm_results"}, {"expected_revision", "outcome"}, {"hidden_visible", "hidden_visible"}, {"replaces", ""}, {"protected", "protected"}},
 	"knowledge.upsert":                       {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
 	"memory.export_evidence":                 {{"own", "own"}, {"reply_offset", ""}},
+	"memory.demonstrate":                     {{"page", ""}},
 	"memory.for_file":                        {{"include_documents", ""}, {"reply_offset", ""}},
 	"memory.search":                          {{"exclude_tags", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}},
 	"memory.search_trace":                    {{"exclude_tags", ""}, {"tags_every", ""}, {"reply_offset", ""}},
@@ -15281,6 +15351,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.set_from_messages":               {{"source_class", ""}},
 	"namespace.worklist":                     {{"upstream_key", ""}, {"reply_offset", ""}},
 	"ops.capabilities":                       {{"cursor", ""}},
+	"procedure.match":                        {{"page", ""}},
 	"run.active":                             {{"my_repos", ""}, {"pr_number", ""}, {"reply_offset", ""}},
 	"search.query":                           {{"block_types", ""}, {"collapse_documents", ""}, {"contains", ""}, {"contains_whole", ""}, {"date", ""}, {"exclude", ""}, {"exclude_tags", ""}, {"formats", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"live_deadline_ms", ""}, {"match", ""}, {"namespaces", ""}, {"order", ""}, {"reply_chars", ""}, {"session_ids", ""}, {"since", ""}, {"source_classes", ""}, {"sources", ""}, {"tags_every", ""}, {"until", ""}, {"uri_prefix", ""}},
 	"session.brief_list":                     {{"branch", ""}, {"key_prefixes", ""}, {"repo", ""}, {"saved_within_days", ""}, {"state", ""}, {"reply_offset", ""}},
@@ -15351,6 +15422,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"cost.budget_status":                     {{"reply_offset", ""}},
 	"decision.pr_block":                      {{"reply_offset", ""}},
 	"decision.review_queue":                  {{"reply_offset", ""}},
+	"delegation.list":                        {{"reply_offset", ""}},
 	"entity.history":                         {{"reply_offset", ""}},
 	"erasure.status":                         {{"reply_offset", ""}},
 	"extraction_policy.get":                  {{"reply_offset", ""}},

@@ -55,6 +55,7 @@ from server.core.errors import (
 from server.core.listed_names import quoted_name, shown_name
 from server.core.ttl_cache import TtlCache
 from server.observability import invocation, otel
+from server.observability.assistant_call import set_answer_run
 from server.observability.consumer import (
     ASSISTANT_CONSUMER,
     STARTUP_RECALL_CONSUMER,
@@ -66,7 +67,6 @@ from server.operations.toolsets import resolve_toolset, toolset_parts
 from server.transport import gates, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
 from server.transport.arg_check import unservable_name
-from server.transport.assistant_call import set_answer_run
 from server.transport.mcp_auth import (
     _echo_request_id,
     _effective_auth_mode,
@@ -749,7 +749,9 @@ def _startup_recall_call() -> dict[str, Any]:
 
 # The toolsets that list the memory loop. A coding connection keeps its fixed-wording
 # instructions and a plugin's hook prints its own recall; a tracker or task inbox entry,
-# often registered beside a coding one, reads no memory.
+# often registered beside a coding one, reads no memory, nor does a `context` entry, which
+# reads what a question asks for through its typed read tools (`core+context` recalls as
+# `core` does).
 _RECALL_TOOLSETS = frozenset({"core", "atomic", "readonly", "all"})
 # What the recall may add to the handshake, its gates included.
 _RECALL_WAIT_S = 1.5  # not a setting: the pack's deadline_ms above is sized under it

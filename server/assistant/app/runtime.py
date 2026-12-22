@@ -46,6 +46,7 @@ from server.assistant.domain.support import UNCHECKED
 from server.auth import fail_closed, sharing
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX, is_answer_token
 from server.auth.authz import CachedGate, check_authorized
+from server.auth.context import principal_of
 from server.auth.default_namespace import auth_off_subject
 from server.auth.delegation import delegate
 from server.auth.directory import directory
@@ -127,6 +128,10 @@ class Ticket:
     # Set once a whole answer's response holds its slot until its turn key ends (`_ended`):
     # the lease renewed through the response's tail stays inside an answer slot.
     slot_held_by_response: bool = False
+    # Who the answer reads as: the caller's principal set digest (`principal_of`), from
+    # which its token is delegated. It keys the catalogue the process keeps for the
+    # answer's reads, so every ticket names it.
+    reader_digest: str = field(kw_only=True)
 
     def release(self) -> None:
         """Give the answer's slot back unless its response holds it
@@ -525,6 +530,7 @@ async def _admitted(
         received=request_work.request_began(),
         run_id=run_id,
         turn=turn,
+        reader_digest=principal_of(auth),
     )
 
 
@@ -653,6 +659,7 @@ async def _stream(
         messages,
         state,
         reads_mirrors=ticket.reads_mirrors,
+        reader_digest=ticket.reader_digest,
         options=options,
     )
     progress = _Progress(ticket, answer)

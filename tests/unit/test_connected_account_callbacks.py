@@ -139,7 +139,6 @@ class _World:
             "auth_required": True,
             "identity_provider": "gateway",
             "jwt_secret": "connected-account-callback-test-root",
-            "jwt_secret_previous": "",
             "public_base_url": "https://app.example/prefix",
             "connect_gdrive_client_id": "document-client",
             "connect_gdrive_client_secret": "document-client-secret",

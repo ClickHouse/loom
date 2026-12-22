@@ -55,6 +55,9 @@ for _name in [
 ]:
     os.environ.pop(_name, None)
 os.environ["LOOM_ENV_FILE"] = ""
+# Stored credentials are sealed under the sealing root alone: every test holds one, apart
+# from the signing root, and a test of none sets it empty.
+os.environ["LOOM_SEALING_SECRET"] = "unit-test-sealing-root-" + "0" * 16
 
 from server.auth.context import current_auth_var  # noqa: E402
 from server.code.app import common as code_common  # noqa: E402
@@ -64,6 +67,7 @@ from tests._per_item_scope import handlers_run_as_a_read  # noqa: E402, F401 —
 
 if TYPE_CHECKING:
     from server.clients.upstream_draw import DrawScope
+    from tests.unit.claims_fake import FakeLockTable
     from tests.unit.clock_fake import ManualClock
     from tests.unit.upstream_budget_fake import FakeBudgets
 
@@ -466,7 +470,8 @@ def pooled_guard(
     a function that takes the statement first, or an object, whose `fetch`, `fetchrow`,
     `fetchval` and `execute` it wraps. A stand-in for a dedicated connection takes no
     helper: the guard is not shown that connection's statements. It takes the strict guard
-    over the census with it: without the census the guard reads no Postgres table."""
+    over the census with it: without the census the guard checks no delete from a Postgres
+    content table."""
     import inspect
 
     from server.core import governance_journal
@@ -1271,6 +1276,19 @@ async def pg_clock(
             task.cancel()
         await asyncio.gather(*leaked, return_exceptions=True)
     assert not leaked, f"the test left tasks on its loop: {leaked}"
+
+
+@pytest.fixture
+def lease_table(monkeypatch: pytest.MonkeyPatch, pg_clock: ManualClock) -> FakeLockTable:
+    """The lock table, `leases` and the send deadlines of `rmt_carry` on the clock the
+    test's loop runs on (`pg_clock`), which moves only while every task waits: a claim's
+    bound is no race with a loaded host."""
+    from server.core import leases, rmt_carry
+    from tests.unit.claims_fake import FakeLockTable
+
+    for module in (leases, rmt_carry):
+        monkeypatch.setattr(module, "time", types.SimpleNamespace(monotonic=pg_clock.monotonic))
+    return FakeLockTable(pg_clock.monotonic)
 
 
 @pytest.fixture(autouse=True)

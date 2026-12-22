@@ -722,7 +722,6 @@ async def test_the_redaction_rows_past_the_horizon_are_deleted(
     ]
 
 
-@pytest.mark.usefixtures("census_guard")
 async def test_a_pass_deletes_redaction_rows_past_the_horizon_inside_the_retention_sweeps_path(
     monkeypatch: pytest.MonkeyPatch, pooled_guard: Callable[[Any], Any]
 ) -> None:
