@@ -839,7 +839,7 @@ async def _upstream(
     cannot be read sends nothing."""
     reg = leg.registration
     try:
-        key = await _hop_key(reg) if reg.credential_mode == "obo" else None
+        key = await _signing_key(reg) if reg.credential_mode == "obo" else None
     except LegFailure as e:
         return _Call(_ended(leg, started, e.state, e.reason))
     min_s = settings.live_leg_min_ms / 1000
@@ -912,7 +912,7 @@ async def _upstream(
         _CAPS.give(reg)
 
 
-async def _hop_key(reg: Registration) -> Ed25519PrivateKey:
+async def _signing_key(reg: Registration) -> Ed25519PrivateKey:
     """The key an `obo` registration's grants are signed with, sealed in its row. Raises
     LegFailure: `registration_refused` for a row replaced since the leg was resolved, and
     `credential` for a key that cannot be read."""

@@ -4,20 +4,24 @@ alive 1 to 30 s, naming exactly its eleven claims, and refused on any other shap
 from __future__ import annotations
 
 import base64
+import importlib
 import json
 import time
+from pathlib import Path
 from typing import Any
 
 import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
-from loom_source_worker import protocol
 
 from server.live.domain import hop_grant
 from server.live.domain.hop_grant import HopGrantClaims, HopGrantRefused
 
 ISSUER = "urn:loom:loom"
 AUDIENCE = "urn:loom:live:src-1"
+# The worker package is not installed beside the server's unit tests: it is imported from
+# its directory.
+_WORKER = Path(__file__).resolve().parents[2] / "source_worker"
 
 
 @pytest.fixture
@@ -143,7 +147,9 @@ def test_a_grant_with_every_field_at_its_bound_fits_its_byte_bound(
     assert len(token.encode()) <= 4096
 
 
-def test_the_lifetime_bound_is_the_source_workers() -> None:
+def test_the_lifetime_bound_is_the_source_workers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(_WORKER))
+    protocol = importlib.import_module("loom_source_worker.protocol")
     assert hop_grant.MAX_HOP_GRANT_S == protocol.MAX_GRANT_SECONDS == 30
     assert hop_grant.CLOCK_LEAD_S == protocol.ISSUER_CLOCK_LEAD_SECONDS
 
@@ -175,8 +181,21 @@ def test_a_signer_draws_a_new_jti_and_ends_with_the_legs_deadline(
         assert claims.exp - claims.iat == lifetime
 
 
+def _unknown_algorithm_pem() -> str:
+    """A PKCS#8 key under an algorithm id no key type has (1.3.101.99, next to Ed25519's
+    1.3.101.112), which the loader refuses with UnsupportedAlgorithm, not ValueError."""
+    der = hop_grant.private_key(hop_grant.new_key()[0]).private_bytes(
+        serialization.Encoding.DER,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    body = base64.encodebytes(der.replace(bytes.fromhex("06032b6570"), bytes.fromhex("06032b6563")))
+    return f"-----BEGIN PRIVATE KEY-----\n{body.decode()}-----END PRIVATE KEY-----\n"
+
+
 def test_a_private_key_reads_only_ed25519() -> None:
-    for pem in ("", "-----BEGIN PRIVATE KEY-----\nnope\n-----END PRIVATE KEY-----\n"):
+    nope = "-----BEGIN PRIVATE KEY-----\nnope\n-----END PRIVATE KEY-----\n"
+    for pem in ("", nope, _unknown_algorithm_pem()):
         with pytest.raises(ValueError):
             hop_grant.private_key(pem)
     from server.auth.machines import generate_key

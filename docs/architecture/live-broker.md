@@ -439,7 +439,11 @@ stored, cached or logged. It never carries a Loom token. Its claims:
 
 An add of an `obo` registration makes its key pair: the private key is sealed as the
 registration's credential, and a re-add keeps it, so the key the upstream pinned stays
-valid. `live.source.list` shows a namespace admin the public key (`hop_grant_public_key`,
+valid. The key is the server's, never a caller's secret: the add takes no credential for
+an `obo` registration, no checklist login is handed the key, and `live.source.rotate`
+refuses one, whose new key comes from a remove and an add. A re-add that moves a
+registration to another mode makes a new key, or asks for that mode's credential.
+`live.source.list` shows a namespace admin the public key (`hop_grant_public_key`,
 PEM) and the issuer (`hop_grant_issuer`); other readers see neither. The upstream accepts
 a grant that is signed by that key with `alg` `EdDSA`, carries that issuer and its own
 audience, holds exactly these claims, lives at most 30 s (`exp - iat <= 30`), has an
@@ -766,13 +770,13 @@ executor, whose threads Loom's own ClickHouse reads need.
 
 The password is sealed (`live_sources.credential`) and opened only to connect. A re-add
 merges first: each field the caller left out keeps its stored value. One without the
-credential may change what the source reads, never where or as whom it connects
-(`checklist.target`), so a stored credential never reaches a host it was not sent for. A
-rotate checks the new credential on the stored target first, so a failed rotate keeps the
-working one. A re-add or rotate that moves the target drops the stored golden check, which
-never ran there, and the registration reads `pending` until its spec is approved on the
-new target. `live.source.add`, `.rotate` and `.remove` are kept off MCP: the first two
-carry a credential, and a person removes a source.
+credential may change what the source reads, never where, as whom or in which credential
+mode it connects (`checklist.target`), so a stored credential never reaches a host it was
+not sent for. A rotate checks the new credential on the stored target first, so a failed
+rotate keeps the working one. A re-add or rotate that moves the target drops the stored
+golden check, which never ran there, and the registration reads `pending` until its spec
+is approved on the new target. `live.source.add`, `.rotate` and `.remove` are kept off
+MCP: the first two carry a credential, and a person removes a source.
 
 ### Postgres
 

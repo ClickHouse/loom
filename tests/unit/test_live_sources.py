@@ -1676,20 +1676,16 @@ def test_the_checklist_target_is_where_and_as_whom() -> None:
         cluster_reads=False,
         limits=Limits(),
     )
-    assert checklist.target(a) == ("clickhouse", "h", 1, True, "l", ("a", "b"))
+    assert checklist.target(a) == ("clickhouse", "service", "h", 1, True, "l", ("a", "b"))
     assert checklist.target(replace(a, objects=("db.x",), database="other")) == checklist.target(a)
+    assert checklist.target(replace(a, credential_mode="obo")) != checklist.target(a)
 
 
 def _obo_engine(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The ClickHouse adapter taking `obo` too, as an engine that reads for a person does:
-    it seals no secret of the caller's for that mode."""
+    """The ClickHouse adapter taking `obo` too, its `needs_secret` still always true: the
+    handlers, not the adapter, keep a caller's secret out of an `obo` source."""
     monkeypatch.setitem(
-        engines.ENGINES,
-        "clickhouse",
-        _adapter(
-            modes=frozenset({"service", "obo"}),
-            needs_secret=lambda c: c.credential_mode != "obo",
-        ),
+        engines.ENGINES, "clickhouse", _adapter(modes=frozenset({"service", "obo"}))
     )
 
 
@@ -1699,7 +1695,7 @@ async def test_an_obo_source_holds_the_key_its_grants_are_signed_with(
     _obo_engine(monkeypatch)
     out = await handlers.handle_add(_first(credential_mode="obo", credential=None))
     added = store.rows[-1]
-    public = json.loads(added["engine_json"])[handlers.HOP_KEY]
+    public = json.loads(added["engine_json"])[handlers.PUBLIC_KEY_FIELD]
     private = hop_grant.private_key(unseal(PURPOSE, added["credential_enc"]))
     assert hop_grant.public_pem(private.public_key()) == public
     assert (out.hop_grant_public_key, out.hop_grant_issuer) == (public, hop_grant.issuer())
@@ -1710,7 +1706,29 @@ async def test_an_obo_source_holds_the_key_its_grants_are_signed_with(
     # An add after a remove makes a new key.
     await handlers.handle_remove(_remove(apply=True))
     await handlers.handle_add(_first(credential_mode="obo", credential=None))
-    assert json.loads(store.rows[-1]["engine_json"])[handlers.HOP_KEY] != public
+    assert json.loads(store.rows[-1]["engine_json"])[handlers.PUBLIC_KEY_FIELD] != public
+
+
+async def test_an_obo_key_never_reaches_a_login_and_no_secret_replaces_it(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _obo_engine(monkeypatch)
+    await handlers.handle_add(_first(credential_mode="obo"))
+    sealed = store.rows[-1]["credential_enc"]
+    hop_grant.private_key(unseal(PURPOSE, sealed))
+    await handlers.recheck("acme", "team", "events", notify=False)
+    # The add and the check log in with no secret: the sent one is no `obo` credential,
+    # and the key is never a password.
+    assert [c["password"] for c in store.connects] == ["", ""]
+    e = await _refusal(handlers.handle_rotate(_rotate(credential="admin-secret")))
+    assert isinstance(e, ValidationError) and e.message == handlers._OBO_ROTATE
+    assert store.rows[-1]["credential_enc"] == sealed
+    # A move to `service` takes a secret of its own, never the stored key.
+    e = await _refusal(handlers.handle_add(_add(credential_mode="service")))
+    assert e.extra["reason"] == handlers.CREDENTIAL_REQUIRED
+    await handlers.handle_add(_add(credential_mode="service", credential="fresh"))
+    assert unseal(PURPOSE, store.rows[-1]["credential_enc"]) == "fresh"
+    assert store.connects[-1]["password"] == "fresh"
 
 
 async def test_only_a_namespace_admin_sees_the_obo_key(
@@ -1730,7 +1748,7 @@ async def test_only_a_namespace_admin_sees_the_obo_key(
     [row] = (await handlers.handle_list(LiveSourceListInput(org="acme", namespace="team"))).sources
     assert (row.hop_grant_public_key, row.hop_grant_issuer) == (None, None)
     # The key is the server's: no add takes it, so an Edit never sends it back.
-    assert handlers.HOP_KEY not in LiveSourceAddInput.model_fields
+    assert handlers.PUBLIC_KEY_FIELD not in LiveSourceAddInput.model_fields
 
 
 async def test_a_service_source_shows_no_obo_key(store: Store) -> None:

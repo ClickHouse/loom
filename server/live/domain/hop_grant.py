@@ -5,9 +5,9 @@ the person, the bot, the audience and the operation, with a new `jti` for every 
 A namespace admin's list of the registration shows the public key and the issuer, which
 the upstream pins. `verify` is the check an upstream makes: that issuer, key and
 audience, exactly these claims, a lifetime of 1 to `MAX_HOP_GRANT_S` seconds and an `iat`
-at most `CLOCK_LEAD_S` ahead of its clock; the upstream also refuses a `jti` it saw within
-the last minute. A grant is never stored, cached or logged, and never carries a Loom
-token. Pure: no I/O.
+at most `CLOCK_LEAD_S` ahead of its clock; the upstream also refuses a `jti` it accepted
+before, holding each until its grant's `exp` has passed. A grant is never stored, cached
+or logged, and never carries a Loom token. Pure: no I/O.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import Final
 
 import jwt
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from pydantic import BaseModel, ConfigDict, Field
@@ -108,7 +109,7 @@ def private_key(pem: str) -> Ed25519PrivateKey:
     """The Ed25519 key `pem` holds; ValueError for anything else, '' included."""
     try:
         key = serialization.load_pem_private_key(pem.encode(), password=None)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, UnsupportedAlgorithm):
         raise ValueError("not an Ed25519 private key") from None
     if not isinstance(key, Ed25519PrivateKey):
         raise ValueError("not an Ed25519 private key")
@@ -119,7 +120,7 @@ def issue(claims: HopGrantClaims, *, key: Ed25519PrivateKey) -> str:
     """`claims` signed with `key`. ValueError for a lifetime outside 1 to
     `MAX_HOP_GRANT_S` seconds, or a grant past its byte bound."""
     if not 1 <= claims.exp - claims.iat <= MAX_HOP_GRANT_S:
-        raise ValueError("a grant lives 1 to 30 seconds")
+        raise ValueError(f"a grant lives 1 to {MAX_HOP_GRANT_S} seconds")
     signed = jwt.encode(claims.model_dump(), key, algorithm=_ALGORITHM)
     if len(signed) > _MAX_GRANT_BYTES:
         raise ValueError("the grant is past its byte bound")

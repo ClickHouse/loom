@@ -116,10 +116,14 @@ _CUT: Final = "timeout"
 _BUSY: Final = "connections_in_use"
 # The `engine_json` key of an `obo` source's public key: set by the server, never an
 # engine option, so no add input carries it and an Edit never sends it back.
-HOP_KEY: Final = "hop_grant_public_key"
+PUBLIC_KEY_FIELD: Final = "hop_grant_public_key"
 _OTHER_ENGINE = "remove this source first to register another engine under its name"
 _CHANGED = "the source changed while it was checked; nothing was stored; send it again"
 _CHANGED_UNDER_CHECK = "the source changed while it was checked; nothing was stored; check it again"
+_OBO_ROTATE = (
+    "an obo source holds the key its grants are signed with, not a credential: remove the "
+    "source and add it again for a new key, then pin its new public key upstream"
+)
 
 
 def audit_subject(input: Any, response: Mapping[str, Any]) -> dict[str, Any]:
@@ -286,7 +290,7 @@ def view(
             **(a.option_fields_of(row.engine_json) if a is not None else {}),
         }
         if row.credential_mode == "obo":
-            out[HOP_KEY] = json.loads(row.engine_json or "{}").get(HOP_KEY)
+            out[PUBLIC_KEY_FIELD] = json.loads(row.engine_json or "{}").get(PUBLIC_KEY_FIELD)
             out["hop_grant_issuer"] = hop_grant.issuer()
     return LiveSourceRow.model_validate(out)
 
@@ -331,9 +335,9 @@ async def _checked(
 
 
 def _moved(a: EngineAdapter, candidate: Candidate, head: SourceRow) -> bool:
-    """Whether `candidate` connects to another target than `head`: another host, port,
-    TLS, login or replica hosts, or another database where the engine logs in to one
-    (`EngineAdapter.database_moves`)."""
+    """Whether `candidate` connects to another target than `head`: another credential
+    mode, host, port, TLS, login or replica hosts, or another database where the engine
+    logs in to one (`EngineAdapter.database_moves`)."""
     if a.database_moves and candidate.database != head.database:
         return True
     return checklist.target(candidate) != checklist.target(head)
@@ -451,16 +455,24 @@ def _secret(input: LiveSourceAddInput, old: SourceRow | None, needed: bool, *, m
     return stored
 
 
-def _hop_key(kept: SourceRow | None, candidate: Candidate) -> tuple[str, Candidate]:
+def _needs_secret(a: EngineAdapter, c: Candidate) -> bool:
+    """Whether `c` logs in with a secret of the caller's. Never an `obo` source: its sealed
+    credential is the key its grants are signed with, which no caller sends and no
+    checklist or upstream login is handed."""
+    return c.credential_mode != "obo" and a.needs_secret(c)
+
+
+def _signing_key_pair(kept: SourceRow | None, candidate: Candidate) -> tuple[str, Candidate]:
     """The sealed key of an `obo` source and the candidate with its public half: the live
     head's, which the upstream pinned, else a new key pair."""
     options = json.loads(candidate.engine_json or "{}")
     if kept is not None and kept.credential_mode == "obo" and kept.credential_enc:
-        sealed, public = kept.credential_enc, json.loads(kept.engine_json or "{}").get(HOP_KEY)
+        public = json.loads(kept.engine_json or "{}").get(PUBLIC_KEY_FIELD)
+        sealed = kept.credential_enc
     else:
         private, public = hop_grant.new_key()
         sealed = seal(CREDENTIAL_PURPOSE, private)
-    engine_json = json.dumps(options | {HOP_KEY: public}, sort_keys=True)
+    engine_json = json.dumps(options | {PUBLIC_KEY_FIELD: public}, sort_keys=True)
     return sealed, replace(candidate, engine_json=engine_json)
 
 
@@ -545,7 +557,7 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
     # The claim below refuses a head other than `live`, so this holds for the head too.
     moved = live is not None and _moved(a, candidate, live)
     ad_hoc = _ad_hoc_switch(current_auth(), org, wanted, live, moved=moved)
-    needed = a.needs_secret(candidate)
+    needed = _needs_secret(a, candidate)
     secret = _secret(merged, live, needed, moved=moved)
     results, version, objects_json = await _checked(a, candidate, secret)
     async with registrations.writing(org, ns):
@@ -565,7 +577,7 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
             results = _kept_golden(kept, results, moved=moved)
         sealed = ""
         if candidate.credential_mode == "obo":
-            sealed, candidate = _hop_key(kept, candidate)
+            sealed, candidate = _signing_key_pair(kept, candidate)
         elif needed:
             sealed = (
                 kept.credential_enc
@@ -599,7 +611,9 @@ async def handle_rotate(input: LiveSourceRotateInput) -> LiveSourceRow:
     old = await _live_head(org, ns, name)
     a = _adapter(old.engine)
     candidate = replace(checklist.candidate_of(old), login=input.login or old.login)
-    if not a.needs_secret(candidate):
+    if candidate.credential_mode == "obo":
+        raise ValidationError(_OBO_ROTATE)
+    if not _needs_secret(a, candidate):
         raise ValidationError("this source holds no credential")
     # The claim below refuses a head other than `old`, so this holds for the head too.
     moved = _moved(a, candidate, old)
@@ -637,7 +651,7 @@ async def _rechecked(a: EngineAdapter, head: SourceRow) -> tuple[list[CheckResul
     login with no connection."""
     c = checklist.candidate_of(head)
     secret = ""
-    if a.needs_secret(c):
+    if _needs_secret(a, c):
         secret = unseal(CREDENTIAL_PURPOSE, head.credential_enc)
         if not secret:
             return [checks.result("login", False, detail=checks.CREDENTIAL_UNOPENED)], "", ""
