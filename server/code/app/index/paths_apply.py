@@ -464,9 +464,16 @@ async def _retire_path(reads: Any, run: _Run, path: str, files: list[dict[str, A
     facets among them), then the path's test facet rows, which that leaves: the facet
     diff of the path against no record retires them all. The file row's tombstone is
     appended to `files`, which the round writes after its other rows have landed
-    (`_retire_files`)."""
+    (`_retire_files`). In a snapshot that settles a cursor, guards or declined sites that
+    cannot be retired fail the round: the cursor would go while they stay live."""
     await tombstone_file(
-        reads, run.org, run.ns, path=path, embedding_model=run.model, file_tombstones=files
+        reads,
+        run.org,
+        run.ns,
+        path=path,
+        embedding_model=run.model,
+        file_tombstones=files,
+        strict=bool(run.settles),
     )
     commit = run.header.commit_sha
     await _reconcile_facets(

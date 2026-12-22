@@ -1684,6 +1684,40 @@ async def test_a_complete_snapshot_retires_a_path_with_rows_and_no_file_row(
     assert env.store.state_of(ORG, NS)[ABANDONED_KEY][0] == ""
 
 
+@pytest.mark.parametrize("key", [ABANDONED_KEY, SLICE_KEY])
+@pytest.mark.parametrize(
+    ("table", "read"),
+    [
+        ("code_caller_guards", "live_call_guards_for_path"),
+        ("code_call_sites_unresolved", "live_call_misses_for_path"),
+    ],
+)
+async def test_a_snapshot_that_cannot_read_what_it_retires_keeps_the_cursor(
+    env: Any, monkeypatch: pytest.MonkeyPatch, table: str, read: str, key: str
+) -> None:
+    """A plain delete goes on without the guards or the declined calls it cannot read. A
+    snapshot that settles a commit fails there, and its next pass retires them."""
+    assert await _apply(env, _ship(env, 1, [kit.store_record()], commit_sha=A)) == "applied"
+    left = f"{A}..{B}:1"
+    await env.store.set_state(ORG, NS, key, left)
+
+    async def unread(*_a: Any, **_k: Any) -> Any:
+        raise ConnectionError("the store did not answer")
+
+    whole = _ship(env, 2, [], commit_sha=C)
+    with monkeypatch.context() as patch:
+        patch.setattr(env.store, read, unread)
+        patch.setattr(env.store, f"{read}s", unread)
+        assert await _apply(env, whole) == "waiting"
+    assert env.store.live(table, ORG, NS)
+    assert [r["path"] for r in env.store.live("code_files", ORG, NS)] == [kit.PATH]
+    assert env.store.state_of(ORG, NS)[key][0] == left
+
+    assert await _apply(env, whole) == "applied"
+    assert not any(env.store.live(t, ORG, NS) for t in kit._KEYS)
+    assert env.store.state_of(ORG, NS)[key][0] == ""
+
+
 @pytest.mark.parametrize("wrote", [index_state.SHIPMENT_UNFINISHED_KEY, "git_head"])
 async def test_a_commit_abandoned_while_a_complete_snapshot_applies_stays_unsettled(
     env: Any, monkeypatch: pytest.MonkeyPatch, wrote: str
