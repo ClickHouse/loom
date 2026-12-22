@@ -4,8 +4,9 @@ missing one, with no read of it; each other namespace the caller reads leaves it
 row and is judged by its history rules before any read; the count bound is a live setting
 its refusal names; items past the reply budget are deferred and read by the answer's one
 `cut.next`, and a deferred item keeps no publication proof of its read; the fields of a
-read of one document are refused beside `items`; `fields` projects each item; and the
-receipts name only the items the answer served."""
+read of one document are refused beside `items`, and a catalogue card's item beside the
+fields a card refuses, before any read; `fields` projects each item; and the receipts
+name only the items the answer served."""
 
 from __future__ import annotations
 
@@ -29,9 +30,19 @@ from server.auth.jwt import AuthInfo
 from server.code.domain import units
 from server.core import instances, request_tail, request_work
 from server.core.diagnostics import private_work
-from server.core.errors import LimitExceededError, ReplyBudgetTooSmallError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    LimitExceededError,
+    ReplyBudgetTooSmallError,
+    ValidationError,
+)
 from server.core.read_envelope import ReplyBudget, bind_budget
-from server.identity.app import history_policy, namespace_classification, policy_gate
+from server.identity.app import (
+    history_policy,
+    namespace_classification,
+    policy_gate,
+    restricted_access,
+)
 from server.identity.store import policy as policy_repo
 from server.knowledge.api.models_knowledge import (
     FetchItemOut,
@@ -39,7 +50,10 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeGetOutput,
 )
 from server.knowledge.app import (
+    catalog,
+    catalog_fetch,
     document_reads,
+    document_rules,
     fetch_items,
     links_read,
     source_access,
@@ -47,6 +61,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.read_receipts import receipted_knowledge_get
 from server.knowledge.domain import fetch_page
+from server.knowledge.domain.catalog_card import card_uri
 from server.knowledge.store import documents
 from server.memory.app import read_receipts as rr
 from server.memory.domain.read_receipts import (
@@ -206,6 +221,27 @@ async def test_an_unverifiable_item_check_fails_closed(world: dict[str, Any]) ->
         marked = answered_unverified()
     assert [item.found for item in out.items or []] == [True, False]
     assert marked and (OTHER, "docs/2.md") not in world["reads"]
+
+
+async def test_a_failed_item_check_answers_as_missing_and_reads_on(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace check that raises is answered as one that could not be verified, as
+    for any namespace a reference names: the item answers as a missing one, the request is
+    marked unverified, and the other checks and items are read."""
+    in_scope = authz.row_in_scope
+
+    async def row_in_scope(org: str, namespace: str, role: Any) -> bool:
+        if namespace == "vault":
+            raise BackendUnavailableError("grants unread")
+        return await in_scope(org, namespace, role)
+
+    monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+    with request_work.bind(request_work.begin()):
+        out = await _get(_items(("vault", "docs/1.md"), (OTHER, "docs/2.md")))
+        marked = answered_unverified()
+    assert [item.found for item in out.items or []] == [False, True]
+    assert marked and ("vault", "docs/1.md") not in world["reads"]
 
 
 # A `forbid` rule on `knowledge.get` whose leaf always holds (a count is never below zero).
@@ -435,8 +471,8 @@ async def test_the_namespace_checks_run_a_few_at_a_time(
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     names = [f"ns-{n}" for n in range(20)]
     readable = await fetch_items.authorize_items(ORG, names)
-    assert readable == {name: name != "ns-3" for name in names}
-    assert most == fetch_items._ITEM_READS_AT_ONCE
+    assert readable == set(names) - {"ns-3"}
+    assert most == restricted_access._CHECKS_AT_ONCE
 
 
 async def test_the_first_item_is_paged_not_deferred(world: dict[str, Any]) -> None:
@@ -470,18 +506,20 @@ async def test_a_budget_that_serves_no_page_names_the_least_with_the_items(
     assert (out.items or [])[0].content and units.reply_chars(out.model_dump(mode="json")) <= least
 
 
+@pytest.mark.parametrize("sent", [500, 1_000])
 @pytest.mark.parametrize("first", ["docs/absent.md", "docs/1.md"])
 async def test_a_first_item_with_no_page_to_cut_is_refused_when_it_does_not_fit(
-    world: dict[str, Any], first: str
+    world: dict[str, Any], first: str, sent: int
 ) -> None:
     """A missing first item, and one whose `fields` leave `content` out, has no text a
     page could cut: under a budget that leaves it no room beside the rest held as deferred
     the call is refused, naming the least budget that serves it, never answered over the
-    budget."""
+    budget. The least serves it when sent back as `reply_chars` with more digits than the
+    budget refused (500 against a least of four digits)."""
     fields = {} if first == "docs/absent.md" else {"fields": ["title"]}
-    asked = _items(first, "docs/2.md", "docs/3.md", reply_chars=1_000, **fields)
+    asked = _items(first, "docs/2.md", "docs/3.md", reply_chars=sent, **fields)
     with pytest.raises(ReplyBudgetTooSmallError) as raised:
-        await _get(asked, 1_000)
+        await _get(asked, sent)
     detail = raised.value.extra
     assert detail["narrow"] == ["items", "fields"] and detail["bound_by"] == "call"
     least = detail["min_reply_chars"]
@@ -554,7 +592,9 @@ async def test_a_deferred_item_keeps_no_publication_proof_of_its_read() -> None:
         {"draft": "mine"},
         {"draft_id": "11111111-1111-4111-8111-111111111111"},
         {"reply_offset": 0},
-        {"reply_set": "0" * 32},
+        # A continuation's other fields go with its `reply_offset`, as `cut.next` sends them.
+        {"reply_offset": 0, "reply_set": "0" * 32},
+        {"reply_offset": 0, "reply_unit": "chars"},
     ],
 )
 async def test_items_with_single_document_options_are_refused(
@@ -565,6 +605,43 @@ async def test_items_with_single_document_options_are_refused(
     assert raised.value.extra["reason"] == "items_with_source_uri"
     assert raised.value.extra["fields"] == list(field)
     assert not world["reads"]
+
+
+def _shown_cards(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
+    """The reader is shown the source cards `names` in every namespace, and no other."""
+
+    async def full_card(org: str, namespace: str, card: str, card_type: str = "source") -> Any:
+        return SimpleNamespace(name=card) if card in names else None
+
+    monkeypatch.setattr(catalog, "full_card", full_card)
+
+
+@pytest.mark.parametrize("field", ["include_superseded", "include_hidden"])
+async def test_a_card_item_with_a_documents_past_or_hidden_text_is_refused_first(
+    world: dict[str, Any], field: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a catalogue card's item is checked only once it is read: the call is
+    refused before any read, even with the card past where the budget defers."""
+    _shown_cards(monkeypatch, "handbook")
+    monkeypatch.setattr(document_rules, "require_person", lambda act: None)  # a person asks
+    card = card_uri(OTHER, "handbook")
+    asked = _items(*(f"docs/{n}.md" for n in range(12)), (OTHER, card), **{field: True})
+    with pytest.raises(ValidationError) as raised:
+        await _get(asked.model_copy(update={"reply_chars": BUDGET}), BUDGET)
+    assert raised.value.message == catalog_fetch.CARD_FIELDS_REFUSED
+    assert not world["reads"]
+
+
+async def test_a_card_address_that_names_no_card_shown_is_read_as_a_document(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An item's `catalog://` address that names no card the reader is shown is a
+    document's, as for a read of one, so it takes `include_superseded`."""
+    _shown_cards(monkeypatch, "handbook")
+    absent = card_uri(OTHER, "absent")
+    out = await _get(_items("docs/1.md", (OTHER, absent), include_superseded=True))
+    assert [item.found for item in out.items or []] == [True, False]
+    assert world["reads"][OTHER, absent] == 1
 
 
 async def test_the_refusal_names_the_sent_fields_in_plain_words(world: dict[str, Any]) -> None:
@@ -712,7 +789,7 @@ async def test_the_queued_receipts_hold_the_served_items_alone(
     with bind_budget(ReplyBudget(BUDGET, "call")), rr.deferring():
         out = await receipted_knowledge_get(asked)
         assert queued == []  # held until the reply is fitted
-        rr.flush_deferred(_dumped(out))
+        await rr.flush_deferred(_dumped(out))
     assert [item.deferred for item in out.items or []] == [False, False, False, False, True]
     assert sorted((row["kind"], row["namespace"], row["item_key"]) for row in queued) == sorted(
         [

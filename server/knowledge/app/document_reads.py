@@ -1331,7 +1331,8 @@ def _price_turn_read(input: KnowledgeGetInput, row: DocumentRow | None) -> None:
 def _check_items(input: KnowledgeGetInput) -> None:
     """Refuse a call that names no document, one that names `items` beside a field of a
     read of one document, one that names more than `knowledge_fetch_max_items` and an
-    item's range a read of one document refuses, before any read."""
+    item's range a read of one document refuses, before any read. A catalogue card's item
+    is checked once its namespace is (`fetch_items.handle_items`)."""
     if input.items is None:
         if not input.source_uri:
             raise ValidationError(SOURCE_URI_REQUIRED, reason="source_uri_required")
@@ -1848,17 +1849,11 @@ def _next_call(
     own `reply_chars`, and the digest of what this page read. A read at a past time also
     names the instant and the unit, since the answer there can change form between pages
     (`KnowledgeGetInput.reply_unit`)."""
-    arguments: dict[str, Any] = {"source_uri": input.source_uri, "namespace": input.namespace}
-    if input.include_superseded:
-        arguments["include_superseded"] = True
-    if input.include_hidden:
-        arguments["include_hidden"] = True
-    if input.machine_authored != "demote":
-        arguments["machine_authored"] = input.machine_authored
-    if input.reply_chars is not None:
-        arguments["reply_chars"] = input.reply_chars
-    if input.fields:
-        arguments["fields"] = list(input.fields)
+    arguments: dict[str, Any] = {
+        "source_uri": input.source_uri,
+        "namespace": input.namespace,
+        **fetch_items.carried_arguments(input),
+    }
     if input.chars is not None:
         arguments["chars"] = input.chars.model_dump()
     if input.lines is not None:

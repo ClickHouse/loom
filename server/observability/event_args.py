@@ -575,8 +575,9 @@ TEXT_KEYS: frozenset[str] = frozenset(
 # Stored as their count: the names a search filters by may name a customer or a team,
 # the refs it excludes name memory keys, and the namespaces a search names may be ones the
 # caller cannot read, which no row names. `fields`, the output fields a read keeps, is a
-# list whose length says how narrow the reply was asked to be, and `items`, the documents
-# one `knowledge.get` names, how many it names.
+# list whose length says how narrow the reply was asked to be, and `items`, the entries a
+# call of any op sends as one list (the documents a `knowledge.get` reads, the rows of a
+# bulk write or a push), how many it sends.
 COUNTED_KEYS: frozenset[str] = frozenset(
     {"sources", "kinds", "exclude", "namespaces", "fields", "items"}
 )

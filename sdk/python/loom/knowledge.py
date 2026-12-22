@@ -279,10 +279,12 @@ def _join_pages(pages: list[dict[str, Any]]) -> dict[str, Any]:
     page's, as an item of a read of several is served, its `content` every page's joined
     with nothing between, its `range` from the first page's start to the last page's end
     (none when the last page names none: its text was cut), and the passages and controls
-    of every page, each passage at its offset in the joined `content`. The last page says
-    whether the pages cover the whole text (`complete`) and how the read ended
-    (`truncated`, `cut`); `set_changed` is true when any page read another version of the
-    text than the first."""
+    of every page, each passage at its offset in the joined `content`. As a read of the
+    whole document serves them, `hidden_passages` is left out when the pages leave it out
+    (`fields`), and `bidi_controls` when it is 0. The last page says whether the pages
+    cover the whole text (`complete`) and how the read ended (`truncated`, `cut`);
+    `set_changed` is true when any page read another version of the text than the
+    first."""
     if len(pages) == 1:
         return pages[0]
     contents = [str(page.get("content") or "") for page in pages]
@@ -297,9 +299,12 @@ def _join_pages(pages: list[dict[str, Any]]) -> dict[str, Any]:
         **first,
         **{key: last.get(key) for key in _LAST_PAGE_FIELDS if key in first or key in last},
         "content": "".join(contents),
-        "hidden_passages": passages,
-        "bidi_controls": sum(int(page.get("bidi_controls") or 0) for page in pages),
     }
+    if "hidden_passages" in first:
+        joined["hidden_passages"] = passages
+    controls = sum(int(page.get("bidi_controls") or 0) for page in pages)
+    if controls:
+        joined["bidi_controls"] = controls
     if any(page.get("set_changed") for page in pages):
         joined["set_changed"] = True
     start, end = first.get("range"), last.get("range")

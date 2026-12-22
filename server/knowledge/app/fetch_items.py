@@ -6,12 +6,13 @@ call's `namespace` only. An item in a namespace the caller cannot read is answer
 missing document is, before any read of it, so neither its row nor the document that
 replaces it is looked up. Each other namespace the caller reads leaves what a call that
 names it leaves, before any item is read: the audit row of a restricted one, and the
-judgement of its history rules, whose denial refuses the call. Under a reply budget the
-items are served in order while they fit beside what the rest take as deferred items;
-the first is served, a page of it when it is long (its own `cut.next` reads on), or the
-call is refused, and the rest answer `deferred: true`, read by the answer's `cut.next`. A
-deferred item read in a batch keeps nothing of its read: its publication proofs are
-dropped with it.
+judgement of its history rules, whose denial refuses the call; so does an item that names
+a catalogue card the reader is shown beside a field a card refuses
+(`catalog_fetch.check_shown`). Under a reply budget the items are served in order while
+they fit beside what the rest take as deferred items; the first is served, a page of it
+when it is long (its own `cut.next` reads on), or the call is refused, and the rest
+answer `deferred: true`, read by the answer's `cut.next`. A deferred item read in a batch
+keeps nothing of its read: its publication proofs are dropped with it.
 The handler of one read is passed in (`read_one`), so this module imports nothing of
 it."""
 
@@ -23,11 +24,10 @@ from typing import Any, Final
 
 from server.code.domain import units
 from server.core import request_tail
-from server.core.background import bounded_gather
 from server.core.errors import ReplyBudgetTooSmallError
 from server.core.read_envelope import Cut, NextCall, ReplyBudget, budget_share, current_budget
 from server.identity.app import policy_gate
-from server.identity.app.restricted_access import reads_named_namespace
+from server.identity.app.restricted_access import named_namespaces
 from server.knowledge.api.models_knowledge import (
     DocumentAnswer,
     FetchItem,
@@ -37,10 +37,10 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
 from server.observability.budget_shape import note_budget_shape
+from server.operations.reply_shape import REPLY_CHARS_WIRE_MAX
 
 OP: Final = "knowledge.get"
-# not a setting: the reads, or namespace checks, one call runs side by side; the
-# ClickHouse pool bounds the total
+# not a setting: the reads one call runs side by side; the ClickHouse pool bounds the total
 _ITEM_READS_AT_ONCE: Final = 8
 # The budget shape of a call of several documents (`OP_SHAPE_BUDGETS_P99_MS`).
 ITEMS_SHAPE: Final = "items"
@@ -74,20 +74,18 @@ def item_input(input: KnowledgeGetInput, item: FetchItem) -> KnowledgeGetInput:
     )
 
 
-async def authorize_items(org: str, namespaces: Iterable[str]) -> dict[str, bool]:
-    """Whether the caller reads each of `namespaces`, each checked alone as a namespace a
-    reference names is (`restricted_access.reads_named_namespace`): a mirror's name, one
-    past its bound and one whose check could not be verified answer False, the last
-    marking the request unverified, and a restricted one that passes leaves its audit row.
-    Then the history rules of each that passes judge the call, one after the other
-    (`policy_gate.gate_namespace`): an enforcing denial raises `PolicyForbiddenError`,
-    refusing the call as it refuses a call that names that namespace."""
-    names = sorted(set(namespaces))
-    checks = (reads_named_namespace(org, name, op=OP, transport="op") for name in names)
-    readable = dict(zip(names, await bounded_gather(_ITEM_READS_AT_ONCE, checks), strict=True))
-    for name in names:
-        if readable[name]:
-            await policy_gate.gate_namespace(OP, org, name)
+async def authorize_items(org: str, namespaces: Iterable[str]) -> frozenset[str]:
+    """The namespaces among `namespaces` the caller reads, each checked alone as a
+    namespace a reference names is (`restricted_access.named_namespaces`): a mirror's
+    name, one past its bound and one whose check failed or could not be verified are left
+    out, the last two marking the request unverified, and a restricted one that passes
+    leaves its audit row. Then the history rules of each judge the call, one after the
+    other (`policy_gate.gate_namespace`): an enforcing denial raises
+    `PolicyForbiddenError`, refusing the call as it refuses a call that names that
+    namespace."""
+    readable = await named_namespaces(org, namespaces, op=OP, transport="op")
+    for name in sorted(readable):
+        await policy_gate.gate_namespace(OP, org, name)
     return readable
 
 
@@ -99,20 +97,26 @@ async def handle_items(
     `cut.next` that reads the deferred ones. Raises `ReplyBudgetTooSmallError` when the
     budget serves neither the first item nor a page of it beside the rest held as
     deferred."""
+    from server.knowledge.app import catalog_fetch  # the catalogue imports this module
+
     # In the request's own context: a shape an item's read notes in its gathered task is
     # lost to the transport.
     note_budget_shape(ITEMS_SHAPE)
     items = input.items or []
     readable = await authorize_items(
         input.org, {_namespace(input, item) for item in items} - {input.namespace}
-    )
+    ) | {input.namespace}
+    # Before any item is read, so a refusal does not depend on where the budget defers.
+    for item in items:
+        if _namespace(input, item) in readable:
+            await catalog_fetch.check_shown(item_input(input, item))
 
     async def one(item: FetchItem) -> tuple[FetchItemOut, Callable[[], None]]:
         """The item's answer, and what keeps the publication proofs its read retained,
         called once the item is served."""
         with request_tail.publication_group() as publication:
             namespace = _namespace(input, item)
-            if namespace != input.namespace and not readable[namespace]:
+            if namespace not in readable:
                 return _missing(item.source_uri, namespace, keep), publication.commit
             answer = await read_one(item_input(input, item))
             return _as_item(answer, namespace), publication.commit
@@ -197,12 +201,11 @@ def _answer(
     )
 
 
-def _next_call(input: KnowledgeGetInput, rest: Sequence[FetchItem]) -> NextCall:
-    """The call that reads `rest`: the same call with them as its items."""
-    arguments: dict[str, Any] = {
-        "namespace": input.namespace,
-        "items": [item.model_dump(exclude_none=True) for item in rest],
-    }
+def carried_arguments(input: KnowledgeGetInput) -> dict[str, Any]:
+    """The arguments every continuation of `input` sends again, each only when set: those
+    that select which text of a document is read, `fields` and the call's own
+    `reply_chars`."""
+    arguments: dict[str, Any] = {}
     if input.include_superseded:
         arguments["include_superseded"] = True
     if input.include_hidden:
@@ -213,13 +216,26 @@ def _next_call(input: KnowledgeGetInput, rest: Sequence[FetchItem]) -> NextCall:
         arguments["reply_chars"] = input.reply_chars
     if input.fields:
         arguments["fields"] = list(input.fields)
-    return NextCall(op=OP, arguments=arguments)
+    return arguments
+
+
+def _next_call(input: KnowledgeGetInput, rest: Sequence[FetchItem]) -> NextCall:
+    """The call that reads `rest`: the same call with them as its items."""
+    items = [item.model_dump(exclude_none=True) for item in rest]
+    return NextCall(
+        op=OP,
+        arguments={"namespace": input.namespace, "items": items, **carried_arguments(input)},
+    )
 
 
 def _held(input: KnowledgeGetInput, items: Sequence[FetchItem], budget: ReplyBudget) -> int:
     """What the answer takes beside the items it serves, at most: every item deferred, the
-    cut that reads them all and room for what the sent reply adds, as the reply is
-    measured."""
+    cut that reads them all, its `reply_chars`, when the call sends one, at the widest a
+    call may send, and room for what the sent reply adds, as the reply is measured. So the
+    least budget a refusal names serves the call when it is sent back as `reply_chars`,
+    whatever its digits."""
+    if input.reply_chars is not None:
+        input = input.model_copy(update={"reply_chars": REPLY_CHARS_WIRE_MAX})
     skeleton = _answer(input, [], items, budget)
     return units.reply_chars(skeleton.model_dump(mode="json")) + PAGE_MARGIN_CHARS
 

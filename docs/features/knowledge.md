@@ -6130,26 +6130,27 @@ loom docs cat docs/runbook.md knowledge:support/faq.md
   `revision`, `include_turns`, `turns_cursor`, `draft`, `draft_id`, `reply_offset`,
   `reply_set` or `reply_unit` answers 422 `reason: "items_with_source_uri"`, its
   `fields` naming the ones sent; a call with neither `source_uri` nor `items` answers
-  `reason: "source_uri_required"`. An item's range is checked as a read of one document
-  checks it, before any read.
+  `reason: "source_uri_required"`. An item's range, and `include_superseded` or
+  `include_hidden` beside an item that addresses a [catalogue card](#catalogue-hits) the
+  reader is shown, are refused as a read of one document refuses them, before any read.
 - **Read receipts** name the documents an answer served, never a deferred one.
 
 `loom docs cat` with several addresses reads them in one call and prints each document
-under a `==> <address> <==` line; `--json` prints one array of the documents' answers.
-It reads every document to its end, following `cut.next` while documents are deferred,
-then each page of a document served a page at a time. A document that was not found is
-named on standard error, with `--json` too. One whose pages read two versions of its
-text or whose text was cut with no `cut.next` is printed as read and named with where it
-stopped, and one left deferred with no `cut.next` is named as stopped where its range
-starts. Any of them makes `cat` exit 2, as with one address; it exits 1 when no document
-holds a line in the range. The
-addresses are read in one org, so a file of a checkout whose repository is in another
-org than the other addresses is refused. The Python client's `knowledge.get_many(items)`
-reads the same way and returns one answer whose items each hold a whole document, or
-the whole range asked, with the notes (`degraded`, `ignored_args`) of every answer it
-read; an item left deferred with no `cut.next` stays `deferred: true`, and the answer
-then says `truncated: true`. `get` keeps reading one. A server a release behind refuses `items` with a 422, as
-it needs `source_uri` ([rolling upgrades](../architecture/rolling-upgrades.md)).
+under a `==> <address> <==` line; `--json` prints one array of the documents' answers. It
+reads every document to its end, following `cut.next` while documents are deferred, then
+each page of a document served a page at a time. A document that was not found is named
+on standard error, with `--json` too. One whose pages read two versions of its text or
+whose text was cut with no `cut.next` is printed as read and named with where it stopped,
+and one left deferred with no `cut.next` is named as stopped where its range starts. Any
+of them makes `cat` exit 2, as with one address; it exits 1 when no document holds a line
+in the range. The addresses are read in one org, so a file of a checkout whose repository
+is in another org than the other addresses is refused. The Python client's
+`knowledge.get_many(items)` reads the same way and returns one answer whose items each
+hold a whole document, or the whole range asked, with the notes (`degraded`,
+`ignored_args`) of every answer it read; an item left deferred with no `cut.next` stays
+`deferred: true`, and the answer then says `truncated: true`. `get` keeps reading one. A
+server a release behind refuses `items` with a 422, as it needs `source_uri` ([rolling
+upgrades](../architecture/rolling-upgrades.md)).
 
 ### Grepping lines
 

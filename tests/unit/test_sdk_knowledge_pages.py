@@ -221,11 +221,13 @@ def test_get_many_reads_a_paged_item_to_its_end() -> None:
     paged = {**_page("ab", 2), "namespace": "n", "deferred": False}
     paged["range"] = {"char_start": 0, "char_end": 2, "line_start": 1, "line_end": 1}
     paged["hidden_passages"] = [{"start": 0, "end": 1}]
+    paged["bidi_controls"] = 1
     second = {
         **_page("cd", 4),
         "range": {"char_start": 2, "char_end": 4, "line_start": 1, "line_end": 2},
     }
     second["hidden_passages"] = [{"start": 1, "end": 2}]
+    second["bidi_controls"] = 2
     last = {**_page("e", None), "complete": True, "truncated": False}
     last["range"] = {"char_start": 4, "char_end": 5, "line_start": 2, "line_end": 2}
     answers = [
@@ -248,9 +250,20 @@ def test_get_many_reads_a_paged_item_to_its_end() -> None:
     assert (whole["namespace"], whole["deferred"]) == ("n", False)
     assert whole["range"] == {"char_start": 0, "char_end": 5, "line_start": 1, "line_end": 2}
     assert whole["hidden_passages"] == [{"start": 0, "end": 1}, {"start": 3, "end": 4}]
+    assert whole["bidi_controls"] == 3
     assert other["content"] == "B"
     assert sent[2][1] == {"org": "o", **paged["cut"]["next"]["arguments"]}
     assert sent[3][1] == {"org": "o", **second["cut"]["next"]["arguments"]}
+
+
+def test_get_many_joins_only_the_fields_the_pages_carry() -> None:
+    """Fails when a joined item carries a field a read of the whole document leaves out:
+    `hidden_passages` that `fields` left out of every page, or `bidi_controls` at 0."""
+    paged = {**_page("ab", 2), "namespace": "n", "deferred": False}
+    out, _ = _run([_items_answer([paged]), _page("c", None)], _many_of_one)
+    (whole,) = out["items"]
+    assert whole["content"] == "abc"
+    assert "hidden_passages" not in whole and "bidi_controls" not in whole
 
 
 def test_get_many_says_when_an_item_read_two_versions() -> None:
