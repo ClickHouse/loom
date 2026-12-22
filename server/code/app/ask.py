@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.code.api.models_search import CodeAskInput, CodeAskOutput
 from server.code.app.common import (
@@ -26,6 +26,9 @@ from server.embedding.embedder import served_model_label
 from server.llm import customer
 from server.observability import degradations
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.llm.client import LLMClient
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +67,7 @@ async def _head_before(repo: CodeRepo, org: str, ns: str) -> tuple[AsOfAcross, d
     return across, {}, "" if across.watch.unfinished else across.watch.head
 
 
-async def _ask_llm(input: CodeAskInput, org: str, ns: str) -> Any:
+async def _ask_llm(input: CodeAskInput, org: str, ns: str) -> LLMClient | None:
     """The client a `code.ask` call synthesizes with: LOOM_CODE_ASK_LLM_MODEL's where set,
     else the default one; None without synthesis or with the namespace over its cost cap.
     The caller asks only while server-side LLM jobs are on."""

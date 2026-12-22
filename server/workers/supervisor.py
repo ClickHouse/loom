@@ -640,7 +640,7 @@ async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
         # Offset by its name, a phase the held workers keep between looks, so an LLM
         # coming into force does not start them all in one second.
         recheck = _llm_recheck_seconds(spec)
-        stagger = float(zlib.crc32(spec.name.encode("utf-8")) % max(1, int(recheck)))
+        stagger = _name_phase(spec, recheck)
     elif stagger > 0 and await first_pass_is_due(spec):
         log.info(
             "%s: first pass is due — running now instead of after the %.0fs boot stagger",
@@ -689,7 +689,7 @@ def _overdue_delay(spec: WorkerSpec, stagger: float, last: datetime | None) -> f
     if age < float(spec.interval_seconds):
         return None
     spread = min(stagger, OVERDUE_SPREAD_SECONDS)
-    delay = float(zlib.crc32(spec.name.encode("utf-8")) % max(1, int(spread)))
+    delay = _name_phase(spec, spread)
     log.info(
         "%s: last pass %.1f h ago exceeds its %.1f h interval — "
         "first pass in %.0fs instead of the %.0fs boot stagger",
@@ -711,7 +711,12 @@ def first_pass_delay(spec: WorkerSpec) -> float:
     interval = int(spec.interval_seconds)
     if interval < 2:
         return 0.0
-    return float(zlib.crc32(spec.name.encode("utf-8")) % interval)
+    return _name_phase(spec, interval)
+
+
+def _name_phase(spec: WorkerSpec, span: float) -> float:
+    """Whole seconds into `span` that the worker's name picks, `crc32(name) % span`."""
+    return float(zlib.crc32(spec.name.encode("utf-8")) % max(1, int(span)))
 
 
 def _begin_pass_accounting() -> Any:
