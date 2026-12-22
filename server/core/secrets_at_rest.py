@@ -5,13 +5,24 @@ and a per-purpose salt, so one purpose's ciphertext never opens another's."""
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import logging
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, Literal
 
 from server.settings import settings
 
 log = logging.getLogger(__name__)
+
+# The root a stored value opens under: the root secret, or the one it replaced.
+Root = Literal["jwt", "jwt_previous", "none"]
+# Each configured root with its key for one purpose (`root_keys`).
+RootKeys = tuple[tuple[Root, Any], ...]
+# A token opens with its version byte, then its creation time in 8 big-endian seconds: 9
+# bytes, the first 12 characters of its text.
+HEAD_CHARS = 12
+_VERSION = 0x80
 
 
 def _fernet(purpose: str, secret: str) -> Any:
@@ -23,14 +34,21 @@ def _fernet(purpose: str, secret: str) -> Any:
     return Fernet(base64.urlsafe_b64encode(hashlib.sha256(salt + secret.encode()).digest()))
 
 
+def root_keys(purpose: str) -> RootKeys:
+    """Each configured root with its key for `purpose`, in the order a stored value is
+    opened and its root told (`sealed_root`): the root secret, then the previous one during
+    a rotation."""
+    roots: list[tuple[Root, str]] = [("jwt", str(settings.jwt_secret))]
+    if settings.jwt_secret_previous:
+        roots.append(("jwt_previous", str(settings.jwt_secret_previous)))
+    return tuple((root, _fernet(purpose, secret)) for root, secret in roots if secret)
+
+
 def _openers(purpose: str) -> Any:
-    """The root secret's key, then LOOM_JWT_SECRET_PREVIOUS's during a rotation."""
+    """Each root's key, in `root_keys` order."""
     from cryptography.fernet import MultiFernet
 
-    keys = [_fernet(purpose, str(settings.jwt_secret))]
-    if settings.jwt_secret_previous:
-        keys.append(_fernet(purpose, str(settings.jwt_secret_previous)))
-    return MultiFernet(keys)
+    return MultiFernet([key for _, key in root_keys(purpose)])
 
 
 def seal(purpose: str, plain: str) -> str:
@@ -93,3 +111,35 @@ def resealed(purpose: str, enc: str) -> str | None:
         return str(_openers(purpose).rotate(enc.encode()).decode())
     except InvalidToken:
         return None
+
+
+def sealed_at(enc: str) -> datetime | None:
+    """When the token was made, read from its header (`HEAD_CHARS`), which a reseal
+    (`MultiFernet.rotate`) keeps and a new value restarts. It needs no key and opens
+    nothing, so the head alone answers. None for '' and for text that is no token."""
+    try:
+        head = base64.urlsafe_b64decode(enc[:HEAD_CHARS])
+    except (binascii.Error, ValueError):
+        return None
+    if len(head) < 9 or head[0] != _VERSION:
+        return None
+    try:
+        return datetime.fromtimestamp(int.from_bytes(head[1:9], "big"), tz=UTC)
+    except (OverflowError, OSError, ValueError):
+        return None  # a time no token holds: past what a datetime can carry
+
+
+def sealed_root(purpose: str, enc: str, keys: RootKeys | None = None) -> Root:
+    """The first root whose key verifies the token's signature, which decrypts nothing;
+    'none' when neither does. `keys` are `root_keys(purpose)`, derived once for many
+    values."""
+    from cryptography.fernet import InvalidToken
+
+    token = enc.encode()
+    for root, key in root_keys(purpose) if keys is None else keys:
+        try:
+            key.extract_timestamp(token)
+        except (InvalidToken, ValueError):
+            continue
+        return root
+    return "none"

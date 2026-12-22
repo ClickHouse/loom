@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
+from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
+from server.knowledge.api.models_docset import TABLE_KEYS
+from server.knowledge.api.models_legal_holds import omit_none
 
 
 class LiveSourceRef(ClosedModel):
@@ -74,3 +77,13 @@ class KnowledgeLiveResults(BaseModel):
     # `not_served` (this deployment or this token serves no live search). Empty
     # otherwise.
     reason: Literal["", "not_declared", "not_served"] = ""
+    # With `format: "table"`, in place of `results` when it holds a hit: the fields of
+    # each row of `rows`, `rows` (one array per hit) and `constants` (the columns equal
+    # on every hit). Absent otherwise.
+    columns: list[str] | None = None
+    rows: Annotated[list[list[Any]] | None, CONTENT] = None
+    constants: Annotated[dict[str, Any] | None, CONTENT] = None
+
+    @model_serializer(mode="wrap")
+    def _drop_table(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return omit_none(handler(self), TABLE_KEYS)  # set by the transport, for a table

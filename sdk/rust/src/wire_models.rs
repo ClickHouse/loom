@@ -1766,6 +1766,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.domain.verify", true, false, &["org"], &[]),
     ("org.domain.list", true, false, &["org"], &[]),
     ("org.domain.remove", true, false, &["org"], &[]),
+    ("credentials.list", true, false, &["org"], &[]),
     ("person.alias_add", true, false, &["org"], &[]),
     ("person.alias_remove", true, false, &["org"], &[]),
     ("person.alias_confirm", true, false, &["org"], &[]),
@@ -7253,6 +7254,12 @@ pub struct KnowledgeGetInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub fields: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub include_hidden: Option<bool>,
@@ -7309,6 +7316,7 @@ impl KnowledgeGetInput {
             lines: None,
             chars: None,
             reply_unit: None,
+            fields: None,
             include_hidden: None,
             include_turns: None,
             turns_cursor: None,
@@ -7400,6 +7408,14 @@ impl KnowledgeGetInput {
     }
     pub fn reply_unit_null(mut self) -> Self {
         self.reply_unit = Some(None);
+        self
+    }
+    pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.fields = Some(Some(fields.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn fields_null(mut self) -> Self {
+        self.fields = Some(None);
         self
     }
     pub fn include_hidden(mut self, include_hidden: bool) -> Self {
@@ -7709,6 +7725,8 @@ pub struct KnowledgeSearchHit {
     pub span_similarity: f64,
     #[serde(default = "default_knowledge_search_hit_siblings_folded")]
     pub siblings_folded: Integer,
+    #[serde(default = "default_knowledge_search_hit_snippet_truncated")]
+    pub snippet_truncated: bool,
     #[serde(default = "default_knowledge_search_hit_alternates")]
     pub alternates: Vec<Alternate>,
     #[serde(default = "default_knowledge_search_hit_agent")]
@@ -7878,6 +7896,12 @@ pub struct KnowledgeLiveResults {
     pub sources: Vec<LiveSourceOutcome>,
     #[serde(default = "default_knowledge_live_results_reason")]
     pub reason: KnowledgeLiveResultsReason,
+    #[serde(default = "default_knowledge_live_results_columns")]
+    pub columns: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_live_results_rows")]
+    pub rows: Option<Vec<Vec<Value>>>,
+    #[serde(default = "default_knowledge_live_results_constants")]
+    pub constants: Option<std::collections::HashMap<String, Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -7950,6 +7974,12 @@ pub struct KnowledgeSearchOutput {
     pub dedupe_collapsed: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_knowledge_search_output_abstain_code")]
     pub abstain_code: Option<String>,
+    #[serde(default = "default_knowledge_search_output_columns")]
+    pub columns: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_search_output_rows")]
+    pub rows: Option<Vec<Vec<Value>>>,
+    #[serde(default = "default_knowledge_search_output_constants")]
+    pub constants: Option<std::collections::HashMap<String, Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -8050,6 +8080,15 @@ pub enum KnowledgeSearchInputCoverage {
     Summary,
     #[serde(rename = "full")]
     Full,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSearchInputFormat {
+    #[serde(rename = "objects")]
+    Objects,
+    #[serde(rename = "table")]
+    Table,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -8346,6 +8385,24 @@ pub struct KnowledgeSearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub snippet_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub fields: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub format: Option<KnowledgeSearchInputFormat>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub lifecycle: Option<KnowledgeSearchInputLifecycle>,
@@ -8416,6 +8473,9 @@ impl KnowledgeSearchInput {
             glossary_namespaces: None,
             live_sources: None,
             coverage: None,
+            snippet_chars: None,
+            fields: None,
+            format: None,
             lifecycle: None,
             machine_authored: None,
             include_hidden: None,
@@ -8637,6 +8697,26 @@ impl KnowledgeSearchInput {
     }
     pub fn coverage(mut self, coverage: KnowledgeSearchInputCoverage) -> Self {
         self.coverage = Some(coverage);
+        self
+    }
+    pub fn snippet_chars(mut self, snippet_chars: impl Into<Integer>) -> Self {
+        self.snippet_chars = Some(Some(snippet_chars.into()));
+        self
+    }
+    pub fn snippet_chars_null(mut self) -> Self {
+        self.snippet_chars = Some(None);
+        self
+    }
+    pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.fields = Some(Some(fields.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn fields_null(mut self) -> Self {
+        self.fields = Some(None);
+        self
+    }
+    pub fn format(mut self, format: KnowledgeSearchInputFormat) -> Self {
+        self.format = Some(format);
         self
     }
     pub fn lifecycle(mut self, lifecycle: KnowledgeSearchInputLifecycle) -> Self {
@@ -38774,6 +38854,415 @@ impl CostSummaryInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CredentialEntryKind {
+    #[serde(rename = "source")]
+    Source,
+    #[serde(rename = "push_source")]
+    PushSource,
+    #[serde(rename = "repository")]
+    Repository,
+    #[serde(rename = "live_registration")]
+    LiveRegistration,
+    #[serde(rename = "query_history_registration")]
+    QueryHistoryRegistration,
+    #[serde(rename = "connected_account")]
+    ConnectedAccount,
+    #[serde(rename = "read_service_connection")]
+    ReadServiceConnection,
+    #[serde(rename = "delegation")]
+    Delegation,
+    #[serde(rename = "bot_key")]
+    BotKey,
+    #[serde(rename = "tracker_source")]
+    TrackerSource,
+    #[serde(rename = "sign_in_connection")]
+    SignInConnection,
+    #[serde(rename = "signing_key")]
+    SigningKey,
+    #[serde(rename = "model_provider")]
+    ModelProvider,
+    #[serde(rename = "service_secret")]
+    ServiceSecret,
+    #[serde(rename = "audit_key")]
+    AuditKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CredentialEntryOwnerScope {
+    #[serde(rename = "namespace")]
+    Namespace,
+    #[serde(rename = "org")]
+    Org,
+    #[serde(rename = "deployment")]
+    Deployment,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CredentialHolderKind {
+    #[serde(rename = "source")]
+    Source,
+    #[serde(rename = "repository")]
+    Repository,
+    #[serde(rename = "registration")]
+    Registration,
+    #[serde(rename = "query_history_registration")]
+    QueryHistoryRegistration,
+    #[serde(rename = "tracker_source")]
+    TrackerSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CredentialHolder {
+    pub kind: CredentialHolderKind,
+    #[serde(default = "default_credential_holder_namespace")]
+    pub namespace: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CredentialEntryHeldBy {
+    #[serde(rename = "loom")]
+    Loom,
+    #[serde(rename = "operator_secret_store")]
+    OperatorSecretStore,
+    #[serde(rename = "bot")]
+    Bot,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerReference {
+    #[serde(default = "default_worker_reference_worker_subject")]
+    pub worker_subject: String,
+    #[serde(default = "default_worker_reference_profile_digest")]
+    pub profile_digest: String,
+    #[serde(default = "default_worker_reference_worker_id")]
+    pub worker_id: String,
+    #[serde(default = "default_worker_reference_connection_id")]
+    pub connection_id: String,
+    #[serde(default = "default_worker_reference_generation")]
+    pub generation: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct FeedReference {
+    pub reference: String,
+    #[serde(default = "default_feed_reference_provider")]
+    pub provider: String,
+    #[serde(default = "default_feed_reference_last_run_at")]
+    pub last_run_at: Option<String>,
+    #[serde(default = "default_feed_reference_ok")]
+    pub ok: Option<bool>,
+    #[serde(default = "default_feed_reference_error")]
+    pub error: String,
+    #[serde(default = "default_feed_reference_last_run")]
+    pub last_run: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CredentialEntryRoot {
+    #[serde(rename = "sealing")]
+    Sealing,
+    #[serde(rename = "sealing_previous")]
+    SealingPrevious,
+    #[serde(rename = "jwt")]
+    Jwt,
+    #[serde(rename = "jwt_previous")]
+    JwtPrevious,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CredentialUseKind {
+    #[serde(rename = "source")]
+    Source,
+    #[serde(rename = "repository")]
+    Repository,
+    #[serde(rename = "registration")]
+    Registration,
+    #[serde(rename = "query_history_registration")]
+    QueryHistoryRegistration,
+    #[serde(rename = "tracker_namespace")]
+    TrackerNamespace,
+    #[serde(rename = "bot_role")]
+    BotRole,
+    #[serde(rename = "bot")]
+    Bot,
+    #[serde(rename = "sign_in")]
+    SignIn,
+    #[serde(rename = "analysis")]
+    Analysis,
+    #[serde(rename = "model_provider")]
+    ModelProvider,
+    #[serde(rename = "token_signing")]
+    TokenSigning,
+    #[serde(rename = "audit_journal")]
+    AuditJournal,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CredentialUse {
+    pub kind: CredentialUseKind,
+    #[serde(default = "default_credential_use_namespace")]
+    pub namespace: String,
+    pub name: String,
+    #[serde(default = "default_credential_use_role")]
+    pub role: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CredentialEntry {
+    pub credential_id: String,
+    pub kind: CredentialEntryKind,
+    pub org: String,
+    pub owner_scope: CredentialEntryOwnerScope,
+    #[serde(default = "default_credential_entry_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_credential_entry_holder")]
+    pub holder: Option<CredentialHolder>,
+    #[serde(default = "default_credential_entry_owner")]
+    pub owner: String,
+    pub held_by: CredentialEntryHeldBy,
+    #[serde(default = "default_credential_entry_reference")]
+    pub reference: Option<WorkerReference>,
+    #[serde(default = "default_credential_entry_feed")]
+    pub feed: Option<FeedReference>,
+    #[serde(default = "default_credential_entry_scope")]
+    pub scope: Vec<String>,
+    #[serde(default = "default_credential_entry_proof")]
+    pub proof: String,
+    #[serde(default = "default_credential_entry_verified_at")]
+    pub verified_at: Option<String>,
+    #[serde(default = "default_credential_entry_sealed_at")]
+    pub sealed_at: Option<String>,
+    #[serde(default = "default_credential_entry_age_days")]
+    pub age_days: Option<Integer>,
+    #[serde(default = "default_credential_entry_overdue")]
+    pub overdue: bool,
+    #[serde(default = "default_credential_entry_root")]
+    pub root: Option<CredentialEntryRoot>,
+    #[serde(default = "default_credential_entry_uses")]
+    pub uses: Vec<CredentialUse>,
+    #[serde(default = "default_credential_entry_uses_total")]
+    pub uses_total: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CredentialsListOutput {
+    pub credentials: Vec<CredentialEntry>,
+    #[serde(default = "default_credentials_list_output_next_cursor")]
+    pub next_cursor: Option<String>,
+    pub max_age_days: Integer,
+    pub uses_note: String,
+    pub as_of: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CredentialsListInputScope {
+    #[serde(rename = "org")]
+    Org,
+    #[serde(rename = "deployment")]
+    Deployment,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CredentialsListInputKindsItem {
+    #[serde(rename = "source")]
+    Source,
+    #[serde(rename = "push_source")]
+    PushSource,
+    #[serde(rename = "repository")]
+    Repository,
+    #[serde(rename = "live_registration")]
+    LiveRegistration,
+    #[serde(rename = "query_history_registration")]
+    QueryHistoryRegistration,
+    #[serde(rename = "connected_account")]
+    ConnectedAccount,
+    #[serde(rename = "read_service_connection")]
+    ReadServiceConnection,
+    #[serde(rename = "delegation")]
+    Delegation,
+    #[serde(rename = "bot_key")]
+    BotKey,
+    #[serde(rename = "tracker_source")]
+    TrackerSource,
+    #[serde(rename = "sign_in_connection")]
+    SignInConnection,
+    #[serde(rename = "signing_key")]
+    SigningKey,
+    #[serde(rename = "model_provider")]
+    ModelProvider,
+    #[serde(rename = "service_secret")]
+    ServiceSecret,
+    #[serde(rename = "audit_key")]
+    AuditKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CredentialsListInputCredentialHolderKind {
+    #[serde(rename = "source")]
+    Source,
+    #[serde(rename = "repository")]
+    Repository,
+    #[serde(rename = "registration")]
+    Registration,
+    #[serde(rename = "query_history_registration")]
+    QueryHistoryRegistration,
+    #[serde(rename = "tracker_source")]
+    TrackerSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CredentialsListInputCredentialHolder {
+    pub kind: CredentialsListInputCredentialHolderKind,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+}
+impl CredentialsListInputCredentialHolder {
+    pub fn new(kind: CredentialsListInputCredentialHolderKind, name: impl Into<String>) -> Self {
+        Self {
+            kind,
+            namespace: None,
+            name: name.into(),
+        }
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CredentialsListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub org: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub scope: Option<CredentialsListInputScope>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub kinds: Option<Vec<CredentialsListInputKindsItem>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub holders: Option<Vec<CredentialsListInputCredentialHolder>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub overdue_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+}
+impl Default for CredentialsListInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl CredentialsListInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            scope: None,
+            kinds: None,
+            holders: None,
+            overdue_only: None,
+            limit: None,
+            cursor: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(Some(org.into()));
+        self
+    }
+    pub fn org_null(mut self) -> Self {
+        self.org = Some(None);
+        self
+    }
+    pub fn scope(mut self, scope: CredentialsListInputScope) -> Self {
+        self.scope = Some(scope);
+        self
+    }
+    pub fn kinds(mut self, kinds: Vec<CredentialsListInputKindsItem>) -> Self {
+        self.kinds = Some(kinds);
+        self
+    }
+    pub fn holders(mut self, holders: Vec<CredentialsListInputCredentialHolder>) -> Self {
+        self.holders = Some(holders);
+        self
+    }
+    pub fn overdue_only(mut self, overdue_only: bool) -> Self {
+        self.overdue_only = Some(overdue_only);
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CredentialsListOutput>, crate::CallFailure> {
+        client.call("credentials.list", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CuratorAsked {
@@ -49362,6 +49851,9 @@ pub enum CatalogCardState {
     NotSyncing,
     #[serde(rename = "paused")]
     Paused,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(other)]
     #[serde(rename = "unknown")]
     Unknown,
 }
@@ -62322,6 +62814,34 @@ pub struct KnowledgeSourceDisabled {
     pub at: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ProbeOutStatus {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "timeout")]
+    Timeout,
+    #[serde(rename = "unconfigured")]
+    Unconfigured,
+    #[serde(rename = "skipped")]
+    Skipped,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ProbeOut {
+    pub status: ProbeOutStatus,
+    pub at: String,
+    #[serde(default = "default_probe_out_failures")]
+    pub failures: Integer,
+    #[serde(default = "default_probe_out_reason")]
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct FailedCountsOut {
@@ -62458,6 +62978,8 @@ pub struct KnowledgeSourceSync {
     pub dependency_hold: Option<DependencyHoldOut>,
     #[serde(default = "default_knowledge_source_sync_disabled")]
     pub disabled: Option<KnowledgeSourceDisabled>,
+    #[serde(default = "default_knowledge_source_sync_probe")]
+    pub probe: Option<ProbeOut>,
     #[serde(default = "default_knowledge_source_sync_failed_counts")]
     pub failed_counts: Option<FailedCountsOut>,
     #[serde(default = "default_knowledge_source_sync_cut_reason")]
@@ -119720,8 +120242,14 @@ pub struct LiveSearchResults {
     pub live: LiveSearchResultsLive,
     #[serde(default = "default_live_search_results_results")]
     pub results: Vec<LiveSearchHit>,
+    #[serde(default = "default_live_search_results_op_results")]
+    pub op_results: Vec<LiveRowHit>,
+    #[serde(default = "default_live_search_results_columns")]
+    pub columns: Option<Vec<String>>,
     #[serde(default = "default_live_search_results_rows")]
-    pub rows: Vec<LiveRowHit>,
+    pub rows: Option<Vec<Vec<Value>>>,
+    #[serde(default = "default_live_search_results_constants")]
+    pub constants: Option<std::collections::HashMap<String, Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119750,6 +120278,9 @@ pub enum CatalogSearchHitState {
     NotSyncing,
     #[serde(rename = "paused")]
     Paused,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(other)]
     #[serde(rename = "unknown")]
     Unknown,
 }
@@ -119833,6 +120364,12 @@ pub struct CatalogSearchSection {
     pub skipped: Option<String>,
     #[serde(default)]
     pub cut_off: Option<String>,
+    #[serde(default)]
+    pub columns: Option<Vec<String>>,
+    #[serde(default)]
+    pub rows: Option<Vec<Vec<Value>>>,
+    #[serde(default)]
+    pub constants: Option<std::collections::HashMap<String, Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -119967,6 +120504,15 @@ pub enum SearchInputCoverage {
     Summary,
     #[serde(rename = "full")]
     Full,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SearchInputFormat {
+    #[serde(rename = "objects")]
+    Objects,
+    #[serde(rename = "table")]
+    Table,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120235,6 +120781,24 @@ pub struct SearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub snippet_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub fields: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub format: Option<SearchInputFormat>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub lifecycle: Option<SearchInputLifecycle>,
@@ -120375,6 +120939,9 @@ impl SearchInput {
             include_turns: None,
             sections: None,
             coverage: None,
+            snippet_chars: None,
+            fields: None,
+            format: None,
             lifecycle: None,
             exclude: None,
             dedupe: None,
@@ -120587,6 +121154,26 @@ impl SearchInput {
     }
     pub fn coverage(mut self, coverage: SearchInputCoverage) -> Self {
         self.coverage = Some(coverage);
+        self
+    }
+    pub fn snippet_chars(mut self, snippet_chars: impl Into<Integer>) -> Self {
+        self.snippet_chars = Some(Some(snippet_chars.into()));
+        self
+    }
+    pub fn snippet_chars_null(mut self) -> Self {
+        self.snippet_chars = Some(None);
+        self
+    }
+    pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.fields = Some(Some(fields.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn fields_null(mut self) -> Self {
+        self.fields = Some(None);
+        self
+    }
+    pub fn format(mut self, format: SearchInputFormat) -> Self {
+        self.format = Some(format);
         self
     }
     pub fn lifecycle(mut self, lifecycle: SearchInputLifecycle) -> Self {
@@ -133437,6 +134024,9 @@ fn default_knowledge_search_hit_span_similarity() -> f64 {
 fn default_knowledge_search_hit_siblings_folded() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_search_hit_snippet_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_alternate_revision() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -133608,6 +134198,15 @@ fn default_knowledge_live_results_sources() -> Vec<LiveSourceOutcome> {
 fn default_knowledge_live_results_reason() -> KnowledgeLiveResultsReason {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_live_results_columns() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_live_results_rows() -> Option<Vec<Vec<Value>>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_live_results_constants() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_search_output_live() -> Option<KnowledgeLiveResults> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -133631,6 +134230,15 @@ fn default_knowledge_search_output_dedupe_collapsed() -> std::collections::HashM
     serde_json::from_str("{}").expect("schema default")
 }
 fn default_knowledge_search_output_abstain_code() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_search_output_columns() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_search_output_rows() -> Option<Vec<Vec<Value>>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_search_output_constants() -> Option<std::collections::HashMap<String, Value>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_delete_output_removed_agent() -> String {
@@ -138282,6 +138890,90 @@ fn default_cost_summary_output_estimated() -> bool {
 fn default_cost_summary_output_compute_from() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_credential_entry_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_credential_holder_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_credential_entry_holder() -> Option<CredentialHolder> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_credential_entry_owner() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_worker_reference_worker_subject() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_worker_reference_profile_digest() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_worker_reference_worker_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_worker_reference_connection_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_worker_reference_generation() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_credential_entry_reference() -> Option<WorkerReference> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_feed_reference_provider() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_feed_reference_last_run_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_feed_reference_ok() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_feed_reference_error() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_feed_reference_last_run() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_credential_entry_feed() -> Option<FeedReference> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_credential_entry_scope() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_credential_entry_proof() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_credential_entry_verified_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_credential_entry_sealed_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_credential_entry_age_days() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_credential_entry_overdue() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_credential_entry_root() -> Option<CredentialEntryRoot> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_credential_use_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_credential_use_role() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_credential_entry_uses() -> Vec<CredentialUse> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_credential_entry_uses_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_credentials_list_output_next_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_curator_opinions_request_output_asked() -> Vec<CuratorAsked> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -142308,6 +143000,15 @@ fn default_knowledge_source_sync_dependency_hold() -> Option<DependencyHoldOut> 
 fn default_knowledge_source_sync_disabled() -> Option<KnowledgeSourceDisabled> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_probe_out_failures() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_probe_out_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_sync_probe() -> Option<ProbeOut> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_failed_counts_out_item() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -142342,7 +143043,7 @@ fn default_knowledge_source_sync_extract_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"failed_counts\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -142745,7 +143446,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"failed_counts\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
@@ -150010,8 +150711,17 @@ fn default_live_row_hit_live() -> LiveRowHitLive {
 fn default_live_row_hit_source_class() -> LiveRowHitSourceClass {
     serde_json::from_str("\"external\"").expect("schema default")
 }
-fn default_live_search_results_rows() -> Vec<LiveRowHit> {
+fn default_live_search_results_op_results() -> Vec<LiveRowHit> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_search_results_columns() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_search_results_rows() -> Option<Vec<Vec<Value>>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_search_results_constants() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_search_output_live() -> Option<LiveSearchResults> {
     serde_json::from_str("null").expect("schema default")

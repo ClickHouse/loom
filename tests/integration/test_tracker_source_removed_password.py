@@ -177,7 +177,7 @@ async def test_a_reseal_clears_a_removed_rows_password_and_seals_an_active_rows_
         return None
 
     # The tracker registry's entry alone; the root record and model changes are another test's.
-    monkeypatch.setattr(secrets, "SEALED", [s for s in secrets.SEALED if s[0] == rs.TABLE])
+    monkeypatch.setattr(secrets, "STORED", [c for c in secrets.STORED if c.table == rs.TABLE])
     monkeypatch.setattr(secrets, "_check_previous", _nothing)
     monkeypatch.setattr(secrets, "_refuse_pending_model_change", _nothing)
     counts, _, _ = await secrets.reseal_all(client, dry_run=False)

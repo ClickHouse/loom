@@ -126,6 +126,13 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "collapse_documents",
         "prefer",
         "rewrite",
+        # A search's hit text window, a bounded number, and any op's `format`: the name
+        # of a reply's or a rendering's form (`table`, `csv`, `patch`, `markdown`) or of
+        # the format a file was extracted as. Most ops take one of a closed set;
+        # `profile.render` takes a plain string and refuses any but its two, so its row
+        # may hold other text a caller sent there, clipped as every identifier is.
+        "snippet_chars",
+        "format",
         "as_of",
         "as_of_basis",
         "from_org",
@@ -567,8 +574,9 @@ TEXT_KEYS: frozenset[str] = frozenset(
 
 # Stored as their count: the names a search filters by may name a customer or a team,
 # the refs it excludes name memory keys, and the namespaces a search names may be ones the
-# caller cannot read, which no row names.
-COUNTED_KEYS: frozenset[str] = frozenset({"sources", "kinds", "exclude", "namespaces"})
+# caller cannot read, which no row names. `fields`, the output fields a read keeps, is a
+# list whose length says how narrow the reply was asked to be.
+COUNTED_KEYS: frozenset[str] = frozenset({"sources", "kinds", "exclude", "namespaces", "fields"})
 
 _MAX_IDENT_CHARS = 200
 _MAX_LIST_ITEMS = 20

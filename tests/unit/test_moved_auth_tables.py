@@ -76,9 +76,10 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/keyring.py:listing": "pg:server.auth.pg_keyring.listing",
         "server/auth/keyring.py:_copy_page": "copy",
         "server/auth/keyring.py:_delete_rows": "copy",
-        # SEALED's entry, which reseal_all skips under Postgres.
-        "server/cli/secrets.py:<module>": "ch_only",
         "server/cli/secrets.py:_check_previous": "pg:server.auth.pg_keyring.root_record",
+        # The registry's entries: `reseal_all` skips the ClickHouse one under Postgres, where
+        # `reseal_postgres` and `credentials.list` read the Postgres one.
+        "server/core/sealed_columns.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
         # keyring_not_loaded's ClickHouse wording.
@@ -267,9 +268,10 @@ MOVED: dict[str, dict[str, str]] = {
         ),
         # `_SOURCES`'s sessions, read by `_pg_page` under Postgres.
         "server/cli/cell_scim.py:<module>": "pg:server.auth.pg_oauth_store.live_sessions",
-        # SEALED's entry, skipped under Postgres, where `_lapsing_grants` reads when the
-        # last of them lapses.
+        # STORED's entry, skipped under Postgres, where `_lapsing_grants` reads when the
+        # last of them lapses; `credentials.list` lists no session's refresh token.
         "server/cli/secrets.py:<module>": "ch_only",
+        "server/core/sealed_columns.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
@@ -322,9 +324,9 @@ MOVED: dict[str, dict[str, str]] = {
         # The copy's source, which the migration fence admits the files on before it copies.
         "server/insights/store/provider_configuration.py:clickhouse_configurations": "copy",
         "server/insights/store/provider_configuration.py:copy_step": "copy",
-        # SEALED's entries, which `reseal_all` skips under Postgres, where PG_SEALED's are
-        # resealed by `reseal_postgres`.
-        "server/cli/secrets.py:<module>": "ch_only",
+        # The registry's entries: `reseal_all` skips STORED's under Postgres, where
+        # `reseal_postgres` reseals STORED_PG's and `credentials.list` reads them.
+        "server/core/sealed_columns.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },

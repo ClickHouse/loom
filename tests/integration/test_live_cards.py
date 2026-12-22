@@ -439,7 +439,7 @@ async def test_a_search_operation_joins_live_search(
     org = await _searchable(served, mint_test_token, live_targets)
     viewer = token(mint_test_token, org, NS, "viewer")
     out = await _live_search(served, viewer, org, NS)
-    assert out["live"]["rows"] == [
+    assert out["live"]["op_results"] == [
         {
             "op": f"{NS}/{NAME}/search_events",
             "namespace": NS,
