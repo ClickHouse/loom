@@ -602,6 +602,15 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     "search.query": {"namespace_scope": "this", "explain": False},
 }
 
+
+def namespace_from_connection(op_name: str) -> bool:
+    """Whether a call of `op_name` reads its connection's default namespace whatever it
+    names: `search.query`, whose tool `loom_search` the transport strips of a `namespace`
+    and names it in `ignored_args` (`mcp_auth._screen_tool_call`). The assistant listing
+    offers it no `namespace`, and an answer sends it none."""
+    return op_name == "search.query"
+
+
 # Per op, the list arguments an assistant call bounds, with the most values each takes:
 # a worklist call lists one kind's rows.
 ASSISTANT_LIST_CAPS: dict[str, dict[str, int]] = {"namespace.worklist": {"kinds": 1}}
@@ -616,9 +625,8 @@ ASSISTANT_LIST_CAPS: dict[str, dict[str, int]] = {"namespace.worklist": {"kinds"
 # `loom_fetch` that an answer may choose, plus the literal and prefix filters an
 # identifier or a repository needs: not the ones the connection forces or the answer sets
 # (the namespaces, the reply budget, a live read), the shapes the citation check reads
-# whole (`fields`, `format`), or the link and facet reads. A name the op's input does not
-# hold yet is offered once it does (`tests/unit/test_assistant_corpus.py` holds each name
-# left out, with its reason).
+# whole (`fields`, `format`), or the link and facet reads
+# (`tests/unit/test_assistant_corpus.py` holds each name left out, with its reason).
 ASSISTANT_OP_INPUTS: dict[str, frozenset[str]] = {
     "knowledge.search": frozenset(
         {"query", "top_k", "kinds", "sources", "tags", "uri_prefix", "since", "until", "date"}

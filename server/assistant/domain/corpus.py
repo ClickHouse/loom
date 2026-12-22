@@ -25,8 +25,8 @@ _QUERY_CHARS: Final = 500
 
 # The tools a corpus answer is offered: the agent read surface's search and fetch in
 # place of the plane searches, lists and grep, the analysis reads, Loom's documentation,
-# a memory's versions, the worklist, and the code tools, so that a code question and any
-# other send the same tools.
+# a memory's versions, the namespace's inventory and worklist, which the instructions
+# name, and the code tools, so that a code question and any other send the same tools.
 ROSTER: Final[frozenset[str]] = frozenset(
     {
         "search.query",
@@ -37,6 +37,7 @@ ROSTER: Final[frozenset[str]] = frozenset(
         "help.get",
         "memory.get",
         "memory.history",
+        "namespace.inventory",
         "namespace.worklist",
         "code.search",
         "code.symbol",
@@ -44,10 +45,10 @@ ROSTER: Final[frozenset[str]] = frozenset(
 )
 
 
-def is_corpus(active_sources: int, repository_document_sets: int) -> bool:
-    """Whether a namespace holds a document corpus: it registers a source, or a
-    repository's document set targets it."""
-    return active_sources > 0 or repository_document_sets > 0
+def is_corpus(sources: int, repository_document_sets: int) -> bool:
+    """Whether a namespace holds a document corpus: it registers a source, in any state,
+    or a repository's document set targets it."""
+    return sources > 0 or repository_document_sets > 0
 
 
 def plan(question: str) -> context.Plan:

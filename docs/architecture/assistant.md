@@ -138,12 +138,13 @@ Every native tool request goes through `/mcp?toolset=assistant` in process, in a
 child task with the answer's bearer and run id. It passes token verification,
 revocation, namespace and row-reach checks, role gates, idempotency and operation
 accounting. The existing assistant roster and forced arguments prevent writes,
-reinforcement, arbitrary run ids and recursive assistant calls. Every answer offers the
-model one fixed roster of read operations, whatever its question (`ROSTER` in
-`server/assistant/domain/context.py`: 20 operations, the SQL tool only where each
-statement runs as its own database user). Each comes with a bounded schema, without
-provider overrides, and with one sentence on what the tool does that names no other
-tool, since a deployment may not offer that other tool.
+reinforcement, arbitrary run ids and recursive assistant calls. An answer offers the
+model one of two fixed rosters of read operations, whatever its question: `ROSTER` in
+`server/assistant/domain/context.py` (20 operations), or in [corpus mode](#corpus-mode)
+`ROSTER` in `server/assistant/domain/corpus.py` (12 operations), each with the SQL tool
+only where each statement runs as its own database user. Each comes with a bounded
+schema, without provider overrides, and with one sentence on what the tool does that
+names no other tool, since a deployment may not offer that other tool.
 Tool results and history are untrusted data and confer no authority. The roster is
 fixed before any tool result exists, and no tool on it takes an address argument
 (`operation`, `spec`, `endpoint`, `url`). A model call to a tool outside it, one with an
@@ -172,11 +173,12 @@ returned, not that every sentence is entailed by it. Each citation check records
 whether that source was returned to this answer. Support for an uncited answer derives
 from its tool receipts.
 
-On a route that sends search results (`anthropic`), each document a `knowledge.search`
-or `knowledge.get` read returned with text goes to the model as a search-result block
-with native citations enabled, its text split into blocks of about 300 to 2,000
-characters that join back to it exactly, and the rest of the result follows as a text
-block with each sent document's text replaced by its index. A document whose citation
+On a route that sends search results (`anthropic`), each document a `knowledge.search`,
+a `search.query` (its `knowledge` hits) or a `knowledge.get` read returned with text
+goes to the model as a search-result block with native citations enabled, its text
+split into blocks of about 300 to 2,000 characters that join back to it exactly, and the
+rest of the result follows as a text block with each sent document's text replaced by
+its index. A document whose citation
 would not parse back to its address and section keeps its text in that block. Each
 citation span the provider returns names a result of the request, a block range and the
 text it quotes. Loom checks the span against that result before the answer shows it: the
@@ -294,9 +296,10 @@ Every answer, an abstention included, reports what its searches covered. The str
 server accepted, never from the answer's text:
 
 - `searched`: one entry per distinct set of filters among the answer's document searches
-  (`knowledge.search` and `knowledge.grep`), in the order they first ran, each search
-  named by the filters its op takes. An entry is the sources the search named, joined by
-  ", ", else `all sources`, then its other filters in one pair of parentheses: each
+  (`knowledge.search`, `knowledge.grep` and, in corpus mode, `search.query`), in the
+  order they first ran, each search named by the filters its op takes. An entry is the
+  sources the search named, joined by ", ", else `all sources`, then its other filters
+  in one pair of parentheses: each
   kind, each tag, each path prefix after `under`, and the date window by the date it
   compares, as UTC days, such as `team-wiki (kind wiki; created since 2026-01-01)`; a
   `date` without a window compares nothing and is not named. A list's values are named
@@ -307,9 +310,9 @@ server accepted, never from the answer's text:
   is not blank) runs no search and resolves no source, so it adds no entry, whatever
   filters it carries.
 - `coverage`: the union of the coverage blocks the answer's `memory.search`,
-  `knowledge.search` and `insights.query` calls returned, in the summary view, or null
-  when none returned one. A leg takes the entry that falls furthest short of a whole
-  read, with its reason, the hits summed and the longest time; a skip the request
+  `knowledge.search`, `search.query` and `insights.query` calls returned, in the summary
+  view, or null when none returned one. A leg takes the entry that falls furthest short
+  of a whole read, with its reason, the hits summed and the longest time; a skip the request
   narrowed falls short of nothing. The namespaces a leg names are those its reason
   concerns, so only entries of the same state and reason join theirs. A source takes its
   worst state, its earliest sync and its largest lag bound. A source name is unique only
@@ -539,8 +542,9 @@ counts each error once by its reason
 
 `server/assistant/domain/instructions.py` holds the instructions. The host selects
 bounded initial context before the first model request, from the caller's questions
-(`server/assistant/domain/context.py`). The newest question alone decides the kind of
-read, so a change of topic is planned as asked. Each search sends the item the newest
+(`server/assistant/domain/context.py`); an answer in [corpus mode](#corpus-mode) plans
+as that section says instead. The newest question alone decides the kind of read, so a
+change of topic is planned as asked. Each search sends the item the newest
 question names, the question, then the question before it alone (500 characters in all),
 so a follow-up searches with the subject asked about before and a change of topic carries
 one earlier question, not the conversation. The dashboard's leading line, the page a question is
@@ -637,27 +641,30 @@ chart, and adds `help.search` (3 hits) for a question that names Loom or a `LOOM
 setting. A greeting or a thanks plans nothing. The answer is offered the same tools
 whatever it asks: `search.query` as `loom_search` and `knowledge.get` as `loom_fetch`,
 the analysis catalog and SQL tool, Loom's documentation, `memory.get` and
-`memory.history`, the worklist and the code tools. The plane searches, `knowledge.list`
-and `knowledge.grep` are left out: one search reads memory and documents ranked
-together. The tool list leads the prompt prefix the provider caches, so it never follows
-the question. Outside corpus mode an answer is offered every described tool but
-`search.query`. After the instructions, the system block tells a corpus answer to search
-an identifier as `contains` with `contains_whole: true` and never cite a hit whose only
-match is a longer identifier, to search the latest mention with `order: "recent"`, to
-read a document on with the `next` arguments while a read returns `complete: false`, and
-to cite only the hits and reads of this answer.
+`memory.history`, the namespace's inventory and worklist, which the instructions name,
+and the code tools. The plane searches, `knowledge.list` and `knowledge.grep` are left
+out: one search reads memory and documents ranked together. The tool list leads the
+prompt prefix the provider caches, so it never follows the question. Outside corpus mode
+an answer is offered every described tool but `search.query`. After the instructions,
+the system block tells a corpus answer to search an identifier as `contains` with
+`contains_whole: true` and never cite a hit whose only match is a longer identifier, to
+search the latest mention with `order: "recent"`, to read a document on with the `next`
+arguments while a read returns `complete: false`, and to cite only the hits and reads of
+this answer.
 
 `loom_search` offers `query`, `top_k`, `contains`, `contains_whole`, `match`, `order`,
 `since`, `until`, `date`, `tags`, `page`, `sources`, `kinds`, `sections`, `exclude`,
 `collapse_documents`, `bodies`, `snippet_chars`, `literal` and `uri_prefix`.
-`loom_fetch` offers `source_uri`, `items`, `chars`, `lines`, `revision` and `fresh`. A
-name the op's input does not hold is not shown. The model is never offered a namespace,
-the reply budget, a live read, `fields` or `format` (the citation check reads results
-whole), or the link and facet options, and a call that names one is refused as outside
-the tool's schema. `reply_chars` is the exception: a reply's `cut.next` names it, and
-the host replaces it. The host sends `loom_search` no namespace; the connection forces
-`namespace_scope: "this"` and `explain: false`, so the search reads the token's one
-namespace. Every call that takes `reply_chars` is sent the bound on one tool result less
+`loom_fetch` offers `source_uri`, `items`, `chars`, `lines`, `revision` and `fresh`, in
+both modes, so an answer outside corpus mode also reads a long document a page at a time
+and the revision a citation names. The model is never offered a namespace, the reply
+budget, a live read, `fields` or `format` (the citation check reads results whole), or
+the link and facet options, and a call that names one is refused as outside the tool's
+schema. `reply_chars` is the exception: a reply's `cut.next` names it, and the host
+replaces it. The host sends `loom_search` no namespace; the connection forces
+`namespace_scope: "this"` and `explain: false`, so the search reads the connection's
+default namespace alone, which for an answer's token, `viewer` on one namespace, is the
+answer's. Every call that takes `reply_chars` is sent the bound on one tool result less
 512 characters, the most the MCP transport adds after it fits a reply (`ignored_args`, a
 request id, a degraded note), so a long document comes back cut within the bound with
 the call that reads on.
@@ -1265,11 +1272,14 @@ ceiling. A zero cost ceiling refuses calls.
 
 ### Prompt caching
 
-Every answer sends the same prefix: the fixed tool roster in registry order, then a
-system block of the instructions alone. What differs per caller or question comes after
-it: the caller context line opens the final user message, before the question. The
-descriptors are built once per answer and sent unchanged on every turn, so the prefix is
-byte-identical across turns and across answers on the same provider and model.
+Every answer sends one of two prefixes, as its namespace's catalogue decides: outside
+corpus mode the default tool roster in registry order, then a system block of the
+instructions alone; in [corpus mode](#corpus-mode) the corpus roster, then a system
+block of the instructions followed by the corpus block. What differs per caller or
+question comes after it: the caller context line opens the final user message, before
+the question. The descriptors are built once per answer and sent unchanged on every
+turn, so the prefix is byte-identical across turns and across answers of the same mode
+on the same provider and model.
 
 With `assistant_prompt_cache` on (the default), the routes that take explicit markers
 mark the prefix. The `anthropic` route puts `cache_control` on the system block, which

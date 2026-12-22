@@ -391,7 +391,7 @@ def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict
 def _messages(
     instructions: str, history: list[dict[str, str]], asker: str, options: AskOptions
 ) -> list[dict[str, Any]]:
-    """The answer's opening messages: the instructions alone as the system block (with the
+    """The answer's opening messages: `instructions` as the system block (with the
     tools, the prefix the provider caches), the history, then the question, which opens
     with the asker line and ends with any length hint, so neither moves the cached
     prefix."""

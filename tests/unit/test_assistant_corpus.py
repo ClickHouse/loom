@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -29,6 +30,9 @@ REPOSITORY_SET = {"type": "repository_set", "namespace": "handbook", "name": "ac
 QUESTION = "what is the refund policy?"
 # What a call is sent as its reply budget.
 BUDGET = settings.assistant_max_tool_result_chars - tools.RESULT_HEADROOM_CHARS
+# The most prompt tokens the corpus tools' definitions take, counted as
+# `test_mcp_listing_budget.py` counts a listing: four characters a token.
+CORPUS_TOOL_TOKENS = 6_000
 
 # What the agent read surface lists for each tool and an answer is never offered, with
 # the reason. `ASSISTANT_OP_INPUTS` is the other half: the two cover the surface.
@@ -100,16 +104,18 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> Seam:
 
 class Replay:
     """A model that makes one call a turn, each from the turn's messages, then answers;
-    it keeps the tools each turn was offered."""
+    it keeps the tools and the system block each turn was sent."""
 
     def __init__(self, *calls: Callable[[list[dict[str, Any]]], tuple[str, Any]]) -> None:
         self.calls = calls
         self.offered: list[list[dict[str, Any]]] = []
+        self.system: list[str] = []
 
     async def stream(
         self, messages: list[dict[str, Any]], descriptors: list, maximum: int, turn: model.Turn
     ) -> Any:
         self.offered.append(descriptors)
+        self.system.append(messages[0]["content"] if messages[0]["role"] == "system" else "")
         turn.sent = turn.usage_complete = True
         turn.usage = model.Usage(100, 10)
         step = len(self.offered) - 1
@@ -208,13 +214,37 @@ def test_the_tools_offered_in_and_outside_corpus_mode(
 ) -> None:
     monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: sql)
     withheld = set() if sql else {"loom_insights_query"}
-    replay = Replay()
-    _run(monkeypatch, QUESTION, replay)
-    assert _names(replay.offered[0]) == _tool_names(corpus.ROSTER) - withheld
+    in_corpus = Replay()
+    _run(monkeypatch, QUESTION, in_corpus)
+    assert _names(in_corpus.offered[0]) == _tool_names(corpus.ROSTER) - withheld
     offline.catalogue = {"sources": [REGISTRATION], "truncated": False}
+    outside = Replay()
+    _run(monkeypatch, QUESTION, outside)
+    assert _names(outside.offered[0]) == _tool_names(context.ROSTER) - withheld
+    # `loom_fetch` pages a long document and reads a cited revision in either mode.
+    fetch = [
+        next(d for d in replay.offered[0] if d["function"]["name"] == "loom_fetch")
+        for replay in (in_corpus, outside)
+    ]
+    assert fetch[0] == fetch[1]
+    assert {"source_uri", "chars", "lines", "revision"} <= set(
+        fetch[1]["function"]["parameters"]["properties"]
+    )
+
+
+@pytest.mark.parametrize("sql", [True, False])
+@pytest.mark.parametrize("cards", [[SOURCE], [REGISTRATION]], ids=["corpus", "default"])
+def test_the_system_block_names_only_tools_the_answer_is_offered(
+    offline: Seam, monkeypatch: pytest.MonkeyPatch, sql: bool, cards: list[dict[str, Any]]
+) -> None:
+    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: sql)
+    offline.catalogue = {"sources": cards, "truncated": False}
     replay = Replay()
     _run(monkeypatch, QUESTION, replay)
-    assert _names(replay.offered[0]) == _tool_names(context.ROSTER) - withheld
+    named = set(re.findall(r"\bloom_[a-z_]+", replay.system[0]))
+    offered = _names(replay.offered[0])
+    assert "loom_namespace_inventory" in named
+    assert named <= offered, named - offered
 
 
 @pytest.mark.parametrize(
@@ -409,7 +439,7 @@ def test_an_identifier_search_reaches_the_tool_as_the_model_sent_it(
     assert "".join(done.text) == "Nothing stored describes it."
 
 
-def test_the_corpus_tools_cost_no_more_prompt_than_the_default_tools(
+def test_the_corpus_tools_fit_their_prompt_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
@@ -419,6 +449,7 @@ def test_the_corpus_tools_cost_no_more_prompt_than_the_default_tools(
         return len(json.dumps(answer.descriptors(ops), separators=(",", ":"))) // 4
 
     assert "loom_insights_query" in _names(answer.descriptors(corpus.ROSTER))
+    assert size(corpus.ROSTER) <= CORPUS_TOOL_TOKENS
     assert size(corpus.ROSTER) <= size(context.ROSTER)
 
 

@@ -70,6 +70,7 @@ from server.operations.toolsets import (
     hidden_from_mcp,
     is_assistant,
     is_curated,
+    namespace_from_connection,
     resolve_toolset,
     toolset_parts,
 )
@@ -982,9 +983,7 @@ async def _tools_descriptor(
             # is developer prose.
             input_schema = strip_model_docstring(input_schema)
         if is_assistant(toolset):
-            # `loom_search` reads the token's namespace whatever a call names
-            # (`mcp_auth._screen_tool_call`), so its listing offers none, as elsewhere.
-            dropped = {"namespace"} if op.name in SYNTHETIC_TOOL_OPS else set()
+            dropped = {"namespace"} if namespace_from_connection(op.name) else set()
             input_schema = _without(
                 input_schema,
                 set(ASSISTANT_FORCED_ARGS.get(op.name, {})) | ASSISTANT_DROPPED_ARGS | dropped,

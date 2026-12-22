@@ -1052,7 +1052,8 @@ the connection: point a client at `?toolset=assistant` once every replica runs a
 that serves it, and give it a `viewer` token in any case. On it:
 
 - **Only its reads are callable.** A `tools/call` for any other tool, `loom_op`
-  included, answers `isError` before the handler runs, whatever the token allows: with code `UNKNOWN_OP`, or with the access refusal when the call names an org or
+  included, answers `isError` before the handler runs, whatever the token allows: with
+  code `UNKNOWN_OP`, or with the access refusal when the call names an org or
   namespace the token cannot read, which is checked first. The token is still checked on
   every call, so a read the person may not make is refused as on any connection. Mint the
   client's token with the `viewer` role to make the same limit hold on every other
@@ -1123,9 +1124,11 @@ that serves it, and give it a `viewer` token in any case. On it:
   says a fact is not in the documents when no hit states it. `loom_search` is listed
   with the input schema of `search.query` less `namespace`, `namespace_scope` and
   `explain`, and runs with `namespace_scope: "this"` and `explain: false`, whatever the
-  call sends, so it reads the token's one namespace; a `namespace` a call sends anyway
-  is dropped and named in `ignored_args`. Its memory hits keep their `version` and
-  identity, and its `knowledge` hits their `source_uri`, `section` and `revision`.
+  call sends, so it reads only the connection's default namespace, the first one the
+  token names and may read; a `namespace` a call sends anyway is dropped and named in
+  `ignored_args`. Its memory hits keep their `version` and identity, and its `knowledge`
+  hits their `source_uri`, `section` and `revision`. A client that reads several
+  namespaces searches the others with the plane searches, which take `namespace`.
 - **The `initialize` instructions** tell the model to cite each claim by key and version
   or content hash, or by document `source_uri`, section and the revision a hit carries
   (none when it is 0), to keep source statements, computed results and its own reading

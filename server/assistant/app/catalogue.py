@@ -77,7 +77,7 @@ def corpus_of(catalogue: CatalogueRead) -> bool:
         return False
     types = [card.get("type") for card in catalogue.cards]
     return corpus.is_corpus(
-        active_sources=types.count("source"),
+        sources=types.count("source"),
         repository_document_sets=types.count("repository_set"),
     )
 

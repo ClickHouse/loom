@@ -27,6 +27,7 @@ from server.operations.toolsets import (
     assistant_ops,
     cap_assistant_lists,
     capped_list_properties,
+    namespace_from_connection,
 )
 from server.settings import settings
 
@@ -426,9 +427,9 @@ async def _isolated[T](request: Coroutine[Any, Any, T]) -> T:
 def _connection_namespace(op: str) -> bool:
     """Whether the connection, not the call, names `op`'s namespace. A code read reads
     MCP's configured plane target under the caller's grants: a memory namespace would
-    point it at another, empty index. `loom_search` reads the answer token's namespace;
-    the transport drops one a call sends and names it in `ignored_args`."""
-    return op.startswith("code.") or op == "search.query"
+    point it at another, empty index. `loom_search` reads the answer token's one
+    namespace (`namespace_from_connection`)."""
+    return op.startswith("code.") or namespace_from_connection(op)
 
 
 def _signature(op: str, arguments: dict[str, Any]) -> str:
