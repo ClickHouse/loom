@@ -236,6 +236,7 @@
     ["ssh://git@git.example:2222/acme/api.git", "git.example/acme/api"],
     ["https://git.example:8443/acme/api.git", "git.example/acme/api"],
     ["https://ci:git%2Fteam@git.example/acme/api.git", "git.example/acme/api"],
+    ["http://ci:git%2Fteam@git.example/acme/api.git", "git.example/acme/api"],
     ["https://ci:%5Bteam%5D@git.example/acme/api.git", "git.example/acme/api"],
     ["ssh://git%3Aci@git.example:2222/acme/api.git", "git.example/acme/api"],
     ["ssh://ci%252Fteam@git.example/acme/api.git", "git.example/acme/api"],

@@ -925,6 +925,13 @@ test("a remote git reads otherwise than the lookup would names no host and is no
     { repo: "git.example/acme/api", org: "o", namespace: "code-api", branch: "main", repo_key: "git.example/acme/api" },
     { repo: "v1.made-up/acme/api", org: "o", namespace: "code-api", branch: "main", repo_key: "v1.made-up/acme/api" },
     { repo: "team/api", org: "o", namespace: "code-api", branch: "main", repo_key: "team/api" },
+    {
+      repo: "[2001:db8::1]/acme/api",
+      org: "o",
+      namespace: "code-api",
+      branch: "main",
+      repo_key: "[2001:db8::1]/acme/api",
+    },
   ];
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-read-otherwise-"));
   const lookup = async (url) => {
@@ -958,10 +965,11 @@ test("a remote git reads otherwise than the lookup would names no host and is no
     assert.equal(remoteAt(url), "", JSON.stringify(url));
     assert.deepEqual(await lookup(url), [[], 0, false], JSON.stringify(url));
   }
-  // A login with no `:`, a `:` after the first `/`, a login before a host in
-  // brackets and a port with no sign are read.
+  // A login with no `:`, a login with a `:` before a host in brackets and a
+  // port with no sign are read.
   for (const [url, at] of [
     ["ci.bot@git.example:acme/api.git", "git.example/acme/api"],
+    ["ci:made-up@[2001:db8::1]:acme/api.git", "[2001:db8::1]/acme/api"],
     ["git@git.example:acme/api.git", "git.example/acme/api"],
     ["ssh://git@git.example:2222/acme/api.git", "git.example/acme/api"],
     ["https://git.example/acme/api.git", "git.example/acme/api"],
