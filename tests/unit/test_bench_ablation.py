@@ -1,0 +1,711 @@
+"""The read-surface ablation arms: each arm's switch on the calls it forwards, the fan-out
+arm's listing and guard, the whole records the snippet arm reads, and the proofs that
+read every forwarded call's ledger row for the arm's lever.
+
+The bench server is a fake `tools/call` that keeps each call's params and answers from a
+function of them; its ledger rows are what the server's own projections make of those
+arguments and answers (`project_args`, `project_result`, `PRIVATE_MEASURES`).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import json
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+from bench import read_surface as rs
+from bench.ablation_proofs import NO_VECTOR_LEGS, prove_lever
+from bench.agent_arms import (
+    ABLATIONS,
+    SNIPPET_PAGES_MAX,
+    McpDispatcher,
+    McpSession,
+    definition_sha256,
+    fanout_off_listing,
+)
+from bench.agent_loop import LoopResult, ToolCall, ToolOutcome
+from bench.goal_records import (
+    RUN_FILES,
+    A5Record,
+    CallTrace,
+    CohortPlan,
+    LedgerRow,
+    TrialRecord,
+    load_plan,
+)
+from server.observability.event_args import project_args, project_result
+from server.observability.ledger import PRIVATE_MEASURES
+from server.operations.registry import retains_no_payload
+from server.transport.mcp_op import op_of
+from tests.unit.test_bench_read_surface_run import (
+    LISTING,
+    Ledger,
+    World,
+    _plan,
+    _run,
+    env,  # noqa: F401 — the fixture the paid run reads its keys from
+)
+
+CORPUS = "bench-read-surface"
+PROMPT = "rs-run:item-1:b_rank:1"
+DOC = "https://docs.example.com/runbooks/export"
+BODY = "".join(chr(ord("a") + n % 26) for n in range(2500))
+PAGE = 1000
+Answer = Callable[[str, dict[str, Any]], dict[str, Any]]
+
+
+def _page(source_uri: str, offset: int, body: str = BODY, *, step: int = PAGE) -> dict[str, Any]:
+    """One page of a document read, as the MCP transport serves it: its span, the whole
+    length, and a `next` that reads on until the last page."""
+    end = min(offset + step, len(body))
+    page: dict[str, Any] = {
+        "found": True,
+        "source_uri": source_uri,
+        "content": body[offset:end],
+        "body_total": len(body),
+        "range": {"char_start": offset, "char_end": end},
+        "complete": end == len(body),
+    }
+    if end < len(body):
+        page["cut"] = {
+            "reason": "reply_budget",
+            "next": {"tool": "loom_fetch", "arguments": {"source_uri": source_uri, "at": end}},
+        }
+    return page
+
+
+def _answer(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    """The bench server's answers: one document hit for a search, a page of it for a read,
+    one table call for a live query."""
+    if tool == "loom_fetch":
+        return _page(args["source_uri"], int(args.get("at") or 0))
+    if tool == "loom_query":
+        return {"calls": [{"id": "c0", "status": "ok", "row_count": 1, "rows": [["open"]]}]}
+    hit = {"source_uri": DOC, "content": BODY[:200], "snippet_truncated": True}
+    return {"knowledge": {"results": [hit]}, "coverage": {"complete": True, "legs": []}}
+
+
+class Server:
+    """The bench server's `tools/call`: keeps each call's params and what it answered."""
+
+    def __init__(self, answer: Answer = _answer) -> None:
+        self.answer = answer
+        self.calls: list[tuple[dict[str, Any], dict[str, Any]]] = []
+
+    async def rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        assert method == "tools/call"
+        op, target = op_of({"params": params})
+        answered = self.answer(params["name"], target or {})
+        self.calls.append((params, answered))
+        return {"content": [], "structuredContent": answered}
+
+    def sent(self, n: int = -1) -> dict[str, Any]:
+        """The arguments of call `n` as the op reads them (inside `loom_op`'s)."""
+        return cast(dict[str, Any], op_of({"params": self.calls[n][0]})[1])
+
+    def ledger(self) -> dict[str, list[LedgerRow]]:
+        """One row per call, by prompt id, as the server's ledger projects it."""
+        rows: dict[str, list[LedgerRow]] = {}
+        for n, (params, answered) in enumerate(self.calls):
+            op, target = op_of({"params": params})
+            assert op is not None
+            meta = params["_meta"]["loom"]
+            if retains_no_payload(op.name):
+                args = {"out_status": "ok", **PRIVATE_MEASURES[op.name](answered)}
+            else:
+                args = {**project_args(target), **project_result(answered, op_name=op.name)}
+            rows.setdefault(meta["prompt_id"], []).append(
+                LedgerRow(
+                    ts=f"2026-12-18T10:00:{n:02d}.000Z",
+                    request_id=f"req-{n}",
+                    prompt_id=meta["prompt_id"],
+                    tool_call_id=meta["tool_call_id"],
+                    operation=op.name,
+                    namespace=CORPUS,
+                    success=True,
+                    error_code="",
+                    upstream_cost_usd=0.0,
+                    args=args,
+                )
+            )
+        return rows
+
+
+def _dispatcher(arm: str | None, server: Server, prompt_id: str = PROMPT) -> McpDispatcher:
+    return McpDispatcher(
+        cast(McpSession, server),
+        namespace=CORPUS,
+        meta={"prompt_id": prompt_id},
+        ablation=None if arm is None else ABLATIONS[arm],
+    )
+
+
+def _call(
+    dispatcher: McpDispatcher, tool: str, args: dict[str, Any], call_id: str = "toolu_1"
+) -> ToolOutcome:
+    return asyncio.run(dispatcher.call(tool, args, call_id=call_id))
+
+
+# ---------------------------------------------------------------- the switches
+
+
+def test_the_rank_switch_reaches_both_search_ops_and_no_other() -> None:
+    server = Server()
+    dispatcher = _dispatcher("b_rank", server)
+    _call(dispatcher, "loom_search", {"query": "export owner"})
+    assert server.sent()["search_mode"] == "lexical"
+    _call(dispatcher, "loom_op", {"op": "knowledge.search", "arguments": {"query": "export"}})
+    assert server.calls[-1][0]["arguments"]["arguments"]["search_mode"] == "lexical"
+    _call(dispatcher, "loom_fetch", {"source_uri": DOC})
+    assert "search_mode" not in server.sent()
+
+
+def test_the_table_switch_sets_each_live_call_and_the_page_of_a_handle() -> None:
+    server = Server()
+    dispatcher = _dispatcher("b_table", server)
+    _call(dispatcher, "loom_search", {"query": "export owner"})
+    assert server.sent()["format"] == "table"
+    calls = [{"op": "acme/tickets/open", "params": {}}, {"op": "acme/tickets/closed"}]
+    _call(dispatcher, "loom_query", {"calls": calls})
+    sent = server.sent()
+    # A run of calls takes `format` on each call only: at the top it goes with a handle.
+    assert [c["format"] for c in sent["calls"]] == ["table", "table"] and "format" not in sent
+    _call(dispatcher, "loom_query", {"handle": "lh_1_" + "0" * 32})
+    assert server.sent()["format"] == "table"
+
+
+def test_the_evidence_switch_keeps_the_minimal_fields_each_op_serves() -> None:
+    server = Server()
+    dispatcher = _dispatcher("b_evidence", server)
+    _call(dispatcher, "loom_search", {"query": "export owner"})
+    assert server.sent()["fields"] == ["title", "content"]
+    _call(dispatcher, "loom_fetch", {"source_uri": DOC})
+    assert server.sent()["fields"] == ["title", "content"]
+    # A live call's `fields` names its operation's columns: the switch leaves it alone.
+    _call(dispatcher, "loom_query", {"calls": [{"op": "acme/tickets/open"}]})
+    assert "fields" not in server.sent()["calls"][0]
+
+
+def test_a_value_the_model_sent_is_replaced_and_named_in_the_trace() -> None:
+    server = Server()
+    outcome = _call(
+        _dispatcher("b_table", server), "loom_search", {"query": "q", "format": "objects"}
+    )
+    assert server.sent()["format"] == "table"
+    assert outcome.trace["switch_overrode"] == ["format"]
+    outcome = _call(_dispatcher("b_table", server), "loom_search", {"query": "q"})
+    assert "switch_overrode" not in outcome.trace
+
+
+def test_a_refusal_naming_a_switched_field_is_the_runners() -> None:
+    def refuse(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"errors": [{"loc": ["body", "search_mode"], "msg": "not served"}]}
+
+    class Refusing(Server):
+        async def rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+            answer = await super().rpc(method, params)
+            return {**answer, "isError": True}
+
+    outcome = _call(_dispatcher("b_rank", Refusing(refuse)), "loom_search", {"query": "q"})
+    assert outcome.is_error and outcome.trace["forced_field_refused"] is True
+
+
+def test_each_call_declares_the_trial_and_its_tool_use_id() -> None:
+    server = Server()
+    _call(_dispatcher("b_rank", server), "loom_search", {"query": "q"}, call_id="toolu_9")
+    assert server.calls[0][0]["_meta"] == {"loom": {"prompt_id": PROMPT, "tool_call_id": "toolu_9"}}
+    with pytest.raises(ValueError, match="ledger would not record"):
+        _call(_dispatcher("b_rank", server), "loom_search", {"query": "q"}, call_id="t" * 129)
+
+
+# ---------------------------------------------------------------- the fan-out arm
+
+
+def test_the_fanout_listing_drops_live_legs_and_caps_live_calls_at_one() -> None:
+    listing = json.loads(json.dumps(LISTING["tools"]))
+    search = next(t for t in listing if t["name"] == "loom_search")
+    search["inputSchema"]["required"] = ["query", "live"]
+    off = fanout_off_listing(listing)
+    by_name = {t["name"]: t["inputSchema"] for t in off}
+    assert "live" not in by_name["loom_search"]["properties"]
+    assert by_name["loom_search"]["required"] == ["query"]
+    assert by_name["loom_query"]["properties"]["calls"]["maxItems"] == 1
+    # The listing it was built from is unchanged, and the arm's hashes apart from B's.
+    assert "live" in search["inputSchema"]["properties"]
+    assert definition_sha256(off) != definition_sha256(listing)
+    assert definition_sha256(fanout_off_listing(listing)) == definition_sha256(off)
+
+
+def test_a_listing_without_live_queries_cannot_build_the_fanout_arm() -> None:
+    listing = [t for t in LISTING["tools"] if t["name"] != "loom_query"]
+    with pytest.raises(ValueError, match="no loom_query that takes calls"):
+        fanout_off_listing(listing)
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "names"),
+    [
+        ("loom_search", {"query": "q", "live": True}, "call loom_query once per source"),
+        ("loom_query", {"calls": [{"op": "a/t/x"}, {"op": "a/t/y"}]}, "a single item"),
+    ],
+)
+def test_the_guard_answers_a_fanning_call_without_sending_it(
+    tool: str, args: dict[str, Any], names: str
+) -> None:
+    server = Server()
+    outcome = _call(_dispatcher("b_fanout", server), tool, args)
+    assert outcome.is_error and names in str(outcome.text)
+    assert outcome.trace["guard_refused"] is True and server.calls == []
+    # The same call in another arm goes as the model sent it.
+    assert not _call(_dispatcher("b_rank", server), tool, args).trace.get("guard_refused")
+
+
+def test_the_guard_forwards_a_call_that_does_not_fan_out() -> None:
+    server = Server()
+    dispatcher = _dispatcher("b_fanout", server)
+    _call(dispatcher, "loom_query", {"calls": [{"op": "acme/tickets/open"}]})
+    _call(dispatcher, "loom_search", {"query": "q", "live": False})
+    assert len(server.calls) == 2
+
+
+def test_a_fanout_plan_refuses_a_listing_that_has_no_fan_out_to_drop(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def no_live(inputs: Path) -> None:
+        for name in ("listing_context.json", "cutover_context.json"):
+            data = json.loads((inputs / name).read_text())
+            for tool in data["tools"]:
+                tool["inputSchema"]["properties"].pop("live", None)
+            (inputs / name).write_text(json.dumps(data))
+
+    with pytest.raises(AssertionError):
+        _plan(tmp_path, "--arms", "b,b_fanout", edit=no_live)
+    assert "b_fanout cannot run: the listing has no loom_search that takes live" in (
+        capsys.readouterr().err
+    )
+
+
+# ---------------------------------------------------------------- whole records
+
+
+def _snippet_call(server: Server, call_id: str = "toolu_s") -> ToolCall:
+    """One search in the snippet arm, as the loop keeps it."""
+    outcome = _call(_dispatcher("b_snippet", server), "loom_search", {"query": "q"}, call_id)
+    return ToolCall(
+        tool="loom_search",
+        op=outcome.op,
+        args_sha256="",
+        result_chars=len(str(outcome.text)),
+        truncated=False,
+        latency_ms=900,
+        is_error=outcome.is_error,
+        text=str(outcome.text),
+        trace=outcome.trace,
+        call_id=call_id,
+        turn=0,
+        ended_ms=1000,
+    )
+
+
+def test_a_hit_is_read_whole_page_by_page_under_the_calls_own_ids() -> None:
+    server = Server()
+    call = _snippet_call(server)
+    hit = json.loads(call.text)["knowledge"]["results"][0]
+    assert hit["content"] == BODY and "snippet_truncated" not in hit
+    ids = [f"toolu_s.x1.p{n}" for n in (1, 2, 3)]
+    assert [p["_meta"]["loom"]["tool_call_id"] for p, _ in server.calls[1:]] == ids
+    assert [server.sent(n)["namespace"] for n in (1, 2, 3)] == [CORPUS] * 3
+    assert call.trace["expanded"] == [
+        {"k": 1, "source_uri": DOC, "call_ids": ids, "chars": 2500, "body_total": 2500, "pages": 3}
+    ]
+    traces = rs.call_traces(PROMPT, call, True)
+    assert [(t.tool_call_id, t.caller, t.op) for t in traces] == [
+        ("toolu_s", "direct", "search.query"),
+        *((i, "runner", "knowledge.get") for i in ids),
+    ]
+    # The pages ended within the call's latency, and count in none of the model's figures.
+    assert all(100 <= t.ended_ms <= 1000 and t.forwarded for t in traces)
+    assert rs.tool_figures(traces) == (1, 1, 900)
+
+
+def _paged(pages: int, *, next_missing: bool = False) -> Answer:
+    def answer(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        if tool != "loom_fetch":
+            return _answer(tool, args)
+        page = _page(args["source_uri"], int(args.get("at") or 0), "x" * pages, step=1)
+        if next_missing:
+            page.pop("cut", None)
+        return page
+
+    return answer
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason", "reads"),
+    [
+        (_paged(SNIPPET_PAGES_MAX + 1), "expansion bound", SNIPPET_PAGES_MAX),
+        (_paged(3, next_missing=True), "no next before complete", 1),
+    ],
+)
+def test_a_record_that_cannot_be_read_whole_breaks_the_trial(
+    answer: Answer, reason: str, reads: int
+) -> None:
+    server = Server(answer)
+    call = _snippet_call(server)
+    assert call.trace["expansion_broken"] == reason and "expanded" not in call.trace
+    assert len(server.calls) == 1 + reads
+    result = LoopResult("", [], [call], 1, False, 0, [])
+    assert rs.broken_reason(result) == reason
+    # The model reads the answer as served, never a record cut short.
+    hit = json.loads(call.text)["knowledge"]["results"][0]
+    assert hit["content"] == BODY[:200]
+
+
+def test_a_record_of_exactly_the_page_bound_is_read_whole() -> None:
+    call = _snippet_call(Server(_paged(SNIPPET_PAGES_MAX)))
+    assert "expansion_broken" not in call.trace
+    assert call.trace["expanded"][0]["pages"] == SNIPPET_PAGES_MAX
+
+
+# ---------------------------------------------------------------- the proofs
+
+COHORT = CohortPlan(
+    cohort="coding_agent",
+    unit="question",
+    guarded=True,
+    can_split_traffic=False,
+    units=1,
+    listing="context",
+    listing_sha256="",
+    a5=A5Record(None, (), None, None, {}),
+    corpus_namespace=CORPUS,
+    tool_prefix="",
+    per_system={},
+    b_tools=("loom_search", "loom_fetch", "loom_query"),
+    b_offered=("loom_search", "loom_fetch", "loom_query"),
+    b_tools_sha256="tools-b",
+    systems={"b": "system-b"},
+    fanout_listing_sha256="fanout-lst",
+    fanout_tools_sha256="fanout-tls",
+)
+
+
+def _trial(arm: str, calls: Sequence[CallTrace], prompt_id: str = PROMPT, **kw: Any) -> TrialRecord:
+    fields: dict[str, Any] = {
+        "case_id": prompt_id.split(":")[1],
+        "cohort": COHORT.cohort,
+        "arm": arm,
+        "trial": 1,
+        "prompt_id": prompt_id,
+        "answer_sha256": "",
+        "error": "",
+        "broken": "",
+        "heads": (),
+        "calls": tuple(calls),
+        "tool_search_calls": 0,
+        "requests": (),
+        "model_cost_usd": 0.0,
+        "answer_ms": 1,
+        "listing_sha256": "fanout-lst" if arm == "b_fanout" else "listing-b",
+        "tools_sha256": "fanout-tls" if arm == "b_fanout" else "tools-b",
+    }
+    return TrialRecord(**{**fields, **kw})
+
+
+def _run_calls(
+    arm: str, calls: Sequence[tuple[str, dict[str, Any]]], answer: Answer = _answer
+) -> tuple[TrialRecord, dict[str, list[LedgerRow]]]:
+    """One trial of `arm` making `calls` through the dispatcher, and its ledger rows."""
+    server = Server(answer)
+    dispatcher = _dispatcher(arm, server)
+    traces: list[CallTrace] = []
+    for n, (tool, args) in enumerate(calls, 1):
+        outcome = _call(dispatcher, tool, args, f"toolu_{n}")
+        call = ToolCall(
+            tool=tool,
+            op=outcome.op,
+            args_sha256="",
+            result_chars=0,
+            truncated=False,
+            latency_ms=10,
+            is_error=outcome.is_error,
+            text=str(outcome.text),
+            trace=outcome.trace,
+            call_id=f"toolu_{n}",
+            turn=n - 1,
+            ended_ms=10 * n,
+        )
+        traces += rs.call_traces(PROMPT, call, True)
+    return _trial(arm, traces), server.ledger()
+
+
+def _prove(
+    arm: str, trial: TrialRecord, ledger: Mapping[str, Sequence[LedgerRow]]
+) -> tuple[bool, list[str], Any]:
+    proof = rs.prove_arm(COHORT, arm, [trial], ledger)
+    return proof.proved, list(proof.failures), proof
+
+
+SEARCH = ("loom_search", {"query": "export owner"})
+LIVE = ("loom_query", {"calls": [{"op": "acme/tickets/open"}]})
+FETCH = ("loom_fetch", {"source_uri": DOC})
+
+
+@pytest.mark.parametrize(
+    ("arm", "calls"),
+    [
+        ("b_rank", [SEARCH]),
+        ("b_table", [SEARCH, LIVE]),
+        ("b_evidence", [SEARCH, FETCH]),
+        ("b_snippet", [SEARCH]),
+        ("b_fanout", [SEARCH, LIVE]),
+    ],
+)
+def test_each_arm_is_proved_from_the_rows_its_calls_wrote(
+    arm: str, calls: list[tuple[str, dict[str, Any]]]
+) -> None:
+    trial, ledger = _run_calls(arm, calls)
+    proved, failures, proof = _prove(arm, trial, ledger)
+    assert (proved, failures) == (True, [])
+    # B's check matched every call, the snippet arm's page reads included.
+    assert proof.calls == sum(len(rows) for rows in ledger.values())
+    assert proof.notes == ((NO_VECTOR_LEGS,) if arm == "b_rank" else ())
+    assert proof.guard_refused_share == (0.0 if arm == "b_fanout" else None)
+
+
+def _edit_row(
+    ledger: dict[str, list[LedgerRow]], n: int, drop: str = "", **args: str
+) -> dict[str, list[LedgerRow]]:
+    rows = list(ledger[PROMPT])
+    kept = {k: v for k, v in rows[n].args.items() if k != drop}
+    rows[n] = dataclasses.replace(rows[n], args={**kept, **args})
+    return {PROMPT: rows}
+
+
+def _failing(arm: str, calls: list[tuple[str, dict[str, Any]]], edit: Any) -> list[str]:
+    trial, ledger = _run_calls(arm, calls)
+    trial, ledger = edit(trial, ledger)
+    proved, failures, _ = _prove(arm, trial, ledger)
+    assert not proved
+    return [f.split(": ", 1)[1] for f in failures]
+
+
+LACKS = "written by a build that does not record it"
+
+
+@pytest.mark.parametrize(
+    ("arm", "calls", "edit", "reason"),
+    [
+        ("b_rank", [SEARCH], lambda t, ledger: (t, {}), "no ledger row"),
+        (
+            "b_rank",
+            [SEARCH],
+            lambda t, ledger: (t, _edit_row(ledger, 0, drop="search_mode")),
+            f"row lacks search_mode: {LACKS}",
+        ),
+        (
+            "b_table",
+            [SEARCH],
+            lambda t, ledger: (
+                dataclasses.replace(
+                    t, calls=(dataclasses.replace(t.calls[0], ignored_args=("format",)),)
+                ),
+                ledger,
+            ),
+            "ignored_args names format",
+        ),
+        (
+            "b_rank",
+            [SEARCH],
+            lambda t, ledger: (
+                t,
+                _edit_row(ledger, 0, out_vector_legs=json.dumps(["n|doc|this|exact|-|-|rank"])),
+            ),
+            "a vector leg not skipped: n|doc|this|exact|-|-|rank",
+        ),
+        (
+            "b_rank",
+            [SEARCH, SEARCH],
+            lambda t, ledger: (
+                t,
+                _edit_row(
+                    _edit_row(ledger, 0, out_coverage_legs="knowledge=searched"),
+                    1,
+                    out_coverage_legs="knowledge=searched",
+                    out_vector_legs=json.dumps(["n|doc|this|hnsw|lexical_only|-|rank"]),
+                ),
+            ),
+            f"row lacks out_vector_legs: {LACKS}",
+        ),
+        (
+            "b_table",
+            [LIVE],
+            lambda t, ledger: (t, _edit_row(ledger, 0, out_format="objects")),
+            "out_format objects, not table",
+        ),
+        (
+            "b_evidence",
+            [SEARCH],
+            lambda t, ledger: (t, _edit_row(ledger, 0, fields="title,content,source_uri")),
+            "fields title,content,source_uri, not title,content",
+        ),
+        (
+            "b_snippet",
+            [SEARCH],
+            lambda t, ledger: (t, _edit_row(ledger, 2, out_char_start="1001")),
+            "record 1: page toolu_1.x1.p2 starts at 1001, not 1000",
+        ),
+        (
+            "b_snippet",
+            [SEARCH],
+            lambda t, ledger: (
+                dataclasses.replace(
+                    t,
+                    calls=(
+                        dataclasses.replace(
+                            t.calls[0], expanded=({**t.calls[0].expanded[0], "chars": 2499},)
+                        ),
+                        *t.calls[1:],
+                    ),
+                ),
+                ledger,
+            ),
+            "record 1: read 2499 characters of 2500",
+        ),
+        (
+            "b_fanout",
+            [SEARCH],
+            lambda t, ledger: (
+                t,
+                _edit_row(ledger, 0, out_coverage_legs="memory=searched,live:tickets=searched"),
+            ),
+            "a live leg ran: live:tickets=searched",
+        ),
+        (
+            "b_fanout",
+            [LIVE],
+            lambda t, ledger: (t, _edit_row(ledger, 0, out_calls="2")),
+            "2 calls in one",
+        ),
+        (
+            "b_fanout",
+            [SEARCH],
+            lambda t, ledger: (dataclasses.replace(t, listing_sha256="listing-b"), ledger),
+            "its listing hashes listing-b, not the plan's fan-out listing fanout-lst",
+        ),
+    ],
+)
+def test_a_row_that_does_not_show_the_lever_off_fails_the_arm(
+    arm: str, calls: list[tuple[str, dict[str, Any]]], edit: Any, reason: str
+) -> None:
+    assert reason in _failing(arm, calls, edit)
+
+
+def test_a_row_of_another_op_than_its_call_fails() -> None:
+    def other_op(t: TrialRecord, ledger: dict[str, list[LedgerRow]]) -> Any:
+        rows = [dataclasses.replace(ledger[PROMPT][0], operation="knowledge.search")]
+        return t, {PROMPT: rows}
+
+    assert "its ledger row is of knowledge.search, not search.query" in _failing(
+        "b_rank", [SEARCH], other_op
+    )
+
+
+def test_an_arm_with_no_call_that_reached_the_server_is_not_proved() -> None:
+    proved, failures, _ = _prove("b_rank", _trial("b_rank", []), {})
+    assert (proved, failures) == (False, ["no Loom call reached the server"])
+
+
+@pytest.mark.parametrize(("refused", "trials", "interpretable"), [(1, 20, True), (2, 39, False)])
+def test_a_guard_that_refused_over_five_percent_of_trials_is_not_interpretable(
+    refused: int, trials: int, interpretable: bool
+) -> None:
+    sent = CallTrace(
+        PROMPT, "toolu_1", "loom_search", "search.query", "direct", 0, 1, 1, False, True
+    )
+    held = dataclasses.replace(sent, forwarded=False, is_error=True, guard_refused=True)
+    records = [
+        _trial("b_fanout", [held if n < refused else sent], prompt_id=f"rs:i{n}:b_fanout:1")
+        for n in range(trials)
+    ]
+    rows = {
+        t.prompt_id: [
+            LedgerRow("", "r", t.prompt_id, "toolu_1", "search.query", CORPUS, True, "", 0.0, {})
+        ]
+        for t in records[refused:]
+    }
+    lever = prove_lever("b_fanout", cohort=COHORT, trials=records, ledger=rows)
+    assert lever.guard_refused_share == refused / trials
+    assert lever.interpretable is interpretable and lever.failures == ()
+
+
+def test_a_trial_the_judge_failed_on_is_still_proved() -> None:
+    trial, ledger = _run_calls("b_rank", [SEARCH])
+    judged = dataclasses.replace(trial, broken="judge_failure")
+    proof = rs.prove_arm(COHORT, "b_rank", [judged], _edit_row(ledger, 0, drop="search_mode"))
+    assert not proof.proved and proof.broken == {"item-1": "judge_failure"}
+
+
+# ---------------------------------------------------------------- a paid run
+
+
+def _projected(world: World) -> Callable[[list[dict[str, Any]]], list[dict[str, Any]]]:
+    """The fake ledger's rows with the op and the args the server projects from the
+    call's arguments and the answer it served."""
+
+    def edit(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        for row in rows:
+            params = world.mcp_calls[int(row["request_id"].removeprefix("req-"))]
+            op, target = op_of({"params": params})
+            assert op is not None
+            row["operation"] = op.name
+            row["args"] = {
+                **project_args(target),
+                **project_result(world.loom_result, op_name=op.name),
+            }
+        return rows
+
+    return edit
+
+
+ARMS = "b,b_rank,b_table,b_evidence,b_snippet,b_fanout"
+
+
+@pytest.mark.usefixtures("env")
+def test_a_paid_run_proves_each_ablation_arm_and_prove_finds_the_same(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    inputs = _plan(tmp_path, "--arms", ARMS)
+    plan = load_plan(inputs / "plan.json")
+    assert all(c.fanout_listing_sha256 and c.fanout_tools_sha256 for c in plan.cohorts)
+    world = World()
+    ledger = Ledger(world)
+    ledger.edit = _projected(world)
+    capsys.readouterr()
+    out = tmp_path / "run"
+    assert _run(inputs, out, world, ledger, "--paid") == 0
+    printed = capsys.readouterr().out
+    for arm in ARMS.split(","):
+        assert f"proof coding_agent/{arm}: passed" in printed
+    assert f"coding_agent/b_rank: {NO_VECTOR_LEGS}" in printed
+    assert "coding_agent/b_fanout: the guard refused 0.0% of trials" in printed
+    # Every Loom call of an arm carried its switch.
+    sent = [op_of({"params": p})[1] for p in world.mcp_calls]
+    assert sum(a.get("search_mode") == "lexical" for a in sent) == sum(
+        c.units for c in plan.cohorts
+    )
+    proofs = (out / RUN_FILES["proofs"]).read_bytes()
+    assert rs.main(["prove", "--run", str(out)]) == 0
+    assert (out / RUN_FILES["proofs"]).read_bytes() == proofs
+
+
+def test_prove_refuses_a_folder_it_cannot_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert rs.main(["prove", "--run", str(tmp_path)]) == 2
+    assert capsys.readouterr().err.startswith(f"prove: {tmp_path}: plan.json:")

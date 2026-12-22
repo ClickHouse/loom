@@ -424,3 +424,65 @@ def test_a_body_run_names_the_http_row_only_where_the_ops_input_declares_one(
         ("knowledge.get", "header-run"),
         ("memory.get", "body-run"),
     ]
+
+
+def _private_row(emitter: _Emitter, op_name: str, result: Any) -> dict[str, str]:
+    ledger.emit_agent_event(
+        op_name=op_name,
+        identity={"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"},
+        request_id=f"req-{len(emitter.events)}",
+        latency_ms=1,
+        success=True,
+        error_code="",
+        raw_args={"calls": [{"op": "n/tickets/open_by_owner", "params": {"owner": "ana"}}]},
+        result=result,
+    )
+    args = emitter.events[-1].args
+    # Nothing of the request reaches the row: neither its arguments nor their digest.
+    assert not {"calls", "_sha256"} & args.keys()
+    return {k: v for k, v in args.items() if k.startswith("out_")}
+
+
+def test_a_live_query_row_keeps_its_call_count_and_the_formats_served(emitter: _Emitter) -> None:
+    from server.live.api.models import LiveCallResult, LiveQueryOutput
+
+    table = LiveCallResult(
+        id="c0",
+        op="n/tickets/open_by_owner",
+        status="ok",
+        columns=[("title", "String")],
+        rows=[["Broken export"]],
+        row_count=1,
+    )
+    args = _private_row(emitter, "live.query", LiveQueryOutput(request_id="r", calls=[table]))
+    assert args == {"out_calls": "1", "out_format": "table"}
+
+    def call(rows: Any, row_count: int, status: str = "ok") -> dict[str, Any]:
+        return {
+            "status": status,
+            "columns": [["title", "String"]],
+            "rows": rows,
+            "row_count": row_count,
+        }
+
+    mixed = {
+        "calls": [
+            call("title\nBroken export\n", 1),
+            call([{"title": "Broken export"}], 1),
+            call(None, 0, status="refused"),  # a refused call returned no rows
+            call([], 0),
+        ]
+    }
+    assert _private_row(emitter, "live.query", mixed) == {
+        "out_calls": "4",
+        "out_format": "csv,objects",
+    }
+    assert _private_row(emitter, "live.query", {"calls": [call([], 0)]})["out_format"] == ""
+    # An answer without a list of calls measures nothing.
+    assert _private_row(emitter, "live.query", {"status": "ok"}) == {"out_status": "ok"}
+    assert _private_row(emitter, "live.query", {"calls": [call("a\n", 1)] * 257}) == {}
+
+
+def test_another_payload_free_row_keeps_only_its_status(emitter: _Emitter) -> None:
+    result = {"status": "ok", "calls": [{"rows": [["Broken export"]], "row_count": 1}]}
+    assert _private_row(emitter, "knowledge.source.live", result) == {"out_status": "ok"}

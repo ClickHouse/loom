@@ -14,6 +14,11 @@ A shipped arm is Claude Code's own Loom surface instead: the plugin's MCP listin
 Claude Code's tool search, served by `McpDispatcher`, and the context the plugin's hooks
 add, which the hook runner gets by running the hooks themselves.
 
+An ablation arm is a Loom arm with one lever of the read surface off (`ABLATIONS`): its
+`McpDispatcher` sets the arm's switch on every call it forwards (`apply_switch`), the
+fan-out arm's refuses a call that would fan out on the server and offers a listing
+without it (`fanout_off_listing`), and the snippet arm's reads each document hit whole.
+
 A replayed arm calls a cohort's own per-system tools, and `RecordedDispatcher` answers
 them from recordings taken at one snapshot: a request the recordings lack fails.
 """
@@ -22,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import functools
 import hashlib
 import json
@@ -36,13 +42,18 @@ from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, get_args, get_origin
 
 import httpx
+from pydantic import BaseModel
 
 from bench._gate import measurement_fields
 from bench._http import apost
 from bench.agent_loop import TOOL_SEARCH, Dispatcher, ToolOutcome
+from server.core.naming import DECLARED_ID
+from server.knowledge.api.models_knowledge import KNOWLEDGE_HIT_FIELDS, DocumentAnswer
+from server.memory.api.models_loom_search import SEARCH_HIT_FIELDS
+from server.operations.base import Operation
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport.lean_results import keep_coverage, mcp_op_result
 from server.transport.mcp_op import _purpose, op_of
@@ -648,8 +659,173 @@ async def fetch_listing(session: McpSession) -> Listing:
     return Listing(tools, instructions)
 
 
+# ---------------------------------------------------------------- ablation switches
+
+
+@dataclass(frozen=True, slots=True)
+class Ablation:
+    """A Loom arm with one lever of the read surface off: the switch its dispatcher sets
+    on every call it forwards, field by value, whether it refuses a call that fans out on
+    the server, and whether it replaces each document hit's snippet by the whole record.
+    A reply whose `ignored_args` names a switched field fails the arm's proof."""
+
+    switch: Mapping[str, Any]
+    fanout_guard: bool = False
+    whole_records: bool = False
+
+
+# The answer fields the evidence arm asks for, beside those every read always returns.
+MINIMAL_FIELDS: Final = ("title", "content")
+ABLATIONS: Final[Mapping[str, Ablation]] = {
+    "b_rank": Ablation({"search_mode": "lexical"}),
+    "b_table": Ablation({"format": "table"}),
+    "b_evidence": Ablation({"fields": MINIMAL_FIELDS}),
+    "b_snippet": Ablation({}, whole_records=True),
+    "b_fanout": Ablation({}, fanout_guard=True),
+}
+# The read surface's ops: a switch reaches these alone, and any other op a `loom_op` call
+# routes goes as the model sent it.
+SWITCHED_OPS: Final = frozenset({"search.query", "knowledge.search", "knowledge.get", "live.query"})
+# The names `fields` takes on each op that keeps answer fields: a search's hit fields and
+# a document read's answer fields. A `live.query` call's `fields` names its operation's
+# columns, which no switch knows, so it keeps the model's.
+ANSWER_FIELDS: Final[Mapping[str, frozenset[str]]] = {
+    "search.query": SEARCH_HIT_FIELDS,
+    "knowledge.search": KNOWLEDGE_HIT_FIELDS,
+    "knowledge.get": frozenset(DocumentAnswer.model_fields),
+}
+
+
+def switch_value(op_name: str, field: str, value: Any) -> Any:
+    """The value a switched `field` takes on a call of `op_name`, None where it is not
+    set: `fields` keeps the names the op serves, in order, and is not set on an op that
+    serves none of them."""
+    if field != "fields":
+        return value
+    known = ANSWER_FIELDS.get(op_name, frozenset())
+    return [name for name in value if name in known] or None
+
+
+def apply_switch(
+    op: Operation, target: Mapping[str, Any], ablation: Ablation, trace: dict[str, Any]
+) -> tuple[dict[str, Any], list[str]]:
+    """`target` with the arm's switch set for a call of `op`, and the top-level fields it
+    set. A field is set only on the read surface's ops and only where the op takes it:
+    on each item of a list the call sends whose item model declares the field (each of
+    `live.query`'s `calls`), else at the top level, so `live.query` takes `format` there
+    only to page a `handle`. A value the model sent is replaced, and the field is listed
+    in trace["switch_overrode"]."""
+    switched = dict(target)
+    if op.name not in SWITCHED_OPS:
+        return switched, []
+    declared = op.input_model.model_fields
+    overrode: list[str] = []
+    top: list[str] = []
+
+    def put(into: Mapping[str, Any], field: str, value: Any) -> dict[str, Any]:
+        if field in into and into[field] != value and field not in overrode:
+            overrode.append(field)
+        return {**into, field: value}
+
+    for field, wanted in ablation.switch.items():
+        value = switch_value(op.name, field, wanted)
+        if value is None:
+            continue
+        lists = [
+            name
+            for name, info in declared.items()
+            if field in _item_fields(info.annotation) and isinstance(target.get(name), list)
+        ]
+        for name in lists:
+            switched[name] = [
+                put(i, field, value) if isinstance(i, dict) else i for i in switched[name]
+            ]
+        if not lists and field in declared:
+            switched = put(switched, field, value)
+            top.append(field)
+    if overrode:
+        trace["switch_overrode"] = overrode
+    return switched, top
+
+
+def _item_fields(annotation: Any) -> Collection[str]:
+    """The fields of the model a `list[Model]` field holds, optional or not; () for any
+    other field."""
+    for arg in (annotation, *get_args(annotation)):
+        if get_origin(arg) is list:
+            (item,) = get_args(arg)
+            return (
+                item.model_fields if isinstance(item, type) and issubclass(item, BaseModel) else ()
+            )
+    return ()
+
+
+# What the fan-out arm's guard answers the model instead of forwarding the call, by op.
+FANOUT_REFUSALS: Final[Mapping[str, str]] = {
+    "search.query": (
+        "Live legs are off in this arm: call loom_query once per source instead of setting live."
+    ),
+    "live.query": (
+        "One call per loom_query in this arm: send `calls` with a single item, one "
+        "loom_query per source."
+    ),
+}
+
+
+def fanout_refusal(op_name: str, target: Mapping[str, Any]) -> str:
+    """The guard's answer to a call that would fan out on the server, '' for one that
+    does not: a search that asks for live legs, or a live query of more than one call."""
+    calls = target.get("calls")
+    fans_out = (op_name == "search.query" and bool(target.get("live"))) or (
+        op_name == "live.query" and isinstance(calls, list) and len(calls) > 1
+    )
+    return FANOUT_REFUSALS[op_name] if fans_out else ""
+
+
+def fanout_off_listing(descriptors: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """`descriptors`, a listing as the server lists it (before a client's prefix, MCP or
+    model-tool form), without server-side fan-out: `live` removed from the search tool's
+    input schema, its properties and `required`, and the live query tool's `calls`
+    capped at one item. Raises ValueError when either tool or property is absent: the
+    arm cannot be built on that listing."""
+    tools = [copy.deepcopy(dict(d)) for d in descriptors]
+    search = _listed_schema(tools, "search.query", "live")
+    del search["properties"]["live"]
+    if "required" in search:
+        search["required"] = [name for name in search["required"] if name != "live"]
+    _listed_schema(tools, "live.query", "calls")["properties"]["calls"]["maxItems"] = 1
+    return tools
+
+
+# not a setting: a bench guard
+SNIPPET_HITS_MAX: Final = 50  # the document hits one call's whole records are read for
+# not a setting: a bench guard
+SNIPPET_PAGES_MAX: Final = 64  # the pages one whole record is read in
+
+
+def document_hits(op_name: str, structured: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The document hits of a search answer, as the model reads them: `knowledge.search`'s
+    `results`, and those of `search.query`'s knowledge section."""
+    section = structured.get("knowledge") if op_name == "search.query" else structured
+    results = section.get("results") if isinstance(section, dict) else None
+    if op_name not in ("search.query", "knowledge.search") or not isinstance(results, list):
+        return []
+    return [h for h in results if isinstance(h, dict) and isinstance(h.get("source_uri"), str)]
+
+
+def _listed_schema(tools: list[dict[str, Any]], op_name: str, prop: str) -> dict[str, Any]:
+    """The input schema of `op_name`'s tool in `tools`, which must list `prop`."""
+    name = OPERATIONS_BY_NAME[op_name].mcp_tool_name
+    for tool in tools:
+        schema = tool.get("inputSchema") or tool.get("input_schema") or {}
+        if tool.get("name") == name and prop in (schema.get("properties") or {}):
+            return schema
+    raise ValueError(f"the listing has no {name} that takes {prop}; the fan-out arm needs it")
+
+
 class McpDispatcher:
-    """Serves a shipped arm's Loom calls over MCP, as Claude Code does. Never raises.
+    """Serves a shipped arm's Loom calls over MCP, as Claude Code does. Raises only for a
+    call id the ledger would not record.
 
     A write is refused before anything is sent: it would land in the item's namespace and
     change what later arms read. The session's token is the item's own, whose default
@@ -660,49 +836,149 @@ class McpDispatcher:
 
     `meta` holds ids a run declares on every call (`prompt_id` and the benchmark ids);
     with it each call also declares its tool_use id as `tool_call_id`, in
-    `params._meta.loom`, where the server's ledger reads them. Without it a call goes as
-    Claude Code sends it. A reply's `ignored_args` are kept in the call's trace."""
+    `params._meta.loom`, where the server's ledger reads them; an id outside
+    `DECLARED_ID` raises ValueError. Without it a call goes as Claude Code sends it.
+    A reply's `ignored_args` are kept in the call's trace.
+
+    `ablation` sets its switch on every call over the forced fields, which the switched
+    fields join, and its fan-out guard answers a call that would fan out without sending
+    it (trace `guard_refused`). With `whole_records`, each document hit's content is the
+    whole record, read page by page through `knowledge.get` and its `next` under the ids
+    `<tool_use id>.x<k>.p<n>`: the trace lists each page (`sub_calls`) and each record
+    (`expanded`), and a read that crosses a bound or fails names why in
+    `expansion_broken`, leaving the answer as served."""
 
     def __init__(
-        self, session: McpSession, *, namespace: str, meta: Mapping[str, str] | None = None
+        self,
+        session: McpSession,
+        *,
+        namespace: str,
+        meta: Mapping[str, str] | None = None,
+        ablation: Ablation | None = None,
     ) -> None:
         self.session = session
         self.namespace = namespace
         self.meta = dict(meta or {})
+        self.ablation = ablation
         self.writes_refused = 0
 
     async def call(self, name: str, args: dict[str, Any], *, call_id: str = "") -> ToolOutcome:
-        tool = name.removeprefix(claude_code()["tool_prefix"])
+        started = time.perf_counter()
+        outcome, structured = await self._send(
+            name.removeprefix(claude_code()["tool_prefix"]), args, call_id
+        )
+        expand = self.ablation is not None and self.ablation.whole_records
+        if not expand or outcome.is_error or not isinstance(structured, dict):
+            return outcome
+        hits = document_hits(outcome.op, structured)
+        if hits and await self._whole_records(hits, call_id, outcome.trace, started):
+            outcome.text = as_claude_code_json(structured)
+        return outcome
+
+    async def _whole_records(
+        self, hits: list[dict[str, Any]], call_id: str, trace: dict[str, Any], started: float
+    ) -> bool:
+        """Replaces each hit's content by its whole record, and drops the `next` and
+        `snippet_truncated` that pointed at the rest; False, with the reason in
+        trace["expansion_broken"], when a bound or a page read stops it."""
+        if len(hits) > SNIPPET_HITS_MAX:
+            trace["expansion_broken"] = "expansion bound"
+            return False
+        pages: list[dict[str, Any]] = trace.setdefault("sub_calls", [])
+        records: list[dict[str, Any]] = []
+        fetch = OPERATIONS_BY_NAME["knowledge.get"].mcp_tool_name
+        for k, hit in enumerate(hits, 1):
+            tool, args = fetch, {"source_uri": hit["source_uri"]}
+            text, ids = "", []
+            while True:
+                ids.append(f"{call_id}.x{k}.p{len(ids) + 1}")
+                begun = time.perf_counter()
+                page, got = await self._send(tool, args, ids[-1])
+                ended = time.perf_counter()
+                kept = ("ignored_args", "error_code", "forced_field_refused")
+                pages.append(
+                    {
+                        "tool_call_id": ids[-1],
+                        "tool": tool,
+                        "op": page.op,
+                        "latency_ms": round((ended - begun) * 1000),
+                        "end_ms": round((ended - started) * 1000),
+                        "is_error": page.is_error,
+                        **{key: page.trace[key] for key in kept if key in page.trace},
+                    }
+                )
+                if page.is_error or not isinstance(got, dict):
+                    trace["expansion_broken"] = "a page read failed"
+                    return False
+                text += str(got.get("content") or "")
+                if got.get("complete") is True:
+                    break
+                after = (got.get("cut") or {}).get("next")
+                if not isinstance(after, dict) or not isinstance(after.get("arguments"), dict):
+                    trace["expansion_broken"] = "no next before complete"
+                    return False
+                if len(ids) == SNIPPET_PAGES_MAX:
+                    trace["expansion_broken"] = "expansion bound"
+                    return False
+                tool, args = str(after.get("tool") or ""), after["arguments"]
+            records.append(
+                {
+                    "k": k,
+                    "source_uri": hit["source_uri"],
+                    "call_ids": ids,
+                    "chars": len(text),
+                    "body_total": got.get("body_total"),
+                    "pages": len(ids),
+                }
+            )
+            hit["content"] = text
+            for key in ("next", "snippet_truncated"):
+                hit.pop(key, None)
+        trace["expanded"] = records
+        return True
+
+    async def _send(self, tool: str, args: dict[str, Any], call_id: str) -> tuple[ToolOutcome, Any]:
+        """One `tools/call` of an unprefixed tool, and the reply's structured content
+        (None for none or an error)."""
         op, target = op_of({"params": {"name": tool, "arguments": args}})
         op_name = op.name if op else ""
         trace: dict[str, Any] = {}
         if op is not None and not op.read_only:
             self.writes_refused += 1
             trace["write_refused"] = True
-            return ToolOutcome(WRITE_REFUSAL, is_error=True, op=op_name, trace=trace)
+            return ToolOutcome(WRITE_REFUSAL, is_error=True, op=op_name, trace=trace), None
         sent = dict(args)
         forced_fields: list[str] = []
         # The server reads an empty `arguments` as none; a `loom_op` whose `arguments` is
         # any other non-object goes as sent, and the server refuses it.
         target = target or {}
+        guarded = self.ablation is not None and self.ablation.fanout_guard
+        if guarded and isinstance(target, dict) and (refusal := fanout_refusal(op_name, target)):
+            trace["guard_refused"] = True
+            return ToolOutcome(refusal, is_error=True, op=op_name, trace=trace), None
         if op is not None and isinstance(target, dict):
             forced = self._forced(op, target, trace)
             forced_fields = [f for f in SHIPPED_FORCED if f in op.input_model.model_fields]
+            if self.ablation is not None:
+                forced, switched = apply_switch(op, forced, self.ablation, trace)
+                forced_fields += switched
             if tool == "loom_op":
                 sent["arguments"] = forced
             else:
                 sent = forced
         params: dict[str, Any] = {"name": tool, "arguments": sent}
         if self.meta:
+            if not DECLARED_ID.fullmatch(call_id):
+                raise ValueError(f"tool call id {call_id!r} is one the ledger would not record")
             params["_meta"] = {"loom": {**self.meta, "tool_call_id": call_id}}
         try:
             result = await self.session.rpc("tools/call", params)
         except McpError as e:
-            return self._error(op_name, "jsonrpc", str(e), trace)
+            return self._error(op_name, "jsonrpc", str(e), trace), None
         except httpx.HTTPStatusError as e:
-            return self._error(op_name, str(e.response.status_code), e.response.text, trace)
+            return self._error(op_name, str(e.response.status_code), e.response.text, trace), None
         except (httpx.HTTPError, ValueError) as e:
-            return self._error(op_name, "transport", f"{type(e).__name__}: {e}", trace)
+            return self._error(op_name, "transport", f"{type(e).__name__}: {e}", trace), None
         structured = result.get("structuredContent")
         ignored = structured.get("ignored_args") if isinstance(structured, dict) else None
         if isinstance(ignored, list) and ignored:
@@ -721,9 +997,12 @@ class McpDispatcher:
                 trace["forced_field_refused"] = bool(
                     set(trace["refused_fields"]) & set(forced_fields)
                 )
-                return self._error(op_name, "isError", text, trace)
-            return ToolOutcome(text, is_error=False, op=op_name, trace=trace)
-        return ToolOutcome(as_claude_code_json(structured), is_error=False, op=op_name, trace=trace)
+                return self._error(op_name, "isError", text, trace), None
+            return ToolOutcome(text, is_error=False, op=op_name, trace=trace), None
+        outcome = ToolOutcome(
+            as_claude_code_json(structured), is_error=False, op=op_name, trace=trace
+        )
+        return outcome, structured
 
     def _forced(self, op: Any, target: Mapping[str, Any], trace: dict[str, Any]) -> dict[str, Any]:
         fields = op.input_model.model_fields

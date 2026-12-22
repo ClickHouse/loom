@@ -88,6 +88,10 @@ class CohortPlan:
     b_offered: tuple[str, ...]  # those offered before a tool search
     b_tools_sha256: str
     systems: Mapping[str, str]  # arm -> sha256 of its system prompt (aa sends b's)
+    # The fan-out arm's listing and tools: B's without server-side fan-out; "" when the
+    # recorded listing cannot drop it.
+    fanout_listing_sha256: str = ""
+    fanout_tools_sha256: str = ""
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -129,8 +133,11 @@ class CallTrace:
     recording_miss: bool = False
     ignored_args: tuple[str, ...] = ()  # the reply's ignored_args
     loaded: tuple[str, ...] = ()  # a tool search's: the tool names it loaded
-    guard_refused: bool = False
-    switch_overrode: tuple[str, ...] = ()
+    guard_refused: bool = False  # the fan-out arm's guard answered it unsent
+    switch_overrode: tuple[str, ...] = ()  # the switched fields whose sent value it replaced
+    forced_field_refused: bool = False  # the server refused a field the runner set
+    # The whole records the runner read for the call's document hits:
+    # {k, source_uri, call_ids, chars, body_total, pages} each.
     expanded: tuple[Mapping[str, Any], ...] = ()
 
 
@@ -386,6 +393,7 @@ def _cohort_plan(name: str, entry: Mapping[str, Any], at: _Keys) -> CohortPlan:
     a5 = at.obj(entry, "a5", where)
     techniques = {key: a5.get(key) or {} for key in ("tool_search", "instruction", "reduce")}
     search = techniques["tool_search"]
+    fanout = at.maybe(entry, "fanout_off", where) or {}
     return CohortPlan(
         cohort=name,
         unit=at.get(entry, "unit", where),
@@ -408,6 +416,8 @@ def _cohort_plan(name: str, entry: Mapping[str, Any], at: _Keys) -> CohortPlan:
         b_offered=tuple(at.get(entry, "b_offered", where)),
         b_tools_sha256=at.get(entry, "b_tools_sha256", where),
         systems=at.get(entry, "arm_system_sha256", where),
+        fanout_listing_sha256=str(fanout.get("listing_sha256") or ""),
+        fanout_tools_sha256=str(fanout.get("tools_sha256") or ""),
     )
 
 

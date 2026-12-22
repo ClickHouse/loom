@@ -666,16 +666,23 @@ Loom (endpoint query, headers and tool-name prefix), the Loom listing its client
 the listing it mounts at cutover, its per-system tools with their kinds (read, write or
 lookup), and the recordings that serve them. The arms:
 
-| Arm  | Tools                                                                                                                                                                              |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `a0` | The per-system tools as deployed, served from recordings                                                                                                                           |
-| `a5` | `a0` with the client's techniques: tool search over at most 5 main tools, a parallel-call instruction and a programmatic reduce path, each recorded or named omitted with a reason |
-| `b`  | The cohort's recorded Loom listing plus the per-system write and lookup tools it keeps (its residual tools), with the same techniques as `a5`                                      |
-| `aa` | `b` again on 20% of the items, to measure the noise band                                                                                                                           |
+| Arm          | Tools                                                                                                                                                                              |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `a0`         | The per-system tools as deployed, served from recordings                                                                                                                           |
+| `a5`         | `a0` with the client's techniques: tool search over at most 5 main tools, a parallel-call instruction and a programmatic reduce path, each recorded or named omitted with a reason |
+| `b`          | The cohort's recorded Loom listing plus the per-system write and lookup tools it keeps (its residual tools), with the same techniques as `a5`                                      |
+| `aa`         | `b` again on 20% of the items, to measure the noise band                                                                                                                           |
+| `b_rank`     | `b` with every search ranked lexically (`search_mode: lexical`)                                                                                                                    |
+| `b_table`    | `b` with every search and live query answered as a table (`format: table`)                                                                                                         |
+| `b_evidence` | `b` with each read keeping only the title and content of its answers (`fields`)                                                                                                    |
+| `b_snippet`  | `b` with each document hit's snippet replaced by the whole record                                                                                                                  |
+| `b_fanout`   | `b` without server-side fan-out: no `live` on `loom_search`, one call per `loom_query`, and a guard that refuses either                                                            |
 
 Every arm reads one system prompt, then its tool-surface text: the cohort's description
-of its per-system tools for `a0` and `a5`, the listing's instructions for `b` and `aa`.
-Every arm but `a0` adds the parallel-call instruction where the cohort records one.
+of its per-system tools for `a0` and `a5`, the listing's instructions for `b`, `aa` and
+the ablation arms (the five `b_` arms). Every arm but `a0` adds the parallel-call
+instruction where the cohort records one. An ablation arm offers `b`'s tools, but for
+`b_fanout`'s listing, so the model never sees a switch.
 
 **Items and strata.** Each item names its cohort and one stratum: `single_fact`,
 `cross_source`, `live_investigation`, `precedent`, `identifier` or `no_answer`. It carries
@@ -709,8 +716,8 @@ A/A sample, the arms and trials, the margin, the judge (the `longmemeval` judge 
 `--judge-model`), the budget against the high estimate, and per cohort the recorded,
 cutover and per-system listings, the residual tools, arm B's tools and which of them are
 offered before a tool search, the surface text, the recordings file, the A5 record, the
-hash of each arm's system prompt and the number of planned items. The instruction is
-pinned by its hash and length, not its text.
+hash of each arm's system prompt, the hashes of `b_fanout`'s listing and tools, and the
+number of planned items. The instruction is pinned by its hash and length, not its text.
 
 **Refusals.** `plan` writes no plan, and `check` lets no run start, while any of these
 holds. Every line prints together, and the exit code is 2.
@@ -726,6 +733,8 @@ holds. Every line prints together, and the exit code is 2.
   that is not a per-system tool; a reduce path whose tool type is not a dated
   code-execution type.
 - A judge J below 0.6.
+- `b_fanout` planned on a cohort whose recorded listing has no `live` on `loom_search` or
+  no `calls` on `loom_query`.
 - At `check` only: a plan flag given with another value than the plan's; any entry that
   comes out otherwise when the plan is composed again from its own arguments at this
   checkout and on these inputs (a hand edit, or a changed prompt, price, item, listing,
@@ -752,9 +761,14 @@ under the plan's loop limits:
 
 **Broken runs.** A trial is a broken run when the recordings lack one of its calls, a
 Loom call never reached the server, a model request failed after its retries, or its code
-kept calling tools, or the provider kept pausing its turn, past the turn cap. So is a trial the label judge could not grade after
-its retries. A broken run stays out of its arm's checks and scores; its proof names it
-with the reason.
+kept calling tools, or the provider kept pausing its turn, past the turn cap. In
+`b_snippet`, so is a trial with an answer whose document hits could not all be read
+whole: more than 50 hits in one answer or more than 64 pages in one record
+(`expansion bound`), a page without `next` before the record is complete, or a page read
+that failed. The record is never cut short. A broken run stays out of its arm's checks
+and scores; its proof names it with the reason. A trial the label judge could not grade
+after its retries is a broken run too, and stays out of the scores, but it ran as
+planned, so its proof still checks it.
 
 **Proofs.** Before any score prints, `run` proves each (cohort, arm) from its requests as
 sent, its calls and its ledger rows, never from a reply. A proof fails, and its arm prints
@@ -766,13 +780,44 @@ no number, when:
   or a tool no tool search loaded is offered or called;
 - the cohort records a reduce path and no trial's code called a tool;
 - in `a0` or `a5`, a Loom tool is called, or a ledger row carries the trial's prompt id;
-- in `b` or `aa`: the tool definitions the runner built differ from the plan's arm B
-  tools, a per-system read tool is called, a Loom call that reached the server owns no
-  ledger row, several, or one outside the corpus namespace, a ledger row has no call in
-  the transcript, or the ledger read hit its cap.
+- in `b`, `aa` or an ablation arm: the tool definitions the runner built differ from the
+  plan's tools for the arm, a per-system read tool is called, a Loom call that reached
+  the server owns no ledger row, several, or one outside the corpus namespace, a ledger
+  row has no call in the transcript, or the ledger read hit its cap.
 
 Residual write and lookup calls, Loom writes the dispatcher refused before sending, and
 tool searches are counted apart beside the proof; none of them fails it.
+
+**Treatment proofs of the ablation arms.** An ablation arm's dispatcher sets the arm's
+switch on every Loom call it forwards, over any value the model sent, wherever the op
+takes the field: `format` on each call of a `loom_query`, and at its top level only beside
+a `handle`; `fields` only with names the op serves, so a live query keeps its own.
+`b_snippet` replaces each document hit's snippet by the whole record, which the runner
+reads page by page through `knowledge.get` and its `next`. Each page is a Loom call of
+its own, declared as `<tool_use id>.x<k>.p<n>`, with its own trace and ledger row; it
+counts in none of the model's calls, turns or critical-path time. Beside the checks of
+`b`, an ablation arm's proof reads each forwarded call's ledger row, and fails when:
+
+- the row's operation differs from the call's;
+- the reply's `ignored_args` names the switched field: the server did not apply it;
+- the call failed and its refusal named a field the runner set;
+- a successful row of an op the switch reaches lacks the key the arm's rule reads, which
+  a build that does not record it never writes;
+- the arm's rule fails on a successful row;
+- no Loom call of the arm reached the server.
+
+| Arm          | Every row shows                                                                                                                                                                                                                                    |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `b_rank`     | `search_mode` `lexical` on each search. Where the build records vector legs (`out_vector_legs`), each one is skipped and every row that read documents records them; where no row does, the proof notes it                                         |
+| `b_table`    | `format` `table` on each search, and `out_format` `table` on each live query, or empty when no call returned rows                                                                                                                                  |
+| `b_evidence` | `fields` holding the names the runner sent for the op                                                                                                                                                                                              |
+| `b_snippet`  | For each record read whole: one runner call and one row per page, page spans that run on from 0 without a gap (`out_char_start`, `out_char_end`), a last page that is `out_complete` at the record's `out_body_total`, and as many characters read |
+| `b_fanout`   | No live leg in a search's `out_coverage_legs` other than a skipped one, at most one call per live query (`out_calls`), and each trial's listing hash the plan's                                                                                    |
+
+`b_fanout`'s guard answers a search that sets `live`, or a live query of more than one
+call, with a refusal that names the one-call form, and sends nothing. A trial with a
+refused call counts as refused. The run prints the arm's refused share, and an arm whose
+guard refused more than 5% of its trials is not interpretable.
 
 **Labels and rows.** The label judge is the `longmemeval` judge under the plan's judge
 model. It grades only trials of proved arms that are not broken and whose item has a
@@ -793,7 +838,7 @@ The model cost counts tokens only: a reduce path's container time is not priced.
 **The run folder.** `plan.json` (a copy), `trials.jsonl`, `transcripts/`,
 `ledger.jsonl`, `proofs.json`, `rows.jsonl`, `aa_rows.jsonl`, `calibration.json` and
 `spend.jsonl` (`RUN_FILES` in `bench/goal_records.py`). A proof can be computed again
-from the plan, the trials and the ledger rows alone.
+from the plan, the trials and the ledger rows alone (`read_surface.py prove`).
 
 ## The measured-goal report
 

@@ -138,6 +138,9 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         # may hold other text a caller sent there, clipped as every identifier is.
         "snippet_chars",
         "format",
+        # The answer fields a read keeps (`fields`), by name: words of the op's own
+        # schema, so the row shows which projection the read was asked for.
+        "fields",
         "as_of",
         "as_of_basis",
         "from_org",
@@ -405,6 +408,7 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "top_k_ceiling",
         "token_budget",
         "char_limit",
+        "snippet_chars",
         "depth",
         "ttl_seconds",
         "weight",
@@ -426,6 +430,7 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "sections",
         "coverage",
         "search_mode",
+        "format",
         "order",
         "date",
         "contains_whole",
@@ -580,13 +585,10 @@ TEXT_KEYS: frozenset[str] = frozenset(
 
 # Stored as their count: the names a search filters by may name a customer or a team,
 # the refs it excludes name memory keys, and the namespaces a search names may be ones the
-# caller cannot read, which no row names. `fields`, the output fields a read keeps, is a
-# list whose length says how narrow the reply was asked to be, and `items`, the entries a
-# call of any op sends as one list (the documents a `knowledge.get` reads, the rows of a
-# bulk write or a push), how many it sends.
-COUNTED_KEYS: frozenset[str] = frozenset(
-    {"sources", "kinds", "exclude", "namespaces", "fields", "items"}
-)
+# caller cannot read, which no row names. `items`, the entries a call of any op sends as
+# one list (the documents a `knowledge.get` reads, the rows of a bulk write or a push), is
+# how many it sends.
+COUNTED_KEYS: frozenset[str] = frozenset({"sources", "kinds", "exclude", "namespaces", "items"})
 
 _MAX_IDENT_CHARS = 200
 _MAX_LIST_ITEMS = 20
@@ -1212,6 +1214,30 @@ def _fresh_column(result: dict[str, Any]) -> dict[str, str]:
     return {RESULT_PREFIX + "fresh": rendered} if rendered else {}
 
 
+def _fetch_range_columns(result: dict[str, Any]) -> dict[str, str]:
+    """The span a `knowledge.get` of one document served: `out_body_total`, the
+    characters of the whole text, `out_char_start` and `out_char_end`, the span its
+    `content` holds, and `out_complete`, whether the pages read cover the whole text.
+    Numbers and a flag only; nothing for an answer without `body_total`, such as a read of
+    several documents."""
+    total = result.get("body_total")
+    if not _is_count(total):
+        return {}
+    out = {RESULT_PREFIX + "body_total": str(total)}
+    span = result.get("range")
+    if isinstance(span, dict):
+        for key in ("char_start", "char_end"):
+            if _is_count(span.get(key)):
+                out[RESULT_PREFIX + key] = str(span[key])
+    if isinstance(complete := result.get("complete"), bool):
+        out[RESULT_PREFIX + "complete"] = "true" if complete else "false"
+    return out
+
+
+def _is_count(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 def _joined_within(entries: list[str], limit: int) -> str:
     """`entries` joined by `,`, as many as fit in `limit` characters with `,+N` counting
     the rest."""
@@ -1342,6 +1368,7 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
         if op_name == "knowledge.get":
             out.update(_deferred_column(result))
             out.update(_fresh_column(result))
+            out.update(_fetch_range_columns(result))
         if op_name == "context.pack":
             out.update(_pack_size_columns(result))
         if op_name == "insights.query":
