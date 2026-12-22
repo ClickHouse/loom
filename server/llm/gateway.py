@@ -554,9 +554,15 @@ def _error_code(r: httpx.Response) -> str:
 
 
 def _reset_for_tests() -> None:
-    global _token, _expires_at, _renew_at
-    global _file_token, _file_token_before, _file_read_at, _file_refused
-    _token, _expires_at, _renew_at = "", 0.0, 0.0
-    _file_token, _file_token_before, _file_read_at, _file_refused = "", "", 0.0, False
+    global _token, _expires_at, _renew_at, _token_warn_hidden
+    global _file_token, _file_token_before, _file_read_at, _file_refused, _file_warn_hidden
+    _token, _expires_at, _renew_at, _token_warn_hidden = "", 0.0, 0.0, False
+    _file_token, _file_token_before, _file_read_at, _file_refused, _file_warn_hidden = (
+        "",
+        "",
+        0.0,
+        False,
+        False,
+    )
     _held.clear()
     _logged_at.clear()

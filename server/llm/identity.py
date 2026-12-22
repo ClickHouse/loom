@@ -225,9 +225,6 @@ async def _email(org: str, subject: str) -> str:
     return await _kept_read(("email", org, subject), read, f"subject {subject!r}")
 
 
-_hidden_warn: set[tuple[str, str, str]] = set()
-
-
 async def _kept_read(
     key: tuple[str, str, str], read: Callable[[], Awaitable[str]], what: str
 ) -> str:
@@ -235,26 +232,22 @@ async def _kept_read(
 
     now = time.monotonic()
     hit = _kept.get(key)
-    warn_due = key in _hidden_warn and public_diagnostics()
+    warn_hidden = bool(hit[2]) if hit is not None and len(hit) > 2 else False
+    warn_due = warn_hidden and public_diagnostics()
     if hit is not None and now - hit[0] < _KEEP_S and not warn_due:
         return hit[1]
+    next_warn_hidden = False
     try:
         value = await read()
     except Exception as e:  # any failed read: the copy in hand serves; with none the call waits
         if hit is None:
             raise IdentityUnread(f"the identity headers could not read {what}") from e
         log.warning("identity headers: re-reading %s failed, its copy serves: %s", what, e)
-        if public_diagnostics():
-            _hidden_warn.discard(key)
-        else:
-            _hidden_warn.add(key)
+        next_warn_hidden = not public_diagnostics()
         value = hit[1]
-    else:
-        _hidden_warn.discard(key)
-    _kept.put(key, (now, value))
+    _kept.put(key, (now, value, next_warn_hidden))
     return value
 
 
 def _reset_for_tests() -> None:
     _kept.clear()
-    _hidden_warn.clear()
