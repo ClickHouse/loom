@@ -4,7 +4,7 @@ as restored, and a worker row nothing can verify refuses."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -357,10 +357,13 @@ async def test_a_postgres_restore_records_each_owners_deletion_before_it_deletes
     assert directory.sources_erased == directory.erased
 
 
-@pytest.mark.usefixtures("census_guard")
 @pytest.mark.parametrize("watched", [None, "loom.knowledge_sources"], ids=["all", "worker sources"])
 async def test_a_postgres_restore_deletes_a_deleted_owners_rows_inside_the_deletions_journal_path(
-    world: _World, monkeypatch: pytest.MonkeyPatch, watched: str | None
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    census_guard: Callable[[Any], None],
+    pooled_guard: Callable[[Any], Any],
+    watched: str | None,
 ) -> None:
     """The rows the restore brought back are deleted again inside the removal the owner's
     deletion deleted them in, as quorum writes: the owner's Postgres worker rows, then the
@@ -380,31 +383,27 @@ async def test_a_postgres_restore_deletes_a_deleted_owners_rows_inside_the_delet
         quorum.append(ch_module.quorum_writes_var.get())
 
     class _Pooled:
-        """The restored Postgres. Each statement is shown to the guard, as the pool's
-        query logger shows it a pooled statement."""
+        """The restored Postgres, whose statements the guard is shown."""
 
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, str]]:
-            governance_journal.observe_pg(sql)
             return [{"namespace": TEAM}]
 
         async def execute(self, sql: str, *args: Any) -> str:
-            governance_journal.observe_pg(sql)
             if "DELETE FROM " in sql:
                 deleted("postgres", sql)
             return ""
 
         async def fetchval(self, sql: str, *args: Any) -> int:
-            governance_journal.observe_pg(sql)
             deleted("postgres", sql)
             return 1
 
+    pooled = pooled_guard(_Pooled())
+
     @asynccontextmanager
     async def transaction() -> AsyncIterator[_Pooled]:
-        yield _Pooled()
+        yield pooled
 
     async def registry_delete(sql: str, **_kw: Any) -> None:
-        # Shown to the guard, as the ClickHouse client shows it each statement.
-        governance_journal.observe_statement(sql)
         deleted("clickhouse", sql)
 
     async def namespaces(org: str, owner: str, *, before: int | None) -> list[str]:
@@ -420,8 +419,9 @@ async def test_a_postgres_restore_deletes_a_deleted_owners_rows_inside_the_delet
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "transaction", transaction)
-    monkeypatch.setattr(pg, "execute", _Pooled().execute)
+    monkeypatch.setattr(pg, "execute", pooled.execute)
     monkeypatch.setattr(world, "execute", registry_delete)
+    census_guard(world)
     monkeypatch.setattr(source_store, "worker_owner_namespaces", namespaces)
     monkeypatch.setattr(source_store, "worker_owner_sources", sources)
     monkeypatch.setattr(erasure_accounts, "worker_source_residue", no_residue)

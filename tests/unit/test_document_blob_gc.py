@@ -162,19 +162,14 @@ SWEPT, ORPHAN, UNNAMED = "a" * 64, "b" * 64, "c" * 64
 
 
 class _Pool:
-    """The Postgres pool of a pass: each statement goes to the governance guard, as the
-    pool's query logger sends it, and is kept. The catalog holds SWEPT alone, its bytes in
-    ClickHouse."""
+    """The Postgres pool of a pass, which keeps each statement. The catalog holds SWEPT
+    alone, its bytes in ClickHouse."""
 
     def __init__(self) -> None:
         self.sent: list[str] = []
 
-    def _seen(self, sql: str) -> None:
-        governance_journal.observe_pg(sql)
-        self.sent.append(sql)
-
     async def fetch(self, sql: str, *_: Any) -> list[dict[str, Any]]:
-        self._seen(sql)
+        self.sent.append(sql)
         if sql.startswith(f"DELETE FROM {pg_blobs.CATALOG}"):
             return [{"sha256": SWEPT, "location": ""}]
         if sql.startswith(f"SELECT sha256 FROM {pg_blobs.CATALOG}"):  # the walk's candidates
@@ -184,11 +179,11 @@ class _Pool:
         return []
 
     async def fetchval(self, sql: str, *_: Any) -> int:
-        self._seen(sql)
+        self.sent.append(sql)
         return 0
 
     async def execute(self, sql: str, *_: Any) -> str:
-        self._seen(sql)
+        self.sent.append(sql)
         return "OK"
 
     @asynccontextmanager
@@ -197,12 +192,15 @@ class _Pool:
 
 
 def _sweep_world(
-    authority: str, monkeypatch: pytest.MonkeyPatch, settings_override: Callable[..., None]
+    authority: str,
+    monkeypatch: pytest.MonkeyPatch,
+    settings_override: Callable[..., None],
+    pooled_guard: Callable[[Any], Any],
 ) -> tuple[RecordingCH, _Pool, list[str]]:
     """A deployment under `authority` with work for every walk of a pass: an old object of
     ORPHAN that no row names, the bytes row of UNNAMED that no catalog row holds, and
-    SWEPT, which no document names. Answers the ClickHouse client, the Postgres pool and
-    the failures the pass notes."""
+    SWEPT, which no document names. Answers the ClickHouse client, the Postgres pool,
+    whose statements the guard is shown, and the failures the pass notes."""
     settings_override(
         document_object_store="s3", document_s3_bucket=BUCKET, document_s3_prefix="loom/originals"
     )
@@ -220,7 +218,7 @@ def _sweep_world(
         .on("count() AS n", [{"n": 1, "last": (ORG, NS, UNNAMED)}])
         .on("GROUP BY org, namespace, sha256", [{"org": ORG, "namespace": NS, "sha": UNNAMED}])
     )
-    pool = _Pool()
+    pool = pooled_guard(_Pool())
     failures: list[str] = []
 
     async def no_holds(org: str, names: list[str]) -> set[str]:
@@ -247,6 +245,8 @@ _DELETES = {
         ["loom.document_uploaders", "loom.document_catalog", "loom.document_uploaders"],
     ),
 }
+# The table of the namespace walk's first delete, which the guard refuses outside a pass.
+_FIRST_REFUSED = {"clickhouse": "loom.document_blobs", "postgres": "pg:loom.document_catalog"}
 
 
 @pytest.mark.parametrize(
@@ -267,12 +267,13 @@ def test_a_pass_deletes_inside_the_sweeps_journal_path(
     monkeypatch: pytest.MonkeyPatch,
     settings_override: Callable[..., None],
     census_guard: Callable[[Any], None],
+    pooled_guard: Callable[[Any], Any],
 ) -> None:
     """A pass with work for every walk sends each of its deletes and notes no failure
     while the guard refuses a delete outside a journal path that holds its table: over the
     whole census, and over each content table a pass deletes from alone, so that a refused
     delete hides none after it."""
-    ch, pool, failures = _sweep_world(authority, monkeypatch, settings_override)
+    ch, pool, failures = _sweep_world(authority, monkeypatch, settings_override, pooled_guard)
     census_guard(ch)
     if watched:
         assert watched in governance_journal.census()
@@ -288,5 +289,6 @@ def test_a_pass_deletes_inside_the_sweeps_journal_path(
     freed = int(authority == "postgres")  # the bytes walk runs under that authority alone
     assert result == blob_gc.BlobGcResult(1, 1, objects=1, bytes_rows=freed)
     # Outside the pass the guard refuses the namespace walk's delete from a watched table.
-    with pytest.raises(GovernanceBypass, match=re.escape(watched or "")):
+    refused = f"{watched or _FIRST_REFUSED[authority]} written outside its governed path"
+    with pytest.raises(GovernanceBypass, match=re.escape(refused)):
         asyncio.run(blob_gc.sweep_namespace(ORG, NS, settings.document_blob_min_age_seconds))

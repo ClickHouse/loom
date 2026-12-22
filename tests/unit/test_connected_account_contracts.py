@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from types import SimpleNamespace
@@ -851,14 +851,14 @@ async def test_an_owners_deletion_records_its_removal_before_its_worker_rows_go(
 
 
 class _OwnerDeletes:
-    """The stores of an owner's deletion. Each statement is shown to the guard, as the
-    pool's query logger shows it a pooled statement and the ClickHouse client its own;
-    each delete is kept with the journal scope it ran in, and whether it ran as a quorum
-    write."""
+    """The stores of an owner's deletion: pooled Postgres, and under `clickhouse` the
+    ClickHouse client. Each delete is kept with the journal scope it ran in, and whether
+    it ran as a quorum write."""
 
     def __init__(self) -> None:
         self.deletes: list[tuple[str, str, frozenset[str]]] = []
         self.quorum: list[bool] = []
+        self.clickhouse = SimpleNamespace(execute=self._in_clickhouse)
 
     def _deleted(self, store: str, sql: str) -> None:
         table = sql.split("DELETE FROM ")[1].split()[0]
@@ -866,7 +866,6 @@ class _OwnerDeletes:
         self.quorum.append(ch_core.quorum_writes_var.get())
 
     def _postgres(self, sql: str) -> None:
-        governance_journal.observe_pg(sql)
         if "DELETE FROM " in sql:
             self._deleted("postgres", sql)
 
@@ -874,23 +873,30 @@ class _OwnerDeletes:
         self._postgres(sql)
         return [{"namespace": "A"}]
 
-    async def execute(self, sql: str, *args: object, **kwargs: object) -> str:
-        if kwargs:  # the ClickHouse client's statement, which names its parameters
-            governance_journal.observe_statement(sql)
-            self._deleted("clickhouse", sql)
-        else:
-            self._postgres(sql)
+    async def execute(self, sql: str, *args: object) -> str:
+        self._postgres(sql)
         return ""
 
     async def fetchval(self, sql: str, *args: object) -> int:
         self._postgres(sql)
         return 1
 
+    async def _in_clickhouse(self, sql: str, *args: object, **kwargs: object) -> str:
+        self._deleted("clickhouse", sql)
+        return ""
 
-def _owner_with_worker_rows(monkeypatch: pytest.MonkeyPatch, *, postgres: bool) -> _OwnerDeletes:
+
+def _owner_with_worker_rows(
+    monkeypatch: pytest.MonkeyPatch,
+    census_guard: Callable[[Any], None],
+    pooled_guard: Callable[[Any], Any],
+    *,
+    postgres: bool,
+) -> _OwnerDeletes:
     """`person` of `team`, revoked outright, holding one source worker account and one
     worker source in namespace A. Every function of the owner's deletion runs real, down
-    to its statements; the worker confirms it deleted the account's token."""
+    to its statements, each of which the guard is shown; the worker confirms it deleted
+    the account's token."""
     from uuid import uuid4
 
     from server.erasure.app import connected_accounts as erasure_accounts
@@ -904,7 +910,8 @@ def _owner_with_worker_rows(monkeypatch: pytest.MonkeyPatch, *, postgres: bool) 
     monkeypatch.setattr(worker_accounts, "erase_subject", erase_subject)
     monkeypatch.setattr(accounts, "erase_worker_sources", _ERASE_WORKER_SOURCES)
     monkeypatch.setattr(accounts.pg, "enabled", lambda: postgres)
-    stores = _OwnerDeletes()
+    stores = pooled_guard(_OwnerDeletes())
+    census_guard(stores.clickhouse)
     account = worker_accounts.AccountKey("team", "A", "person", uuid4(), "a" * 64, uuid4())
     source = KnowledgeSource(
         org="team",
@@ -954,7 +961,7 @@ def _owner_with_worker_rows(monkeypatch: pytest.MonkeyPatch, *, postgres: bool) 
     monkeypatch.setattr(worker_accounts, "accounts_of_owner", accounts_of_owner)
     monkeypatch.setattr(accounts.pg, "transaction", held)
     monkeypatch.setattr(accounts.pg, "execute", stores.execute)
-    monkeypatch.setattr("server.core.ch.get_client", lambda: stores)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: stores.clickhouse)
     monkeypatch.setattr(accounts.source_store, "worker_history_owners", owner)
     monkeypatch.setattr(accounts.source_store, "worker_owner_namespaces", namespaces)
     monkeypatch.setattr(accounts.source_store, "worker_owner_sources", sources)
@@ -964,7 +971,6 @@ def _owner_with_worker_rows(monkeypatch: pytest.MonkeyPatch, *, postgres: bool) 
     return stores
 
 
-@pytest.mark.usefixtures("census_guard")
 @pytest.mark.parametrize(
     ("postgres", "watched"),
     [
@@ -978,7 +984,11 @@ def _owner_with_worker_rows(monkeypatch: pytest.MonkeyPatch, *, postgres: bool) 
     ids=["clickhouse", "postgres", "accounts", "challenges", "reader links", "worker sources"],
 )
 async def test_an_owners_deletion_deletes_its_worker_rows_inside_its_journal_path(
-    monkeypatch: pytest.MonkeyPatch, postgres: bool, watched: str | None
+    monkeypatch: pytest.MonkeyPatch,
+    census_guard: Callable[[Any], None],
+    pooled_guard: Callable[[Any], Any],
+    postgres: bool,
+    watched: str | None,
 ) -> None:
     """The directory's delete of an owner deletes the owner's source worker accounts,
     enrollment challenges, reader links and worker source rows inside one removal, whose
@@ -990,7 +1000,7 @@ async def test_an_owners_deletion_deletes_its_worker_rows_inside_its_journal_pat
     from server.knowledge.app import mcp_worker_credentials as credentials
     from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
 
-    stores = _owner_with_worker_rows(monkeypatch, postgres=postgres)
+    stores = _owner_with_worker_rows(monkeypatch, census_guard, pooled_guard, postgres=postgres)
     if watched:
         monkeypatch.setattr(governance_journal, "_census", frozenset({watched}))
     await accounts.stop_subjects(["person"], erase_owner=True, respect_cutoff=True)

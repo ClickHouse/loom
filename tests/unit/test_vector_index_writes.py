@@ -508,19 +508,33 @@ async def test_a_namespace_with_no_index_loses_the_rows_an_overtaken_write_left(
 
 
 async def test_an_overtaken_writes_rows_are_dropped_inside_the_erasure_fence_path(
-    install: Any, census_guard: Callable[[Any], None]
+    install: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    census_guard: Callable[[Any], None],
+    journal_path: Callable[[], str],
 ) -> None:
     """The partitions an overtaken write left in a namespace with no index are dropped
-    with the erasure step's own statement while the guard refuses a drop outside a
-    journal path that holds the index table. Fails when the drop runs outside a path:
-    its refusal is logged, so the rows stay, and a server counts a governance bypass."""
+    with the erasure step's own statement, on the erasure fence's path, while the guard
+    refuses a drop outside a journal path that holds the index table. Fails when the drop
+    runs outside a path: its refusal is logged, so the rows stay, and a server counts a
+    governance bypass."""
     ch = install(_CH([]))
     ch.partitions = ["0af3"]
     census_guard(ch)
+    dropped_on: list[str] = []
+    send = ch.execute
+
+    async def execute(sql: str, *args: Any, **kw: Any) -> None:
+        # By name: other paths hold the index table too, so the scope does not tell them apart.
+        dropped_on.append(journal_path())
+        await send(sql, *args, **kw)
+
+    monkeypatch.setattr(ch, "execute", execute)
 
     await chunk_writes.reset_after_erasure("o", "docs")
 
     assert governance_journal.bypasses() == []
+    assert dropped_on == ["erasure.fence"]
     assert ch.writes() == ["ALTER"]
     kind, sql, params, _ = next(c for c in ch.calls if c[0] == "execute")
     assert sql.startswith("ALTER TABLE loom.chunk_vectors DROP PARTITION ID ")

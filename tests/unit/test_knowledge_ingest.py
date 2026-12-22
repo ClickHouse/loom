@@ -2346,6 +2346,7 @@ def test_a_publish_forgets_the_earlier_datasets_inside_their_journal_path(
     authority: str,
     monkeypatch: pytest.MonkeyPatch,
     census_guard: Callable[[Any], None],
+    pooled_guard: Callable[[Any], Any],
 ) -> None:
     """A publish deletes the datasets of the address's earlier versions with the store's
     own statements, in ClickHouse and under the Postgres authority in its catalog first,
@@ -2358,15 +2359,14 @@ def test_a_publish_forgets_the_earlier_datasets_inside_their_journal_path(
     census_guard(ch)
     in_postgres: list[str] = []
 
-    class Conn:  # shows each statement to the guard, as the pool's query logger does
+    class Conn:
         async def fetch(self, sql: str, *_: Any) -> list[dict[str, Any]]:
-            governance_journal.observe_pg(sql)
             in_postgres.append(sql)
             return [{"dataset_id": "ds_x"}]
 
     @asynccontextmanager
     async def transaction() -> AsyncIterator[Conn]:
-        yield Conn()
+        yield pooled_guard(Conn())
 
     monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
     monkeypatch.setattr(pg, "transaction", transaction)

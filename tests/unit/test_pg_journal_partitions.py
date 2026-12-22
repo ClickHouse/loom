@@ -6,7 +6,7 @@ into them is carried forward, and the reading each pass reports for the gauges."
 from __future__ import annotations
 
 import contextlib
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -724,7 +724,7 @@ async def test_the_redaction_rows_past_the_horizon_are_deleted(
 
 @pytest.mark.usefixtures("census_guard")
 async def test_a_pass_deletes_redaction_rows_past_the_horizon_inside_the_retention_sweeps_path(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, pooled_guard: Callable[[Any], Any]
 ) -> None:
     """The redaction rows past the horizon are copies ClickHouse holds, past their keep
     window: the pass deletes them on the retention sweep's path."""
@@ -736,13 +736,11 @@ async def test_a_pass_deletes_redaction_rows_past_the_horizon_inside_the_retenti
     scopes: list[frozenset[str]] = []
 
     async def execute(sql: str, *args: Any) -> str:
-        # Shown to the guard, as the pool's query logger shows it a pooled statement.
-        governance_journal.observe_pg(sql)
         assert sql.startswith("DELETE FROM loom.memory_redactions ")
         scopes.append(governance_journal.scope_tables())
         return "DELETE 2"
 
-    monkeypatch.setattr(pg, "execute", execute)
+    monkeypatch.setattr(pg, "execute", pooled_guard(execute))
     assert await pg_journal_partitions.run_pass() == {"added": 0, "dropped": 1, "refused": 0}
     assert governance_journal.bypasses() == []
     # The guard does not observe the partition drop: DROP TABLE, on a dedicated connection.

@@ -443,7 +443,10 @@ async def test_a_switch_the_sweep_took_deletes_its_object(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
 async def test_a_switch_an_erasure_took_is_taken_back_inside_its_journal_path(
-    authority: str, monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None]
+    authority: str,
+    monkeypatch: pytest.MonkeyPatch,
+    census_guard: Callable[[Any], None],
+    pooled_guard: Callable[[Any], Any],
 ) -> None:
     """An erasure of the namespace registered as the switch landed: the move deletes the
     row it switched, in ClickHouse or under the Postgres authority in the catalog, and
@@ -462,8 +465,6 @@ async def test_a_switch_an_erasure_took_is_taken_back_inside_its_journal_path(
         return [originals._Erasure("e1", "namespace", held.namespace, "in_progress")]
 
     async def execute(sql: str, *args: Any) -> str:
-        # Shown to the guard, as the pool's query logger shows it a pooled statement.
-        governance_journal.observe_pg(sql)
         in_postgres.append((sql, args))
         return "DELETE 1"
 
@@ -472,7 +473,7 @@ async def test_a_switch_an_erasure_took_is_taken_back_inside_its_journal_path(
 
     monkeypatch.setattr(originals, "_erasures_since", the_namespaces_erasure)
     monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
-    monkeypatch.setattr(pg, "execute", execute)
+    monkeypatch.setattr(pg, "execute", pooled_guard(execute))
     monkeypatch.setattr(objects, "delete", delete)
 
     assert await originals._settle(held, 0, loc, ch) is False  # type: ignore[arg-type]
