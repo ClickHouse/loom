@@ -135,15 +135,22 @@ _TEXT = {
     ),
     "name_unreadable": (
         "Not registered: {name} matches the same words as relation {other}, whose stored "
-        "relation fields this server cannot read; register another name, or replace the "
-        "stored relation fields of {other} by sending all seven (`status: tombstoned` to "
-        "retire it)."
+        "relation fields this server cannot read; register another name, or retire {other} "
+        "by sending all seven relation fields with `status: tombstoned`, which replace the "
+        "stored ones."
     ),
     "alias_unreadable": (
         "Not registered: {name} is already an alias of relation {other}, whose stored "
         "relation fields this server cannot read; register another name, or send all seven "
         "relation fields of {other}, which replace the stored ones, with `aliases` leaving "
         "out {aliases}."
+    ),
+    "alias_unreadable_seed": (
+        "Not registered: {name} is already an alias of relation {other}, whose stored "
+        "relation fields this server cannot read; register another name, or send all seven "
+        "relation fields of {other}, which replace the stored ones, with another relation "
+        "field or alias set and `aliases` leaving out {aliases}: with none set, {other} "
+        "would follow the seed relation, which serves {seed}."
     ),
     "relation_unreadable": (
         "Not registered: the stored relation fields of {name} are in a form this server "
@@ -489,18 +496,7 @@ def _check_names(
         return
     theirs, other = hit
     if _unreadable(other):
-        # Its `set` and `retire` are refused `relation_unreadable`, so the message names the
-        # register of all seven relation fields that frees the name instead, under the reason
-        # a readable holder gets.
-        if theirs is None:
-            text = _TEXT["name_unreadable"].format(name=input.name, other=other["name"])
-            raise ValidationError(text, reason="name_taken", field="name", **_who(other))
-        # Every stored alias that folds as the name: one left in would refuse it again.
-        dropped = ", ".join(a for a in _row_aliases(other) if key_text(a) == key)
-        text = _TEXT["alias_unreadable"].format(
-            name=input.name, other=other["name"], aliases=dropped
-        )
-        raise ValidationError(text, reason="alias_taken", field="name", **_who(other))
+        raise _unreadable_refusal(input.name, own, theirs, other)
     commands = _commands(other, input.namespace)
     if theirs is None:
         text = _TEXT["name_taken"].format(name=input.name, **commands, **_other(other))
@@ -656,6 +652,35 @@ def _unreadable(row: Mapping[str, Any]) -> bool:
     `relation_unreadable` (`_candidate`), so no refusal names its `loom ontology set` or
     `loom ontology retire`, which send fewer."""
     return row["kind"] == "relation_verb" and relations.from_row(row) is None
+
+
+def _unreadable_refusal(
+    name: str, own: Iterable[str], theirs: str | None, other: Mapping[str, Any]
+) -> ValidationError:
+    """The refusal of the name `name`, held by `other`, a relation this build cannot read
+    (`_unreadable`), as its name (`theirs` None) or as its alias `theirs`, under the reason
+    a readable holder gets; `own` holds the aliases the refused term serves. The `set` and
+    `retire` of `other` are refused `relation_unreadable`, so the message names the
+    register of all seven relation fields of `other` that frees the name: an edit keeps the
+    relation's name, so only that register sent `tombstoned` frees its name, and an alias
+    is freed by leaving out of `aliases` every stored alias that folds as the name."""
+    if theirs is None:
+        text = _TEXT["name_unreadable"].format(name=name, other=other["name"])
+        return ValidationError(text, reason="name_taken", field="name", **_who(other))
+    key = key_text(name)
+    dropped = ", ".join(a for a in _row_aliases(other) if key_text(a) == key)
+    words = {"name": name, "other": other["name"], "aliases": dropped}
+    # Sent with every relation field at its default, a relation of a seed relation's name
+    # follows that seed and serves its aliases (`relations.inherited`), so one that folds as
+    # a word of the term would refuse it again.
+    seed = relations.inherited(RelationDef(other["name"])).aliases
+    term_words = {key, *map(key_text, own)}
+    served = next((a for a in seed if key_text(a) in term_words), None)
+    if served is None:
+        text = _TEXT["alias_unreadable"].format(**words)
+    else:
+        text = _TEXT["alias_unreadable_seed"].format(**words, seed=served)
+    return ValidationError(text, reason="alias_taken", field="name", **_who(other))
 
 
 def _held_words(theirs: str | None, other: Mapping[str, Any]) -> dict[str, str]:
