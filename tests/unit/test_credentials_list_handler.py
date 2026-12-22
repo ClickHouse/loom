@@ -207,6 +207,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     state.update(
         untold="",
+        unverified=0,
         asked=[],
         named={},
         limits=[],
@@ -226,6 +227,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(handler.machines, "listed", bots)
     monkeypatch.setattr(handler.tracker_sources, "credential_facts", facts)
     monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(
+        fail_closed,
+        "note_answered_unverified",
+        lambda: state.update(unverified=state["unverified"] + 1),
+    )
     monkeypatch.setattr(handler.org_view, "org_wide_view", org_wide_view)
     monkeypatch.setattr(handler.org_view, "admits_org_wide", lambda ns, v: ns not in v.hidden)
     monkeypatch.setattr(handler.authz, "row_in_scope", row_in_scope)
@@ -371,7 +377,9 @@ async def test_an_untold_view_lists_no_namespace_row_and_no_use(
     world: dict[str, Any], untold: str
 ) -> None:
     """Fails when a view a failed read cut (`cut`) is listed as whole rather than as one
-    that cannot be told (`none`): a namespace it leaves out was not read as out of view."""
+    that cannot be told (`none`): a namespace it leaves out was not read as out of view.
+    The cut answer counts as the server's; a view of None is marked where its read failed,
+    which this fake skips."""
     _as(world, "org_admin")
     world["untold"] = untold
     out = await _list()
@@ -380,6 +388,7 @@ async def test_an_untold_view_lists_no_namespace_row_and_no_use(
     # No delegation: none is read while the view cannot be told.
     assert all(c.kind != "delegation" for c in out.credentials)
     assert world["consent_views"] == []
+    assert world["unverified"] == (1 if untold == "cut" else 0)
 
 
 async def test_a_failure_noted_earlier_in_the_request_does_not_cut_the_view(
@@ -393,7 +402,7 @@ async def test_a_failure_noted_earlier_in_the_request_does_not_cut_the_view(
     noted = await _list()
     assert [c.credential_id for c in noted.credentials] == whole
     assert any(c.owner_scope == "namespace" for c in noted.credentials)
-    assert fail_closed.unreadable()
+    assert fail_closed.unreadable() and world["unverified"] == 0
 
 
 async def test_a_page_walk_visits_the_rows_one_listing_returns(world: dict[str, Any]) -> None:

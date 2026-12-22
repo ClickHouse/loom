@@ -22,7 +22,7 @@ from datetime import datetime
 from functools import partial
 from typing import Any, Final
 
-from server.auth import authz, consent, machines, org_view
+from server.auth import authz, consent, fail_closed, machines, org_view
 from server.auth.context import caller_org, current_auth
 from server.core import admission, pg
 from server.core.datetimes import as_aware_utc, utc_now
@@ -153,9 +153,12 @@ class _Views:
 
     async def seen(self, org: str) -> org_view.OrgWideView | None:
         """The caller's org-wide view of `org`; None when it cannot be told, or a read it
-        needs failed and cut it."""
+        needs failed and cut it. Either marks the answer the server's: a view of None where
+        its read failed (`context.restricted_hidden`), a cut one here."""
         if org not in self._seen:
             view, cut = await org_view.org_wide_view_read(self._auth, org)
+            if cut:
+                fail_closed.note_answered_unverified()
             self._seen[org] = None if cut else view
         return self._seen[org]
 

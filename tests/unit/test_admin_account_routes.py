@@ -792,6 +792,33 @@ def test_the_use_is_counted_in_the_view_of_every_reader(listing) -> None:
     assert org_admin["b1"]["use"] == {"requests": 0, "cost_usd": 0.0}
 
 
+def test_a_view_a_failed_read_cut_answers_503_never_a_partial_list(
+    listing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a view a failed read cut (`sharing.readable` keeps only the reader's own
+    collection) is listed as whole: a bot's roles, mappings and use on a collection the
+    reader reads would be left out with no mark. As for a view that cannot be told, the
+    listing answers 503, a platform admin's of every org too when one org's view is cut."""
+    from contextvars import ContextVar
+
+    from server.auth import fail_closed
+    from server.auth.org_view import OrgWideView
+
+    async def cut_in_o2(auth: Any, org: str) -> OrgWideView:
+        if org == "o2":
+            fail_closed.note_unreadable()  # the sharing read failed
+        return OrgWideView(hidden=frozenset({"r"}), readable=None)
+
+    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(org_view, "org_wide_view", cut_in_o2)
+    named = _list_bots("platform_admin", body={"org": "o1"})
+    assert sorted(_bots(named)) == ["aud", "b1", "granter"]
+    for answer in (_list_bots("platform_admin"), _list_bots("org_admin", org="o2")):
+        assert answer.status_code == 503, answer.text
+        detail = answer.json()["detail"]
+        assert detail["code"] == "BACKEND_UNAVAILABLE" and detail["retryable"] is True
+
+
 def test_a_ledger_that_cannot_be_read_lists_the_bots_without_their_use(
     listing, monkeypatch: pytest.MonkeyPatch
 ) -> None:

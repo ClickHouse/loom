@@ -147,7 +147,7 @@ def failing_shares(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
         return []
 
     async def tree(org: str) -> Any:
-        raise RuntimeError("grant map unreadable")
+        raise RuntimeError("collection tree unreadable")
 
     monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
     monkeypatch.setattr(org_view, "org_wide_view", ORG_WIDE_VIEW)

@@ -6,11 +6,12 @@ it. The statements that keep to a view take it in one form, its lists in order."
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import Any
 
 import pytest
 
-from server.auth import org_view
+from server.auth import fail_closed, org_view
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView
 from server.core.errors import AuthInsufficientError, BackendUnavailableError
@@ -93,10 +94,20 @@ async def test_no_caller_with_auth_on_is_refused(monkeypatch: pytest.MonkeyPatch
         await bot_view.view_for(None, "acme")
 
 
-async def test_a_view_that_cannot_be_told_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def org_wide_view(auth: AuthInfo, org: str) -> None:
-        return None
+@pytest.mark.parametrize("cut", [False, True], ids=["none", "cut"])
+async def test_a_view_that_cannot_be_told_refuses(
+    monkeypatch: pytest.MonkeyPatch, cut: bool
+) -> None:
+    """Fails when a view a failed read cut (`cut`: `sharing.readable` kept only the caller's
+    own collection) is answered as whole rather than as a view of None (`none`)."""
 
+    async def org_wide_view(auth: AuthInfo, org: str) -> OrgWideView | None:
+        if not cut:
+            return None
+        fail_closed.note_unreadable()
+        return VIEW
+
+    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
     monkeypatch.setattr(org_view, "org_wide_view", org_wide_view)
     with pytest.raises(BackendUnavailableError) as refused:
         await bot_view.view_for(_auth(Role.PLATFORM_ADMIN), "acme")
