@@ -13675,7 +13675,7 @@ in ClickHouse as before.
      duplicate check sees every completed registration.
      `tests/integration/test_code_repo_name_stem.py` covers the gate and the drain.
 
-615. **Weighted fusion, ranking preferences and the rewrite leg** (no migration; wire
+618. **Weighted fusion, ranking preferences and the rewrite leg** (no migration; wire
      change). N's `search.query` and `knowledge.search` take `prefer` and `rewrite`.
      N-1 names both in `ignored_args` and ranks by plain reciprocal-rank fusion. No
      SDK checks either: both are ranking hints, and N-1's answer is the one
