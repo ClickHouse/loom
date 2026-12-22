@@ -583,3 +583,84 @@ async def test_a_file_the_head_reads_less_of_keeps_no_row_of_the_commit(
     assert _live(store) == await _fresh(work, a, {**_LIBS, **before})
     if settler == "settle":
         assert await _row(store) == ""
+
+
+def _of(store: _Store, table: str, path: str) -> list[dict[str, Any]]:
+    return [r for r in store.live(table, ORG, NS) if r["path"] == path]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("writer", ["in-progress", "starts-between", "lands-between"])
+async def test_a_backfill_retires_nothing_of_a_commit_being_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writer: str
+) -> None:
+    """A round writes a file's row last, so the chunks of a file the commit adds look like
+    leftovers to a backfill at an earlier head."""
+    store, work, a, b = await _a_then_b(tmp_path)
+
+    async def starts() -> None:
+        await store.set_state(ORG, NS, pass_stream.SLICE_KEY, f"{a}..{b}:0")
+
+    async def lands() -> None:
+        await _round_of(store, work, a, b)
+        await store.set_state(ORG, NS, "git_head", b)
+        await store.set_state(ORG, NS, pass_stream.SLICE_KEY, "")
+
+    store.fail_inserts_into = "code_files"
+    await _round_of(store, work, a, b)
+    between = {"starts-between": starts, "lands-between": lands}.get(writer)
+    if writer != "starts-between":
+        await starts()
+    read = store.paths_without_file_row
+
+    async def reading(org: str, ns: str, model: str) -> set[str]:
+        nonlocal between
+        paths = await read(org, ns, model)
+        if between is not None:
+            hook, between = between, None
+            await hook()
+        return paths
+
+    monkeypatch.setattr(store, "paths_without_file_row", reading)
+    cursor = f"{a}..{'c' * 40}:1"
+    await store.set_state(ORG, NS, pass_stream.ABANDONED_KEY, cursor)
+    run = _backfill_run(store, work, a, abandoned=cursor)
+    counters = {"errors": 0}
+    await code_backfill._retire_gone(run, sorted(A), counters)
+    assert _of(store, "code_chunks", "new.py")
+    await code_backfill._clear_abandoned(run, code_backfill._unread(0, counters))
+    assert await _row(store) == ("" if writer == "lands-between" else cursor)
+
+
+_NEW_SQL = "tests/queries/0_stateless/02_new.sql"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("table", "path"),
+    [
+        ("code_edges", "new.py"),
+        ("code_call_sites_unresolved", "new.py"),
+        ("code_caller_guards", "new.py"),
+        ("code_contract_facets", "new.py"),
+        ("code_test_facets", _NEW_SQL),
+    ],
+)
+async def test_a_backfill_retires_a_path_left_in_one_table(
+    tmp_path: Path, table: str, path: str
+) -> None:
+    work = tmp_path / "work"
+    a = _commit(work, dict(A))
+    b = _commit(work, {**B, _NEW_SQL: "-- Tags: no-parallel\nSELECT 3;\n"})
+    git(work, "reset", "-q", "--hard", a)
+    store = _Store()
+    await _index(store, work, a, *sorted(A))
+    await _round_of(store, work, a, b)
+    for other in set(TABLES) - {table}:
+        rows = store.tables[other]
+        for key in [k for k, r in rows.items() if r["path"] == path]:
+            del rows[key]
+    assert _of(store, table, path)
+    run = _backfill_run(store, work, a, abandoned=f"{a}..{b}:1")
+    await code_backfill._retire_gone(run, sorted(A), {"errors": 0})
+    assert _of(store, table, path) == []

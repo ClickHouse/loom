@@ -14009,9 +14009,10 @@ in ClickHouse as before.
      left in the row's detail for the next one. Every writer of the row rewrites it under
      the claim `code.abandoned_slice/<org>/<namespace>`, and a settler takes out only the
      cursors it read. A run keeps the row and says why when it resumed, failed on a file,
-     found no blob in the mirror for a file the head lists, or had a process that could not
-     read the head's ignore file or `.gitattributes`. A commit that leaves the branch while
-     a run indexes stays in the row too. A pass that cannot read one of those two files, or
+     found no blob in the mirror for a file the head lists, had a process that could not
+     read the head's ignore file or `.gitattributes`, or found rows of a file the head
+     lacks with no file row while a commit was in progress. A commit that leaves the branch
+     while a run indexes stays in the row too. A pass that cannot read one of those two files, or
      the blob of a path it has to read again, keeps the row, and the next pass reads them
      again. Both read the rows they replace or retire with sequential consistency.
      Neither runs for an entry that another Loom instance has come to index: there N keeps

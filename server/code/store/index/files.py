@@ -543,28 +543,32 @@ class FilesMixin(CodeRepoBase):
         return out
 
     async def paths_without_file_row(self, org: str, ns: str, embedding_model: str) -> set[str]:
-        """The paths with a live chunk or parser-tier symbol and no live `code_files` row:
-        what a round that ended between its inserts left of a file it added."""
+        """The paths with a live row of the parser tier and no live `code_files` row: what a
+        round that ended between its inserts left of a file it added."""
+        tables = (
+            ("code_chunks", "AND embedding_model = {model:String}"),
+            ("code_symbols", "AND tier = 'treesitter'"),
+            ("code_edges", "AND tier = 'treesitter'"),
+            ("code_call_sites_unresolved", ""),
+            ("code_caller_guards", ""),
+            ("code_test_facets", ""),
+            ("code_contract_facets", ""),
+        )
         rows = await self._ch.query_all(
-            """
-            SELECT path FROM loom.code_chunks FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND embedding_model = {model:String} AND tombstoned_at IS NULL
-              AND path NOT IN (
-                  SELECT path FROM loom.code_files FINAL
-                  WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
-              )
-            GROUP BY path
-            UNION ALL
-            SELECT path FROM loom.code_symbols FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND tier = 'treesitter' AND tombstoned_at IS NULL
-              AND path NOT IN (
-                  SELECT path FROM loom.code_files FINAL
-                  WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
-              )
-            GROUP BY path
-            """,
+            " UNION ALL ".join(
+                f"""
+                SELECT path FROM loom.{table} FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  {only} AND tombstoned_at IS NULL
+                  AND path NOT IN (
+                      SELECT path FROM loom.code_files FINAL
+                      WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                        AND tombstoned_at IS NULL
+                  )
+                GROUP BY path
+                """
+                for table, only in tables
+            ),
             {"org": org, "ns": ns, "model": embedding_model},
         )
         return {str(r["path"]) for r in rows}

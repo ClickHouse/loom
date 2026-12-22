@@ -137,6 +137,7 @@ def unwritten(counters: dict[str, int]) -> dict[str, int]:
 # Counter key: files the head lists whose blob the mirror lacks. Apart from `errors`, which
 # the exit code reads, and from an oversize file, which its record counts.
 NO_SOURCE = "no_source"
+IN_PROGRESS = "in_progress"  # a commit was being written when the run looked for leftovers
 # Counter key: batches a process indexed without the head's ignore file or `.gitattributes`.
 RULES_UNREAD = "rules_unread"
 
@@ -727,6 +728,22 @@ async def _tree_paths_with_coverage(
     return paths, everything
 
 
+async def _leftovers(run: _Run, tree: list[str], counters: dict[str, int]) -> set[str]:
+    """The paths the head lacks that have rows and no file row. A round writes the file row
+    last, so while a commit is in flight they may be its own and none is returned."""
+    from server.code.app.index.pass_stream import SLICE_KEY
+
+    read = functools.partial(run.repo.paths_without_file_row, run.org, run.ns, run.model_name)
+    paths: set[str] = (await read()).difference(tree)
+    if not paths:
+        return set()
+    if await run.repo.get_state(run.org, run.ns, SLICE_KEY):
+        counters[IN_PROGRESS] = 1
+        return set()
+    later: set[str] = await read()  # one that landed since the first read has its file rows now
+    return paths & later
+
+
 async def _retire_gone(run: _Run, tree: list[str], counters: dict[str, int]) -> None:
     """Tombstone the namespace's live files that `tree`, the whole listing of the
     run's commit, does not have, with the ingest worker's rule for a deleted file
@@ -741,8 +758,8 @@ async def _retire_gone(run: _Run, tree: list[str], counters: dict[str, int]) -> 
 
     with own_write_reads():
         live = {path for path, _commit, _blob in await run.repo.file_identities(run.org, run.ns)}
-        if run.abandoned:  # a round writes a file's row after its other rows
-            live |= await run.repo.paths_without_file_row(run.org, run.ns, run.model_name)
+        if run.abandoned:
+            live |= await _leftovers(run, tree, counters)
     gone = sorted(live.difference(tree))
     retire = (
         functools.partial(retire_file, commit_sha=run.head) if run.abandoned else tombstone_file
@@ -774,6 +791,8 @@ def _unread(start: int, counters: dict[str, int]) -> str:
         return f"{errors} files failed to read or retire"
     if missing := counters.get(NO_SOURCE, 0):
         return f"the mirror has no blob for {missing} listed files"
+    if counters.get(IN_PROGRESS):
+        return "a commit is in progress"
     return _rules_unread(counters)
 
 

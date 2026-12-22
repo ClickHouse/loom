@@ -525,7 +525,15 @@ class MemoryStore:
 
     async def paths_without_file_row(self, org: str, ns: str, embedding_model: str) -> set[str]:
         rows = self.live("code_chunks", org, ns, embedding_model=embedding_model)
-        rows += self.live("code_symbols", org, ns, tier="treesitter")
+        for table in ("code_symbols", "code_edges"):
+            rows += self.live(table, org, ns, tier="treesitter")
+        for table in (
+            "code_call_sites_unresolved",
+            "code_caller_guards",
+            "code_test_facets",
+            "code_contract_facets",
+        ):
+            rows += self.live(table, org, ns)
         return {str(r["path"]) for r in rows} - {
             str(r["path"]) for r in self.live("code_files", org, ns)
         }
