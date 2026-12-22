@@ -938,8 +938,8 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 `compact` and `full` keep a roster's tools and change the schemas. On the toolsets
 without a `compact` row, `compact` is `atomic` 17,832 bytes, `tasks` 14,129,
 `tracker` 14,275, `readonly` 41,918, `assistant` 45,528, `all` 84,602, `context` 7,091,
-`core+context` 16,933 and `coding+context` 35,350. `full` on `all` is 483,638 bytes
-(120,909 tokens).
+`core+context` 16,933 and `coding+context` 35,350. `full` on `all` is 483,605 bytes
+(120,901 tokens).
 
 What selects the array:
 
