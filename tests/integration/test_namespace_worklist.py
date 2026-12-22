@@ -57,6 +57,7 @@ from server.memory.domain.worklist import (
     LINK_SUGGESTION,
     RUNS_EXAMINED,
     STALE_SECTION,
+    STALE_TERM,
     UPSTREAM_CHANGED,
 )
 from server.memory.store.curator import SCAN_CAP
@@ -902,6 +903,7 @@ def test_limit_is_per_kind_and_total_is_exact(tenant: _Tenant) -> None:
         CHANGED,
         UPSTREAM,
         SECTION,
+        STALE_TERM,
         REPORT,
         STALE,
         REVIEW,
@@ -955,6 +957,7 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
         CHANGED: 0,
         UPSTREAM: 0,
         SECTION: 0,
+        STALE_TERM: 0,
         ANSWER: 0,
         DISCUSSION_DECISION: 0,
         LINK_SUGGESTION: 0,
@@ -1000,6 +1003,7 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
         CHANGED: 0,
         UPSTREAM: 0,
         SECTION: 0,
+        STALE_TERM: 0,
         ANSWER: 0,
         DISCUSSION_DECISION: 0,
         LINK_SUGGESTION: 0,
@@ -1023,6 +1027,7 @@ def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> Non
         (CHANGED, 0, False),
         (UPSTREAM, 0, False),
         (SECTION, 0, False),
+        (STALE_TERM, 0, False),
         (REPORT, 0, False),
         (STALE, 0, False),
         (REVIEW, 0, False),
@@ -1044,10 +1049,6 @@ def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> Non
     # no skill has a draft and no report is open: nothing is an entry or withheld.
     assert (out["entries"], out["not_listed"], out["unknown_kinds"]) == ([], [], [])
     assert all(k["capped"] is False for k in out["kinds"])
-    # Every reader lists every kind but the skill and document drafts and the corrections,
-    # which are their writers', and the reports, the duplicates, the curator's drafted
-    # answers, the suites whose draft cases wait and the channels waiting for their notice,
-    # which are their admins'.
     assert {
         k["kind"]: k["listing_role"] for k in out["kinds"] if k["listing_role"] != "viewer"
     } == {
@@ -1055,6 +1056,7 @@ def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> Non
         DOC_DRAFT: "writer",
         SUITE: "admin",
         CHANNELS: "admin",
+        STALE_TERM: "admin",
         REPORT: "admin",
         DUPLICATE: "admin",
         ANSWER: "admin",
@@ -1204,6 +1206,7 @@ def test_a_conflicted_stale_row_is_listed_under_both_kinds(tenant: _Tenant) -> N
         (CHANGED, 0),
         (UPSTREAM, 0),
         (SECTION, 0),
+        (STALE_TERM, 0),
         (REPORT, 0),
         (STALE, 1),
         (REVIEW, 0),
@@ -1284,6 +1287,7 @@ def test_the_call_writes_nothing(tenant: _Tenant) -> None:
         CHANGED: 0,
         UPSTREAM: 0,
         SECTION: 0,
+        STALE_TERM: 0,
         ANSWER: 0,
         DISCUSSION_DECISION: 0,
         LINK_SUGGESTION: 0,
@@ -1319,7 +1323,14 @@ def test_kinds_empty_answers_totals_and_no_item(tenant: _Tenant) -> None:
     proposals = [tenant.row(f"proposal/{i}", "proposed") for i in range(2)]
     whole = {"conflict": 3, "proposal": 2, STALE: 0, REVIEW: 0, DISPUTE: 0, DRAFT: 0, REPORT: 0}
     whole |= {CHANGED: 0, UPSTREAM: 0, SECTION: 0, ANSWER: 0, CORRECTION: 0, CONTRADICTED: 0}
-    whole |= {SUITE: 0, CHANNELS: 0, DOC_DRAFT: 0, QUESTION: 0, DISCUSSION_DECISION: 0}
+    whole |= {
+        STALE_TERM: 0,
+        SUITE: 0,
+        CHANNELS: 0,
+        DOC_DRAFT: 0,
+        QUESTION: 0,
+        DISCUSSION_DECISION: 0,
+    }
     whole |= {DUPLICATE: 0}
     whole |= {LEARNING: 0, LINK_SUGGESTION: 0}
     # An empty list counts every kind and lists none.
@@ -1421,6 +1432,7 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
         CHANGED: SCAN_CAP,
         UPSTREAM: 0,
         SECTION: 0,
+        STALE_TERM: 0,
         ANSWER: CANDIDATE_COUNT_CAP,
         DISCUSSION_DECISION: 0,
         LINK_SUGGESTION: 0,
@@ -1541,8 +1553,8 @@ def test_a_late_review_is_listed_and_leaves_when_reviewed(
         "viewer",
     )
     assert out["items"] == []
-    # A viewer reads every kind but the five an admin lists and the three a writer lists.
     assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
+        (STALE_TERM, "role"),
         (REPORT, "role"),
         (DUPLICATE, "role"),
         (ANSWER, "role"),
@@ -1876,11 +1888,9 @@ def test_an_open_skill_draft_is_listed_to_a_writer_and_leaves_when_decided(
         "admin",
         "writer",
     )
-    # A writer reads every kind but the reports, the duplicates, the curator's drafted
-    # answers, the suites whose draft cases wait and the channels waiting for their
-    # notice, which an admin lists.
     assert out["items"] == []
     assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
+        (STALE_TERM, "role"),
         (REPORT, "role"),
         (DUPLICATE, "role"),
         (ANSWER, "role"),
@@ -1949,6 +1959,7 @@ def test_a_viewer_gets_the_skill_draft_kind_in_not_listed(tenant: _Tenant) -> No
         out = tenant.call("namespace.worklist", asked, viewer)
         assert DRAFT not in _kinds(out)
         assert out["not_listed"] == [
+            {"kind": STALE_TERM, "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": REPORT, "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": DUPLICATE, "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": ANSWER, "cause": "role", "listing_role": "admin", "code": ""},
@@ -2044,8 +2055,9 @@ def test_a_draft_saved_during_the_read_never_fails_it(
     drafted = {(name, revision) for _, name, revision in saved}
     for r in answers:
         out = r.json()
-        # No read failed: the kinds not listed are the five above a writer's role.
+        # A failed read would leave a kind out for a reason other than role.
         assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
+            (STALE_TERM, "role"),
             (REPORT, "role"),
             (DUPLICATE, "role"),
             (ANSWER, "role"),
