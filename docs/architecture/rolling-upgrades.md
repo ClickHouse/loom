@@ -13923,6 +13923,26 @@ in ClickHouse as before.
      mixed-version gate checks the named set and the document filters across both
      builds (`named_namespaces_across`).
 
+623. **A session whose stored identity provider token does not open ends at its
+     refresh, and with single sign-on off so does one that carries a verified email**
+     (`oauth._refresh_session`, `oauth.issue_first_tokens`; no migration, no stored
+     form): on N a refresh of a session whose stored identity provider refresh token
+     opens with neither `LOOM_JWT_SECRET` nor `LOOM_JWT_SECRET_PREVIOUS` is refused and
+     its refresh token retired, so no build serves that token again, and a code or a
+     device grant whose token does not open is refused at its exchange and stays spent.
+     With single sign-on off, N refuses the refresh of a grant that came through no org
+     connection and carries a verified email as it refuses one that holds a token, and
+     retires its refresh token the same way. On N a sign-in in flight whose record holds
+     a token that does not open starts again at the account link, the org-host hand-off
+     and the org chooser, its connect approval mints no code, and its device approval is
+     saved as a denial, which every build answers `access_denied`. A call is answered by
+     the build of the replica it reaches, so each holds for every call once every replica
+     runs N. A refresh grant, a code, a device grant and a sign-in record are the same on
+     both builds, and the mark of a token that does not open is computed at each read
+     and stored nowhere, so a rollback needs no step. `tests/unit/test_device_login.py`,
+     `tests/unit/test_platform_signin.py` and `tests/unit/test_secrets_at_rest.py` check
+     N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
