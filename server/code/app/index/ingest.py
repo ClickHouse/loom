@@ -1007,12 +1007,13 @@ async def _retire_rows(repo: CodeRepo, table: str, rows: list[dict[str, Any]]) -
 
 async def replace_file(repo: CodeRepo, org: str, ns: str, **read: Any) -> FileIngestStats:
     """`ingest_file` for a settler, which vouches that no earlier row of the path is live:
-    also retires the rows of a file no parser takes, those of one whose chunking failed but
+    also retires the rows of a file no parser takes (a generated one too, which is read for
+    its declarations alone), those of one whose chunking failed but
     for its file row, the facets of a file that is not read for any now, and the guards and
     declined calls that could not be derived again."""
     stats = await ingest_file(repo, org, ns, **read)
     path, model, commit = stats.path, read["embedding_model"], read["commit_sha"]
-    unparsed = stats.skipped and not stats.excluded
+    unparsed = stats.skipped and (stats.declared_only or not stats.excluded)
     if unparsed or stats.error.startswith("chunk: "):
         await retire_file(
             repo,

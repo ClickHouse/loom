@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import dataclasses
+import functools
 import json
 import subprocess
 from pathlib import Path
@@ -24,6 +25,7 @@ from server.code.app.index import (
     pass_commit,
     pass_stream,
 )
+from server.code.app.index.denylist import denylist_for
 from server.code.app.index.ingest import ingest_file, read_capped, tombstone_file
 from server.code.app.index.pass_budget import CodeIngestResult
 from server.code.app.index.round_reads import RoundReads
@@ -142,13 +144,14 @@ def _commit(work: Path, files: dict[str, str | None]) -> str:
     return git(work, "rev-parse", "HEAD").strip()
 
 
-def _entry(work: Path) -> Any:
+def _entry(work: Path, **overrides: Any) -> Any:
     return repo_config(
         org=ORG,
         namespace=NS,
         git_dir=str(work / ".git"),
         path_prefixes=("",),
         scip_producer="",
+        **overrides,
     )
 
 
@@ -551,7 +554,7 @@ def _backfill_run(store: _Store, work: Path, head: str, **kw: Any) -> Any:
         head=head,
         model_name=kit.MODEL,
         embedder=_Embedder(),
-        denylist=None,
+        denylist=denylist_for(_entry(work)),
         sem=asyncio.Semaphore(1),
         **kw,
     )
@@ -729,6 +732,11 @@ async def test_a_failed_retire_of_an_oversize_file_keeps_its_file_row(
 # What `a` holds and `b` holds of a path the head reads less of than the commit wrote
 _READS_LESS = {
     "no-parser": ({"tool": "not a script\n"}, {"tool": "#!/usr/bin/env python3\n" + B["x.py"]}),
+    # read for its declarations alone (`exclude_generated`), and no parser takes it
+    "generated-no-parser": (
+        {"tool": "# @generated\nnot a script\n"},
+        {"tool": "#!/usr/bin/env python3\n" + B["x.py"]},
+    ),
     "chunker-raises": ({"x.py": A["x.py"]}, {"x.py": B["x.py"]}),
     "guards-raise": ({"x.py": A["x.py"]}, {"x.py": B["x.py"]}),
     "declined-calls-raise": ({"x.py": A["x.py"]}, {"x.py": B["x.py"]}),
@@ -783,6 +791,9 @@ async def test_a_file_the_head_reads_less_of_keeps_no_row_of_the_commit(
         _chunker_that_raises(monkeypatch, b"v1/sum")
     elif case.endswith("-raise"):
         _disclosure_that_raises(monkeypatch, case)
+    elif case == "generated-no-parser":
+        entry = functools.partial(_entry, exclude_generated=True)
+        monkeypatch.setitem(globals(), "_entry", entry)
     before, after = _READS_LESS[case]
     work = tmp_path / "work"
     a = _commit(work, {**_LIBS, **before})
