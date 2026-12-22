@@ -20,8 +20,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Literal
 
-from server.core.principals import SERVICE_ACCOUNT
-
 if TYPE_CHECKING:
     from server.live.domain.model import CredentialMode
 
@@ -43,7 +41,7 @@ class LegIdentity:
     reason: LegSkip = ""
     # The person's login handle; '' on a `service` or `none` leg.
     person: str = ""
-    # The bot reading for the person, without its `sa:` prefix; '' in a person's own
+    # The bot reading for the person, by name (`agents.bot_of`); '' in a person's own
     # session and on a `connected` leg.
     bot: str = ""
     # Whom the answer reaches (`Audience.wire`); '' for the caller alone.
@@ -62,7 +60,7 @@ class ReachView:
     # own, delegated, strict or attribution; '' with no reach bound.
     mode: str = ""
     person: str = ""
-    # The bot's subject; '' for a person's own session.
+    # The bot behind the call, by name (`Reach.bot`); '' for a person's own session.
     bot: str = ""
     # The consent a delegated bot reads under.
     delegation_id: str = ""
@@ -100,7 +98,7 @@ def identity_for(mode: CredentialMode, reach: ReachView, *, owner: str) -> LegId
         return LegIdentity(
             run=True,
             person=reach.person,
-            bot=reach.bot.removeprefix(SERVICE_ACCOUNT),
+            bot=reach.bot,
             audience=reach.audience,
         )
     return LegIdentity(run=False, reason="identity")

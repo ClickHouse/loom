@@ -310,7 +310,7 @@ async def test_a_headless_caller_skips_a_connected_leg_by_identity(
     counted: list[dict[str, Any]] = []
     monkeypatch.setattr(broker.metrics, "record_live_leg", lambda **kw: counted.append(kw))
     connected = leg(registration(credential_mode="connected", owner="alice"), engine)
-    bot = reach(subject="sa:bot", person="", bot="sa:bot")
+    bot = reach(subject="sa:bot", person="", caller_bot="bot")
     [result] = await broker.run([connected], time.monotonic() + 2, bot)
     assert (result.state, result.reason) == ("skipped", "identity")
     assert engine.calls["live:docs"] == 0

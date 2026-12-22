@@ -922,7 +922,7 @@ async def test_a_leg_the_broker_skips_with_owner_reads_not_permitted(
     acting-for token is refused by `own_subject` before the broker runs."""
     with _signed_in("alice@example.com"), request_work.bind(request_work.begin()):
         got = await _verify(
-            _mirrored_item(), reader="alice@example.com", mode="strict", bot="sa:helper"
+            _mirrored_item(), reader="alice@example.com", mode="strict", caller_bot="helper"
         )
     assert got == FreshUnavailable(reason="not_permitted")
     assert upstream.calls == 0

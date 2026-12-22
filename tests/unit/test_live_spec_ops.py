@@ -554,7 +554,7 @@ async def test_an_obo_approval_hands_the_golden_check_no_key(
             engines.ENGINES["clickhouse"], modes=frozenset({"service", "obo"}), check_spec=check
         ),
     )
-    sealed = seal(remote_clickhouse.CREDENTIAL_PURPOSE, hop_grant.new_key()[0])
+    sealed = seal(sources.CREDENTIAL_PURPOSE, hop_grant.new_key()[0])
     store.seed(check_items=_PASSED, credential_mode="obo", credential_enc=sealed)
     await handlers.handle_set_spec(_set())
     e = await _refusal(handlers.handle_approve(_approve()))

@@ -438,18 +438,18 @@ each one beyond ASCII as an escape, so a long login handle beyond ASCII can pass
 leg then reads `unavailable`, sends nothing and leaves the source's breaker alone, since
 the cause is the person's claims, not the upstream. Its claims:
 
-| Claim        | Value                                                                     |
-| ------------ | ------------------------------------------------------------------------- |
-| `iss`        | `urn:loom:<jwt_issuer>`                                                   |
-| `aud`        | `urn:loom:live:<source_id>`                                               |
-| `iat`, `exp` | a lifetime of 1 to 30 s that ends with the leg's deadline                 |
-| `jti`        | 32 hex characters, new for every request                                  |
-| `org`        | the registration's org                                                    |
-| `person`     | the person's login handle                                                 |
-| `bot`        | the bot reading for the person, without `sa:`; empty in their own session |
-| `audience`   | whom the answer reaches; empty for the person alone                       |
-| `operation`  | `<source>@<spec digest>/<operation>`                                      |
-| `request_id` | the Loom request's id                                                     |
+| Claim        | Value                                                               |
+| ------------ | ------------------------------------------------------------------- |
+| `iss`        | `urn:loom:<jwt_issuer>`                                             |
+| `aud`        | `urn:loom:live:<source_id>`                                         |
+| `iat`, `exp` | a lifetime of 1 to 30 s that ends with the leg's deadline           |
+| `jti`        | 32 hex characters, new for every request                            |
+| `org`        | the registration's org                                              |
+| `person`     | the person's login handle                                           |
+| `bot`        | the bot reading for the person, by name; empty in their own session |
+| `audience`   | whom the answer reaches; empty for the person alone                 |
+| `operation`  | `<source>@<spec digest>/<operation>`                                |
+| `request_id` | the Loom request's id                                               |
 
 An add of an `obo` registration makes its key pair: the private key is sealed as the
 registration's credential, and a re-add to the same upstream (`checklist.upstream`: host,
@@ -475,9 +475,9 @@ at most 2 s ahead of its clock and an `exp` not yet past, and carries a `jti` it
 accepted before, each `jti` held until its grant's `exp` has passed. A key that cannot be
 opened makes the leg `unavailable: credential`, whose `rewrite` asks a namespace admin to
 add the registration again, and a registration row the store does not answer for makes it
-`unavailable` with no reason; neither sends anything. The ClickHouse engine takes
-`service` only; an engine adapter that lists `obo` among its modes gets the grant with no
-code of its own.
+`unavailable` with no reason; neither sends anything. The ClickHouse and Postgres engines
+take `service` only; an engine adapter that lists `obo` among its modes gets the grant
+with no code of its own.
 
 ## Private work
 

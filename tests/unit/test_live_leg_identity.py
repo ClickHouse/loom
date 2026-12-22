@@ -24,7 +24,7 @@ from server.live.app.reach import LiveReach
 from server.live.domain import hop_grant
 from server.live.domain.leg_identity import LegIdentity, ReachView, identity_for
 from server.live.domain.model import LegContext, LegFailure, Registration, SourceRow
-from server.live.store.remote_clickhouse import CREDENTIAL_PURPOSE
+from server.live.store.sources import CREDENTIAL_PURPOSE
 from server.settings import settings
 from tests.fixtures.live.audit import audit_rows
 from tests.fixtures.live.clickhouse import source_row
@@ -35,7 +35,7 @@ from tests.unit.principals import principal
 ORG = "acme"
 OWNER = "alice"
 EMAIL = "alice@example.com"
-BOT = "sa:helper"
+BOT = "helper"
 CONSENT = "c-1"
 
 
@@ -185,14 +185,14 @@ async def test_a_service_or_unauthenticated_leg_runs_for_every_caller(
 def test_the_reach_carries_the_bound_requests_identity() -> None:
     bound = _bound(mode="delegated", person=OWNER, bot=BOT, delegation_id=CONSENT)
     live = _live(bound)
-    assert (live.mode, live.person, live.bot, live.delegation_id) == (
+    assert (live.mode, live.person, live.caller_bot, live.delegation_id) == (
         "delegated",
         OWNER,
         BOT,
         CONSENT,
     )
     alone = _live(None)
-    assert (alone.mode, alone.person, alone.bot, alone.delegation_id) == ("", "", "", "")
+    assert (alone.mode, alone.person, alone.caller_bot, alone.delegation_id) == ("", "", "", "")
 
 
 def test_an_owner_with_no_handle_never_matches_a_request_with_no_person() -> None:
