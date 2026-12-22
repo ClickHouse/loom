@@ -10,6 +10,7 @@ import re
 from typing import Final
 
 from server.assistant.domain import context
+from server.knowledge.domain.search_order import recent_words
 
 # Words that ask for a count, a trend or a chart: the plan also reads the analysis
 # catalogue a statement is written from.
@@ -53,11 +54,12 @@ def plan(question: str) -> context.Plan:
     newest message as sent: one search of memory and documents with its words and the
     item the dashboard's line names; the analysis catalogue as well for a count, a trend
     or a chart; Loom's documentation as well for a question that names Loom. A greeting
-    plans nothing."""
+    plans nothing, nor does a question with no word to search for
+    (`search_order.recent_words`), which `search.query` refuses."""
     words, item = context.asked(question)
-    if context.is_greeting(words):
-        return []
     query = "\n".join(part for part in (item, words) if part)[: context.QUERY_CHARS]
+    if context.is_greeting(words) or not recent_words(query):
+        return []
     planned: context.Plan = [("search.query", {"query": query, "top_k": 5, "bodies": "excerpt"})]
     if _AGGREGATE.search(words):
         planned.append(("insights.catalog", {}))

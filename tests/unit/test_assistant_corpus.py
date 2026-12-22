@@ -160,6 +160,9 @@ def _tool_names(ops: frozenset[str]) -> set[str]:
         ("how many tickets per month?", ["search.query", "insights.catalog"]),
         ("hi", []),
         ("Thanks!", []),
+        # The search refuses a query with no word, which would end the answer.
+        ("?", []),
+        ("... !!", []),
     ],
 )
 def test_the_plan_follows_the_question(question: str, ops: list[str]) -> None:
@@ -181,6 +184,10 @@ def test_the_plan_searches_the_item_a_dashboard_line_names_and_not_its_page() ->
         )
     ]
     assert len(corpus.plan("x" * 2_000)[0][1]["query"]) == 500
+    # The item holds the words the search needs when the question holds none.
+    assert corpus.plan("Context: Documents page, kb://acme/guide.md\n\n?")[0][1]["query"] == (
+        "kb://acme/guide.md\n?"
+    )
 
 
 def test_the_corpus_roster_is_assistant_reads_with_the_read_surface_tools() -> None:
@@ -373,7 +380,7 @@ def test_offered_and_withheld_arguments_cover_the_read_surface(op: str) -> None:
     fields = set(OPERATIONS_BY_NAME[op].input_model.model_fields)
     # A listed option the op does not take yet is neither offered nor sent; once the op
     # takes it, this fails until it is offered or withheld.
-    unplaced = set(CONTEXT_FIXED_SETS[tool]) & fields - offered - withheld
+    unplaced = (set(CONTEXT_FIXED_SETS[tool]) & fields) - offered - withheld
     assert not unplaced, unplaced
     assert not offered & withheld
     assert offered <= fields, offered - fields
@@ -458,6 +465,29 @@ def test_an_identifier_search_reaches_the_tool_as_the_model_sent_it(
     assert len(searches) == 2
     assert {k: searches[1][k] for k in identifier} == identifier
     assert "".join(done.text) == "Nothing stored describes it."
+
+
+def test_a_corpus_answer_to_a_question_with_no_word_completes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A question that is punctuation alone plans no search, which would be refused and
+    end the answer: the model answers from no read."""
+    sent: list[str] = []
+
+    def answer(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        sent.append(name)
+        return {}
+
+    done, _ = run_answer(
+        monkeypatch,
+        "?",
+        turns=["What would you like to know?"],
+        tools_answer=answer,
+        reads=lambda *_: {"sources": [SOURCE], "truncated": False},
+    )
+    assert done.state is not None and done.state.corpus and done.state.planned == []
+    assert sent == []
+    assert "".join(done.text) == "What would you like to know?"
 
 
 def test_the_corpus_tools_fit_their_prompt_budget(

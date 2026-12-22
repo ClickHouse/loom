@@ -3898,8 +3898,8 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   read's result is among their messages, and each namespace whose stored text a tool's
   result holds, noted inside the tool call where the text goes into its answer or to a
   model (`endpoint_posture.watch_quotes`): the tracker a code search's history records
-  were read from, the trackers a `search.query` tracker section read (every tracker the
-  caller may read, whatever namespace the search addresses), the code namespace and the
+  were read from, the trackers a `search.query` tracker section read (those the caller
+  may read, up to a cap, whatever namespace it addresses), the code namespace and the
   trackers a `memory.ask` record answer quotes, the namespaces of a code read's lessons,
   and what the call's own model calls carried. A result holding records of a kind the
   call noted no namespace for (a code search's or a search's tracker records, a later

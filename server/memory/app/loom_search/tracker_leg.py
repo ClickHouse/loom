@@ -215,8 +215,8 @@ def _noted(plan: TrackerSearchPlan, section: dict[str, Any] | None) -> dict[str,
     org the plan read, which a record does not name, and, for the records of a duplicate
     check of one tracker, which name none, in that tracker (`parked.note_records`). Each
     tracker the plan read is noted for a caller that hands the answer to a model
-    (`endpoint_posture.note_quoted`): the leg reads every tracker the caller may read,
-    whatever namespace the search addresses."""
+    (`endpoint_posture.note_quoted`): the leg reads trackers the caller may read, up to
+    the fan-out cap (`prepare_tracker_search`), whatever namespace the search addresses."""
     # Imported here: `parked` imports the plan module, which imports this one.
     from server.memory.app.loom_search import parked
 

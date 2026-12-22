@@ -21,7 +21,8 @@ log = logging.getLogger(__name__)
 
 # The optional card part an answer reads beside the base fields, with its items counted
 # and not listed: the least request whose reply lists repository document sets beside
-# the sources.
+# the sources. Corpus mode reads only each card's type, so the request asks for no
+# other part (`clocks`, `data_sets`) and no item list; a reader of those adds them here.
 _FIELDS: Final = ("items",)
 # Not a setting: a guard on a malformed reply, larger than any catalogue the op serves.
 _MAX_BYTES: Final = 2_000_000

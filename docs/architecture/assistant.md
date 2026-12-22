@@ -670,7 +670,8 @@ reply's `cut.next` names it, and the host replaces it. The host sends `loom_sear
 namespace; the connection forces `namespace_scope: "this"` and `explain: false`, so the
 search reads the connection's default namespace alone, which for an answer's token,
 `viewer` on one namespace, is the answer's. Its memory section records no recall usage
-and no served row. Its tracker section reads every tracker the token may read, so the
+and no served row. Its tracker section reads trackers beyond that namespace: those the
+token may read, up to `LOOM_TRACKER_DUPCHECK_FANOUT_NAMESPACES` and at most 8. The
 answer's later turns are judged by the trackers the search read, or as text of no single
 namespace when the call named none, as on a later page
 ([model endpoint posture](security.md#model-endpoint-posture)). Every call that takes

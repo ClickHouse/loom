@@ -1489,9 +1489,9 @@ async def test_a_result_holding_records_of_a_kind_no_call_noted_is_held(monkeypa
 
 
 async def test_a_searchs_tracker_section_notes_each_tracker_its_plan_read(monkeypatch) -> None:
-    """The tracker section of `search.query` reads every tracker the caller may read,
-    whatever namespace the search addresses: a section with records notes each tracker
-    the plan read for the caller watching, and a search that found none notes nothing."""
+    """The tracker section of `search.query` reads trackers whatever namespace the
+    search addresses: a section with records notes each tracker the plan read for the
+    caller watching, and a search that found none notes nothing."""
     from server.llm import endpoint_posture
     from server.memory.app.loom_search import tracker_leg
 

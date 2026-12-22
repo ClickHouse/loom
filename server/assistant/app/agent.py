@@ -342,10 +342,9 @@ def _records_held(receipt: Receipt) -> set[endpoint_posture.RecordKind | Literal
     """The kinds of record another namespace stores that a result holds beside the
     answer's own rows (`endpoint_posture.RecordKind`): `tracker` for a code search's
     history items with the tracker's, and for a search's tracker section, which reads
-    every tracker the caller may read whatever namespace the search addresses; for a
-    memory.ask answered from a record, the kind each of its keys names
-    (`ask_record_keys.record_kind`), and `unknown`, which no call notes, for a key of no
-    known form or an answer with no key."""
+    trackers whatever namespace the search addresses; for a memory.ask answered from a
+    record, the kind each of its keys names (`ask_record_keys.record_kind`), and
+    `unknown`, which no call notes, for a key of no known form or an answer with no key."""
     if receipt.op == "code.search":
         # the predicate the search handler notes the tracker by
         return {"tracker"} if holds_tracker_records(receipt.result.get("history")) else set()
