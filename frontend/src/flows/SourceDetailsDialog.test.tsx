@@ -585,7 +585,9 @@ describe("SourceDetailsDialog", () => {
     expect(await screen.findByText("Folder abc (with subfolders)")).toBeInTheDocument();
     expect(screen.getByText("Files matching name contains: Roadmap")).toBeInTheDocument();
     expect(screen.getByText("Shared drive 0AbC")).toBeInTheDocument();
-    expect(screen.getByText("docs, pdf")).toBeInTheDocument();
+    // The file types read as the add form names them.
+    expect(screen.getByText("*.gdoc, *.pdf")).toBeInTheDocument();
+    expect(screen.getByText("File types")).toBeInTheDocument();
   });
 
   it("shows a recording source's config, which answers no items", async () => {

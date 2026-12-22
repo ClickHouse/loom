@@ -222,18 +222,88 @@ describe("AddSourceDialog", () => {
     expect(vi.mocked(addKnowledgeSource).mock.calls.map(([id]) => id)).toEqual([NS]);
   });
 
-  it("unticking and ticking a file kind again leaves the checked form, so Add stays on", async () => {
+  it("file types retyped in another order leave the checked form, so Add stays on", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
     renderAdd();
     await fill();
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await screen.findByText(/lists 12 documents/);
     const add = screen.getByRole("button", { name: "Add source" });
-    const docs = screen.getByRole("checkbox", { name: "Documents" });
-    fireEvent.click(docs);
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
+    fireEvent.change(field, { target: { value: "*.gdoc, *.gslides, *.pdf" } });
     expect(add).toBeDisabled();
-    fireEvent.click(docs);
+    fireEvent.change(field, { target: { value: "PPTX .pdf *.GSLIDES *.gdoc" } });
     expect(add).toBeEnabled();
+  });
+
+  it("names a file type Loom can't read under the field, and keeps Check off until it is gone", async () => {
+    renderAdd();
+    await fill();
+    const check = screen.getByRole("button", { name: "Check" });
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    expect(check).toBeEnabled();
+    expect(field).not.toHaveAttribute("aria-invalid");
+
+    fireEvent.change(field, { target: { value: "*.pdf, *.zip" } });
+    const supported = "Use *.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv or *.html.";
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveAccessibleDescription(
+      `Separate them with commas or spaces. Google Docs, Slides and Sheets files are *.gdoc, *.gslides and *.gsheet. Loom can't read .zip files from Drive. ${supported}`,
+    );
+    expect(check).toBeDisabled();
+    // The list under the form names the refusal once, without the types the field lists.
+    expect(within(screen.getByRole("list", { name: "Before checking" })).getByRole("listitem")).toHaveTextContent(
+      /^Loom can't read \.zip files from Drive\.$/,
+    );
+
+    fireEvent.change(field, { target: { value: "**/*.pdf" } });
+    expect(field).toHaveAccessibleDescription(
+      expect.stringContaining(
+        `Loom can't read **/*.pdf from Drive: name each file type, without a path or a wildcard. ${supported}`,
+      ),
+    );
+    expect(check).toBeDisabled();
+
+    fireEvent.change(field, { target: { value: "" } });
+    expect(field).toHaveAccessibleDescription(expect.stringMatching(/Name at least one file type\.$/));
+    expect(check).toBeDisabled();
+
+    fireEvent.change(field, { target: { value: "*.markdown .HTM" } });
+    expect(field).not.toHaveAttribute("aria-invalid");
+    expect(check).toBeEnabled();
+    expect(unlabeledControls(document.body)).toEqual([]);
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  it("a type's chip adds its pattern, and Defaults puts the default types back", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    renderAdd();
+    await fill();
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    const chips = within(screen.getByRole("group", { name: "Add a file type" }));
+    // The types the field names already are off.
+    expect(chips.getByRole("button", { name: "Add *.gdoc" })).toBeDisabled();
+    expect(chips.getByRole("button", { name: "Add *.gsheet" })).toBeEnabled();
+
+    fireEvent.change(field, { target: { value: "*.pdf" } });
+    fireEvent.click(chips.getByRole("button", { name: "Add *.gsheet" }));
+    expect(field).toHaveValue("*.pdf, *.gsheet");
+    expect(chips.getByRole("button", { name: "Add *.gsheet" })).toBeDisabled();
+    fireEvent.click(chips.getByRole("button", { name: "Add *.md" }));
+    expect(field).toHaveValue("*.pdf, *.gsheet, *.md");
+
+    // The check sends the keys the patterns name, in the server's order.
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    const sent = vi.mocked(addKnowledgeSource).mock.calls[0]?.[1] as SourceForm;
+    expect(sourceAddBody("o", "code-x", sent, true)).toMatchObject({
+      config: { folder_ids: [FOLDER], include: ["pdf", "sheets", "md"] },
+    });
+
+    fireEvent.change(field, { target: { value: "" } });
+    fireEvent.click(chips.getByRole("button", { name: "Defaults" }));
+    expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
   });
 
   it("shows a refused check, keeps Add off, and the key appears nowhere", async () => {
@@ -898,7 +968,7 @@ describe("AddSourceDialog's kinds", () => {
     fireEvent.click(screen.getByRole("radio", { name: "Google Drive" }));
     expect(screen.getByText(/including Meet notes and transcripts saved as documents/)).toBeInTheDocument();
     expect(screen.getByLabelText(/^Service account key/)).toHaveValue("");
-    expect(screen.getByRole("checkbox", { name: "Documents" })).toBeChecked();
+    expect(screen.getByRole("textbox", { name: "File types to pull" })).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
     await fill();
     await checkAndAdd(/The key reads the folders: design-docs lists 12 documents/);
     expect(sentBody(0)).toMatchObject({

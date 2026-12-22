@@ -518,6 +518,29 @@ error as it came back. A shared credential is typed into a password field, sent 
 request and never shown again; changing the kind or the account clears it, so it only
 goes to the store it was typed for.
 
+A `gdrive` source's **File types to pull** field holds the `include` it sends as file
+patterns separated by commas or spaces, `*.gdoc, *.gslides, *.pdf, *.pptx` by default.
+A pattern may be written `*.pdf`, `.pdf` or `pdf`, in any case. Google's own files have no
+extension, so they take the extensions the Drive desktop client shows for them:
+
+| Pattern                                                 | `include`                    |
+| ------------------------------------------------------- | ---------------------------- |
+| `*.gdoc`                                                | `docs` (Google Docs)         |
+| `*.gslides`                                             | `slides` (Google Slides)     |
+| `*.gsheet`                                              | `sheets` (Google Sheets)     |
+| `*.pdf`, `*.pptx`, `*.docx`, `*.xlsx`, `*.txt`, `*.csv` | the extension, such as `pdf` |
+| `*.md`, `*.markdown`                                    | `md`                         |
+| `*.html`, `*.htm`                                       | `html`                       |
+
+The list is closed: the server lists Drive by MIME type, and each type has an extractor.
+The field names any other extension it holds ("Loom can't read .zip files from Drive"),
+refuses a wildcard or a path (`*`, `**/*.pdf`) and an empty field, and lists the
+patterns it takes; Check stays off until it names only these. Under the field, a chip
+per type adds its pattern, and **Defaults** puts the four default patterns back. The
+form sends the same `include` keys in the server's order, whatever order the patterns
+were typed in, and a source's details list its `include` back as these patterns under
+**File types**.
+
 A worker source's row menu holds up to six items, by the source's kind and the caller.
 The server authorizes each call, and a refusal is shown as it came back:
 
