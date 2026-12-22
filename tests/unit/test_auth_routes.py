@@ -231,9 +231,7 @@ def test_whoami_reports_the_fleets_bot_flags_and_a_bot_tokens_own(
     assert set(body) == _WHOAMI_KEYS | {"flags"}
 
 
-@pytest.mark.parametrize(
-    "claim", [{"require_audience": True}, {"read_only": True, "reads_as": ["support"]}]
-)
+@pytest.mark.parametrize("claim", [{"later": True}, {"read_only": True, "reads_as": ["support"]}])
 def test_whoami_refuses_a_bot_token_whose_flags_this_server_does_not_enforce(
     monkeypatch: pytest.MonkeyPatch, claim: dict[str, object]
 ) -> None:

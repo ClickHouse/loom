@@ -1477,7 +1477,7 @@ claim. The row-only attributes (`delegation`, `public_client`, `client_id_url`,
 know a key or value of the `bot_flags` claim refuses the token, so the claim names only what
 every serving build reads.
 A build serves a flag only where it enforces it, so a replica never serves a bot wider
-than its flags. This build enforces three flags:
+than its flags. This build enforces all four flags:
 
 - `read_only`: every role the bot's token names is read at viewer, its agent's own
   namespace's too, whichever build minted the token (`jwt.verify_token`), so every call
@@ -1503,14 +1503,29 @@ than its flags. This build enforces three flags:
   one outside them answers as a missing one; an org-readable one inside them is read with
   no grant, as anyone in the org reads it; mirrors read as nobody, since the call acts
   for another subject. A strict caller's own delegated token cannot act for anyone.
+- `require_audience`: every call that answers content, a write such as `memory.set`
+  included, names who will read the answer, by the `audience` argument, the
+  `X-Loom-Audience` header or a token bound to an audience, and is served only what both
+  the bot and that audience may read. One that names none is refused 400
+  `VALIDATION_FAILED`, reason `audience_required`, before anything is read, over HTTP and
+  MCP alike, `GET /v1/knowledge.download` included. The watch stream serves task content
+  and takes no audience, so it refuses the bot's token 403 `audience_unsupported`. The
+  assistant cannot keep its answer to an audience yet: `assistant.ask` answers the bot 400
+  `audience_required` without one and 403 `assistant_audience_unsupported` with one, and
+  the chat route answers 403 `assistant_audience_unsupported`. Routes that answer no
+  content, such as uploads and `/v1/me/*`, serve it, and MCP's startup instructions,
+  prompts and resources serve it without its profile, which is read for the bot alone.
+  `audience_required` and `audience_unsupported` count in `loom.auth.refusals`. A
+  platform-admin bot takes no such flag, since the admin routes take no audience.
 
-It refuses `require_audience`, and a claim key or value it cannot read, when the token is
-authenticated: 503 `AUTH_UNAVAILABLE`, reason `bot_flags_pending`, `Retry-After: 30`, on
-every surface, which a replica that enforces the flag serves. A narrowing flag is set only
-once every replica in `loom.instances` runs the bot flag gate migration (`ops.capabilities`
-and `/v1/whoami` report `bot_flags: enforced`): before, `bots.create` and
+It refuses a claim key or value it cannot read when the token is authenticated: 503
+`AUTH_UNAVAILABLE`, reason `bot_flags_pending`, `Retry-After: 30`, on every surface, which a
+replica that enforces the flag serves. A narrowing flag is set only once every replica in
+`loom.instances` runs the bot flag gate migration (`ops.capabilities` and `/v1/whoami`
+report `bot_flags: enforced`), and `require_audience` only once every replica runs its own
+later gate migration (`bot_flags.REQUIRE_AUDIENCE_MIGRATION`): before, `bots.create` and
 `loom bot create` refuse it, since an earlier replica would serve the bot's token wider
-than its flags. A replace is the one way to change a bot's flags; it ends the bot's
+than its flags or refuse it. A replace is the one way to change a bot's flags; it ends the bot's
 earlier tokens, delegation tokens included, and is refused when it would drop a flag or
 row attribute the bot carries unless it names it again or clears the flags
 (`clear_flags`).

@@ -108,6 +108,20 @@ class ClientTest < LoomTest
     assert_equal "deleted", client.knowledge.delete(source_uri: "https://example.com/a", expected_revision: 6)["outcome"]
   end
 
+  def test_an_audience_an_older_server_ignored_raises_not_applied_and_its_echo_returns
+    # A build before audiences names the field in ignored_args and echoes none.
+    respond_json(200, { results: [], ignored_args: %w[audience] })
+
+    error = assert_raises(Loom::NotAppliedError) do
+      client.call("search.query", { query: "renewal", audience: "group:g" })
+    end
+
+    assert_equal [%w[audience], false, "NOT_APPLIED"], [error.fields, error.stored, error.code]
+
+    respond_json(200, { results: [], audience: "group:g" })
+    assert_equal "group:g", client.call("search.query", { query: "renewal", audience: "group:g" })["audience"]
+  end
+
   def test_not_applied_is_logged_with_its_fields
     io = StringIO.new
     respond_json(200, { rows: [], ignored_args: %w[person_email] })

@@ -45,7 +45,12 @@ import httpx
 
 from loom._address import not_sendable, path_shown, sendable, server_shown
 from loom._logging import is_header_name, logger, redact_headers, redact_secret
-from loom._not_applied import check_applied
+from loom._not_applied import (
+    AUDIENCE_HEADER,
+    DOWNLOAD_ROUTE,
+    check_applied,
+    check_download_audience,
+)
 from loom._protected_stream import protect_event_stream
 from loom._version import __version__
 from loom.credentials import (
@@ -403,12 +408,17 @@ def is_header_value(value: object) -> bool:
     return isinstance(value, str) and _header_text(value) and value == value.strip()
 
 
-def _not_sent(where: str, fault: str) -> LoomError:
-    """The refusal of a request to `where` before anything is sent: `input`, not
+def _input_error(message: str) -> LoomError:
+    """A refusal of what the caller passed, before anything is sent: `input`, not
     retryable."""
-    err = LoomError(f"{where}: not sent: {fault}")
+    err = LoomError(message)
     _set_sdk_class(err, "input", False)
     return err
+
+
+def _not_sent(where: str, fault: str) -> LoomError:
+    """The refusal of a request to `where` before anything is sent (`_input_error`)."""
+    return _input_error(f"{where}: not sent: {fault}")
 
 
 def check_header_value(where: str, value: object, argument: str) -> None:
@@ -503,9 +513,7 @@ def checked_base_url(base_url: str) -> str:
     `sendable` does not take."""
     address = base_url.rstrip("/")
     if not sendable(address):
-        bad = LoomError(not_sendable("Transport: base_url", address))
-        _set_sdk_class(bad, "input", False)
-        raise bad
+        raise _input_error(not_sendable("Transport: base_url", address))
     return address
 
 
@@ -643,6 +651,13 @@ class Transport:
     request: the promise that text of a private source reaches nothing this client
     sends later on its own. It needs the `session_protection` capsule that keeps the
     promise; a capsule without the option sends no declaration.
+
+    `audience` names who will read every answer (`group:<id>`, `everyone`, `public` or
+    `user:<person>`), sent as `X-Loom-Audience` with every op call, the download and the
+    assistant's chat: a content read serves only what both the caller and the audience may
+    read and echoes it, which the not-applied check requires, and any other op ignores it.
+    The other routes outside the op registry answer no content and refuse the header, so
+    `request` sends it to none of them. '' sends none.
     """
 
     # Cap a single pre-flight sleep so a long Reset can't stall a caller forever.
@@ -664,17 +679,16 @@ class Transport:
         session_protection: SessionProtection | None = None,
         declare_session_protection: bool = False,
         key_source: str = "api_key",
+        audience: str = "",
     ) -> None:
         # Refused when built, not on the first call. `key_source` names where `api_key`
         # came from (`Credential.source`) in a refusal of it.
         self._base_url = checked_base_url(base_url)
         if declare_session_protection and session_protection is None:
             # The declaration promises what only a capsule enforces.
-            bad = LoomError(
+            raise _input_error(
                 "Transport: declare_session_protection needs a session_protection capsule"
             )
-            _set_sdk_class(bad, "input", False)
-            raise bad
         #: The consumer this process speaks for. Stamped into every body that
         #: names none (the ledger's `consumer` column); '' sends nothing and
         #: leaves every payload unchanged.
@@ -687,12 +701,17 @@ class Transport:
         if api_key and not _header_text(api_key):
             # Refused when built, so no request is built on it; the refusal holds no
             # part of the key.
-            bad = LoomError(
+            raise _input_error(
                 f"Transport: {key_source} must be printable ASCII: it holds a line break or "
                 "another character outside printable ASCII"
             )
-            _set_sdk_class(bad, "input", False)
-            raise bad
+        #: Who every answer will reach, sent as `X-Loom-Audience`; '' sends none.
+        self.audience: str = audience.strip()
+        if not _header_text(self.audience):
+            raise _input_error(
+                "Transport: audience (or LOOM_AUDIENCE) must be printable ASCII: it holds a "
+                "line break or another character outside printable ASCII"
+            )
         # `auth` (a `loom login` profile) sends and refreshes its own token.
         self._auth = auth
         self.session_protection = session_protection
@@ -719,6 +738,10 @@ class Transport:
             # A client default, so operation posts, raw requests, uploads and streams all
             # carry the declaration.
             defaults[SESSION_PROTECTION_HEADER] = "v1"
+        if self.audience:
+            # A client default too, so op calls, the download and the assistant's chat
+            # carry it; `request` takes it off every other route.
+            defaults[AUDIENCE_HEADER] = self.audience
         self._client = httpx.AsyncClient(
             base_url=self._base_url,
             timeout=self._timeout_s,
@@ -937,8 +960,11 @@ class Transport:
         added. It is not retried, but for a 429, which the server answers before
         doing anything, it is resent after the server's hint as an op is (see
         `Transport`). Raises the typed error for a 4xx/5xx and for a redirect, which
-        is not followed; returns the response for the caller to read. `path` is a path
-        on this server: the credential goes nowhere else."""
+        is not followed, and `NotAppliedError` for a download sent with an audience
+        whose answer does not echo it (`check_download_audience`); returns the response
+        for the caller to read. `path` is a path on this server: the credential goes
+        nowhere else. The audience goes to the download alone: every other such route
+        answers no content and refuses it."""
         require_automatic_allowed(self.session_protection)
         roots = response_roots(self.session_protection)
         automatic = automatic_roots(self.session_protection)
@@ -947,16 +973,27 @@ class Transport:
         headers = {**self._ident_headers, "X-Request-Id": request_id}
         if content is not None:
             headers["Content-Type"] = "application/octet-stream"
+        no_audience = path.partition("?")[0] != DOWNLOAD_ROUTE
         waited_s = 0.0
         while True:
+            request = self._client.build_request(
+                method, path, json=json, params=params, content=content, headers=headers
+            )
+            if no_audience:
+                request.headers.pop(AUDIENCE_HEADER, None)
             try:
                 with automatic_for(automatic), observation_scope(roots):
-                    resp = await self._client.request(
-                        method, path, json=json, params=params, content=content, headers=headers
-                    )
+                    resp = await self._client.send(request)
             except httpx.RequestError as e:
                 raise unreachable_error(self.base_url, e, request_id=request_id) from e
             if not _is_error(resp.status_code):
+                check_download_audience(
+                    path,
+                    resp.request.headers,
+                    resp.headers,
+                    request_id=resp.headers.get("X-Request-Id") or request_id,
+                    status=resp.status_code,
+                )
                 return resp
             error = self._error_for(path, resp, resp.headers.get("X-Request-Id") or request_id)
             wait = (
