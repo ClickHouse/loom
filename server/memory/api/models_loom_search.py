@@ -31,6 +31,7 @@ from pydantic import (
 from typing_extensions import TypedDict
 
 from server.core.content_tag import CONTENT
+from server.core.evidence import MatchedBy
 from server.core.read_envelope import (
     Applied,
     Coverage,
@@ -226,7 +227,8 @@ class SearchInput(ReplyChars, PerItemInput):
     include_turns: bool = False
     # The corpora to search, each named once; unset searches every one. A corpus left
     # out is not searched, its section answers `{"results": [], "skipped": "sections"}`
-    # and coverage does not list it; `catalog` left out, or on a later page, is absent.
+    # (the tracker's and the catalogue's are absent) and coverage does not list it. On a
+    # later page `catalog` holds only the card hits the first page's cut parked.
     sections: list[SectionName] | None = Field(default=None, min_length=1, max_length=8)
     # How much the coverage block lists: `summary` keeps it within 1,000 characters,
     # `full` lists every leg, source and namespace; default `summary`.
@@ -235,10 +237,10 @@ class SearchInput(ReplyChars, PerItemInput):
     # `include` (the default) keeps their rank, `down_rank` multiplies their score by the
     # namespace's factor, `exclude_archived` leaves them out and counts them in coverage.
     lifecycle: LifecycleOption = Field(default="include", json_schema_extra=MCP_HIDDEN)
-    # Refs not to serve again, such as those of an earlier answer: a document hit's or a
-    # conversation turn's `ref`, a memory key, or the `catalog://` address a catalogue
-    # hit's `next` reads. A knowledge hit one of whose `alternates` is excluded is left
-    # out too. At most `search_exclude_max`. Empty = none.
+    # Refs not to serve again, such as those of an earlier answer: a document hit's, a
+    # catalogue card hit's or a conversation turn's `ref`, a memory key, or the
+    # `catalog://` address a catalogue hit's `next` reads. A knowledge hit one of whose
+    # `alternates` is excluded is left out too. At most `search_exclude_max`. Empty = none.
     exclude: list[SeenRef] = Field(
         default_factory=list,
         max_length=EXCLUDE_WIRE_MAX,
@@ -486,6 +488,15 @@ class CatalogSearchHit(BaseModel):
     # `none`); null for an item the reader sees by name alone.
     mode: str | None = None
     state: SourceState
+    # The card's address, which `knowledge.get` reads in `namespace`: an item's is its
+    # source's card.
+    source_uri: str = ""
+    # The hit's stable ref: the same card gives the same ref on every search, and
+    # `exclude` takes it. It names no stored address.
+    ref: str = ""
+    # How the hit matched: `key` for a card the query names exactly, else `meaning`, and
+    # `words` when its line holds a word of the query.
+    matched_by: list[MatchedBy] = Field(default_factory=list)
     # A catalogue hit carries no record time: it says where to look.
     evidence: Literal["discovery"] = "discovery"
     next: NextCall | None = None
@@ -590,7 +601,9 @@ class SearchOutput(BaseModel):
     conversations: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # Catalogue cards the query names, then those whose line it means at the catalogue
     # similarity floor (`mcp_loom_search_catalog_min_similarity`) or above, each as its
-    # reader is shown it. Absent when the request's `sections` leave it out, on a later
-    # page, at another time (`known_as_of`, `as_of`), and when the deployment turns it
-    # off (`mcp_loom_search_catalog_enabled`) for a request that names no `sections`.
+    # reader is shown it. Absent when the request's `sections` leave it out, at another
+    # time (`known_as_of`, `as_of`), and when the deployment turns it off
+    # (`mcp_loom_search_catalog_enabled`) for a request that names no `sections`. On a
+    # later page it holds the card hits the first page's cut parked, each read again, and
+    # is absent when the cut parked none.
     catalog: CatalogSearchSection | None = None

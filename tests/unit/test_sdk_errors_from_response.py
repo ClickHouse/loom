@@ -13,6 +13,7 @@ from collections.abc import Callable
 import httpx
 import pytest
 from loom.errors import (
+    AnswerAlreadyStarted,
     AuthInsufficient,
     AuthInvalid,
     BackendTimeout,
@@ -34,7 +35,7 @@ from loom.errors import (
 )
 from loom.transport import Transport, unreachable_error
 
-from server.core.errors import LoomServerError, WrongCellError
+from server.core.errors import AnswerAlreadyStartedError, LoomServerError, WrongCellError
 
 
 def test_code_in_detail_wins_over_status() -> None:
@@ -234,6 +235,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "SECRET_REFUSED": SecretRefused,
     "ERASURE_RUNNING": PreconditionFailed,  # a 409 the server names retryable
     "WRONG_CELL": WrongCell,
+    "ANSWER_ALREADY_STARTED": AnswerAlreadyStarted,
     "ORG_SUSPENDED": AuthInsufficient,  # a 403 with no SDK class: mapped by status
     "ORG_NOT_FOUND": NotFound,  # a 404 with no SDK class: mapped by status
     # The org directory's refusals, with no SDK class of their own: mapped by status.
@@ -557,3 +559,18 @@ def test_a_wrong_cell_error_names_the_org_and_its_cell() -> None:
     assert (err.org, err.cell) == ("acme", "eu-2")
     unnamed = from_response({"detail": WrongCellError("acme").to_detail()}, 409)
     assert isinstance(unnamed, WrongCell) and (unnamed.org, unnamed.cell) == ("acme", "")
+
+
+@pytest.mark.parametrize("reason", ["running", "completed"])
+def test_an_answer_already_started_names_its_reason_and_run(reason: str) -> None:
+    """A caller uses the answer the run id names rather than asking again."""
+    run_id = "assistant-" + "a" * 32
+    detail = AnswerAlreadyStartedError(reason=reason, run_id=run_id).to_detail()  # type: ignore[arg-type]
+    err = from_response({"detail": detail}, 409, request_id="r-1")
+    assert isinstance(err, AnswerAlreadyStarted) and isinstance(err, PreconditionFailed)
+    assert (err.code, err.reason, err.run_id, err.request_id) == (
+        "ANSWER_ALREADY_STARTED",
+        reason,
+        run_id,
+        "r-1",
+    )

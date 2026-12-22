@@ -101,14 +101,17 @@ answers a `next_cursor` at the last memory it embedded or left out, so the next 
 on from there instead of failing the same page again; one that neither embedded nor left
 out a memory answers 504.
 
-Three writes are not held to the deadline (`write_deadline.lifted`):
+Four writes are not held to the deadline (`write_deadline.lifted`):
 
 - the registration of the purge `code.repo.remove` or `code.repo.remove_all` starts after
   retiring the repository or its branches, since a retry would find no repository to
   purge; it writes only the erasure's ledger rows and audit row, which an org's deletion
   keeps;
 - a marked call's own ledger row, which its answer waits for;
-- the process's carry acknowledgement, a row of the process rather than of the call.
+- the process's carry acknowledgement, a row of the process rather than of the call;
+- a completed answer's turn-key marker ([turn keys](assistant.md#turn-keys)), since an
+  answer's own deadline counts from its start and may end after the call's; it holds no
+  content, expires with its window, and an org's or user's erasure deletes it.
 
 A call's other ledger rows, read receipts and exposures go out through per-process batches
 outside the deadline.
@@ -116,7 +119,7 @@ outside the deadline.
 The deadline gives an erasure or an org deletion a bound to wait for. A process refuses a
 stopped org's calls once its view of the org catches up, within the stale bound ([the org
 registry](cells.md#the-org-registry)), so the last write of a call admitted before the stop,
-but for the three above, lands within that bound plus the deadline plus the insert bound.
+but for the four above, lands within that bound plus the deadline plus the insert bound.
 Such a wait relies on every process keeping to 600 s, so it is not a setting. A worker pass,
 the boot and a CLI command draw none: a pass is bounded by its own pass deadline. A task
 started with `background.detached_task` belongs to no request and carries none.

@@ -36,8 +36,9 @@ SourceKind = Annotated[str, Field(min_length=1, max_length=256)]
 # The most `sources` or `kinds` entries a request may name: the maximum of
 # `search_sources_max`, which bounds each call at run time.
 SOURCE_FILTER_WIRE_MAX = 1000  # not a setting: the wire bound of the setting
-# A ref a search does not serve again, as `exclude` names it: a document hit's or a
-# conversation turn's `ref`, or a memory key.
+# A ref a search does not serve again, as `exclude` names it: a document hit's, a
+# catalogue card hit's or a conversation turn's `ref`, a memory key, or the `catalog://`
+# address a catalogue hit's `next` reads.
 SeenRef = Annotated[str, Field(min_length=1, max_length=512)]
 # The most `exclude` entries a request may name: the maximum of `search_exclude_max`,
 # which bounds each call at run time.

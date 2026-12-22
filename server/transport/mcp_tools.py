@@ -1565,7 +1565,7 @@ def _catalog_hit_line(h: dict[str, Any]) -> str:
     source is read, its description, then the card's address."""
     facts = ", ".join(str(f) for f in (h.get("kind"), h.get("mode"), h.get("state")) if f)
     said = f" {h['description']}" if h.get("description") else ""
-    uri = ((h.get("next") or {}).get("arguments") or {}).get("source_uri") or ""
+    uri = h.get("source_uri") or ""
     head = f"[{h.get('type')}: {h.get('namespace')}/{h.get('name')}]"
     return f"  - {head} ({facts}){said} {uri}".rstrip()
 

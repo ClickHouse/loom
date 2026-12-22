@@ -164,6 +164,7 @@
           "history",
           "namespace",
           "answer_chars",
+          "turn_key",
           "read_timeout_s"
         ],
         "stream": [
@@ -171,6 +172,7 @@
           "history",
           "namespace",
           "answer_chars",
+          "turn_key",
           "read_timeout_s"
         ]
       }
@@ -5292,6 +5294,7 @@
   "loom.__all__": [
     "Agent",
     "AgentTools",
+    "AnswerAlreadyStarted",
     "AssistantAnswer",
     "AssistantCitation",
     "AssistantCompletion",
