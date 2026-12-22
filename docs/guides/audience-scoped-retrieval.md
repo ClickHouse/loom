@@ -191,7 +191,7 @@ a download, the response header), or with `audience` in `ignored_args`, as not s
 the audience, and reads
 `ops.capabilities.audience` before it relies on a replica narrowing the read.
 
-A bot that must never read for no one is registered with `require_audience`
+A bot whose every answer reaches other people is registered with `require_audience`
 (`loom bot create --require-audience`). Its every call that answers content and names no
 audience is refused 400 `audience_required` before anything is read, a write such as
 `memory.set` included, since its answer carries excerpts of related memories. The watch

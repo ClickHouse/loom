@@ -184,7 +184,7 @@ def profile_withheld(auth: Any) -> bool:
 ACTIVATE_WITHOUT_PROFILE_OP = "loom_activate.without_profile"
 
 
-def audience_unnamed(auth: Any) -> bool:
+def must_name_audience(auth: Any) -> bool:
     """Whether `auth` is a bot that must name an audience (`require_audience`) on a token
     that names none, so a content read the server makes for it, which carries no
     `audience` argument, is refused 400 `audience_required`."""

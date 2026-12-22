@@ -488,10 +488,9 @@ async def audience(
     an op that answers content; the caller alone for any other op, which names the field
     in `ignored_args`. A refusal is raised for the transport to answer and ledger, an
     `AuthInsufficientError` or a bot's missing audience (`AudienceRequiredError`) counted
-    in `loom.auth.refusals` too. A token that may not act
-    in the call's org reads for itself: `authorize` refuses it next, and no group or
-    person of an org it has no standing in is looked up, so the answer never tells
-    whether one exists there."""
+    in `loom.auth.refusals` too. A token that may not act in the call's org reads for
+    itself: `authorize` refuses it next, and no group or person of an org it has no
+    standing in is looked up, so the answer never tells whether one exists there."""
     from server.auth.authz import may_act_in_org
     from server.operations.content import returns_content
 

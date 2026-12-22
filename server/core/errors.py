@@ -214,11 +214,11 @@ class AudienceRequestError(ValidationError):
 
 
 class AudienceRequiredError(AudienceRequestError):
-    """400 — a bot registered to require an audience (`require_audience`) sent a content
-    read, or `GET /v1/knowledge.download`, that names none by its field, its
-    `X-Loom-Audience` header or its token (`reason` `audience_required`, `field`
-    `audience`): send the audience. Counted in `loom.auth.refusals` too. The code stays
-    `VALIDATION_FAILED`."""
+    """400 — a bot registered to require an audience (`require_audience`) sent a call that
+    answers content (a write such as `memory.set` included), or
+    `GET /v1/knowledge.download`, that names none by its field, its `X-Loom-Audience`
+    header or its token (`reason` `audience_required`, `field` `audience`): send the
+    audience. Counted in `loom.auth.refusals` too. The code stays `VALIDATION_FAILED`."""
 
 
 class SelfLinkError(ValidationError):

@@ -133,8 +133,8 @@ from server.transport.mcp_primer import (
     _resources_descriptor,
     audience_bound,
     audience_refusal,
-    audience_unnamed,
     inlines_profile,
+    must_name_audience,
     profile_withheld,
 )
 from server.transport.mcp_refusals import (
@@ -804,7 +804,12 @@ async def _with_startup_recall(
     # A coding plugin's connection names its client (`X-Loom-Client: claude-code` or
     # `codex`), and the plugin's hook prints its own recall. The recall names no audience,
     # so a bot that must name one would be refused it, and counted, on every handshake.
-    if method != "initialize" or auth is None or current_request_client() or audience_unnamed(auth):
+    if (
+        method != "initialize"
+        or auth is None
+        or current_request_client()
+        or must_name_audience(auth)
+    ):
         return answer
     if not isinstance(result, dict) or not result.get("instructions"):
         return answer

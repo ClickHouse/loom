@@ -126,10 +126,29 @@ def test_loom_audience_reaches_a_command_without_the_flag(
 
 
 def test_loom_docs_sends_the_audience(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when a `loom docs` command leaves `--audience` off a request of its run."""
     server = wired(_Heard(knowledge_search=[_answer(_hit(), audience="group:g")]))
     code, out, err = docs(capsys, "search", "token validation", "--audience", "group:g")
     assert (code, err) == (0, "") and "a.md" in out
     assert server.sent("knowledge.search") and set(server.audiences) == {"group:g"}
+    got = {"found": True, "source_uri": "a.md", "content": "one", "audience": "group:g"}
+    server = wired(_Heard(knowledge_get=[got]))
+    assert docs(capsys, "cat", "a.md", "--audience", "group:g") == (0, "one\n", "")
+    assert server.sent("knowledge.get") and set(server.audiences) == {"group:g"}
+
+
+def test_a_loom_docs_follow_up_repeats_the_audience(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command a `loom docs` refusal says to run drops the run's
+    `--audience`, so the listing it names is read for the caller alone."""
+    wired(_Heard())
+    assert docs(capsys, "confirm", "--row", "1", "--note", "x", "--audience", "group:g") == (
+        2,
+        "",
+        "loom docs confirm: no row 1 in a listing from this server and org; run "
+        "`loom docs stale --org acme --audience group:g` first\n",
+    )
 
 
 def test_a_printed_command_repeats_the_audience() -> None:

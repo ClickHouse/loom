@@ -749,8 +749,8 @@ def _check_flags(
     require_audience: bool,
 ) -> None:
     """A bot narrowed one way: read-only or grants-only, and no narrowing flag beside
-    platform_admin, whose reach no flag of its tokens would bound: the admin routes serve
-    its token with no audience."""
+    platform_admin, whose reach no flag of its tokens would bound. A platform-admin bot
+    takes no require-audience flag either, since the admin routes take no audience."""
     if max_role not in ("viewer", "writer") or acting_for not in ("attribution", "strict"):
         raise ValueError(
             "grants_only_max_role is viewer or writer, and acting_for attribution or strict"
