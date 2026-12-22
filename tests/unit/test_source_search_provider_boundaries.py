@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -57,11 +58,13 @@ async def test_lost_provider_proof_rebuilds_the_whole_ordinary_search_reply(
         org="acme",
         discovery_sources={},
         searched_sources={},
+        left_out_sources={},
         marked=True,
         failed=False,
         unread=False,
         current=lambda _item: True,
         check=AsyncMock(side_effect=check),
+        counting=nullcontext,
     )
 
     class Embedder:
@@ -99,7 +102,7 @@ async def test_lost_provider_proof_rebuilds_the_whole_ordinary_search_reply(
 
         return search
 
-    async def rerank(_endpoint, _query, hits, _pool):
+    async def rerank(_endpoint, _query, hits, _pool, *, org):
         await asyncio.sleep(0)
         mirrored = any(hit.content == hydrated.row["content"] for hit in hits)
         if state["revoke"]:

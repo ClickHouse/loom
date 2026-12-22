@@ -24,6 +24,7 @@ from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import Envelope, NextCall, SourceState
 from server.knowledge.domain.catalog_card import (
+    COST_WINDOW_DAYS,
     DESCRIPTION_MAX,
     EXAMPLES_MAX,
     ITEM_CARD_ENTRIES_MAX,
@@ -40,7 +41,8 @@ from server.knowledge.domain.catalog_card import (
 )
 from server.knowledge.domain.catalog_fill import MAX_CURSOR_CHARS
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
-from server.knowledge.domain.modes import ClockState, QualityTier, RungName
+from server.knowledge.domain.modes import ClockState, DeletionAction, QualityTier, RungName
+from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
 
@@ -307,10 +309,72 @@ class ClocksView(BaseModel):
 
 
 class DataSetView(BaseModel):
-    # The data set: `documents` for a document source.
+    # The data set: `documents` for a source whose spec declares none.
     name: str
     # Its mode.
     mode: ModeView
+
+
+class LagBoundsView(BaseModel):
+    # Seconds each clock may lag before its state changes: the tighter of the spec's (or
+    # the deployment's) bound and a namespace admin's, the deletion bound cut to
+    # `knowledge_source_deletion_lag_max_seconds`.
+    content_s: int
+    permissions_s: int
+    discoverability_s: int
+    deletion_s: int
+
+
+class TermsView(BaseModel):
+    # What the upstream's terms let Loom keep, the stricter of the spec's and a namespace
+    # admin's: allowed, bounded (copies kept bounded_days) or forbidden.
+    storage: str
+    # bounded only: the days a copy is kept; null otherwise.
+    bounded_days: int | None = None
+    # Why, as the spec or the admin wrote it; '' when a card's lint refuses it now.
+    note: Annotated[str, CONTENT] = ""
+
+
+class QualificationView(BaseModel):
+    # The stored report's stage: offline or live; only a live report proves a word.
+    stage: str
+    # The upstream API version the report ran against; '' when unknown.
+    api_version: str = ""
+    # When the report ran.
+    ran_at: datetime
+    # Whether a qualification run lost a word an earlier run proved under the same spec:
+    # set until a later run proves each lost word again.
+    requalify: bool = False
+
+
+class ContractView(BaseModel):
+    # The contract's format.
+    version: Literal[2] = 2
+    # native (Loom's own reader) or worker (an MCP source worker's).
+    engine: str
+    # The digest of the spec the worker source is assigned, to a namespace admin; '' for
+    # anyone else and a native kind.
+    spec_digest: str = ""
+    # Each capability word's state, as the card's `capabilities`.
+    words: dict[str, WordView] = Field(default_factory=dict)
+    lag_bounds: LagBoundsView
+    terms: TermsView
+    # service, connected, obo or none.
+    credential_mode: str
+    # Each data set and its mode: the rung it is read at, its ceilings and the rung a
+    # namespace admin chose.
+    data_sets: list[DataSetView] = Field(default_factory=list)
+    # What reads do once the deletion clock is past its bound: flag shows the clock behind,
+    # withhold leaves the source's documents out. Always withhold for a mirrored source or
+    # a worker copy.
+    deletion_lag_action: DeletionAction = "flag"
+    # The stored qualification report of the assigned spec, to a namespace admin; null for
+    # anyone else, a native kind, and before a report is stored.
+    qualification: QualificationView | None = None
+    # When a namespace admin asked for a qualification that no turn claimed since has
+    # reported on: it runs at the worker's next turn. Null when none waits, and for anyone
+    # but a namespace admin.
+    qualify_requested_at: datetime | None = None
 
 
 class CatalogItem(BaseModel):
@@ -411,6 +475,21 @@ class KnowledgeSourceRate(BaseModel):
     rate_limited_24h: int = Field(default=0, ge=0)
 
 
+class CostView(BaseModel):
+    """A source's spend over the window, from the ledger rows booked to it, shown to
+    namespace admins on the catalogue card."""
+
+    # Dollars its embedding calls cost.
+    embedding_usd: float = Field(..., ge=0)
+    # Dollars its model calls cost: extracting decisions and other records.
+    extraction_usd: float = Field(..., ge=0)
+    # Whether the spend on its mirrored copies is counted: true for a source shown to every
+    # reader of its namespace and to a platform admin, false otherwise.
+    includes_mirrors: bool
+    # The days summed.
+    window_days: int = COST_WINDOW_DAYS
+
+
 class CatalogCard(BaseModel):
     # source, repository_set or registration.
     type: Literal["source", "repository_set", "registration"] = "source"
@@ -442,7 +521,8 @@ class CatalogCard(BaseModel):
     # The tag prefixes the source's copies carry, the facets a search filters on, such as
     # created: and author:; [] for a worker source.
     facet_prefixes: list[str] = Field(default_factory=list)
-    # How the source is read; null when `fields` leaves `mode` out.
+    # How the source is read: its lowest data set's mode, so a card never shows more than
+    # every data set is read at; null when `fields` leaves `mode` out.
     mode: ModeView | None = None
     # The source's quality tier, from its computed mode; null when `fields` leaves `mode`
     # out or no tier applies.
@@ -453,6 +533,9 @@ class CatalogCard(BaseModel):
     clocks: ClocksView | None = None
     # The source's data sets and their modes; [] when `fields` leaves them out.
     data_sets: list[DataSetView] = Field(default_factory=list)
+    # The source's contract, as knowledge.source.list and .inspect answer it; null unless
+    # `fields` names it, and when the source's card could not be read.
+    contract: ContractView | None = None
     # The items the caller may see, described ones first; [] when `include_items` is
     # false or `fields` leaves `items` out. A follow-mode chat source lists the followed
     # channels a description names and leaves the others out; its `summary` line counts
@@ -485,6 +568,9 @@ class CatalogCard(BaseModel):
     # connected source, when `fields` leaves `rate` out, or when the budget store did not
     # answer.
     rate: KnowledgeSourceRate | None = None
+    # The source's spend over the last 30 days, to a namespace admin; null for anyone
+    # else, when `fields` leaves `cost_30d` out, or when the ledger did not answer.
+    cost_30d: CostView | None = None
     # True on the header of a card an earlier page served (the fields that name it, every
     # other at its default), carrying this page's items or waiting channels of it; left
     # out when false.
@@ -498,7 +584,7 @@ class CatalogCard(BaseModel):
         return out
 
 
-class KnowledgeCatalogInput(ReplyChars):
+class KnowledgeCatalogInput(ReplyChars, PerItemInput):
     """Each source's card in the namespaces you read: what it holds, its items, how it is
     read and how current it is, then the repository and pushed document sets. A mirrored
     item shows only to readers its copies admit. A cut answer's `next` reads on."""
@@ -512,7 +598,8 @@ class KnowledgeCatalogInput(ReplyChars):
     sources: list[FilterName] = Field(default_factory=list, max_length=CATALOG_SOURCES_MAX)
     # Source kinds to keep, such as slack; [] keeps every kind.
     kinds: list[FilterName] = Field(default_factory=list, max_length=CATALOG_KINDS_MAX)
-    # Optional card parts to fill; [] fills every part, and a part left out is not read.
+    # Optional card parts to fill; [] fills every part but `contract`, which repeats the
+    # mode, capabilities and data sets, and a part left out is not read.
     fields: list[CatalogField] = Field(default_factory=list, max_length=len(CATALOG_FIELDS))
     # Whether each card lists its items; true by default.
     include_items: bool = True

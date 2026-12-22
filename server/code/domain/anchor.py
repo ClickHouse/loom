@@ -86,6 +86,9 @@ class Definition:
     members_sig: str = ""
     # the line naming each of those members, stripped: what a reviewer reads of them
     member_lines: tuple[str, ...] = ()
+    # the print of its heads as a vocabulary ref compares them (`Prints.head`): `sig_hash`
+    # but for a Go type, whose `sig_hash` covers the fields or methods it lists
+    head_hash: str = ""
 
 
 @dataclass(frozen=True)

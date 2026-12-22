@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pydantic import TypeAdapter, ValidationError
 
 from server.auth import aliases, authz, org_host, revocation, scim, tenancy
+from server.auth.bot_flags import NO_FLAGS
 from server.auth.context import current_auth
 from server.auth.jwt import (
     AuthInfo,
@@ -29,7 +30,15 @@ from server.settings import settings
 PURPOSE = "knowledge_crawl.approval"
 _now = time.time
 _CLAIMS = TypeAdapter(AuthorizationClaims)
-_CLAIM_FIELDS = frozenset(field.name for field in dataclasses.fields(AuthorizationClaims))
+# The claims a sealed approval holds: every claim but a bot's flags and `ceiling_bound`
+# (a strict bot's call for a person), which no flagged caller seals (`capture`). The frame
+# is the one a build without flags seals and reads, so either build loads the other's
+# approvals.
+_CLAIM_FIELDS = frozenset(
+    field.name
+    for field in dataclasses.fields(AuthorizationClaims)
+    if field.name not in ("bot_flags", "ceiling_bound")
+)
 _SIGNING_FIELDS = frozenset(field.name for field in dataclasses.fields(SigningAuthority))
 
 
@@ -89,9 +98,13 @@ async def current_permit(scope: Scope, *, fresh: bool = True) -> AdminPermit:
 
 
 async def capture(auth: AuthInfo, scope: Scope) -> tuple[str, str]:
-    """Seal the current caller's exact authorization for this one source generation."""
+    """Seal the current caller's exact authorization for this one source generation. A
+    bot with flags, or a ceiling-bound call, seals none: the frame cannot hold them, and
+    an approval without them would serve the bot wider."""
     scope.check()
     if not isinstance(auth, AuthInfo) or current_auth() is not auth:
+        raise Refused()
+    if auth.bot_flags != NO_FLAGS or auth.ceiling_bound:
         raise Refused()
     if auth.signing_authority is None or not auth.signing_authority.current():
         raise Refused()
@@ -103,7 +116,7 @@ async def capture(auth: AuthInfo, scope: Scope) -> tuple[str, str]:
         "format": 1,
         "scope": dataclasses.asdict(scope),
         "registrant": registrant,
-        "claims": dataclasses.asdict(auth),
+        "claims": {k: v for k, v in dataclasses.asdict(auth).items() if k in _CLAIM_FIELDS},
     }
     encoded = seal(PURPOSE, json.dumps(frame, sort_keys=True, separators=(",", ":")))
     approval = load(encoded, scope, registrant=registrant)

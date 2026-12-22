@@ -21,10 +21,28 @@ search = Operation(
     maturity="experimental",
     reply_shape=ReplyShape(
         kind="items",
-        paths=("memory.results", "knowledge.results", "conversations.results", "tracker.results"),
+        paths=(
+            "memory.results",
+            "knowledge.results",
+            "conversations.results",
+            "tracker.results",
+            "catalog.results",
+        ),
         narrow=("top_k", "sections", "bodies"),
-        # The memory section's reader block repeats its hits' excerpts.
-        derived=(("memory.results", ("memory.reader_block", "memory.reader_instructions")),),
+        # The memory section's reader block repeats its hits' excerpts, and the knowledge
+        # section's fold count counts the copies of every hit it held: a page of the cut
+        # counts those of the hits it serves. A cut of any list parks the next documents
+        # of a listing by date with its dropped hits, so the knowledge section's own
+        # continuation goes: the reply names one.
+        derived=(
+            (
+                "memory.results",
+                ("memory.reader_block", "memory.reader_instructions", "knowledge.cut"),
+            ),
+            ("knowledge.results", ("knowledge.cut", "knowledge.dedupe_collapsed")),
+            ("conversations.results", ("knowledge.cut",)),
+            ("tracker.results", ("knowledge.cut",)),
+        ),
     ),
 )
 

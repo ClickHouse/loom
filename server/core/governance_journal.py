@@ -603,6 +603,8 @@ _PATHS: dict[str, PathRule] = {
             "loom.entity_edge_memories",
             "loom.entity_triple_rows",
             "loom.entity_triple_memories",
+            "loom.entity_edges",
+            "loom.entity_triples",
             "pg:loom.records",
             "pg:loom.memory_journal",
             "pg:loom.memory_redactions",
@@ -697,6 +699,21 @@ _PATHS: dict[str, PathRule] = {
             "drops queue, outbox, delivery, staging, claim and challenge rows once their work "
             "is done, a worker's cursors and owed items, and an account link nothing "
             "activated, or a row the authority holds a copy of; no reader is served them"
+        ),
+    ),
+    "knowledge.catalog_index_purge": PathRule(
+        "housekeeping",
+        frozenset({"loom.knowledge_catalog_index"}),
+        "worker",
+        reason=(
+            "purges catalogue index tombstones past their keep, with the line versions under "
+            "them, and the refresh marker of a namespace whose index holds no other row, at "
+            "each index refresh: a tombstone hides its card from every reader, a marker holds "
+            "a time and whether its refresh finished, and a line a restore brings back for a "
+            "card that is gone gets a new tombstone at the next refresh; also run beside "
+            "`knowledge.source.add`, `knowledge.source.remove` and a `knowledge.source.update` "
+            "that changes a card's `description`, `item_descriptions`, `modes`, `lag_bounds` "
+            "or `terms`, in the index refresh each starts"
         ),
     ),
     "knowledge.gaps_off": PathRule(

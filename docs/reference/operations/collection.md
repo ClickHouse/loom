@@ -105,6 +105,7 @@ List the collections the caller can read, by name.
 | `limit` | `int` | `500` | Collections per page. |
 | `include_document_counts` | `bool` | `False` | Include the live document count directly in each collection; default false. |
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page; none for the first. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

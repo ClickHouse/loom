@@ -50,12 +50,15 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 | `agent` | `str` | `''` | The agent writing the document, stored on it and on every chunk for provenance; an end-user token's signed `agent` takes its place. |
 | `session_id` | `str` | `''` | The session the document was written in (a chat, an agent run): stored on it and on every chunk, and `knowledge.search` filters on it. |
 | `source_class` | `str \| None` | `None` | What the content is, when it is not the writer's own: `derived` (an agent wrote it from other content), `external` (fetched: a page, a tool's result) or `imported`. |
+| `author_kind` | `Literal['', 'bot', 'agent']` | `''` | Declare the text machine-written, `bot` or `agent`; '' lets Loom decide from the writer. |
+| `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred'] \| None` | `None` | How the writer knows the text: `firsthand`, `reported` by someone else, or `inferred`; '' is unknown. |
 | `expected_revision` | `int \| None` | `None` | Store only over this live revision, the `revision` knowledge.get answered: 0 stores only when no document is live at `source_uri`, another number only when the live revision is that number. |
 | `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to knowledge_derived_from_max (50 by default) source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
 | `replaces` | `list[str] \| None` | `None` | Documents this one replaces (supersession, renames): up to knowledge_replaces_max (10 by default) addresses in this namespace, or knowledge:<namespace>/<source_uri> in another you can write. |
 | `decisions` | `list[str]` | *(computed)* | Decisions this document rests on, merged into the decisions: list of its frontmatter (each once, comments kept): decision:<16 hex> (this namespace), <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>, optionally followed… |
 | `change_note` | `str` | `''` | What this write changes and why, up to 500 characters; kept on the revision (or the draft) and shown to reviewers. |
 | `expected_draft_sha256` | `str \| None` | `None` | Under Agent drafts: the content_sha256 of your open draft of this document, which this write then replaces. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -96,6 +99,7 @@ Batched ingestion: many documents in one CH round-trip.
 | `session_id` | `str` | `''` | The session the documents were written in (a chat, an agent run): stored on each and on every chunk, and `knowledge.search` filters on it. |
 | `source_class` | `str \| None` | `None` | What the content is, when it is not the writer's own: `derived` (an agent wrote it from other content), `external` (fetched: a page, a tool's result) or `imported`. |
 | `replace` | `bool` | `False` | True skips an entry whose live document has the same title, description, content, tags and metadata and names it in `unchanged`; with or without it an entry replaces the document at its `source_uri`. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -139,10 +143,11 @@ Each source's card in the namespaces you read: what it holds, its items, how it 
 | `namespaces` | `list[str]` | *(computed)* | More namespaces to read, at most 20; one you cannot read is left out. |
 | `sources` | `list[str]` | *(computed)* | Source names to keep, at most 200; [] keeps every source. |
 | `kinds` | `list[str]` | *(computed)* | Source kinds to keep, such as slack; [] keeps every kind. |
-| `fields` | `list[Literal['items', 'mode', 'capabilities', 'clocks', 'data_sets', 'card_lint', 'lifecycle', 'pending_notice', 'rate', 'cost_30d', 'contract', 'progress', 'probe', 'mode_advice']]` | *(computed)* | Optional card parts to fill; [] fills every part, and a part left out is not read. |
+| `fields` | `list[Literal['items', 'mode', 'capabilities', 'clocks', 'data_sets', 'card_lint', 'lifecycle', 'pending_notice', 'rate', 'cost_30d', 'contract', 'progress', 'probe', 'mode_advice']]` | *(computed)* | Optional card parts to fill; [] fills every part but `contract`, which repeats the mode, capabilities and data sets, and a part left out is not read. |
 | `include_items` | `bool` | `True` | Whether each card lists its items; true by default. |
 | `lint` | `bool` | `False` | Namespace admins only: add the stored card's lint findings to each card. |
 | `cursor` | `str \| None` | `None` | The `cursor` of an earlier answer's `next`: reads on after the last entry it served. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -172,6 +177,7 @@ Check, without a model, whether each quote is in the document revision it cites.
 | `namespace` | `str` | required | The request's namespace; it holds a reference that names none. |
 | `citations` | `list[Citation]` | required | The citations to check, 1 to 50; each answers at the same position. |
 | `include_turns` | `bool` | `False` | List every turn a found quote of a meeting or chat covers, up to 20, instead of the first and last; default false. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -192,6 +198,7 @@ Accept a change plan by its hash: each item is published as your own write, unde
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `correction_id` | `str` | required |  |
 | `approved_sha256` | `str` | required | The plan_sha256 knowledge.corrections.get served with the plan you read. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -211,6 +218,7 @@ End an open correction, or reject the change plan of a closed one, with a reason
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `correction_id` | `str` | required |  |
 | `reason` | `str` | required | Why, stored with the correction: 1 to 500 characters once trimmed, with no credential, card or identity number or PIN. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -234,6 +242,7 @@ Record one stage of an open correction you opened: what it inspected, what it re
 | `external` | `list[CorrectionExternalSource]` | *(computed)* | Sources you read under your own credentials; Loom does not read them. |
 | `outputs` | `list[str]` | *(computed)* | References to what the stage produced, in the form of inspected; stored as given and never read. |
 | `cost` | `CorrectionStageCost` | *(computed)* |  |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -253,6 +262,7 @@ End an open correction you opened with a result.
 | `result` | `Literal['no_correction_needed', 'evidence_unavailable', 'budget_exhausted', 'awaiting_review']` | required |  |
 | `reason` | `str` | required | Why, stored with the correction: 1 to 500 characters once trimmed, with no credential, card or identity number or PIN. |
 | `plan` | `list[CorrectionPlanItem] \| None` | `None` | With result awaiting_review, and only then: 1 to 10 changes, citing at most 50 quotes in all. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -269,6 +279,7 @@ One correction, for its opener or an admin of the namespace; anyone else is answ
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `correction_id` | `str` | required |  |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -291,6 +302,7 @@ The namespace's corrections, newest change first: all of them for an admin of th
 | `report_id` | `str` | `''` | Only corrections opened on this knowledge report. |
 | `limit` | `int` | `50` | Rows in one page. |
 | `cursor` | `str` | `''` | The next_cursor of the page before, for the same org and namespace. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -313,6 +325,7 @@ Open a correction: the record of one investigation of doubtful shared knowledge,
 | `inputs` | `list[str]` | required | References only, never copied text: report:<report_id>, memory:<memory_id>, document:<source URI>, gap:<id>, run:<id> or reflection:<id>. |
 | `limits` | `CorrectionLimits` | *(computed)* |  |
 | `run_id` | `str` | `''` | The run that investigates; '-' and the empty string both mean no run. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -335,6 +348,7 @@ The sections that describe one file or one symbol of a repository.
 | `repo` | `str` | required | The repository: its id (`repo:<10 hex>` or the 10 hex), any of its code namespaces, or its owner/name or remote URL. |
 | `namespaces` | `list[str]` | *(computed)* | Other readable namespaces or collections to read beside the default scope; each is checked as a read (403 for the first the caller cannot read). |
 | `limit` | `int` | `10` | At most this many rows, nearest first (1-50, default 10). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -358,6 +372,7 @@ Approve a dataset's schema, retyping the columns named: its rows are typed again
 | `dataset_id` | `str` | required | The dataset to approve, as knowledge.dataset_get names it. |
 | `snapshot_id` | `str` | required | The snapshot the caller reviewed (knowledge.dataset_get); refused once another serves. |
 | `columns` | `dict[str, Literal['string', 'number', 'bool', 'date', 'datetime', 'time', 'duration']]` | *(computed)* | Column name to the type it is held as; the columns not named keep theirs. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -379,6 +394,7 @@ The typed datasets an ingested file's tables became: their schemas, what needs a
 | `source_uri` | `str` | required | The ingested source whose datasets are read. |
 | `dataset_id` | `str` | `''` | One dataset of the source; empty for all of them. |
 | `sample_rows` | `int` | `0` | Rows to return of each dataset, from its first (of the first 20 datasets). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -398,6 +414,7 @@ List cross-URI doc duplicates and (optionally) chunk-overlap clusters.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `50` | At most this many clusters of each kind (1-200). |
 | `include_chunk_clusters` | `bool` | `False` | Also return chunk-level clusters (identical chunks under different URIs). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -438,6 +455,7 @@ Soft-delete a document by source_uri: writes its tombstone.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `source_uri` | `str` | required | The document to soft-delete. |
 | `expected_revision` | `int \| None` | `None` | Delete only this live revision, the `revision` knowledge.get answered; a document at another revision answers `outcome: conflict` with `current` and is kept. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -467,6 +485,7 @@ Publish or reject a document draft: an agent's edit held under Agent drafts.
 | `approved_sha256` | `str` | `''` | publish: the content_sha256 of the draft text you read (knowledge.get with `draft_id`); a draft whose title or text changed since answers 409. |
 | `note` | `str` | `''` | Why, up to 500 characters; required to reject. |
 | `client_channel` | `Literal['dashboard', 'cli', 'cli_unattended', 'http']` | `'http'` |  |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -522,6 +541,7 @@ The questions people keep asking in a namespace that nothing answers.
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace whose gaps to list. |
 | `limit` | `int` | `50` | Gaps to return, at most; default 50. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -532,7 +552,7 @@ The questions people keep asking in a namespace that nothing answers.
 
 ## `knowledge.get`
 
-Fetch a single document by source_uri.
+Fetch a single document by source_uri, or a `catalog://` catalogue card.
 
 `POST /v1/knowledge.get` · MCP `loom_fetch` · role `viewer` · read · stable
 
@@ -544,7 +564,7 @@ Fetch a single document by source_uri.
 | `reply_set` | `str \| None` | `None` | The digest of what the first page read, 32 hex characters: a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `source_uri` | `str` | required | The document to fetch. |
+| `source_uri` | `str` | required | The document to fetch; `catalog://<namespace>/<card>` reads that catalogue card as Markdown. |
 | `include_superseded` | `bool` | `False` | Also return a soft-deleted or superseded version; False returns only the live one. |
 | `known_as_of` | `datetime \| None` | `None` | Record time: the document as it was recorded at that instant, with a `history_coverage` block; a document changed since answers its passages of then. |
 | `revision` | `int \| None` | `None` | The document at this published revision (1, 2, ...), by the passages of the newest ingestion that records it, with a `history_coverage` block. |
@@ -553,8 +573,10 @@ Fetch a single document by source_uri.
 | `include_hidden` | `bool` | `False` | Hidden text Also return the passages the original hid, each listed in hidden_passages. |
 | `include_turns` | `bool` | `False` | Also return every turn of a meeting or chat document, 200 a page, in `discussion.turns`, each with its char range in the whole document's text; false returns the discussion fields without turns. |
 | `turns_cursor` | `str \| None` | `None` | The `discussion.next_turns_cursor` of the page before, to read the next 200 turns; needs include_turns. |
+| `machine_authored` | `Literal['demote', 'include', 'exclude']` | `'demote'` | Text bots or agents wrote: `exclude` leaves out a meeting or chat document's turns they wrote, and the text of a document one of them wrote, at the current revision only; `demote` (the default) and `include` serve the whole document. |
 | `draft` | `Literal['mine'] \| None` | `None` | `mine`: also serve your open draft of this document with its text. |
 | `draft_id` | `str \| None` | `None` | Read this draft of the document with its text: a writer of the namespace, its author, or, for a draft with `drafted_from: "code"` on a repository's trunk, any reader of the trunk. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -575,6 +597,9 @@ Fetch a single document by source_uri.
 | `superseded` | `bool \| None` | True when the returned version is soft-deleted or superseded. |
 | `doc_id` | `str \| None` | Id of the returned document version. |
 | `revision` | `int \| None` | The source's revision (1, 2, ... per source_uri); 0 for a document no write numbered. |
+| `source_class` | `str \| None` | Where the text came from: `asserted` (a writer's own), `derived`, `external` (read from an upstream) or `imported` (copied from a source); '' before it was kept. |
+| `author_kind` | `str \| None` | Who wrote the text: `person`, `bot` or `agent`; '' when unknown. |
+| `evidence_class` | `str \| None` | How its writer knows the text: `firsthand`, `reported` or `inferred`; '' when unknown. |
 | `format` | `str \| None` | For a file Loom extracted (knowledge.ingest): the format it was extracted as. |
 | `parser` | `str \| None` | For an extracted file: the extractor's parser and version that read it. |
 | `coverage` | `dict[str, Any] \| None` | Deprecated: read `extraction`, which holds the same report; a later contract makes `coverage` the shared coverage block. |
@@ -611,6 +636,7 @@ Fetch a single document by source_uri.
 | `hidden_note` | `str` | The sentence saying so; '' when nothing was left out. |
 | `hidden_passages` | `list[HiddenPassageOut]` | The passages present in `content` that the original hid (hidden slides and sheets, and every one with include_hidden), offsets into `content`. |
 | `bidi_controls` | `int` | The bidirectional control characters `content` holds, kept as written: they can make text read in another order than it is stored. |
+| `machine_omitted` | `int` | With machine_authored `exclude`: the turns bots or agents wrote left out of `content`, or 1 when one of them wrote the whole document. |
 | `discussion` | `DiscussionDocument \| None` | The document's meeting or chat fields: kind, topic, participants, links, time precision and, with include_turns, a page of turns; null for any other document, on a read at a past time, and when its turn map could not be read on a read… |
 | `truncated` | `bool` | True when the reply holds part of the span asked for: `cut` says where it stopped. |
 | `cut` | `Cut \| None` | Where the reply stopped, with `cut.next`, the call that reads on. |
@@ -638,6 +664,7 @@ Every line of the namespace's documents that matches a pattern, in path and line
 | `limit` | `int` | `100` | At most this many matching lines a call (1-1,000, default 100); `next_cursor` continues. |
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the call before, sent with the same pattern, mode, ignore_case, uri_prefix, namespaces and include_hidden. |
 | `include_hidden` | `bool` | `False` | Hidden text Also grep the passages the original file hid; each line in one says why in `hidden`. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -711,6 +738,7 @@ A knowledge.ingest job's state, stage, coverage, failure and published revision.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `ingestion_id` | `str` | required | The `ingestion_id` knowledge.ingest returned. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -755,6 +783,7 @@ Report a namespace's documents, read-only.
 | `section_budget_bytes` | `int` | `8192` | section_over_budget: a section of such a document larger than this, in UTF-8 bytes, is reported; 256 to 4,194,304 (default 8,192). |
 | `check_texts` | `list[CheckTextIn]` | *(computed)* | Check these Markdown files of a checkout as the repository mirror would parse them, against the trunk code index, storing nothing: at most 50, 1 MiB of text in all. |
 | `decisions_of` | `list[str]` | *(computed)* | Answer, for up to 50 addresses of the namespace, what removing each would do to the decisions mined from it (`removal_effects`); every other section is skipped. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -797,6 +826,7 @@ One legal hold, released ones too, and with `documents` a page of the documents 
 | `if_removed` | `list[HoldTargetInput]` | *(computed)* | List the documents these targets of the hold cover and no other target of it covers, what removing them lets go, in place of the hold's documents; implies documents. |
 | `limit` | `int` | `100` | Documents per page, 1-500. |
 | `cursor` | `str \| None` | `None` | The previous page's next_cursor, sent with the same filters. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -818,6 +848,7 @@ A namespace's legal holds, newest first, with what each covers.
 | `include_released` | `bool` | `False` | List released holds too. |
 | `limit` | `int` | `50` | Holds per page, 1-200. |
 | `cursor` | `str \| None` | `None` | The previous page's next_cursor. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -839,6 +870,7 @@ Preserve a namespace's documents for a legal matter: the documents of each sourc
 | `reason` | `str` | required | The matter, 1-500 characters, shown to namespace admins only. |
 | `targets` | `list[HoldTargetInput]` | required | What to preserve: sources by name, documents by address, repositories' document sets (1-500 once repeats are dropped; more answers BAD_CONFIG `target_limit`; at most 1,000 entries sent). |
 | `dry_run` | `bool` | `False` | Answer what the hold would cover; write nothing. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -859,6 +891,7 @@ Release a legal hold: its documents can be deleted and moved again.
 | `dry_run` | `bool` | `False` | Answer what the release would let run, with its preview_sha256; write nothing. |
 | `confirm` | `str` | `''` | The hold id, when anything would run. |
 | `preview_sha256` | `str` | `''` | The preview_sha256 of a dry run of the release; required with confirm when it lets anything run. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -883,6 +916,7 @@ Add or remove a hold's targets, or change its matter.
 | `dry_run` | `bool` | `False` | Answer what the change would let run, with its preview_sha256; write nothing. |
 | `confirm` | `str` | `''` | The hold id, when the change lets deletions or erasures run. |
 | `preview_sha256` | `str` | `''` | The preview_sha256 of a dry run of the same change; required with confirm when it lets anything run. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -927,6 +961,7 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `holds_hidden_text` | `bool` | `False` | Only documents holding text their original hid (white text, hidden runs, invisible PDF text): the Documents page's Holds hidden text. |
 | `hidden_not_checked` | `bool` | `False` | Only DOCX, HTML and PDF documents whose latest extraction did not check for hidden text (loom docs recheck-hidden reads it). |
 | `deleted_only` | `bool` | `False` | List deleted documents still inside the 89-day restore window, newest deletion first (`deleted_at`), with why and by whom they were deleted and the decisions a restore brings back. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -971,6 +1006,7 @@ A document's table of contents, as recorded on its chunks at ingest, and optiona
 | `section_path` | `list[str]` | *(computed)* | Heading breadcrumb of the section to return as `section_content`; empty returns the outline only. |
 | `include_children` | `bool` | `True` | When True, `section_content` also includes the section's subsections. |
 | `include_hidden` | `bool` | `False` | Hidden text Also outline and return the chunks whose text the original hid, each led by its label in `section_content`. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1010,6 +1046,7 @@ Calculate over the live snapshots of ingested datasets with a typed plan: filter
 | `select` | `list[QueryColumn]` | *(computed)* | The columns of each row returned when the plan has no aggregates; each is named `<alias>.<column>` in the result when the plan reads several datasets. |
 | `order_by` | `list[QueryOrder]` | *(computed)* | The result's order, by result column names; groups, or rows in source order, by default. |
 | `limit` | `int` | `100` | The result rows returned at most; `truncated` says when more matched. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1139,6 +1176,7 @@ One report, with the problem, the suggested correction and the evidence, when yo
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `report_id` | `str` | required |  |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1167,6 +1205,7 @@ The namespace's report queue, newest change first: every report for an admin, th
 | `target_version` | `int \| str \| None` | `None` | Only reports about this version or revision of `target_key`, which it is sent with; a decimal string keeps a memory version exact in JavaScript. |
 | `group_by` | `list[Literal['target']]` | *(computed)* | ["target"] answers `targets`, one row for each reported revision with its counts, in place of `reports`. |
 | `limit` | `int` | `50` |  |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1270,7 +1309,7 @@ Undo a `knowledge.delete` or `knowledge.bulk_delete` of one document.
 | `restored` | `bool` | True when the document and its chunks were made live again. |
 | `reason` | `Literal['', 'not_found', 'live', 'revision_mismatch', 'not_restorable', 'expired', 'purged', 'moved']` | Why nothing was restored, "" when it was (the reasons: docs/features/knowledge.md). |
 | `moved_to` | `str` | With reason `moved`: the namespace the document went to, where it is restored (from that namespace's Recently deleted, when it was deleted there) or moved back from, when the caller may read it; "" otherwise. |
-| `purge_cause` | `Literal['', 'retention', 'store_deleted', 'rule', 'channel_change', 'optout', 'erasure', 'credential_revoked', 'source_removed']` | With reason `purged`: what removed it: retention, store_deleted, rule, channel_change, optout, erasure, credential_revoked or source_removed; "" otherwise. |
+| `purge_cause` | `Literal['', 'retention', 'store_deleted', 'rule', 'channel_change', 'optout', 'erasure', 'credential_revoked', 'source_removed', 'rolling_expired', 'excluded_author']` | With reason `purged`: what removed it: retention, store_deleted, rule, channel_change, optout, erasure, credential_revoked, source_removed, rolling_expired (the copy reached the end of its source's rolling window) or excluded_author; ""… |
 | `purged_at` | `datetime \| None` | With reason `purged`: when it was purged, or when it was removed while its purge is still to run (UTC); null otherwise. |
 | `doc_id` | `str` | The id of the document the answer is about: the restored one, the live one, or the deleted one left retired. |
 | `revision` | `int \| None` | That document's revision; None when no document was found. |
@@ -1378,13 +1417,16 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `tags_every` | `bool` | `False` | Require every one of `tags` on the chunk's document instead of any one; default off. |
 | `exclude_tags` | `list[str]` | *(computed)* | Leave out chunks whose document carries any one of these tags, exact case, at most 64; empty (the default) leaves none out. |
 | `since_seconds` | `int \| None` | `None` | Keep only chunks Loom wrote in the last this many seconds: the write time, whatever the source's date. |
-| `since` | `AwareDatetime \| None` | `None` | Keep only chunks of documents dated at or after this time, ISO 8601 with an offset: a document's date is its `source_modified_at`, or its write time when it has none. |
+| `since` | `AwareDatetime \| None` | `None` | Keep only chunks of documents dated at or after this time, ISO 8601 with an offset: by `date`, a document's `source_modified_at` (its write time when it has none) or its creation time. |
 | `until` | `AwareDatetime \| None` | `None` | Keep only chunks of documents dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
-| `top_k` | `int` | `5` | At most this many hits are returned (1-100). |
+| `date` | `Literal['modified', 'created']` | `'modified'` | The date `since` and `until` compare: modified (the source's last change, else the write time) or created (when the document was created at its source; a document with no creation time is left out and counted in… |
+| `sources` | `list[str]` | *(computed)* | Keep only documents from these sources, by name, their mirrored copies included; a name the caller cannot read is refused (`unknown_source`). |
+| `kinds` | `list[str]` | *(computed)* | Keep only documents from sources of these kinds (a source's `kind`); with `sources`, both must hold. |
+| `top_k` | `int` | `5` | At most this many hits are returned (1 to `search_top_k_max`, 100 by default). |
 | `namespace_scope` | `Literal['this', 'all_mine']` | `'all_mine'` | "this" → input.namespace only, and for a collection the collections inside it the caller reads, up to `knowledge_search_max_namespaces` (with `known_as_of`, the collection alone); "all_mine" → also the caller's own namespaces, up to the… |
 | `namespaces` | `list[str]` | *(computed)* | Search `namespace` and exactly these (an agent's collection, `@me`) instead of a fan-out; each must be one the caller may read, else the call is refused (403). |
 | `search_mode` | `Literal['hybrid', 'semantic', 'lexical']` | `'hybrid'` | hybrid: the vector leg, the BM25 lexical leg and the exact-key leg (the query's identifiers looked up in an extracted file's chunk keys) fused by reciprocal rank; semantic: vector only; lexical: BM25 only. |
-| `order` | `Literal['relevance', 'recent']` | `'relevance'` | recent: the documents that hold a word of the query, newest first by the date `since` compares, one unscored hit per document; it needs `search_mode: "lexical"` and takes no `rerank` or `narrow_spans`. |
+| `order` | `Literal['relevance', 'recent']` | `'relevance'` | recent: the documents that hold a word of the query, newest first by their last change, one unscored hit per document; it reads by words alone, so it serves `search_mode` as lexical with no reranker and no `narrow_spans`, each named in… |
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the page before, to read the next page of a search with `order: "recent"`; send it with the same query and filters (`top_k` may change). |
 | `page` | `str` | `''` | The handle a reply cut by its budget names in `cut.next` for the hits it left out. |
 | `match` | `Literal['any', 'all']` | `'any'` | all: keep only chunks whose text or context holds every word of the query (a run of letters or digits of three bytes or more), in every mode; a query of more than 32 words is refused (TOO_MANY_TOKENS). |
@@ -1395,6 +1437,9 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `narrow_spans` | `bool` | `False` | Needle reads: also return, per hit, the two-sentence window of the chunk nearest the query as `span`, so a caller after one fact reads a sentence instead of the whole chunk. |
 | `include_turns` | `bool` | `False` | List every cited turn of a meeting or chat hit, up to 20, instead of the first and last; default false. |
 | `collapse_sections` | `bool` | `True` | Keep one hit per (document, section): the best-ranked chunk represents its section and reports how many siblings it folded. |
+| `collapse_documents` | `bool` | `False` | Keep at most one hit per document, its best-ranked passage, whose `siblings_folded` counts the chunks of the others too; default false. |
+| `dedupe` | `bool` | `False` | Fold copies of one passage (the same text, the same link at its source at the same chunk, or a document another hit's document replaces) into one hit that lists the others in `alternates`; default false. |
+| `exclude` | `list[str]` | *(computed)* | Refs not to serve again, such as the hits' `ref` of an earlier answer; a hit one of whose `alternates` is excluded is left out too. |
 | `uri_prefix` | `list[str]` | *(computed)* | Directory scope: only chunks whose source_uri starts with one of these prefixes. |
 | `session_ids` | `list[str]` | *(computed)* | Only chunks of documents written in one of these sessions (a chat's own attachments, an agent run's output). |
 | `source_classes` | `list[str]` | *(computed)* | Only chunks of these classes, e.g. ["asserted"] for what people and their agents wrote as their own, without what an agent derived or fetched. |
@@ -1408,7 +1453,9 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `live_sources` | `list[LiveSourceRef]` | *(computed)* | Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. |
 | `coverage` | `Literal['summary', 'full']` | `'summary'` | How much the coverage block lists: `summary` keeps it within 1,000 characters, `full` lists every source and namespace; default `summary`. |
 | `lifecycle` | `Literal['include', 'down_rank', 'exclude_archived']` | `'include'` | How hits of archived sources and namespaces rank: `include` (the default) keeps their rank, `down_rank` multiplies their score by the namespace's factor, `exclude_archived` leaves them out and counts them in coverage. |
+| `machine_authored` | `Literal['demote', 'include', 'exclude']` | `'demote'` | Passages bots or agents wrote: `demote` (the default) ranks them after the rest, `include` ranks them as any other, `exclude` leaves them out. |
 | `include_hidden` | `bool` | `False` | Hidden text Also return text the original file hid (white text, hidden runs, invisible PDF text), each hit saying why. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1427,6 +1474,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `code_note` | `str` | What the served hits' code states compare and, when a repository document's section is marked, that a branch fix clears at the merge; '' when no hit names code. |
 | `glossary` | `GlossaryResult \| None` | What the request's `glossary` did; absent when the request did not send it. |
 | `applied` | `list[Applied]` | Each request option served otherwise than sent, such as the factor a `lifecycle: down_rank` used; absent when there is none. |
+| `dedupe_collapsed` | `dict[Literal['same_text', 'same_link', 'replaced'], int]` | With `dedupe`: how many hits folded into another hit's `alternates`, by why; absent when none did. |
 | `abstain_code` | `str \| None` | `page_expired` when the request's `page` is unknown or expired, with no hits; absent otherwise. |
 
 ## `knowledge.source.add`
@@ -1466,6 +1514,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `rate_budget` | `KnowledgeSourceRateBudget \| None` | `None` | Namespace admins only: the source's declared upstream rate; refused for a crawl source. |
 | `discover_org_wide` | `bool \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search and listing to every reader their access list admits; default false. |
 | `dry_run` | `bool` | `False` | Probe and write nothing. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1499,6 +1548,7 @@ Probe a registered document source with its stored credential or its owner's con
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the source's documents live in. |
 | `name` | `str` | required | The source name. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1553,6 +1603,7 @@ List the values a source's documents hold aside (`hold` secret policy), or relea
 | `item_id` | `str` | `''` | The held item to release or purge, from a list answer. |
 | `confirm` | `str` | `''` | The item id again, to confirm a release or a purge; without it the answer describes the item and changes nothing. |
 | `cursor` | `str` | `''` | `next_cursor` of the previous list answer. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1599,6 +1650,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the source's documents live in. |
 | `name` | `str` | required | The source name. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1625,7 +1677,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `managed_by` | `str` | The subject that assigned the source, which alone changes it; '' for every other source. |
 | `max_documents` | `int` | The documents an assigned source keeps, at most; 0 for every other source. |
 | `uri_prefix` | `str` | The start of the `source_uri` of every copy an assigned source keeps, `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with the SHA-256 hex of a document id a copy's address; '' for every other source. |
-| `mine_decisions` | `bool` | Whether the sync worker mines the source's documents for decisions; false for a shared source with mining turned off, and for a mirrored source and one assigned to a worker subject, which are never mined. |
+| `mine_decisions` | `bool` | Whether the sync worker mines the source's documents for decisions; false for a shared source with mining turned off, and for a mirrored source, a rolling Drive source and one assigned to a worker subject, which are never mined. |
 | `discover_org_wide` | `bool` | Whether search and listing show the source's org-wide and link-shared copies to every reader their access list admits (`discover_org_wide`); false while they show them only to a reader the list names. |
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |
@@ -1656,6 +1708,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `optout_reaction` | `str` | slack only: the emoji name whose reaction on a thread's first message keeps the thread out of Loom; '' when none is set, for other kinds, and when the source's controls cannot be read. |
 | `secret_policy` | `str` | What the source's document writes do with a credential-shaped value: redact, hold or refuse; '' for the deployment default (`knowledge_secret_policy_default`). |
 | `secret_allow_pattern_count` | `int` | How many allow patterns the source keeps: identifiers that look like credentials and are kept as written. |
+| `exclude_authors` | `list[str] \| None` | Namespace admins only, for a chat source: the authors its copies leave out, member and bot ids and `answer_app` for posts marked `loom_answer`; null for others. |
 | `participants` | `Literal['', 'available', 'unavailable']` | Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and before the first sync pass. |
 | `missing_scope` | `str` | With participants `unavailable`: the scope the credential lacks; '' otherwise. |
 | `time_precision_counts` | `dict[str, int]` | Meeting and chat documents of the source by the time precision of their turn map: turn, marker, section, and pending for those with no map (an older build's transcript the backfill has not reached, or a document whose map write failed); {}… |
@@ -1665,6 +1718,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed. |
 | `decisions` | `SourceDecisions` | Decisions mined from this source's live documents: those a removal would retire or delete, and those a person stands behind that would stay. |
 | `card` | `SourceCardSummary \| None` | The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it could not be read. |
+| `contract` | `ContractView \| None` | The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its qualification and why a word is unproven; null when its card could not be read. |
 | `rate_budget` | `KnowledgeSourceRateBudget \| None` | The source's declared upstream rate as stored, with nulls for none, to a namespace admin for a source that takes one, and a connected source's only to an admin who owns it; absent otherwise. |
 | `rate` | `KnowledgeSourceRate \| None` | The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else, and when the store did not answer (noted rate_unread). |
 | `archive_imports` | `list[KnowledgeSourceArchiveImport]` | A chat source's newest five archive import jobs, newest first; namespace admins only, [] for anyone else. |
@@ -1683,6 +1737,7 @@ A namespace's document sources, each with its sync state and who reads its copie
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the sources live in. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1732,6 +1787,7 @@ Read one selected resource through the caller's current worker connection.
 | `namespace` | `str` | required | Collection that owns the source. |
 | `name` | `str` | required | Name of the registered source in the collection. |
 | `resource_id` | `str` | required | Exact selected resource identifier returned by source setup. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1878,6 +1934,7 @@ Replace a registered document source's credential.
 | `namespace` | `str` | required | The namespace the source's documents live in. |
 | `name` | `str` | required | The source name. |
 | `credential` | `str` | required | The replacement credential, of the same form as add's; stored encrypted, never returned. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1938,6 +1995,7 @@ Add, preview, remove or cancel one source's exclusion rules.
 | `confirm` | `str` | `''` | The source's name; needed to remove a rule or to add one that deletes stored items. |
 | `preview_sha256` | `str` | `''` | The hash of an unexpired dry run of the same call. |
 | `cancel_pending` | `str` | `''` | The id of a rule's pending change: removes that rule and deletes nothing; send it alone. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1964,6 +2022,7 @@ Record a request to sync one document source in its sync state.
 | `name` | `str` | required | The source name. |
 | `full` | `bool` | `False` | Ask for a sync pass that lists every document, not only those changed since the last sync pass. |
 | `accept_absent` | `bool` | `False` | Ask for a full sync pass that may retire every copy the source's listing no longer names, whatever share of the source they are: the one sync pass that starts with this request. |
+| `qualify` | `bool` | `False` | Ask the worker's next turn of a source assigned to a worker subject to qualify its spec, its access probe included; namespace admins only, and sent without `full` or `accept_absent`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2009,10 +2068,16 @@ Add items to a registered document source or remove them, change a gdrive source
 | `examples` | `list[CardExample] \| None` | `None` | Questions the source answers, at most 5, each run as a plain reader of the namespace on a change and daily; [] clears them and null keeps them. |
 | `archived_on` | `date \| Literal[''] \| None` | `None` | The date the source is archived from: searches label its hits archived and name its replacements; '' clears it and null keeps it. |
 | `preferred_sources` | `list[str] \| None` | `None` | The sources that replace this one, at most 8: a bare name, or this namespace's namespace/name, must be an active source of this namespace, an entry of another namespace is not checked; [] clears them and null keeps them. |
+| `modes` | `dict[str, RungChoice \| None] \| None` | `None` | Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, and null for the field keeps every choice. |
+| `lag_bounds` | `LagBoundsInput \| None` | `None` | Namespace admins only: each clock's lag bound in seconds, at most the spec's; null keeps them. |
+| `terms` | `TermsInput \| None` | `None` | Namespace admins only: the terms Loom keeps copies under, at most the spec's; null keeps them. |
+| `deletion_lag_action` | `Literal['flag', 'withhold'] \| None` | `None` | Namespace admins only: what reads do once the source's deletion clock is past its bound. flag (the default) shows the clock behind. withhold leaves the source's documents out of every read, and searches of its namespace scan instead of… |
 | `rate_budget` | `KnowledgeSourceRateBudget \| None` | `None` | Namespace admins only, and for a connected source its owner, sent with no other change (beside `paused` for a source assigned to a worker): the source's declared upstream rate; {} clears it, null leaves it as stored. |
 | `secret_policy` | `Literal['', 'redact', 'hold', 'refuse'] \| None` | `None` | Namespace admins only, sent with no other change but `secret_allow_patterns`: what the source's document writes do with a credential-shaped value. redact masks it, hold keeps it out of search and fetch behind a placeholder, refuse stores… |
 | `secret_allow_patterns` | `list[str] \| None` | `None` | Namespace admins only, sent with no other change but `secret_policy`: RE2 patterns of identifiers that look like credentials and are not; a detected value a pattern matches whole is kept as written. [] clears them; null leaves them as… |
+| `exclude_authors` | `list[str] \| None` | `None` | Namespace admins only, for a chat source, sent with no other change but the secret policy fields: the member and bot ids whose messages the source leaves out of its copies, and `answer_app` for posts marked `loom_answer` (the default). []… |
 | `discover_org_wide` | `bool \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search and listing to every reader their access list admits; null leaves it as stored. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2038,6 +2103,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `optout_reaction` | `str \| None` | Slack only: the opt-out reaction this call stored, '' when it cleared one; null when the call left the reaction as it was, and for other kinds. |
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode, as in force after the call; false for other kinds. |
 | `card` | `SourceCardSummary \| None` | The source's card as stored after the call, with this call's lint advice; null when the call set no card field. |
+| `contract` | `ContractView \| None` | The source's contract after the call; null when the call set no contract field. |
 
 ## `knowledge.source.worker.claim`
 
@@ -2051,6 +2117,7 @@ Ask for one turn of one document source assigned to the calling worker subject.
 | `readers` | `list[str]` | required | The readers this worker runs, 1-16 names; a source of another reader is not offered. |
 | `profile_digests` | `list[str]` | required | The SHA-256 digests of the reader profiles this worker holds, 1-64; a source approved on another profile is not offered. |
 | `budget_want_rps` | `float \| None` | `None` | The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. |
+| `features` | `list[str]` | *(computed)* | What this worker runs of the turn protocol, at most 8 short lower-case words: `qualify_canary` puts the access probe a qualification turn names. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2088,6 +2155,8 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `reader_options` | `dict[str, bool \| int \| str \| dict[str, bool \| int \| str] \| None] \| None` | `None` | With `done`: the reader profile's options as the worker reads them, shown on the source; at most 16 keys of `[a-z][a-z0-9_]`, up to 40 characters, one level of nesting and 4,096 bytes as JSON; None keeps what the last turn sent. |
 | `reader_stats` | `dict[str, int] \| None` | `None` | With `done`: the reader's own counts for the turn, such as Markdown fallbacks and redirects followed or refused; None keeps the last turn's. |
 | `qualification` | `KnowledgeSourceWorkerQualification \| None` | `None` | With `done`, on a turn whose claim named `qualify`: the conformance report of the spec the turn ran, stored when its `spec_digest` is the assigned profile's digest. |
+| `contract` | `DeclaredContract \| None` | `None` | With `done`, from a worker whose claim answer lists `contract_declared`: the contract the bound spec declares, stored for the assigned profile's digest. |
+| `canary_put` | `bool` | `False` | With `done`, on a turn whose claim named `qualify.canary`: the access probe was put and stored. |
 | `budget_want_rps` | `float \| None` | `None` | The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. |
 | `rate_limit_answers` | `list[KnowledgeSourceWorkerRateLimitAnswer]` | *(computed)* | The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as they say. |
 
@@ -2245,14 +2314,20 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `permission_lag_bound_s` | `int \| None` | `None` | Seconds a copy's access list is trusted after the worker read it: at least twice the sync interval and at most LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS. |
 | `discover_org_wide` | `bool \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search and listing to every reader their access list admits; null: off for a new source… |
 | `preview_sha256` | `str` | `''` | Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which holds while the source's version, the access and the live grants made on the… |
+| `modes` | `dict[str, RungChoice \| None] \| None` | `None` | Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, and null for the field keeps every choice. |
+| `lag_bounds` | `LagBoundsInput \| None` | `None` | Namespace admins only: each clock's lag bound in seconds, at most the spec's; null keeps them. |
+| `terms` | `TermsInput \| None` | `None` | Namespace admins only: the terms Loom keeps copies under, at most the spec's; null keeps them. |
+| `deletion_lag_action` | `Literal['flag', 'withhold'] \| None` | `None` | Namespace admins only: what reads do once the source's deletion clock is past its bound. flag (the default) shows the clock behind. withhold leaves the source's documents out of every read, and searches of its namespace scan instead of… |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The source assigned. |
 | `source_id` | `str` | The registration's id: the same across changes, new after a remove. |
 | `created` | `bool` | Whether this call made the source. |
-| `changed` | `bool` | Whether this call wrote a row; false when the assignment was already as sent. |
+| `changed` | `bool` | Whether this call wrote the source's registry row, false when the assignment was already as sent; a contract change shows in `contract`. |
 | `switch` | `Literal['', 'narrow', 'widen']` | How this call switched who reads the source's copies: `narrow` (namespace to mirrored) or `widen` (mirrored to namespace); '' for no switch. |
+| `contract` | `ContractView \| None` | The source's contract after the call; null when the call set no contract field. |
 
 ## `knowledge.source.worker_assign_preview`
 
@@ -2279,6 +2354,10 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `permission_lag_bound_s` | `int \| None` | `None` | Seconds a copy's access list is trusted after the worker read it: at least twice the sync interval and at most LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS. |
 | `discover_org_wide` | `bool \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search and listing to every reader their access list admits; null: off for a new source… |
 | `preview_sha256` | `str` | `''` | Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which holds while the source's version, the access and the live grants made on the… |
+| `modes` | `dict[str, RungChoice \| None] \| None` | `None` | Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, and null for the field keeps every choice. |
+| `lag_bounds` | `LagBoundsInput \| None` | `None` | Namespace admins only: each clock's lag bound in seconds, at most the spec's; null keeps them. |
+| `terms` | `TermsInput \| None` | `None` | Namespace admins only: the terms Loom keeps copies under, at most the spec's; null keeps them. |
+| `deletion_lag_action` | `Literal['flag', 'withhold'] \| None` | `None` | Namespace admins only: what reads do once the source's deletion clock is past its bound. flag (the default) shows the clock behind. withhold leaves the source's documents out of every read, and searches of its namespace scan instead of… |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2485,6 +2564,7 @@ List or search the resources of the caller's own worker account; nothing is stor
 | `connection_id` | `UUID` | required | Opaque ID of the caller's own worker account, as the accounts list names it. |
 | `query` | `str` | `''` | What to search the account for, at most 1000 characters with no control character; empty, the default, lists the account's resources instead. |
 | `cursor` | `str \| None` | `None` | The previous answer's `next_cursor`, sent with the same query; omit for the first page. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2556,6 +2636,7 @@ One revision of a suite with its cases; the current one by default, and with it 
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `suite` | `str` | required | The suite to read, by name. |
 | `revision` | `int` | `0` | A past revision to read; 0 (the default) reads the current one. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2691,6 +2772,7 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 | `max_windows` | `int` | `64` | Cap on map calls; a corpus needing more is answered from the first `max_windows` windows and `truncated` is set. |
 | `include_turns` | `bool` | `False` | List every turn each cited chunk of a meeting or chat covers, up to 20, in `cited_chunks[i].discussion`, instead of the first and last; default false. |
 | `include_hidden` | `bool` | `False` | Hidden text Also read the chunks whose text the original hid, each led by its label. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2734,6 +2816,7 @@ Edit doc-level metadata (title, description, tags, automatic anchors, content ch
 | `client_channel` | `Literal['dashboard', 'cli', 'cli_unattended', 'http']` | `'http'` | The client the person confirms through; over MCP the channel recorded is `mcp`. |
 | `hidden_visible` | `list[str] \| Literal['all_current'] \| None` | `None` | Hidden passages every reader is served, still labelled: passage hashes from knowledge.get include_hidden's hidden_passages, or "all_current" for every passage the document holds now; [] serves none again. |
 | `protected` | `bool \| None` | `None` | True protects the document: an agent's change of it is refused until a person removes the protection (false), which its setter or an admin of the namespace may do. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2782,12 +2865,15 @@ Same fields as knowledge.add.
 | `agent` | `str` | `''` | The agent writing the document, stored on it and on every chunk for provenance; an end-user token's signed `agent` takes its place. |
 | `session_id` | `str` | `''` | The session the document was written in (a chat, an agent run): stored on it and on every chunk, and `knowledge.search` filters on it. |
 | `source_class` | `str \| None` | `None` | What the content is, when it is not the writer's own: `derived` (an agent wrote it from other content), `external` (fetched: a page, a tool's result) or `imported`. |
+| `author_kind` | `Literal['', 'bot', 'agent']` | `''` | Declare the text machine-written, `bot` or `agent`; '' lets Loom decide from the writer. |
+| `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred'] \| None` | `None` | How the writer knows the text: `firsthand`, `reported` by someone else, or `inferred`; '' is unknown. |
 | `expected_revision` | `int \| None` | `None` | Store only over this live revision, the `revision` knowledge.get answered: 0 stores only when no document is live at `source_uri`, another number only when the live revision is that number. |
 | `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to knowledge_derived_from_max (50 by default) source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
 | `replaces` | `list[str] \| None` | `None` | Documents this one replaces (supersession, renames): up to knowledge_replaces_max (10 by default) addresses in this namespace, or knowledge:<namespace>/<source_uri> in another you can write. |
 | `decisions` | `list[str]` | *(computed)* | Decisions this document rests on, merged into the decisions: list of its frontmatter (each once, comments kept): decision:<16 hex> (this namespace), <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>, optionally followed… |
 | `change_note` | `str` | `''` | What this write changes and why, up to 500 characters; kept on the revision (or the draft) and shown to reviewers. |
 | `expected_draft_sha256` | `str \| None` | `None` | Under Agent drafts: the content_sha256 of your open draft of this document, which this write then replaces. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

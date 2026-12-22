@@ -104,11 +104,17 @@ BASELINE = {
     # ParseFailed.path, a file path in the repository the pass reads and none of the
     # parser's text: kept in the pass's errors, a list that is only logged.
     "server/identity/app/ontology_refs_follow.py": 1,
+    # AuthUnavailable's wait, an integer, and BotFlagsPending's Loom-written text, which
+    # names the bot's flags this server does not enforce.
+    "server/identity/app/scim_groups.py": 2,
     "server/insights/app/admin_routes.py": 2,
     # check_authorized's refusal: Loom-written, quoting the caller's own org and namespace.
     "server/insights/app/ops.py": 1,
     "server/insights/app/provider_validation.py": 3,
     "server/insights/store/deploy_delta.py": 1,
+    # A contract refusal's message (`contract_choice.ChoiceRefused`): Loom-written, quoting
+    # the caller's own choice and what the source's contract allows.
+    "server/knowledge/app/contract_admin.py": 1,
     "server/knowledge/app/conversations.py": 1,
     "server/knowledge/app/document_checks.py": 2,
     "server/knowledge/app/download_routes.py": 2,
@@ -159,6 +165,9 @@ BASELINE = {
     "server/memory/app/sensitivity_sweep.py": 1,
     "server/memory/app/session_outcomes.py": 2,
     "server/memory/app/trajectory_notes.py": 5,
+    # compile_caller_regex's refusal of an entity kind's own key pattern, Loom-written
+    # around RE2's fragment of that pattern
+    "server/memory/domain/entity_kinds.py": 1,
     "server/memory/domain/record_constraints.py": 1,
     "server/memory/workers/code_links.py": 1,
     "server/memory/workers/conflict_resolver.py": 3,
@@ -186,6 +195,9 @@ BASELINE = {
     "server/tracker/workers/links.py": 2,
     "server/tracker/workers/test_daily.py": 2,
     "server/transport/http.py": 1,
+    # AuthUnavailable's wait, an integer, and BotFlagsPending's Loom-written text, which
+    # names the bot's flags this server does not enforce.
+    "server/transport/tenancy_gate.py": 2,
 }
 
 

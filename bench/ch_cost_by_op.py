@@ -258,7 +258,7 @@ def render(report: CostReport) -> str:
 # ----------------------------------------------------------------------------
 
 
-_DATABASE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+DATABASE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def ch_request(
@@ -280,13 +280,15 @@ def ch_request(
     )
 
 
-def _ch(
+def ch_rows(
     url: str,
     user: str,
     password: str,
     sql: str,
     params: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
+    """The rows of one read-only statement (`ch_request`). A refusal exits with
+    ClickHouse's status and the start of its message."""
     try:
         with urllib.request.urlopen(ch_request(url, user, password, sql, params), timeout=300) as r:
             return [json.loads(line) for line in r.read().decode().splitlines() if line.strip()]
@@ -325,11 +327,11 @@ def main() -> int:
         help="EXPLAIN indexes=1 the newest query of this shape hash",
     )
     args = ap.parse_args()
-    if not _DATABASE_RE.match(args.ch_database):
+    if not DATABASE_RE.match(args.ch_database):
         ap.error(f"--ch-database {args.ch_database!r} is not a database name")
 
     if args.explain:
-        rows = _ch(
+        rows = ch_rows(
             args.ch_url,
             args.ch_user,
             args.ch_password,
@@ -342,7 +344,7 @@ def main() -> int:
         text = str(rows[0]["query"])
         print(text.strip()[:2000])
         print()
-        plan = _ch(
+        plan = ch_rows(
             args.ch_url,
             args.ch_user,
             args.ch_password,
@@ -352,7 +354,7 @@ def main() -> int:
         return 0
 
     if args.shapes:
-        rows = _ch(
+        rows = ch_rows(
             args.ch_url,
             args.ch_user,
             args.ch_password,
@@ -366,7 +368,7 @@ def main() -> int:
         return 0
 
     if args.request_id:
-        rows = _ch(
+        rows = ch_rows(
             args.ch_url,
             args.ch_user,
             args.ch_password,
@@ -384,7 +386,9 @@ def main() -> int:
                 )
         return 0
 
-    rows = _ch(args.ch_url, args.ch_user, args.ch_password, by_op_sql(args.hours, args.ch_database))
+    rows = ch_rows(
+        args.ch_url, args.ch_user, args.ch_password, by_op_sql(args.hours, args.ch_database)
+    )
     report = build_report(args.hours, rows)
     print(json.dumps(report.to_json(), indent=2) if args.json else render(report))
     return 0

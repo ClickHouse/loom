@@ -652,7 +652,9 @@ def test_a_stored_answer_is_filed_under_the_org_the_call_acted_in(
 # The names of `authz.__all__` that answer for a principal and keep no check, with why.
 _NOTES_NOTHING = {
     "restricted_allows": "the listing filter built on it would keep every restricted name",
-    "restricted_refusal": "a handler that decides with it asks `row_in_scope` at admin next",
+    "restricted_refusal": (
+        "a handler that decides with it asks `row_in_scope` at admin next or notes its verdict"
+    ),
     "restricted_verdict": "the listing filter built on it would keep every restricted name",
     "claims_reach": "judges claims no request carries",
     "platform_reach": "reads the token's own flat role, which a stored answer does not record",
@@ -778,6 +780,7 @@ _UNNOTED_CALLERS = {
     ("server/identity/app/namespace.py", "_is_admin"): (
         "reads the grant only with auth off; with auth on it asks `row_in_scope` at admin"
     ),
+    ("server/identity/app/namespace.py", "admit_restrict"): "notes its verdict itself",
     ("server/identity/app/namespace.py", "require_admin_of_existing"): (
         "asks `row_in_scope` at admin after the restricted gate"
     ),

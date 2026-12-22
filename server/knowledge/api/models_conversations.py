@@ -18,12 +18,15 @@ from server.core.read_envelope import Coverage
 from server.erasure.api.erasure import ErasureStatus
 from server.knowledge.domain.conversations import ConversationRole
 from server.knowledge.domain.session_refs import NO_SESSION, NoSession, parse_ref
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.operations.reply_shape import ReplyChars
 
 # A date with no time: `until` reads it as the whole day.
 _BARE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# not a setting: the wire bound of conversation.search's top_k
+CONVERSATION_TOP_K_MAX = 200
 
 
 class ConversationCreateInput(BaseModel):
@@ -377,7 +380,7 @@ class ConversationUndoImportOutput(BaseModel):
     more: bool = False
 
 
-class ConversationGetInput(ReplyChars):
+class ConversationGetInput(ReplyChars, PerItemInput):
     """Fetch one thread by id, or the turns around a search hit's `ref`.
 
     A thread read returns the thread's metadata and, on request, its messages. A `ref` read
@@ -499,7 +502,7 @@ class ConversationGetOutput(BaseModel):
     deletable: bool = False
 
 
-class ConversationListInput(ReplyChars):
+class ConversationListInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
     # "*" or "-" reads every agent's turns in the thread (a turn two agents both logged
@@ -523,7 +526,7 @@ class ConversationListOutput(BaseModel):
     next_cursor: str | None = None
 
 
-class ConversationSearchInput(ReplyChars):
+class ConversationSearchInput(ReplyChars, PerItemInput):
     """Find past-session user and assistant turns by words, phrase or meaning.
 
     Turns come from the recorded conversations and from the turns kept for memory
@@ -569,7 +572,7 @@ class ConversationSearchInput(ReplyChars):
     # users from one namespace set it so a search cannot cross their user boundary.
     user_id: str | None = None
     # At most this many hits (1-200).
-    top_k: int = Field(default=20, ge=1, le=200)
+    top_k: int = Field(default=20, ge=1, le=CONVERSATION_TOP_K_MAX)
     # "all_mine" also reads the caller's own namespaces, up to
     # `memory_search_fanout_max_namespaces`.
     namespace_scope: Literal["this", "all_mine"] = "all_mine"
@@ -662,7 +665,7 @@ class ConversationSearchOutput(BaseModel):
     empty_note: str = ""
 
 
-class ConversationSearchSavedMessagesInput(ReplyChars):
+class ConversationSearchSavedMessagesInput(ReplyChars, PerItemInput):
     """Hybrid search over only the messages one user saved with
     conversation.save_message, not the whole transcript.
 
@@ -700,7 +703,7 @@ class ConversationSearchSavedMessagesOutput(BaseModel):
     hits: list[_SavedMessageHit]
 
 
-class ConversationListSavedMessagesInput(ReplyChars):
+class ConversationListSavedMessagesInput(ReplyChars, PerItemInput):
     """Page through the messages a user saved, newest first, with no query: the
     first view of a "Saved" panel before anything is typed."""
 
@@ -748,7 +751,7 @@ class ConversationListSavedMessagesOutput(BaseModel):
 
 # conversation.threads — recent thread list (grouped over loom.conversations),
 # for the Conversations page's no-query "what threads exist" entry point.
-class ConversationThreadsInput(ReplyChars):
+class ConversationThreadsInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
     agent: str = "*"  # "*" or "-" lists every agent's threads

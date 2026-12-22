@@ -53,6 +53,7 @@ from server.settings import settings
 from tests.fixtures.previous_usage_fold import fold_alter
 from tests.integration._pg_database import create_database, drop_database
 from tests.integration._resources import ch_client_from_env, unique_org
+from tests.integration._stored_memory import seal_as_boot
 from tests.unit.document_admission import admitting
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -201,8 +202,16 @@ async def _reads(org: str) -> dict[tuple[str, str], Any]:
     return out
 
 
+async def _seal_the_copy() -> None:
+    """The copy's rows, which a pass stores plain, sealed as the first boot under the
+    Postgres authority seals them before anything serves."""
+    async with pg.dedicated() as conn:
+        await seal_as_boot(conn)
+
+
 async def _over_the_copy(monkeypatch: pytest.MonkeyPatch, org: str) -> dict[Any, Any]:
-    """`_reads` under the Postgres authority, reading the copy."""
+    """`_reads` under the Postgres authority, reading the copy, sealed first."""
+    await _seal_the_copy()
     with monkeypatch.context() as patch:
         patch.setattr(settings, "storage_authority", "postgres")
         return await _reads(org)
@@ -363,7 +372,9 @@ async def _documents(org: str) -> dict[tuple[str, str], Any]:
 
 
 async def _copied_heads(org: str) -> dict[tuple[str, str], Any]:
-    """Every head the copy holds, as a read under the Postgres authority hydrates it."""
+    """Every head the copy holds, sealed first, as a read under the Postgres authority
+    hydrates it."""
+    await _seal_the_copy()
     out = {}
     for ns in NAMESPACES:
         for uri, head in (await pg_documents.heads(org, ns, list(DOCS))).items():
@@ -646,6 +657,7 @@ async def test_an_export_right_after_a_move_keeps_the_usage_counts(
         ],
     )
     await _pass(stores)
+    await _seal_the_copy()
 
     with monkeypatch.context() as patch:
         patch.setattr(settings, "storage_authority", "postgres")

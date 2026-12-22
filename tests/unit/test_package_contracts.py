@@ -74,6 +74,7 @@ CORE_IO = (
     "server.core.hosts",
     "server.core.webhooks",
     "server.core.leases",
+    "server.core.sealed_keys",
     "server.core.governance_journal",
     "server.core.store",
     "server.core.object_store",

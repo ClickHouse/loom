@@ -60,6 +60,7 @@ from server.auth.context import current_auth_var  # noqa: E402
 from server.code.app import common as code_common  # noqa: E402
 from server.settings import settings  # noqa: E402
 from tests import _loop_state  # noqa: E402
+from tests._per_item_scope import handlers_run_as_a_read  # noqa: E402, F401 — a fixture
 
 if TYPE_CHECKING:
     from server.clients.upstream_draw import DrawScope
@@ -202,6 +203,25 @@ def _decision_links_closed() -> Iterator[None]:
     decision_gate.links_open = closed  # type: ignore[assignment]
     yield
     decision_gate.links_open = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _link_writers_closed() -> Iterator[None]:
+    """The link writers' gate reads closed and no link row may exist, with no fleet
+    read: a document write stores no link, alias or derivation record, and a deletion,
+    a source's removal or a move reads no link table. A test of the link writers opens
+    them with `monkeypatch.setattr(item_links_write, "links_open" | "may_hold_rows",
+    ...)`. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import item_links_write
+
+    async def closed() -> bool:
+        return False
+
+    real = item_links_write.links_open, item_links_write.may_hold_rows
+    item_links_write.links_open = closed  # type: ignore[assignment]
+    item_links_write.may_hold_rows = closed  # type: ignore[assignment]
+    yield
+    item_links_write.links_open, item_links_write.may_hold_rows = real  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)
@@ -1707,12 +1727,15 @@ def _no_registry_rows(request: pytest.FixtureRequest) -> Iterator[None]:
 def _no_assigned_sources(request: pytest.FixtureRequest) -> Iterator[None]:
     """A statement that reads documents or chunks first reads its namespaces' assigned
     sources, their stamps and the switches still retiring copies there
-    (`copy_freshness.stamps`), which a process keeps. Unit fakes answer statements by
-    shape, so the read answers no source unless a test is marked `copy_stamps`, and no
-    test sees the stamps another kept."""
+    (`copy_freshness.stamps`), and the cards of its native sources set to withhold
+    (`copy_freshness._native`), which a process keeps. Unit fakes answer statements by
+    shape, so the stamps read answers no source unless a test is marked `copy_stamps`,
+    the card read answers no card unless a test is marked `withhold_cards`, and no test
+    sees what another kept."""
     from server.knowledge.app import copy_freshness
 
     before = copy_freshness.store.assigned_in, copy_freshness.retirements.switched_in
+    cards = copy_freshness.catalog_store.withholding_cards
     if not request.node.get_closest_marker("copy_stamps"):
 
         async def _none(org: str, namespaces: list[str], **_k: object) -> list[object]:
@@ -1723,10 +1746,17 @@ def _no_assigned_sources(request: pytest.FixtureRequest) -> Iterator[None]:
 
         copy_freshness.store.assigned_in = _none  # type: ignore[assignment]
         copy_freshness.retirements.switched_in = _no_switch  # type: ignore[assignment]
+    if not request.node.get_closest_marker("withhold_cards"):
+
+        async def _no_cards(org: str, namespaces: list[str], **_k: object) -> list[object]:
+            return []
+
+        copy_freshness.catalog_store.withholding_cards = _no_cards  # type: ignore[assignment]
     copy_freshness.reset()
     yield
     copy_freshness.reset()
     copy_freshness.store.assigned_in, copy_freshness.retirements.switched_in = before
+    copy_freshness.catalog_store.withholding_cards = cards
 
 
 @pytest.fixture(autouse=True)
@@ -1760,8 +1790,9 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     (`document_effects.after_publish_many`; a move and a restore first carry them,
     `anchoring.carry_code_state`, `anchoring.revive`), and `knowledge.outline` and
     `knowledge.list` read them back (`anchor_views.read`, the outline's marks,
-    `document_parses.page_parses`), and a list row or a get of a deleted address its
-    replacer (`links_read.replacers`). Unit fakes of the document store hold none of them,
+    `document_parses.page_parses`), a list row or a get of a deleted address its
+    replacer (`links_read.replacers`), and a search folding copies the replacers among its
+    hits (`links_read.replaced_among`). Unit fakes of the document store hold none of them,
     so writes record nothing and reads find none unless a test is marked `document_anchors`."""
     if request.node.get_closest_marker("document_anchors"):
         yield
@@ -1802,6 +1833,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
         anchoring.carry_code_state,
         anchoring.revive,
         links_read.replacers,
+        links_read.replaced_among,
     )
     document_effects.after_publish_many = _recorded  # type: ignore[assignment]
     anchor_views.read = _none  # type: ignore[assignment]
@@ -1810,6 +1842,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     anchoring.carry_code_state = _carried  # type: ignore[assignment]
     anchoring.revive = _carried  # type: ignore[assignment]
     links_read.replacers = _unreplaced  # type: ignore[assignment]
+    links_read.replaced_among = _unreplaced  # type: ignore[assignment]
     yield
     (
         document_effects.after_publish_many,
@@ -1819,6 +1852,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
         anchoring.carry_code_state,
         anchoring.revive,
         links_read.replacers,
+        links_read.replaced_among,
     ) = original  # type: ignore[assignment]
 
 

@@ -1054,6 +1054,7 @@ async def _grants(run: _Run) -> None:
     its row, so one made after the read does not: where it blanked the granter, this
     run's row, which names the import as granter, replaces it."""
     from server.auth.aliases import canonical_subject, spellings, verified_spellings
+    from server.core.principals import is_public
     from server.operations.base import grant_rank
 
     held = await _held_grants(run)
@@ -1090,6 +1091,11 @@ async def _grants(run: _Run) -> None:
                 {k for n in (stored, *every) for k in gate_keys(n)},
             )
         stored, admits, reaches = spelled[(d.target_org, subject)]
+        if is_public(stored):
+            # The reserved subject: a source grant to it, or to an email the target ties
+            # to an account whose login handle is `public`, from before it was reserved.
+            run.count(d, "grants_public_reserved")
+            continue
         if any(have.get((d.target_org, d.target, n)) == "" for n in reaches):
             run.count(d, "grants_revoked_on_target")
             continue
@@ -1706,8 +1712,9 @@ async def _write_refusals(run: _Run, rows: list[dict[str, Any]]) -> None:
 
 
 async def _documents(run: _Run) -> None:
-    """Each document through `knowledge.upsert`, with its original and the passages the
-    original hid (none in a bundle of a build before them): chunked and embedded by the
+    """Each document through `knowledge.upsert`, with its original, the passages the
+    original hid and who wrote it and how its writer knew it (`author_kind`,
+    `evidence_class`; none in a bundle of a build before them): chunked and embedded by the
     target's embedder, each hidden passage apart and left out of agent reads. A
     source_uri the target namespace serves or has served is left as it is, whether an
     earlier run wrote it or the target's owners did, before the run or during it: each
@@ -1751,6 +1758,7 @@ async def _documents(run: _Run) -> None:
             agent="" if doc.get("agent") in (None, "-") else doc["agent"],
             session_id="" if doc.get("session_id") in (None, "-") else doc["session_id"],
             source_class="imported",
+            evidence_class=doc.get("evidence_class") or "",
         )
         hidden = hidden_text.stored(
             doc["content"], doc.get("hidden_json") or "", doc.get("hidden_checked") or 0
@@ -1765,6 +1773,9 @@ async def _documents(run: _Run) -> None:
                     # The target's source of the same name screens it; text another
                     # instance stored is masked where a policy refuses, never left out.
                     rewrite=True,
+                    # Its writer's kind on the source instance, '' from a build before it:
+                    # the importer did not write the text.
+                    author_kind=doc.get("author_kind") or "",
                 )
         except ChecksRequiredError:
             # Held by a required regression suite of the target until it has passing

@@ -45,13 +45,15 @@ OWED_PREFIX: Final = "owed/"
 # the reconcile pass's cursor: JSON [org, namespace] of the first namespace a pass that ran
 # out of time did not reach, where the next pass starts; '' once a pass reached them all
 RECONCILE_START: Final = "reconcile/start"
-# not settings: a writer's lease is renewed while held, so its TTL is only the takeover
-# wait once its holder died; its block is a read and an insert
+# not a setting: a writer's lease is renewed while held, so its TTL is the takeover wait
+# once its holder died, and how long a repository stays held after a block that raised
+# once it had sent an insert; its block is a read and an insert
 WRITER_LEASE_TTL_S: Final = 30
-# the most a register waits for a repository's lease before it leaves owed items: a
-# waiting writer polls at most every 2 s (leases._POLL_MAX_S)
+# not a setting: a register waits out another writer's block (a read and an insert),
+# never a follow slice: past it it leaves owed items, which the slice that holds the
+# lease settles
 REGISTER_LEASE_WAIT_S: Final = 2.0
-# the erasure step's wait: longer than one follow slice
+# not a setting: the erasure step's wait, longer than one follow slice
 PURGE_LEASE_WAIT_S: Final = 60.0
 # what the rows the reconcile pass inserts are written as: no register named them
 REFS_WORKER_ACTOR: Final = "worker:ontology-code-refs"
@@ -321,8 +323,9 @@ async def settle_owed_entries(org: str, cns: str, *, until: float = math.inf) ->
     by_entry: dict[tuple[str, str, str], list[str]] = defaultdict(list)
     actors: dict[tuple[str, str, str], str] = {}
     for key, item in (await _owed(f"{OWED_PREFIX}{org}/{cns}/")).items():
-        # a code namespace whose name extends this one's shares the prefix
-        if item.get("code_namespace") != cns:
+        # an org or a code namespace whose name continues this one's with a `/` shares
+        # the prefix
+        if item.get("org") != org or item.get("code_namespace") != cns:
             continue
         entry = (item["namespace"], item["kind"], item["name"])
         by_entry[entry].append(key)
@@ -370,13 +373,14 @@ async def purge_leases(org: str, cnss: Sequence[str]) -> AsyncIterator[list[str]
 
 
 async def forget_owed(org: str, cnss: Sequence[str]) -> int:
-    """Delete every owed item of `cnss`: the erasure step, and the reconcile pass for a
-    retired code namespace. The items deleted."""
+    """Delete every owed item of `cnss` in `org`: the erasure step, and the reconcile pass
+    for a retired code namespace. An org whose name continues this one's with a `/` shares
+    the key prefix, so the item's own org decides. The items deleted."""
     wanted = set(cnss)
     keys = [
         key
         for key, item in (await _owed(f"{OWED_PREFIX}{org}/")).items()
-        if item.get("code_namespace") in wanted
+        if item.get("org") == org and item.get("code_namespace") in wanted
     ]
     await code.delete_worker_cursors(keys, namespace=CURSOR_NS)
     return len(keys)
@@ -443,9 +447,13 @@ async def reconcile(result: RefsReconcileResult, *, until: float) -> None:
 
 async def _retired(result: RefsReconcileResult, refused: list[str]) -> None:
     """Delete the rows and owed items of each listed code namespace whose retirement the
-    registry holds, under its lease, after one forced registry read (a retirement another
-    replica wrote). An unread registry deletes nothing."""
-    from server.code.app.index.repo_registry import refresh_db_repos
+    registry holds, under its lease, after one registry read made now that sees every
+    write before it (a retirement another replica wrote, a repository added again). A
+    read that failed keeps the last snapshot, which may hold the retirement of a
+    repository added again since, so it deletes nothing and says so in `result.errors`;
+    neither does an unread registry. A namespace registered again by the time its lease
+    is held is left."""
+    from server.code.app.index.repo_registry import read_registry, registered
 
     listed = set(await store.code_namespaces(live=False)) | await owed_code_namespaces()
     unconfigured = sorted(
@@ -455,7 +463,11 @@ async def _retired(result: RefsReconcileResult, refused: list[str]) -> None:
     )
     if not unconfigured:
         return
-    await refresh_db_repos(force=True)
+    with sequential_reads():  # a lagging read would show a retirement an add replaced
+        read = await read_registry()
+    if not read:
+        result.errors.append("retired repositories: registry unread")
+        return
     for org, cns in unconfigured:
         if not retired_code_namespace(org, cns):
             continue
@@ -463,7 +475,9 @@ async def _retired(result: RefsReconcileResult, refused: list[str]) -> None:
             async with leases.cluster_lease(
                 lease_name(org, cns), ttl_s=WRITER_LEASE_TTL_S, wait_s=0
             ):
-                if await erasing.being_erased(org, cns):
+                # asked again here, by a read of the store: the repository may have been
+                # added again since the pass's read
+                if await erasing.being_erased(org, cns) or await registered(org, cns):
                     continue
                 # `code.repo.remove` or `code.repo.remove_all` recorded the removal before
                 # it wrote the retirement.
@@ -473,14 +487,21 @@ async def _retired(result: RefsReconcileResult, refused: list[str]) -> None:
         except (leases.LeaseBusy, leases.LeaseUnavailable):
             result.busy += 1
             continue
+        except Exception as e:  # noqa: BLE001 — one repository's failure never stops the sweep
+            log.warning(
+                "ontology refs reconcile: retiring %s/%s failed: %s", org, cns, type(e).__name__
+            )
+            result.errors.append(f"retiring {org}/{cns}: {type(e).__name__}")
+            continue
         result.retired_repositories += 1
 
 
 async def _reconcile_namespace(org: str, ns: str, result: RefsReconcileResult) -> None:
     """One namespace's rows, a configured code namespace at a time under its lease: those
-    its stored refs, its live rows and its kept rows are in. A kept row of a ref no longer
-    stored may be the only row of its code namespace (an earlier build's register left
-    it), and it loses its keep there."""
+    its stored refs, its live rows and its kept rows are in. One that fails is named in
+    `result.errors`, and the next is taken. A kept row of a ref no longer stored may be
+    the only row of its code namespace (an earlier build's register left it), and it
+    loses its keep there."""
     with sequential_reads():
         stored = await ontology_store.stored_refs(org, ns)
         rows = await store.for_namespace(org, ns)
@@ -499,6 +520,11 @@ async def _reconcile_namespace(org: str, ns: str, result: RefsReconcileResult) -
                 await _reconcile_code_namespace(org, ns, cns, result)
         except (leases.LeaseBusy, leases.LeaseUnavailable):
             result.busy += 1
+        except Exception as e:  # noqa: BLE001 — one code namespace's failure never stops its namespace
+            log.warning(
+                "ontology refs reconcile: %s/%s/%s failed: %s", org, ns, cns, type(e).__name__
+            )
+            result.errors.append(f"{org}/{ns}/{cns}: {type(e).__name__}")
 
 
 async def _reconcile_code_namespace(

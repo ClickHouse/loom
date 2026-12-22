@@ -857,7 +857,7 @@ def code_wired(monkeypatch):
     async def _as_of(repo, org, ns):
         return {"commit": "head", "status": "fresh"}
 
-    monkeypatch.setattr(hb, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     import server.code.app.search_fanout as fanout
 
     async def _authorize(org, namespaces, *, op="code.search"):

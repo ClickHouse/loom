@@ -10,7 +10,8 @@ MCP handshake.
 Narrowed is the request's read scope: a token pinned with `read_user_id`, a token whose
 `read_scope` claim is `own_user` or `own_session`, a request that narrows itself with
 `read_scope`, and a scope that does not resolve. The handshake serves no request, so
-there the token alone decides.
+there the token alone decides; a grants-only bot, whose every read the gate refuses, gets
+neither the mentor line nor its profile there.
 
 The first cases run the real router, MCP dispatch and role gate up to stub handlers
 (`tests.unit.test_op_transport_contract`); the others call the transports' mentor
@@ -1091,6 +1092,34 @@ def test_the_handshake_of_a_narrowed_token_has_no_mentor_line_and_starts_no_prof
         _cache(_profile(_KEY))
     assert _mentor_line(_NARROWED_TOKENS[token], bound) == ""
     assert warmed == []
+
+
+@pytest.mark.parametrize("cached", [True, False], ids=["profile_cached", "nothing_cached"])
+def test_the_handshake_of_a_grants_only_bot_reads_nothing_for_it(
+    cached: bool, warmed: list[tuple[str, ...]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a grants-only bot, whose every read the gate refuses, is shown a hint
+    read from the ledger or its profile, starts a profile read, or leaves the ledger row
+    of a profile read its handshake did not make."""
+    from server.auth.bot_flags import BotFlags
+
+    if cached:
+        _cache(_profile(_KEY))
+    bot = _token(bot_flags=BotFlags(grants_only=True))
+    assert _mentor_line(bot, "no_scope_bound") == ""
+    assert asyncio.run(mcp_primer._profile_section(bot, dict(_HERE))) == ""
+    assert warmed == []
+
+    async def _defaults(_auth: Any, _client_name: str | None = None) -> dict[str, str]:
+        return dict(_HERE)
+
+    emitted: list[dict[str, Any]] = []
+    monkeypatch.setattr(mcp_primer, "_caller_defaults", _defaults)
+    monkeypatch.setattr(mcp_primer, "_emit_mcp_event", lambda **kw: emitted.append(kw))
+    asyncio.run(mcp_primer._emit_initialize_event(bot, "client"))
+    assert emitted == []
+    asyncio.run(mcp_primer._emit_initialize_event(_token(), "client"))  # an unflagged one's
+    assert [e["op_name"] for e in emitted] == [mcp_primer.INITIALIZE_OP]
 
 
 @_scope_bound

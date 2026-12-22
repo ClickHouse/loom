@@ -25,9 +25,10 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal, NamedTuple
+from typing import Literal, NamedTuple, cast
 from urllib.parse import urlencode
 
+from server.core.ifc import EvidenceClass
 from server.knowledge.domain.marks import Mark, open_parts, section_address
 from server.knowledge.domain.sections import SectionLookup
 
@@ -83,6 +84,31 @@ class DraftRow:
     updated_at: datetime
     version: int
     bytes: int  # the size of `content` in bytes, read without the text
+    # Who wrote the text and how its writer knows it, as its publish stores them
+    # (`provenance`); '' for a draft stored before every live process stores them. The
+    # class is as its write sent it (`drafted_evidence`).
+    author_kind: str = ""
+    evidence_class: str = ""
+
+
+# A draft's `evidence_class` when its write sent `""`, which its publish sends again to
+# clear the document's class; '' on a draft is a write that sent none, whose publish keeps
+# the document's class over the same text.
+EVIDENCE_CLEARED = "-"
+
+
+def drafted_evidence(sent: EvidenceClass | None) -> str:
+    """What a draft stores of the `evidence_class` its write sent: the class, '' for none
+    and `EVIDENCE_CLEARED` for `""`."""
+    return EVIDENCE_CLEARED if sent == "" else sent or ""
+
+
+def published_evidence(stored: str) -> EvidenceClass | None:
+    """The `evidence_class` a draft's publish sends, as its write sent it
+    (`drafted_evidence`): None when it sent none."""
+    if stored == EVIDENCE_CLEARED:
+        return ""
+    return cast("EvidenceClass", stored) if stored else None
 
 
 @dataclass(frozen=True)

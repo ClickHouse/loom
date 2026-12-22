@@ -765,6 +765,33 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
     )
 
 
+# The kinds no dedicated command reads or settles: the header names `loom call` on the op
+# that settles one of their rows.
+SETTLED_BY_CALL = frozenset(
+    {
+        "conflict",
+        "user_contradicted",
+        "evidence_changed",
+        "upstream_changed",
+        "stale_section",
+        "stale_verification",
+        "document_draft",
+        "question",
+    }
+)
+
+
+def test_every_server_kind_has_a_reader_or_settles_by_call() -> None:
+    """Fails when the server declares a kind that no command reads or settles and that is
+    not listed as settled by `loom call`, when a kind is listed both ways, or when a kind
+    listed as settled by a call has no op to call."""
+    readers = set(cli_worklist.READ_COMMANDS) | set(cli_worklist.SETTLE_COMMANDS)
+    assert set(BY_NAME) <= readers | SETTLED_BY_CALL
+    assert not SETTLED_BY_CALL & readers
+    assert SETTLED_BY_CALL <= set(BY_NAME)
+    assert all(BY_NAME[kind].settle_op for kind in SETTLED_BY_CALL)
+
+
 def test_link_suggestion_names_the_read_with_its_hash(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

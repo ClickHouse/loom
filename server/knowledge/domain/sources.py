@@ -23,7 +23,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from server.core.errors import BadConfigError
 from server.knowledge.domain.access_list import AccessList
@@ -137,6 +137,12 @@ ACCESS_SWITCH_MIGRATION = 311
 # MIRRORED_ACCESS. An older build would rewrite such a row without its options, and its
 # sync would check the token against the public scope set.
 SLACK_PRIVATE_MIGRATION = 320
+# The migration whose build first keeps a Drive source's copies under a rolling window
+# (`server.knowledge.domain.rolling`): a source takes `rolling_days` and
+# `rolling_rederive`, and a turn starts the window's clock, derives copies again and
+# purges the versions below them, only once every live process runs it, since an older
+# build reads neither option and cannot answer the removal cause `rolling_expired`.
+GDRIVE_ROLLING_MIGRATION = 328
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -217,7 +223,15 @@ SYNC_STATE_COPY = "knowledge_source_copy"
 # each entry is a row of loom.cursor_entries, so a write changes only the entries that
 # changed. The other fields stay in the head's `detail`.
 DOCUMENT_MAPS = frozenset(
-    {"mined", "extract_waits", "file_waits", "pictures_checked", "child_pages", "worker_copies"}
+    {
+        "mined",
+        "extract_waits",
+        "file_waits",
+        "pictures_checked",
+        "child_pages",
+        "worker_copies",
+        "rolling_purge_below",
+    }
 )
 
 
@@ -881,6 +895,14 @@ def is_worker_source(src: KnowledgeSource) -> bool:
     )
 
 
+def always_withholds(src: KnowledgeSource) -> bool:
+    """Whether reads leave the source's copies out once its deletion clock is past its
+    bound, whatever its admin chose: a mirrored source's, each judged by its listing, and
+    a worker's, judged by its copy stamps. A native source's documents in its namespace
+    are left out only when its admin chose to withhold them."""
+    return src.access != NAMESPACE_ACCESS or is_worker_source(src)
+
+
 def wire_kind(src: KnowledgeSource) -> str:
     """The kind a source's listings answer: any worker marker reads as `mcp`, so a client
     can tell every worker row apart."""
@@ -958,11 +980,14 @@ def governed(src: KnowledgeSource) -> bool:
 
 def mines(src: KnowledgeSource) -> bool:
     """Whether the sync worker mines `src`'s documents for decisions: a source this
-    build serves, with `mine_decisions` on. A mirrored document is shown only to the
-    readers its list admits and a decision row to every reader of the namespace, and a
-    source assigned to a worker subject is written by that subject's uploads: neither
-    is mined, whatever the row holds."""
-    return served(src) and src.mine_decisions
+    build serves, with `mine_decisions` on, that is not rolling. A mirrored document is
+    shown only to the readers its list admits and a decision row to every reader of the
+    namespace, a source assigned to a worker subject is written by that subject's
+    uploads, and a decision would outlive a rolling source's copy: none is mined, whatever
+    the row holds."""
+    from server.knowledge.domain import rolling  # rolling imports this module
+
+    return served(src) and src.mine_decisions and rolling.rolling_of(src) is None
 
 
 def mirror_synced(src: KnowledgeSource) -> bool:
@@ -1148,6 +1173,36 @@ def json_object(raw: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+# The sync state's mark of a source `knowledge.source.remove` retired: its id and when, as
+# {"source_id": ..., "at": ISO time}, and "done_at" once the governance pass's link repair
+# (`source_governance._retired_links`) left the source holding no item. Only a removal
+# writes it, so the repair reaches no other retirement.
+REMOVAL_MARK = "removal"
+
+
+class RemovalMark(NamedTuple):
+    """A removal's mark as a sync state holds it (`REMOVAL_MARK`)."""
+
+    at: datetime
+    done: bool  # the link repair left the source holding no item
+
+
+def removal_mark(detail: str, source_id: str) -> RemovalMark | None:
+    """The mark in the stored sync state `detail` that `knowledge.source.remove` retired
+    the source `source_id` (`REMOVAL_MARK`); None when it names no removal, another
+    source's, or a time it cannot read."""
+    mark = json_object(detail).get(REMOVAL_MARK)
+    if not isinstance(mark, dict) or mark.get("source_id") != source_id:
+        return None
+    try:
+        at = datetime.fromisoformat(str(mark.get("at")))
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        return None
+    return RemovalMark(at, isinstance(mark.get("done_at"), str))
+
+
 # The key of a source's stored options (`options_json`) that turns `discover_org_wide`
 # on; written only as true, and only once every live process reads it
 # (`access_list.DISCOVERABILITY_MIGRATION`).
@@ -1188,12 +1243,13 @@ CHECKS_HELD_RECORDED = 500  # not a setting: it bounds one source's stored sync 
 # The held files a source's status lists, by address; `checks_held_total` counts all.
 CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely on
 
-# The parts of a stored sync state a reader sees, with their types. The rest
-# (`full`, `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
+# The parts of a stored sync state a reader sees, with their types. The rest (`full`,
+# `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
 # `request_idle_at`, `push_delivered_at`, `cut_at`, and a page store's `child_pages`) is
-# the worker's own bookkeeping, and an assigned source's `rate_budget` its admin's
-# declared rate, which inspect answers to an admin. `checks_held` and
-# `checks_held_total` are derived from the stored record of held files (`sync_of`).
+# the worker's own bookkeeping, a removed source's `removal` the governance pass's
+# (`REMOVAL_MARK`), and an assigned source's `rate_budget` its admin's declared rate,
+# which inspect answers to an admin. `checks_held` and `checks_held_total` are derived
+# from the stored record of held files (`sync_of`).
 SYNC_FIELDS: dict[str, type] = {
     "requested_at": str,
     "last_synced_at": str,
@@ -1231,6 +1287,17 @@ SYNC_FIELDS: dict[str, type] = {
     "secrets_masked": int,
     "secrets_held": int,
     "documents_refused": int,
+    # The links the last turn's writes stored, tombstoned, refused for an attribute or an
+    # address, cut at the per-item cap, and refused by the relation registry by reason.
+    "links_written": int,
+    "links_retracted": int,
+    "links_invalid": int,
+    "links_capped": int,
+    "links_refused": dict,
+    # A rolling source's: the copies derived again since it began rolling, and when its
+    # window began to apply ('' while it is not rolling).
+    "rederived_total": int,
+    "rolling_since": str,
 }
 
 
@@ -1375,7 +1442,7 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
     days = settings.knowledge_source_revoked_purge_days
     if (due := revoked_purge_at(shown.get("revoked_since"), days)) is not None:
         shown["revoked_purge_at"] = due.isoformat()
-    if not src.mine_decisions:
+    if not mines(src):
         return {k: v for k, v in shown.items() if k not in _WAITING_TO_BE_MINED}
     return shown
 
@@ -1402,6 +1469,7 @@ __all__ = [
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_FORMATS",
     "GDRIVE_FORMATS_MIGRATION",
+    "GDRIVE_ROLLING_MIGRATION",
     "GDRIVE_MIME_TYPES",
     "ITEM_FIELDS",
     "KINDS",

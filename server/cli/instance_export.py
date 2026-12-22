@@ -701,6 +701,8 @@ _LEFT_BEHIND = (
         "loom.documents FINAL",
         f"superseded_at IS NULL AND user_id = '-' AND {_RESYNCED}",
     ),
+    # Their catalogues and identity streams write them again.
+    ("entity_records", "loom.entity_records FINAL", "state = 'live'"),
     # Settings, for the owners to set up again
     ("extraction_policies", "loom.extraction_policies FINAL", "deleted = 0"),
     ("conflict_allowlist", "loom.conflict_allowlist FINAL", "tombstoned_at IS NULL"),

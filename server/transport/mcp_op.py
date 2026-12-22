@@ -459,21 +459,22 @@ _INSTEAD: dict[str, str] = {
         "page, or with `loom knowledge query-history add`, which reads the password from "
         "standard input or from the variable --password-env names"
     ),
-    # `loom call --data -` reads the body, credential included, from standard input, so
-    # the credential is never an argument.
+    # The command reads the credential from a file, standard input or a variable, never
+    # from an argument.
     "live.source.add": _credential_instead(
-        "a namespace admin registers the source through the API, an SDK or the CLI's "
-        "`loom call` with this operation and `--data -`, which reads the body from standard "
-        "input"
+        "a namespace admin registers the source through the API, an SDK or "
+        "`loom live source add --namespace <namespace> --name <name>` with --credential-file "
+        "(a path, or - for standard input) or --credential-env"
     ),
     "live.source.rotate": _credential_instead(
-        "a namespace admin replaces it through the API, an SDK or the CLI's `loom call` "
-        "with this operation and `--data -`, which reads the body from standard input"
+        "a namespace admin replaces it through the API, an SDK or "
+        "`loom live source rotate --namespace <namespace> --name <name>` with "
+        "--credential-file (a path, or - for standard input) or --credential-env"
     ),
     "live.source.remove": person_decision(
         "over HTTP or an SDK, where a namespace admin removes a live source and its stored "
         "credential",
-        "the CLI's `loom call` with this operation",
+        "`loom live source remove --namespace <namespace> --name <name> --confirm <name>`",
     ),
     "live.source.approve": person_decision(APPROVE_PLACE, APPROVE_COMMAND),
     "tracker.source.add": _TRACKER_CREDENTIAL,
@@ -574,10 +575,19 @@ _SECRET_POLICY = (
     "knowledge.source.update org=<org> namespace=<ns> name=<source> secret_policy=hold` "
     f"(the SDK CLI). Tell the user which policy or patterns to set. {_NO_WORKAROUND}"
 )
+_EXCLUDE_AUTHORS = (
+    "A namespace admin sets the authors a chat source leaves out, in the dashboard "
+    "(Documents → the source → Privacy and retention…) or with `loom call "
+    "knowledge.source.update org=<org> namespace=<ns> name=<source> "
+    "exclude_authors=answer_app exclude_authors=<id>` (the SDK CLI): the list replaces the "
+    "stored one, so it names `answer_app` to keep the posts marked `loom_answer` out. Tell "
+    f"the user which authors to leave out. {_NO_WORKAROUND}"
+)
 # What to do instead of giving a field only a person may give (`Operation.person_fields`).
 _PERSON_FIELD_INSTEAD = {
     "secret_policy": _SECRET_POLICY,
     "secret_allow_patterns": _SECRET_POLICY,
+    "exclude_authors": _EXCLUDE_AUTHORS,
     "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
     "confirm_channels": (
