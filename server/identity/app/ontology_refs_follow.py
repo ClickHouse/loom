@@ -565,10 +565,10 @@ async def _rehashed(subject: OntologyRefs, r: RefRow, at: str) -> dict[str, Any]
     """A symbol row printed again under this build's rules: the baseline at its source,
     what it was last checked against at its checked commit. Its state follows the new
     prints (a change they find not material reads fresh or moved, a material one
-    changed); its checked commit, signatures and members are kept, so the engine's retry
-    compares it against every change since. None when the baseline cannot be read: its
-    commit left the mirror, or holds no such definition. A checked text that cannot be
-    read, the same way, reads as the baseline."""
+    changed); its checked commit and signatures are kept, and its members while it reads
+    changed, so the engine's retry compares it against every change since. None when the
+    baseline cannot be read: its commit left the mirror, or holds no such definition. A
+    checked text that cannot be read, the same way, reads as the baseline."""
     _, bp, bn = anchor_follow.baseline_source(r)
     found = await subject._at(at, bp, bn)
     if found is None:
@@ -609,15 +609,13 @@ async def _rehashed(subject: OntologyRefs, r: RefRow, at: str) -> dict[str, Any]
             fields["members_now"] = await subject._members(
                 read_at, read_path, checked.qualified_name
             )
-    elif shown in STALE_SHOWN:
-        fields |= {
-            "change_kind": "",
-            "last_change_commit": r["last_change_commit"] or r["checked_commit"],
-        }
     else:
+        # no change to show: a rename read as a change under other rules lists no members
+        # either, and stays flagged from the commit it was first flagged at
+        stale = shown in STALE_SHOWN
         fields |= {
             "change_kind": "",
-            "last_change_commit": "",
+            "last_change_commit": (r["last_change_commit"] or r["checked_commit"]) if stale else "",
             "members_before": [],
             "members_now": [],
         }

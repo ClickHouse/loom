@@ -657,7 +657,11 @@ class Declarations:
         spans = self._nested(found[2]) if _is_container(found[0]) else []
         members, heads = self._member_prints(spans, self._head_only(found[0], found[2]))
         signature = _guarded(guard, _signature(found[1], found[2], tokens))
-        listed = _go_listed(found[0]) if found[2] is None else None
+        # a Go type has no body: its head print stops where its fields or methods start
+        opening = _go_list_open(found[0])
+        head = (
+            signature if opening is None else _guarded(guard, _signature(found[1], opening, tokens))
+        )
         return Member(
             hashed,
             shape,
@@ -667,7 +671,7 @@ class Declarations:
             _guarded(guard, _own(tokens, [span for span, _, _ in spans])) if spans else "",
             members,
             heads,
-            signature if listed is None else _guarded(guard, _signature(found[1], listed, tokens)),
+            head,
         )
 
     def _nested(self, body: Any) -> list[tuple[tuple[int, int], str, tuple[Any, Any]]]:
@@ -994,7 +998,7 @@ def _go_members(decl: Any) -> Any:
     return next((c for c in typ.named_children if c.type == "field_declaration_list"), None)
 
 
-def _go_listed(decl: Any) -> Any:
+def _go_list_open(decl: Any) -> Any:
     """The `{` a Go struct's fields or an interface's methods are listed after; None for
     any other declaration."""
     listed = _go_members(decl)

@@ -65,14 +65,14 @@ A repository is checked within a minute of its index moving (`LOOM_ONTOLOGY_CODE
 
 Only a material change flags a term. A comment or docstring edit, a reformat, or a method's body edit moves the ref's baseline and flags nothing. A change to a definition's head (its parameters, bases, decorators or return type), a member added, removed, renamed or retyped, or a column or field changed flags it. A file ref never reads changed; it reads missing once the file is removed.
 
-| Language                                                | Comment or reformat | Member body edit | Member or field added or removed | Member renamed, its parameters changed, a field retyped | Head changed |
-| ------------------------------------------------------- | ------------------- | ---------------- | -------------------------------- | ------------------------------------------------------- | ------------ |
-| Python, TypeScript, JavaScript, Go, Java, Rust, C, C++  | quiet               | quiet            | changed                          | changed                                                 | changed      |
-| SQL `CREATE TABLE` and `CREATE VIEW`                    | quiet               | -                | changed                          | changed                                                 | changed      |
-| proto, Thrift, Prisma, FlatBuffers                      | quiet               | quiet            | changed                          | changed                                                 | changed      |
-| GraphQL                                                 | quiet               | -                | changed                          | changed                                                 | changed      |
-| C#, Kotlin, Swift, Scala, PHP, Ruby                     | quiet               | quiet            | changed                          | changed                                                 | changed      |
-| Markdown, plain text, a language with no comment syntax | changed             | -                | changed                          | changed                                                 | changed      |
+| Language                                                | Comment or reformat        | Member body edit | Member or field added or removed | Member renamed, its parameters changed, a field retyped | Head changed |
+| ------------------------------------------------------- | -------------------------- | ---------------- | -------------------------------- | ------------------------------------------------------- | ------------ |
+| Python, TypeScript, JavaScript, Go, Java, Rust, C, C++  | quiet                      | quiet            | changed                          | changed                                                 | changed      |
+| SQL `CREATE TABLE` and `CREATE VIEW`                    | quiet                      | -                | changed                          | changed                                                 | changed      |
+| proto, Thrift, Prisma, FlatBuffers                      | quiet                      | quiet            | changed                          | changed                                                 | changed      |
+| GraphQL                                                 | quiet                      | -                | changed                          | changed                                                 | changed      |
+| C#, Kotlin, Swift, Scala, PHP, Ruby                     | quiet                      | quiet            | changed                          | changed                                                 | changed      |
+| Markdown, plain text, a language with no comment syntax | changed; a reflow is quiet | -                | changed                          | changed                                                 | changed      |
 
 A SQL table ref follows the table's `CREATE TABLE` statement, which is the definition the index holds. An `ALTER TABLE` in a later migration is another file and flags nothing, so a team whose tables change through migrations refs the generated schema dump or the ORM model instead.
 

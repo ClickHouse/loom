@@ -22,7 +22,7 @@ skips its strings, and the prints are read from what is left:
 Every print but `body` writes the definition's own name `_`, so a definition the follow
 finds renamed reads renamed, not changed. In a language whose whitespace beside
 punctuation is layout (`_FREE_SPACING`), every print but `body` also drops that
-whitespace outside one-line strings, so `id : ID!` prints as `id: ID!`.
+whitespace outside strings, which end at their line, so `id : ID!` prints as `id:ID!`.
 
 A language with no comment syntax here (Markdown, plain text) only has its whitespace
 folded: a comment edit there is a change. Memory links and document anchors do not read
@@ -96,13 +96,15 @@ COMMENT_SYNTAX: Final[Mapping[str, CommentSyntax]] = {
 
 
 # The languages whose lexer splits tokens at punctuation, so whitespace beside it is
-# layout: `id : ID!` is `id: ID!`. Ruby and the shell are not among them (a space there
-# separates a call's arguments: `f -1` is not `f - 1`), nor Swift (it decides whether an
-# operator is prefix, postfix or infix), Scala (adjacent operator characters are one
-# operator: `x + -tol` is not `x +- tol`), YAML (`key:value` is no pair) or markup, whose
-# text keeps its spaces. Only a string on one line keeps them (`_strings`): a PHP
-# heredoc, a Jsonnet `|||` block and the lines of a multi-line string after its first
-# lose them too.
+# layout: `id : ID!` is `id: ID!`. A space between two operator characters is kept, as
+# adjacent ones can join one operator (`i++ + j` is not `i + ++j`); PHP's `1 . 2`, a
+# concatenation, still prints as the number `1.2`. Ruby and the shell are not among them
+# (a space there separates a call's arguments: `f -1` is not `f - 1`), nor Swift (it
+# decides whether an operator is prefix, postfix or infix), Scala (an identifier can end
+# in operator characters after `_`: `empty_? : Boolean` is not `empty_?: Boolean`), YAML
+# (`key:value` is no pair) or markup, whose text keeps its spaces. A string keeps them,
+# and it ends at its line (`_strings`): the text of a heredoc (PHP, HCL), a Jsonnet `|||`
+# block, a SQL `$$` body and the lines of a multi-line string after its first lose them.
 _FREE_SPACING: Final = frozenset(
     {
         "sql",
@@ -142,9 +144,15 @@ def _scanner(syntax: CommentSyntax) -> re.Pattern[str]:
 
 
 _SCANNERS: Final = {language: _scanner(s) for language, s in COMMENT_SYNTAX.items()}
-# over folded text: a string, or a space with punctuation on either side of it
+_OPERATOR = r"[-+*/%=<>!&|^~?.]"
+# over the lines before they are folded, so a string ends at its line: what is kept (a
+# string, whitespace between two operator characters), else whitespace with punctuation
+# on either side of it
 _LAYOUT: Final = {
-    language: re.compile(f"(?P<string>{_strings(COMMENT_SYNTAX[language])})|(?<!\\w) | (?!\\w)")
+    language: re.compile(
+        f"(?P<kept>{_strings(COMMENT_SYNTAX[language])}|(?<={_OPERATOR})\\s+(?={_OPERATOR}))"
+        r"|(?<![\w\s])\s+|\s+(?![\w\s])"
+    )
     for language in _FREE_SPACING
 }
 
@@ -179,18 +187,18 @@ def _folded(text: str) -> str:
     return " ".join(text.split())
 
 
-def _string_kept(m: re.Match[str]) -> str:
-    """A string as written; a space beside punctuation dropped."""
-    return m.group("string") or ""
+def _kept(m: re.Match[str]) -> str:
+    """What `_LAYOUT` keeps as written; whitespace beside punctuation dropped."""
+    return m.group("kept") or ""
 
 
 def _printed(text: str, own_name: re.Pattern[str] | None, language: str) -> str:
-    """Folded `text` as a print holds it: the definition's own name (`own_name`) written
-    `_`, and the spaces beside punctuation dropped where `language` makes them layout."""
-    if own_name is not None:
-        text = own_name.sub("_", text)
+    """`text`'s lines as a print holds them, folded: the whitespace beside punctuation
+    dropped where `language` makes it layout, and the definition's own name (`own_name`)
+    written `_`."""
     layout = _LAYOUT.get(language)
-    return text if layout is None else layout.sub(_string_kept, text)
+    text = _folded(text if layout is None else layout.sub(_kept, text))
+    return text if own_name is None else own_name.sub("_", text)
 
 
 def clean(text: str, language: str) -> str:
@@ -225,17 +233,17 @@ _SQL_ROUTINE_ENDS = re.compile(r"[()]|\b(?:AS|IS)\b(?!\s*\()|\bBEGIN\b|\$\$|->",
 
 
 def _head(lines: Sequence[str], name: str, language: str, kind: str) -> str:
-    """A definition's head from its comment-blanked lines, folded; '' when all are blank.
-    It runs from its first line holding more than whitespace through the attribute and
-    annotation lines before the line naming it, and from the name on through the lines
-    a parenthesis stays open over (a wrapped parameter list), up to its body. Where it
-    names, nests and ends is read outside strings: `@GetMapping("/orders")` does not
-    name `orders`. A SQL function's or procedure's head ends at its body; any other SQL
-    or Markdown head is its first line."""
+    """A definition's head from its comment-blanked lines, without its blank lines and
+    not folded (`_printed` folds it); '' when all are blank. It runs from its first line
+    holding more than whitespace through the attribute and annotation lines before the
+    line naming it, and from the name on through the lines a parenthesis stays open over
+    (a wrapped parameter list), up to its body. Where it names, nests and ends is read
+    outside strings: `@GetMapping("/orders")` does not name `orders`. A SQL function's or
+    procedure's head ends at its body; any other SQL or Markdown head is its first line."""
     rows = [row for row in lines if row.strip()]
     routine = language == "sql" and kind in _SQL_ROUTINES
     if not rows or language in _LINE_HEADS and not routine:
-        return _folded(rows[0]) if rows else ""
+        return rows[0] if rows else ""
     code = _unquoted("\n".join(rows), language).split("\n")
     named = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)") if name else None
     i, depth = 0, 0  # depth: the brackets an attribute left open
@@ -259,7 +267,7 @@ def _head(lines: Sequence[str], name: str, language: str, kind: str) -> str:
         elif depth <= 0 and (mark[0] != "=" or closed):
             end = mark.start()
             break
-    return _folded("\n".join([*rows[:i], text[:end]]))
+    return "\n".join([*rows[:i], text[:end]])
 
 
 def direct_children(d: Definition, defs: Sequence[Definition]) -> list[Definition]:
@@ -324,8 +332,8 @@ def symbol_prints(
 
     return Prints(
         sig=fingerprint([printed(_head(bare, name, language, d.kind))]),
-        doc_blind=fingerprint([printed(_folded("\n".join(bare)))]),
-        own=fingerprint([printed(_folded("\n".join(own)))]),
+        doc_blind=fingerprint([printed("\n".join(bare))]),
+        own=fingerprint([printed("\n".join(own))]),
         body=fingerprint([text]),
         # a child named as its container is renamed with it (a C# constructor)
         members_sig=fingerprint([f"{printed(n)}\0{printed(h)}" for n, h in heads]),

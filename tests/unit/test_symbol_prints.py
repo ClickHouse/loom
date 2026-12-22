@@ -5,12 +5,12 @@ changed moves it, and a child renamed or given another head moves the members pr
 
 A defect these fail on: a comment marker inside a string read as a comment, a rename read
 as a change of any print but the text's own, a space beside punctuation read as a change
-where the language's lexer ignores it (or dropped inside a string, or in a language where
-it separates arguments or operators), a head read from an attribute or from a name or a bracket quoted
-in one, cut inside a wrapped parameter list or run into an expression body, a SQL
-function's head cut before its parameters, a child's body counted in its container's own print,
-a child of a child counted as the container's, or a comment that shifts the lines after
-it."""
+where the language's lexer ignores it (or dropped inside a string, between two operators,
+or in a language where it separates arguments or operators), a string read past its
+line, a head read from an attribute or from a name or a bracket quoted in one, cut inside
+a wrapped parameter list or run into an expression body, a SQL function's head cut before
+its parameters, a child's body counted in its container's own print, a child of a child
+counted as the container's, or a comment that shifts the lines after it."""
 
 from __future__ import annotations
 
@@ -90,6 +90,15 @@ _CONSTRUCTOR = (
     "    public int Id { get; }\n}\n"
 )
 _SCALA = "class Spec {\n  def near(x: Double, tol: Double) = x + -tol\n}\n"
+# a string over two lines, an apostrophe in a heredoc that closes no string, and two
+# operators side by side
+_VIEW = "CREATE VIEW notes AS\nSELECT 'a ,\nb , c' AS t\nFROM x;\n"
+_HEREDOC = (
+    "<?php\nclass Notice\n{\n    const BODY = <<<EOT\nIt's late\nEOT;\n"
+    "    public $limit = array( 1, 2 );\n\n    public function f( $a ) {\n        return $a;\n"
+    "    }\n}\n"
+)
+_COUNTER = "public class Counter {\n    public int Next() => i++ + j;\n}\n"
 
 # path -> (the definition's qualified name, its file)
 _FILES = {
@@ -114,6 +123,9 @@ _FILES = {
     "db/ch.sql": ("db.ch::linear_equation", _CH_FUNCTION),
     "C.cs": ("root.C::Account", _CONSTRUCTOR),
     "a.scala": ("root.a::Spec", _SCALA),
+    "db/v.sql": ("db.v::notes", _VIEW),
+    "n.php": ("root.n::Notice", _HEREDOC),
+    "N.cs": ("root.N::Counter", _COUNTER),
 }
 _TEXT = {"body"}  # a comment or a reindent: the text as written only
 _BODY = {"body", "doc_blind"}  # a child's body
@@ -170,6 +182,12 @@ _EDITS = [
     ("s.prisma", '@default("http://example.com")', '@default( "http://example.com" )', _TEXT),
     ("A.cs", "public int Id { get; set; }", "public int Id {get;set;}", _TEXT),
     ("A.kt", "fun close(reason: String)", "fun close(reason : String)", _TEXT),
+    # a string ends at its line: the next line of one loses its spaces, and so does the
+    # code after a quote that closes no string
+    ("db/v.sql", "b , c", "b, c", _TEXT),
+    ("n.php", "array( 1, 2 )", "array(1, 2)", _TEXT),
+    ("n.php", "f( $a )", "f($a)", _TEXT),
+    ("N.cs", "i++ + j", "i++ +j", _TEXT),
     # a comment marker inside a string is text
     ("s.prisma", "http://example.com", "http://example.org", _OWN),
     ("s.graphql", "use # cents", "use # pennies", _OWN),
@@ -180,6 +198,9 @@ _EDITS = [
     ("a.rb", "@closed = true", "@closed=true", _BODY),
     ("a.scala", "x + -tol", "x +- tol", _BODY),  # one operator, not `+` and a negation
     ("a.md", "How we bill.", "How we bill .", _OWN),
+    ("db/v.sql", "'a ,", "'a,", _OWN),  # the line a string opens on
+    ("n.php", "array( 1, 2 )", "array( 1, 3 )", _OWN),
+    ("N.cs", "i++ + j", "i + ++j", _BODY),  # two operators, not `i+++j` either way
     # a child's body edited: the container's own print keeps
     ("a.proto", "int32 qty = 1;", "int64 qty = 1;", _BODY),
     ("A.cs", "closed = true;", "closed = reason != null;", _BODY),
@@ -359,6 +380,7 @@ _PINNED = {
     "A.kt": "bd89376ab78d2a9c",
     "C.cs": "f9b6b5786d4af7e8",
     "G.cs": "637033a82f5c97ad",
+    "N.cs": "efeb014e0d22db9d",
     "O.cs": "a66f4a147d7e5536",
     "R.kt": "c684b7a40bf9c91c",
     "RO.kt": "a3cd9fbad30596bd",
@@ -370,7 +392,9 @@ _PINNED = {
     "db/ch.sql": "1b285e100c726f7d",
     "db/schema.sql": "af26d32b4e09f4ea",
     "db/tax.sql": "6d03b8f7bf8c27c2",
+    "db/v.sql": "6b03f9b78cc82672",
     "models/orders.sql": "a22f5107f0ae6c07",
+    "n.php": "0d53acca89e51d26",
     "q.graphql": "341eca7d72c55525",
     "s.graphql": "f4c133d93448833c",
     "s.prisma": "479aa83cd6e906c1",
