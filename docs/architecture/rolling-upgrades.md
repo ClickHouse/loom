@@ -14734,13 +14734,16 @@ in ClickHouse as before.
      replica seals under `LOOM_JWT_SECRET` until its next refresh
      (`LOOM_JWT_KEYRING_REFRESH_SECONDS`), and N opens no value it saves meanwhile. After
      the roll `loom secrets reseal --check` on N names each such value and fails until it
-     is entered again. N-1 may still hold values under `LOOM_JWT_SECRET` that N does not
-     open, so the upgrade is refused until `loom secrets reseal --check-open` exits 0
-     against N-1's stores: the installer runs N-1's before it changes a file, the chart runs
-     N's in a `pre-upgrade` Job ahead of every other hook Job, which Argo CD skips. Under
-     the Postgres authority the check reads the sessions' refresh grants too, so the
-     upgrade waits while one N-1 sealed under `LOOM_JWT_SECRET` is live (30 days at most).
-     A rollback to N-1 needs no step. `tests/unit/test_secrets_at_rest.py` checks that a
+     is entered again, but for a session's refresh grant under the Postgres authority:
+     `--check-open` names it and `--check` does not, and its next refresh issues no new
+     grant, so the session signs in again. N-1 may still hold values under
+     `LOOM_JWT_SECRET` that N does not open, so the upgrade is refused until
+     `loom secrets reseal --check-open` exits 0 against N-1's stores: the installer runs
+     N-1's before it changes a file, the chart runs N's in a `pre-upgrade` Job ahead of
+     every other hook Job, which Argo CD skips. Under the Postgres authority the check
+     reads the sessions' refresh grants too, so the upgrade waits while one N-1 sealed
+     under `LOOM_JWT_SECRET` is live (30 days at most). A rollback to N-1 needs no step.
+     `tests/unit/test_secrets_at_rest.py` checks that a
      value under the signing root opens under no root; `tests/unit/test_secrets_reseal.py`
      the checks' exits and the values and grants they name;
      `scripts/gates/helm_sealing.py` and `tests/unit/test_install_script.py` the refusals.

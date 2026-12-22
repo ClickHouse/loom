@@ -114,8 +114,11 @@ def check_the_secrets_carry_each_root_set() -> None:
 
 
 def check_the_refusals() -> None:
-    missing = _refused(*sets("secrets.sealingSecret="))
-    assert REQUIRED_ROOT in missing, missing
+    # A key manager's wrapped root set empty is no root either.
+    no_root = "secrets.sealingSecret="
+    for unset in ((no_root,), (no_root, "secrets.extra.LOOM_SEALING_KMS_KEY=")):
+        missing = _refused(*sets(*unset))
+        assert REQUIRED_ROOT in missing, missing
     render(*sets(*KMS))
     render(*sets("secrets.existingSecret=ci-secret"))
     short = _refused(*sets("secrets.sealingSecret=" + "a" * 31))

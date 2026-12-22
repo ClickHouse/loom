@@ -300,7 +300,8 @@ MIN_RSA_BITS = 2048
 
 def root_is_weak(cfg: Any = None) -> bool:
     """Whether LOOM_JWT_SECRET is below the minimum key size: an RSA private key under
-    2048 bits, or any other secret under 32 bytes (it seals stored keys)."""
+    2048 bits, or any other secret under 32 bytes (it signs tokens and seals the handles a
+    caller holds)."""
     secret = str((cfg or settings).jwt_secret)
     key = _pem_root(secret)
     if key is None:

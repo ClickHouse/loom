@@ -377,9 +377,11 @@ main() {
         cat "$checked" >&2
         installed=$(sed -n '1p' "$INSTALL_DIR/VERSION")
         older=$(version_below "$installed" "$SEALING_RELEASE") || fail "could not compare the installed Loom $installed with $SEALING_RELEASE"
-        # Below that release, or without the check's flag, the release that moves them comes
-        # first; from it on, its own reseal moves what it opens.
-        [ "$older" = 0 ] && [ "$check_status" != 2 ] || fail "$sealing_refusal"
+        # Below that release the release that moves them comes first. From it on the check
+        # has its flag, so exit 2 is the check refusing to run, and its reseal moves what
+        # it opens.
+        [ "$older" = 0 ] || fail "$sealing_refusal"
+        [ "$check_status" != 2 ] || fail "The installed Loom's \`loom secrets reseal --check-open\` could not run: see its output above. Fix what it names, then run this installer again. Nothing was changed."
         fail "This release opens stored credentials only under the sealing root, and the values above do not open under it. Run \`docker compose --project-directory $INSTALL_DIR run --rm loom loom secrets reseal\`, which moves those the installed Loom opens, or enter again each value named above. Then run this installer again. Nothing was changed."
       fi
     fi

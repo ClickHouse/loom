@@ -43,9 +43,10 @@ cell's web tier](./cell-administration.md#size-a-cells-web-tier)).
   ([requirements](./deployment.md#clickhouse-requirements)). Create the database:
   `CREATE DATABASE loom`. On a self-managed replicated cluster, point every pod at one
   replica.
-- **A root secret.** `LOOM_JWT_SECRET`, at least 32 random bytes
-  (`openssl rand -hex 32`). Every pod shares it, and it seals the signing keys and stored
-  credentials in ClickHouse, so keep a copy outside the cluster.
+- **Two root secrets**, each at least 32 random bytes (`openssl rand -hex 32`) and every
+  pod sharing both: the signing root `LOOM_JWT_SECRET`, and the sealing root
+  `LOOM_SEALING_SECRET`, which seals the signing keys and stored credentials. Nothing
+  stored opens without the sealing root, so keep a copy outside the cluster.
 - **A public URL.** `publicBaseUrl`, what clients reach Loom on. Pods refuse to start
   without it.
 
@@ -56,6 +57,7 @@ helm install loom deploy/helm/loom -n loom --create-namespace \
   --set publicBaseUrl=https://loom.example.com \
   --set clickhouse.host=abc123.us-east-1.aws.clickhouse.cloud \
   --set secrets.jwtSecret=$(openssl rand -hex 32) \
+  --set secrets.sealingSecret=$(openssl rand -hex 32) \
   --set secrets.clickhousePassword=... \
   --set secrets.extra.OPENAI_API_KEY=...
 kubectl -n loom rollout status deploy/loom
@@ -148,7 +150,8 @@ the cell preparation checks remain required.
 ```bash
 kind create cluster
 helm install loom deploy/helm/loom -f deploy/helm/loom/values-kind.yaml \
-  --set secrets.jwtSecret=$(openssl rand -hex 32)
+  --set secrets.jwtSecret=$(openssl rand -hex 32) \
+  --set secrets.sealingSecret=$(openssl rand -hex 32)
 kubectl port-forward svc/loom 7777:7777
 ```
 
@@ -201,7 +204,7 @@ helm install loom deploy/helm/loom -n loom -f deploy/helm/loom/values-eks.yaml
     target: { name: loom-secrets }
     refreshInterval: "0" # sync on demand only (see below)
     dataFrom:
-      - extract: { key: loom/production } # LOOM_JWT_SECRET, LOOM_CH_PASSWORD, OPENAI_API_KEY
+      - extract: { key: loom/production } # LOOM_JWT_SECRET, LOOM_SEALING_SECRET, LOOM_CH_PASSWORD, OPENAI_API_KEY
   ```
 
 - **Identity.** The service account carries an IRSA role annotation, for Bedrock, S3

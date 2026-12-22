@@ -206,8 +206,9 @@ LOOM_AUTH_REQUIRED=true
 LOOM_SELF_SIGNUP=open
 ```
 
-Keep the generated `COMPOSE_PROJECT_NAME` and `LOOM_JWT_SECRET`. Then pull and start
-the stack (with your own ClickHouse, run `ch-setup` first, as the installer said):
+Keep the generated `COMPOSE_PROJECT_NAME`, `LOOM_JWT_SECRET` and `LOOM_SEALING_SECRET`.
+Then pull and start the stack (with your own ClickHouse, run `ch-setup` first, as the
+installer said):
 
 ```bash
 docker compose --project-directory "$HOME/.loom" pull
@@ -407,7 +408,8 @@ LOOM_SELF_SIGNUP=open
 
 Setting only `LOOM_AUTH_REQUIRED=true` is insufficient when `single-user` is explicitly
 selected: that mode keeps authentication off. Keep the installer's generated
-`LOOM_JWT_SECRET` and existing volumes, then recreate the server to load the environment:
+`LOOM_JWT_SECRET`, `LOOM_SEALING_SECRET` and existing volumes, then recreate the server
+to load the environment:
 
 ```bash
 # Released stack:

@@ -1027,14 +1027,26 @@ def _entered_again(target: Path) -> str:
     )
 
 
+CHECK_NOT_RUN = (
+    "Loom installer: The installed Loom's `loom secrets reseal --check-open` could not run: "
+    "see its output above. Fix what it names, then run this installer again. Nothing was "
+    "changed."
+)
+
+
 # 1: a value opens under no sealing root; 2: a release without the check refuses its flag,
-# as does one without a root the key manager has unwrapped.
+# and one with it refuses to run (no root the key manager has unwrapped).
 @pytest.mark.parametrize(
-    ("installed", "status", "names_the_release"),
-    [("9.9.8", 1, False), ("9.9.8", 2, True), ("1.4.2", 1, True)],
+    ("installed", "status", "refusal"),
+    [
+        ("9.9.8", 1, "entered"),
+        ("9.9.8", 2, "not_run"),
+        ("1.4.2", 1, "release"),
+        ("1.4.2", 2, "release"),
+    ],
 )
 def test_a_check_that_fails_refuses_the_upgrade_and_shows_its_output(
-    install, installer_env: dict[str, str], installed: str, status: int, names_the_release: bool
+    install, installer_env: dict[str, str], installed: str, status: int, refusal: str
 ) -> None:
     """Fails when the refusal sends an install at or past the release that moves values to
     the sealing root back to it: from there that is a downgrade, and its reseal moves
@@ -1053,8 +1065,12 @@ def test_a_check_that_fails_refuses_the_upgrade_and_shows_its_output(
     result = run(LOOM_SKIP_START="0")
     assert result.returncode == 1
     assert "values open under no root" in result.stderr
-    assert (SEALING_REFUSAL in result.stderr) is names_the_release
-    assert (_entered_again(target) in result.stderr) is not names_the_release
+    refusals = {
+        "release": SEALING_REFUSAL,
+        "entered": _entered_again(target),
+        "not_run": CHECK_NOT_RUN,
+    }
+    assert [name for name, text in refusals.items() if text in result.stderr] == [refusal]
     assert _installed(target) == before
 
 

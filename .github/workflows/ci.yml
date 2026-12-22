@@ -799,7 +799,8 @@ jobs:
           echo "an existing claim renders as expected"
           # A value `--set` types as a number is compared in its string form. A digits-only
           # Secret name is a legal name, and trustedProxies is a string; neither aborts the render.
-          if ! render --set secrets.existingSecret=12345 >/dev/null 2>"$RUNNER_TEMP/render.err"; then
+          # The sealing root lives in the existing Secret, so the render sets none.
+          if ! render --set secrets.existingSecret=12345 --set secrets.sealingSecret= >/dev/null 2>"$RUNNER_TEMP/render.err"; then
             echo "a numeric secrets.existingSecret does not render: $(cat "$RUNNER_TEMP/render.err")"; exit 1
           fi
           if ! out=$(render --set ingress.enabled=true --set trustedProxies=10 2>&1); then
