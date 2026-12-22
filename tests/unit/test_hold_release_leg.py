@@ -1367,7 +1367,8 @@ def test_a_pass_whose_only_work_was_an_index_refresh_counts_it_and_is_not_idle(
 ) -> None:
     """Fails when the catalogue leg leaves its index refreshes out of its counts or of
     `any()`, or the status row drops their count: a pass that refreshed two namespaces
-    would report no work and wait the worker's idle interval."""
+    would report no work, and would mark itself idle (`pass_context.mark_idle`), which
+    says the pass found none."""
 
     async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
         return hold_release.LegResult()

@@ -643,7 +643,8 @@ class _Lane:
     world: _World
     clock: list[float]
     source: KnowledgeSource
-    tally: catalog_leg.Tally = field(default_factory=catalog_leg.Tally)  # the last pass's
+    # the tally of the last run()
+    tally: catalog_leg.Tally = field(default_factory=catalog_leg.Tally)
 
     async def run(self, seconds: float = 100.0) -> int:
         """How many times one pass read the namespace's cards."""
@@ -687,8 +688,8 @@ def lane(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Lane:
 
 async def test_a_pass_counts_each_namespace_it_refreshed(lane: _Lane) -> None:
     """Fails when the lane counts its refreshes nowhere: a pass whose only work was a
-    refresh would report none, and the worker would wait its idle interval. A refresh that
-    ran counts; a namespace not due and one whose lease another refresh holds do not."""
+    refresh would report none. A refresh that ran counts; a namespace not due and one whose
+    lease another refresh holds do not."""
     assert await lane.run() == 1
     assert lane.tally.indexed == 1 and lane.tally.counts()["index_refreshed"] == 1
     assert lane.tally.any() and not lane.tally.behind

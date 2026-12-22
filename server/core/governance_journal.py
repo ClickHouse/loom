@@ -706,14 +706,14 @@ _PATHS: dict[str, PathRule] = {
         frozenset({"loom.knowledge_catalog_index"}),
         "worker",
         reason=(
-            "also run beside `knowledge.source.add`, `knowledge.source.remove` and a "
-            "`knowledge.source.update` that changes a card's `description`, "
-            "`item_descriptions`, `modes`, `lag_bounds` or `terms`, in the index refresh each "
-            "starts; purges catalogue index tombstones past their keep, with the line "
-            "versions under them, and the refresh marker of a namespace whose index holds no "
-            "other row, at each index refresh: a tombstone hides its card from every reader, "
-            "a marker holds a time and whether its refresh finished, and a line a restore "
-            "brings back for a card that is gone gets a new tombstone at the next refresh"
+            "purges catalogue index tombstones past their keep, with the line versions under "
+            "them, and the refresh marker of a namespace whose index holds no other row, at "
+            "each index refresh: a tombstone hides its card from every reader, a marker holds "
+            "a time and whether its refresh finished, and a line a restore brings back for a "
+            "card that is gone gets a new tombstone at the next refresh; also run beside "
+            "`knowledge.source.add`, `knowledge.source.remove` and a `knowledge.source.update` "
+            "that changes a card's `description`, `item_descriptions`, `modes`, `lag_bounds` "
+            "or `terms`, in the index refresh each starts"
         ),
     ),
     "knowledge.gaps_off": PathRule(

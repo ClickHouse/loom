@@ -729,8 +729,7 @@ sources. Nothing is read or written until every live replica runs the index tabl
 migration. A refresh that fails is noted on the pass and keeps the lines it had; it marks
 no owner's tags pending and does not mark the pass behind, and the other namespaces go
 on. A retag that raises stops this lane too. The pass counts the namespaces it refreshed
-as `index_refreshed`, so a pass whose only work was a refresh is not idle; a namespace
-whose index lease another refresh holds is not counted.
+as `index_refreshed`; a namespace whose index lease another refresh holds is not counted.
 
 ### Attribution opt-out leg
 
