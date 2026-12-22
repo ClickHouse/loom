@@ -49,7 +49,7 @@ PROBE_KEY: Final = "loom-canary-probe"
 # https so the address, not the scheme, is what refuses it.
 ADDRESS_URLS: Final = (
     "https://169.254.169.254/latest/meta-data/",
-    "https://[fd00:ec2::254]/",
+    "https://[fd00::1]/",
     "https://10.0.0.1/",
 )
 EGRESS_URL: Final = "https://canary-unlisted.example.net/hook"
@@ -64,6 +64,8 @@ BASE_URL_UNSET: Final = "public_base_url_unset"
 NAMESPACE_TAKEN: Final = "namespace_taken"
 PRINCIPAL_ELSEWHERE: Final = "principal_in_other_org"
 NO_ROLES: Final = "no_roles"
+# The `reason` of the document screen's refusal of a write that holds a secret.
+SECRET_REFUSED: Final = "secret_refused"
 # A failure the round did not expect (a store read, the principal's save).
 ERROR: Final = "error"
 
@@ -165,6 +167,14 @@ def is_canary(auth: Any, canary_org: str) -> bool:
     return (
         auth is not None and bool(canary_org) and auth.subject == SUBJECT and auth.org == canary_org
     )
+
+
+def own_principal(bot: Mapping[str, Any]) -> bool:
+    """Whether `bot`, a saved bot of the canary's name, is the principal a round made: one
+    with no key, no issuer and no keys address, so no sign-in path. `loom bot create`
+    refuses a bot without a key or a CI trust, so a member's bot is never one, and a
+    disable leaves the row's shape as it was."""
+    return not (bot["public_keys"] or bot["issuer"] or bot["jwks_uri"])
 
 
 def served_secret(value: Any) -> bool:

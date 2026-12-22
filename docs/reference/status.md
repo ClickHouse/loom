@@ -180,7 +180,7 @@ default is `off`) are not listed here.
 | `LOOM_REQUIRE_REAL_PROVIDERS` | A fake or key-less provider is a `warn` in /v1/health `problems`; true (production) makes it an `error` and `status: degraded`, which preflight and monitors catch. |
 | `LOOM_SEARCH_REWRITE_ENABLED` | Whether `rewrite: "on"` may ask the model for a hypothetical answer and search with it as one more leg; off serves the request with no rewrite, named in `applied`. |
 | `LOOM_SEARCH_TRACE_LOG_ENABLED` | Per-query recall telemetry into loom.search_trace_log (query, returned keys+scores, abstain, latency), fire-and-forget. |
-| `LOOM_SECURITY_CANARY_ENABLED` | The security canary: one round per interval of requests the deployment must refuse, sent to public_base_url under sa:loom-canary. |
+| `LOOM_SECURITY_CANARY_ENABLED` | The security canary: a round per interval of requests the deployment must refuse, sent to public_base_url as sa:loom-canary. |
 | `LOOM_SELF_SIGNUP_NEW_ORG` | Self-service org sign-up (POST /v1/auth/org-signup): a person names an org and an email, and the verified link creates the org with an owner claim. |
 | `LOOM_TRACKER_SELF_SERVICE_ALLOW_PRIVATE_HOSTS` | A registered host must resolve to a public address (no loopback, RFC 1918, link-local, CGNAT 100.64/10 or multicast); True lets a dev stack point at a local ClickHouse. |
 | `LOOM_VECTOR_CODEC_REQUIRED` | Refuse a `loom migrate` run, and so the boot migration, while new vector tables would be created plain: a plain table is coded only by a rebuild with every writer stopped. |

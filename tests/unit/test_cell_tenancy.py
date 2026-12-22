@@ -1386,6 +1386,9 @@ _ORG_FREE_MODULES = {
     "server.identity.app.dashboard_routes": "the dashboard's pages and assets: no data",
     "fastapi.applications": "the API docs pages",
 }
+# The security canary's routes act in no org a request names: in security_canary_org, a
+# setting, and only where this cell takes that org's work.
+_CANARY = "a platform admin's; acts in security_canary_org where `security_canary.takes_org`"
 ROUTES: dict[str, str] = {
     "/.well-known/oauth-authorization-server GET": "discovery document: no data",
     "/assets WS": "the dashboard's static assets",
@@ -1468,6 +1471,9 @@ ROUTES: dict[str, str] = {
     "/v1/admin/revocations GET": "every org",
     "/v1/admin/revoke_subject POST": "named",
     "/v1/admin/schema.status GET": "the cell's schema",
+    "/v1/admin/security_canary.remove POST": _CANARY,
+    "/v1/admin/security_canary.results POST": _CANARY,
+    "/v1/admin/security_canary.run POST": _CANARY,
     "/v1/admin/settings.history POST": "the cell's settings",
     "/v1/admin/settings.list POST": "the cell's settings",
     "/v1/admin/settings.set POST": "the cell's settings",
@@ -2050,6 +2056,27 @@ def test_a_winner_elsewhere_is_remembered(cell_pg: _PG, monkeypatch: pytest.Monk
         with pytest.raises(errors.WrongCellError, match="us-1"):
             asyncio.run(tenancy.ensure_held("beta", _auth("beta")))
     assert len(calls) == 1
+
+
+def test_placed_elsewhere_reads_each_placement_once(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[str] = []
+    placed = {"beta": "us-1", "gamma": None, "delta": "eu-1"}
+
+    async def read(org: str) -> str | None:
+        asked.append(org)
+        return placed[org]
+
+    monkeypatch.setattr(tenancy, "_read_placement", read)
+    assert asyncio.run(tenancy.placed_elsewhere("held")) is False  # this cell holds it
+    for _ in range(2):  # a placement never changes: read once
+        assert asyncio.run(tenancy.placed_elsewhere("beta")) is True
+    assert asyncio.run(tenancy.placed_elsewhere("gamma")) is False  # no cell holds it
+    assert asyncio.run(tenancy.placed_elsewhere("delta")) is False
+    assert asked == ["beta", "gamma", "delta"]
+    monkeypatch.setattr(settings, "cell", "")
+    assert asyncio.run(tenancy.placed_elsewhere("gamma")) is False and len(asked) == 3
 
 
 def test_this_cells_name_under_another_deployment_answers_503(

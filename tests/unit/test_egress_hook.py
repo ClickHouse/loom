@@ -181,15 +181,11 @@ async def test_an_expected_refusal_is_refused_and_tells_no_observer(
     """The security canary's webhook probes: refused as anyone's, with no host left for an
     operator to list."""
     monkeypatch.setattr(settings, "outbound_hosts_mode", "enforce")
-    assert hosts.egress_refuses("unlisted.example.com")
-    assert not hosts.egress_refuses("api.example.com")
-    assert seen == []  # the predicate tells no observer either
     with hosts.expected_refusals():
         assert hosts.egress_check("unlisted.example.com")
+        assert not hosts.egress_check("api.example.com")
     assert seen == []
     assert hosts.egress_check("unlisted.example.com") and len(seen) == 1
-    monkeypatch.setattr(settings, "outbound_hosts_mode", "report")
-    assert not hosts.egress_refuses("unlisted.example.com")
 
 
 def test_the_refusal_is_a_configuration_error_never_retried() -> None:

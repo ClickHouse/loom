@@ -1,11 +1,12 @@
 """The evidence pack's section readers. Each calls the read its section copies in-process,
 as the current caller, so every row is scoped and masked as that read answers it; a reader
-adds no filter of its own but the window. Each row is projected through `ALLOWLIST`: the
-audit rows' keys are listed by hand, so a field `audit.list` gains reaches no pack until it
-is listed here; the receipts and erasure receipts keep their models' fields less the
-dropped hash fields, so a field those models gain reaches every pack, and
-`tests/unit/test_compliance_allowlist.py` refuses any name that reads as a hash, secret or
-content.
+adds no filter of its own but the window. The one exception is `canaries`, which reads the
+deployment's security canary rows from their store, for a platform admin alone. Each row is
+projected through `ALLOWLIST`: the audit and canary rows' keys are listed by hand, so a
+field `audit.list` or the canary store gains reaches no pack until it is listed here; the
+receipts and erasure receipts keep their models' fields less the dropped hash fields, so a
+field those models gain reaches every pack, and `tests/unit/test_compliance_allowlist.py`
+refuses any name that reads as a hash, secret or content.
 """
 
 from __future__ import annotations
@@ -306,21 +307,11 @@ class _Canaries:
             rows = await canary_store.results_between(
                 canary_org, window.since, window.until, after=after, limit=PAGE_CANARIES
             )
-            yield [project("canaries", _canary_row(r)) for r in rows]
+            yield [project("canaries", r) for r in rows]
             if len(rows) < PAGE_CANARIES:
                 return
             last = rows[-1]
             after = (last["started_at"], str(last["round_id"]), str(last["check"]))
-
-
-def _canary_row(row: Mapping[str, Any]) -> dict[str, Any]:
-    """A canary row with its times as the JSON an op answers them."""
-    out = dict(row)
-    for key in ("started_at", "ended_at"):
-        at = as_aware_utc(out.get(key))
-        if at is not None:
-            out[key] = at.isoformat()
-    return out
 
 
 READERS: Final[dict[str, SectionReader]] = {

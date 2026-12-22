@@ -322,15 +322,6 @@ def egress_check(host: str, *, component: str = "", live_org: str = "") -> str:
     return refused + _LIVE_REFUSAL if live_org else refused
 
 
-def egress_refuses(host: str) -> bool:
-    """Whether `egress_check` refuses a call to `host` now: enforce mode and a host the
-    allowlist does not admit. Tells no refusal observer."""
-    if settings.outbound_hosts_mode != "enforce":
-        return False
-    h = _normal(host)
-    return bool(h) and not _listed(h, "")
-
-
 async def egress_hook(request: httpx.Request) -> None:
     """An httpx request hook: `EgressRefused` for a request `egress_check` refuses, before
     any byte is sent. A pinned send (the `sni_hostname` extension) is not checked again:

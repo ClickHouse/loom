@@ -6883,9 +6883,9 @@ settings:
   # streams; a larger pack is refused or cut short, 64 MiB to 20 GiB. [live]
   # compliance_export_max_bytes: 2147483648
 
-  # The security canary: one round per interval of requests the deployment must refuse,
-  # sent to public_base_url under sa:loom-canary. Off: no scheduled round; the principal
-  # and its namespaces stay, and `loom doctor --security` still runs one. [live]
+  # The security canary: a round per interval of requests the deployment must refuse,
+  # sent to public_base_url as sa:loom-canary. Off: only `loom doctor --security` runs
+  # one. [live]
   # security_canary_enabled: false
 
   # The org that holds the canary's principal and its two namespaces. '' with the canary
@@ -6901,8 +6901,7 @@ settings:
   # security_canary_interval_s: 86400
 
   # A round's deadline, seconds; a check it did not finish is not_run. The revoked-token
-  # check waits jwt_revocation_cache_ttl_seconds plus 5 s first, so a short deadline
-  # leaves it not_run. [live]
+  # check first waits jwt_revocation_cache_ttl_seconds plus 5 s. [live]
   # security_canary_round_timeout_s: 300
 
   # The most requests one round sends, 5 to 30; a check past it is not_run

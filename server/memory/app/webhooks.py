@@ -96,8 +96,8 @@ async def url_refusal(url: str) -> tuple[str, str]:
         return "the URL is not valid", ""
     if parts.username is not None or parts.password is not None:
         return "the URL may not carry a user name or password", ""
-    if hosts.egress_refuses(host):
-        return hosts.egress_check(host), hosts.EGRESS_REFUSED
+    if settings.outbound_hosts_mode == "enforce" and (refused := hosts.egress_check(host)):
+        return refused, hosts.EGRESS_REFUSED
     refusal, *_ = await signed.pinned_target(
         url, schemes=url_schemes(), private_hosts=settings.memory_webhook_private_host_set()
     )

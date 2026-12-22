@@ -13,6 +13,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
+from server.core.ch import own_write_reads
 from server.core.datetimes import utc_now
 from server.insights.app import security_canary as app
 from server.settings import settings
@@ -37,14 +38,15 @@ async def run_pass() -> dict[str, Any]:
     if not org:
         return {"skipped": "org_unset"}  # Health warns security_canary_org_unset
     if not await app.takes_org(org):
-        return {"skipped": "org_elsewhere"}
-    found = await app.newest(org)
+        return {"skipped": "org_not_taken"}  # another cell's, or Health says why
+    with own_write_reads():  # a round that just ended is not due again
+        found = await app.newest(org)
     last = _report(found) if found is not None else {}
     interval = timedelta(seconds=settings.security_canary_interval_s)
     if found is not None and utc_now() - found.started_at < interval:
         return {"skipped": "not_due", **last}
     try:
         round_id, started = await app.start_or_attach(org)
-    except app.OrgElsewhere:  # the org moved between the two reads
-        return {"skipped": "org_elsewhere", **last}
+    except app.OrgElsewhere:  # the org's state changed between the two reads
+        return {"skipped": "org_not_taken", **last}
     return {"round_id": round_id, "started": started, **last}

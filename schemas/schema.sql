@@ -7272,8 +7272,7 @@ CREATE TABLE IF NOT EXISTS loom.security_canaries
     `result` LowCardinality(String),
     `detail` String DEFAULT '',
     `started_at` DateTime64(3),
-    `ended_at` DateTime64(3) DEFAULT now64(3),
-    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+    `ended_at` DateTime64(3) DEFAULT now64(3)
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(started_at)

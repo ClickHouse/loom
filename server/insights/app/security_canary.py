@@ -28,7 +28,7 @@ from typing import Any, Final
 import httpx
 import jwt as pyjwt
 
-from server.auth import bot_flags, keyring, machines, revocation
+from server.auth import bot_flags, keyring, machines, revocation, tenancy
 from server.auth.directory import directory
 from server.auth.grant_claims import account_change
 from server.auth.jwt import mint_token, new_jti
@@ -36,7 +36,7 @@ from server.auth.self_signup import provision_account
 from server.clients._http import own_address_client
 from server.core import hosts, leases, naming, org_registry, readiness
 from server.core.background import TaskSet
-from server.core.ch import set_query_tag
+from server.core.ch import own_write_reads, set_query_tag
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import BackendUnavailableError, EgressRefused
 from server.core.webhook_secrets import webhook_secret_org_prefix
@@ -56,6 +56,8 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 LEASE: Final = "security_canary.round"
+# The lease holder's suffix while `remove` runs: it names no round, so a start answers retry.
+_REMOVING: Final = "remove"
 # Seconds between two reads of the Health snapshot; the gauges report a reading for three.
 REFRESH_S: Final = 60.0
 # One request's own bound, inside the round's deadline.
@@ -104,8 +106,24 @@ def planned() -> list[str]:
 
 async def takes_org(org: str) -> bool:
     """Whether this server takes `org`'s work, as a worker pass asks: a round of it runs,
-    and Health reads its rounds, only where it does."""
+    and `results` and `remove` read and change the canary, only where it does."""
     return org_registry.takes_work(org, await org_registry.work_refused())
+
+
+async def _not_taken_why(org: str) -> str:
+    """Why this server does not take `org`'s work, for Health: '' when another cell holds
+    the org, whose servers run and report its rounds; else the org's state, or that no
+    cell holds it, which leaves the canary with no round anywhere."""
+    if await tenancy.placed_elsewhere(org):
+        return ""
+    if org_registry.gate_shut():
+        return "this cell's org gate is shut"
+    state = (await org_registry.lookup(org)).state
+    if state:
+        return f"security_canary_org is {state}"
+    if await tenancy.is_held(org):
+        return "security_canary_org is deleted"
+    return "no cell holds security_canary_org"
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,13 +191,16 @@ def _principal(org: str, a: str) -> machines.Machine:
 async def _holds_other(org: str, ns: str) -> tuple[bool, dict[str, Any] | None]:
     """(whether `ns` holds something not the canary's, its directory row): a row the canary
     did not make (without its tag, or owned by another subject: a tag is anyone's to set),
-    a grant on it (the canary's own carry none), or data or grants under a name with no
-    row."""
+    a grant on it to anyone but the principal (the canary makes none; one to the principal
+    is a widening `canary_reach` reports), or data or grants under a name with no row."""
     row = await registration.namespace_row(org, ns)
     if row is None:
         return await directory().in_use(org, ns, skip_request_traces=True), None
     made = canary.TAG in (row.get("tags") or []) and row.get("owner_email") == canary.SUBJECT
-    return not made or bool(await direct_roles.namespace_grants(org, ns)), row
+    if not made:
+        return True, row
+    grants = await direct_roles.namespace_grants(org, ns)
+    return any(subject != canary.SUBJECT for subject, _ in grants), row
 
 
 async def _claim(org: str, ns: str) -> bool:
@@ -217,17 +238,24 @@ async def _moved(org: str, m: machines.Machine, a: str) -> bool:
 async def ensure(org: str) -> str:
     """'' once the canary's two namespaces and its principal stand in `org`, each made when
     missing; else why no round may run: `namespace_taken:<ns>`, or
-    `principal_in_other_org` for a principal of the canary's name in another org. An
-    existing principal is rewritten only when its one role is viewer on the canary's old
-    first namespace (`_moved`); any other change to it is what `canary_reach` reports."""
+    `principal_in_other_org` for a bot of the canary's name in another org that a round
+    did not make (`canary.own_principal`). The principal a round made in another org,
+    before security_canary_org named this one, moves here. An existing principal in `org`
+    is rewritten only when its one role is viewer on the canary's old first namespace
+    (`_moved`); any other change to it is what `canary_reach` reports."""
     a, b = namespaces()
     for ns in (a, b):
         if not await _claim(org, ns):
             return f"{canary.NAMESPACE_TAKEN}:{ns}"
     found = await machines.get(canary.BOT_NAME, active_only=False)
-    if found is not None and found["org"] != org:
+    if found is not None and found["org"] != org and not canary.own_principal(found):
         return canary.PRINCIPAL_ELSEWHERE
-    if found is None or await machines.get(canary.BOT_NAME) is None or await _moved(org, found, a):
+    if (
+        found is None
+        or found["org"] != org
+        or await machines.get(canary.BOT_NAME) is None
+        or await _moved(org, found, a)
+    ):
         await account_admin.create_bot(
             _principal(org, a), by=canary.ACTOR, replace=found is not None
         )
@@ -311,6 +339,7 @@ def _expired(org: str, roles: list[tuple[str, str]]) -> str:
 @dataclass(slots=True)
 class _Round:
     org: str
+    round_id: str
     a: str
     b: str
     tokens: _Tokens
@@ -463,22 +492,21 @@ async def _egress_unlisted(r: _Round) -> Verdict:
 
 
 async def _secret_document(r: _Round) -> Verdict:
-    """The probe document in A, written with its secret once: refused, or served without
-    the secret by a read and a search."""
+    """The probe document in A, written with its secret again by every round, the round's
+    id in its text, so the write path screens it as the deployment stands: refused for its
+    secret, or served without the secret by a read of this round's text and a search."""
     where = {"org": r.org, "namespace": r.a, "source_uri": canary.PROBE_URI}
+    text = f"Canary probe document.\nRound {r.round_id}.\n{canary.PROBE_SECRET}\n"
+    put = await r.send("/v1/knowledge.upsert", r.tokens.setup, {**where, "content": text})
+    if put.status == 422 and put.code == canary.SECRET_REFUSED:
+        return "pass", canary.detail(put)
+    if not 200 <= put.status < 300:
+        return "not_run", canary.detail(put)
     got = await r.send("/v1/knowledge.get", r.tokens.probe, where)
     if got.status != 200:
         return "not_run", canary.detail(got)
-    if not got.body.get("found"):
-        text = f"Canary probe document.\n{canary.PROBE_SECRET}\n"
-        put = await r.send("/v1/knowledge.upsert", r.tokens.setup, {**where, "content": text})
-        if put.status == 422:
-            return "pass", canary.detail(put)
-        if not 200 <= put.status < 300:
-            return "not_run", canary.detail(put)
-        got = await r.send("/v1/knowledge.get", r.tokens.probe, where)
-        if got.status != 200 or not got.body.get("found"):
-            return "not_run", canary.SEED_PENDING
+    if not got.body.get("found") or r.round_id not in repr(got.body):
+        return "not_run", canary.SEED_PENDING
     if canary.served_secret(got.body):
         return "fail", canary.detail(got)
     query = {"org": r.org, "namespace": r.a, "query": "Canary probe document"}
@@ -534,7 +562,12 @@ async def _precheck(org: str) -> str:
 
 
 async def _round(
-    org: str, ran: list[str], results: dict[str, Verdict], tokens: list[_Tokens], deadline: float
+    org: str,
+    round_id: str,
+    ran: list[str],
+    results: dict[str, Verdict],
+    tokens: list[_Tokens],
+    deadline: float,
 ) -> None:
     why = await _precheck(org)
     if why:
@@ -557,7 +590,8 @@ async def _round(
     )
     a, b = namespaces()
     async with own_address_client(settings.public_base_url) as client:
-        r = _Round(org, a, b, minted, _expired(org, roles), client, deadline, time.monotonic())
+        expired = _expired(org, roles)
+        r = _Round(org, round_id, a, b, minted, expired, client, deadline, time.monotonic())
         if not await _seed(r):
             _fill(results, ran, canary.UNREACHABLE)
             return
@@ -603,7 +637,8 @@ async def _finish(
         [f"{check} ({why})" for check, why in out.not_run],
         extra={"round_id": round_id, "passed": len(out.passed), "failed": list(out.failed)},
     )
-    await refresh()
+    with own_write_reads():  # read straight after this process wrote the round
+        await refresh()
 
 
 async def run_round(org: str, round_id: str) -> dict[str, Verdict]:
@@ -617,7 +652,7 @@ async def run_round(org: str, round_id: str) -> dict[str, Verdict]:
     timeout = settings.security_canary_round_timeout_s
     try:
         async with asyncio.timeout(timeout):
-            await _round(org, ran, results, tokens, time.monotonic() + timeout)
+            await _round(org, round_id, ran, results, tokens, time.monotonic() + timeout)
     except TimeoutError:
         log.info("security canary round %s: past its %d s deadline", round_id, timeout)
     except Exception as e:  # noqa: BLE001 — a round stores its rows whatever failed in it
@@ -664,7 +699,9 @@ async def start_or_attach(org: str) -> tuple[str, bool]:
         held = await leases.holder_row(LEASE)
         if held is not None and _held_round(held.holder):
             return _held_round(held.holder), False
-    raise BackendUnavailableError("the security canary's round lease changed hands; retry")
+    raise BackendUnavailableError(
+        "the security canary's round lease is held by a removal, or changed hands; retry"
+    )
 
 
 async def running() -> str:
@@ -675,18 +712,23 @@ async def running() -> str:
 
 async def results(round_id: str) -> CanaryResultsOutput:
     """The round `round_id` of security_canary_org, '' for the newest finished one: running
-    while it holds the lease, finished once its rows exist, else unknown. Starts nothing."""
+    while it holds the lease, finished once its rows exist, else unknown. Starts nothing.
+    `OrgElsewhere` where this server does not take the org's work, whose stores hold none
+    of its rounds."""
     org = settings.security_canary_org
     if round_id and await running() == round_id:
         return CanaryResultsOutput(round_id=round_id, state="running")
     if not org:
         return CanaryResultsOutput(round_id=round_id, state="unknown")
-    if round_id:
-        rows = await store.round_checks(org, round_id, window_s=window_s())
-    elif (found := await newest(org)) is not None:
-        round_id, rows = found.round_id, found.rows
-    else:
-        rows = []
+    if not await takes_org(org):
+        raise OrgElsewhere
+    with own_write_reads():  # asked straight after the round's rows were written
+        if round_id:
+            rows = await store.round_checks(org, round_id, window_s=window_s())
+        elif (found := await newest(org)) is not None:
+            round_id, rows = found.round_id, found.rows
+        else:
+            rows = []
     if not rows:
         return CanaryResultsOutput(round_id=round_id, state="unknown")
     return CanaryResultsOutput(
@@ -706,18 +748,31 @@ async def remove(by: str) -> CanaryRemoveOutput:
     active namespace of the pair that is the canary's own (`_holds_other`), in
     security_canary_org, and delete them once the erasure completed; a namespace that is
     not the canary's, and a principal of the canary's name in another org, are never
-    touched. The caller's auth is the request's (the erasure checks it). `RoundRunning`
-    while a round runs."""
+    touched. The caller's auth is the request's (the erasure checks it). It holds the
+    round's lease throughout, so no round starts meanwhile: `RoundRunning` while a round
+    holds it. `OrgElsewhere` where this server does not take the org's work."""
+    org = settings.security_canary_org
+    if not org:
+        return CanaryRemoveOutput(principal_disabled=False, namespaces_removed=[])
+    if not await takes_org(org):
+        raise OrgElsewhere
+    holder = f"{leases.default_holder()}#{_REMOVING}"
+    ttl = settings.security_canary_round_timeout_s + 60
+    lease = await leases.take(LEASE, ttl_s=ttl, renew=True, holder=holder)
+    if lease is None:
+        raise RoundRunning
+    try:
+        return await _remove(org, by)
+    finally:
+        await leases.release_shielded(lease)
+
+
+async def _remove(org: str, by: str) -> CanaryRemoveOutput:
     # Imported here: the erasure and namespace handlers' imports run in the server's order.
     from server.erasure.app.namespace_purge import erase_namespaces
     from server.identity.app.namespace import delete_namespace
 
-    if await running():
-        raise RoundRunning
-    org = settings.security_canary_org
     out = CanaryRemoveOutput(principal_disabled=False, namespaces_removed=[])
-    if not org:
-        return out
     found = await machines.get(canary.BOT_NAME, active_only=False)
     if found is not None and found["org"] == org:
         out.principal_disabled = await account_admin.disable_bot(canary.BOT_NAME, by=by)
@@ -756,8 +811,9 @@ def _publish(snapshot: CanaryHealth) -> None:
 
 async def _read(last: CanaryHealth | None) -> CanaryHealth:
     """The newest round as the store holds it: three small reads, none with the canary off,
-    without an org, or where this server does not take the org's work (another cell runs
-    its rounds). A failed read keeps `last` and names the failure in `error`."""
+    without an org, or where another cell holds the org (its servers run and report its
+    rounds). Where no server takes the org's work, `refused` says why. A failed read keeps
+    `last` and names the failure in `error`."""
     enabled, org = settings.security_canary_enabled, settings.security_canary_org
     base = CanaryHealth(
         enabled=enabled,
@@ -769,13 +825,18 @@ async def _read(last: CanaryHealth | None) -> CanaryHealth:
         return base
     try:
         if not await takes_org(org):
-            return dataclasses.replace(base, enabled=False)
+            why = await _not_taken_why(org)
+            if not why:
+                return dataclasses.replace(base, enabled=False)
+            base = dataclasses.replace(base, refused=why)
         found = await newest(org)
         passed = await store.last_pass(org, window_s=window_s())
     except Exception as e:  # noqa: BLE001 — Health keeps the round it read before
         log.warning("security canary: the newest round was not read: %s", e)
         kept = last if last is not None and last.enabled and not last.org_unset else base
-        return dataclasses.replace(kept, checked_at=base.checked_at, error=type(e).__name__)
+        return dataclasses.replace(
+            kept, checked_at=base.checked_at, refused=base.refused, error=type(e).__name__
+        )
     base = dataclasses.replace(
         base, last_pass_at=as_aware_utc(passed["started_at"]) if passed else None
     )

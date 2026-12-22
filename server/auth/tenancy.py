@@ -375,6 +375,20 @@ async def _refuse_unregistered(org: str, found: org_registry.RegistryAnswer) -> 
     await _require_admitted(org, found)
 
 
+async def placed_elsewhere(org: str) -> bool:
+    """Whether the router places `org` in another cell, read once, since a placement never
+    changes; the read places nothing. False off a cell, for an org this cell holds, and for
+    one no cell holds."""
+    if not settings.cell or await is_held(org):
+        return False
+    if org not in _elsewhere:
+        placed = await _shared(_placement_reads, org, _read_placement)
+        if placed is None or placed == settings.cell:
+            return False
+        _elsewhere.put(org, placed)
+    return True
+
+
 def _wrong_cell(org: str, winner: str) -> NoReturn:
     """Remember that the router placed `org` in cell `winner`, and refuse (409)."""
     _elsewhere.put(org, winner)

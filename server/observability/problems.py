@@ -59,8 +59,8 @@ class CanaryHealth:
     """The security canary's newest round as this process last read it
     (`server.insights.app.security_canary.refresh`), at `checked_at`."""
 
-    # On, and the org's work this server's: a cell that does not take security_canary_org
-    # reads the canary as off, since another cell runs its rounds.
+    # On, and the org not another cell's: where another cell holds security_canary_org,
+    # this one reads the canary as off, since that cell runs and reports its rounds.
     enabled: bool
     interval_s: int
     checked_at: datetime
@@ -76,6 +76,9 @@ class CanaryHealth:
     last_pass_at: datetime | None = None
     # '' or why the last read failed (the round above is the one read before it).
     error: str = ""
+    # '' or why no server takes security_canary_org's work, with no other cell holding it
+    # (the org is suspended, deleted or on no cell): no round runs anywhere.
+    refused: str = ""
 
 
 @dataclass(frozen=True)
@@ -1801,9 +1804,9 @@ def _canary_failed_text(c: CanaryHealth) -> str:
 def _security_canary_problems(st: HealthState) -> list[Problem]:
     """`security_canary_org_unset` while the canary is on with no org, in place of the
     others; `security_canary_failed` while the newest round holds a check that failed or
-    did not run; `security_canary_stale` when no round ended in two intervals before the
-    snapshot was read, or the read failed. Listed to a platform admin alone
-    (`canary_shown`)."""
+    did not run; `security_canary_stale` when no server takes the org's work, when no round
+    ended in two intervals before the snapshot was read, or when the read failed. Listed to
+    a platform admin alone (`canary_shown`)."""
     c = st.security_canary
     if c is None or not c.enabled or not st.canary_shown:
         return []
@@ -1831,7 +1834,10 @@ def _security_canary_problems(st: HealthState) -> list[Problem]:
             )
         )
     workers = "Check the security_canary worker under Workers, and `loom doctor --security`."
-    if c.error:
+    if c.refused:
+        stale = f"The security canary runs no round: {c.refused}."
+        fix = "Set security_canary_org to an active org this deployment holds."
+    elif c.error:
         stale = f"The security canary's newest round could not be read ({c.error})."
         fix = "Check that ClickHouse answers; the next read is a minute later."
     elif c.finished_at is None:

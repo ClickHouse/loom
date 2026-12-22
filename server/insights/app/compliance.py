@@ -207,8 +207,13 @@ async def handle_compliance_export(input: ComplianceExportInput) -> ComplianceEx
         estimated_bytes=sum(plan.estimates.values()),
         max_bytes=plan.max_bytes,
         key_id=plan.key_id,
+        # Only the fields the caller sent: a defaulted list of sections would name ones a
+        # replica of an older build, which may stream the pack, does not know.
         stream=StreamPlan(
-            body={**input.model_dump(mode="json"), "until": iso_utc_ms(plan.window.until)}
+            body={
+                **input.model_dump(mode="json", exclude_unset=True),
+                "until": iso_utc_ms(plan.window.until),
+            }
         ),
     )
 

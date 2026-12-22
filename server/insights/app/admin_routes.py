@@ -29,6 +29,7 @@ from server.core.errors import (
     BackendUnavailableError,
     LoomServerError,
     NamespaceNotFoundError,
+    PreconditionFailedError,
     ValidationError,
 )
 from server.core.listed_names import quoted_name
@@ -1828,16 +1829,21 @@ _CANARY_ORG_UNSET = (
 )
 
 
-def _canary_org_elsewhere() -> str:
+def _canary_org_elsewhere() -> PreconditionFailedError:
     where = f"this cell ({settings.cell})" if settings.cell else "this server"
-    return (
+    return PreconditionFailedError(
         f"{where} does not take the work of security_canary_org: another cell holds it, or "
-        "it is suspended or being deleted; run the round on the cell that holds it"
+        "it is suspended or being deleted; ask the cell that holds it",
+        reason="canary_org_elsewhere",
     )
 
 
-def _canary_conflict(code: str, message: str) -> HTTPException:
-    return HTTPException(status_code=409, detail={"code": code, "message": message})
+def _admin_actor(info: Any) -> str:
+    """The audit actor of an admin route: the verified subject, or with auth off the single
+    user's."""
+    from server.auth.single_user import single_user_subject
+
+    return info.subject if info is not None else (single_user_subject() or "dev-admin")
 
 
 @admin_router.post("/v1/admin/security_canary.run")
@@ -1845,25 +1851,26 @@ async def admin_security_canary_run(request: Request) -> CanaryRunOutput:
     """Start a security canary round, or attach to the one running in the deployment.
 
     The round runs in the background; `security_canary.results` reads it. 409
-    `canary_org_unset` while security_canary_org is empty, and 409 `canary_org_elsewhere`
-    where this server does not take the org's work; nothing starts."""
+    `PRECONDITION_FAILED` with reason `canary_org_unset` while security_canary_org is
+    empty, and with reason `canary_org_elsewhere` where this server does not take the
+    org's work; nothing starts. 503 while a removal holds the round's lease: retry."""
     from server.insights.app import security_canary
 
     set_query_tag("security_canary.admin")
     info = await require_admin(request)
     org = settings.security_canary_org
     if not org:
-        raise _canary_conflict("canary_org_unset", _CANARY_ORG_UNSET)
+        raise PreconditionFailedError(_CANARY_ORG_UNSET, reason="canary_org_unset")
     try:
         round_id, started = await security_canary.start_or_attach(org)
     except security_canary.OrgElsewhere:
-        raise _canary_conflict("canary_org_elsewhere", _canary_org_elsewhere()) from None
+        raise _canary_org_elsewhere() from None
     if started:
         await audit.emit(
             "security_canary.run",
             org=org,
             namespace="-",
-            actor=info.subject if info is not None else "dev-admin",
+            actor=_admin_actor(info),
             subject={"round_id": round_id},
         )
     return CanaryRunOutput(
@@ -1878,11 +1885,16 @@ async def admin_security_canary_run(request: Request) -> CanaryRunOutput:
 async def admin_security_canary_results(input: CanaryResultsInput) -> CanaryResultsOutput:
     """Read a security canary round: running, finished with each check, or unknown.
 
-    An empty `round_id` reads the newest finished round; nothing starts."""
+    An empty `round_id` reads the newest finished round; nothing starts. 409
+    `PRECONDITION_FAILED` with reason `canary_org_elsewhere` where this server does not
+    take security_canary_org's work."""
     from server.insights.app import security_canary
 
     set_query_tag("security_canary.admin")
-    return await security_canary.results(input.round_id)
+    try:
+        return await security_canary.results(input.round_id)
+    except security_canary.OrgElsewhere:
+        raise _canary_org_elsewhere() from None
 
 
 @admin_router.post("/v1/admin/security_canary.remove")
@@ -1890,20 +1902,25 @@ async def admin_security_canary_remove(request: Request) -> CanaryRemoveOutput:
     """Disable the security canary's principal and erase and delete its namespaces.
 
     Only the namespaces that carry the canary's tag are touched. 409
-    `canary_round_running` while a round runs."""
+    `PRECONDITION_FAILED` with reason `canary_round_running` while a round or another
+    removal runs, and with reason `canary_org_elsewhere` where this server does not take
+    security_canary_org's work."""
     from server.auth.context import set_current_auth
     from server.insights.app import security_canary
 
     set_query_tag("security_canary.admin")
     info = await require_admin(request)
     set_current_auth(info)  # the erasures check the caller
-    actor = info.subject if info is not None else "dev-admin"
+    actor = _admin_actor(info)
     try:
         out = await security_canary.remove(actor)
     except security_canary.RoundRunning:
-        raise _canary_conflict(
-            "canary_round_running", "a security canary round is running; retry after it ends"
+        raise PreconditionFailedError(
+            "a security canary round or removal is running; retry after it ends",
+            reason="canary_round_running",
         ) from None
+    except security_canary.OrgElsewhere:
+        raise _canary_org_elsewhere() from None
     await audit.emit(
         "security_canary.removed",
         org=settings.security_canary_org or "-",

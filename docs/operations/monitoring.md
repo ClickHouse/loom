@@ -197,15 +197,20 @@ else made, is never used: every check of the round is `not_run` with
 `namespace_taken:<name>`, and the reported `security_canary` readiness check says so;
 name two other namespaces then. The round after a rename makes the new pair and moves the
 principal to its first namespace. The old pair stays: run `loom doctor --security --remove`
-before the rename to erase it. The canary needs sign-in on and a `public_base_url` the
-server itself can reach. On a cell deployment, the cell that takes `security_canary_org`'s
-work runs the rounds and reads them for Health; another cell answers
-`/v1/admin/security_canary.run` with 409 `canary_org_elsewhere`.
+before the rename to erase it. A change of `security_canary_org` moves the principal to
+the new org at the next round; the old org's namespaces stay, so run `--remove` before the
+change to erase them. The canary needs sign-in on and a `public_base_url` the server
+itself can reach. On a cell deployment, the cell that takes `security_canary_org`'s work
+runs the rounds and reads them for Health; another cell answers the
+`/v1/admin/security_canary.*` routes with 409 `PRECONDITION_FAILED`, reason
+`canary_org_elsewhere`.
 
 A round shows on Health as `security_canary_failed` (an error, naming each check) and
 fires [`LoomSecurityCanaryFailed`](alerts.md#loomsecuritycanaryfailed);
-`security_canary_stale` warns when no round finished in two intervals or the newest could
-not be read, and `security_canary_org_unset` when the canary is on without an org. Only a
+`security_canary_stale` warns when no round finished in two intervals, when the newest could
+not be read, or when no server takes `security_canary_org`'s work (the org is suspended,
+deleted or on no cell, which the warning names), and `security_canary_org_unset` when the
+canary is on without an org. Only a
 platform admin's `/v1/health` (and Health page) lists these three: `/v1/health` answers
 anonymous callers. The evidence pack's `canaries` section lists the
 rounds of its window to a platform admin. The webhook probes of metadata, private and
