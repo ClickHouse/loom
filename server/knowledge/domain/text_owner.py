@@ -48,8 +48,8 @@ class TextOwner(BaseModel):
 
 LOOM_OWNER = TextOwner(kind="loom")
 # How a note on a document copied from outside Loom names the file a repository owns its
-# text in: by the field that holds the path, which a reply fences
-# (`prompt_fence.UNTRUSTED_TEXT_FIELDS`), never by the path itself.
+# text in, in a reply that fences copied text: by the field that holds the path, which the
+# reply fences (`prompt_fence.UNTRUSTED_TEXT_FIELDS`), never by the path itself.
 FIELD_NAMED_PATH: Final = "the file `text_owner.repo_path` names"
 
 
@@ -58,11 +58,15 @@ def _text(metadata: Mapping[str, Any], key: str) -> str:
     return value if isinstance(value, str) else ""
 
 
-def as_noted(owner: TextOwner, source_class: str) -> TextOwner:
-    """`owner` as a note on its document words it: for a document copied from outside Loom
-    (`UNTRUSTED_CLASSES`) whose text a repository owns, its path is `FIELD_NAMED_PATH`, so
-    the note repeats no text the document's upstream chose. The answer serves `owner`."""
-    if owner.kind != "repository" or source_class not in UNTRUSTED_CLASSES:
+def as_noted(owner: TextOwner, source_class: str, *, fenced: bool) -> TextOwner:
+    """`owner` as a note on its document words it. In a reply that fences copied text
+    (`fenced`: MCP, `ReplyBudget.fences_copied_text`), for a document copied from outside
+    Loom (`UNTRUSTED_CLASSES`) whose text a repository owns, as every mirrored repository
+    document is, its path is `FIELD_NAMED_PATH`, so the note repeats no text the document's
+    upstream chose outside a fence. Elsewhere (HTTP, the SDKs, the dashboard, the CLI) the
+    note names the path, which the answer serves as it is beside it. The answer serves
+    `owner`."""
+    if not fenced or owner.kind != "repository" or source_class not in UNTRUSTED_CLASSES:
         return owner
     return owner.model_copy(update={"repo_path": FIELD_NAMED_PATH})
 

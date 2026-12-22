@@ -625,10 +625,12 @@ async def _fit_range(fit: _Fit) -> Fitted:
     cut = Cut(reason=fit.reason, clipped=1)
     rest = without(fit.payload, derived_of(fit.shape, (key,)))
     placeholder = fit.placeholder() if resume is not None else None
-    base = fit.measure.whole(fit.with_cut({**rest, key: ""}, cut, placeholder))
     # A cut that keeps no character is no answer, and its continuation would read the same
-    # range again: it is refused for the least that keeps one.
-    least = base + fit.measure.text(text[:1])
+    # range again: it is refused for the least that keeps one. That reply is measured whole,
+    # so the fence a copied text gets, which a blank one does not, counts, and what is left
+    # of the reply once its one character is taken out bounds the rest.
+    least = fit.measure.whole(fit.with_cut({**rest, key: text[:1]}, cut, placeholder))
+    base = least - fit.measure.text(text[:1])
     if least > fit.chars:
         raise fit.refuse(least)
     kept = fit.measure.prefix(text, fit.chars - base)

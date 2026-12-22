@@ -239,12 +239,14 @@ def apply(
     *,
     order: str,
     rules: Mapping[str, ReviewRules] | None = None,
+    fenced: bool = False,
 ) -> list[_SearchHit]:
     """Set each hit's text owner, code fields, replacer, note (worded for the verdict the
-    caller's write would get under `rules`, `publish` without them) and use guidance; in
-    relevance order, move each hit whose section ranks lower, or that a live document
-    replaces, below its fresh peers. A page whose marks were not read serves every hit's
-    code as unknown. Answers the hits in served order."""
+    caller's write would get under `rules`, `publish` without them, and naming a copied
+    repository path by its field in a reply that fences copied text, `fenced`, `as_noted`)
+    and use guidance; in relevance order, move each hit whose section ranks lower, or that
+    a live document replaces, below its fresh peers. A page whose marks were not read
+    serves every hit's code as unknown. Answers the hits in served order."""
     marks = page.marks
     judged = _verdicts(hits, found, page, rules)
     demoted: list[bool] = []
@@ -264,8 +266,7 @@ def apply(
         view = _view(hit, row, doc)
         replacer = doc.replaced_by if doc is not None and row is not None else None
         mode = mark_notes.write_mode(owner, judged.get(key, "publish"))
-        # The note names a copied path by its field, which the reply fences.
-        _set_fields(hit, view, as_noted(owner, hit.source_class), mode, replacer)
+        _set_fields(hit, view, as_noted(owner, hit.source_class, fenced=fenced), mode, replacer)
         lowering = next((m for m in view.marks if m.demotes), None)
         hit._lowered_by = lowering.section_key if lowering is not None else None
         hit.use_guidance = document_guidance(
@@ -300,7 +301,8 @@ async def mark_passages(org: str, hits: list[_SearchHit], *, op: str) -> list[_S
     said a passage of a meeting or chat (`discussion_hits`); the hits in relevance order.
     A failed document read serves every hit's code and every copy's source as unknown,
     and names no speaker; a failed marks or rules read serves the code as unknown and
-    keeps the rows that were read."""
+    keeps the rows that were read. The notes name a repository path as its owner gives
+    it: such a surface serves no `text_owner`, and its citation prints the address."""
     if not hits:
         return hits
     try:

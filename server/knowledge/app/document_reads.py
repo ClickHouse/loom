@@ -1396,7 +1396,8 @@ def _living(
     verdict = document_rules.reader_verdict(reader, rules, actor=document_rules.review_actor())
     mode = mark_notes.write_mode(owner, verdict)
     output.text_owner = owner
-    noted = as_noted(owner, row.source_class)  # the notes name a copied path by its field
+    # Over MCP the notes name a copied path by its field, which the reply fences.
+    noted = as_noted(owner, row.source_class, fenced=current_budget().fences_copied_text)
     output.write_note = mark_notes.get_line(noted, mode, revision=row.revision)
     if page is None:
         return
