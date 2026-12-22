@@ -126,6 +126,7 @@ from server.live.domain.spec import (
 )
 from server.live.store import sources
 from server.live.store import specs as spec_store
+from server.memory.domain import prompt_fence
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
@@ -1081,13 +1082,21 @@ def _trim(done: Sequence[_Done], over: int) -> bool:
 def _measure(out: LiveQueryOutput, budget: ReplyBudget) -> int:
     """The reply by `units.reply_chars`, which is MCP's measure and bounds HTTP's, with
     what the transport adds after the handler: the clamp of the call's `reply_chars` in
-    `applied` and the request's `degraded` notes."""
+    `applied` and the request's `degraded` notes. When the transport fences copied text
+    (`ReplyBudget.fences_copied_text`, MCP), the reply is measured fenced, as a page of a
+    search cut's live hits is sent (`prompt_fence.fence_untrusted`), with the line before
+    the text block that says what the markers mean."""
     payload = out.model_dump(mode="json")
     if budget.clamped_from is not None:
         payload = read_envelope.with_clamp(payload, budget)
     if notes := degradations.current():
         payload["degraded"] = notes
-    return units.reply_chars(payload)
+    note = 0
+    if budget.fences_copied_text:
+        nonce = prompt_fence.new_nonce()  # a fence is as long under any nonce
+        payload, count = prompt_fence.fence_untrusted(payload, nonce)
+        note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0
+    return units.reply_chars(payload) + note
 
 
 def _fill(
