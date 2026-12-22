@@ -21,6 +21,7 @@ from typing import Any
 from server.core import leases, org_registry, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import to_naive_utc, utc_now
+from server.knowledge.app import dependency_holds
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.store import ingestions, pg_documents, pg_jobs
 from server.knowledge.store.ingestions import Lane
@@ -30,6 +31,9 @@ UNPROJECTED_PAGE = 1_000  # not a setting: a report's bound, said when reached
 # The org whose jobs Postgres's queue of each lane last offered this process: the lane's
 # next pass reads the first org past it (`pg_jobs.due`), so the orgs take turns.
 _last_org: dict[Lane, str] = {}
+# The jobs of each lane this process passed over for their held route (`passed_over`), by
+# id, with their org, namespace and the URL of the service they wait for.
+_passed: dict[Lane, dict[str, tuple[str, str, str]]] = {lane: {} for lane in Lane}
 
 
 async def get(org: str, namespace: str, ingestion_id: str) -> dict[str, Any] | None:
@@ -151,19 +155,49 @@ async def due(
 ) -> list[dict[str, Any]]:
     """The `lane`'s queue (`ingestions.due`); under Postgres, Postgres's queue for the org
     in turn (`pg_jobs.due`). Neither offers a job of the `refused` orgs
-    (`org_registry.work_refused`)."""
+    (`org_registry.work_refused`), nor one this process passed over while its route's hold
+    runs (`passed_over`): its namespace offers its next job in its place, and each
+    namespace holding such a job widens `limit` by one, so namespaces whose jobs wait for a
+    held route never fill the candidates ahead of the others."""
+    passed = _still_passed(lane)
+    skip = list(passed)
+    limit += len({(org, namespace) for org, namespace, _ in passed.values()})
     if not pg.enabled():
-        return await ingestions.due(limit, stale_after_s=stale_after_s, refused=refused, lane=lane)
+        return await ingestions.due(
+            limit, stale_after_s=stale_after_s, refused=refused, lane=lane, skip=skip
+        )
     held = await pg_jobs.due(
         limit,
         stale_after_s=stale_after_s,
         refused=refused,
         after=_last_org.get(lane, ""),
         lane=lane,
+        skip=skip,
     )
     if held:
         _last_org[lane] = held[0]["org"]
     return held
+
+
+def passed_over(job: dict[str, Any], route: str, lane: Lane) -> bool:
+    """Whether a worker passes over `job`, a candidate `due` offered: the extractor service
+    at `route`, the one its next run calls, is held (`dependency_holds.service_held`). Such
+    a job is neither leased, read nor written: it stays as it is, and `due` offers it no
+    more until the hold ends, when its next run asks the service again."""
+    if not route or dependency_holds.service_held(route) is None:
+        return False
+    _passed[lane][str(job["ingestion_id"])] = (str(job["org"]), str(job["namespace"]), route)
+    return True
+
+
+def _still_passed(lane: Lane) -> dict[str, tuple[str, str, str]]:
+    """The jobs of `lane` passed over whose route's hold still runs; the others are
+    forgotten, to be offered again."""
+    passed = _passed[lane]
+    for job_id, (_, _, route) in list(passed.items()):
+        if dependency_holds.service_held(route) is None:
+            del passed[job_id]
+    return passed
 
 
 async def running_in_lane(

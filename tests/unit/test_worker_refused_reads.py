@@ -123,7 +123,7 @@ async def test_a_long_list_binds_in_several_parameters(read: Any) -> None:
     ch = _CH()
     await read(MANY, ch)
     ((sql, params),) = ch.sent
-    lists = {k: v for k, v in params.items() if isinstance(v, list) and set(v) <= set(MANY)}
+    lists = {k: v for k, v in params.items() if isinstance(v, list) and v and set(v) <= set(MANY)}
     assert len(lists) > 1 and all(ch_params.fits(v) for v in lists.values())
     assert sorted(o for v in lists.values() for o in v) == MANY
     assert all(f"{{{key}:Array(String)}}" in sql for key in lists)

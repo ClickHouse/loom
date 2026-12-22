@@ -112,6 +112,49 @@ def test_each_lane_turns_through_the_orgs_from_where_it_last_read(
     ]
 
 
+def test_a_job_passed_over_for_its_held_route_is_left_out_of_its_lane_s_queue_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The queue read of the job's lane leaves it out while its route's hold runs, reading
+    one more candidate for its namespace, and offers it again once the hold ended. A job
+    whose route is not held, or that calls no service, is not passed over."""
+    from server.knowledge.app import dependency_holds
+
+    calls: list[tuple[Lane, int, list[str]]] = []
+
+    async def due(limit: int, *, lane: Lane, skip: Any, **_: Any) -> list[dict[str, Any]]:
+        calls.append((lane, limit, list(skip)))
+        return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_jobs, "due", due)
+    monkeypatch.setattr(ingest_jobs, "_last_org", {})
+    monkeypatch.setattr(ingest_jobs, "_passed", {lane: {} for lane in Lane})
+    dependency_holds.hold_service("http://stt")
+    job = {"org": "o", "namespace": "ns", "ingestion_id": "j1"}
+    assert ingest_jobs.passed_over(job, "http://stt", Lane.TRANSCRIBE)
+    assert not ingest_jobs.passed_over({**job, "ingestion_id": "j2"}, "http://docs", Lane.INGEST)
+    assert not ingest_jobs.passed_over({**job, "ingestion_id": "j3"}, "", Lane.INGEST)
+    for lane in (Lane.TRANSCRIBE, Lane.INGEST):
+        asyncio.run(ingest_jobs.due(8, stale_after_s=120, refused=[], lane=lane))
+    dependency_holds.service_answered("http://stt")
+    asyncio.run(ingest_jobs.due(8, stale_after_s=120, refused=[], lane=Lane.TRANSCRIBE))
+    assert calls == [
+        (Lane.TRANSCRIBE, 9, ["j1"]),
+        (Lane.INGEST, 8, []),
+        (Lane.TRANSCRIBE, 8, []),
+    ]
+
+
+def test_each_postgres_queue_leaves_out_the_jobs_passed_over_after_their_source_s_pick() -> None:
+    """Both org picks and the org's read leave out the jobs of $5, outside the probe for an
+    earlier job: a job passed over still holds its source's later jobs back."""
+    for sql in pg_jobs._DUE_SQL.values():
+        assert sql.count("j.ingestion_id <> ALL($5::text[])") == 3
+        probe = sql.split("e.source_uri = j.source_uri AND ", 1)[1].split("LIMIT 1", 1)[0]
+        assert "$5" not in probe
+
+
 def _job(
     n: int,
     *,
@@ -158,6 +201,24 @@ def test_each_clickhouse_queue_offers_its_own_lane_and_keeps_a_sources_order() -
 
     assert due(Lane.INGEST) == [1, 3]
     assert due(Lane.TRANSCRIBE) == [2, 4]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_clickhouse_queue_offers_the_next_job_of_a_namespace_whose_first_is_skipped() -> None:
+    """The caller passed job 1 over: its namespace offers job 3, of another source, and job
+    2 still waits behind job 1 in theirs."""
+    ch = LocalCH(
+        ddl("knowledge_ingestions"),
+        _job(1, uri="files/one", fmt="markdown", created="now64(3) - 90", due="now64(3) - 20"),
+        _job(2, uri="files/one", fmt="markdown", created="now64(3) - 60", due="now64(3) - 20"),
+        _job(3, uri="files/two", fmt="markdown", created="now64(3) - 30", due="now64(3) - 10"),
+    )
+
+    def due(skip: list[str]) -> list[int]:
+        return _ids(asyncio.run(ingestions.due(8, stale_after_s=120, refused=[], skip=skip, ch=ch)))
+
+    assert due([]) == [1]
+    assert due(["00000000-0000-0000-0000-000000000001"]) == [3]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

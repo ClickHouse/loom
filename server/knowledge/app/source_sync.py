@@ -556,9 +556,12 @@ class TurnResult:
 
     def fail(self, status: str, error: str) -> None:
         """The turn ends `status` with `error`, as a pair: the first plain failure
-        stays, and a turn-wide status (a rate limit, a refused credential) replaces it."""
+        stays, and a turn-wide status (a rate limit, a refused credential) replaces it.
+        An extractor service's hold, which holds only the files routed to it, is no
+        turn-wide status: a plain failure replaces it (`set_dependency_hold`)."""
         self.complete = False
-        if not self.error or status != "failed":
+        route_held = self.status == "dependency_hold" and not self.hold_stops
+        if not self.error or status != "failed" or route_held:
             self.status, self.error = status, error
 
     def answered(self) -> None:
@@ -585,13 +588,15 @@ class TurnResult:
         set stays, except that one which `stops` the turn replaces one that does not. A
         hold that `stops` (any but an extractor service's) ends the turn's fetches
         (`_fetches_stopped`), so the streak that led to it is over; an extractor
-        service's holds only the files routed to it (`_fetchable`)."""
+        service's holds only the files routed to it (`_fetchable`), and never replaces a
+        plain failure of the turn's own: the turn ends `failed` with that failure's
+        error, and its hold is recorded but not read, as beside a turn-wide status."""
         self.complete = False
         self.streak = 0
         if self.dependency_hold is None or (stops and not self.hold_stops):
             self.dependency_hold = record
         self.hold_stops = self.hold_stops or stops
-        if self.status in ("ok", "failed", "dependency_hold"):
+        if self.status in ("ok", "dependency_hold") or (self.status == "failed" and stops):
             self.fail("dependency_hold", f"{self.dependency_hold['dependency']} unavailable")
 
     def block(self, b: source_gate.Blocked) -> None:

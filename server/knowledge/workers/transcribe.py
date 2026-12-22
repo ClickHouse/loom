@@ -4,10 +4,12 @@ it.
 
 A pass reads the transcribe lane's due jobs (`ingest_jobs.due`), takes a free slot of the
 deployment's `knowledge_stt_jobs_in_flight` for each (`app_media.take_slots`) and runs them
-at once, each under its own lease, filling a freed slot from the queue again. Nothing runs
-until every live replica transcribes (`media.MEDIA_MIGRATION`), which each fill reads
-first, so jobs wait rather than run once a replica that does not transcribe appears. A
-deployment that routes no audio or video starts nothing: no such job is queued there.
+at once, each under its own lease, filling a freed slot from the queue again. A job whose
+transcriber this process found down is passed over with no slot, lease or statement until
+that hold ends (`ingest_jobs.passed_over`). Nothing runs until every live replica
+transcribes (`media.MEDIA_MIGRATION`), which each fill reads first, so jobs wait rather
+than run once a replica that does not transcribe appears. A deployment that routes no
+audio or video starts nothing: no such job is queued there.
 
 At most once an AGE_EVERY_S, at its next turn, gated or unrouted too, a pass reads for
 audio and video each the age of the lane's oldest open job of the format that a run could
@@ -38,8 +40,9 @@ from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import record_pass
 
-# Due jobs one fill reads.
-_CANDIDATES = 8  # not a setting: only jobs another process holds are passed over
+# Due jobs one fill reads, past one more a namespace that holds a job passed over for its
+# held route (`ingest_jobs.due`).
+_CANDIDATES = 8  # not a setting: the only other job skipped is another process's
 AGE_EVERY_S = 60.0  # not a setting: the cadence of the queue-age reading
 # How long the gauge reports a reading: two of the longest gaps between two readings (the
 # pass's longest wait past AGE_EVERY_S), so it stays up between them and the alert's `for`
@@ -133,7 +136,8 @@ async def _fill(running: dict[asyncio.Task[str | None], str]) -> int | None:
     """Start a run for each due job of the lane a free slot takes; how many started, None
     while a replica that does not transcribe is live (nothing is read past the gate). The
     gate is read first, then the queue, then a slot for at most each job found: an idle
-    deployment takes no slot lease. A store that cannot answer starts nothing: the calls
+    deployment takes no slot lease. A job whose transcriber is held takes no slot and no
+    lease (`ingest_jobs.passed_over`). A store that cannot answer starts nothing: the calls
     running go on, and the next fill asks again."""
     if not await machines.fleet_at(get_client(), media.MEDIA_MIGRATION):
         return None
@@ -152,7 +156,9 @@ async def _fill(running: dict[asyncio.Task[str | None], str]) -> int | None:
         jobs = [
             j
             for j in due
-            if j["ingestion_id"] not in taken and org_registry.takes_work(j["org"], refused)
+            if j["ingestion_id"] not in taken
+            and org_registry.takes_work(j["org"], refused)
+            and not ingest_jobs.passed_over(j, ingest_run.route_of(j), Lane.TRANSCRIBE)
         ][:free]
         if not jobs:
             return 0

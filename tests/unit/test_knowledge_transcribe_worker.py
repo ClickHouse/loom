@@ -150,7 +150,15 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> Fleet:
 
 
 def _job(n: int) -> dict[str, Any]:
-    return {"ingestion_id": f"job-{n}", "org": "o", "namespace": "ns"}
+    """A due job of the lane: audio with no transcript stored yet."""
+    return {
+        "ingestion_id": f"job-{n}",
+        "org": "o",
+        "namespace": "ns",
+        "format": "audio",
+        "content_type": "audio/mpeg",
+        "transcript_sha256": "",
+    }
 
 
 def test_a_pass_reads_the_gate_before_the_queue_and_runs_nothing_behind_it(fleet: Fleet) -> None:
@@ -258,6 +266,28 @@ def test_a_due_job_of_an_org_that_takes_no_work_gets_no_run_and_no_slot(
     # Unchecked, the first two would fill both slots and the third would wait for one.
     assert fleet.ran == [("job-3", Lane.TRANSCRIBE)]
     # One slot, for the job kept; the fill after its run finds the other two still due.
+    assert fleet.reads == ["gate", "due", app_media.SLOT.format(0), "gate", "due"]
+    assert result == transcribe.TranscribeResult(started=1, ended=1, gated=False)
+
+
+def test_a_job_whose_transcriber_is_held_takes_no_slot_and_no_lease(
+    fleet: Fleet, settings_override: Any
+) -> None:
+    """The audio route's transcriber was found down: its job is passed over with no slot,
+    lease or read, and the video job of another namespace, routed to another service,
+    takes the one free slot at the first fill."""
+    from server.knowledge.app import dependency_holds
+
+    settings_override(
+        knowledge_stt_jobs_in_flight=1,
+        document_extractors_json='{"audio": "http://stt-audio", "video": "http://stt-video"}',
+    )
+    dependency_holds.hold_service("http://stt-audio")
+    video = {**_job(2), "namespace": "calls", "format": "video", "content_type": "video/mp4"}
+    fleet.due = [_job(1), video]
+    fleet.release.set()  # a run ends as it starts
+    result = asyncio.run(transcribe.run_pass())
+    assert fleet.ran == [("job-2", Lane.TRANSCRIBE)]
     assert fleet.reads == ["gate", "due", app_media.SLOT.format(0), "gate", "due"]
     assert result == transcribe.TranscribeResult(started=1, ended=1, gated=False)
 

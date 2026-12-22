@@ -342,6 +342,22 @@ def test_the_embedder_is_down_when_its_probe_goes_unanswered(
     assert asyncio.run(dependency_checks.down("embedder")) is down
 
 
+def test_down_refuses_an_extractor_which_is_asked_by_its_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`down` checks the embedder, the stores and the upstream; an extractor service is
+    asked by its URL (`services_down`), so a call naming `extractor` raises before any
+    probe, never read as down nor as the embedder's answer."""
+    from server.embedding import outage
+
+    async def probe(self: Any, embedder: Any) -> bool:
+        raise AssertionError("no probe of the embedder for an extractor")
+
+    monkeypatch.setattr(outage.Outage, "probe", probe)
+    with pytest.raises(ValueError, match="asked by its URL"):
+        asyncio.run(dependency_checks.down("extractor"))
+
+
 def _refused_key() -> BaseException:
     from server.clients._http_errors import CredentialsRefused
 
@@ -433,6 +449,23 @@ def test_one_extractor_service_answering_ends_no_other_service_s_hold(
     assert dependency_holds.service_held("http://pdf") == pdf and docx.dependency == "extractor"
     dependency_holds.service_answered("http://pdf")  # it served an extraction
     assert dependency_holds.service_held("http://pdf") is None
+
+
+def test_a_recovery_another_service_s_hold_deferred_is_recorded_once_that_hold_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The PDF route answered while the Word route's hold ran: no recovery yet. The Word
+    route is never asked again, and its hold runs out: the next read records the
+    extractors' recovery, so the source that holds files given up on an extractor asks
+    for their retry."""
+    dependency_holds.hold_service("http://pdf")
+    docx = dependency_holds.hold_service("http://docx")
+    dependency_holds.service_answered("http://pdf")
+    assert dependency_holds.recovered_since(None) == frozenset()
+    ended = docx.until + timedelta(seconds=1)
+    monkeypatch.setattr(dependency_holds, "utc_now", lambda: ended)
+    assert dependency_holds.recovered_since(docx.until) == {"extractor"}
+    assert dependency_holds.recovered_since(None) == {"extractor"}, "recorded once, kept"
 
 
 def test_a_shared_check_that_raises_is_down_and_logs_its_type(
@@ -1004,6 +1037,26 @@ def test_an_extractor_service_s_hold_stops_no_fetch_until_a_stopping_hold_replac
     assert turn.dependency_hold == upstream, "a stopping hold stays"
 
 
+def test_an_extractor_service_s_hold_never_hides_the_turn_s_own_failure() -> None:
+    """A file failed on its own while another waits for its held service: whichever came
+    first, the turn ends `failed` with that file's error, and the service's hold is kept
+    beside it, recorded and not read. A hold that stops the turn still replaces it."""
+    service = dependency_holds.hold_service("http://pdf").record()
+    for hold_first in (True, False):
+        turn = source_sync.TurnResult()
+        if hold_first:
+            turn.set_dependency_hold(service, stops=False)
+        turn.fail("failed", "fetch_failed:VendorError")
+        if not hold_first:
+            turn.set_dependency_hold(service, stops=False)
+        assert (turn.status, turn.error) == ("failed", "fetch_failed:VendorError")
+        assert (turn.dependency_hold, turn.complete) == (service, False)
+        turn.fail("failed", "fetch_failed:NotFound")
+        assert turn.error == "fetch_failed:VendorError", "the first plain failure stays"
+    turn.set_dependency_hold(dependency_holds.renew_upstream(None).record())
+    assert (turn.status, turn.error) == ("dependency_hold", "upstream unavailable")
+
+
 def test_a_hold_set_after_a_turn_wide_status_is_stored_but_never_read(
     world: _World,
 ) -> None:
@@ -1569,6 +1622,82 @@ def test_an_ingest_pass_takes_no_job_while_a_shared_dependency_is_held(
     finally:
         pass_context.clear()
     assert result.state is None and ctx.idle
+
+
+def _queued(namespace: str, filename: str) -> dict[str, Any]:
+    """A pending job as the queue offers it, its route read from its name."""
+    return {
+        "org": "o",
+        "namespace": namespace,
+        "ingestion_id": f"{namespace}/{filename}",
+        "filename": filename,
+        "content_type": "",
+        "options": "{}",
+        "format": "",
+        "transcript_sha256": "",
+    }
+
+
+def test_jobs_waiting_for_a_held_route_take_no_lease_and_no_turn_of_another_namespace(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """Nine namespaces hold many Word files, routed to the held service, and are offered
+    ahead of a tenth's PDF, routed to another. No pass leases, reads or writes a Word job:
+    each is passed over in memory, and the queue offers it no more while the hold runs,
+    reading one more candidate for each namespace that holds one, so the PDF runs at the
+    second pass. Once the service answered, the queue offers the Word jobs again in their
+    order, and the first one runs."""
+    from server.core import org_registry
+    from server.knowledge.app import ingest_run
+    from server.knowledge.store import ingestions
+
+    settings_override(
+        document_extractor_url="http://word", document_extractors_json='{"pdf": "http://pdf"}'
+    )
+    queue = {f"ns{n}": [_queued(f"ns{n}", f"f{i}.docx") for i in range(20)] for n in range(9)}
+    queue["late"] = [_queued("late", "deck.pdf")]
+    reads: list[tuple[int, set[str]]] = []
+
+    async def due(limit: int, *, skip: Any = (), **_: Any) -> list[dict[str, Any]]:
+        """Each namespace's first job not skipped, in the order the statement sorts them."""
+        reads.append((limit, set(skip)))
+        firsts = [
+            next((j for j in jobs if j["ingestion_id"] not in skip), None)
+            for jobs in queue.values()
+        ]
+        return [j for j in firsts if j is not None][:limit]
+
+    taken: list[str] = []
+
+    async def take_and_run(job: dict[str, Any]) -> str:
+        taken.append(job["ingestion_id"])
+        queue[job["namespace"]].remove(job)
+        return "ready"
+
+    async def refused() -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(ingestions, "due", due)
+    monkeypatch.setattr(ingest_run, "take_and_run", take_and_run)
+    monkeypatch.setattr(org_registry, "work_refused", refused)
+    dependency_holds.hold_service("http://word")
+
+    def passes(n: int) -> None:
+        pass_context.begin("knowledge_ingest")
+        try:
+            for _ in range(n):
+                asyncio.run(ingest_worker.run_pass())
+        finally:
+            pass_context.clear()
+
+    passes(2)
+    assert taken == ["late/deck.pdf"], "no Word job is leased or read"
+    passed = {f"ns{n}/f0.docx" for n in range(8)}
+    assert reads == [(8, set()), (8 + 8, passed)]
+
+    dependency_holds.service_answered("http://word")
+    passes(1)
+    assert taken[-1] == "ns0/f0.docx" and reads[-1] == (8, set())
 
 
 def test_an_extractor_service_s_outage_holds_the_jobs_routed_to_it_alone(

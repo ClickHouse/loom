@@ -3848,7 +3848,7 @@ async def handle_knowledge_source_sync_now(
         # full pass.
         full = bool(input.full or input.accept_absent)
         starts_after, detail = await _ask(fresh, full=full, retry=input.retry or ())
-        requeued = await _requeued(fresh, detail, input.retry) if input.retry else None
+        requeued = _requeued(detail, input.retry) if input.retry and domain.served(fresh) else None
     return KnowledgeSourceSyncNowOutput(
         name=src.name,
         enabled=bool(settings.knowledge_source_sync_enabled),
@@ -3876,20 +3876,11 @@ async def _require_retry(src: KnowledgeSource, input: KnowledgeSourceSyncNowInpu
         )
 
 
-async def _requeued(
-    src: KnowledgeSource, detail: dict[str, Any], retry: Sequence[str]
-) -> dict[str, int]:
-    """The source's items given up with each class of `retry`, which its next full
-    listing tries again: counted from the waits its sync state holds now, `detail` for a
-    namespace source, the state under the mirror for a mirrored one (`detail` holding
-    only its request)."""
-    if domain.mirror_synced(src):
-        from server.knowledge.app import source_sync  # it imports this module
-        from server.knowledge.app.mirrors import live_mirror  # it imports this module
-
-        mirror = await live_mirror(src.org, src.namespace)
-        own = await source_sync.mirror_state(src, mirror) if mirror else {}
-        detail = domain.json_object(own.get("detail", ""))
+def _requeued(detail: dict[str, Any], retry: Sequence[str]) -> dict[str, int]:
+    """A served source's items given up with each class of `retry`, which its next full
+    listing tries again: counted from the waits its sync state `detail` holds now. A
+    mirrored source answers none, as its `sync` shows no `failed_counts`: its waits are
+    kept under its mirror and describe what the mirror holds (`domain.sync_shown`)."""
     waits = detail.get("file_waits")
     counts = failures.failed_counts(waits if isinstance(waits, dict) else {})
     return {c: counts[c] for c in retry}

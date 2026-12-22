@@ -286,6 +286,8 @@ async def test_a_stub_services_answers_map_to_typed_errors(
         await extractors.extract(b"%PDF-1.7", name="a.pdf")
     if code is not None:
         assert e.value.code == code
+    else:  # the service answered the call: it was sent, and names its service
+        assert (e.value.url, e.value.sent) == ("http://stub", True)
 
 
 def _artifact(**changes: Any) -> dict[str, Any]:

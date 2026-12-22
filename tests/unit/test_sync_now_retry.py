@@ -5,6 +5,7 @@ request merges with one already waiting (`sources.request_over`)."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from typing import Any
 
@@ -17,6 +18,7 @@ from server.knowledge.api.models_sources import KnowledgeSourceSyncNowInput
 from server.knowledge.app import source_sync
 from server.knowledge.app import sources as app
 from server.knowledge.domain import failures
+from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sources import KnowledgeSource
 from tests.unit.principals import acting_as
 from tests.unit.test_knowledge_source_sync import _source
@@ -149,40 +151,28 @@ def test_a_new_request_never_narrows_the_one_waiting(
 
 
 def test_requeued_counts_the_given_up_items_of_each_class_asked() -> None:
-    src = _source()
-    counted = asyncio.run(app._requeued(src, {"file_waits": WAITS}, ["item", "dependency"]))
+    counted = app._requeued({"file_waits": WAITS}, ["item", "dependency"])
     assert counted == {"item": 1, "dependency": 2}
-    assert asyncio.run(app._requeued(src, {}, ["item"])) == {"item": 0}
+    assert app._requeued({}, ["item"]) == {"item": 0}
 
 
-def _mirrored(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> KnowledgeSource:
-    """A mirrored source: its namespace row holds only its request, its waits are under
-    the mirror."""
-    from server.knowledge.app import mirrors
-
+def test_a_retry_request_for_a_mirrored_source_answers_no_count(fake: _Store) -> None:
+    """A mirrored source's waits are kept under its mirror and describe what the mirror
+    holds: its `sync` shows no `failed_counts`, and `requeued` is null alike, though the
+    request records its classes. The waits under the mirror are never read. A chat source
+    of private channels, the mirrored kind this build's ops serve."""
     asyncio.run(app.handle_knowledge_source_add(_add()))
-    src = fake.rows[(ORG, NS, "design-decks")]
+    key = (ORG, NS, "design-decks")
+    mirrored = dataclasses.replace(fake.rows[key], kind="slack", access=domain.MIRRORED_ACCESS)
+    src = fake.rows[key] = mirrored
+    assert domain.mirror_synced(src) and not domain.served(src)
     fake.states["design-decks"] = {"state_value": "", "detail": "{}"}
     fake.states[src.source_id] = {
         "state_value": "2026-01-01T00:00:00.000Z",
         "detail": json.dumps({"file_waits": WAITS}),
     }
-
-    async def live_mirror(org: str, ns: str) -> str:
-        return "acme-mirror"
-
-    monkeypatch.setattr(app.domain, "mirror_synced", lambda s: True)
-    monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
-    monkeypatch.setattr(source_sync, "store", fake)  # `mirror_state` reads it there
-    return src
-
-
-def test_a_retry_request_for_a_mirrored_source_counts_the_waits_under_its_mirror(
-    fake: _Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _mirrored(fake, monkeypatch)
     out = asyncio.run(app.handle_knowledge_source_sync_now(_body(retry=["dependency"])))
-    assert out.requeued == {"dependency": 2}
+    assert out.requeued is None
     assert _detail(fake)["retry_classes"] == ["dependency"]
 
 

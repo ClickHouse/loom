@@ -1624,10 +1624,12 @@ async def _hold(
     counts, and knowledge_ingest_max_attempts ends such a job `retries_exhausted`. A hold
     after a call that never reached its service counts nothing, so nothing bounds it but
     the service's return: the job waits for as long as its route stays down, and holds no
-    other route's work meanwhile (`dependency_holds.service_held`). Each queued job routed
-    to a held service comes back here once per hold period, when its next try is due
-    (`_route_held` in `run`): one read and one insert a job a period while the outage
-    lasts."""
+    other route's work meanwhile (`dependency_holds.service_held`). The workers pass over
+    a queued job whose route is held with no lease, read or write
+    (`ingest_jobs.passed_over`), so only a run that called the service comes here, about
+    one a hold, and a run that read its job before its route's hold began (`_route_held`
+    in `run`): that one took the job's lease and read it, its publish and its cancel, and
+    writes it back here once."""
     await _retire_unpublished(job)
     until = to_naive_utc(hold.until)
     await _save(
@@ -1712,7 +1714,9 @@ async def run(job: dict[str, Any], lease: Any) -> str:
     finished (a pass cancelled at its deadline, a process that died) did not
     count its failure. An audio or video job waiting for its transcript runs its
     transcribe stage (`_transcribe`). A job whose extractor service a run of this process
-    found down waits out that hold with no call and no attempt counted (`_route_held`)."""
+    found down since the worker read it (the worker passes over one held before,
+    `ingest_jobs.passed_over`) waits out that hold with no call and no attempt counted
+    (`_route_held`)."""
     if media.in_transcribe_lane(job):
         return await _transcribe(job)
     if int(job["attempts"]) >= settings.knowledge_ingest_max_attempts:
@@ -1781,17 +1785,26 @@ async def run(job: dict[str, Any], lease: Any) -> str:
 _HELD_ROUTE_TEXT = "the extractor its format goes to did not answer; the job waits for it"
 
 
-def _route_held(job: dict[str, Any]) -> dependency_holds.Hold | None:
-    """The hold of the extractor service the job's original goes to, the route `_extract`
-    reads before the original, while one runs. None for a job the server converts
-    (`_server_converts`), and for a name or format no service is asked for."""
+def route_of(job: dict[str, Any]) -> str:
+    """The URL of the extractor service the job's next run calls: its transcriber while it
+    waits for its transcript, else the service its original goes to, the route `_extract`
+    reads before the original. '' for a job the server converts (`_server_converts`), and
+    for a name or format no service is asked for."""
+    if media.in_transcribe_lane(job):
+        return extractors.endpoint_for(str(job["format"]), job["content_type"])
     if _server_converts(job):
-        return None
+        return ""
     declared = str(json.loads(job["options"] or "{}").get("format") or "")
     fmt = read_format(job["filename"], job["content_type"], declared)
     if not fmt or fmt in MEDIA_FORMATS:
-        return None
-    url = extractors.endpoint_for(fmt, job["content_type"])
+        return ""
+    return extractors.endpoint_for(fmt, job["content_type"])
+
+
+def _route_held(job: dict[str, Any]) -> dependency_holds.Hold | None:
+    """The hold of the extractor service the job's original goes to (`route_of`), while
+    one runs."""
+    url = route_of(job)
     return dependency_holds.service_held(url) if url else None
 
 
@@ -2029,12 +2042,13 @@ async def _transcribe_once(job: dict[str, Any]) -> tuple[str, str, str]:
     (`_hand_on`). A job whose route cannot be read fails what needs no route (`original_gone`,
     `too_large`) and waits on the route, unless its namespace's quota or cost share holds it
     (`app_media.held`); one whose route's transcriber a run of this process found down
-    waits out that hold with no call (`dependency_holds.service_held`). A wait goes
-    back to pending, the attempt refunded; a transient failure is retried
-    (`_retry_or_fail`), or held when it is a dependency's (`_after_failure`); anything else
-    ends it. Answers the job's state, the end `_transcribe` counts and the backend of the
-    route the run read; a run whose job an erasure deleted (`JobGone`, from the run or from
-    the save that ends it) is counted cut here, under that backend."""
+    since the worker read it (the worker passes over one held before,
+    `ingest_jobs.passed_over`) waits out that hold with no call. A wait goes back to
+    pending, the attempt refunded; a transient failure is retried (`_retry_or_fail`), or
+    held when it is a dependency's (`_after_failure`); anything else ends it. Answers the
+    job's state, the end `_transcribe` counts and the backend of the route the run read; a
+    run whose job an erasure deleted (`JobGone`, from the run or from the save that ends
+    it) is counted cut here, under that backend."""
     backend = "none"
     try:
         if int(job["attempts"]) >= settings.knowledge_ingest_max_attempts:
@@ -2055,8 +2069,7 @@ async def _transcribe_once(job: dict[str, Any]) -> tuple[str, str, str]:
         setting_s = settings.knowledge_stt_max_media_seconds
         try:
             await _refuse_early(job)  # the review and the org's room, before any spend
-            url = extractors.endpoint_for(str(job["format"]), job["content_type"])
-            if (held := dependency_holds.service_held(url)) is not None:
+            if (held := dependency_holds.service_held(route_of(job))) is not None:
                 # Another run of this process found the route's transcriber down: no call.
                 wait = app_media.Wait(media.Waits.EXTRACTOR_UNAVAILABLE, to_naive_utc(held.until))
                 return await _wait(job, wait), "waiting", backend

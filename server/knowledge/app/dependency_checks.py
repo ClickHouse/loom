@@ -34,7 +34,8 @@ _ORG_REFUSED: tuple[type[Exception], ...] = (*customer.HOLDS, CredentialsRefused
 
 async def down(dep: Dependency, *, src: KnowledgeSource | None = None) -> bool:
     """Whether `dep`, the embedder, the stores or the upstream, does not answer now (an
-    extractor service is asked by its URL: `services_down`). The embedder: a probe of the
+    extractor service is asked by its URL: `services_down`; `extractor` here raises
+    ValueError). The embedder: a probe of the
     deployment's embedder goes unanswered (`Outage.probe`). A store: ClickHouse, Postgres
     when it is the authority, or the document bucket when one is configured does not
     answer a trivial request within `_STORE_CHECK_S`, so a statement that fails on its own
@@ -50,11 +51,13 @@ async def down(dep: Dependency, *, src: KnowledgeSource | None = None) -> bool:
     ends its hold (`dependency_holds.answered`)."""
     if dep == "upstream":
         return src is not None and await _upstream_down(src)
+    if dep not in ("store", "embedder"):  # outside the try: a wrong call must not read as down
+        raise ValueError(f"no check of {dep!r} here: an extractor is asked by its URL")
     try:
         if dep == "store":
             async with asyncio.timeout(_STORE_CHECK_S):
                 is_down = not await _stores_answer()
-        else:  # the embedder
+        elif dep == "embedder":
             is_down = not await Outage().probe(embedding.get_embedder())
     except _ORG_REFUSED:
         return False

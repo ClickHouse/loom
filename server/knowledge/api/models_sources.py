@@ -2802,7 +2802,8 @@ class KnowledgeSourceSyncNowOutput(BaseModel):
         description="With `retry`: the items of each class asked for that get one more "
         "try, counted when the request was recorded. A class asked for while a retry "
         "request for another waits joins that request, and a full request already waiting "
-        "tries them too. Null without `retry`.",
+        "tries them too. Null without `retry`, and for a mirrored source, whose `sync` "
+        "shows no counts.",
     )
 
 

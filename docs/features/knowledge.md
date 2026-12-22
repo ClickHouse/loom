@@ -3010,7 +3010,7 @@ sends it; on the dashboard, Health → Sources shows **Retry failed** on a sourc
 failed items to a namespace admin, one entry per class. A mirrored source keeps its
 failed items under its mirror, and its `sync` shows no counts (`failed_counts` is null),
 so its row has no **Retry failed**: `sync_now` with `retry` re-queues its items, and the
-answer's `requeued` counts them.
+answer's `requeued` is null, as its counts would describe what the mirror holds.
 
 For a worker source the command adds what becomes of its stored copies ("Stored copies
 are kept."), from the answer's `copies`; with `--accept-absent` it prints "An assigned
@@ -7249,24 +7249,26 @@ print(status["state"], status["revision"], status["coverage"])
 A failed job records whose fault the failure was in its `failure_class`: `item` for the
 file's own (a refusal, a broken artifact, a text no extractor reads), `dependency` when
 the embedder, an extractor or a store did not answer. A dependency failure is checked
-before it is charged: the worker asks the dependency once (the embedder with a probe, the
-extractor service that failed for its capabilities, ClickHouse, Postgres and the document
-bucket for a trivial answer), and while it does not answer, the job goes back to `pending`
-with its attempt refunded, `error_code` `dependency_hold`, and its next try at the hold's
-end. The hold starts at 30 seconds and doubles to at most 5 minutes while the dependency
-stays down. An embedder or store hold stops the ingest worker until it ends, and the
-transcribe worker goes on. An extractor service that does not answer, a document
-extractor or a transcriber, holds only the jobs and sync files routed to it, which wait
-for it with no call (`dependency_hold`, or `extractor_unavailable` for a transcription):
-every other job and sync goes on. A job held after its call reached the service keeps its
-attempt, since that call may be what knocked the service out, and a transcription's may
-be paid for whatever became of it, so `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` bounds such
-jobs; one whose service could not be reached sent nothing and gets its attempt back. A
-dependency that answers the check
-charges the attempt as any failure does, so a job that only fails on a working dependency
-still reaches `retries_exhausted`. An extractor that refuses the server's credential is
-the deployment's configuration, not an outage: the job is charged, as for a format no
-extractor takes.
+before it is charged: the worker asks the dependency once (the embedder with a probe,
+the extractor service that failed for its capabilities, ClickHouse, Postgres and the
+document bucket for a trivial answer), and while it does not answer, the job goes back
+to `pending` with its attempt refunded, `error_code` `dependency_hold`, and its next try
+at the hold's end. The hold starts at 30 seconds and doubles to at most 5 minutes while
+the dependency stays down. An embedder or store hold stops the ingest worker until it
+ends, and the transcribe worker goes on. An extractor service that does not answer, a
+document extractor or a transcriber, holds only the jobs and sync files routed to it:
+every other job and sync goes on. The job whose call found it down waits with
+`dependency_hold`. The workers pass over the other jobs routed to it with no call and
+nothing written, so they stay `pending` as they were queued and take no other
+namespace's turn; once the hold ends, the next one asks the service again. A job held
+after its call reached the service keeps its attempt, since that call may be what
+knocked the service out, and a transcription's may be paid for whatever became of it, so
+`LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` bounds such jobs; one whose service could not be
+reached sent nothing and gets its attempt back. A dependency that answers the check
+charges the attempt as any failure does, so a job that only fails on a working
+dependency still reaches `retries_exhausted`. An extractor that refuses the server's
+credential is the deployment's configuration, not an outage: the job is charged, as for
+a format no extractor takes.
 
 `knowledge.ingest_retry ingestion_id=<id>` runs a failed job again from its stored
 upload: nothing is uploaded again, the job keeps its id and its writer, and its attempts

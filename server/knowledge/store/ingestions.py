@@ -21,7 +21,7 @@ from typing import Any
 from server.core import governance_journal, org_registry
 from server.core.cell_ch import WHOLE_SETTINGS
 from server.core.ch import decision_reads, query_tag, sequential_reads
-from server.core.ch_params import chunks
+from server.core.ch_params import chunks, none_of
 from server.core.datetimes import to_naive_utc
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
@@ -379,6 +379,7 @@ async def due(
     stale_after_s: float,
     refused: Sequence[str],
     lane: Lane = Lane.INGEST,
+    skip: Sequence[str] = (),
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The `lane`'s queue across tenants.
@@ -399,10 +400,14 @@ async def due(
     count as the ingest queue's service, and a transcription handed on still counts as
     the transcribe lane's. The `refused`
     orgs (`org_registry.work_refused`) offer none, so a suspended org's backlog takes
-    no turn."""
+    no turn. A candidate of `skip` (by id; a job the caller passed over) is left out after
+    its source's pick, so its source's later jobs still wait behind it and its namespace
+    offers its next due one."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"stale": int(stale_after_s * 1000), "lim": int(limit)}
     left_out = org_registry.ch_refused_sql("org", refused, params)
+    not_skipped, skipped = none_of("h.ingestion_id", skip, "skip", of="UUID")
+    params.update(skipped)
     rows = await ch.query_all(
         "SELECT c.* FROM (SELECT h.* FROM ("
         f"{_SELECT} WHERE state IN ('pending', 'processing') AND {UNEXPIRED}{left_out}"
@@ -410,7 +415,7 @@ async def due(
         " WHERE ((h.state = 'pending' AND h.next_attempt_at <= now64(3))"
         " OR (h.state = 'processing'"
         " AND h.updated_at <= now64(3) - toIntervalMillisecond({stale:UInt64})))"
-        f" AND {lane_sql(lane, 'h')}"
+        f" AND {lane_sql(lane, 'h')} AND {not_skipped}"
         " ORDER BY h.state = 'processing' DESC, h.next_attempt_at"
         " LIMIT 1 BY h.org, h.namespace) AS c"
         " LEFT JOIN (SELECT org, namespace, max(updated_at) AS last_served"

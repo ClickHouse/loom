@@ -112,9 +112,11 @@ def _offered(lane: Lane) -> str:
     """A job `lane` offers: its source's oldest open job of either lane, not leased, and
     pending and due, or left processing by a run that has not saved it for $1 seconds (a
     pass cut off at its deadline releases the lease, and its job waits that long, as under
-    ClickHouse); not of an org `work_refused` lists ($3) or a deleted one."""
+    ClickHouse); not of an org `work_refused` lists ($3) or a deleted one, and not one the
+    caller passed over ($5)."""
     return (
         f"{_lane_open(lane)} AND {_LIVE} AND lease_until < now()"
+        " AND j.ingestion_id <> ALL($5::text[])"
         " AND ((state = 'pending' AND next_attempt_at <= now())"
         " OR (state = 'processing' AND updated_at <= now() - make_interval(secs => $1)))"
         # The earlier job is probed for each job the terms above let through: as NOT EXISTS
@@ -471,10 +473,12 @@ async def due(
     refused: Sequence[str],
     after: str = "",
     lane: Lane = Lane.INGEST,
+    skip: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     """The `lane`'s queue of one org: the first org past `after` with a job to offer,
     wrapping to the first, and up to `limit` of its jobs as `ingestions.due` orders them; a
-    leased job is not offered. The `refused` orgs and deleted ones are left out
+    leased job is not offered, nor one of `skip`, which is left out after its source's
+    pick as there. The `refused` orgs and deleted ones are left out
     (`org_registry.work_refused`). The read covers the lane's open jobs of the orgs from
     `after` to the org it picks (the transcribe lane's through
     `knowledge_jobs_transcribe_open`), and probes each due one for an earlier open job of
@@ -483,7 +487,9 @@ async def due(
     its source's oldest (leased or waiting out a retry) reads that oldest job's row too.
     Each due namespace's last service reads its jobs saved within a day past pending, and
     in the transcribe lane its open jobs too (`_served_sql`)."""
-    rows = await pg.fetch(_DUE_SQL[lane], float(stale_after_s), int(limit), list(refused), after)
+    rows = await pg.fetch(
+        _DUE_SQL[lane], float(stale_after_s), int(limit), list(refused), after, list(skip)
+    )
     return [_decode(r["row"]) for r in rows]
 
 

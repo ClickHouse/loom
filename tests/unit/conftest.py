@@ -2443,15 +2443,19 @@ def _model_call_holds_left_empty() -> Iterator[None]:
     its next selections, and the gateway holds an identity's job calls
     (`server.llm.gateway`): either, kept, would make a later test's selection or call
     depend on what an earlier test refused. A dependency outage a pass confirmed
-    (`dependency_holds`) would hold a later test's pass, and its backoff would double.
+    (`dependency_holds`) would hold a later test's pass, and its backoff would double, and
+    a job a pass passed over for its held route (`ingest_jobs.passed_over`) would be left
+    out of a later test's queue read.
     """
     yield
-    from server.knowledge.app import dependency_holds
+    from server.knowledge.app import dependency_holds, ingest_jobs
     from server.llm import gateway
     from server.workers import holds
 
     holds._reset_for_tests()
     dependency_holds._reset_for_tests()
+    for passed in ingest_jobs._passed.values():
+        passed.clear()
     gateway._held.clear()
     from server.llm import customer
 

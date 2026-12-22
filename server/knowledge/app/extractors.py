@@ -556,7 +556,10 @@ async def _sized(chunks: AsyncIterable[bytes], size: int) -> AsyncIterator[bytes
         raise SourceSizeMismatch(f"the source gave {sent} of its {size} bytes")
 
 
-def _refusal(status: int, data: bytes) -> ExtractionFailed | ExtractorUnavailable:
+def _refusal(status: int, data: bytes, url: str) -> ExtractionFailed | ExtractorUnavailable:
+    """The service's refusal of a call it answered with `status` and the error `data`:
+    FormatUnavailable for a code of `_UNAVAILABLE_CODES`, `sent` with its `url`, else
+    ExtractionFailed with the code."""
     try:
         err = json.loads(data)["error"]
         code, message = err["code"], err["message"]
@@ -568,7 +571,7 @@ def _refusal(status: int, data: bytes) -> ExtractionFailed | ExtractorUnavailabl
         message = ""
     message = message[:_MESSAGE_CHARS] or f"the extractor answered {status}"
     if code in _UNAVAILABLE_CODES:
-        return FormatUnavailable(message)
+        return FormatUnavailable(message, url=url, sent=True)
     return ExtractionFailed(code, message)
 
 
@@ -586,7 +589,7 @@ async def _refuse_unless_ok(r: httpx.Response, url: str) -> None:
             refusal = await _read(r, _ERROR_MAX_BYTES)
         except _TooLarge:
             refusal = b""
-        raise _refusal(r.status_code, refusal)
+        raise _refusal(r.status_code, refusal, url)
     if r.status_code != 200:
         raise _not_ok(r.status_code, f"the extractor answered {r.status_code}", url, sent=True)
 
