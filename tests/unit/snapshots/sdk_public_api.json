@@ -837,6 +837,15 @@
             ]
           }
         },
+        "credentials": {
+          "class": "CredentialsOps",
+          "methods": {
+            "list": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "curator": {
           "class": "CuratorOps",
           "methods": {

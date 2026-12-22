@@ -554,6 +554,7 @@
  "cost_unit_price_cpu_s": null,
  "cost_unit_price_index_memory_gib_month": null,
  "cost_unit_price_storage_gib_month": null,
+ "credential_max_age_days": 0,
  "curator_cadence_seconds": 86400,
  "curator_cap_share": 0.25,
  "curator_enabled": false,

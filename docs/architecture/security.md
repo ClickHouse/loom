@@ -4240,6 +4240,28 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   of `TransportOptions.headers` live in a private field beside the key, and `redactHeaders`
   is called only for a line that is written.
 
+### Credential inventory
+
+Every column holding a sealed value is one entry of `server/core/sealed_columns.py`:
+`STORED` for ClickHouse and `STORED_PG` for Postgres under its authority. `loom secrets
+reseal` walks the registry, and a removed repository's or tracker source's row
+(`clear_retired`) is written empty there. Each entry that holds a credential names its
+kind and its owning scope: a namespace, the org, or the deployment.
+
+`credentials.list` ([Credential inventory](../features/credentials.md)) reads each entry
+keyset-paged by its key, beside the sources synced through a sync-worker profile, the
+read-service connections, the bot keys, the delegations and the tracker sources. A row is
+listed to the admins of its owning scope and of each namespace one of its uses names, cut
+to the reader's view (`server/identity/domain/credentials.py`): the deployment's to
+platform admins, the org's to its admins and platform admins, a namespace's to the admins
+whose view holds it. A bot key never reaches a namespace admin. A row the view leaves out
+is not counted, does not shorten a page and never names a cursor, and a view that cannot
+be told lists no namespace-owned row and shows no use. The store selects a value's first
+12 characters, whose creation time dates it, and the value itself only to tell which root
+verifies it (`sealed_root`, which decrypts nothing); neither leaves the handler. Each kind's
+removal is in the feature page's table, and the line on uses is the same bytes in every
+view.
+
 ## Invariants
 
 - Nothing below the transports reads a raw credential; handlers read `AuthInfo` from the

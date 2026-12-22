@@ -3186,6 +3186,13 @@
           "default": null,
           "description": "Estimated price of one GiB-month of ClickHouse storage, USD, for cost.summary's `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out."
         },
+        "credential_max_age_days": {
+          "default": 0,
+          "maximum": 3650,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Days a stored credential may go unrotated before credentials.list and Users -> Credentials mark it overdue and LoomCredentialRotationDue fires; the age counts from the owning scope's last rotation, which a reseal keeps. 0 = no mark and no alert."
+        },
         "curator_cadence_seconds": {
           "default": 86400,
           "minimum": 3600,

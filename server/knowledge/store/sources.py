@@ -674,6 +674,19 @@ async def all_active_sources(*, ch: _CHClient | None = None) -> list[KnowledgeSo
     return [_source(r) for r in rows]
 
 
+async def active_sources_of(org: str, *, ch: _CHClient | None = None) -> list[KnowledgeSource]:
+    """Every active source of one org, in (namespace, name) order, read on the sort
+    prefix `org`."""
+    if pg.enabled():
+        return [_source(r) for r in await pg_sources.rows("org = $1 AND active", org)]
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}} AND active "
+        "ORDER BY namespace, name",
+        params={"org": org},
+    )
+    return [_source(r) for r in rows]
+
+
 async def pending_delete_sources(*, ch: _CHClient | None = None) -> list[KnowledgeSource]:
     """Removed sources whose documents an admin asked to retire."""
     if pg.enabled():

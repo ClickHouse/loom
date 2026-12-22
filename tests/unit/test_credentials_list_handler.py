@@ -1,0 +1,298 @@
+"""`credentials.list` over fake row sources: each caller is listed what its view holds and
+nothing else, a hidden row never shortens a page or names a cursor, a page walk visits the
+rows one listing returns, and no sealed value or head reaches the answer."""
+
+from __future__ import annotations
+
+import base64
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.core.errors import AuthInsufficientError, ValidationError
+from server.identity.api.models_credentials import CredentialsListInput
+from server.identity.app import credentials as handler
+from server.identity.domain.credentials import Cursor, encode_cursor
+from server.identity.store import credentials as store
+from server.knowledge.app.source_credentials import Connection, Profile, SourceReferences, SourceUse
+from server.settings import settings
+
+NOW = datetime(2026, 3, 1, tzinfo=UTC)
+HEADS = {"old": NOW - timedelta(days=40), "new": NOW - timedelta(days=2)}
+
+
+def _sealed(age: str) -> str:
+    raw = b"\x80" + int(HEADS[age].timestamp()).to_bytes(8, "big") + b"\x01" * 40
+    return base64.urlsafe_b64encode(raw).decode()
+
+
+def _index(table: str, column: str) -> int:
+    return next(i for i, e in enumerate(store.ENTRIES) if (e.table, e.column) == (table, column))
+
+
+SOURCE = _index("loom.knowledge_sources", "credential_enc")
+ACCOUNT = _index("loom.connected_accounts", "credential_enc")
+TRACKER = _index("loom.qa_sources", "password_enc")
+SIGNING = _index("loom.signing_keys", "sealed_key")
+
+
+def _raw(key: tuple[str, ...], **over: Any) -> dict[str, Any]:
+    base = {
+        "key": key,
+        "org": key[0],
+        "namespace": "",
+        "name": "",
+        "owner": "",
+        "age_from": None,
+        "verified_from": None,
+        "scope": "",
+        "uses_from": "",
+        "serving": True,
+        "head": _sealed("old")[:12],
+        "sealed": _sealed("old"),
+    }
+    return base | over
+
+
+ROWS: dict[int, list[dict[str, Any]]] = {
+    SOURCE: [
+        _raw(("acme", "n", "drive"), namespace="n", name="drive", owner="ana", scope="gdrive"),
+        _raw(
+            ("acme", "r", "secret-docs"),
+            namespace="r",
+            name="secret-docs",
+            owner="ro",
+            scope="notion",
+        ),
+    ],
+    ACCOUNT: [
+        _raw(
+            ("acme", "quinn", "notion"),
+            owner="quinn",
+            uses_from="conn-q",
+            age_from=NOW - timedelta(days=40),
+            scope=["read"],
+            head=_sealed("new")[:12],
+            sealed=_sealed("new"),
+        ),
+        _raw(("acme", "unused", "notion"), owner="unused", uses_from="conn-u"),
+    ],
+    TRACKER: [_raw(("acme", "issues"), name="issues", owner="ana", scope="tracker_db")],
+    SIGNING: [_raw(("k1",), org="")],
+}
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    state: dict[str, Any] = {"auth": None, "admin_of": set(), "org_wide": False, "platform": False}
+    state["hidden"] = {"r"}
+
+    async def entry_page(
+        source: store.Source, *, org: str | None, after: Any, limit: int, **_: Any
+    ) -> list[dict[str, Any]]:
+        rows = [dict(r) for r in ROWS.get(source.index, []) if org is None or r["org"] in (org, "")]
+        if source.entry.owner_scope != "deployment" and org is not None:
+            rows = [r for r in rows if r["org"] == org]
+        rows = [r for r in rows if after is None or r["key"] > tuple(after)]
+        return rows[:limit]
+
+    async def references(org: str | None) -> SourceReferences:
+        n_use = SourceUse("acme", "n", "notes", "notion", "connected", NOW - timedelta(hours=1))
+        r_use = SourceUse("acme", "r", "plans", "notion", "connected", NOW - timedelta(minutes=5))
+        p_use = SourceUse("acme", "r", "wiki", "mcp", "worker", None)
+        return SourceReferences(
+            profiles={("acme", "r", "wiki"): Profile("sync@example.com", "ab" * 32)},
+            connections=[Connection("acme", "c-1", "w-1", 2, "quinn", (n_use,))],
+            uses_by_connection={("acme", "conn-q"): (n_use, r_use)},
+            uses_by_source={
+                ("acme", "n", "drive"): SourceUse("acme", "n", "drive", "gdrive", "shared", NOW),
+                ("acme", "r", "wiki"): p_use,
+            },
+        )
+
+    async def bots() -> list[dict[str, Any]]:
+        return [
+            {
+                "name": "b",
+                "org": "acme",
+                "active": 1,
+                "ns_roles": [("r", "writer"), ("n", "viewer")],
+            }
+        ]
+
+    async def consents(org: str | None) -> list[dict[str, Any]]:
+        return [
+            {
+                "org": "acme",
+                "bot_id": "b",
+                "person_id": "ana",
+                "consent_id": "c9",
+                "group_name": "",
+                "namespaces": ["n"],
+                "granted_at": NOW - timedelta(days=1),
+            }
+        ]
+
+    async def facts(org: str | None) -> list[Any]:
+        return [
+            handler.tracker_sources.CredentialFacts(
+                org="acme",
+                name="issues",
+                origin="registry",
+                namespaces=("tracker-n", "tracker-r"),
+                mode="views",
+                feed=None,
+                feed_read=True,
+            )
+        ]
+
+    async def org_wide_view(auth: Any, org: str) -> Any:
+        if state["untold"]:
+            return None
+        return SimpleNamespace(hidden=frozenset(state["hidden"]), readable=None)
+
+    async def row_in_scope(org: str, ns: str, role: Any, **_: Any) -> bool:
+        state["asked"].append(ns)
+        return ns in state["admin_of"]
+
+    state.update(untold=False, asked=[])
+    sources = [store.Source(i, store.ENTRIES[i], False) for i in sorted(ROWS)]
+    monkeypatch.setattr(handler.store, "sources", lambda: sources)
+    monkeypatch.setattr(handler.store, "entry_page", entry_page)
+    monkeypatch.setattr(handler.store, "live_consents", consents)
+    monkeypatch.setattr(handler.source_credentials, "references", references)
+    monkeypatch.setattr(handler.machines, "listed", bots)
+    monkeypatch.setattr(handler.tracker_sources, "credential_facts", facts)
+    monkeypatch.setattr(handler.org_view, "org_wide_view", org_wide_view)
+    monkeypatch.setattr(handler.org_view, "admits_org_wide", lambda ns, v: ns not in v.hidden)
+    monkeypatch.setattr(handler.authz, "row_in_scope", row_in_scope)
+    monkeypatch.setattr(handler.authz, "org_wide_admin", lambda auth, org: state["org_wide"])
+    monkeypatch.setattr(handler.authz, "is_platform_admin", lambda auth: state["platform"])
+    monkeypatch.setattr(handler, "current_auth", lambda: state["auth"])
+    monkeypatch.setattr(handler, "caller_org", lambda auth: "acme")
+    monkeypatch.setattr(handler, "utc_now", lambda: NOW)
+    monkeypatch.setattr(handler, "sealed_root", lambda purpose, enc: "jwt")
+    monkeypatch.setattr(settings, "credential_max_age_days", 30)
+    return state
+
+
+def _as(world: dict[str, Any], who: str) -> None:
+    world["auth"] = SimpleNamespace(org="acme", subject=f"{who}@example.com")
+    world["org_wide"] = who in ("org_admin", "platform")
+    world["platform"] = who == "platform"
+
+
+async def _list(**kw: Any) -> Any:
+    return await handler.handle_credentials_list(CredentialsListInput(**kw))
+
+
+def _kinds(out: Any) -> list[tuple[str, str]]:
+    return [(c.kind, c.owner or (c.holder.name if c.holder else "")) for c in out.credentials]
+
+
+async def test_an_org_admin_sees_the_orgs_rows_cut_to_its_view(world: dict[str, Any]) -> None:
+    _as(world, "org_admin")
+    out = await _list()
+    kinds = _kinds(out)
+    assert ("source", "ana") in kinds and ("source", "ro") not in kinds  # r is hidden from it
+    assert ("signing_key", "") not in kinds  # the deployment's, for scope=deployment alone
+    quinn = next(c for c in out.credentials if c.owner == "quinn")
+    assert [(u.namespace, u.name) for u in quinn.uses] == [("n", "notes")]
+    assert quinn.uses_total == 1 and quinn.overdue and quinn.age_days == 40  # by connected_at
+    bot = next(c for c in out.credentials if c.kind == "bot_key")
+    assert [(u.namespace, u.role) for u in bot.uses] == [("n", "viewer")]
+    tracker = next(c for c in out.credentials if c.kind == "tracker_source")
+    assert [u.namespace for u in tracker.uses] == ["tracker-n", "tracker-r"]
+    assert tracker.feed is not None and tracker.feed.last_run == "no feed run recorded"
+    # The sync-worker profile serves only r's source.
+    assert not any(c.reference and c.reference.worker_subject for c in out.credentials)
+    assert out.uses_note == handler.USES_NOTE and out.max_age_days == 30
+    text = out.model_dump_json()
+    for raw in (r for rows in ROWS.values() for r in rows):
+        assert raw["sealed"] not in text and raw["head"] not in text
+
+
+async def test_a_namespace_admin_sees_its_namespaces_rows_and_no_bot_key(
+    world: dict[str, Any],
+) -> None:
+    _as(world, "writer")
+    world["admin_of"] = {"r"}
+    out = await _list()
+    kinds = _kinds(out)
+    assert ("source", "ro") in kinds and ("source", "ana") not in kinds
+    assert all(c.kind != "bot_key" for c in out.credentials)
+    assert all(c.owner != "unused" for c in out.credentials)
+    quinn = next(c for c in out.credentials if c.owner == "quinn")
+    assert [(u.namespace, u.name) for u in quinn.uses] == [("r", "plans")]
+    assert quinn.scope == []  # the account's scopes are the org's
+    profile = next(c for c in out.credentials if c.reference and c.reference.worker_subject)
+    assert profile.held_by == "operator_secret_store" and profile.age_days is None
+    assert len(world["asked"]) == len(set(world["asked"]))  # each namespace asked once
+
+
+async def test_a_platform_admin_sees_a_bot_keys_every_role(world: dict[str, Any]) -> None:
+    _as(world, "platform")
+    out = await _list()
+    bot = next(c for c in out.credentials if c.kind == "bot_key")
+    assert [(u.namespace, u.role) for u in bot.uses] == [("r", "writer"), ("n", "viewer")]
+    deployment = await _list(scope="deployment")
+    assert ("signing_key", "") in _kinds(deployment)
+
+
+async def test_the_deployment_and_another_org_need_a_platform_admin(world: dict[str, Any]) -> None:
+    _as(world, "org_admin")
+    with pytest.raises(AuthInsufficientError, match="platform admin"):
+        await _list(scope="deployment")
+    with pytest.raises(AuthInsufficientError):
+        await _list(org="globex")
+
+
+async def test_an_untold_view_lists_no_namespace_row_and_no_use(world: dict[str, Any]) -> None:
+    _as(world, "org_admin")
+    world["untold"] = True
+    out = await _list()
+    assert all(c.owner_scope != "namespace" for c in out.credentials)
+    assert all(c.uses == [] and c.scope == [] for c in out.credentials)
+
+
+async def test_a_page_walk_visits_the_rows_one_listing_returns(world: dict[str, Any]) -> None:
+    _as(world, "writer")
+    world["admin_of"] = {"n"}
+    whole = [c.credential_id for c in (await _list()).credentials]
+    walked: list[str] = []
+    cursor = None
+    while True:
+        page = await _list(limit=1, cursor=cursor)
+        walked += [c.credential_id for c in page.credentials]
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+    assert walked == whole and len(whole) >= 3
+
+
+async def test_overdue_only_keeps_the_rows_past_the_limit(world: dict[str, Any]) -> None:
+    _as(world, "org_admin")
+    out = await _list(overdue_only=True)
+    assert out.credentials and all(c.overdue for c in out.credentials)
+
+
+async def test_a_cursor_of_another_list_is_refused(world: dict[str, Any]) -> None:
+    _as(world, "org_admin")
+    with pytest.raises(ValidationError, match="another list"):
+        await _list(cursor=encode_cursor(Cursor(0, ("x",), "org", "globex")))
+    with pytest.raises(ValidationError, match="another list"):
+        await _list(cursor=encode_cursor(Cursor(0, ("x",), "deployment", "acme")))
+    with pytest.raises(ValidationError):
+        await _list(cursor="garbage")
+
+
+async def test_holders_keep_the_rows_that_name_them_in_view(world: dict[str, Any]) -> None:
+    _as(world, "writer")
+    world["admin_of"] = {"n"}
+    out = await _list(holders=[{"kind": "source", "namespace": "n", "name": "drive"}])
+    assert [c.holder.name for c in out.credentials if c.holder] == ["drive"]
+    # A holder named only by a use outside the view finds nothing.
+    hidden = await _list(holders=[{"kind": "source", "namespace": "r", "name": "plans"}])
+    assert hidden.credentials == []
