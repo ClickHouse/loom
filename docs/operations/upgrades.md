@@ -1290,9 +1290,9 @@ Upgrading to the first release after 1.4 does not roll: it is
    embedder, a local LLM or an embedding-only configuration in Settings › Models & keys
    if the previous build cannot read that choice. A process of that
    build refuses to start on one, and one already running stops applying model changes
-   (rule 177). The same holds for a `compatible` embedder saved without a key, when the
-   previous build requires one: its processes apply the configuration and serve the fake
-   n-gram embedder for it (rule 697).
+   (rule 177). Wait until then, too, to save a `compatible` embedder without a key when
+   the previous build requires one: its processes apply the configuration and serve the
+   fake n-gram embedder for it (rule 697).
 9. A deployment with `LOOM_CODE_ASK_MEMORY_NAMESPACE` set, now or at any time before,
    that moves from a build whose cached `code.ask` answers do not name the memory they
    quoted (one before `086_code_answer_memory_scope.sql`) to one that does, a roll
