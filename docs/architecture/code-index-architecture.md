@@ -2315,10 +2315,9 @@ class, quotes and all: its docstring, an attribute docstring after a field, a st
 after a method. Such a statement does nothing, so one added or removed, which moves both
 of the others, leaves it too, as does an edit of a string after the first statement,
 whose text `doc_blind_hash` keeps. An f-string that interpolates runs code and stays in
-it. `members_sig`
-tells a container whose member was renamed, retyped or given other parameters from one
-whose member bodies changed, which the own print cannot: it writes every member as the
-same placeholder.
+it. `members_sig` tells a container whose member was renamed, retyped or given other
+parameters from one whose member bodies changed, which the own print cannot: it writes
+every member as the same placeholder.
 
 A language without a grammar has no parse to print from. Memory links and document anchors
 print a definition there by its whole text, so any edit to it, a comment included, changes

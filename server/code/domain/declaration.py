@@ -1100,7 +1100,7 @@ def _own(
                 docless.append(f"{handed}{opened} {text}")
                 handed = ""
             elif x.start_byte == string[0]:
-                handed += opened.removesuffix(_DOC_QUOTE)
+                handed += opened.removesuffix(_STRING_STATEMENT_QUOTE)
         elif span not in seen:
             seen.add(span)
             out.append("<member>")
@@ -1361,7 +1361,7 @@ class _DocGap(_Gap):
 
 # how a string statement's opening quote is marked (`_leaves`): it opens the expression
 # statement and the string, then reads as its own type
-_DOC_QUOTE = "(expression_statement(stringstring_start"
+_STRING_STATEMENT_QUOTE = "(expression_statement(stringstring_start"
 
 
 def _gaps(node: Any, source: bytes, grammar: str) -> list[Any]:
