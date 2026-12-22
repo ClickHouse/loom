@@ -20,9 +20,9 @@ pass of the index copies it in batches of files (`fill_when_owed`):
    store row says so (`content_store.ranked_version`).
 3. The claim is renewed and the batch copied, in groups of whole files, one `_page` each. A batch
    that finishes moves the marker to its newest version, kept in `loom.code_index_state`, and
-   the size stays; a batch with a chunk that has no id in the store (its ordinal is none its
-   file's rows give) copies the rest and leaves the marker, which never passes a row that was
-   not copied. The writes are fenced by the claim, which stops them half its TTL after the
+   the size stays. A chunk's ordinal among its file's repeats is found from its own id, up to a
+   bound (`_ORDINALS`); a chunk none of them gives is left out, logged, and holds nothing.
+   The writes are fenced by the claim, which stops them half its TTL after the
    last renewal: a batch that runs out sets the size to 80% of the files its groups got done, at
    least one, and the same claim, which a renewal still takes, copies again from the marker;
    a file copied twice gives the same rows. A refused renewal, a first group that runs out, or any
@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import logging
 import time
-from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
@@ -62,6 +61,7 @@ _FILES = 1000  # the files of a first batch; the rule brings it down, so an inde
 # in 90 seconds is copied in few batches, each of which pays one scan for the next
 _GROUP = 10  # the files one `_page` writes, so that a batch that runs out knows what got done
 _COPY = 500  # chunks a copy statement names
+_ORDINALS = 1000  # the repeats of one chunk in one file whose ordinal is looked for
 
 
 def store_of(cfg: Any) -> str:
@@ -161,25 +161,14 @@ async def _copy(
     while batch := await _next_batch(repo, org, ns, tables, marker, size):
         if not await lease.renew():
             return  # refused: the next pass claims the index again
-        paths, done, chunks, left, started = [p for p, _v in batch], 0, 0, 0, time.monotonic()
+        paths, done, chunks, started = [p for p, _v in batch], 0, 0, time.monotonic()
         try:
             with fenced(lease):
                 for i in range(0, len(paths), _GROUP):
-                    copied, unmatched = await _page(
-                        repo, org, ns, store, tables, paths[i : i + _GROUP]
-                    )
-                    chunks, left, done = (
-                        chunks + copied,
-                        left + unmatched,
-                        min(i + _GROUP, len(paths)),
-                    )
+                    chunks += await _page(repo, org, ns, store, tables, paths[i : i + _GROUP])
+                    done = min(i + _GROUP, len(paths))
                 for label in twins:  # before the marker moves: it is never ahead of them
                     await fill_twin(repo._ch, org, store, label)
-                if left:  # the marker never passes a row that was not copied: the copy waits
-                    logger.warning(
-                        "%s/%s: the copy waits at its marker for %d chunk(s)", org, ns, left
-                    )
-                    return
                 marker = max(v for _p, v in batch)
                 await repo.set_state(org, ns, MARKER_KEY, str(marker))
             logger.info(
@@ -237,16 +226,17 @@ def _store_ids(
 ) -> dict[tuple[str, str, str], str | None]:
     """The id in the store of each of `rows`, by (model, path, own id). The row's own id was
     made from its namespace, path, scope, content hash and an ordinal that is no column: the
-    ordinal that gives it is found among as many as the file has rows with that scope and
-    hash, and the store's id is made the same way from the store's name; None when none does."""
-    same = Counter((r["path"], r["scope"], str(r["content_hash"])) for r in rows)
+    ordinal that gives it is searched for, and the store's id is made the same way from the
+    store's name; None when none does.
+    The ordinal is looked for from 0 up to `_ORDINALS`: the rows of a file may have a gap in
+    them (a repeat that is gone), so it is not bounded by their number."""
     out: dict[tuple[str, str, str], str | None] = {}
     for r in rows:
         key = (r["path"], r["scope"], str(r["content_hash"]))
         out[(str(r["embedding_model"]), r["path"], str(r["chunk_id"]))] = next(
             (
                 content_stores.chunk_id_in(store, *key, n)
-                for n in range(same[key])
+                for n in range(_ORDINALS)
                 if content_stores.chunk_id_in(ns, *key, n) == str(r["chunk_id"])
             ),
             None,
@@ -256,9 +246,8 @@ def _store_ids(
 
 async def _page(
     repo: Any, org: str, ns: str, store: str, tables: list[str], paths: list[str]
-) -> tuple[int, int]:
-    """One group of files: the member rows, then the store rows; the chunks copied, and the
-    chunks that have no id in the store, which are not copied."""
+) -> int:
+    """One group of files: the member rows, then the store rows; the chunks copied."""
     ch = repo._ch
     wanted: dict[tuple[str, str, str], dict[str, Any]] = {}
     copies: dict[tuple[str, str], list[tuple[str, str]]] = {}
@@ -312,7 +301,7 @@ async def _page(
     copied = 0
     for (table, model), items in copies.items():
         copied += await _copy_rows(repo, org, ns, store, table, model, paths, items)
-    return copied, unmatched
+    return copied
 
 
 async def _copy_rows(

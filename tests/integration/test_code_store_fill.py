@@ -1126,35 +1126,44 @@ async def test_a_stub_the_store_held_first_has_its_prefix_refreshed_by_the_copy(
     assert head == pytest.approx([3 / 10**0.5, 0.0, 1 / 10**0.5], abs=0.01), "the winning vector's"
 
 
-async def test_the_marker_never_passes_a_chunk_the_copy_could_not_place(
-    env: Any, caplog: pytest.LogCaptureFixture
-) -> None:
-    """A repeated chunk whose ordinal is outside the range its rows give (the one between is
-    not there) has no id in the store: the rest of the batch is copied and the marker stays, so
-    that no later pass skips the row; once the file's rows are whole it is copied."""
+async def test_a_repeated_chunk_with_a_gap_in_its_ordinals_is_copied_with_its_own(env: Any) -> None:
+    """The ordinal of a repeat is found from the row's own id, not from the number of rows its
+    file has: ordinals 0 and 2 (the one between is gone) are both copied."""
     repo, org, store, own, _entries = env
     await repo.insert_rows(
         "code_chunks",
         [
             _own(org, "a.py", "f", "same", ordinal=0),
             _own(org, "a.py", "f", "same", start=9, ordinal=2),
-            _own(org, "b.py", "g", "beta", start=5),
+            _own(org, "a.py", "f", "same", start=20, ordinal=7),
         ],
     )
 
     await store_fill.fill_when_owed(own, repo, pass_budget())
 
-    assert "chunk(s) have no id in the store" in caplog.text
-    assert await repo.get_state(org, "own", store_fill.MARKER_KEY) == "", "the marker did not move"
-    assert set(await _store_rows(repo, org, store)) == {"same", "beta"}, "the rest was copied"
-
-    await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "same", start=5, ordinal=1)])
-    await store_fill.fill_when_owed(own, repo, pass_budget())
-
-    assert await repo.get_state(org, "own", store_fill.MARKER_KEY) != ""
+    digest = hashlib.sha256(b"same").hexdigest()
     rows = await repo._ch.query_all(
-        "SELECT chunk_id FROM loom.code_chunks FINAL WHERE org = {o:String} AND namespace = {s:String}"
-        " AND content = 'same'",
+        "SELECT chunk_id FROM loom.code_chunks FINAL WHERE org = {o:String} AND namespace = {s:String}",
         {"o": org, "s": store},
     )
-    assert len(rows) == 3
+    assert {str(r["chunk_id"]) for r in rows} == {
+        content_stores.chunk_id_in(store, "a.py", "f", digest, n) for n in (0, 2, 7)
+    }
+    assert await repo.get_state(org, "own", store_fill.MARKER_KEY) != ""
+    assert len(await _members(repo, org, "own")) == 3
+
+
+async def test_a_chunk_no_ordinal_gives_an_id_for_is_left_out_and_holds_no_marker(
+    env: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    import uuid
+
+    repo, org, store, own, _entries = env
+    odd = {**_own(org, "a.py", "f", "same", ordinal=0), "chunk_id": str(uuid.uuid4())}
+    await repo.insert_rows("code_chunks", [odd, _own(org, "b.py", "g", "beta", start=5)])
+
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+
+    assert "chunk(s) have no id in the store" in caplog.text
+    assert set(await _store_rows(repo, org, store)) == {"beta"}
+    assert await repo.get_state(org, "own", store_fill.MARKER_KEY) != "", "the marker moved on"
