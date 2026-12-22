@@ -606,6 +606,76 @@ def test_each_build_lists_an_empty_query_by_a_link_filter_or_refuses_it(
         assert set(body) - {"org", "namespace", "sections", "top_k"} == {"query", "not_linked"}
 
 
+@pytest.mark.parametrize(
+    ("reads_refs", "answer", "failures"),
+    [
+        (True, "same", 0),
+        (True, "reversed", 2),
+        (True, "expired", 2),
+        (True, "ignored", 2),
+        (True, "empty", 2),
+        (False, "expired", 0),
+        (False, "same", 2),
+        (False, "empty", 2),
+        (False, "expired_with_hits", 2),
+        (False, "ignored", 0),
+    ],
+)
+def test_parked_document_pages_require_the_answer_for_the_base_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reads_refs: bool, answer: str, failures: int
+) -> None:
+    monkeypatch.setattr(mixed_version, "mint", lambda _org, _ns: "token")
+    if reads_refs:
+        reader = tmp_path / "server/memory/app/loom_search/parked.py"
+        reader.parent.mkdir(parents=True)
+        reader.touch()
+    chunks = [{"source_uri": "report", "chunk_idx": i} for i in range(8)]
+
+    class Replica:
+        tree = tmp_path
+
+        def __init__(self, base: bool) -> None:
+            self.base = base
+            self.pages: list[str] = []
+
+        def call(self, _token: str, op: str, body: dict) -> dict:
+            if op == "knowledge.add":
+                return {}
+            if "reply_chars" in body:
+                return {"cut": {"next": {"arguments": {"page": "handle"}}}}
+            hits = chunks
+            result: dict[str, Any] = {}
+            if "page" in body:
+                assert body["page"] == "handle"
+                self.pages.append(op)
+                hits = chunks[6:]
+                if self.base:
+                    if answer == "ignored":
+                        result["ignored_args"] = ["page"]
+                    if answer.startswith("expired"):
+                        result["abstain_code"] = "page_expired"
+                    if answer in {"expired", "empty"}:
+                        hits = []
+                    if answer == "reversed":
+                        hits = hits[::-1]
+            if op == "knowledge.search":
+                return {**result, "results": hits}
+            return {**result, "knowledge": {"results": hits}}
+
+    old, new = Replica(True), Replica(False)
+    scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
+    memory_pages: list[str] = []
+    monkeypatch.setattr(
+        scenario, "memory_page_across", lambda _scope, token: memory_pages.append(token)
+    )
+    scenario.parked_pages_across()
+    assert len(scenario.failures) == failures
+    assert new.pages == ["knowledge.search", "search.query"]
+    budgetless = not reads_refs and answer == "ignored"
+    assert old.pages == (["knowledge.search"] if budgetless else new.pages)
+    assert memory_pages == ([] if budgetless else ["token"])
+
+
 class _Catalog:
     """A replica of N serving a catalogue of three pushed sets, one a page under any
     budget, each page's cursor the index of the next set; `knows_cursor` False answers

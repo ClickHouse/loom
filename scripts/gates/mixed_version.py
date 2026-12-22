@@ -260,8 +260,9 @@ Then it writes from each build and reads from the other, and checks:
   build that knows the field, and is named in `ignored_args` by one that does
   not;
 - a `knowledge.search` and a `search.query` reply N cuts to its reply budget name a page
-  of the hits they left out, which N serves; a base build answers that page with
-  `page_expired` and no hits on both ops; and N's `search.query` serves the memory page a
+  of the hits they left out. A base build that reads reference lists serves the same
+  chunks in the same order as N. A version 2 reader answers both ops with
+  `page_expired` and no hits. N's `search.query` serves the memory page a
   base build's `search.query` names (all but N's own checks skipped where N-1 has no
   reply budget, so names `page` on `knowledge.search` in `ignored_args`: a rolling
   upgrade to N starts from a build that has it);
@@ -1060,6 +1061,11 @@ def _hits_at(answer: dict[str, Any], path: str) -> list[Any]:
     for key in path.split("."):
         value = value.get(key) if isinstance(value, dict) else None
     return value if isinstance(value, list) else []
+
+
+def _page_chunks(answer: dict[str, Any], path: str) -> list[tuple[str, int]]:
+    """The documents in this check share a namespace. Their scores can differ by build."""
+    return [(hit["source_uri"], hit["chunk_idx"]) for hit in _hits_at(answer, path)]
 
 
 def _on_query(detail: dict[str, Any] | None) -> bool:
@@ -5368,10 +5374,10 @@ class Scenario:
 
     def parked_pages_across(self) -> None:
         """A `knowledge.search` and a `search.query` reply N cuts to its budget park the
-        hits they left out as a version 3 list and name a page of it, which N serves. A
-        base build reads no such list: it answers the page with `page_expired` and no
-        hits. The memory page a base build's `search.query` names, a version 2 list, is
-        served by N's. A base build without the reply budget names `page` on
+        hits they left out as a version 3 list. Both readers of that list must serve the
+        same page. A reader of version 2 alone answers `page_expired` with no hits.
+        N also serves the memory page the base build's `search.query` names.
+        A base build without the reply budget names `page` on
         `knowledge.search` in `ignored_args` and serves that search's first hits as the
         page, runs its documents again on a `search.query` page, and parks a memory page
         without the scope of its first page, which N does not serve: N is not rolled out
@@ -5393,34 +5399,41 @@ class Scenario:
             ("knowledge.search", {**search, "search_mode": "lexical"}, "results"),
             ("search.query", {**search, "sections": ["knowledge"]}, "knowledge.results"),
         ]
-        answers: list[tuple[str, str, dict[str, Any]]] = []
+        # The reference list reader shipped with the writer, for both search operations.
+        tree = self.builds["N-1"].tree
+        reads_refs = (tree / "server/memory/app/loom_search/parked.py").is_file()
         budgetless = False
         for op, body, path in searches:
             try:
-                arguments = self.parked_page(op, body, path, token)
-                if not arguments or budgetless:
+                parked = self.parked_page(op, body, path, token)
+                if parked is None or budgetless:
                     continue
+                arguments, expected = parked
                 out = self.call("N-1", op, arguments, token)
             except AssertionError as e:
                 print(f"  {e}")
                 self.check(False, f"N and N-1 answer {op} and its page")
                 continue
-            # `knowledge.search` runs first: after a base build names its `page` in
-            # `ignored_args`, it is asked nothing more.
-            budgetless = op == "knowledge.search" and "page" in (out.get("ignored_args") or [])
-            answers.append((op, path, out))
-        if budgetless:
-            print("  skip  N's pages on N-1 and N-1's memory page on N: N-1 has no reply budget")
-            return
-        for op, path, out in answers:
+            ignored = "page" in (out.get("ignored_args") or [])
             expired = "page_expired" in (
                 out.get("abstain_code"),
                 (out.get("memory") or {}).get("abstain_code"),
             )
-            self.check(
-                expired and not _hits_at(out, path),
-                f"N-1 answers N's {op} page page_expired with no hits",
-            )
+            if reads_refs:
+                self.check(
+                    not ignored and not expired and _page_chunks(out, path) == expected,
+                    f"N-1 serves the same chunks in order on N's {op} page",
+                )
+            elif op == "knowledge.search" and ignored:
+                budgetless = True
+            else:
+                self.check(
+                    expired and not _hits_at(out, path),
+                    f"N-1 answers N's {op} page page_expired with no hits",
+                )
+        if budgetless:
+            print("  skip  N's pages on N-1 and N-1's memory page on N: N-1 has no reply budget")
+            return
         try:
             self.memory_page_across(scope, token)
         except AssertionError as e:
@@ -5498,10 +5511,9 @@ class Scenario:
 
     def parked_page(
         self, op: str, body: dict[str, Any], path: str, token: str
-    ) -> dict[str, Any] | None:
-        """The arguments of the page N names for its answer to `body` cut to two thirds of
-        its size, once N serves the page; None, the check failed, when N cuts no reply or
-        never serves its page. `path` is where the answer holds its hits."""
+    ) -> tuple[dict[str, Any], list[tuple[str, int]]] | None:
+        """The arguments and ordered chunks of the page N serves after cutting its answer
+        to two thirds of its size. Fail the check if N names no page or never serves it."""
         deadline = time.monotonic() + LINK_WAIT_S
         full = self.call("N", op, body, token)
         while len(_hits_at(full, path)) < 8 and time.monotonic() < deadline:
@@ -5520,7 +5532,7 @@ class Scenario:
                 break
             time.sleep(0.5)  # the list is parked by an unwaited insert
         self.check(served, f"N serves the page of its cut {op} reply")
-        return arguments if served else None
+        return (arguments, _page_chunks(page, path)) if served else None
 
     def memory_page_across(self, scope: dict[str, str], token: str) -> None:
         """The next memory page a base build's `search.query` names, read by N's."""
