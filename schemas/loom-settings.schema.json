@@ -214,6 +214,13 @@
           "type": "string",
           "description": "Native streaming provider. Vertex uses Google Application Default Credentials. Empty disables native model admission."
         },
+        "assistant_turn_key_window_s": {
+          "default": 3600,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds a completed answer's turn key keeps refusing a repeat of its question, at most the idempotency store's 24 h row lifetime, so its marker expires with the row."
+        },
         "audit_checkpoint_grace_seconds": {
           "default": 600,
           "type": "integer",

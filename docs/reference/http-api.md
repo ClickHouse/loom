@@ -766,6 +766,18 @@ call refused with `reason: "idempotency_unavailable"` with the same key.
 Neither sends a key for a read-only op unless the caller passes one. Pass your
 own key to make a retry across processes replay.
 
+An answer of the assistant is not replayed. Its turn key, `turn_key` on
+`assistant.ask` and `loom.turn_key` in the body of `POST /v1/assistant/chat/completions`
+(1 to 128 letters, digits, `.`, `_`, `:` or `-`), makes a repeat of the question from the
+same caller answer `409 ANSWER_ALREADY_STARTED` with `detail.reason` `running` or
+`completed` and the first answer's `detail.run_id`, on any replica, while that answer
+runs and for `assistant_turn_key_window_s` after it completes. A whole answer runs until
+its response has gone out, so a repeat sent the moment that response arrives can still
+read `running`. A key out of shape is `422 VALIDATION_FAILED` with
+`reason: "turn_key_invalid"`. When the claim cannot be checked the answer runs, and its
+completion reads `turn_key_checked: false`
+([turn keys](../architecture/assistant.md#turn-keys)).
+
 ## Pagination
 
 Three shapes; each op's schema says which it takes.

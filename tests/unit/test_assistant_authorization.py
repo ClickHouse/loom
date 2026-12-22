@@ -629,7 +629,7 @@ def test_an_admission_cancelled_after_the_org_slot_frees_it_and_writes_its_row(
     _, rows = client
     held: list[int] = []
 
-    async def cancelled(*_: Any) -> runtime.Ticket:
+    async def cancelled(*_: Any, **__: Any) -> runtime.Ticket:
         held.append(tenant_slots._HELD.get(ORG, 0))  # the org slot is taken by now
         raise asyncio.CancelledError
 

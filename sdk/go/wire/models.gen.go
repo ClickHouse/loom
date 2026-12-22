@@ -435,6 +435,7 @@ type AssistantAskInput struct {
 	Question       string              `json:"question"`
 	History        *[]AssistantMessage `json:"history,omitempty"`
 	AnswerChars    Optional[int64]     `json:"answer_chars,omitempty"`
+	TurnKey        Optional[string]    `json:"turn_key,omitempty"`
 	IncludePerItem json.RawMessage     `json:"include_per_item,omitempty"`
 }
 
@@ -485,17 +486,18 @@ type AssistantCitation struct {
 
 // AssistantCompletion is a model used by Loom operations.
 type AssistantCompletion struct {
-	CostUsd    *float64       `json:"cost_usd"`
-	CostStatus string         `json:"cost_status"`
-	DurationMs int64          `json:"duration_ms"`
-	QueueMs    int64          `json:"queue_ms"`
-	Usage      AssistantUsage `json:"usage"`
-	Steps      int64          `json:"steps"`
-	ToolCalls  int64          `json:"tool_calls"`
-	RunID      string         `json:"run_id"`
-	Model      string         `json:"model"`
-	RequestID  string         `json:"request_id"`
-	Outcome    string         `json:"outcome"`
+	CostUsd        *float64       `json:"cost_usd"`
+	CostStatus     string         `json:"cost_status"`
+	DurationMs     int64          `json:"duration_ms"`
+	QueueMs        int64          `json:"queue_ms"`
+	Usage          AssistantUsage `json:"usage"`
+	Steps          int64          `json:"steps"`
+	ToolCalls      int64          `json:"tool_calls"`
+	RunID          string         `json:"run_id"`
+	Model          string         `json:"model"`
+	RequestID      string         `json:"request_id"`
+	TurnKeyChecked Optional[bool] `json:"turn_key_checked,omitempty"`
+	Outcome        string         `json:"outcome"`
 }
 
 // AssistantMessage is a model used by Loom operations.
@@ -1026,9 +1028,11 @@ type CalibrationGetOutput struct {
 
 // CardExample is a model used by Loom operations.
 type CardExample struct {
-	Query  string    `json:"query"`
-	Tags   *[]string `json:"tags,omitempty"`
-	Fields *[]string `json:"fields,omitempty"`
+	Query            string                     `json:"query"`
+	Tags             *[]string                  `json:"tags,omitempty"`
+	Fields           *[]string                  `json:"fields,omitempty"`
+	ExpectedCall     Optional[ExpectedCall]     `json:"expected_call,omitempty"`
+	ExpectedProperty Optional[ExpectedProperty] `json:"expected_property,omitempty"`
 }
 
 // CardLifecycle is a model used by Loom operations.
@@ -8266,9 +8270,23 @@ type EvidenceEdge struct {
 
 // ExampleResult is a model used by Loom operations.
 type ExampleResult struct {
-	Example int64   `json:"example"`
-	Outcome string  `json:"outcome"`
-	Reason  *string `json:"reason,omitempty"`
+	Example  int64           `json:"example"`
+	Outcome  string          `json:"outcome"`
+	Reason   *string         `json:"reason,omitempty"`
+	CardRank Optional[int64] `json:"card_rank,omitempty"`
+}
+
+// ExpectedCall is a model used by Loom operations.
+type ExpectedCall struct {
+	Op        string                      `json:"op"`
+	Arguments *map[string]json.RawMessage `json:"arguments,omitempty"`
+}
+
+// ExpectedProperty is a model used by Loom operations.
+type ExpectedProperty struct {
+	MinHits    *int64           `json:"min_hits,omitempty"`
+	FromSource *bool            `json:"from_source,omitempty"`
+	Contains   Optional[string] `json:"contains,omitempty"`
 }
 
 // ExperimentRecordInput is the request to experiment.record.
@@ -20575,9 +20593,10 @@ type Principal struct {
 
 // ProbeView is a model used by Loom operations.
 type ProbeView struct {
-	RanAt    string           `json:"ran_at"`
-	Failing  bool             `json:"failing"`
-	Examples *[]ExampleResult `json:"examples,omitempty"`
+	RanAt    string            `json:"ran_at"`
+	Failing  bool              `json:"failing"`
+	Examples *[]ExampleResult  `json:"examples,omitempty"`
+	HitAt1   Optional[float64] `json:"hit_at_1,omitempty"`
 }
 
 // ProcedureAddInput is the request to procedure.add.

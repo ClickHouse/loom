@@ -276,13 +276,19 @@ class _Held:
         )
         self.finished = False  # the stream reached its end, or its error event
 
-    def close(self, error: BaseException | None) -> None:
-        self.ticket.release()
-        self.slots.close()
-        # The answer's id from the answer itself: a streamed body runs in a task of its
-        # own, whose context this row does not see.
-        set_ledger_run(self.answer.run_id)
-        self.row.write(error)
+    async def close(self, error: BaseException | None) -> None:
+        """Give everything back and write the row. The turn key is released first (a
+        completed answer's key is ended by `turn_keys.complete`), and the rest is given
+        back even when a cancel ends that release's wait."""
+        try:
+            await self.ticket.end_turn()
+        finally:
+            self.ticket.release()
+            self.slots.close()
+            # The answer's id from the answer itself: a streamed body runs in a task of
+            # its own, whose context this row does not see.
+            set_ledger_run(self.answer.run_id)
+            self.row.write(error)
 
 
 class _AnswerStream(StreamingResponse):
@@ -325,7 +331,7 @@ class _AnswerStream(StreamingResponse):
                 # ASGI 2.3 can absorb a disconnect without raising it to the response.
                 error = asyncio.CancelledError()
             try:
-                self.held.close(error)
+                await self.held.close(error)
             except request_tail.RequiredTailError:
                 if error is None:
                     raise
@@ -442,7 +448,7 @@ async def chat_completions(request: Request) -> Any:
             org_tier=not charge.drew_org,
         )
         slots.enter_context(tenant_slots.hold(org))
-        ticket = await runtime.open_answer(auth, org, namespace)
+        ticket = await runtime.open_answer(auth, org, namespace, turn_key=options.turn_key)
         charge.kept = True  # the answer opened: the early charge is spent
     except (LoomServerError, HTTPException, PermissionError) as e:
         slots.close()
@@ -460,7 +466,7 @@ async def chat_completions(request: Request) -> Any:
             auth, op=runtime.ASSISTANT_OP, org=org, namespace=namespace, transport="http"
         )
     except BaseException as e:  # noqa: BLE001 — `_raise_failure` raises it, answered or as it is
-        held.close(e)
+        await held.close(e)
         _raise_failure(e, row.request_id)
     # Only a streamed answer sends its steps and the end of its text while it runs (a whole
     # one sends neither).
@@ -483,7 +489,7 @@ async def _streamed(chunks: AsyncIterator[bytes], held: _Held) -> AsyncIterator[
                 publication.commit()
             if chunk == b"data: [DONE]\n\n":
                 await chunks.aclose()  # type: ignore[attr-defined]
-                held.close(None)
+                await held.close(None)
                 await request_tail.publish_current()
             yield chunk
     except (ClientDisconnect, request_tail.RequiredTailError):
@@ -493,7 +499,7 @@ async def _streamed(chunks: AsyncIterator[bytes], held: _Held) -> AsyncIterator[
         # names as an internal error.
         failure = e if isinstance(e, LoomServerError) else _internal(e, held.row.request_id)
         await chunks.aclose()  # type: ignore[attr-defined]
-        held.close(e)
+        await held.close(e)
         await request_tail.settle_current()
         held.finished = True
         yield runtime.error_event(failure)
@@ -515,7 +521,7 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
                 error = e
                 raise
             finally:
-                held.close(error)
+                await held.close(error)
             publication.commit()
     except BaseException as e:  # noqa: BLE001 — `_raise_failure` raises it, answered or as it is
         _raise_failure(e, held.row.request_id)

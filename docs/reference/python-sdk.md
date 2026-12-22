@@ -369,13 +369,13 @@ print(OPS["memory.search"].idempotent, OPS["memory.search"].role)
 
 ### The assistant
 
-`agent.assistant.stream(question, history=..., namespace=..., answer_chars=...)` asks the
-Loom assistant through `POST /v1/assistant/chat/completions` as the Agent's token, about
-the Agent's namespace unless `namespace` names another. It yields an `AssistantText` for
-each piece of the answer, then one `AssistantAnswer` (`text`, `run_id`, `model`, token
-usage, and the `citations` the server checked, each an `AssistantCitation` with
-`verified`, `reason` and `ref`, and for a verified one the display fields of the item it
-matched, such as `title`, `link`, `date` and `snippet`
+`agent.assistant.stream(question, history=..., namespace=..., answer_chars=..., turn_key=...)`
+asks the Loom assistant through `POST /v1/assistant/chat/completions` as the Agent's
+token, about the Agent's namespace unless `namespace` names another. It yields an
+`AssistantText` for each piece of the answer, then one `AssistantAnswer` (`text`,
+`run_id`, `model`, token usage, and the `citations` the server checked, each an
+`AssistantCitation` with `verified`, `reason` and `ref`, and for a verified one the
+display fields of the item it matched, such as `title`, `link`, `date` and `snippet`
 ([citation fields](../architecture/assistant.md#citation-fields); empty from an older
 server); `.verified` holds the verified ones), and its `support`
 ([support](../architecture/assistant.md#support): `supported`, `unsupported`, `unchecked`
@@ -392,20 +392,24 @@ when no search reported one ([what an answer searched](../architecture/assistant
 `()` and None from an older server), and `completion`, how it ran: an
 `AssistantCompletion` with `cost_usd` (None when unknown, never 0 for unknown),
 `cost_status`, `duration_ms`, `queue_ms`, `usage` (an `AssistantUsage`), `steps`,
-`tool_calls`, `run_id`, `model`, `request_id` and `outcome`
+`tool_calls`, `run_id`, `model`, `request_id`, `outcome` and `turn_key_checked`
 ([how an answer ran](../architecture/assistant.md#how-an-answer-ran); None from an older
 server). `answer_chars` asks for about that many characters, a hint the model is told,
 sent in the body's `loom` object; `ignored_args` names the options the server did not
-read. A server that predates options sends no completion, so with `completion` None they
-may not have been read. The live `loom.step` events, `loom.text_done` and any other
-`loom.*` event, such as one a newer server sends, are skipped, and `loom.done` is read
-into `completion`. `ask` returns the `AssistantAnswer` whole. The generated
-`client.assistant_ask` op method returns the server's output as it is. A refusal raises
-its typed error before any text, and an `error` event after the answer began raises the
-same way. An answer that began is never resent, nor one refused with a 429; a stored
-login's 401, which comes before the answer starts, is sent once more with a fresh token.
-`read_timeout_s` (300 s) bounds each read, as an answer is silent while a tool call runs.
-`SyncAgent` iterates `stream` blocking.
+read. `turn_key` names the question (1 to 128 letters, digits, `.`, `_`, `:` or `-`): a
+repeat with the same key while that answer runs, or after it completed, raises
+`AnswerAlreadyStarted` with `.reason` (`running` or `completed`) and the first answer's
+`.run_id`, so a client that may send a question twice uses the first answer
+([turn keys](../architecture/assistant.md#turn-keys)). A server that predates options
+sends no completion, so with `completion` None they may not have been read. The live
+`loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a newer
+server sends, are skipped, and `loom.done` is read into `completion`. `ask` returns the
+`AssistantAnswer` whole. The generated `client.assistant_ask` op method returns the
+server's output as it is. A refusal raises its typed error before any text, and an `error`
+event after the answer began raises the same way. An answer that began is never resent,
+nor one refused with a 429; a stored login's 401, which comes before the answer starts, is
+sent once more with a fresh token. `read_timeout_s` (300 s) bounds each read, as an answer
+is silent while a tool call runs. `SyncAgent` iterates `stream` blocking.
 
 ## Sessions and tools
 
@@ -814,6 +818,7 @@ whose body has neither, or one the SDK raised itself:
 | `PreconditionFailed`   | `PRECONDITION_FAILED`; status 409, 412 without a known code   | `.current_sha256`: a write retries with it; empty for a `high` row, read by key; `memory.verify` and a definition approval read again first  |
 | `IdempotentConflict`   | `IDEMPOTENT_CONFLICT`                                         |                                                                                                                                              |
 | `WrongCell`            | `WRONG_CELL`                                                  | subclass of `PreconditionFailed`; `.org` and `.cell` (the org's cell, or ''): look its host up with the router's `GET /cells/lookup`         |
+| `AnswerAlreadyStarted` | `ANSWER_ALREADY_STARTED`                                      | subclass of `PreconditionFailed`; `.reason` (`running` or `completed`) and `.run_id` of the answer the turn key already started              |
 | `Locked`               | `LOCKED`; status 423                                          | nothing stored; `.reason`, `.repo`, `.repo_path` name a mirrored document's file to edit and commit, `.refused_action` a locked memory's act |
 | `BackendUnavailable`   | `BACKEND_UNAVAILABLE`, any 5xx, and `NETWORK` (no response)   | `cannot reach <base_url>: …`, `no response from <base_url>: …` (a write that broke off, a timeout), or `response from <base_url> cut off: …` |
 | `RateLimited`          | `RATE_LIMITED`; status 429                                    | subclass of `BackendUnavailable`; `.retry_after_s`                                                                                           |
@@ -836,12 +841,12 @@ Only `PRECONDITION_FAILED` carries `.current_sha256`. The other 409s that land i
 `PreconditionFailed` (`PINNED_CONFLICT`, `GRANT_WOULD_DOWNGRADE`, `READS_LLM_FREE`)
 are not fixed by resending; match on `.code`.
 
-`loom` re-exports `LoomError`, `ValidationError`, `AuthInvalid`,
-`AuthInsufficient`, `NotFound`, `PreconditionFailed`, `IdempotentConflict`, `WrongCell`,
-`Locked`, `BackendUnavailable`, `RateLimited`, `PastTimeNotAnswered`, `NotAppliedError` and
-`OlderReplicaError`, with the two codes
-`NETWORK_ERROR_CODE` and `INVALID_RESPONSE_CODE`; `Overloaded`,
-`BackendTimeout`, `SchemaPending` and `IdempotentInProgress` import from `loom.errors`. What each server
+`loom` re-exports `LoomError`, `ValidationError`, `AuthInvalid`, `AuthInsufficient`,
+`NotFound`, `PreconditionFailed`, `IdempotentConflict`, `WrongCell`,
+`AnswerAlreadyStarted`, `Locked`, `BackendUnavailable`, `RateLimited`,
+`PastTimeNotAnswered`, `NotAppliedError` and `OlderReplicaError`, with the two codes
+`NETWORK_ERROR_CODE` and `INVALID_RESPONSE_CODE`; `Overloaded`, `BackendTimeout`,
+`SchemaPending` and `IdempotentInProgress` import from `loom.errors`. What each server
 code means and what to do about it is in the [errors reference](./errors.md).
 
 ```python

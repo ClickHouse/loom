@@ -496,7 +496,8 @@ class TrackerLegStatus(BaseModel):
     # ok | degraded (the read failed: the verdict was built without it) | skipped
     status: str = "ok"
     # a short code: timeout | connection | upstream_5xx | ch_transient | breaker_open |
-    # quota | shape | unconfigured | unavailable | retry_skipped_budget on a degraded leg;
+    # quota | shape | unconfigured | unavailable | model_endpoint_insecure (the vector
+    # leg's embedding was held unsent) | retry_skipped_budget on a degraded leg;
     # recovered_on_retry on an ok one; not_applicable | not_computed | not_run on a skip
     reason: str = ""
     # one fixed sentence for the reason (never the upstream's own text)
@@ -547,7 +548,9 @@ class TrackerDuplicateCheckOutput(BaseModel):
     # per leg: served | empty | skipped | not_computed | tracker_unavailable
     legs: dict[str, str] = Field(default_factory=dict)
     # Per leg of every namespace read: status ok | degraded | skipped, reason and message,
-    # retried, ms. A degraded leg failed after its one retry (or the retry was skipped).
+    # retried, ms. A leg that failed for a transient reason is retried once inside the
+    # budget and degraded if the retry fails or is skipped; any other failure degrades it
+    # unretried.
     leg_status: list[TrackerLegStatus] = Field(default_factory=list)
     # every leg failed to read: the verdict above is not a claim
     tracker_unavailable: bool = False

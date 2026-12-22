@@ -28,6 +28,7 @@
  "assistant_prompt_cache_ttl": "5m",
  "assistant_prompt_cache_wait_s": 10.0,
  "assistant_provider": "",
+ "assistant_turn_key_window_s": 3600,
  "audit_checkpoint_grace_seconds": 600,
  "audit_checkpoint_max_seal_per_pass": 48,
  "audit_checkpoint_verify_windows": 24,

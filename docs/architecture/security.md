@@ -3754,16 +3754,21 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   is sent: a request answers 503 `MODEL_ENDPOINT_INSECURE` (category `configuration`,
   never retried) naming the endpoint's setting and the allowance, and the host only to a
   platform admin; a background job leaves the scope's rows for five minutes with no
-  attempt spent, as for any held model call; a reranker keeps its input order and a
-  classifier the caller's type; a knowledge search serves its hits unnarrowed, naming
-  `spans_unnarrowed` in `degraded`, and a search's other optional legs (a profile
-  section's vector, the tracker's catch-up) are left out as for any failure of their
-  call, named in `degraded` too. A namespace's own classifier off the gateway sends no
-  key, so a restricted namespace's text reaches it only at a loopback or allowed host. A
-  hold is logged once a minute per host and scope, with the host, org and namespace, never
-  the URL's path or the text, and not at all under [private
-  work](live-broker.md#private-work) or later in a [marked
-  request](live-broker.md#marked-requests).
+  attempt spent, as for any held model call; a reranker keeps its input order, a
+  classifier the caller's type and the duplicate check's judge the fit's verdict (naming
+  `dupcheck_judge_skipped` in `degraded`); a knowledge search serves its hits
+  unnarrowed, naming `spans_unnarrowed` in `degraded`, and these optional legs are left
+  out as for any failure of their call, named in `degraded` too: a profile section's
+  vector, the vector leg of `tracker.similar` and `tracker.duplicate_check` and its
+  catch-up, and the report's vector rank in `code.bisect_candidates`. The other legs
+  answer. A held query embedding names the vector leg `tracker_unavailable` in a tracker
+  answer's `legs`, which makes a duplicate check's `epistemic` `degraded`; a held
+  catch-up keeps the table's answer and is named `vector_fresh_dropped`. A namespace's
+  own classifier off the gateway sends no key, so a restricted namespace's text reaches
+  it only at a loopback or allowed host. A hold is logged once a minute per host and
+  scope, with the host, org and namespace, never the URL's path or the text, and not at
+  all under [private work](live-broker.md#private-work) or later in a
+  [marked request](live-broker.md#marked-requests).
 - **Health.** The `model_endpoint_insecure` problem
   ([monitoring](../operations/monitoring.md#v1health)) names each configured endpoint
   that is plain HTTP and each host this process called plain or keyless in the last

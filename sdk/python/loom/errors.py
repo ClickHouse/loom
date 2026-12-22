@@ -342,6 +342,17 @@ class WrongCell(PreconditionFailed):
     cell: str = ""
 
 
+class AnswerAlreadyStarted(PreconditionFailed):
+    """409 ANSWER_ALREADY_STARTED: an assistant answer with this request's turn key is
+    running (`.reason == "running"`) or completed within the server's turn-key window
+    (`"completed"`), and nothing ran. `.run_id` names that answer ('' when the server
+    could not tell): use it rather than asking again."""
+
+    code = "ANSWER_ALREADY_STARTED"
+    reason: str = ""
+    run_id: str = ""
+
+
 ERROR_CODES: dict[str, type[LoomError]] = {
     "VALIDATION_FAILED": ValidationError,
     "SECRET_REFUSED": SecretRefused,
@@ -363,6 +374,7 @@ ERROR_CODES: dict[str, type[LoomError]] = {
     "DRAFT_LIMIT": PreconditionFailed,
     "DRAFT_OUTDATED": PreconditionFailed,
     "WRONG_CELL": WrongCell,
+    "ANSWER_ALREADY_STARTED": AnswerAlreadyStarted,
     # The store refused an override: no precondition, and not retried.
     "OVERRIDE_NOT_STORED": LoomError,
 }
@@ -428,6 +440,9 @@ def from_response(
     if isinstance(err, WrongCell):
         err.org = str(err.detail.get("org") or "")
         err.cell = str(err.detail.get("cell") or "")
+    if isinstance(err, AnswerAlreadyStarted):
+        err.reason = str(err.detail.get("reason") or "")
+        err.run_id = str(err.detail.get("run_id") or "")
     if isinstance(err, Locked):
         for name in _LOCKED_FIELDS:
             setattr(err, name, str(err.detail.get(name) or ""))

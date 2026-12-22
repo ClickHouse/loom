@@ -31,6 +31,9 @@ class AnswerFacts(TypedDict, total=False):
     searched: Sequence[str]
     coverage: Coverage | None
     completion: AssistantCompletion | None
+    # Its turn key's claim: whether it was checked (None for no key), and its state.
+    turn_key_checked: bool | None
+    turn_key_state: str
 
 
 def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
@@ -40,7 +43,9 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
     provider's cache; with `searched`, `searched_count`, how many distinct sets of search
     filters it used; with a coverage block, `coverage_complete` and `coverage_legs` as
     a search's own row has them (`event_args.coverage_columns`): leg states and reasons,
-    never a source's name; and with a completion, its `cost_status` and `outcome`."""
+    never a source's name; with a completion, its `cost_status` and `outcome`; and with a
+    turn key, `turn_key_checked` (`true` or `false`) and `turn_key_state` (`claimed`, or
+    `unchecked` when the claim store could not answer), never the key."""
     out: dict[str, str] = {}
     if state is not None:
         out["cache_read_tokens"] = str(state.cache_read_tokens)
@@ -53,6 +58,9 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
     if (completion := answer.get("completion")) is not None:
         out["cost_status"] = completion.cost_status
         out["outcome"] = completion.outcome
+    if (checked := answer.get("turn_key_checked")) is not None:
+        out["turn_key_checked"] = "true" if checked else "false"
+        out["turn_key_state"] = answer.get("turn_key_state", "")
     return out
 
 

@@ -163,6 +163,20 @@ export class WrongCell extends PreconditionFailed {
   }
 }
 /**
+ * 409 with code ANSWER_ALREADY_STARTED: an assistant answer with this request's turn key is
+ * running (`reason === "running"`) or completed within the server's turn-key window
+ * (`"completed"`), and nothing ran. `runId` names that answer ('' when the server could not
+ * tell): use it rather than asking again.
+ */
+export class AnswerAlreadyStarted extends PreconditionFailed {
+  get reason(): string {
+    return String(this.detail.reason ?? "");
+  }
+  get runId(): string {
+    return String(this.detail.run_id ?? "");
+  }
+}
+/**
  * 423 with code LOCKED: nothing was stored because what the call changes is locked. A
  * memory under a lock names `refusedAction`; only its user unlocks it. A document a person
  * protected, or an address under a protected prefix (`reason === "document_protected"`),
@@ -299,6 +313,7 @@ export function errorFromResponse(
   if (status === 404) return new NotFound(message, opts);
   if (status === 409 && code === "IDEMPOTENT_CONFLICT") return new IdempotentConflict(message, opts);
   if (status === 409 && code === "WRONG_CELL") return new WrongCell(message, opts);
+  if (status === 409 && code === "ANSWER_ALREADY_STARTED") return new AnswerAlreadyStarted(message, opts);
   // The store refused an override: no precondition, and not retried.
   if (status === 409 && code === "OVERRIDE_NOT_STORED") return new LoomError(message, opts);
   if (status === 409 || status === 412) return new PreconditionFailed(message, opts);

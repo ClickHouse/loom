@@ -2,6 +2,7 @@
   "ASSISTANT_ROUTE",
   "Agent",
   "AgentTools",
+  "AnswerAlreadyStarted",
   "AuthError",
   "AutomaticCaptureSuppressed",
   "BackendUnavailable",

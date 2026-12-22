@@ -425,14 +425,15 @@ One or more active sources have a card whose examples last failed, for 30 minute
 `loom.catalog.cards_probe_failing`, counted by each `knowledge_source_governance` pass).
 A card's examples are the questions an admin says the source answers. They run as a plain
 reader of the namespace when they change, daily, and again after a complete listing of a
-source whose card they flag. An example fails when its search finds nothing. A card also
-fails when an example relies on a field the source's last complete listing did not provide
-([card examples](../features/knowledge.md#card-examples-and-field-checks)). An example the
-probe could not run, such as during an embedder outage, flags nothing.
+source whose card they flag. An example fails when its read finds nothing, when the
+answer misses the example's expected property, or when the read it names is refused. A
+card also fails when an example relies on a field the source's last complete listing did
+not provide ([card examples](../features/knowledge.md#card-examples-and-field-checks)). An
+example the probe could not run, such as during an embedder outage, flags nothing.
 
 First step: `ops.incidents` names each source as a `source_contract` incident with the
-reason `card_probe_failing`, such as "1 of 3 examples found nothing". `knowledge.catalog`
-with `fields: ["probe"]` shows the card's examples, each one's outcome and
+reason `card_probe_failing`, such as "1 of 3 examples failed". `knowledge.catalog` with
+`fields: ["probe"]` shows the card's examples, each one's outcome and reason and
 `missing_fields`.
 
 Causes and remedies:
@@ -443,6 +444,12 @@ Causes and remedies:
 - **The data moved.** The upstream renamed a field or stopped sending it, or the source's
   items no longer hold what the example asks for. Fix the source, or change the example
   with `knowledge.source.update` (`examples`), which runs it at once.
+- **The expected call no longer fits.** A reason `call_refused:<CODE>` says the read an
+  example names was refused, such as a search whose `sources` names a source the
+  namespace's readers can no longer read (`VALIDATION_FAILED`). A `knowledge.get` of an
+  address that is gone is not refused: it finds no document and reads `min_hits`. Change
+  the example's `expected_call`
+  ([example questions](../features/knowledge.md#example-questions)).
 - **A mirrored source's items are private.** The probe reads as a viewer in no group, so
   it finds nothing a mirror's access lists keep to their readers. Choose examples any
   reader of the namespace can find, or remove them.
