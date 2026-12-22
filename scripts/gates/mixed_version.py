@@ -2873,7 +2873,7 @@ class Scenario:
         audience 400 `audience_required`. One sent with `X-Loom-Audience: everyone` is
         read for that audience, which reads no ordinary namespace, so N refuses the
         gate's namespace in the words it refuses a namespace that does not exist, apart
-        from the request id and the name (rule 663 of
+        from the request id and the name (rule 666 of
         `docs/architecture/rolling-upgrades.md`). A base build that carries the gate
         migration is no such replica."""
         from server.auth.bot_flags import REQUIRE_AUDIENCE_MIGRATION
