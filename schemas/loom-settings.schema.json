@@ -4601,6 +4601,13 @@
           "type": "integer",
           "description": "Days a Slack source's token may stay revoked before its copies are deleted for good; a rotation before then deletes nothing."
         },
+        "knowledge_source_rolling_margin_hours": {
+          "default": 48,
+          "maximum": 168,
+          "minimum": 25,
+          "type": "integer",
+          "description": "Hours before a rolling Drive source's window ends that a copy is derived again; at least 25, before its expire age (docs/architecture/source-governance.md#rolling-sources)."
+        },
         "knowledge_source_self_service_enabled": {
           "default": true,
           "type": "boolean",

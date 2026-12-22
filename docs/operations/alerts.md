@@ -373,6 +373,74 @@ Causes and remedies:
   it finds nothing a mirror's access lists keep to their readers. Choose examples any
   reader of the namespace can find, or remove them.
 
+## LoomSourceRequalifyFailed
+
+One or more active worker sources lost a capability word: their last qualification run
+no longer proves a word an earlier run under the same spec proved (gauge
+`loom.source.requalify_sources`, read by the census holder from each source's newest
+catalogue `contract` row). The source's mode drops with the word at once, so its reads
+take the safer path; the alert says a person must look
+([requalify](../architecture/source-contract.md#requalify)).
+
+First step: `ops.incidents` names each source as a `source_contract` incident with the
+reason `requalify_failed` and the words it lost. `knowledge.source.inspect`, as a
+namespace admin, shows the stored report's reason for each word.
+
+Causes and remedies:
+
+- **The upstream changed.** A live check now fails, such as a removal the upstream no
+  longer reports. Fix the upstream or the reader's profile; a changed profile is another
+  spec and starts its own proof.
+- **The reader was refused.** A word reads `reader:<code>`, or `live:reader:<code>`:
+  `server_off` or `tool_not_allowed` says the reader's tool is turned off or no longer
+  allowed for the source, and `denied` says the upstream refused a read the credential
+  made. Turn the tool back on, allow it, or grant the read.
+- **The leak probe failed.** `document_permissions` reads `leak_probe:<case>`. Every copy
+  stays read through its own access list whatever the case:
+  - `non_member` or `unmapped`: the read path served the access probe to a reader its
+    list does not admit, as a reader of the member's domain or one named like its group;
+    `stale_served`: it served the probe past the source's bound on a list's age. Report
+    it as a defect with the case.
+  - `member`: the read path refused the one reader the list admits. The probe reads the
+    list at the turn's last commit, so a worker whose clock is behind by more than the
+    source's bound, less the time from the probe's put to that commit, puts a list the
+    server reads as too old, and one whose clock is ahead by more than that time puts a
+    list the server reads as from the future: check the worker host's clock, then
+    report it as a defect if it holds.
+  - `not_stored`: the worker said its put was stored, but at the last commit the
+    source's mirror held no probe copy, or the source names no mirror. Check that the
+    source is still assigned with mirrored access to the same mirror, and whether a
+    removal or an erasure of the mirror ran during the turn.
+  - `namespace_wide`: the source keeps its copies in the namespace, not in a mirror, so
+    no per-document list holds; assign it with mirrored access to prove the word.
+- **The worker did not store the access probe.** `document_permissions` reads
+  `leak_probe:not_put`: find why its put was refused; the worker logs
+  `source access probe not stored` with the server's code or status for each refused
+  put.
+
+A run that could not judge a word stores it unproven and owes nothing, so it raises no
+incident of its own: the upstream's rate limit, timeout or outage
+(`reader:rate_limited`, `reader:timeout`, `reader:upstream_unavailable`, each also under
+`live:`), a credential the upstream no longer takes (`reader:reconnect_required`,
+`reader:access_revoked`, each also under `live:`), which the source's sync status
+already asks a person to fix, the run's deadline (`deadline`, `live:deadline`), a
+harness or fixtures that could not run (`harness_error`, `fixtures_<rule>`), a probe
+that read nothing (`leak_probe:unread`: its copy, registry or plan read failed, or the
+plan bound no source or held no bound for it), and a run with no probe
+(`leak_probe_pending`: the source reads namespace-wide, its worker puts no probe, or a
+replica of the release before answered the claim). Any other reader error, such as
+`live:reader:protocol` or `live:reader:mapping_changed`, is the upstream's answer or a
+refusal a person must lift: like a live check's rule, it owes a word an earlier run
+proved. A source whose access is widened to the namespace owes `document_permissions` no
+longer, so the next report it stores clears an incident that word alone held. Each probe
+failure logs `source leak probe failed` with its case.
+
+Once fixed, run the qualification again with `knowledge.source.sync_now` and
+`qualify: true`. A run that proves every lost word clears the incident at the
+catalogue's next pass, and the alert within five minutes more. A removed source stops
+counting at once, and under the Postgres authority once its last contract row is two
+days old.
+
 ## LoomCodeTiersFailing
 
 Many entries of one code-index tier fail for a cause the operator owns or may own, across

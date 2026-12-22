@@ -2992,6 +2992,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("discover_org_wide", ""),
         ],
     ),
+    ("knowledge.source.sync_now", &[("qualify", "")]),
     (
         "knowledge.source.update",
         &[
@@ -3015,6 +3016,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("modes", "contract"),
             ("lag_bounds", "contract"),
             ("terms", "contract"),
+            ("deletion_lag_action", "contract"),
         ],
     ),
     (
@@ -3114,6 +3116,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("modes", "contract"),
             ("lag_bounds", "contract"),
             ("terms", "contract"),
+            ("deletion_lag_action", "contract"),
         ],
     ),
     (
@@ -3125,6 +3128,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("modes", ""),
             ("lag_bounds", ""),
             ("terms", ""),
+            ("deletion_lag_action", ""),
         ],
     ),
     (
@@ -44445,6 +44449,15 @@ pub struct TermsView {
     pub note: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ContractViewDeletionLagAction {
+    #[serde(rename = "flag")]
+    Flag,
+    #[serde(rename = "withhold")]
+    Withhold,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct QualificationView {
@@ -44452,6 +44465,8 @@ pub struct QualificationView {
     #[serde(default = "default_qualification_view_api_version")]
     pub api_version: String,
     pub ran_at: String,
+    #[serde(default = "default_qualification_view_requalify")]
+    pub requalify: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44469,8 +44484,12 @@ pub struct ContractView {
     pub credential_mode: String,
     #[serde(default = "default_contract_view_data_sets")]
     pub data_sets: Vec<DataSetView>,
+    #[serde(default = "default_contract_view_deletion_lag_action")]
+    pub deletion_lag_action: ContractViewDeletionLagAction,
     #[serde(default = "default_contract_view_qualification")]
     pub qualification: Option<QualificationView>,
+    #[serde(default = "default_contract_view_qualify_requested_at")]
+    pub qualify_requested_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54086,6 +54105,8 @@ pub enum KnowledgeRestoreOutputPurgeCause {
     CredentialRevoked,
     #[serde(rename = "source_removed")]
     SourceRemoved,
+    #[serde(rename = "rolling_expired")]
+    RollingExpired,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54945,6 +54966,10 @@ pub struct KnowledgeSourceKindOptions {
     pub author_tags: Option<bool>,
     #[serde(default = "default_knowledge_source_kind_options_include_comments")]
     pub include_comments: Option<bool>,
+    #[serde(default = "default_knowledge_source_kind_options_rolling_days")]
+    pub rolling_days: Option<Integer>,
+    #[serde(default = "default_knowledge_source_kind_options_rolling_rederive")]
+    pub rolling_rederive: Option<bool>,
     #[serde(default = "default_knowledge_source_kind_options_private_channels")]
     pub private_channels: Option<KnowledgeSourcePrivateAccess>,
     #[serde(default = "default_knowledge_source_kind_options_audience_attested")]
@@ -55083,6 +55108,18 @@ pub struct KnowledgeSourceAddInputKnowledgeSourceKindOptions {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub rolling_days: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub rolling_rederive: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub private_channels: Option<Option<KnowledgeSourceAddInputKnowledgeSourcePrivateAccess>>,
     #[serde(
         default,
@@ -55101,6 +55138,8 @@ impl KnowledgeSourceAddInputKnowledgeSourceKindOptions {
         Self {
             author_tags: None,
             include_comments: None,
+            rolling_days: None,
+            rolling_rederive: None,
             private_channels: None,
             audience_attested: None,
         }
@@ -55119,6 +55158,22 @@ impl KnowledgeSourceAddInputKnowledgeSourceKindOptions {
     }
     pub fn include_comments_null(mut self) -> Self {
         self.include_comments = Some(None);
+        self
+    }
+    pub fn rolling_days(mut self, rolling_days: impl Into<Integer>) -> Self {
+        self.rolling_days = Some(Some(rolling_days.into()));
+        self
+    }
+    pub fn rolling_days_null(mut self) -> Self {
+        self.rolling_days = Some(None);
+        self
+    }
+    pub fn rolling_rederive(mut self, rolling_rederive: bool) -> Self {
+        self.rolling_rederive = Some(Some(rolling_rederive));
+        self
+    }
+    pub fn rolling_rederive_null(mut self) -> Self {
+        self.rolling_rederive = Some(None);
         self
     }
     pub fn private_channels(
@@ -56509,6 +56564,10 @@ pub struct KnowledgeSourceSync {
     pub revoked_since: String,
     #[serde(default = "default_knowledge_source_sync_revoked_purge_at")]
     pub revoked_purge_at: String,
+    #[serde(default = "default_knowledge_source_sync_rolling_since")]
+    pub rolling_since: String,
+    #[serde(default = "default_knowledge_source_sync_rederived_total")]
+    pub rederived_total: Integer,
     #[serde(default = "default_knowledge_source_sync_documents_seen")]
     pub documents_seen: Integer,
     #[serde(default = "default_knowledge_source_sync_changed")]
@@ -58648,6 +58707,12 @@ pub struct KnowledgeSourceSyncNowInput {
         deserialize_with = "present_nullable"
     )]
     pub retry: Option<Option<Vec<KnowledgeSourceSyncNowInputRetryItem>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub qualify: Option<bool>,
 }
 impl KnowledgeSourceSyncNowInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -58658,6 +58723,7 @@ impl KnowledgeSourceSyncNowInput {
             full: None,
             accept_absent: None,
             retry: None,
+            qualify: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -58682,6 +58748,10 @@ impl KnowledgeSourceSyncNowInput {
     }
     pub fn retry_null(mut self) -> Self {
         self.retry = Some(None);
+        self
+    }
+    pub fn qualify(mut self, qualify: bool) -> Self {
+        self.qualify = Some(qualify);
         self
     }
     pub async fn send(
@@ -58785,6 +58855,18 @@ pub struct KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub rolling_days: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub rolling_rederive: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub private_channels: Option<Option<KnowledgeSourceUpdateInputKnowledgeSourcePrivateAccess>>,
     #[serde(
         default,
@@ -58803,6 +58885,8 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
         Self {
             author_tags: None,
             include_comments: None,
+            rolling_days: None,
+            rolling_rederive: None,
             private_channels: None,
             audience_attested: None,
         }
@@ -58821,6 +58905,22 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
     }
     pub fn include_comments_null(mut self) -> Self {
         self.include_comments = Some(None);
+        self
+    }
+    pub fn rolling_days(mut self, rolling_days: impl Into<Integer>) -> Self {
+        self.rolling_days = Some(Some(rolling_days.into()));
+        self
+    }
+    pub fn rolling_days_null(mut self) -> Self {
+        self.rolling_days = Some(None);
+        self
+    }
+    pub fn rolling_rederive(mut self, rolling_rederive: bool) -> Self {
+        self.rolling_rederive = Some(Some(rolling_rederive));
+        self
+    }
+    pub fn rolling_rederive_null(mut self) -> Self {
+        self.rolling_rederive = Some(None);
         self
     }
     pub fn private_channels(
@@ -59110,6 +59210,15 @@ impl TermsInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum KnowledgeSourceUpdateInputDeletionLagAction {
+    #[serde(rename = "flag")]
+    Flag,
+    #[serde(rename = "withhold")]
+    Withhold,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum KnowledgeSourceUpdateInputSecretPolicy {
     #[serde(rename = "")]
     Empty,
@@ -59316,6 +59425,12 @@ pub struct KnowledgeSourceUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub deletion_lag_action: Option<Option<KnowledgeSourceUpdateInputDeletionLagAction>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub rate_budget: Option<Option<KnowledgeSourceRateBudget>>,
     #[serde(
         default,
@@ -59377,6 +59492,7 @@ impl KnowledgeSourceUpdateInput {
             modes: None,
             lag_bounds: None,
             terms: None,
+            deletion_lag_action: None,
             rate_budget: None,
             secret_policy: None,
             secret_allow_patterns: None,
@@ -59612,6 +59728,17 @@ impl KnowledgeSourceUpdateInput {
         self.terms = Some(None);
         self
     }
+    pub fn deletion_lag_action(
+        mut self,
+        deletion_lag_action: KnowledgeSourceUpdateInputDeletionLagAction,
+    ) -> Self {
+        self.deletion_lag_action = Some(Some(deletion_lag_action));
+        self
+    }
+    pub fn deletion_lag_action_null(mut self) -> Self {
+        self.deletion_lag_action = Some(None);
+        self
+    }
     pub fn rate_budget(mut self, rate_budget: KnowledgeSourceRateBudget) -> Self {
         self.rate_budget = Some(Some(rate_budget));
         self
@@ -59695,6 +59822,18 @@ pub enum KnowledgeSourceWorkerQualifyReason {
     First,
     #[serde(rename = "retry")]
     Retry,
+    #[serde(rename = "request")]
+    Request,
+    #[serde(rename = "nightly")]
+    Nightly,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerCanary {
+    pub document_id: String,
+    pub member: String,
+    pub group: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -59703,6 +59842,8 @@ pub struct KnowledgeSourceWorkerQualify {
     #[serde(default = "default_knowledge_source_worker_qualify_stage")]
     pub stage: KnowledgeSourceWorkerQualifyStage,
     pub reason: KnowledgeSourceWorkerQualifyReason,
+    #[serde(default = "default_knowledge_source_worker_qualify_canary")]
+    pub canary: Option<KnowledgeSourceWorkerCanary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -59793,6 +59934,12 @@ pub struct KnowledgeSourceWorkerClaimInput {
         deserialize_with = "present_nullable"
     )]
     pub budget_want_rps: Option<Option<f64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub features: Option<Vec<String>>,
 }
 impl KnowledgeSourceWorkerClaimInput {
     pub fn new(
@@ -59804,6 +59951,7 @@ impl KnowledgeSourceWorkerClaimInput {
             readers: readers.into_iter().map(Into::into).collect(),
             profile_digests: profile_digests.into_iter().map(Into::into).collect(),
             budget_want_rps: None,
+            features: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -59816,6 +59964,10 @@ impl KnowledgeSourceWorkerClaimInput {
     }
     pub fn budget_want_rps_null(mut self) -> Self {
         self.budget_want_rps = Some(None);
+        self
+    }
+    pub fn features(mut self, features: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.features = Some(features.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(
@@ -60564,6 +60716,12 @@ pub struct KnowledgeSourceWorkerCommitInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub canary_put: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub budget_want_rps: Option<Option<f64>>,
@@ -60595,6 +60753,7 @@ impl KnowledgeSourceWorkerCommitInput {
             reader_stats: None,
             qualification: None,
             contract: None,
+            canary_put: None,
             budget_want_rps: None,
             rate_limit_answers: None,
         }
@@ -60686,6 +60845,10 @@ impl KnowledgeSourceWorkerCommitInput {
     }
     pub fn contract_null(mut self) -> Self {
         self.contract = Some(None);
+        self
+    }
+    pub fn canary_put(mut self, canary_put: bool) -> Self {
+        self.canary_put = Some(canary_put);
         self
     }
     pub fn budget_want_rps(mut self, budget_want_rps: f64) -> Self {
@@ -61419,6 +61582,15 @@ pub enum KnowledgeSourceWorkerAssignInputAccess {
     Mirrored,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceWorkerAssignInputDeletionLagAction {
+    #[serde(rename = "flag")]
+    Flag,
+    #[serde(rename = "withhold")]
+    Withhold,
+}
+
 /// Required fields for the request constructor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KnowledgeSourceWorkerAssignInputRequired {
@@ -61521,6 +61693,12 @@ pub struct KnowledgeSourceWorkerAssignInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub deletion_lag_action: Option<Option<KnowledgeSourceWorkerAssignInputDeletionLagAction>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl KnowledgeSourceWorkerAssignInput {
@@ -61546,6 +61724,7 @@ impl KnowledgeSourceWorkerAssignInput {
             modes: None,
             lag_bounds: None,
             terms: None,
+            deletion_lag_action: None,
             include_per_item: None,
         }
     }
@@ -61621,6 +61800,17 @@ impl KnowledgeSourceWorkerAssignInput {
         self.terms = Some(None);
         self
     }
+    pub fn deletion_lag_action(
+        mut self,
+        deletion_lag_action: KnowledgeSourceWorkerAssignInputDeletionLagAction,
+    ) -> Self {
+        self.deletion_lag_action = Some(Some(deletion_lag_action));
+        self
+    }
+    pub fn deletion_lag_action_null(mut self) -> Self {
+        self.deletion_lag_action = Some(None);
+        self
+    }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
         self.include_per_item = Some(Some(include_per_item));
         self
@@ -61694,6 +61884,15 @@ pub enum KnowledgeSourceWorkerAssignPreviewInputAccess {
     Namespace,
     #[serde(rename = "mirrored")]
     Mirrored,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceWorkerAssignPreviewInputDeletionLagAction {
+    #[serde(rename = "flag")]
+    Flag,
+    #[serde(rename = "withhold")]
+    Withhold,
 }
 
 /// Required fields for the request constructor.
@@ -61793,6 +61992,13 @@ pub struct KnowledgeSourceWorkerAssignPreviewInput {
         deserialize_with = "present_nullable"
     )]
     pub terms: Option<Option<TermsInput>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub deletion_lag_action:
+        Option<Option<KnowledgeSourceWorkerAssignPreviewInputDeletionLagAction>>,
 }
 impl KnowledgeSourceWorkerAssignPreviewInput {
     pub fn new(required: KnowledgeSourceWorkerAssignPreviewInputRequired) -> Self {
@@ -61817,6 +62023,7 @@ impl KnowledgeSourceWorkerAssignPreviewInput {
             modes: None,
             lag_bounds: None,
             terms: None,
+            deletion_lag_action: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -61889,6 +62096,17 @@ impl KnowledgeSourceWorkerAssignPreviewInput {
     }
     pub fn terms_null(mut self) -> Self {
         self.terms = Some(None);
+        self
+    }
+    pub fn deletion_lag_action(
+        mut self,
+        deletion_lag_action: KnowledgeSourceWorkerAssignPreviewInputDeletionLagAction,
+    ) -> Self {
+        self.deletion_lag_action = Some(Some(deletion_lag_action));
+        self
+    }
+    pub fn deletion_lag_action_null(mut self) -> Self {
+        self.deletion_lag_action = Some(None);
         self
     }
     pub async fn send(
@@ -127850,10 +128068,19 @@ fn default_terms_view_note() -> String {
 fn default_contract_view_data_sets() -> Vec<DataSetView> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_contract_view_deletion_lag_action() -> ContractViewDeletionLagAction {
+    serde_json::from_str("\"flag\"").expect("schema default")
+}
 fn default_qualification_view_api_version() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_qualification_view_requalify() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_contract_view_qualification() -> Option<QualificationView> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_contract_view_qualify_requested_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_catalog_card_contract() -> Option<ContractView> {
@@ -129622,6 +129849,12 @@ fn default_knowledge_source_kind_options_author_tags() -> Option<bool> {
 fn default_knowledge_source_kind_options_include_comments() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_kind_options_rolling_days() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_kind_options_rolling_rederive() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_kind_options_private_channels() -> Option<KnowledgeSourcePrivateAccess>
 {
     serde_json::from_str("null").expect("schema default")
@@ -129934,6 +130167,12 @@ fn default_knowledge_source_sync_revoked_since() -> String {
 fn default_knowledge_source_sync_revoked_purge_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_sync_rolling_since() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_sync_rederived_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_knowledge_source_sync_documents_seen() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -130047,7 +130286,7 @@ fn default_knowledge_source_sync_extract_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"held_now\":null,\"dependency_hold\":null,\"failed_counts\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"held_now\":null,\"dependency_hold\":null,\"failed_counts\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -130443,7 +130682,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"held_now\":null,\"dependency_hold\":null,\"failed_counts\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"profile_changed\":false,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"held_now\":null,\"dependency_hold\":null,\"failed_counts\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
@@ -130966,6 +131205,9 @@ fn default_knowledge_source_worker_turn_permission_lag_bound_s() -> Integer {
 }
 fn default_knowledge_source_worker_qualify_stage() -> KnowledgeSourceWorkerQualifyStage {
     serde_json::from_str("\"live\"").expect("schema default")
+}
+fn default_knowledge_source_worker_qualify_canary() -> Option<KnowledgeSourceWorkerCanary> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_worker_turn_qualify() -> Option<KnowledgeSourceWorkerQualify> {
     serde_json::from_str("null").expect("schema default")

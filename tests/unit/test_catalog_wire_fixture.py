@@ -77,8 +77,8 @@ def _contract(
     words: dict[str, WordView], mode: ModeView, *, qualified: bool = False
 ) -> ContractView:
     """The contract a card's mode, words and data set are read from; `qualified` fills
-    the qualification report a worker source's contract carries to an admin, so the
-    fixture types every field."""
+    the qualification report and the waiting request a worker source's contract carries
+    to an admin, so the fixture types every field."""
     return ContractView(
         engine="native",
         words=words,
@@ -89,8 +89,11 @@ def _contract(
         credential_mode="service",
         data_sets=[DataSetView(name="documents", mode=mode)],
         qualification=(
-            QualificationView(stage="live", api_version="v2", ran_at=AT) if qualified else None
+            QualificationView(stage="live", api_version="v2", ran_at=AT, requalify=True)
+            if qualified
+            else None
         ),
+        qualify_requested_at=AT if qualified else None,
     )
 
 

@@ -128,8 +128,8 @@ async def _download(org: str, namespace: str, source_uri: str, *, inline: bool) 
 
     plan = await source_access.prepare(org, [namespace])
     person = review_policy.is_person(document_rules.review_actor())
-    # A withheld copy is not read: the download answers as for an address that holds
-    # nothing.
+    # A withheld document is not read: the download answers as for an address that
+    # holds nothing.
     doc = (
         None
         if await copy_freshness.hidden(org, namespace, source_uri)

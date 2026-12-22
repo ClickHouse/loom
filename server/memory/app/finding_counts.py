@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Mapping
+from collections.abc import Awaitable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -150,22 +150,22 @@ async def _bounded[T](source: str, org: str, namespace: str, report: Awaitable[T
 
 async def _document_check(org: str, namespace: str) -> DocumentChecks:
     """The namespace's document check over every code, as knowledge.inspect runs it with
-    no principal: a source copy past the withhold bound is left out, and each
-    repository's mark namespaces are read once."""
+    no principal: a document a read withholds is left out, and each repository's mark
+    namespaces are read once."""
     withheld: copy_freshness.Withheld | None = None
 
-    async def hides(source_uri: str) -> bool:
+    async def named(source_uris: Sequence[str]) -> list[str]:
         nonlocal withheld
-        if withheld is None:  # read once, at the first address the check asks about
+        if withheld is None:  # read once, at the first list the check asks about
             withheld = await copy_freshness.withheld(org, [namespace])
-        return withheld.hides(namespace, source_uri)
+        return await copy_freshness.kept(withheld, org, namespace, source_uris)
 
     return await document_checks.run_checks(
         org,
         namespace,
         codes=check_rules.CODES,
         sample_limit=0,
-        hides=hides,
+        named=named,
         mark_namespaces=marks_read.MarkNamespaces(org, op="knowledge.inspect"),
         full=True,
     )

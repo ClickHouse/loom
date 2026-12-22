@@ -3375,10 +3375,14 @@ and `loom cell update` with every ClickHouse statement built in its block
 commands require, its reads are Postgres statements), a mirror's per-row permission check
 and its admission of the access lists a catalogue count is kept by
 (`ReadPlan.admits`), the source retirement listing, a document source's reads of its
-stored copies, the idempotency replay read, the keyed revision lookup of a memory
-update resend and the read of the instance transfers' org index a reconcile after a
-Postgres restore ends a transfer by (`tests/unit/test_ch_decision_settings.py`, where a
-new decision statement adds its own).
+stored copies, the reads of a namespace's withhold cards, their sources and clocks, and of
+the tags of the addresses a read holds while a native source is withheld, every statement
+a task sends once it has built the term that leaves a withheld native source out
+(`copy_freshness.Withheld.sql`, until the request ends, or the worker's next pass), the
+idempotency replay read, the keyed revision lookup of a memory update resend and the read
+of the instance transfers' org index a reconcile after a Postgres restore ends a transfer
+by (`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its
+own).
 
 The repository registry's reads that decide are funnels too (Postgres statements under the
 Postgres authority):

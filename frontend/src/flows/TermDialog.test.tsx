@@ -277,6 +277,7 @@ describe("TermDialog", () => {
     });
   });
 
+  // The refusal names no alias, as an older server's does: the sent alias at its index is named.
   it("names the alias another term holds, on the Aliases field, and refuses more than 16 before a save", async () => {
     vi.mocked(registerOntologyTerm).mockRejectedValueOnce(
       refused({ reason: "alias_taken", field: "aliases[1]", other: "Vendor", other_kind: "entity_type" }),
@@ -857,6 +858,60 @@ describe("TermDialog", () => {
       await save();
       await waitFor(() => expect(registerOntologyTerm).toHaveBeenCalledTimes(1));
       expect(sent()).toEqual({ description: "Ours.", cardinality: "", status: "accepted" });
+    });
+
+    /** The server's refusal of the seed alias `references` serves, beside an entity type `RelatedTo`. */
+    const relatedToTaken = {
+      reason: "alias_taken",
+      field: "aliases[0]",
+      alias: "related_to",
+      other: "RelatedTo",
+      other_kind: "entity_type",
+    };
+
+    // Fails if the refusal of an alias the save did not send is read as one of the name: the
+    // server compares the aliases a seed relation serves when the namespace first stores it.
+    it("puts the server's refusal of a served alias the save did not send on Aliases", async () => {
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(refused(relatedToTaken));
+      const references = term("relation_verb", "references", {
+        ...RELATION_DEFAULTS,
+        origin: "seed",
+        inverse: "referenced_by",
+        from_types: ["item"],
+        aliases: ["related_to"],
+      });
+      open(references, [term("entity_type", "RelatedTo")]);
+      const description = screen.getByLabelText("Description");
+      await userEvent.type(description, "Ours.");
+      await save();
+      const aliases = screen.getByLabelText("Aliases");
+      await waitFor(() => expect(aliases).toHaveFocus());
+      expect(sent()).not.toHaveProperty("aliases");
+      expect(aliases).toHaveAccessibleDescription(
+        expect.stringContaining("related_to matches the same words as entity type RelatedTo."),
+      );
+      expect(screen.getByLabelText("Status")).not.toHaveAccessibleDescription(expect.stringContaining("RelatedTo"));
+    });
+
+    // Fails if the refused alias is looked up in the sent list: Follow the seed sends no alias,
+    // and the seed's `related_to` it then serves is the one refused.
+    it("puts the server's refusal of a seed alias on Aliases after Follow the seed", async () => {
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(refused(relatedToTaken));
+      const references = term("relation_verb", "references", {
+        ...RELATION_DEFAULTS,
+        inverse: "cites",
+        origin: "namespace",
+      });
+      const { onClose } = open(references, [term("entity_type", "RelatedTo")]);
+      await userEvent.click(screen.getByRole("button", { name: "Follow the seed" }));
+      const aliases = screen.getByLabelText("Aliases");
+      await waitFor(() => expect(aliases).toHaveFocus());
+      expect(sent()).toMatchObject({ aliases: [] });
+      expect(aliases).toHaveAccessibleDescription(
+        expect.stringContaining("related_to matches the same words as entity type RelatedTo."),
+      );
+      expect(screen.getByLabelText("Status")).not.toHaveAccessibleDescription(expect.stringContaining("RelatedTo"));
+      expect(onClose).not.toHaveBeenCalled();
     });
 
     it("follows the seed again by sending the relation fields at their defaults", async () => {

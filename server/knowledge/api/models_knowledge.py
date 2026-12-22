@@ -557,6 +557,10 @@ class _SearchHit(Evidence):
     _char_start: int = PrivateAttr(default=-1)
     _line_start: int | None = PrivateAttr(default=None)
     _discussion_kind: Kind | Literal[""] | None = PrivateAttr(default=None)
+    # Whether the document may be a copy of a rolling source (`rolling.may_be_rolling`);
+    # None before its row is read, which counts as rolling. Not served: a reader that
+    # keeps text derived from the hit past its request reads it.
+    _rolling: bool | None = PrivateAttr(default=None)
     # The transcriber that wrote a machine transcript (`media.transcribed_by_of`); None for
     # any other document. Not served: the discussion block carries it.
     _transcribed_by: TranscribedBy | None = PrivateAttr(default=None)
@@ -2063,7 +2067,9 @@ class KnowledgeRestoreOutput(BaseModel):
     # the caller may read it; "" otherwise.
     moved_to: str = ""
     # With reason `purged`: what removed it: retention, store_deleted, rule,
-    # channel_change, optout, erasure, credential_revoked or source_removed; "" otherwise.
+    # channel_change, optout, erasure, credential_revoked, source_removed or
+    # rolling_expired (the copy reached the end of its source's rolling window); ""
+    # otherwise.
     purge_cause: Literal[
         "",
         "retention",
@@ -2074,6 +2080,7 @@ class KnowledgeRestoreOutput(BaseModel):
         "erasure",
         "credential_revoked",
         "source_removed",
+        "rolling_expired",
     ] = ""
     # With reason `purged`: when it was purged, or when it was removed while its purge is
     # still to run (UTC); null otherwise.

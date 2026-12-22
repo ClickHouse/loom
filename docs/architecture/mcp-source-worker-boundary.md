@@ -397,6 +397,16 @@ profile, or nothing from a server of the release before, which names the field i
 sends no report. How the server reads a stored report is in
 [qualification](source-contract.md#qualification).
 
+Every claim lists `qualify_canary` among its `features`, so a qualification turn of a
+mirrored source whose spec sends reports names a `canary`: a document id, a member's
+email and a group. The worker puts that document after the harness and before the
+listing, its access list naming the member and the group, keeps its id out of the
+absence check, and its last commit says whether the put was stored (`canary_put`). The
+server reads it as three readers and retires it
+([the leak probe](source-contract.md#the-leak-probe)). A qualification turn names
+`request` once a namespace admin asked for one, and `nightly` a day after the last run
+of a live report; either is an ordinary turn.
+
 **Stopping.** The worker runs one turn at a time. `SIGTERM` ends it: a request to Loom
 in flight is awaited to its answer and no further op is sent, a wait a rate limit asked
 for ends at once, and a turn that is reading its upstream goes on until its next op,

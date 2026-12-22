@@ -119,6 +119,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import (
     catalog_admin,
+    conformance,
     contract_admin,
     contract_view,
     copy_bounds,
@@ -138,7 +139,7 @@ from server.knowledge.app import (
     sync_health,
 )
 from server.knowledge.app.code_readers import readable_repo
-from server.knowledge.domain import failures, kinds, rate_budget
+from server.knowledge.domain import failures, kinds, rate_budget, rolling
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import source_exclusions as exclusions
@@ -1923,6 +1924,7 @@ async def _add_shared(
     from server.knowledge.app import slack_sources  # it imports this module
 
     await _require_source_admin(input.org, input.namespace)
+    mine = _mined_on_add(input, kind, options)
     if kind == "slack":
         await slack_sources.require_private_allowed(input, options)
     # Before any Slack request: the notice is what the person must post first.
@@ -1974,7 +1976,7 @@ async def _add_shared(
         source_id=source_id,
         config=config,
         items=items,
-        mine_decisions=input.mine_decisions,
+        mine_decisions=mine,
         repo=repo,
         kind_options=options,
         rate_budget=budget,
@@ -2548,7 +2550,7 @@ async def _update(
         # Before the mining check: `paused` beside any other change of a worker source,
         # mining turned on included, is refused as one (SOURCE_WORKER_OWNED).
         return await _set_paused(src, input, input.paused)
-    _require_mined(src, input.mine_decisions)
+    _require_mined(src, input.mine_decisions, input.kind_options)
     _require_native(src)
     if input.repo is not None and not domain.served(src):
         raise BadConfigError(_MIRRORED_REPO)
@@ -3027,9 +3029,36 @@ def _registered(
         raise
 
 
-def _require_mined(src: KnowledgeSource, mine_decisions: bool | None) -> None:
-    """Refuse turning mining on for a source this build never mines (`domain.mines`)."""
-    if not mine_decisions or domain.served(src):
+# Why a rolling source is not mined: a decision outlives the copy it was mined from.
+_ROLLING_MINED = (
+    "mine_decisions: a rolling Drive source's copies are derived again within its "
+    "rolling_days window and a decision would outlive them, so its documents are not mined"
+)
+
+
+def _mined_on_add(input: KnowledgeSourceAddInput, kind: str, options: Mapping[str, Any]) -> bool:
+    """Whether a source added with `options` is mined, as the add stores it and its audit
+    row records it: as sent, and off for a rolling source, which refuses it sent on."""
+    if rolling.window_of(kind, options) is None:
+        return input.mine_decisions
+    if input.mine_decisions and "mine_decisions" in input.model_fields_set:
+        raise BadConfigError(_ROLLING_MINED, reason="mine_decisions")
+    return False
+
+
+def _require_mined(
+    src: KnowledgeSource,
+    mine_decisions: bool | None,
+    kind_options: KnowledgeSourceKindOptions | None,
+) -> None:
+    """Refuse turning mining on for a source this build never mines (`domain.mines`),
+    a rolling source among them, judged with the `kind_options` the call sends."""
+    if not mine_decisions:
+        return
+    if domain.served(src):
+        merged = {**src.kind_options, **sent_options(kind_options)}
+        if rolling.rolling_of(dataclasses.replace(src, kind_options=merged)) is not None:
+            raise BadConfigError(_ROLLING_MINED, reason="mine_decisions")
         return
     if domain.is_assigned(src):
         raise BadConfigError("A source filled by a document worker is never mined.")
@@ -3750,6 +3779,8 @@ async def handle_knowledge_source_sync_now(
     src = await _source_or_404(input.org, input.namespace, input.name)
     if input.retry:
         await _require_retry(src, input)
+    if input.qualify:
+        return await _request_qualification(input, src)
     if domain.is_assigned(src):
         return await _request_assigned_sync(input, src)
     if domain.is_worker_source(src):
@@ -3911,6 +3942,54 @@ async def _request_assigned_sync(
     return KnowledgeSourceSyncNowOutput(name=src.name, enabled=True, starts_after="", copies="kept")
 
 
+_QUALIFY_NOT_APPLICABLE = (
+    "only a source assigned to a worker runs a qualification turn; a native kind is "
+    "qualified by its release's conformance run; read its words with "
+    "knowledge.source.inspect"
+)
+
+
+async def _request_qualification(
+    input: KnowledgeSourceSyncNowInput, src: KnowledgeSource
+) -> KnowledgeSourceSyncNowOutput:
+    """Record a namespace admin's request that the worker's next turn of `src`, a source
+    assigned to a worker subject, qualify its spec (`schedule.QUALIFY_REQUESTED_KEY`): it
+    waits until a turn claimed after it reports on the assigned digest. A plain sync
+    request is recorded beside it when none waits, and a turn that ends with the one that
+    waits records another (`schedule.ended`), so the worker's next claim starts that
+    turn. It clears the count of probed turns that sent no report
+    (`conformance.UNREPORTED_KEY`), so the turns it asks name the access probe again, as
+    many as that count allows. A resend records the qualification again. Refused for
+    anyone but a namespace admin, for any other source, which no qualification turn
+    reaches, beside `full` or `accept_absent`, and for a paused source, which no turn
+    reaches."""
+    await _require_source_admin(
+        input.org, input.namespace, "a namespace administrator asks for a qualification"
+    )
+    if not domain.is_assigned(src):
+        raise BadConfigError(_QUALIFY_NOT_APPLICABLE, reason="qualify_not_applicable")
+    if input.full or input.accept_absent:
+        raise BadConfigError(
+            "qualify goes alone: ask for a full sync pass in a request of its own",
+            reason="qualify_alone",
+        )
+    async with sources_lease(input.org, input.namespace):
+        fresh = await _fresh_under_lease(src, "knowledge.source.sync_now")
+        try:
+            config, _items = decode_assigned_source(fresh)
+        except AssignedSourceRefused:
+            raise BadConfigError(_QUALIFY_NOT_APPLICABLE, reason="qualify_not_applicable") from None
+        if config.paused:
+            raise _paused(fresh)
+        state = await _read_state(fresh)
+        stamp = _request_stamp()
+        asked: dict[str, Any] = {schedule.QUALIFY_REQUESTED_KEY: stamp}
+        if not domain.json_object(state.get("detail", "")).get("requested_at"):
+            asked |= {"requested_at": stamp, "full": False}
+        await _update_state(fresh, state, asked, dropped=(conformance.UNREPORTED_KEY,))
+    return KnowledgeSourceSyncNowOutput(name=src.name, enabled=True, starts_after="", copies="kept")
+
+
 def _paused(src: KnowledgeSource) -> SourcePausedError:
     return SourcePausedError(
         f"source {src.name!r} is paused; resume it with knowledge.source.update "
@@ -4051,11 +4130,17 @@ async def _read_state(src: KnowledgeSource) -> dict[str, str]:
 
 
 async def _update_state(
-    src: KnowledgeSource, state: dict[str, str], changes: dict[str, Any]
+    src: KnowledgeSource,
+    state: dict[str, str],
+    changes: dict[str, Any],
+    *,
+    dropped: Sequence[str] = (),
 ) -> None:
-    """Merge `changes` into the sync state `state` read under the lease, keeping its
-    stamp."""
+    """Merge `changes` into the sync state `state` read under the lease, without the keys
+    `dropped`, keeping its stamp."""
     detail = domain.json_object(state.get("detail", ""))
+    for key in dropped:
+        detail.pop(key, None)
     detail.update(changes)
     await store.write_state(
         src.org,
@@ -4321,7 +4406,8 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         "items": response["items"],
         "include": response["include"],
         "config": response["config"],
-        "mine_decisions": input.mine_decisions,
+        # As stored: the add passed `_mined_on_add`'s check.
+        "mine_decisions": _mined_on_add(input, response["kind"], sent_options(input.kind_options)),
         "dry_run": input.dry_run,
         **_card_audit(input),
         **_option_audit(input),

@@ -39,6 +39,13 @@ written. The lane then publishes how many active sources a probe flags
 as a plain reader of its namespace, which is admitted to none of the mirror's private
 items.
 
+Before the refresh phase, within CONTRACT_SHARE of its share, the leg writes the
+`contract` row of each source assigned to a worker subject whose qualification lost a
+word, or proves it again (`catalog_stats.write_contracts`): it reads their newest
+contract rows in one statement, then their sync states one namespace at a time from
+where the last pass stopped, until that part is spent, and inserts once. The refresh
+phase keeps the rest of the share.
+
 A mirrored source's copies are brought at the end of its sync turn (`in_turn`), under the
 turn's lease and inside its private scope, and its catalogue rows are refreshed there:
 nothing of a mirror leaves it, so the governance pass, whose figures are public, never
@@ -86,6 +93,9 @@ CATALOG_CONCURRENCY = 4  # not a setting: owners retagged at once, each under it
 # leaves what it does not reach for its source's next turn.
 TURN_SECONDS = 5.0  # not a setting: what the retag adds to its turn at most
 TURN_BATCHES = 5  # not a setting: batches the retag writes at most, within TURN_SECONDS
+# not a setting: the most of the refresh phase's share the contract phase before it takes,
+# so the refresh phase keeps the rest however many namespaces hold a worker's sources.
+CONTRACT_SHARE = 0.25
 
 StateKey = tuple[str, str, str]  # (org, namespace, state key)
 
@@ -355,6 +365,27 @@ async def refresh_phase(found: Sequence[Owner], *, stop_at: float, tally: Tally)
     await bounded_gather(CATALOG_CONCURRENCY, [visit(*d) for d in due])
 
 
+async def contract_phase(
+    reads: PassReads, refused: Collection[str] | None, *, stop_at: float, tally: Tally
+) -> None:
+    """The `contract` rows of the active sources assigned to a worker subject, of the orgs
+    that take work, in active namespaces (`catalog_stats.write_contracts`); no namespace's
+    states are read once CONTRACT_SHARE of the time to `stop_at` is spent, and one left
+    marks the tally behind. Nothing is read until every live replica runs the stats
+    table's migration; a failed read or write is noted, and the next pass writes what
+    this one did not."""
+    budget = PassBudget(time.monotonic(), stop_at).phase(1 - CONTRACT_SHARE)
+    try:
+        if not await catalog_stats.require_stats_fleet():
+            return
+        srcs = await probe_sources(reads, refused)
+        with query_tag(catalog_stats.ROUTE), sequential_reads():
+            if not await catalog_stats.write_contracts(srcs, budget=budget):
+                tally.behind = True
+    except Exception as e:  # noqa: BLE001 — a failed contract row must not stop the refresh
+        pass_context.note_failure(e, "catalog contract")
+
+
 ProbeKey = tuple[str, str, str]  # (org, namespace, source id)
 
 
@@ -420,14 +451,16 @@ async def probe_sources(reads: PassReads, refused: Collection[str] | None) -> li
 
 async def run_once(*, refresh_stop_at: float, stop_at: float, reads: PassReads) -> Tally:
     """One pass of the leg over every card owner it takes of an org that takes work: the
-    due sources' catalogue rows until `refresh_stop_at` (`refresh_phase`), then the
-    retags and beside them the due probes (`probe_lane`), none started past `stop_at`.
+    worker sources' contract rows (`contract_phase`) and the due sources' catalogue rows
+    (`refresh_phase`) until `refresh_stop_at`, then the retags and beside them the due
+    probes (`probe_lane`), none started past `stop_at`.
     The states and wanted tags read at the start order the retags and pass over the owners
     with nothing to do; a visit reads its owner's again under the lease."""
     tally = Tally()
     # A suspended or deleting org's copies are not written: they wait in place.
     refused = await org_registry.work_refused()
     found = list(org_registry.taken(await owners(reads), refused, lambda o: o.org))
+    await contract_phase(reads, refused, stop_at=refresh_stop_at, tally=tally)
     await refresh_phase(found, stop_at=refresh_stop_at, tally=tally)
     budget = PassBudget(time.monotonic(), stop_at)
     states = await _states(found)

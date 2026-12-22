@@ -33,13 +33,17 @@ from server.settings import settings
 from tests.unit.source_claims_fake import FakeLeases
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_knowledge_source_sync import (
+    DOC1,
     DOCS,
     FOLDER,
     KEY,
     MEET_EXPORT,
     PDF,
+    REV1,
+    T0,
     _detail,
     _file,
+    _Rolling,
     _source,
 )
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
@@ -206,6 +210,30 @@ def test_a_mirrored_source_is_never_mined(world: Any, mirror: Any) -> None:
     result = _turn(world, _mirrored())
     # Left out before its stored copies are read, not failed while reading them.
     assert world.mined == [] and result.errors == [] and result.failed == 0
+
+
+def test_a_mirrored_rolling_copy_is_derived_again_when_it_is_due(
+    world: Any, mirror: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mirrored rolling source keeps a copy past its window: its every-file
+    listing finds the copy at the same revision, which is derived again once due, and the
+    versions below the new head are purged in the mirror, judged by its `source-id` tag."""
+    src = _mirrored(kind_options={})
+    r = _Rolling(world, monkeypatch, source=src)
+    r.own_tag = f"source-id:{src.source_id}"
+    world.files = [_file("doc1", DOCS, REV1, permissions=READERS)]
+    _turn(world, src)
+    uri = mirror_uri(DOC1, src.source_id)
+    assert world.docs[uri]["metadata"]["derived_at"] == T0.isoformat()
+    assert _own(world)["rolling_since"] == T0.isoformat()
+    r.at(25)
+    _turn(world, src)
+    assert r.revisions == {uri: 1}
+    r.at(26)
+    _turn(world, src)
+    assert r.revisions == {uri: 2} and r.reuse == [False, False]
+    assert r.purges == [{"uris": [uri], "below": {uri: 2}, "vectors": "window"}]
+    assert _own(world)["rederived_total"] == 1
 
 
 def test_a_mirror_never_takes_a_name_already_in_use(monkeypatch: pytest.MonkeyPatch) -> None:

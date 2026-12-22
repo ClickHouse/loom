@@ -200,6 +200,11 @@ Then it writes from each build and reads from the other, and checks:
   and N stores the contract the next done commit carries, after which its inspect shows
   the declared data sets (skipped where N-1 lists `contract_declared` or serves no
   worker turn);
+- a base build that stores reports serves a claim listing the worker's `features` and
+  a last commit carrying `canary_put`, names each in `ignored_args`, asks for no access
+  probe and stores the report, and N's next claim of the source asks for no
+  qualification (skipped where N-1 reads `features`, stores no report or serves no
+  worker turn);
 - a worker turn N claimed lists `put_dates`; a put carrying `created_at` and
   `source_author` that a base build serves is `stored` without them, with both in
   `ignored_args`, N then holds the copy at that revision and searchable, so the
@@ -782,6 +787,7 @@ class Scenario:
         self.assignment_preview_unknown_to_base()
         self.qualification_across()
         self.declared_contract_across()
+        self.access_probe_across()
         self.put_dates_across()
         self.links_by_fact_maintained()
         self.cost_by_model_across()
@@ -3597,6 +3603,85 @@ class Scenario:
             with contextlib.suppress(AssertionError):
                 self.call(
                     "N", "knowledge.source.remove", {**source, "confirm": "gate-contract"}, admin
+                )
+
+    def access_probe_across(self) -> None:
+        """A worker of this build lists `features` on its claim and says on its last
+        commit whether it put the access probe (`canary_put`). A base build that stores
+        reports and knows neither serves both, names each in `ignored_args`, asks for no
+        probe and stores the report, so the worker keeps its turns on an older replica,
+        and N reads that report: its next claim asks for no qualification. A base build
+        that reads `features`, stores no report or serves no worker turn is not
+        checked."""
+        scope = {"org": self.org, "namespace": "mixed-probe"}
+        admin = mint(self.org, scope["namespace"])
+        subject = "sa:mixed-version-prober"
+        worker = mint(self.org, scope["namespace"], "writer", subject=subject)
+        digest = hashlib.sha256(b"mixed-version access probe").hexdigest()
+        source = {**scope, "name": "gate-probe"}
+        poll = {"org": self.org, "readers": ["pages"], "profile_digests": [digest]}
+        claim, commit = "knowledge.source.worker.claim", "knowledge.source.worker.commit"
+        try:
+            features = self.base_worker_features(poll, worker)
+            if features is None or "contract_v2" not in features:
+                print("  skip  access probe: N-1 stores no report or serves no worker turn")
+                return
+            assign = {
+                **source,
+                "worker_subject": subject,
+                "reader": "pages",
+                "ref": "gate-1",
+                "generation": 1,
+                "profile_digest": digest,
+                "selection": "selected",
+                "items": [{"id": "page-1"}],
+            }
+            self.call("N", "knowledge.source.worker_assign", assign, admin)
+            turn = self.call("N-1", claim, {**poll, "features": ["qualify_canary"]}, worker)
+            if "features" not in (turn.get("ignored_args") or []):
+                print("  skip  access probe: N-1 reads the claim's features")
+                return
+            asked = (turn.get("source") or {}).get("qualify") or {}
+            self.check(
+                turn.get("status") == "claimed" and "canary" not in asked,
+                f"N-1 serves a claim listing features and asks for no access probe ({asked})",
+            )
+            report = {
+                "spec_digest": digest,
+                "stage": "live",
+                "results": [{"word": "listing", "outcome": "proven"}],
+                "ran_at": datetime.now(UTC).isoformat(),
+            }
+            last = {**source, "claim": turn["claim"], "seq": 1, "done": True}
+            # As a worker sends it whose claim N answered with a probe it put.
+            last |= {"listing": "complete", "qualification": report, "canary_put": True}
+            ended = self.call("N-1", commit, last, worker)
+            self.check(
+                ended.get("status") == "ok"
+                and "canary_put" in (ended.get("ignored_args") or [])
+                and ended.get("qualification") == "stored",
+                "N-1 stores the report of a last commit carrying canary_put and names it in "
+                "ignored_args",
+            )
+            self.call("N", "knowledge.source.sync_now", source, admin)
+            again = self.call("N", claim, {**poll, "features": ["qualify_canary"]}, worker)
+            self.check(
+                again.get("status") == "claimed" and "qualify" not in (again.get("source") or {}),
+                "N reads the report N-1 stored and asks the next turn for no qualification",
+            )
+            self.call(
+                "N",
+                commit,
+                {**source, "claim": again["claim"], "seq": 1, "done": True, "listing": "complete"},
+                worker,
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build serves a claim listing features and its last commit")
+        finally:
+            with contextlib.suppress(AssertionError):
+                self.call(
+                    "N", "knowledge.source.remove", {**source, "confirm": "gate-probe"}, admin
                 )
 
     def put_dates_across(self) -> None:
