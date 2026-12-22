@@ -3,8 +3,9 @@
 
 A lean result leaves out empty and default values and a cut answer keeps its nulls, so
 the declared schema requires no field and keeps every null its model allows; the
-transport adds notes (`namespace_defaulted`, `ignored_args`), so it refuses no extra key.
-The standard profile declares none.
+transport adds notes (`namespace_defaulted`, `ignored_args`), so its top level refuses no
+extra key. Defaults that say nothing and `additionalProperties: true` go, as from an
+input schema. The standard profile declares none.
 """
 
 from __future__ import annotations
@@ -81,13 +82,25 @@ def test_full_profile_declares_an_output_schema_on_every_tool(toolset: str) -> N
 
 def test_the_output_schema_keeps_the_nulls_its_model_allows() -> None:
     """A deferred item's `found` is null, which a schema folding `bool | None` to `bool`
-    would refuse; a field named `required` is a field, not the keyword."""
+    would refuse; a field named `required` is a field, not the keyword. A null, empty or
+    false default and `additionalProperties: true` say nothing a client would not assume,
+    and go; a continuation takes no key but `tool`, `op` and `arguments`."""
     schema = structured_output_schema(KnowledgeGetOutput)
     deferred = FetchItemOut(found=None, source_uri="docs/later.md", deferred=True)
     jsonschema.validate({"found": True, "items": [deferred.model_dump(mode="json")]}, schema)
+    found = schema["$defs"]["FetchItemOut"]["properties"]["found"]
+    assert {"type": "null"} in found["anyOf"] and "default" not in found
     proposals = structured_output_schema(OPERATIONS_BY_NAME["memory.proposals"].output_model)
     assert _keyword(proposals, "required") == []
     assert any("required" in d.get("properties", {}) for d in proposals["$defs"].values())
+    for op in OPERATIONS_BY_NAME.values():
+        shaped = structured_output_schema(op.output_model)
+        defaults = _keyword(shaped, "default")
+        assert not [d for d in defaults if d is None or d is False or d in ("", "-")], op.name
+        assert True not in _keyword(shaped, "additionalProperties"), op.name
+    cut = {"next": {"tool": "loom_fetch", "arguments": {}, "extra": 1}}
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate({"found": True, "cut": cut}, schema)
 
 
 def _schema(tool: str) -> dict[str, Any]:

@@ -6,7 +6,9 @@ first 280 characters, which hold the purpose and the empty-result sentence. No t
 a value of the caller's, so the listing is the same for every caller, and the limits are
 the deployment's live bounds. `loom_op` on a listing with a `context` part routes counts
 of documents matching text to document sets, says where issues and releases are read and
-names the help call, all within its first 280 characters, and names no write op.
+names the help call, all within its first 280 characters, and names no write op. Every
+`loom_search` text on a profile whose lean pass drops a hit's default `next` says how
+such a hit is read.
 """
 
 from __future__ import annotations
@@ -14,7 +16,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import jsonschema
 import pytest
@@ -26,14 +29,17 @@ from server.operations.toolsets import _MCP_CONTEXT_OPS, curated_roster
 from server.settings import settings
 from server.transport import mcp_op
 from server.transport import mcp_tools as mt
+from server.transport.mcp_call import _AdmittedCall
 from server.transport.mcp_context import CONTEXT_FIXED_SETS, CONTEXT_HIDDEN
 from server.transport.mcp_descriptions import (
     CONTEXT_FIELD_DESCRIPTIONS,
     CONTEXT_TOOL_DESCRIPTIONS,
     EMPTY_RESULT_RULE,
     FETCH_ABSENCE_RULE,
+    FOUND_FALSE,
+    READ_BY_ADDRESS,
 )
-from server.transport.mcp_schemas import COMPACT_DESCRIPTION_MAX_CHARS
+from server.transport.mcp_schemas import COMPACT_DESCRIPTION_MAX_CHARS, SCHEMA_PROFILES
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.principals import principal
 
@@ -48,6 +54,14 @@ _BOUNDS = {"loom_search": "search_top_k_max", "loom_fetch": "knowledge_fetch_max
 # the filters, `links` the fetch's option.
 _WRONG_LINK_SPELLING = re.compile(r"\b(links?_to|linked_with|related_to|relation)\b")
 _LINK_NAMES = frozenset({"linked_to", "not_linked", "links", "relations"})
+# What `loom_fetch`'s rule grows by when it points at a coverage summary as the search's
+# does: its compact form keeps room for it.
+_FETCH_RULE_ROOM = len(f"{EMPTY_RESULT_RULE} {FOUND_FALSE}") - len(FETCH_ABSENCE_RULE)
+# Every listing with `loom_search`.
+_SEARCH_LISTINGS = (
+    *_CONTEXT_LISTINGS,
+    *("core", "coding", "atomic", "all", "readonly", "tasks", "tracker"),
+)
 
 
 def _listing(toolset: str, profile: str | None = None, *, code: bool = False) -> dict[str, dict]:
@@ -132,7 +146,8 @@ def test_the_compact_form_keeps_purpose_and_the_empty_result_sentence(
 ) -> None:
     """The compact and plugin profiles keep the WHAT and WHEN lines whole, within 280
     characters, with the tool's empty-result sentence. Measured on the served text: a
-    longer WHAT line would lose the sentence silently."""
+    longer WHAT line would lose the sentence silently. `loom_fetch`'s leave room for its
+    rule to point at a coverage summary."""
     full = _listing(toolset)
     compact = _listing(toolset, profile)
     for tool in _TYPED:
@@ -141,6 +156,27 @@ def test_the_compact_form_keeps_purpose_and_the_empty_result_sentence(
         assert kept == f"WHAT: {_line(text, 'WHAT')} WHEN: {_line(text, 'WHEN')}", (toolset, tool)
         assert len(kept) <= COMPACT_DESCRIPTION_MAX_CHARS, (toolset, tool)
         assert _RULES[tool] in kept[:COMPACT_DESCRIPTION_MAX_CHARS], (toolset, tool)
+    fetch = compact["loom_fetch"]["description"]
+    assert len(fetch) + _FETCH_RULE_ROOM <= COMPACT_DESCRIPTION_MAX_CHARS, toolset
+
+
+@pytest.mark.parametrize("profile", [*SCHEMA_PROFILES, "plugin"])
+@pytest.mark.parametrize("toolset", _SEARCH_LISTINGS)
+def test_a_listing_whose_hits_drop_the_default_next_says_how_to_read_them(
+    toolset: str, profile: str
+) -> None:
+    """The lean pass leaves out a document hit's `next` that reads its whole document on
+    exactly the connections whose `loom_search` text says how such a hit is read
+    (`_AdmittedCall.reads_by_address`): a hit without `next` must never reach a reader
+    with no way to open it."""
+    tools = _listing(toolset, profile)
+    told = mcp_op.name_ops_for_listing(
+        READ_BY_ADDRESS, set(tools), writes=mcp_op.routes_writes(toolset)
+    )
+    unmarked = told.replace(" (via loom_op)", "")
+    says = unmarked in tools["loom_search"]["description"].replace(" (via loom_op)", "")
+    call = cast(_AdmittedCall, SimpleNamespace(schema_profile=profile))
+    assert _AdmittedCall.reads_by_address(call) is says, (toolset, profile)
 
 
 @pytest.mark.parametrize("toolset", _CONTEXT_LISTINGS)

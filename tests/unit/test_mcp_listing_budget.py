@@ -806,8 +806,8 @@ CORE_CODE_CEILING = 8_769
 # that joins it to another roster, `loom_search` carries the union of both schemas, at most
 # 1,800, and the listing may reach its parent's ceiling less the parent's own `loom_search`
 # and `loom_op` (1,242 and 223 tokens on core, 877 and 216 on coding), plus the whole
-# context listing and 200 for the union. The texts measure `loom_search` at 1,215 tokens on
-# `context` and 1,527 on `core+context`, `loom_fetch` at 608 and `loom_op` at 230 and 228.
+# context listing and 200 for the union. The texts measure `loom_search` at 1,238 tokens on
+# `context` and 1,551 on `core+context`, `loom_fetch` at 603 and `loom_op` at 230 and 228.
 CONTEXT_CEILING_END = 3_500
 CONTEXT_SEARCH_END = 1_600
 CONTEXT_FETCH_END = 650
@@ -817,13 +817,13 @@ UNION_SEARCH_END = 1_800
 CORE_CONTEXT_END = CORE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
 CORE_CODE_CONTEXT_END = CORE_CODE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
 CODING_CONTEXT_END = CODING_CEILING_END - 877 - 216 + CONTEXT_CEILING_END + 200
-CONTEXT_CEILING = 2_070
-CORE_CONTEXT_CEILING = 6_200
-CORE_CODE_CONTEXT_CEILING = 9_670
-CODING_CONTEXT_CEILING = 11_660
+CONTEXT_CEILING = 2_090
+CORE_CONTEXT_CEILING = 6_220
+CORE_CODE_CONTEXT_CEILING = 9_690
+CODING_CONTEXT_CEILING = 11_680
 # The `coding+context` listing of a plugin that loads on demand, with no repository
 # header: the `coding` plugin listing, `loom_fetch` and the `context` texts in the compact
-# shapes, measured at 8,092 tokens.
+# shapes, measured at 8,087 tokens.
 CODING_CONTEXT_PLUGIN_CEILING = 8_190
 
 
@@ -1044,6 +1044,9 @@ def test_a_plugin_connection_lists_its_tools_in_the_compact_shapes():
     assert "namespace" in grep and "path_globs" in grep
 
 
+_LISTING_HASHES = Path(__file__).parent / "snapshots" / "mcp_listing_hashes.json"
+
+
 def _plugin_listing(toolset: str) -> list[dict]:
     """``toolset`` as a coding-agent plugin that loads on demand lists it, with no
     repository header."""
@@ -1075,9 +1078,6 @@ def test_the_default_plugin_listing_is_unchanged():
     assert '"op": "memory.related"' in tools["loom_op"]["description"]
     pinned = json.loads(_LISTING_HASHES.read_text(encoding="utf-8"))
     assert listing_hash(list(tools.values())) == pinned["coding plugin on-demand"]
-
-
-_LISTING_HASHES = Path(__file__).parent / "snapshots" / "mcp_listing_hashes.json"
 
 
 def test_listing_hashes_match_the_snapshot(monkeypatch: pytest.MonkeyPatch):

@@ -446,11 +446,8 @@ def test_initialize_keeps_established_session_id(_mcp_client) -> None:
 
 def test_loom_search_output_schema_declares_all_returned_sections() -> None:
     from server.memory.api.models_loom_search import SearchOutput
-    from tests.unit.loom_op_marks import synthetic_descriptors
 
-    descriptors = synthetic_descriptors("core")
-    loom_search = next(d for d in descriptors if d["name"] == "loom_search")
-    schema = loom_search["outputSchema"]
+    schema = mcp_tools.search_output_schema()
     sections = {"memory", "knowledge", "profile", "conversations"}
     # Strict clients must also accept the optional connected-source section, `applied`,
     # sent only when a request option was served other than as asked, `abstain_code`,

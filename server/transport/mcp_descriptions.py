@@ -212,6 +212,14 @@ EMPTY_RESULT_RULE = f"{ABSENCE_SENTENCE} Read coverage.summary before saying not
 FOUND_FALSE = "found: false means missing or not readable by you."
 FETCH_ABSENCE_RULE = f"{ABSENCE_SENTENCE} {FOUND_FALSE}"
 
+# How a document hit without `next` is read. The lean pass leaves out a hit's `next` that
+# reads its whole document wherever the connection's profile sends this sentence, so every
+# `loom_search` text such a profile lists carries it (`mcp_call._AdmittedCall.reads_by_address`).
+READ_BY_ADDRESS = (
+    "A document hit without `next` is read whole by knowledge.get of its `source_uri` and "
+    "`namespace`."
+)
+
 # On every text that serves decisions: a meeting or chat decision no person confirmed is a
 # lead, and the person confirms it from the decision itself (a queue page of the default
 # 30 days need not hold it).
@@ -3080,7 +3088,10 @@ def every_tag_to_document_search(text: str) -> str:
 # The typed tools' texts on a listing with a `context` part, by op, in one form: WHAT,
 # WHEN, WHEN NOT, RETURNS, LIMITS, EXAMPLE. WHAT and WHEN fit in the 280 characters the
 # compact and plugin profiles keep, so the purpose and the empty-result sentence survive
-# there. The LIMITS line is a template the listing fills from the live bounds
+# there; `knowledge.get`'s leave room for its rule to point at a coverage summary as the
+# search's does (`EMPTY_RESULT_RULE` beside `FOUND_FALSE`, 52 more characters). The
+# search's RETURNS line carries `READ_BY_ADDRESS`, which the lean pass of a hit's `next`
+# relies on. The LIMITS line is a template the listing fills from the live bounds
 # (`top_k_max`, `items_max`): an agent reads the number, never a setting's name. No text
 # names a namespace, source, org, date or count of the caller's, so the listing stays
 # the same bytes for every caller.
@@ -3093,14 +3104,13 @@ CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "documents matching text is insights.query; a catalogue hit's live operation runs "
         "with live.query.\n"
         "RETURNS: Each section's hits with ref, evidence, text_range and next; coverage "
-        f"names what was and was not searched. {UNCONFIRMED_LEADS}\n"
+        f"names what was and was not searched. {READ_BY_ADDRESS} {UNCONFIRMED_LEADS}\n"
         "LIMITS: top_k at most {top_k_max}; past the reply budget, follow cut.next.\n"
         'EXAMPLE: {{"query": "why did the export fail", "contains": "ERR_QUOTA"}}'
     ),
     "knowledge.get": (
-        "WHAT: Read documents by address: whole, a span, or several in one call. "
-        f"{FETCH_ABSENCE_RULE}\n"
-        "WHEN: A search hit or the user names a document, and the task needs its text.\n"
+        f"WHAT: Read documents by address: whole, a span or several. {FETCH_ABSENCE_RULE}\n"
+        "WHEN: A search hit or the user names a document whose text you need.\n"
         "WHEN NOT: To find documents, search.query; a long one's sections, knowledge.outline.\n"
         "RETURNS: Text with range and complete; items in the order named, those past the "
         "budget deferred.\n"

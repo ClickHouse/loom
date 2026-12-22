@@ -257,9 +257,8 @@ def loom_op_description(listed: Set[str], *, writes: bool, read_surface: bool = 
     a catalogue read as its example, with no memory example and no namespace sentence; the
     empty-result rule follows the example. It names no write op on either listing."""
     kind = "op" if writes else "read op"  # a read-only connection routes reads only
-    # compact keeps about the first 280 chars, so the help call, the example call and
-    # what this connection routes come first.
     if read_surface:
+        # compact keeps the first paragraph, which holds the routing and the help call
         return (
             f"Run a Loom {kind} by its dotted name. Count documents matching text with "
             "insights.query doc_sets. Issues and releases are read with loom_search and "
@@ -273,6 +272,8 @@ def loom_op_description(listed: Set[str], *, writes: bool, read_surface: bool = 
         if op.mcp_tool_name not in listed and _routed(op, writes):
             shown.append(f"{what} ({name})")
     such_as = f" Also: {'; '.join(shown)}." if shown else ""
+    # compact keeps about the first 280 chars, so the help call, the example call and
+    # what this connection routes come first.
     return (
         f"Run a Loom {kind} by its dotted name: "
         '{"op": "help", "query": "<words>"} finds ops and arguments; then '

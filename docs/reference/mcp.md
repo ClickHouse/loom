@@ -37,8 +37,9 @@ bounds its replies:
 - `?schema_profile=` picks the listing's shape: `standard` (the curated
   description and the input schema; the default, `LOOM_MCP_SCHEMA_PROFILE`),
   `full` (adds `outputSchema`, which an answer's `structuredContent` validates
-  against: it requires no field, keeps every null its model allows and refuses no
-  extra key, since a lean answer leaves out empty values and the transport adds notes)
+  against: it requires no field, since a lean answer leaves out empty values, keeps
+  every null its model allows and refuses no extra key at its top level, where the
+  transport adds notes; a continuation takes only `tool`, `op` and `arguments`)
   or `compact` (the first paragraph and the argument tree). A URL may also name `plugin`, the profile of a coding-agent
   plugin whose hooks carry the routing: the compact shapes, the same listing
   with the repository header or without it, and, on a toolset with a `coding`
@@ -920,14 +921,16 @@ What selects the array:
 On a listing with a `context` part, its unions included, `loom_search` and `loom_fetch`
 each carry one text in six lines: `WHAT` (the purpose and the empty-result sentence),
 `WHEN`, `WHEN NOT` (the other tool, or the op `loom_op` routes), `RETURNS`, `LIMITS` and
-`EXAMPLE` (`CONTEXT_TOOL_DESCRIPTIONS` in `server/transport/mcp_descriptions.py`). The
-`WHAT` and `WHEN` lines fit in the 280 characters the `compact` and `plugin` profiles keep,
-so the sentence that an empty result is not evidence of absence is there on every profile.
-`loom_search` sends the reader to `coverage.summary`; `loom_fetch` says that
-`found: false` means missing or not readable by the caller, since a document read's
-`coverage` is its extraction report. The `LIMITS` line names the live values of
-`search_top_k_max` and `knowledge_fetch_max_items` as numbers, never the settings'
-names. The other tools of a union keep their own roster's texts.
+`EXAMPLE` (`CONTEXT_TOOL_DESCRIPTIONS` in `server/transport/mcp_descriptions.py`).
+`loom_search`'s `RETURNS` line says that a document hit without `next` is read whole by
+`loom_fetch` of its `source_uri` and `namespace`, as every `loom_search` text does past its
+first paragraph ([results](#results)). The `WHAT` and `WHEN` lines fit in the 280
+characters the `compact` and `plugin` profiles keep, so the sentence that an empty result
+is not evidence of absence is there on every profile. `loom_search` sends the reader to
+`coverage.summary`; `loom_fetch` says that `found: false` means missing or not readable by
+the caller, since a document read's `coverage` is its extraction report. The `LIMITS` line
+names the live values of `search_top_k_max` and `knowledge_fetch_max_items` as numbers,
+never the settings' names. The other tools of a union keep their own roster's texts.
 
 `loom_op` there names the help call, routes a count of documents matching text to
 `insights.query` with `doc_sets`, says issues and releases are read with `loom_search`

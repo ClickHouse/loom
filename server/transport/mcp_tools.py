@@ -101,6 +101,7 @@ from server.transport.mcp_descriptions import (
     CONTEXT_TOOL_DESCRIPTIONS,
     EMPTY_RESULT_RULE,
     OP_POINTERS,
+    READ_BY_ADDRESS,
     UNCONFIRMED_LEADS,
     coding_search_description,
     every_tag_to_document_search,
@@ -162,10 +163,11 @@ SYNTHETIC_TOOL_NAMES = frozenset(
 
 
 def _synthetic_tool_descriptors(
-    toolset: str, listed: Set[str], *, writes: bool
+    toolset: str, listed: Set[str], *, writes: bool, full: bool = False
 ) -> list[dict[str, Any]]:
     """The hand-written tools a listing carries. ``listed`` is that listing's tool
-    names and ``writes`` its `routes_writes`."""
+    names, ``writes`` its `routes_writes` and ``full`` whether its profile sends output
+    schemas: only then is `loom_search`'s, the largest, built."""
     from server.transport.mcp_schemas import collapse_nullable
 
     parts = toolset_parts(toolset)
@@ -175,6 +177,8 @@ def _synthetic_tool_descriptors(
         # The schema-shape rule (inert defaults go) applies to the hand-written
         # synthetic schemas as it does to the registry's.
         d["inputSchema"] = collapse_nullable(d["inputSchema"])
+        if d["name"] == _LOOM_SEARCH_TOOL_NAME and full:
+            d["outputSchema"] = search_output_schema()
         if d["name"] == LOOM_OP_TOOL_NAME:  # its text names what this listing leaves out
             d["description"] = loom_op_description(listed, writes=writes, read_surface=context)
             d["annotations"] = {
@@ -300,10 +304,15 @@ _UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
 _UNIT_BUDGET_TOKENS = MemorySearchInput.model_fields["body_budget_tokens"].default
 
 
-def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
-    search_schema = structured_output_schema(SearchOutput)
+def search_output_schema() -> dict[str, Any]:
+    """`loom_search`'s `outputSchema`, which only the full profile sends."""
+    schema = structured_output_schema(SearchOutput)
     # MCP omits the optional live section until a connected or live source answers.
-    search_schema["properties"]["live"] = {"type": "object"}
+    schema["properties"]["live"] = {"type": "object"}
+    return schema
+
+
+def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
     return [
         dict(LOOM_OP_DESCRIPTOR),
         {
@@ -328,9 +337,8 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "Namespaces and trackers are selected server-side; "
                 "no namespace argument. Under a code scope, defect reports also "
                 "get a duplicate verdict. Do NOT call for general "
-                "knowledge, arithmetic, or code/syntax help. A document hit without "
-                "`next` is read whole by knowledge.get of its `source_uri` and "
-                "`namespace`. Documents by line "
+                "knowledge, arithmetic, or code/syntax help. "
+                f"{READ_BY_ADDRESS} Documents by line "
                 "(string or regex): knowledge.grep; by date, folder, format or block "
                 "type: knowledge.search. " + UNCONFIRMED_LEADS
             ),
@@ -442,7 +450,6 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 },
                 "required": ["query"],
             },
-            "outputSchema": search_schema,
             "annotations": {
                 "readOnlyHint": True,
                 "destructiveHint": False,
@@ -1013,7 +1020,9 @@ async def _tools_descriptor(
             descriptor["outputSchema"] = structured_output_schema(op.output_model)
         descriptors.append(descriptor)
     if not is_assistant(toolset) and not code_only:
-        descriptors.extend(_synthetic_tool_descriptors(toolset, listed, writes=writes))
+        descriptors.extend(
+            _synthetic_tool_descriptors(toolset, listed, writes=writes, full=profile == "full")
+        )
     if context_alone(toolset):
         descriptors = in_context_order(descriptors)
     _with_loading_hints(
