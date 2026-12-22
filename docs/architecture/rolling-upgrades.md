@@ -153,7 +153,14 @@ in ClickHouse as before.
    name it does not know on every pass (oldest first, each answered
    `unsupported_projection` and left active), so they take places in its batch
    (`LOOM_PROJECTION_REPAIR_MAX_FAILURES_PER_PASS`); past that many, N-1 replays
-   nothing else until an N replica leads.
+   nothing else until an N replica leads. A knowledge sync turn's `dependency_hold`
+   status and an ingest job's `dependency_hold` code are plain strings too: while N-1
+   serves, it counts a held source as failing, reads its health as `unknown` and classes
+   a held job `bad_content`
+   ([failure and recovery](failure-and-recovery.md#document-ingest-and-source-sync-while-a-dependency-is-down)).
+   An N-1 turn rewrites a sync state's status and waits and keeps its `dependency_hold`
+   key, so N reads that hold only beside the `dependency_hold` status, and counts the
+   failed items by class from the waits when it reads them, storing no counts.
 4. **Wire formats** (cursors, session and run ids, worker resume cursors, JSON stored in
    rows): N reads the old and the new format, and only N+1 writes the new one. Exception:
    a cursor for a request N-1 answers for `namespace` alone (a `knowledge.list` naming
@@ -1024,23 +1031,23 @@ in ClickHouse as before.
     a metadata edit it fetches and writes the file again, as it does today.
     `tests/unit/test_knowledge_source_sync_mirror.py` and
     `tests/unit/test_knowledge_source_revisions_sql.py` check N's side.
-55. **The mirrored sources' share of a pass**: N runs the mirrored sources first, until
-    a third of the time the pass starts work in has passed (a quarter of
+55. **The mirrored sources' share of a pass**: N runs the mirrored sources first,
+    until a third of the time the pass starts work in has passed (a quarter of
     `knowledge_source_sync_max_pass_seconds`) and under their own document bound
     (`LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`), the one synced longest ago
-    first, a sync request included; the namespace sources then have the rest of the pass
-    under their own bound. A mirrored source's turn keeps its own state under its mirror
-    and source id, leaving only its request, status and time in the namespace row. Its
-    model calls are attributed to the mirror. It reads the lists on from a cursor in
-    that state, in at most half of what is left of the mirrors' share when its turn
-    reaches them, so its new and
-    changed files still get time, and a turn whose list reads stop there is still
-    complete, so it retires gone files and keeps the full interval; a cycle's listing
-    row carries the start of the turn that began it. N-1 runs a mirrored source under
-    the whole pass's bounds and keeps its whole state in the namespace row; N reads
-    neither N-1's fields there nor N-1 the mirror row, so a mixed fleet reads some lists
-    again and retries some waits, and the next N turn drops N-1's fields from the
-    namespace row. No request can add a mirrored source yet.
+    first, a sync request included; the namespace sources then have the rest of the
+    pass under their own bound. A mirrored source's turn keeps its own state under its
+    mirror and source id, leaving only its request, status, times and upstream hold in
+    the namespace row. Its model calls are attributed to the mirror. It reads the
+    lists on from a cursor in that state, in at most half of what is left of the
+    mirrors' share when its turn reaches them, so its new and changed files still get
+    time, and a turn whose list reads stop there is still complete, so it retires gone
+    files and keeps the full interval; a cycle's listing row carries the start of the
+    turn that began it. N-1 runs a mirrored source under the whole pass's bounds and
+    keeps its whole state in the namespace row; N reads neither N-1's fields there nor
+    N-1 the mirror row, so a mixed fleet reads some lists again and retries some
+    waits, and the next N turn drops N-1's fields from the namespace row. No request
+    can add a mirrored source yet.
     `tests/unit/test_knowledge_source_mirror_pass.py` checks N's side.
 
 56. **Mirror erasure receipts** (migrations `101_erasure_mirror_mark.sql` and
@@ -14391,7 +14398,36 @@ in ClickHouse as before.
      `tests/unit/test_code_audit_names.py` and `tests/unit/test_set_access_inheritance.py`
      check N's side; the mixed-version gate does not check this rule.
 
-642. **A clone, a fetch or an `ls-remote` of a repository entry starts for a network
+642. **The route format and failure class of an ingest job**
+     (`342_ingestion_failure_class_route_format.sql`; additive columns). N queues each
+     ingest job with `route_format`, the format its run routes it by
+     (`job_routes.route_format`; '' for a job no extractor service takes), as a
+     ClickHouse column and a key of the Postgres row, and its ingest queue read leaves
+     out the jobs routed to a held extractor service by that format and the job's media
+     type. N-1 queues jobs without it, and its saves of a job write it '' under
+     ClickHouse and leave the key out under Postgres. N's ingest queue read cannot leave
+     such a row out, so an N pass that passes one over for its held route writes the field
+     on it (`ingest_jobs.fill_route_format`): under ClickHouse a version row under the
+     job's lease, its `updated_at` kept; under Postgres the row's key, once no run holds
+     it. Nothing else of the job changes, and the next read leaves it out, so its
+     namespace offers its next job. N also fills the field when it runs or retries such a
+     job; an N-1 save drops it again, and N writes it once more. The transcribe lane reads
+     the `format` column, which both builds write, so its jobs are left out under both.
+     N-1's saves write `failure_class` the same way, '' under ClickHouse and no key under
+     Postgres, so a held job N-1 saves reads back as `item`. N's routing reads a source's
+     media type with only spaces and tabs trimmed and only ASCII letters lowercased, as
+     both queue statements do (`routing_media_type`), so a media type padded with other
+     whitespace or holding a non-ASCII capital letter, which N-1 matched to a route keyed
+     by that media type, goes to its format's route or the default on N. A route's key
+     and a source's format read a media type as on N-1, so a configuration N-1 loaded
+     loads on N and a source keeps its format. Nothing else changes: N-1 reads neither the
+     columns nor the keys, and a rollback leaves values nothing reads.
+     `tests/unit/test_job_routes.py`, `tests/unit/test_knowledge_extractors.py`,
+     `tests/unit/test_dependency_outage.py` and
+     `tests/integration/test_knowledge_job_leases_pg.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+643. **A clone, a fetch or an `ls-remote` of a repository entry starts for a network
      remote only when `code.repo.add` takes it** (no migration; no stored form differs):
      N starts a clone, a fetch or an `ls-remote` for a network remote only when the
      remote is one `code.repo.add` takes, or an `https://` URL it refuses for its

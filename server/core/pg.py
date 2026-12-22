@@ -111,6 +111,7 @@ class PostgresUnavailableError(LoomServerError):
 
     code = "POSTGRES_UNAVAILABLE"
     status_code = 503
+    failure_dependency = "store"  # a background pass holds on it, charging no item
 
     def __init__(self, message: str = "", *, outcome_unknown: bool = False) -> None:
         super().__init__(message, outcome_unknown=outcome_unknown, retry_after_s=1)
@@ -1752,6 +1753,14 @@ async def fetchrow(sql: str, *args: Any) -> Any:
 async def fetchval(sql: str, *args: Any) -> Any:
     row = await fetchrow(sql, *args)
     return row[0] if row else None
+
+
+async def answers() -> bool:
+    """Postgres answers a trivial query now."""
+    try:
+        return bool(await fetchval("SELECT 1") == 1)
+    except Exception:  # noqa: BLE001 — a probe that fails is its answer
+        return False
 
 
 # The skip scan: one probe of an index led by `org` per distinct org, each the next org past

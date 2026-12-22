@@ -745,6 +745,25 @@ A pending job is cancelled at once; a running one stops before it publishes; a f
 | `state` | `str` | The job's state after the call: `cancelled` for a job that had not started, its running state when the worker will stop it, `pending` for a published transcript still writing its turns, or the state it ended in. |
 | `cancelled` | `bool` | True when this call stopped the job, or asked the worker to. |
 
+## `knowledge.ingest_retry`
+
+Run a failed knowledge.ingest job again from its stored upload, so no content is sent again.
+
+`POST /v1/knowledge.ingest_retry` · MCP `loom_knowledge_ingest_retry` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `ingestion_id` | `str` | required | The `ingestion_id` knowledge.ingest returned. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `found` | `bool` | False when no job of this id is in the namespace. |
+| `state` | `str` | The job's state after the call: `pending` when this call queued it again, else the state it is in (a pending or processing job runs already; ready, partial and cancelled jobs are not run again). |
+| `retried` | `bool` | True when this call queued the job again. |
+| `next_attempt_at` | `datetime \| None` | When a pending job runs next; for a job held on a dependency, the hold's end. |
+
 ## `knowledge.ingest_status`
 
 A knowledge.ingest job's state, stage, coverage, failure and published revision.
@@ -2095,6 +2114,7 @@ Record a request to sync one document source in its sync state.
 | `name` | `str` | required | The source name. |
 | `full` | `bool` | `False` | Ask for a sync pass that lists every document, not only those changed since the last sync pass. |
 | `accept_absent` | `bool` | `False` | Ask for a full sync pass that may retire every copy the source's listing no longer names, whatever share of the source they are: the one sync pass that starts with this request. |
+| `retry` | `list[Literal['item', 'dependency']] \| None` | `None` | Give the source's items given up with these failure classes (`dependency`, `item`) one more try in the next full listing. |
 | `qualify` | `bool` | `False` | Ask the worker's next turn of a source assigned to a worker subject to qualify its spec, its access probe included; namespace admins only, and sent without `full` or `accept_absent`. |
 | `profile_digest` | `str` | `''` | With `qualify`: the SHA-256 of a revision of the source's spec, mounted beside the assigned one on a worker that holds both, to qualify before `knowledge.source.worker_assign` approves it; '' or the assigned digest qualifies the assigned… |
 
@@ -2104,6 +2124,7 @@ Record a request to sync one document source in its sync state.
 | `enabled` | `bool` | Whether this deployment runs the sync worker; false: the request waits until it does. |
 | `starts_after` | `str` | The earliest time the request worker starts this source's sync pass, ISO UTC; empty when the request waits for the sync worker's next round (a source that is not shared with the whole namespace, or one whose last sync pass did not end ok). |
 | `copies` | `str` | What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. |
+| `requeued` | `dict[str, int] \| None` | With `retry`: the items of each class asked for that get one more try, counted when the request was recorded. |
 
 ## `knowledge.source.update`
 

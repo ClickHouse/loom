@@ -279,6 +279,156 @@ answer fails open too, since its call has already applied
 leg until embedded, so a caller told "stored" would not find its own write. Failing lets it
 retry with its idempotency key.
 
+### Document ingest and source sync while a dependency is down
+
+A failure in an ingest job or a sync item is one of two classes: `item`, the item's own
+fault, and `dependency`, when the embedder, an extractor, a store or the source's upstream
+did not answer. The class comes from the failure itself (`server/knowledge/domain/failures.py`):
+a provider, store or extractor outage, or an upstream answer of `5xx` or none, is a
+dependency's; an upstream answer the fetch cannot use (a body that is not JSON) is the
+item's own. A timeout or a failed connection is the upstream's only where an item's
+fetch met it; met by its write, it is the item's own. A dependency failure is confirmed
+before it is charged (`server/knowledge/app/dependency_checks.py`): the process asks
+the dependency once (the embedder with a probe, the extractor service the failure came
+from for its capabilities, the stores under a short deadline: ClickHouse, and Postgres
+when it is the authority, with `SELECT 1`, and the document bucket with a one-key
+listing; the upstream with the source's own probe and credential). A dependency that
+answers makes the failure the item's after all, as for a write that runs past its
+deadline on one large document, and it is charged as before; one that does not starts a
+hold, and no item is charged for it. An embedder probe refused for one org (its model
+calls switched off or held, its key refused) is that org's state, not an outage: the item
+is charged as before and nothing is held. An extractor service that refuses the server's
+credential answered too: that is the deployment's configuration, charged to the item as a
+format no extractor takes is.
+
+- **The hold.** It lasts 30 seconds, doubles each time the dependency is found down after
+  the last hold ended, and stops at 5 minutes; a failure confirmed while a hold runs
+  keeps that hold, and a hold that ended more than 5 minutes before starts the backoff
+  over. The embedder, store and extractor holds belong to the process
+  (`server/knowledge/app/dependency_holds.py`), like the embedding worker's provider
+  hold: each process learns of an outage itself, so nothing replica-wide is kept. The
+  embedder and the stores are held whole; an extractor is held by its service's URL
+  (`dependency_holds.hold_service`), a document extractor and a transcriber alike,
+  since one service's outage says nothing of another's. A hold ends when its dependency
+  answers again: at a check, when an embedding call returns, when the extractor service
+  returns an extraction or a transcript to any caller, or, for the stores, when an
+  ingest job or a sync item commits its write. A write whose vectors were all reused
+  asked the embedder nothing, so it ends no embedder hold. An upstream hold belongs to
+  the source and is stored in its sync state (`sync.dependency_hold`).
+- **What a hold stops.** An embedder or store hold stops every ingest and sync pass of
+  the process: the passes read the hold before they take work. An extractor service's
+  hold stops only the work routed to it: the ingest and transcribe workers read a queued
+  job's route (`ingest_run.route_of`) before they lease it, a run reads it again before
+  it reads its original (`ingest_run._route_held`), and a sync file before its fetch
+  (`source_sync._service_held`), so one whose service is held waits for it with no call,
+  and every other job and file goes on, so one optional route that stays down never
+  stalls the rest. An outage costs one dependency check per failed run: each ingest run
+  that fails on a dependency asks one (`ingest_run._after_failure`), so jobs that fail
+  together each ask, and a sync turn asks after three such failures in a row and at its
+  end. A hold ends at most 5 minutes after its dependency answers again, so the work it
+  stops is delayed by the outage. It charges nothing, except a call that reached the
+  extractor service it failed on, which may be what knocked the service out (an upload
+  that makes it exit): such a call keeps its job's attempt or counts one of its sync
+  item's passes, so a job or an item that knocks its own service out ends failed instead
+  of holding its route for good. Nothing else bounds a hold: work routed to a service
+  that stays down waits for as long as it is down.
+- **An ingest job** that a hold stops goes back to `pending` with `error_code`
+  `dependency_hold`, its next try at the hold's end, and its attempt refunded unless its
+  call reached the service: a document job's extraction whose body went out
+  (`ExtractorUnavailable.sent`), or a transcription whose call reached its transcriber,
+  which may also be paid for whatever became of it. `knowledge_ingest_max_attempts`
+  bounds such calls, and holds after them can end a job `retries_exhausted`, class
+  `dependency`. A job whose service could not be reached sent nothing and is refunded.
+  Each transcription run books its call under its own name, so a run after
+  `knowledge.ingest_retry` is never taken for a repeat of an earlier one. The ingest
+  worker takes no job while an embedder or store hold lasts. Both workers go on taking
+  jobs while an extractor service is held, and a job routed to it waits for that hold
+  with no call and no attempt counted. Each job is queued with the format its run routes
+  it by (`route_format`, `job_routes.route_format`; '' for a job no service takes), and
+  the queue read leaves out the jobs routed to a held service
+  (`ingest_jobs.held_routes`): by that format, or by the job's media type where a route
+  keyed by a media type takes a format with no route of its own, as
+  `extractors.endpoint_for` routes it; the media type is read as routing reads it
+  (`routing_media_type`: parameters dropped, spaces and tabs trimmed, ASCII letters
+  lowercased). A pass reads the queue in one statement under either store, the held
+  routes bound as four short lists of formats and format and media type pairs
+  (`ingestions.held_sql`, `pg_jobs._up`), none while no route is held. Such a job is
+  left out after its source's pick, so its source's later jobs still wait behind it, and
+  its namespace offers its next due job on a route that is up, in the same pass however
+  many of its jobs, or of other namespaces', wait for the held one. A job the read could
+  not leave out is passed over with no run (`ingest_jobs.offered`). One read before the
+  hold began stays as it was. One an earlier build queued with no route format
+  ([rolling upgrades](rolling-upgrades.md) rule 642) is written the one it lacks, under
+  its lease and with nothing else changed (`ingest_jobs.fill_route_format`), so the next
+  read leaves it out and its namespace offers its next job, however many namespaces such
+  jobs lead. The pass's outcome counts the jobs passed over
+  (`passed_over`) and names the held routes' hosts (`held_route`). Once a hold ends, the
+  queue offers the route's jobs again and each process starts one of them, which asks
+  the service. Any answer of the service ends that release and the rest follow: its
+  capabilities, which a transcription reads before its call, an extraction, or a
+  refusal, a busy answer or a refused credential (`extractors._refuse_unless_ok`); a 5xx
+  or a timeout on the way is none. A run that finds the service still down, at its call
+  or at that capabilities read, holds it again for twice as long once the outage check
+  confirms it (`ingest_run._route_unread_until`), and that check gives the service 5 s
+  (`dependency_checks._SERVICE_CHECK_S`). The ingest worker runs one job a pass; the
+  transcribe lane, which runs several at once, leaves the route's jobs out of its queue
+  reads while that one runs (`ingest_jobs.due`'s `probing`), so another route's due job
+  still takes a free slot. So while a service stays down, each process asks it once per
+  hold period: one job's run, then the outage check. A run that read its job before the
+  hold began puts it back (`dependency_hold` for a document job, `extractor_unavailable`
+  for a transcription).
+- **A sync turn** sets a dependency failure aside uncharged. A later item that writes
+  shows that the store and the upstream answered, so the failures set aside for those
+  are charged; the embedder's and the extractor's wait, since that item may have reused
+  its vectors or needed no extraction. After three dependency failures in a row the turn
+  asks their dependencies at once: down, the turn stops, unless only extractor services
+  are down, whose files wait while the turn goes on with the rest; up, the failures are
+  charged and the turn goes on, so a few items that fail on their own never stop it. At
+  the turn's end each dependency still unanswered is asked once, the embedder and the
+  stores first: down, the turn ends `dependency_hold` and its items keep their tries;
+  up, the items are charged. The embedder or the stores down stops the pass, so the
+  dependencies after them are not asked, and their items keep their tries as well. A
+  turn an embedder, store or upstream hold stops, its own or one another turn or job of
+  the process confirmed, fetches no more items in any of its legs. A turn that left
+  files for an extractor service's hold ends `dependency_hold` too, with the files it
+  wrote, unless a file failed on its own: it then ends `failed` with that file's error.
+  A turn that cannot read the capabilities of the service a format is routed to
+  (`source_sync._fetchable`) asks that service's outage check: down, the service is held
+  as after a failed extraction, again by each pass that finds it still down, and the
+  format's files wait, and a file the pass reaches after the hold ends reads the
+  capabilities again; up, the turn ends `failed`, and the pass asks no more of that
+  format. Only item failures, dependency failures while the dependency served other
+  items, and calls that reached a held extractor service count toward the three passes
+  after which an item is given up.
+- **The sync pass** a shared hold stops starts no other source and marks itself behind,
+  so the next pass runs after `knowledge_source_sync_held_interval_seconds` (60 s), not
+  the sync interval or its idle interval. A pass that left files for an extractor
+  service's hold keeps the sync interval: the pass runs over every org's sources, and a
+  hold lasts at most 5 minutes, under the interval's default of 15, so the next pass
+  fetches them. A source with an upstream hold is skipped until the hold ends or a sync
+  request other than the one the held turn read is recorded, so a request the held turn
+  already tried does not end it (a call that finds a full request waiting that already
+  covers it records none; `sync_now` with `full`, and a configuration change that asks
+  for a sync, always record one).
+- **Recovery.** A clean turn after a dependency recovered (the one the source's last
+  turn was held on, or one whose hold of the process ended since that turn: a shared
+  one, or the extractor services' once a held one answered and no service's hold is left
+  running, the last ended by its service's answer or run out), on a source holding items
+  given up because that dependency failed, records the request
+  `knowledge.source.sync_now` with `retry: ["dependency"]` records, so the next turns
+  list the source in full and give the items given up for a dependency one more try. A
+  turn that ends held or failing records no request and keeps the recovery in the
+  source's sync state, so the next clean turn records it. A namespace admin re-queues
+  either class the same way, and a failed ingest job with `knowledge.ingest_retry`
+  ([document ingest](../features/knowledge.md#retrying-a-failed-job)).
+- **During a rolling upgrade.** The turn status `dependency_hold` and the job
+  `error_code` `dependency_hold` are plain strings, which the previous build reads
+  without failing a request, as [rolling upgrades](rolling-upgrades.md) rule 3 allows.
+  Until every replica runs this build, the previous one misreads them: it counts a held
+  source among the failing sources, reads its health as `unknown`, classes a held job
+  `bad_content` in `knowledge.inspect`, and its dashboard shows the raw status. Nothing
+  is charged or lost; the reads are right once the previous build is gone.
+
 ## Blue/green rollback
 
 `./redeploy.sh` starts the idle colour and switches only after its `/v1/health` reports

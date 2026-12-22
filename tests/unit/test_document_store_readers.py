@@ -399,6 +399,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.held_items._head": "writer",
     "knowledge.app.hold_release._retire": "retirement and sync",
     "knowledge.app.ingest._recheck": "writer",
+    # a retry compares the stored head's times with the job's, so an older file never
+    # overwrites the document or brings a deleted one back; no text reaches the caller
+    "knowledge.app.ingest._require_rerunnable": "writer",
     "knowledge.app.ingest.handle_knowledge_ingest": "writer",
     "knowledge.app.ingest_run._finish_published": "writer",
     # the head a published transcript's turn map is written at, its own revision

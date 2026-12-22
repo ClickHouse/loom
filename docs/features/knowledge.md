@@ -252,6 +252,7 @@ the operations reference.
 | `knowledge.ingest`               | writer | Extract an uploaded file and publish it as a document revision (a job).                                                                                                                                                                                                                             |
 | `knowledge.ingest_status`        | viewer | A job's state, stage, coverage, warnings, failure and published revision.                                                                                                                                                                                                                           |
 | `knowledge.ingest_cancel`        | writer | Stop a job before it publishes.                                                                                                                                                                                                                                                                     |
+| `knowledge.ingest_retry`         | admin  | Run a failed job again from its stored upload ([below](#retrying-a-failed-job)).                                                                                                                                                                                                                    |
 | `knowledge.formats`              | viewer | The formats an ingest reads, the names that select each, and the upload's limits.                                                                                                                                                                                                                   |
 | `knowledge.gaps.list`            | admin  | Questions several users asked that nothing answered ([below](#knowledge-gaps)).                                                                                                                                                                                                                     |
 | `knowledge.reports.submit`       | writer | Report a memory claim or document as wrong or outdated, or knowledge as missing ([below](#knowledge-reports)).                                                                                                                                                                                      |
@@ -305,6 +306,11 @@ operation.
   `loom docs cat`; `loom call knowledge.get`; over MCP, the `loom_fetch` tool. Each Slack
   turn says whether a person or a bot wrote it in `author_kind`; a meeting's turns, and
   the turns of a map written before author kinds were kept, answer an empty string.
+- `knowledge.ingest_retry` ([reference](../reference/operations/knowledge.md#knowledgeingest_retry)):
+  in the dashboard, a failed upload's **Retry** in Add document, for a namespace admin;
+  `loom call knowledge.ingest_retry --namespace <ns> ingestion_id=<id>`; over MCP, through
+  `loom_op`. A failed row of a batch upload, and a failed upload of anyone else, shows
+  the job's `ingestion_id` with **Copy** ([retrying a failed job](#retrying-a-failed-job)).
 - `knowledge.catalog` ([reference](../reference/operations/knowledge.md#knowledgecatalog)):
   `loom sources catalog`, with `--lint` for a card's findings; over MCP, through `loom_op`.
   Not in the dashboard yet.
@@ -3103,6 +3109,30 @@ source: design-docs
 sync enabled on the server: yes
 starts: after 2026-01-01T00:02:00+00:00
 ```
+
+**Retrying failed items.** A source gives an item up after three passes in which it
+failed. Each failure has a class: `dependency` when the embedder, an extractor, the store
+or the upstream did not answer, `item` for the item's own fault
+([a dependency that is down](../architecture/failure-and-recovery.md#document-ingest-and-source-sync-while-a-dependency-is-down)).
+`sync.failed_counts` counts the items given up in each class and, as `queued`, the ones
+waiting for another try. `sync_now` with `retry: ["dependency"]`, `["item"]` or both
+records a request whose next turns list the source in full and give exactly the items of
+those classes one more try, keeping every other failure; the answer's `requeued` counts
+them per class. A class asked for while a retry request for another waits joins it, and
+a plain full request already waiting tries them too; `full` or `loom knowledge sync
+--full` over a waiting retry request resets every wait. On a large source the full
+listing can take several turns, and an item counts as `queued`, never as 0, until a turn
+fetches it. `retry` is a namespace administrator's, refused (`VALIDATION_FAILED`, `field`
+`retry`) with `full` or `accept_absent` and for a source a worker syncs, whose failed
+items the server does not keep. When a dependency recovers, the next clean turn of a
+source holding items given up because that dependency failed records the same request
+with `["dependency"]` itself. From the command line,
+`loom call knowledge.source.sync_now --namespace <ns> name=<source> retry:='["dependency"]'`
+sends it; on the dashboard, Health → Sources shows **Retry failed** on a source with
+failed items to a namespace admin, one entry per class. A mirrored source keeps its
+failed items under its mirror, and its `sync` shows no counts (`failed_counts` is null),
+so its row has no **Retry failed**: `sync_now` with `retry` re-queues its items, and the
+answer's `requeued` is null, as its counts would describe what the mirror holds.
 
 For a worker source the command adds what becomes of its stored copies ("Stored copies
 are kept."), from the answer's `copies`; with `--accept-absent` it prints "An assigned
@@ -7552,6 +7582,50 @@ document and longer for [audio or video](#audio-and-video-uploads):
 status = await agent.knowledge.ingest_file("specs/q3.pdf", tags=["rfc"], allow_partial=True)
 print(status["state"], status["revision"], status["coverage"])
 ```
+
+### Retrying a failed job
+
+A failed job records whose fault the failure was in its `failure_class`: `item` for the
+file's own (a refusal, a broken artifact, a text no extractor reads), `dependency` when
+the embedder, an extractor or a store did not answer. A dependency failure is checked
+before it is charged: the worker asks the dependency once (the embedder with a probe,
+the extractor service that failed for its capabilities, ClickHouse, Postgres and the
+document bucket for a trivial answer, each but the embedder within 5 seconds), and while
+it does not answer, the job goes back to `pending` with its attempt refunded,
+`error_code` `dependency_hold`, and its next try at the hold's end. The hold starts at
+30 seconds and doubles to at most 5 minutes while the dependency stays down. An embedder
+or store hold stops the ingest worker until it ends, and the transcribe worker goes on.
+An extractor service that does not answer, a document extractor or a transcriber, holds
+only the jobs and sync files routed to it: every other job and sync goes on. The job
+whose call found it down waits with `dependency_hold`. The other jobs routed to it stay
+`pending` as they were queued, with no call and nothing written: the queue leaves them
+out by the format and media type each job was queued with, so however many jobs wait for
+the service, in one namespace or many, a due job routed elsewhere runs at the next pass.
+Once the hold ends, one job asks the service again, and the others wait for any answer
+from it, a refusal or a busy answer included; a service still down, at that job's call
+or at the capabilities read a transcription makes first, is held again for twice as
+long. A job held after its call reached the service keeps its attempt, since that call
+may be what knocked the service out, and a transcription's may be paid for whatever
+became of it, so `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` bounds such jobs; one whose
+service could not be reached sent nothing and gets its attempt back. A dependency that
+answers the check charges the attempt as any failure does, so a job that only fails on a
+working dependency still reaches `retries_exhausted`. An extractor that refuses the
+server's credential is the deployment's configuration, not an outage: the job is
+charged, as for a format no extractor takes.
+
+`knowledge.ingest_retry ingestion_id=<id>` runs a failed job again from its stored
+upload: nothing is uploaded again, the job keeps its id and its writer, and its attempts
+start over. A namespace administrator's call, audited. A job in any other state is
+answered as it stands (`retried: false`), so a second call queues nothing. It is refused
+with 409 `PRECONDITION_FAILED` and a `reason`: `cancel_requested` for a cancelled job,
+`original_gone` once the upload is no longer stored, and `superseded` when the document
+was written or deleted after the job was submitted, which the older file would overwrite
+or bring back; ingest the file again then. An id that names no job of the namespace
+answers `found: false`. The dashboard's failed upload, in Add document and in a batch
+upload's rows, shows the job's `ingestion_id` with **Copy**; for a namespace admin it adds
+the `loom call` line to retry it later, and Add document a **Retry** button, and for
+anyone else it says an admin of the namespace can retry it. A batch upload's
+**Retry failed** sends its failed files again.
 
 ### Transcript uploads
 

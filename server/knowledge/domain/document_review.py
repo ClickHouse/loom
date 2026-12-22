@@ -246,6 +246,7 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
         _HOLDS,
     ),
     "knowledge.source.set_retention": _RETENTION,
+    "knowledge.ingest_retry": "reopens an ingestion job, whose run is reviewed as its first was",
     "knowledge.source.worker.renew": (
         "renews a worker turn's share of its source's upstream budget; the turn's put, "
         "exempt from review, writes its documents"
