@@ -378,6 +378,8 @@ def test_a_credential_that_is_not_an_app_s_is_refused_before_any_request(
 ) -> None:
     refused = _refusal(app.handle_knowledge_source_add(_add(key, credential="ghp_not-an-app")))
     assert (refused["code"], refused["reason"]) == ("CREDENTIAL_REFUSED", "credential_form")
+    # The fixed sentence, not the text of whatever the parser raised.
+    assert refused["message"].endswith(github.CREDENTIAL_FORM)
     assert "ghp_not-an-app" not in str(refused)
     assert hub.requests == [] and world.store.rows == {}
 

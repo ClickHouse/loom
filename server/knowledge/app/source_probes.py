@@ -533,11 +533,15 @@ async def _probe_github(
     the token reads no other."""
     from server.clients import github_issues
     from server.knowledge.app import source_sync_github
+    from server.knowledge.domain.kinds import github
 
     try:
         app = source_sync_github.application(credential if isinstance(credential, str) else "")
-    except ValueError as e:
-        raise CredentialRefused(str(e), detail={"reason": "credential_form"}) from None
+    except ValueError:
+        # The fixed sentence, whatever the parser raised: it echoes none of the credential.
+        raise CredentialRefused(
+            github.CREDENTIAL_FORM, detail={"reason": "credential_form"}
+        ) from None
     keys = item_ids(items, "repository")
     attested: bool | Collection[int] = config.get(GITHUB_ATTESTED) or ()
     gate = asyncio.Semaphore(_PROBE_AT_ONCE)

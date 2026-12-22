@@ -154,15 +154,15 @@ BASELINE = {
     "server/knowledge/app/originals.py": 7,
     "server/knowledge/app/query.py": 1,
     "server/knowledge/app/readable.py": 2,
-    # one of them in _probe_github: parse_credential's ValueError, whose text is
-    # CREDENTIAL_FORM alone and echoes no value.
-    "server/knowledge/app/source_probes.py": 12,
+    "server/knowledge/app/source_probes.py": 11,
     # A rule's BAD_CONFIG, Loom-written and quoting the caller's own value, named by its index.
     "server/knowledge/app/source_set_rules.py": 1,
     "server/knowledge/app/source_sync.py": 5,
-    # PermissionRefused.names: the permissions the source's own installation holds beyond
-    # read, each a key of `[a-z_]{1,64}` with at most 16 characters of its level, or
-    # UNRECOGNISED_PERMISSION for a key of another shape.
+    # PermissionRefused.names, a part of the upstream's answer about the source's own
+    # installation, kept by shape: each permission it holds beyond read as a key of
+    # `[a-z_]{1,64}` with the first 16 characters of its level, or UNRECOGNISED_PERMISSION
+    # for a key of another shape. It is the source's sync error, which the namespace's
+    # readers see.
     "server/knowledge/app/source_sync_github.py": 1,
     "server/knowledge/app/source_sync_notion.py": 1,
     "server/knowledge/app/source_sync_recording.py": 3,
