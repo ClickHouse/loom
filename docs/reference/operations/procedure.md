@@ -207,6 +207,7 @@ Find procedures whose `situation` field is semantically closest to the caller's 
 | `tool_boost` | `float` | `0.2` | Weight of `tool_overlap` in the fused `score`; 0 ignores `recent_tools`. |
 | `utility_weight` | `float \| None` | `None` | Weight on the ledger-derived utility term of the fused score: score = similarity + tool_boost*overlap + weight * ((ok+1)/(total+2) - 0.5). |
 | `goal` | `str \| None` | `None` | The objective the agent is pursuing, as distinct from the state it is in. |
+| `page` | `str` | `''` | A page an earlier answer's `cut.next` names: the procedures a reply budget left out of it, each matched again from its row read by key under the caller's access now, with no search. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |

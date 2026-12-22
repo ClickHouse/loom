@@ -16,9 +16,16 @@ memory_demonstrate = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
-    # Cut where the reply is largest, with no continuation: a call ranks its examples
-    # through a memory search, which may ask a model, as a replay would again.
-    reply_shape=ReplyShape(kind="items", narrow=("k", "max_block_chars")),
+    # A call ranks its examples through a memory search, which may ask a model, so a cut
+    # never replays it: the transport parks the hits of the examples it leaves out as a
+    # page its `page` reads by key (`search_pages.hit_list_parker`). The few-shot block
+    # prints every example's text: a cut that leaves one out leaves the block out.
+    reply_shape=ReplyShape(
+        kind="items",
+        paths=("demonstrations",),
+        narrow=("k", "max_block_chars"),
+        derived=(("demonstrations", ("few_shot_block",)),),
+    ),
 )
 
 OPERATIONS: list[Operation] = [memory_demonstrate]
