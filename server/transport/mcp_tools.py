@@ -157,7 +157,8 @@ def _name_ops_in_fields(schema: Any, listed: Set[str], *, writes: bool) -> Any:
 
 # The hand-written tools of every listing but `assistant` and the listing of
 # code tools alone (which leaves them callable by name); the builder below makes
-# one descriptor for each. A plugin connection lists no `loom_activate` (`_listing`).
+# one descriptor for each. A plugin connection lists no `loom_activate` (`_listing`),
+# and in code mode a toolset with a `context` part keeps `loom_search` and `loom_op`.
 SYNTHETIC_TOOL_NAMES = frozenset(
     {LOOM_OP_TOOL_NAME, _LOOM_SEARCH_TOOL_NAME, _LOOM_ACTIVATE_TOOL_NAME}
 )
@@ -706,15 +707,25 @@ def _tool_names(ops: list[Operation], resolved: str) -> set[str]:
 def _listing(resolved: str, *, plane: str, plugin: bool) -> tuple[list[Operation], set[str]]:
     """The registry ops a `tools/list` on a resolved toolset describes, and every
     tool name it shows. ``plane`` is the connection's `listing_plane`: `code` lists
-    the code tools alone, `memory` every tool but those. ``plugin`` is its
+    the code tools alone, `memory` every tool but those, whichever part holds them.
+    The `context` tools alone stay in either plane: on a toolset with a `context` part
+    `code` keeps them, `loom_search` and `loom_op` among them. ``plugin`` is its
     `plugin_listing`: the `coding` roster without the ops the plugin's hooks run, and
     no `loom_activate`, whose profile the `initialize` instructions carry. `context`
     alone lists no `loom_activate` either: it has no memory loop to activate, and a
     union with it keeps its other part's."""
     ops = listed_ops(resolved, hook_ops=PLUGIN_HOOK_OPS if plugin else frozenset())
     if plane == "code":
-        ops = [op for op in ops if op.name.startswith("code.")]
-        return ops, {op.mcp_tool_name for op in ops}
+        context = has_context(resolved)
+        ops = [
+            op
+            for op in ops
+            if op.name.startswith("code.") or (context and op.name in _MCP_CONTEXT_OPS)
+        ]
+        names = {op.mcp_tool_name for op in ops}
+        if context:
+            names |= {LOOM_OP_TOOL_NAME, _LOOM_SEARCH_TOOL_NAME}
+        return ops, names
     if plane == "memory":
         ops = [op for op in ops if not op.name.startswith("code.")]
     names = _tool_names(ops, resolved)
@@ -865,10 +876,11 @@ def listing_plane(toolset: str | None, schema_profile: str | None) -> str:
     repository whose URL asks for the compact profile, and a plugin connection in
     code mode, bound or not. `memory`, every tool but the code tools: a plugin
     connection in memory mode. A plugin's mode counts on a toolset with a `coding`
-    part, where its profile's own instructions do. ``schema_profile`` is the URL's
-    own value: a compact profile that is only the deployment's default keeps every
-    tool listed, since the client did not ask for the narrower listing. Every other
-    tool stays callable by name."""
+    part, where its profile's own instructions do, and narrows every part but
+    `context`: on a toolset with a `context` part the `context` tools stay in either
+    plane (`_listing`). ``schema_profile`` is the URL's own value: a compact profile that
+    is only the deployment's default keeps every tool listed, since the client did not
+    ask for the narrower listing. Every other tool stays callable by name."""
     from server.settings import settings
 
     if lists_follow_code_scope(toolset, schema_profile):
@@ -879,7 +891,8 @@ def listing_plane(toolset: str | None, schema_profile: str | None) -> str:
 
 
 def code_only_listing(toolset: str | None, schema_profile: str | None) -> bool:
-    """Whether this connection lists the code tools alone (`listing_plane`)."""
+    """Whether this connection lists the code plane (`listing_plane`): the code tools
+    alone, and on a toolset with a `context` part the `context` tools beside them."""
     return listing_plane(toolset, schema_profile) == "code"
 
 
@@ -1030,7 +1043,7 @@ async def _tools_descriptor(
         if profile == "full":  # the one profile that sends it
             descriptor["outputSchema"] = structured_output_schema(op.output_model)
         descriptors.append(descriptor)
-    if not is_assistant(toolset) and not code_only:
+    if not is_assistant(toolset) and (not code_only or context):
         descriptors.extend(
             _synthetic_tool_descriptors(toolset, listed, writes=writes, full=profile == "full")
         )

@@ -832,9 +832,18 @@ def canonical_toolset(toolset: str | None) -> str:
     return "+".join(toolset_parts(toolset))
 
 
-# The longest toolset value a token mint takes: a union of every curated roster is shorter.
+# The longest toolset value a token mint or a declared header takes: a union of every
+# curated roster is shorter.
 # not a setting: the input bound of a token's `toolset`
 TOOLSET_MAX_CHARS = 64
+
+
+def named_toolset(value: object) -> str:
+    """`value` as the listing names it (`coding context` is `coding+context`) when it is
+    a string of at most TOOLSET_MAX_CHARS that names a listing, else ''."""
+    if isinstance(value, str) and len(value) <= TOOLSET_MAX_CHARS and is_toolset(value):
+        return canonical_toolset(value)
+    return ""
 
 
 def is_curated(toolset: str) -> bool:

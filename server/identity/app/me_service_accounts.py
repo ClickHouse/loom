@@ -42,7 +42,7 @@ from server.identity.app.restricted_access import note_restricted_grants
 from server.identity.app.token_clients import client_configs
 from server.identity.app.token_saves_to import asked_saves_to, saves_to_target
 from server.operations.base import GRANT_ROLES, Role, grant_rank
-from server.operations.toolsets import TOOLSET_MAX_CHARS, canonical_toolset, is_toolset
+from server.operations.toolsets import named_toolset
 from server.settings import settings
 
 router = APIRouter()
@@ -138,11 +138,11 @@ def _asked_toolset(raw: object) -> str:
     the token's grants are the same on every listing."""
     if raw is None:
         return ""
-    if not isinstance(raw, str) or len(raw) > TOOLSET_MAX_CHARS or not is_toolset(raw):
+    if not (toolset := named_toolset(raw)):
         raise _invalid(
             "toolset must name an MCP listing, such as context, core+context or coding+context"
         )
-    return canonical_toolset(raw)
+    return toolset
 
 
 async def _bound_trackers(org: str, subject: str, parent: AuthInfo, repos: list[str]) -> list[str]:

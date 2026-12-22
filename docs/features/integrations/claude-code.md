@@ -590,9 +590,10 @@ plugin, not the server.
 | `pr_decisions`            | `true`                                                                                                                           | `false` stops the offer of a pull request's decisions block after `gh pr create` and `gh pr edit` (`LOOM_PR_DECISIONS=off`, then `"pr_decisions": "off"` in `~/.loom/config.json`, come first; [decisions blocks in pull requests](#decisions-blocks-in-pull-requests))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `code_repo`               | empty                                                                                                                            | the repository whose code index a session uses outside any git checkout, or in a checkout with no index (same as `LOOM_CODE_REPO`, which outranks the option; [the MCP entry and its header helper](#the-mcp-entry-and-its-header-helper))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
-The endpoint query chooses the listing, for example `?toolset=coding+tracker`, and
-[mode](#modes). Without a recognized toolset the server chooses its configured default.
-The hooks do not infer that default.
+The endpoint query chooses the listing, for example `?toolset=coding+tracker`, or
+`?toolset=coding%2Bcontext` for the read tools beside the coding tools
+([the read surface](#the-read-surface-opt-in)), and [mode](#modes). Without a recognized
+toolset the server chooses its configured default. The hooks do not infer that default.
 
 An origin-only `server_url` needs reconfiguration with
 `/mcp?toolset=coding&schema_profile=plugin` appended (after any proxy prefix). The
@@ -1402,19 +1403,20 @@ an address of the repository that has an identity tags the checkout by it.
 ## Modes
 
 With `schema_profile=plugin`, the endpoint's `mode` query parameter selects which planes
-the hooks use. It also narrows the MCP listing when the toolset includes `coding`. For a
-code-only session:
+the hooks use. It also narrows the MCP listing when the toolset includes `coding`, in
+every part but `context`: code mode lists the code tools, memory mode every other tool,
+and on `coding+context` the read tools stay in every mode. For a code-only session:
 
 ```bash
 claude plugin install clickhouse-loom@loom \
   --config "server_url=https://loom.example.com/mcp?toolset=coding&schema_profile=plugin&mode=code"
 ```
 
-| Mode             | The hooks                                                                             | The MCP entry lists                                       |
-| ---------------- | ------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| `both` (default) | capture the session, recall memory and answer from the code index                     | 21 tools: the `coding` toolset without three of its tools |
-| `memory`         | capture the session and recall memory; no request reaches the code index              | 7 tools: the listing without its code tools               |
-| `code`           | answer from the code index; nothing of the session is captured, recalled or extracted | 14 tools: the code tools alone                            |
+| Mode             | The hooks                                                                             | The MCP entry lists                                       | On `coding+context`                                   |
+| ---------------- | ------------------------------------------------------------------------------------- | --------------------------------------------------------- | ----------------------------------------------------- |
+| `both` (default) | capture the session, recall memory and answer from the code index                     | 21 tools: the `coding` toolset without three of its tools | 23 with `context`: adds `loom_fetch` and `loom_query` |
+| `memory`         | capture the session and recall memory; no request reaches the code index              | 7 tools: the listing without its code tools               | 9 with `context`: adds the same two                   |
+| `code`           | answer from the code index; nothing of the session is captured, recalled or extracted | 14 tools: the code tools alone                            | 18 with `context`: adds the four tools of `context`   |
 
 - **Code mode** captures nothing: no tool observation, chat turn, brief, working-memory
   note or session hand-off. The server has no session to extract facts from, so it makes
@@ -1473,6 +1475,50 @@ even when the hooks use one plane. The Claude Code plugin follows its endpoint, 
 `LOOM_MODE`; where `LOOM_MODE` names another mode, the session's primer says so. Codex
 and hand-wired clients use `LOOM_MODE` for their hooks; it does not change their MCP
 listings.
+
+### The read surface (opt-in)
+
+The `context` toolset holds Loom's read tools: `loom_search` over memory, documents,
+past conversations, issues and the source catalogue, `loom_fetch` for a document by
+address, `loom_query` for an approved live operation, and `loom_op` for every other read
+([the `context` toolset](../../reference/mcp.md#the-context-toolset)). A coding session
+opts into them on its one entry:
+
+```bash
+claude plugin install clickhouse-loom@loom \
+  --config "server_url=https://loom.example.com/mcp?toolset=coding%2Bcontext&schema_profile=plugin"
+```
+
+A `+` written as is also works, since the server reads a space in the toolset as `+`.
+The entry lists the coding tools and `loom_search`, `loom_fetch`, `loom_query` and
+`loom_op` once each. Do not add a second MCP entry for the read tools: it lists a second
+`loom_search` and `loom_op` and reads nothing this one cannot. The default endpoint stays
+`?toolset=coding`, and the plugin's evals and listing ceiling are measured on it.
+
+- **Every mode keeps the read tools.** `mode` leaves the `context` tools listed: code
+  mode lists the code tools and the four tools of `context`, memory mode every tool but
+  the code tools ([the table above](#modes)). With `loom_op` listed, `loom_code_callers` and
+  `loom_code_impact` keep their pointer at `code.diagram` in code mode. A coding session
+  gets the code routing in its startup instructions, as on `coding`. A server that
+  predates this rule lists the code tools alone in code mode.
+- **The token.** Use a [My coding agent
+  token](../../guides/tokens-and-grants.md#my-coding-agent-token): on **Settings →
+  Tokens**, make one with the **My coding agent** credential type, then pick **Coding
+  and read** under **Toolset** in the setup the new token shows, or run
+  `loom token create --personal --toolset coding+context --namespace app --namespace app-notes`
+  after `loom login`. It reads at most the namespaces it lists, and only those you still
+  hold. Its code reads follow the delegated rule: every repository the org may read,
+  every repository you joined, and a restricted repository only when the token names it.
+- **A signed-up token is not you.** The token the first session signs up for
+  (`LOOM_AUTO_SIGNUP`) is an agent identity of its own, so what it writes is the agent's.
+- **Ledger.** The session's requests name the listing in their ledger rows' `toolset`
+  and the client in `agent`. The MCP entry's calls take it from the entry's URL, else the
+  deployment's default listing, and no header changes it. The hooks send the endpoint's
+  toolset in the `x-loom-toolset` header when the endpoint names one, as this one does;
+  on an endpoint without `?toolset=` their rows carry no `toolset`
+  ([cost and usage](../observability/cost-and-usage.md#spend-by-mcp-listing)). It is
+  attribution for cost reports, not a boundary. A server that does not read the header
+  ignores it.
 
 ## The MCP entry and its header helper
 

@@ -1155,6 +1155,7 @@ that passes the endpoint's checks and whose `id` is within
 | `loom.call.outcome`                                    | `success`, `refusal`, `error` or `timeout`, the same on both transports                |
 | `loom.call.hook_name`, `loom.call.hook_event`          | The plugin hook script and host event that made the call                               |
 | `loom.call.client`                                     | Declared client, any identifier (the plugins send `claude-code` and `codex`)           |
+| `loom.call.toolset`                                    | The MCP listing the call came from, such as `coding+context`: a label, never a grant   |
 | `loom.prompt.conversation_id`, `loom.prompt.prompt_id` | Supplied conversation and turn                                                         |
 | `gen_ai.conversation.id`                               | The supplied conversation, under its OpenTelemetry GenAI name                          |
 | `loom.prompt.tool_call_id`                             | Supplied tool-call correlation                                                         |
@@ -1178,11 +1179,15 @@ admitted; the request span of an MCP batch keeps `-`.
 HTTP callers send the fields as headers: `X-Loom-Call-Origin`,
 `X-Loom-Caller-Type`, `X-Loom-Client`, `X-Loom-Hook-Name`, `X-Loom-Hook-Event`,
 `X-Loom-Conversation-Id`, `X-Loom-Prompt-Id`, `X-Loom-Tool-Call-Id`,
-`X-Loom-Benchmark-Run-Id`, `X-Loom-Benchmark-Case-Id` and
+`X-Loom-Toolset`, `X-Loom-Benchmark-Run-Id`, `X-Loom-Benchmark-Case-Id` and
 `X-Loom-Benchmark-Variant`. An identifier is at most 128 ASCII letters,
-digits, `_`, `.`, `:` or `-`; an invalid one is dropped. MCP callers send the
-snake-case fields in `params._meta.loom` (`origin` for the origin), which
-take precedence over headers. The Claude Code and Codex plugins declare
+digits, `_`, `.`, `:` or `-`; an invalid one is dropped. A toolset is kept
+when it names a listing, in the listing's spelling (`coding context` is
+`coding+context`), and dropped otherwise. MCP callers send the snake-case
+fields in `params._meta.loom` (`origin` for the origin), which take
+precedence over headers, except `toolset`: an MCP call is named by its
+connection's listing (the URL's `?toolset=`, else `LOOM_MCP_TOOLSET`), whatever
+a header or `_meta.loom` declares. The Claude Code and Codex plugins declare
 `tool` for the agent's MCP calls and `hook` for their hooks.
 
 Each call starts its own trace, because Langfuse erasure deletes whole traces
