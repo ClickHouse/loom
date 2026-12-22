@@ -13575,7 +13575,7 @@ in ClickHouse as before.
      and writes over the other's text, and that N stores both once N-1 stops
      (`provenance_waits_for_the_fleet`).
 
-613. **Link patterns and revisions of a spec** (no migration; `link_patterns` in the
+614. **Link patterns and revisions of a spec** (no migration; `link_patterns` in the
      `server_features` of every `knowledge.source.worker.claim` answer, `qualify_revision`
      in a claim's `features` and `revision` in a turn's `qualify`; `link_pattern`,
      `link_pattern_check` and `revision_contract` on a done
