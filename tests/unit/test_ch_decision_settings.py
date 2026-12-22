@@ -846,6 +846,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "docs",
         "source:tracker",
         ["team-1"],
+        limit=1000,
         ch=c,  # type: ignore[arg-type]
     ),
     "keyed revision replay": lambda c: history.revision_by_client_op(_HEAD, "key-1", since=0, ch=c),  # type: ignore[arg-type]

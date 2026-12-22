@@ -196,6 +196,18 @@ query IssueIds($team: ID!, $first: Int!, $after: String) {
 }
 """
 
+# Issues newest change first, as `_ISSUE_STREAM` reads them, with their team alone: whether
+# an issue moved into a private team.
+_ISSUE_TEAMS = """
+query IssueTeams($filter: IssueFilter!, $first: Int!, $after: String) {
+  issues(first: $first, after: $after, includeArchived: true, orderBy: updatedAt,
+         filter: $filter) {
+    nodes { id updatedAt team { id visibility } }
+    pageInfo { hasNextPage endCursor }
+  }
+}
+"""
+
 _ISSUE_STATE = """
 query IssueState($id: String!) {
   issue(id: $id) { id trashed archivedAt team { id visibility } }
@@ -761,11 +773,33 @@ async def issue_comments(
     return await _every_page(read, what, limit=limit)
 
 
-async def issue_id_page(
-    api_key: Credential, team_id: str, after: str = ""
+async def issue_lookup(api_key: Credential, filter: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every issue `filter` names, read to its last page: a lookup by id, whose answer is
+    whole or raises."""
+    return await _every_page(lambda after: issue_page(api_key, filter, after), "issues")
+
+
+async def issue_team_page(
+    api_key: Credential, filter: dict[str, Any], after: str = ""
 ) -> tuple[list[dict[str, Any]], str]:
-    """One page of a team's issue ids, each with its `updatedAt`, `trashed` and
-    `archivedAt`, archived ones too, and the next cursor."""
+    """One page of the issues `filter` names, newest change first, each with its id, its
+    `updatedAt` and its team's id and visibility alone, and the next cursor."""
+    return await _page(
+        api_key,
+        _ISSUE_TEAMS,
+        "issues",
+        {"filter": filter},
+        "issue teams",
+        after,
+        first=ID_PAGE_SIZE,
+    )
+
+
+async def issue_id_page(
+    api_key: Credential, team_id: str, after: str = "", *, first: int = ID_PAGE_SIZE
+) -> tuple[list[dict[str, Any]], str]:
+    """One page of a team's issue ids (`first` of them), each with its `updatedAt`,
+    `trashed` and `archivedAt`, archived ones too, and the next cursor."""
     return await _page(
         api_key,
         _ISSUE_IDS,
@@ -773,7 +807,7 @@ async def issue_id_page(
         {"team": _checked(team_id)},
         "issue ids",
         after,
-        first=ID_PAGE_SIZE,
+        first=first,
     )
 
 
@@ -799,6 +833,14 @@ async def set_page(
     return await _page(
         api_key, _SET_QUERIES[data_set][0], root, {"filter": filter}, data_set, after
     )
+
+
+async def set_lookup(
+    api_key: Credential, data_set: str, filter: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Every node of a data set that `filter` names, read to its last page, as
+    `issue_lookup` reads issues."""
+    return await _every_page(lambda after: set_page(api_key, data_set, filter, after), data_set)
 
 
 async def set_id_page(
@@ -855,13 +897,16 @@ __all__ = [
     "graphql_undrawn",
     "issue_comments",
     "issue_id_page",
+    "issue_lookup",
     "issue_page",
     "issue_state",
+    "issue_team_page",
     "pause",
     "project_documents",
     "project_ids",
     "search_documents",
     "set_id_page",
+    "set_lookup",
     "set_page",
     "teams",
     "teams_by_key",

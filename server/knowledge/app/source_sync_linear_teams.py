@@ -12,11 +12,15 @@ stops still removes them.
 
 Each turn reads the source's teams. A team whose visibility is not public is withheld:
 its issues are never read, and the copies it held while it was public are handed to the
-privacy removal, `TEAM_REMOVALS_PER_TURN` a turn, a held one deferred. Once a team turns
-private, each copy of the other data sets its item names is looked up within the public
-teams that still read the set, and one they no longer reach is handed to the privacy
-removal as well. A team the listing lacks is not visible this turn; its copies stay
-until their own lookups say otherwise.
+privacy removal, `TEAM_REMOVALS_PER_TURN` a turn, a held one deferred. A team known
+private stays so for its copies until none is left, though it leaves the team listing or
+the source's items. Once a team turns private, each copy of the other data sets its item
+names is looked up within the public teams that still read the set, and one they no
+longer reach is handed to the privacy removal as well. A team the listing lacks has one
+of its issues asked for: when the key sees none, the team is deleted or private to
+accounts the key's is not among, and it is taken as private, which fails closed. One
+whose issues the key still sees is not visible this turn; its copies stay until their
+own lookups say otherwise.
 
 Issues are read by streams, newest change first. A team whose issues were never read
 whole has its own stream from the start; once that stream ends with nothing waiting the
@@ -35,14 +39,20 @@ has a stream of its own over the visible teams whose items name it. A full turn 
 every copy of the source; an incremental one counts them by team and data set and reads
 a page's copies as it reaches them.
 
+An issue moved out of the teams the turn reads leaves their streams, so before them a
+turn reads the moves stream: the issues changed in every other team since its stamp, by
+id and team alone. The copy of one now in a private team is handed to the privacy
+removal; one moved into a public team is the full listing's.
+
 A full turn (`source_sync.full_due`, or a full sync request) lists every id of each
 team whose issues were read whole and of each data set the turn read, oldest listing
 first while the pass lasts, and counts a withheld team's issues. Each team or data set
 listed whole is settled before the next is listed: `source_sync.retire_absent` retires
 its copies the listing lacks once a lookup reports them gone (not found, trashed, or out
 of every team that reads them; an archived one stays), and its listed ids with no copy,
-or changed after their copy, are fetched again. A team the team listing lacks has each
-copy looked up the same way. A copy whose team or data set the source no longer reads is
+or changed after their copy, are fetched again. An issue a lookup finds in a private team
+is handed to the privacy removal instead. A team the team listing lacks has each copy
+looked up the same way. A copy whose team or data set the source no longer reads is
 retired with its removal record, unless a hold covers it.
 """
 
@@ -86,7 +96,13 @@ from server.settings import settings
 log = logging.getLogger("loom.knowledge.source_sync")
 
 TEAM_REMOVALS_PER_TURN = 500  # not a setting: one turn's removal slice
-ORG, TEAMS, STREAMS, SETS = kind.ORG_STATE, kind.TEAMS_STATE, kind.STREAMS_STATE, kind.SETS_STATE
+ORG, TEAMS, STREAMS, SETS, MOVES = (
+    kind.ORG_STATE,
+    kind.TEAMS_STATE,
+    kind.STREAMS_STATE,
+    kind.SETS_STATE,
+    kind.MOVES_STATE,
+)
 OK, PRIVATE, NOT_VISIBLE, ARCHIVED = (
     kind.TEAM_OK,
     kind.TEAM_PRIVATE,
@@ -115,6 +131,7 @@ class _Turn:
     teams: dict[str, dict[str, str]] = field(default_factory=dict)
     streams: dict[str, dict[str, str]] = field(default_factory=dict)
     sets: dict[str, dict[str, str]] = field(default_factory=dict)
+    moves: dict[str, str] = field(default_factory=dict)  # the moves stream's state
     copies: list[dict[str, str]] = field(default_factory=list)  # every copy, on a full turn
     stored: dict[str, dict[str, str]] = field(default_factory=dict)  # searchable, by file id
     read_at: set[str] = field(default_factory=set)  # the addresses `_priors` read
@@ -122,11 +139,13 @@ class _Turn:
     # The teams whose issues the turn reads: visible, public and named for issues.
     readable: list[str] = field(default_factory=list)
     reading: frozenset[str] = frozenset()  # the same, for a lookup
-    unseen: frozenset[str] = frozenset()  # the teams named for issues the listing lacks
+    # The teams named for issues the listing lacks whose issues the key still sees.
+    unseen: frozenset[str] = frozenset()
     read_sets: list[str] = field(default_factory=list)  # the other data sets read
     handled: set[str] = field(default_factory=set)  # the ids `sync_item` saw this turn
     wrote: dict[str, set[str]] = field(default_factory=dict)  # container -> ids written
     removed: Counter[str] = field(default_factory=Counter)  # container -> removed for privacy
+    moved: list[str] = field(default_factory=list)  # issue copies a lookup found private
     written: int = 0
     restricted: bool = False  # customer requests are read: the namespace is restricted
     deferred: set[str] | None = None  # the source's addresses a hold deferred, read once
@@ -135,9 +154,9 @@ class _Turn:
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
     """Remove the customer requests of a namespace no longer restricted, read the teams,
-    remove what turned private, read every stream, list every id on a full turn, and
-    retire what the source no longer reads; the turn's state goes into the sync state
-    whatever its ending."""
+    look into those the listing lacks, remove what turned private, read every stream, list
+    every id on a full turn, and retire what the source no longer reads; the turn's state
+    goes into the sync state whatever its ending."""
     detail = json_object(state.get("detail", ""))
     result = sync.TurnResult()
     result.full = bool(detail.get("full")) or sync.full_due(detail)
@@ -145,7 +164,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     t = _Turn(src, run, result)
     t.streams = _entries(detail.get(STREAMS))
     t.sets = _entries(detail.get(SETS))
-    await _read_copies(t)
+    moves = detail.get(MOVES)
+    t.moves = {str(k): str(v) for k, v in moves.items()} if isinstance(moves, dict) else {}
     await _classify(t)
     try:
         t.key = await source_ops.credential_for(src, deadline=run.budget.stop_after)
@@ -162,17 +182,22 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     except linear.LinearError as e:
         _failed(t, e)
         return result
+    await _read_copies(t)
     held = {c for c, n in t.counts.items() if n}
     t.teams = _teams(src, listed, _entries(detail.get(TEAMS)), held)
-    named = _issue_teams(src, t.teams)
-    t.readable = [i for i in named if t.teams[i]["status"] in _READ]
-    t.reading = frozenset(t.readable)
-    t.unseen = frozenset(i for i in named if t.teams[i]["status"] == NOT_VISIBLE)
     try:
         for team_id, entry in t.teams.items():
-            if entry["status"] == PRIVATE:
+            if entry["status"] == NOT_VISIBLE and not entry["private"] and not t.stopped:
+                await _look_into(t, team_id)
+            if entry["private"] and team_id in held:
                 await _privacy_remove(t, team_id)
-        if await _rescope(t) and await _read_streams(t) and result.full:
+        named = _issue_teams(src, t.teams)
+        t.readable = [i for i in named if t.teams[i]["status"] in _READ]
+        t.reading = frozenset(t.readable)
+        t.unseen = frozenset(
+            i for i in named if t.teams[i]["status"] == NOT_VISIBLE and not t.teams[i]["private"]
+        )
+        if not t.stopped and await _rescope(t) and await _read_streams(t) and result.full:
             await _full_listing(t)
         await _retire_dropped(t)
     finally:
@@ -221,13 +246,18 @@ def _teams(
 ) -> dict[str, dict[str, str]]:
     """Each team's entry from this turn's listing: a team item the listing lacks is not
     visible and keeps what its entry held, as does a workspace's team while copies hold
-    it (`held`). A team that turns private is marked until what only it reached is
+    it (`held`), and a private team the source no longer names, whose copies are the
+    privacy removal's. A team that turns private is marked until what only it reached is
     looked up (`_rescope`). A team whose issues the turn does not read loses its settled
     stream, so reading them again starts with the team's own."""
     found = {str(n["id"]): n for n in listed}
-    wanted = kind.team_ids(src)
-    if wanted is None:
-        wanted = list(found) + [i for i in stored if i not in found and i in held]
+    items = kind.team_ids(src)
+    wanted = list(found) if items is None else list(items)
+    wanted += [
+        i
+        for i in stored
+        if i not in wanted and i in held and (items is None or stored[i].get("private"))
+    ]
     named = kind.issue_teams(src)
     teams: dict[str, dict[str, str]] = {}
     for team_id in wanted:
@@ -317,6 +347,11 @@ def _skewed_now() -> str:
     return sync.stamp_of(utc_now() - timedelta(seconds=sync.STAMP_SKEW_S))
 
 
+def _digest(team_ids: Iterable[str]) -> str:
+    """A stream's scope, which changes with the teams its filter names."""
+    return hashlib.sha256(",".join(sorted(team_ids)).encode()).hexdigest()[:16]
+
+
 async def _each(nodes: Nodes, handle: Callable[[dict[str, Any]], Awaitable[str]]) -> str:
     """`handle` each node in order: `stop` at the first that stops the turn, else
     `waited` when one waited, else `ok`."""
@@ -333,7 +368,10 @@ async def _each(nodes: Nodes, handle: Callable[[dict[str, Any]], Awaitable[str]]
 
 
 async def _read_streams(t: _Turn) -> bool:
-    """Read each issue stream, then each other data set's; False when the turn stopped."""
+    """Read the moves stream, each issue stream, then each other data set's; False when
+    the turn stopped."""
+    if t.readable and await _moves(t) == "stop":
+        return False
     base = "*" if kind.team_ids(t.src) is None else "teams"
     settled = [i for i in t.readable if t.teams[i].get("settled")]
     scopes = ([(base, settled)] if settled else []) + [
@@ -463,8 +501,7 @@ async def _commented(t: _Turn, comments: Nodes) -> str:
     if not hints:
         return "ok"
     try:
-        # A page's comments name at most a page of issues.
-        nodes, _ = await linear.issue_page(t.key, kind.ids_filter(sorted(hints)))
+        nodes = await linear.issue_lookup(t.key, kind.ids_filter(sorted(hints)))
     except linear.LinearError as e:
         return "stop" if _failed(t, e) == "stop" else "waited"
     await _priors(t, (kind.address(t.org_id, "issue", str(n["id"])) for n in nodes))
@@ -477,12 +514,17 @@ async def _issues(t: _Turn, nodes: Nodes) -> str:
     return await _each(nodes, lambda n: _issue(t, n, ""))
 
 
+def _team_of(node: Mapping[str, Any]) -> Mapping[str, Any]:
+    """An issue node's team, {} when it names none."""
+    team = node.get("team")
+    return team if isinstance(team, dict) else {}
+
+
 async def _issue(t: _Turn, node: dict[str, Any], hint: str) -> str:
     """Handle one listed issue through `sync.sync_item`: `ok`, `waited` or `stop`. An issue
     of a team the turn does not read, one in the trash, or one the turn handled already
     is left out."""
-    team = node.get("team")
-    team_id = str(team.get("id") or "") if isinstance(team, dict) else ""
+    team_id = str(_team_of(node).get("id") or "")
     node_id = str(node["id"])
     if team_id not in t.reading or node.get("trashed") or node_id in t.handled:
         return "ok"
@@ -615,7 +657,7 @@ async def _data_set(t: _Turn, data_set: str) -> str:
     or `stop`. A change of those teams reads the data set from the start again."""
     state = t.sets[data_set]
     team_ids = _set_teams(t, data_set)
-    scope = hashlib.sha256(",".join(sorted(team_ids)).encode()).hexdigest()[:16]
+    scope = _digest(team_ids)
     if state.get("scope") != scope:
         state.clear()
         state["scope"] = scope
@@ -679,6 +721,45 @@ async def _set_node(t: _Turn, data_set: str, node: dict[str, Any]) -> str:
         return await _write(t, f, found, {source_fields.SOURCE_CONTAINER: data_set})
 
     return await _item(t, f, uri, t.stored.get(node_id), write, prefix, meta)
+
+
+async def _moves(t: _Turn) -> str:
+    """The moves stream: the issues changed since its stamp in every team but those the
+    turn reads, by id and team alone (`_moved`), so an issue moved out into a private team
+    leaves search within a turn. A change of the teams read ends its run, and a new stream
+    starts now: the full listing finds what moved before. `done`, `failed` or `stop`, as
+    `_stream` answers."""
+    state = t.moves
+    scope = _digest(t.readable)
+    if state.get("scope") != scope:
+        _forget_run(state, "")  # its filter changes: a cursor of the old one is no good
+        state["scope"] = scope
+    if not sync.valid_stamp(state.get("stamp", "")):
+        state["stamp"] = _skewed_now()
+
+    def page(since: str, after: str) -> Awaitable[tuple[Nodes, str]]:
+        return linear.issue_team_page(t.key, kind.outside_filter(t.readable, since), after)
+
+    return await _stream(t, state, page, functools.partial(_moved, t))
+
+
+async def _moved(t: _Turn, nodes: Nodes) -> str:
+    """Hand to the privacy removal the source's copies of a page of the moves stream whose
+    issue is now in a private team: `ok`, or `waited` when one is left, so the stamp stays."""
+    private = {
+        str(n["id"]): kind.address(t.org_id, "issue", str(n["id"]))
+        for n in nodes
+        if kind.team_private(_team_of(n).get("visibility"))
+    }
+    await _priors(t, private.values())
+    found: dict[str, list[str]] = {}
+    for node_id, uri in private.items():
+        if (prior := t.stored.get(node_id)) is not None and prior["source_uri"] == uri:
+            found.setdefault(prior["source_container"], []).append(uri)
+    done = True
+    for container, uris in found.items():
+        done = await _remove_for_privacy(t, container, uris) and done
+    return "ok" if done else "waited"
 
 
 # The full listing.
@@ -808,10 +889,14 @@ async def _reconcile(
     again: list[str],
 ) -> bool:
     """Settle one team or data set listed whole (`listed`, {id: address}): retire its
-    `copies` the listing lacks once `gone` reports them gone, then fetch again `again`,
-    the listed ids whose copy is missing or older. False when the turn must stop."""
+    `copies` the listing lacks once `gone` reports them gone, hand those a lookup found
+    in a private team to the privacy removal, then fetch again `again`, the listed ids
+    whose copy is missing or older. False when the turn must stop."""
     if copies:
         await sync.retire_absent(t.src, listed, gone, t.run, t.result, copies=copies)
+    if t.moved:
+        moved, t.moved = t.moved, []
+        await _remove_for_privacy(t, container, moved)
     if t.stopped or t.run.cut_by():
         return False
     return await _fetch_again(t, container, again)
@@ -819,9 +904,11 @@ async def _reconcile(
 
 async def _issue_gone(t: _Turn, issue_id: str) -> bool | None:
     """Whether the tracker says an issue copy's issue is gone: not found, in the trash, or
-    in no team the turn reads, unless that is a team the team listing lacked that still
-    shows it publicly. An archived one stays. A lookup that fails retires nothing; None
-    after a rate limit or a refused credential, which stops the lookups."""
+    in a public team the turn does not read, unless that is a team the team listing
+    lacked. One in a private team is not gone: its copy is the privacy removal's
+    (`t.moved`, which `_reconcile` hands on). An archived one stays. A lookup that fails
+    retires nothing; None after a rate limit or a refused credential, which stops the
+    lookups."""
     if not linear.valid_id(issue_id):
         return False  # not an id the tracker could be asked about: no evidence
     try:
@@ -832,12 +919,14 @@ async def _issue_gone(t: _Turn, issue_id: str) -> bool | None:
         return None if _failed(t, e) == "stop" else False
     if node.get("trashed"):
         return True
-    team = node.get("team")
-    team = team if isinstance(team, dict) else {}
+    team = _team_of(node)
     team_id = str(team.get("id") or "")
     if team_id in t.reading:
         return False
-    return team_id not in t.unseen or kind.team_private(team.get("visibility"))
+    if kind.team_private(team.get("visibility")):
+        t.moved.append(kind.address(t.org_id, "issue", issue_id))
+        return False
+    return team_id not in t.unseen
 
 
 async def _set_gone(t: _Turn, data_set: str, scope: dict[str, Any], node_id: str) -> bool | None:
@@ -848,7 +937,7 @@ async def _set_gone(t: _Turn, data_set: str, scope: dict[str, Any], node_id: str
     if not linear.valid_id(node_id):
         return False
     try:
-        nodes, _ = await linear.set_page(t.key, data_set, scope | kind.ids_filter([node_id]))
+        nodes = await linear.set_lookup(t.key, data_set, scope | kind.ids_filter([node_id]))
     except linear.LinearError as e:
         return None if _failed(t, e) == "stop" else False
     return not nodes or bool(nodes[0].get("trashed"))
@@ -866,9 +955,9 @@ async def _fetch_again(t: _Turn, container: str, ids: list[str]) -> bool:
             return False
         try:
             if other:
-                nodes, _ = await linear.set_page(t.key, container, kind.ids_filter(batch))
+                nodes = await linear.set_lookup(t.key, container, kind.ids_filter(batch))
             else:
-                nodes, _ = await linear.issue_page(t.key, kind.ids_filter(batch))
+                nodes = await linear.issue_lookup(t.key, kind.ids_filter(batch))
         except linear.LinearError as e:
             if _failed(t, e) == "stop":
                 return False
@@ -881,43 +970,87 @@ async def _fetch_again(t: _Turn, container: str, ids: list[str]) -> bool:
 # Removals.
 
 
-async def _addresses_of(t: _Turn, containers: Collection[str]) -> list[str]:
-    """The addresses of the source's copies of `containers`: from a full turn's read of
-    every copy, else read for them alone."""
-    if t.result.full:
-        return [c["source_uri"] for c in t.copies if c["source_container"] in containers]
-    return await store.addresses_in(t.src.org, *home(t.src), containers)
+async def _look_into(t: _Turn, team_id: str) -> None:
+    """Ask for one issue of a team the listing lacks: when the key sees none, the team is
+    deleted or private to accounts the key's is not among, and it is taken as private, so
+    its copies go to the privacy removal and what only it reached is looked up
+    (`_rescope`); this fails closed. A failed read decides nothing."""
+    try:
+        nodes, _ = await linear.issue_id_page(t.key, team_id, first=1)
+    except linear.NotFound:
+        nodes = []
+    except linear.LinearError as e:
+        _failed(t, e)
+        return
+    if not nodes:
+        t.teams[team_id].update({"private": "1", _RESCOPE: "1"})
+
+
+Keep = Callable[[list[str]], Awaitable[list[str] | None]]
+
+
+async def _addresses_of(t: _Turn, containers: Collection[str], keep: Keep) -> list[str] | None:
+    """What `keep` keeps of the first page of the source's copies of `containers`, in
+    address order and `2 * TEAM_REMOVALS_PER_TURN` a page, of which it keeps any: a
+    container of many copies costs one page a turn, more only past pages whose every copy
+    `keep` drops. [] when none is left, None when `keep` could not decide."""
+    limit, after = 2 * TEAM_REMOVALS_PER_TURN, ""
+    while True:
+        page = await store.addresses_in(
+            t.src.org, *home(t.src), containers, after=after, limit=limit
+        )
+        kept = await keep(page)
+        if kept is None or kept or len(page) < limit:
+            return kept
+        after = page[-1]
+
+
+async def _deferred(t: _Turn) -> set[str] | None:
+    """The source's addresses a hold deferred, read once a turn; None when unread."""
+    if t.deferred is None:
+        try:
+            t.deferred = await document_removals.deferred_uris(
+                t.src.org, home(t.src)[0], source_name=t.src.name
+            )
+        except Exception as e:  # noqa: BLE001 — an unread record decides nothing; the next turn hands them
+            log.warning("linear source %s: deferrals unread: %s", t.src.source_id, type(e).__name__)
+    return t.deferred
 
 
 async def _privacy_remove(t: _Turn, container: str) -> None:
-    """Hand the live copies of `container` (a team that turned private, or customer
-    requests in a namespace no longer restricted) to the privacy removal
-    (`_remove_for_privacy`)."""
-    if t.counts.get(container):
-        await _remove_for_privacy(t, container, await _addresses_of(t, (container,)))
+    """Hand the live copies of `container` (a team known private, or customer requests in
+    a namespace no longer restricted) to the privacy removal (`_remove_for_privacy`), from
+    the first page of their addresses that holds one neither a hold deferred nor the turn
+    handed already."""
+    deferred = await _deferred(t)
+    if deferred is None:
+        return
+    touched = t.result.addresses_touched
+
+    async def keep(page: list[str]) -> list[str]:
+        return [u for u in page if u not in deferred and u not in touched]
+
+    if uris := await _addresses_of(t, (container,), keep):
+        await _remove_for_privacy(t, container, uris)
 
 
 async def _remove_for_privacy(t: _Turn, container: str, uris: Iterable[str]) -> bool:
     """Hand the live ones of `uris`, copies of `container`, to the privacy removal, unheld
     first, `TEAM_REMOVALS_PER_TURN` a turn; a held one is deferred once. Only the heads of
-    a slice twice that size are read, so a container of many copies costs a bounded read a
-    turn. True when none is left for a later turn; unread holds or heads remove nothing."""
+    a slice twice that size are read. True when none is left for a later turn; unread
+    holds, deferrals or heads remove nothing."""
     held = await sync.turn_holds(t.src, t.result)
-    if held is None:
+    deferred = await _deferred(t)
+    if held is None or deferred is None:
         return False
     namespace = home(t.src)[0]
     touched = t.result.addresses_touched
+    wanted = sorted(
+        (u for u in uris if u not in deferred and u not in touched),
+        key=lambda u: bool(held.covers(t.src.name, u)),
+    )
+    read = wanted[: 2 * TEAM_REMOVALS_PER_TURN]
     try:
-        if t.deferred is None:
-            t.deferred = await document_removals.deferred_uris(
-                t.src.org, namespace, source_name=t.src.name
-            )
-        deferred = t.deferred
-        wanted = sorted(
-            (u for u in uris if u not in deferred and u not in touched),
-            key=lambda u: bool(held.covers(t.src.name, u)),
-        )
-        read = wanted[: 2 * TEAM_REMOVALS_PER_TURN]
         heads = await document_state.head_facts(t.src.org, namespace, read)
     except Exception as e:  # noqa: BLE001 — an unread head decides nothing; the next turn hands them
         log.warning("linear source %s: heads unread: %s", t.src.source_id, type(e).__name__)
@@ -943,10 +1076,11 @@ async def _remove_for_privacy(t: _Turn, container: str, uris: Iterable[str]) -> 
 
 
 async def _rescope(t: _Turn) -> bool:
-    """For each team that turned private (marked by `_teams`): every copy of a data set
-    its item names is looked up within the visible public teams that still read the set,
-    and one they no longer reach is handed to the privacy removal, as the team's issue
-    copies are. The marks go once none is left; False when the turn must stop."""
+    """For each team that turned private (marked by `_teams` or `_look_into`): every copy
+    of a data set its item names is looked up within the visible public teams that still
+    read the set, and one they no longer reach is handed to the privacy removal, as the
+    team's issue copies are. The marks go once none is left; False when the turn must
+    stop."""
     marked = [i for i, entry in t.teams.items() if entry.get(_RESCOPE)]
     if not marked:
         return True
@@ -980,7 +1114,7 @@ async def _rescope_set(t: _Turn, data_set: str) -> str:
             if _cut(t):
                 return "stop"
             try:
-                nodes, _ = await linear.set_page(t.key, data_set, scope | kind.ids_filter(batch))
+                nodes = await linear.set_lookup(t.key, data_set, scope | kind.ids_filter(batch))
             except linear.LinearError as e:
                 if _failed(t, e) == "stop":
                     return "stop"
@@ -997,51 +1131,64 @@ async def _rescope_set(t: _Turn, data_set: str) -> str:
 
 
 async def _copy_ids(t: _Turn, data_set: str) -> dict[str, str]:
-    """{node id: address} of the source's copies of `data_set`: from a full turn's read of
-    every copy, else read for them alone."""
+    """{node id: address} of every copy of `data_set`: from a full turn's read of every
+    copy, else read for the data set alone, a read as long as its copies, which a turn
+    makes only while a team that turned private is owed its rescope."""
+    copies: Iterable[dict[str, str]] = t.copies
     if not t.result.full:
-        await _priors(t, await _addresses_of(t, (data_set,)))
-    copies = t.copies if t.result.full else t.stored.values()
+        uris: list[str] = []
+        limit = 2 * TEAM_REMOVALS_PER_TURN
+        while page := await store.addresses_in(
+            t.src.org, *home(t.src), (data_set,), after=uris[-1] if uris else "", limit=limit
+        ):
+            uris += page
+            if len(page) < limit:
+                break
+        await _priors(t, uris)
+        copies = t.stored.values()
     return {c["file_id"]: c["source_uri"] for c in copies if c["source_container"] == data_set}
 
 
 async def _retire_dropped(t: _Turn) -> None:
     """Retire, with their removal records, the copies whose team or data set the source no
-    longer reads: an item removed, or its data sets narrowed. A held copy stays until the
-    first turn after its release; unread holds retire nothing. A private team's copies are
-    the privacy removal's."""
+    longer reads: an item removed, or its data sets narrowed, a page of addresses a turn
+    (`_addresses_of`). A held copy stays until the first turn after its release; unread
+    holds retire nothing. A private team's copies are the privacy removal's."""
     sets, named = data_sets(t.src), kind.issue_teams(t.src)
 
     def reads(container: str) -> bool:
         if container in LINEAR_DATA_SETS:
             return container in sets
-        if t.teams.get(container, {}).get("status") == PRIVATE:
+        if t.teams.get(container, {}).get("private"):
             return True  # the privacy removal's
         return bool(container) and (named is None or container in named)
 
     dropped = [c for c, n in t.counts.items() if n and not reads(c)]
     if not dropped:
         return
-    touched = t.result.addresses_touched
-    uris = [u for u in await _addresses_of(t, dropped) if u not in touched]
-    if not uris:
-        return
     held = await sync.turn_holds(t.src, t.result)
     if held is None:
         return
-    try:
-        holding = await legal_holds.held_documents(t.src.org, home(t.src)[0], uris, held=held)
-    except HoldsUnreadable as e:
-        log.warning("linear source %s: heads unread, nothing retired: %s", t.src.source_id, e)
-        return
-    retired, _ = await sync.retire_within(
-        t.src,
-        [u for u in uris if u not in holding],
-        cause="store_retired",
-        decided=document_removals.decided_for(t.src, "scope_change"),
-        run=t.run,
-    )
-    t.result.removed += retired
+    touched = t.result.addresses_touched
+
+    async def keep(page: list[str]) -> list[str] | None:
+        page = [u for u in page if u not in touched]
+        try:
+            holding = await legal_holds.held_documents(t.src.org, home(t.src)[0], page, held=held)
+        except HoldsUnreadable as e:
+            log.warning("linear source %s: heads unread, nothing retired: %s", t.src.source_id, e)
+            return None
+        return [u for u in page if u not in holding]
+
+    if uris := await _addresses_of(t, dropped, keep):
+        retired, _ = await sync.retire_within(
+            t.src,
+            uris,
+            cause="store_retired",
+            decided=document_removals.decided_for(t.src, "scope_change"),
+            run=t.run,
+        )
+        t.result.removed += retired
 
 
 def _record(t: _Turn) -> None:
@@ -1057,6 +1204,7 @@ def _record(t: _Turn) -> None:
     t.result.kind_state[TEAMS] = t.teams
     t.result.kind_state[STREAMS] = t.streams
     t.result.kind_state[SETS] = t.sets
+    t.result.kind_state[MOVES] = t.moves
     stamps = [s.get("stamp_issues", "") for s in t.streams.values()]
     stamps += [s.get("stamp", "") for s in t.sets.values()]
     t.result.newest = max((s for s in stamps if sync.valid_stamp(s)), default="")

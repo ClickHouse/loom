@@ -13,7 +13,12 @@ from typing import Any
 import pytest
 
 from server.auth.directory import ClassificationUnavailable
-from server.core.errors import BackendUnavailableError, BadConfigError, OverloadedError
+from server.core.errors import (
+    BackendUnavailableError,
+    BadConfigError,
+    OverloadedError,
+    ValidationError,
+)
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceCheckInput,
@@ -228,3 +233,26 @@ def test_a_workspace_sent_again_with_other_data_sets_replaces_the_held_one(
     # One workspace, not a second one refused at the bound.
     assert world.store.rows[(ORG, NS, "tracker")].items == out.added == [sent]
     assert out.removed == [{"type": "workspace"}]
+
+
+def test_only_an_unresolved_removed_team_key_says_to_remove_by_id(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng = tracker.team(1, "ENG")
+    world.fleet["runs"] = LINEAR_ISSUES_MIGRATION
+    asyncio.run(app.handle_knowledge_source_add(_add({"type": "team", "id": eng})))
+    del tracker.teams[eng]  # deleted, or no longer seen by the key's account
+    gone = [{"type": "team", "key": "ENG"}]
+    with pytest.raises(ValidationError) as raised:
+        asyncio.run(app.handle_knowledge_source_update(_update(remove_items=gone)))
+    assert raised.value.message.endswith(
+        "; remove a source's own team by the id knowledge.source.list shows"
+    )
+    with pytest.raises(ValidationError) as raised:
+        asyncio.run(app.handle_knowledge_source_update(_update(add_items=gone)))
+    assert raised.value.message.endswith("the credential's account must see it")
+    # Removed by its id, it goes.
+    removed = [{"type": "team", "id": eng}, {"type": "team", "id": tracker.team(2, "OPS")}]
+    asyncio.run(app.handle_knowledge_source_update(_update(add_items=removed[1:])))
+    asyncio.run(app.handle_knowledge_source_update(_update(remove_items=removed[:1])))
+    assert world.store.rows[(ORG, NS, "tracker")].items == removed[1:]

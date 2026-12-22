@@ -58,12 +58,14 @@ TEAM_TAG, PROJECT_TAG, STATE_TAG, LABEL_TAG, PRIORITY_TAG = (
     "priority:",
 )
 # The sync-state keys of a team or workspace source's turn: the credential's organization,
-# each team's entry, each issue stream's stamps and each other data set's.
-ORG_STATE, TEAMS_STATE, STREAMS_STATE, SETS_STATE = (
+# each team's entry, each issue stream's stamps, each other data set's, and those of the
+# stream of issues that left the teams the source reads.
+ORG_STATE, TEAMS_STATE, STREAMS_STATE, SETS_STATE, MOVES_STATE = (
     "linear_org",
     "linear_teams",
     "linear_streams",
     "linear_sets",
+    "linear_moves",
 )
 # A team's status: its issues are read (ok, archived), withheld (private) or unknown.
 TEAM_OK, TEAM_PRIVATE, TEAM_NOT_VISIBLE, TEAM_ARCHIVED = (
@@ -451,6 +453,11 @@ def comment_filter(team_ids: Sequence[str] | None, since: str) -> dict[str, Any]
     return _scope(team_ids, ("issue", "team")) | _since(since)
 
 
+def outside_filter(team_ids: Sequence[str], since: str = "") -> dict[str, Any]:
+    """The issues of every team but `team_ids` changed after `since`."""
+    return {"team": {"id": {"nin": list(team_ids)}}} | _since(since)
+
+
 def ids_filter(ids: Sequence[str]) -> dict[str, Any]:
     """The nodes of `ids`, whatever their scope."""
     return {"id": {"in": list(ids)}}
@@ -537,6 +544,7 @@ __all__ = [
     "ADDRESS_KIND",
     "ADDRESS_PREFIX",
     "ISSUE_TYPE",
+    "MOVES_STATE",
     "ORG_STATE",
     "OTHER_SETS",
     "SETS_STATE",
@@ -560,6 +568,7 @@ __all__ = [
     "issue_tags",
     "issue_teams",
     "non_human",
+    "outside_filter",
     "parse_address",
     "project_doc",
     "project_document",

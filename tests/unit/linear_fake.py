@@ -161,9 +161,11 @@ class FakeTracker:
                 if t["key"] in variables["keys"] and (archived or not t["archivedAt"])
             ]
             return self._data({"teams": {"nodes": teams}})
-        if op == "IssueStream":
+        if op in ("IssueStream", "IssueTeams"):
             issues = [
-                i for i in self.issues.values() if self._issue_matches(i, variables["filter"])
+                self._live(i)
+                for i in self.issues.values()
+                if self._issue_matches(i, variables["filter"])
             ]
             return self._page("issues", self._newest(issues), variables)
         if op == "CommentStream":
@@ -179,7 +181,7 @@ class FakeTracker:
             return self._page("issues", issues, variables)
         if op == "IssueState":
             issue = self.issues.get(variables["id"])
-            return _not_found() if issue is None else self._data({"issue": issue})
+            return _not_found() if issue is None else self._data({"issue": self._live(issue)})
         if op in ("SetStream", "SetIds"):
             root = re.match(r"\s*(\w+)\(", body["query"].split("{", 1)[1])
             data_set = _ROOTS[root[1]] if root else ""
@@ -192,11 +194,20 @@ class FakeTracker:
             return self._data({"document": {**node, "content": f"# {node['title']}\n\nBody."}})
         return httpx.Response(400)
 
+    def _live(self, issue: dict[str, Any]) -> dict[str, Any]:
+        """An issue with its team's visibility as the team now has it."""
+        team = self.teams.get(issue["team"]["id"])
+        if team is None:
+            return issue
+        return {**issue, "team": {**issue["team"], "visibility": team["visibility"]}}
+
     def _issue_matches(self, issue: dict[str, Any], filter: dict[str, Any]) -> bool:
         if ids := (filter.get("id") or {}).get("in"):
             return issue["id"] in ids
-        teams = ((filter.get("team") or {}).get("id") or {}).get("in")
-        if teams is not None and issue["team"]["id"] not in teams:
+        teams = (filter.get("team") or {}).get("id") or {}
+        if "in" in teams and issue["team"]["id"] not in teams["in"]:
+            return False
+        if "nin" in teams and issue["team"]["id"] in teams["nin"]:
             return False
         return _since_matches(issue, {"filter": filter})
 

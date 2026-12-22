@@ -40,7 +40,6 @@ from collections.abc import (
     Awaitable,
     Callable,
     Collection,
-    Container,
     Iterable,
     Iterator,
     Mapping,
@@ -814,11 +813,11 @@ def _require_native(src: KnowledgeSource) -> None:
 
 
 @contextlib.contextmanager
-def _store_refusals(suffix: str = "", about: Container[str] | None = None) -> Iterator[None]:
-    """A probe's or a lookup's refusal, as the op answers it; one about an item (of
-    `about`, when given) ends with `suffix`, which carries its own separator. An upstream
-    that answered its API is turned off is refused SOURCE_UNREACHABLE with reason
-    `upstream_disabled`, never as a refused credential."""
+def _store_refusals(suffix: str = "", about: Mapping[str, str] | None = None) -> Iterator[None]:
+    """A probe's or a lookup's refusal, as the op answers it; one about an item ends with
+    `suffix`, or when `about` is given with what it names for that item, either carrying
+    its own separator. An upstream that answered its API is turned off is refused
+    SOURCE_UNREACHABLE with reason `upstream_disabled`, never as a refused credential."""
     with _vendor.watching():
         try:
             yield
@@ -831,11 +830,9 @@ def _store_refusals(suffix: str = "", about: Container[str] | None = None) -> It
         except source_probes.SourceUnreachable as e:
             if (off := _vendor.disabled()) is not None:
                 raise _disabled_refusal(off) from None
-            named = e.item_id and (about is None or e.item_id in about)
+            end = (suffix if about is None else about.get(e.item_id, "")) if e.item_id else ""
             message = f"the source could not be listed: {e}"
-            raise ValidationError(
-                message + (suffix if named else ""), code="SOURCE_UNREACHABLE", **e.detail
-            ) from None
+            raise ValidationError(message + end, code="SOURCE_UNREACHABLE", **e.detail) from None
 
 
 def _disabled_words(reason: str) -> str:
@@ -3602,6 +3599,11 @@ def _require_mined(
     )
 
 
+# How an update removes a held project or team the tracker no longer resolves.
+_REMOVE_PROJECT = "; remove a source's own project by its id"
+_REMOVE_TEAM = "; remove a source's own team by the id knowledge.source.list shows"
+
+
 class _UpdatePlan(NamedTuple):
     """An update's change, checked and probed before the lease."""
 
@@ -3650,12 +3652,12 @@ async def _update_plan(
         return None
     if credential is None:
         credential = _stored_credential(src)
-    removing = {i["slug_id"] for i in removed if "slug_id" in i}
-    # Short ids to UUIDs, the added and the removed in one lookup; a held project is
-    # removed by its id, as knowledge.source.list shows.
-    resolved = await _resolved(
-        src.kind, added + removed, credential, "; remove a source's own project by its id", removing
-    )
+    # Short ids and team keys to UUIDs, the added and the removed in one lookup; a held
+    # project or team the tracker no longer resolves is removed by its id, as
+    # knowledge.source.list shows.
+    removing = {i["slug_id"]: _REMOVE_PROJECT for i in removed if "slug_id" in i}
+    removing |= {i["key"]: _REMOVE_TEAM for i in removed if i["type"] == "team" and "key" in i}
+    resolved = await _resolved(src.kind, added + removed, credential, removing)
     n = len(added)
     added, removed = domain.unique_items(resolved[:n]), domain.unique_items(resolved[n:])
     _require_count(src.kind, added, added_fields)
@@ -3715,13 +3717,13 @@ async def _resolved(
     kind: str,
     items: list[dict[str, Any]],
     credential: Credential,
-    suffix: str = "",
-    about: Container[str] | None = None,
+    about: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """`items` with each tracker project's short id resolved, in the same order and
-    number; the caller drops what then names the same project twice (`domain.unique_items`).
-    A short id the tracker does not know (one of `about`) ends its refusal with `suffix`."""
-    with _store_refusals(suffix, about):
+    """`items` with each tracker project's short id and each team's key resolved, in the
+    same order and number; the caller drops what then names the same project twice
+    (`domain.unique_items`). A short id or key the tracker does not know ends its refusal
+    with what `about` names for it."""
+    with _store_refusals(about=about or {}):
         return await source_probes.resolve(kind, items, credential)
 
 

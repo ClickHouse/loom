@@ -2879,20 +2879,25 @@ async def addresses_in(
     tag: str,
     containers: Collection[str],
     *,
+    after: str = "",
+    limit: int,
     ch: _CHClient | None = None,
 ) -> list[str]:
-    """The addresses, in order, of the live documents the sync wrote under `tag` whose
-    `source_container` is one of `containers`. A decision statement: the answer is what a
-    tracker source's turn removes or retires."""
+    """The first `limit` addresses after `after`, in order, of the live documents the sync
+    wrote under `tag` whose `source_container` is one of `containers`. A decision
+    statement: the answer is what a tracker source's turn removes or retires."""
     if not containers:
         return []
     with decision_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT source_uri FROM loom.documents FINAL {_TAGGED_COPIES} "
-            f"AND {_CONTAINER} IN {{containers:Array(String)}} ORDER BY source_uri",
+            f"AND {_CONTAINER} IN {{containers:Array(String)}} "
+            "AND source_uri > {after:String} ORDER BY source_uri LIMIT {limit:UInt32}",
             params={
                 **_revision_params(org, namespace, tag, False),
                 "containers": sorted(set(containers)),
+                "after": after,
+                "limit": limit,
             },
         )
     return [str(r["source_uri"]) for r in rows]

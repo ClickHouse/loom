@@ -168,6 +168,8 @@ class _World:
         # Whether every replica keeps a rolling window, and each read of it.
         self.rolling_fleet = True
         self.fleet_reads: list[int] = []
+        # The `limit` of each read of a tracker source's addresses by container.
+        self.address_reads: list[int] = []
 
     # store
     async def all_active_sources(self) -> list[KnowledgeSource]:
@@ -249,9 +251,17 @@ class _World:
         copies = await self.source_documents(org, ns, tag)
         return dict(Counter(d["source_container"] for d in copies))
 
-    async def addresses_in(self, org: str, ns: str, tag: str, containers: Any) -> list[str]:
+    async def addresses_in(
+        self, org: str, ns: str, tag: str, containers: Any, *, after: str = "", limit: int
+    ) -> list[str]:
+        self.address_reads.append(limit)
         copies = await self.source_documents(org, ns, tag)
-        return sorted(d["source_uri"] for d in copies if d["source_container"] in containers)
+        found = sorted(
+            d["source_uri"]
+            for d in copies
+            if d["source_container"] in containers and d["source_uri"] > after
+        )
+        return found[:limit]
 
     # the folder store
     def answer(self, request: httpx.Request) -> httpx.Response:

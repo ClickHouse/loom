@@ -497,26 +497,50 @@ def test_customer_requests_are_not_written_once_the_namespace_is_not_known_restr
     assert (first in world.docs) is (later is None)
 
 
-@pytest.mark.parametrize("hidden", [True, False])
-def test_a_team_the_listing_lacks_keeps_its_copies_until_their_lookups_say_gone(
-    world: _World, tracker: FakeTracker, hidden: bool
+def test_a_team_whose_issues_the_key_no_longer_sees_is_taken_as_private(
+    world: _World, tracker: FakeTracker, removals: list[dict[str, Any]]
 ) -> None:
     eng, ops = tracker.team(1, "ENG"), tracker.team(2, "OPS")
     tracker.issue(1, eng, updated=10)
     tracker.issue(2, ops, updated=11)
     world.sources = [_teams_source(_team(eng), _team(ops))]
     _sync()
-    # The team is deleted, or made private to a key whose account is no member: the
-    # tracker hides it and its issues. Or the listing alone left it out.
-    del tracker.teams[ops]
-    if hidden:
-        del tracker.issues[uid(2)]
+    # Made private to accounts the key's is not among, or deleted: the tracker hides the
+    # team and its issues alike.
+    del tracker.teams[ops], tracker.issues[uid(2)]
+    result = _sync()
+    assert result.removed == 1 and set(world.docs) == {_uri(1)}
+    (call,) = removals
+    assert call["uris"] == [_uri(2)] and call["cause"] == "channel_change"
+    team = _teams(world)[ops]
+    assert (team["status"], team["private"]) == ("not_visible", "1")
+    assert not [a for a in world.audits if a["event"] == "knowledge.delete"]
+    # Known private, it is not asked about again.
+    tracker.requests.clear()
+    _sync()
+    assert tracker.ops("IssueIds") == []
+
+
+def test_a_team_the_listing_alone_lacks_keeps_its_copies_until_their_lookups_say_gone(
+    world: _World, tracker: FakeTracker, removals: list[dict[str, Any]]
+) -> None:
+    eng, ops = tracker.team(1, "ENG"), tracker.team(2, "OPS")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, ops, updated=11)
+    world.sources = [_teams_source(_team(eng), _team(ops))]
+    _sync()
+    del tracker.teams[ops]  # its issues are still seen
+    tracker.requests.clear()
     assert _sync().removed == 0  # an incremental turn looks nothing up
     assert _uri(2) in world.docs and _teams(world)[ops]["status"] == "not_visible"
+    assert [v["first"] for v in tracker.ops("IssueIds")] == [1]
     _full(world)
-    result = _sync()
-    assert (_uri(2) in world.docs) is not hidden
-    assert result.removed == (1 if hidden else 0) and _uri(1) in world.docs
+    assert _sync().removed == 0 and removals == []
+    assert {_uri(1), _uri(2)} <= set(world.docs) and _teams(world)[ops]["private"] == ""
+    # Once the lookup no longer finds the issue, the full listing retires it.
+    tracker.issues[uid(2)]["trashed"] = True
+    _full(world)
+    assert _sync().removed == 1 and _uri(2) not in world.docs
 
 
 def test_a_rate_limited_page_keeps_the_run_s_cursor(world: _World, tracker: FakeTracker) -> None:
@@ -821,9 +845,141 @@ def test_a_private_team_s_copies_go_a_slice_a_turn_the_held_ones_last(
 
     monkeypatch.setattr(document_state, "head_facts", _heads)
     tracker.teams[eng]["visibility"] = "private"
+    world.address_reads.clear()
     for _ in range(3):
         _sync()
     assert [c["uris"] for c in removals] == [[_uri(2), _uri(3)], [_uri(4), _uri(5)], [_uri(1)]]
-    # Heads are read for a slice twice the turn's removals, never the whole team.
-    assert [_uri(2), _uri(3), _uri(4), _uri(5)] in asked
+    # A turn reads a page of addresses twice its removals, and their heads, never the
+    # whole team's; the held copy goes last within its page.
+    assert world.address_reads and set(world.address_reads) == {4}
+    assert asked[0] == [_uri(2), _uri(3), _uri(4), _uri(1)]
     assert all(len(a) <= 4 for a in asked)
+
+
+def _move(tracker: FakeTracker, n: int, team_id: str, **kw: Any) -> None:
+    team = tracker.teams[team_id]
+    tracker.issues[uid(n)].update(team={k: team[k] for k in ("id", "key", "name")}, **kw)
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_an_issue_moved_into_a_private_team_is_removed_for_privacy_by_the_next_turn(
+    world: _World, tracker: FakeTracker, removals: list[dict[str, Any]], named: bool
+) -> None:
+    eng = tracker.team(1, "ENG")
+    sec = tracker.team(3, "SEC", visibility="private")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, eng, updated=11)
+    world.sources = [_teams_source(_team(eng), *([_team(sec)] if named else []))]
+    _sync()
+    # Into a private team the source names, or one it does not: either way the issue
+    # leaves the streams of the teams the source reads.
+    _move(tracker, 2, sec, updatedAt=LATER)
+    result = _sync()
+    assert result.removed == 1 and set(world.docs) == {_uri(1)}
+    (call,) = removals
+    assert call["uris"] == [_uri(2)] and call["cause"] == "channel_change"
+    assert call["decided"].mechanism == "scope_change"
+    assert not [a for a in world.audits if a["event"] == "knowledge.delete"]
+    # The moves stream reads every team but the one the source reads.
+    moves = tracker.ops("IssueTeams")
+    assert moves and all(v["filter"]["team"] == {"id": {"nin": [eng]}} for v in moves)
+    assert _teams(world)[eng]["documents"] == "1"
+
+
+def test_a_full_listing_hands_an_issue_its_lookup_finds_in_a_private_team_to_the_removal(
+    world: _World, tracker: FakeTracker, removals: list[dict[str, Any]]
+) -> None:
+    eng = tracker.team(1, "ENG")
+    sec = tracker.team(3, "SEC", visibility="private")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, eng, updated=11)
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    _move(tracker, 2, sec)  # before the moves stream began: no stream shows it
+    assert _sync().removed == 0
+    _full(world)
+    result = _sync()
+    assert result.removed == 1 and set(world.docs) == {_uri(1)}
+    (call,) = removals
+    assert call["uris"] == [_uri(2)] and call["cause"] == "channel_change"
+    # Removed for privacy, not retired with a record that could restore it.
+    assert not [a for a in world.audits if a["event"] == "knowledge.delete"]
+
+
+@pytest.mark.parametrize("change", ["unlisted", "dropped"])
+def test_a_private_team_s_removal_goes_on_once_the_listing_or_the_source_leaves_it_out(
+    world: _World,
+    tracker: FakeTracker,
+    removals: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    monkeypatch.setattr(source_sync_linear_teams, "TEAM_REMOVALS_PER_TURN", 1)
+    eng, ops = tracker.team(1, "ENG"), tracker.team(2, "OPS")
+    tracker.issue(1, eng, updated=10)
+    for n in (2, 3, 4):
+        tracker.issue(n, ops, updated=10 + n)
+    world.sources = [_teams_source(_team(eng), _team(ops))]
+    _sync()
+    tracker.teams[ops]["visibility"] = "private"
+    _sync()
+    assert [c["uris"] for c in removals] == [[_uri(2)]]
+    if change == "unlisted":
+        del tracker.teams[ops]  # the key's account leaves the team
+    else:
+        world.sources = [_teams_source(_team(eng))]  # an admin removes the team item
+    _sync()
+    _sync()
+    assert [c["uris"] for c in removals] == [[_uri(2)], [_uri(3)], [_uri(4)]]
+    assert set(world.docs) == {_uri(1)}
+    assert not [a for a in world.audits if a["event"] == "knowledge.delete"]
+    # With none left, a team the source no longer names leaves its state.
+    _sync()
+    teams = _teams(world)
+    if change == "unlisted":
+        assert (teams[ops]["status"], teams[ops]["private"]) == ("not_visible", "1")
+    else:
+        assert ops not in teams
+
+
+def test_a_lookup_by_id_reads_every_page_before_it_removes(
+    world: _World, tracker: FakeTracker, removals: list[dict[str, Any]]
+) -> None:
+    eng, ops = tracker.team(1, "ENG"), tracker.team(2, "OPS")
+    shared = [tracker.node("projects", n, updated=10 + n, teams=[eng, ops]) for n in (1, 2)]
+    own = tracker.node("projects", 3, updated=13, teams=[ops])
+    world.sources = [
+        _teams_source(_team(eng, include=["projects"]), _team(ops, include=["projects"]))
+    ]
+    _sync()
+    tracker.teams[ops]["visibility"] = "private"
+    tracker.page_size = 1  # one node an answer, and a cursor while more are left
+    _sync()
+    assert [c["uris"] for c in removals] == [[kind.address(ORG_ID, "project", own)]]
+    assert all(kind.address(ORG_ID, "project", i) in world.docs for i in shared)
+
+
+@pytest.mark.parametrize("stop", ["credential", "rate_limited"])
+def test_a_full_turn_the_tracker_stops_reads_no_copy(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    every: list[Any] = []
+    original = world.every_copy
+
+    async def _every(*a: Any, **kw: Any) -> Any:
+        every.append(a)
+        return await original(*a, **kw)
+
+    monkeypatch.setattr(source_sync.store, "every_copy", _every)
+    if stop == "credential":
+        world.sources = [dataclasses.replace(world.sources[0], credential_enc="")]
+    else:
+        tracker.answers["Teams"] = _limited()
+    _full(world)
+    _sync()
+    assert every == []
+    assert _detail(world)["status"] in ("credential_invalid", "rate_limited")

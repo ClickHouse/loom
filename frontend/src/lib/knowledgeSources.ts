@@ -2757,7 +2757,7 @@ export function toggleLinearInclude(include: readonly string[], set: string): st
 /** The team keys and ids typed: an id lower-cased, a key upper-cased, as the server stores
  *  them; duplicates dropped. */
 export function teamRefs(text: string): string[] {
-  return pieces(text, ANY_SPACE, (p) => (PROJECT_ID_RE.test(p.toLowerCase()) ? p.toLowerCase() : p.toUpperCase()));
+  return pieces(text, ANY_SPACE, (p) => (TRACKER_ID_RE.test(p.toLowerCase()) ? p.toLowerCase() : p.toUpperCase()));
 }
 
 /** The team or workspace items a tracker form sends, each with its data sets unless they
@@ -2767,7 +2767,7 @@ export function linearItems(f: SourceForm): Record<string, unknown>[] {
     f.linearInclude.join(",") === LINEAR_DEFAULT_INCLUDE.join(",") ? {} : { include: [...f.linearInclude] };
   if (f.linearScope === "workspace") return [{ type: "workspace", ...include }];
   return teamRefs(f.teams).map((ref) =>
-    PROJECT_ID_RE.test(ref) ? { type: "team", id: ref, ...include } : { type: "team", key: ref, ...include },
+    TRACKER_ID_RE.test(ref) ? { type: "team", id: ref, ...include } : { type: "team", key: ref, ...include },
   );
 }
 
@@ -2775,6 +2775,12 @@ export function linearItems(f: SourceForm): Record<string, unknown>[] {
  *  dialog changes in place. */
 export function isTrackerItem(item: Record<string, unknown>): boolean {
   return item.type === "team" || item.type === "workspace";
+}
+
+/** A tracker source's data sets by the names the form shows them, in the order given; a
+ *  value this build does not know is shown as it is. */
+export function linearDataSetNames(sets: readonly string[]): string {
+  return sets.map((d) => LINEAR_DATA_SETS.find((o) => o.value === d)?.label ?? d).join(", ");
 }
 
 /** A tracker item's data sets as the server reads them: its `include`, else the default. */
@@ -2817,7 +2823,7 @@ function linearTeamProblems(f: SourceForm): string[] {
     const refs = teamRefs(f.teams);
     if (refs.length === 0) problems.push("Add at least one team.");
     if (refs.length > MAX_TEAMS) problems.push(`At most ${MAX_TEAMS} teams.`);
-    const bad = refs.filter((r) => !PROJECT_ID_RE.test(r) && !TEAM_KEY_RE.test(r));
+    const bad = refs.filter((r) => !TRACKER_ID_RE.test(r) && !TEAM_KEY_RE.test(r));
     if (bad.length > 0) problems.push(`Not a team key or id: ${bad.join(", ")}.`);
   }
   if (f.linearInclude.length === 0) problems.push("Pick at least one data set.");
@@ -2866,7 +2872,8 @@ export function emptySourceForm(): SourceForm {
 // off until the server would read the config; the server checks them again.
 const NAME_RE = /^[a-z][a-z0-9_-]{1,31}$/;
 const FOLDER_ID_RE = /^[A-Za-z0-9_-]{10,128}$/;
-const PROJECT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// A tracker project's or team's id (the server's TRACKER_ID_RE).
+const TRACKER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const TEAM_KEY_RE = /^[A-Z0-9_-]{1,16}$/;
 const PAGE_ID_RE = /^[0-9a-f]{32}$/;
 const MEETING_ID_RE = /^[0-9]{9,12}$/;
@@ -2899,7 +2906,7 @@ export function folderIds(text: string): string[] {
 /** Project ids, lower-cased as the server stores them; any other piece (a pasted link)
  *  is kept as typed, so the form can name it. */
 export function projectIds(text: string): string[] {
-  return pieces(text, ANY_SPACE, (p) => (PROJECT_ID_RE.test(p.toLowerCase()) ? p.toLowerCase() : p));
+  return pieces(text, ANY_SPACE, (p) => (TRACKER_ID_RE.test(p.toLowerCase()) ? p.toLowerCase() : p));
 }
 
 /** A bare id (dashed or not), a peek link's `p=` (pages field), or the 32 hex digits ending
@@ -3175,7 +3182,7 @@ function configProblems(f: SourceForm): string[] {
       return problems;
     }
     case "linear":
-      return idProblems(projectIds(f.projects), PROJECT_ID_RE, "project", "a project id (a UUID)");
+      return idProblems(projectIds(f.projects), TRACKER_ID_RE, "project", "a project id (a UUID)");
     case "notion": {
       const pages = pageIds(f.pages);
       const databases = databaseIds(f.databases);
