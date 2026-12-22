@@ -989,6 +989,62 @@ def _kept_in(leg: Leg, keys: Sequence[tuple[str, str]], version: int | None = No
             leg.versions[(org, ns)] = version
 
 
+def test_the_catalogue_index_lane_leaves_the_release_legs_cursor_as_it_wrote_it(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the catalogue leg's index lane, which runs after the release leg in the
+    same pass and shares its cursor, writes that cursor when it runs out of time: the next
+    pass's release leg would read a cursor it cannot parse and open a fresh round, so a
+    round longer than one pass never closes."""
+    from server.knowledge.app import catalog_leg, catalog_section
+    from server.knowledge.app.source_governance import PassReads
+    from server.knowledge.store import catalog as catalog_store
+    from server.knowledge.store import sources as source_store
+
+    refreshed: list[str] = []
+
+    async def indexed_namespaces() -> dict[tuple[str, str], catalog_store.IndexMarker]:
+        # Due whatever the clock: their last refreshes did not finish.
+        marker = catalog_store.IndexMarker(DEFERRED_AT, complete=False)
+        return dict.fromkeys([(ORG, "a"), (ORG, "b")], marker)
+
+    async def all_active_sources() -> list[KnowledgeSource]:
+        return []
+
+    async def inactive_namespaces(pairs: Any) -> set[tuple[str, str]]:
+        return set()
+
+    async def refresh_index(org: str, namespace: str, *, stop_at: float, retired: bool) -> bool:
+        refreshed.append(namespace)
+        return True
+
+    monkeypatch.setattr(catalog_store, "indexed_namespaces", indexed_namespaces)
+    monkeypatch.setattr(source_store, "all_active_sources", all_active_sources)
+    monkeypatch.setattr(source_store, "inactive_namespaces", inactive_namespaces)
+    monkeypatch.setattr(catalog_section, "refresh_index", refresh_index)
+    _kept_in(leg, _keys(60), 10**20)  # 60 changed keys: a round of two passes
+
+    def one_pass(cursor: str) -> str:
+        """The cursor the supervisor keeps after a pass that runs the release leg, then an
+        index lane out of time before its first namespace."""
+        ctx = pass_context.begin(hold_release.WORKER, resume_cursor=cursor)
+        try:
+            asyncio.run(hold_release.run_pass(stop_at=1e18))
+            released = ctx.cursor
+            tally = catalog_leg.Tally()
+            asyncio.run(catalog_leg.index_lane(PassReads(), [], stop_at=0.0, tally=tally))
+        finally:
+            pass_context.clear()
+        assert tally.behind and refreshed == [] and ctx.cursor == released
+        return ctx.cursor or cursor
+
+    first = one_pass("")
+    opened = hold_release.parse_cursor(first).round
+    assert opened != 0  # 50 of the 60 walked: the round stays open
+    closed = hold_release.parse_cursor(one_pass(first))
+    assert closed.round == 0 and closed.since == opened  # the same round closed
+
+
 def test_an_empty_cursor_walks_120_keys_50_50_20_then_moves_since(
     leg: Leg, monkeypatch: pytest.MonkeyPatch
 ) -> None:

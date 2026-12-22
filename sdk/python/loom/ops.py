@@ -8303,6 +8303,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "tags": "card",
         "discover_org_wide": "",
     },
+    "knowledge.source.sync_now": {"qualify": ""},
     "knowledge.source.update": {
         "repo": "",
         "members_notified": "",
@@ -8324,6 +8325,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "modes": "contract",
         "lag_bounds": "contract",
         "terms": "contract",
+        "deletion_lag_action": "contract",
     },
     "knowledge.add": {
         "change_note": "",
@@ -8401,6 +8403,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "modes": "contract",
         "lag_bounds": "contract",
         "terms": "contract",
+        "deletion_lag_action": "contract",
     },
     "knowledge.source.worker_assign_preview": {
         "access": "",
@@ -8409,6 +8412,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "modes": "",
         "lag_bounds": "",
         "terms": "",
+        "deletion_lag_action": "",
     },
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     "knowledge.update_metadata": {
@@ -18885,7 +18889,9 @@ class ContractView(TypedDict, total=False):
     terms: Required["TermsView"]
     credential_mode: Required[str]
     data_sets: NotRequired[list["DataSetView"]]
+    deletion_lag_action: NotRequired[Literal["flag", "withhold"]]
     qualification: NotRequired[Optional["QualificationView"]]
+    qualify_requested_at: NotRequired[Optional[str]]
 
 
 class LagBoundsView(TypedDict, total=False):
@@ -18905,6 +18911,7 @@ class QualificationView(TypedDict, total=False):
     stage: Required[str]
     api_version: NotRequired[str]
     ran_at: Required[str]  # date-time as ISO-8601 text
+    requalify: NotRequired[bool]
 
 
 class CatalogItem(TypedDict, total=False):
@@ -20142,7 +20149,7 @@ class KnowledgeGap(TypedDict, total=False):
 
 
 class KnowledgeGetInput(TypedDict, total=False):
-    "Fetch a single document by source_uri."
+    "Fetch a single document by source_uri, or a `catalog://` catalogue card."
 
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -20180,7 +20187,7 @@ class CharRange(TypedDict, total=False):
 
 
 class KnowledgeGetBody(TypedDict, total=False):
-    "Fetch a single document by source_uri."
+    "Fetch a single document by source_uri, or a `catalog://` catalogue card."
 
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -23994,6 +24001,7 @@ class KnowledgeSourceSyncNowInput(TypedDict, total=False):
     name: Required[str]
     full: NotRequired[bool]
     accept_absent: NotRequired[bool]
+    qualify: NotRequired[bool]
 
 
 class KnowledgeSourceSyncNowBody(TypedDict, total=False):
@@ -24004,6 +24012,7 @@ class KnowledgeSourceSyncNowBody(TypedDict, total=False):
     name: Required[str]
     full: NotRequired[bool]
     accept_absent: NotRequired[bool]
+    qualify: NotRequired[bool]
 
 
 class KnowledgeSourceSyncNowOutput(TypedDict, total=False):
@@ -24050,6 +24059,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
     terms: NotRequired[Optional["TermsInput"]]
+    deletion_lag_action: NotRequired[Optional[Literal["flag", "withhold"]]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     secret_policy: NotRequired[Optional[Literal["", "redact", "hold", "refuse"]]]
     secret_allow_patterns: NotRequired[Optional[list[str]]]
@@ -24120,6 +24130,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
     terms: NotRequired[Optional["TermsInput"]]
+    deletion_lag_action: NotRequired[Optional[Literal["flag", "withhold"]]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     secret_policy: NotRequired[Optional[Literal["", "redact", "hold", "refuse"]]]
     secret_allow_patterns: NotRequired[Optional[list[str]]]
@@ -24161,6 +24172,7 @@ class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):
     readers: Required[list[str]]
     profile_digests: Required[list[str]]
     budget_want_rps: NotRequired[Optional[float]]
+    features: NotRequired[list[str]]
 
 
 class KnowledgeSourceWorkerClaimBody(TypedDict, total=False):
@@ -24170,6 +24182,7 @@ class KnowledgeSourceWorkerClaimBody(TypedDict, total=False):
     readers: Required[list[str]]
     profile_digests: Required[list[str]]
     budget_want_rps: NotRequired[Optional[float]]
+    features: NotRequired[list[str]]
 
 
 class KnowledgeSourceWorkerClaimOutput(TypedDict, total=False):
@@ -24213,7 +24226,16 @@ class KnowledgeSourceWorkerQualify(TypedDict, total=False):
     "The server asks the turn to qualify its source's spec: run the conformance harness"
 
     stage: NotRequired[Literal["live"]]
-    reason: Required[Literal["first", "retry"]]
+    reason: Required[Literal["first", "retry", "request", "nightly"]]
+    canary: NotRequired[Optional["KnowledgeSourceWorkerCanary"]]
+
+
+class KnowledgeSourceWorkerCanary(TypedDict, total=False):
+    "The access probe a qualification turn puts before its listing: one document whose"
+
+    document_id: Required[str]
+    member: Required[str]
+    group: Required[str]
 
 
 class KnowledgeSourceWorkerAttention(TypedDict, total=False):
@@ -24257,6 +24279,7 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     reader_stats: NotRequired[Optional[dict[str, int]]]
     qualification: NotRequired[Optional["KnowledgeSourceWorkerQualification"]]
     contract: NotRequired[Optional["DeclaredContract"]]
+    canary_put: NotRequired[bool]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -24379,6 +24402,7 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     reader_stats: NotRequired[Optional[dict[str, int]]]
     qualification: NotRequired[Optional["KnowledgeSourceWorkerQualification"]]
     contract: NotRequired[Optional["DeclaredContract"]]
+    canary_put: NotRequired[bool]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -24613,6 +24637,7 @@ class KnowledgeSourceWorkerAssignInput(TypedDict, total=False):
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
     terms: NotRequired[Optional["TermsInput"]]
+    deletion_lag_action: NotRequired[Optional[Literal["flag", "withhold"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -24643,6 +24668,7 @@ class KnowledgeSourceWorkerAssignBody(TypedDict, total=False):
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
     terms: NotRequired[Optional["TermsInput"]]
+    deletion_lag_action: NotRequired[Optional[Literal["flag", "withhold"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -24678,6 +24704,7 @@ class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
     terms: NotRequired[Optional["TermsInput"]]
+    deletion_lag_action: NotRequired[Optional[Literal["flag", "withhold"]]]
 
 
 class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
@@ -24703,6 +24730,7 @@ class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
     terms: NotRequired[Optional["TermsInput"]]
+    deletion_lag_action: NotRequired[Optional[Literal["flag", "withhold"]]]
 
 
 class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
@@ -37795,7 +37823,9 @@ class SearchQueryInput(TypedDict, total=False):
     page: NotRequired[str]
     include_turns: NotRequired[bool]
     sections: NotRequired[
-        Optional[list[Literal["memory", "knowledge", "profile", "conversations", "tracker"]]]
+        Optional[
+            list[Literal["memory", "knowledge", "profile", "conversations", "tracker", "catalog"]]
+        ]
     ]
     coverage: NotRequired[Literal["summary", "full"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
@@ -37845,7 +37875,9 @@ class SearchQueryBody(TypedDict, total=False):
     page: NotRequired[str]
     include_turns: NotRequired[bool]
     sections: NotRequired[
-        Optional[list[Literal["memory", "knowledge", "profile", "conversations", "tracker"]]]
+        Optional[
+            list[Literal["memory", "knowledge", "profile", "conversations", "tracker", "catalog"]]
+        ]
     ]
     coverage: NotRequired[Literal["summary", "full"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
@@ -37868,6 +37900,7 @@ class SearchQueryOutput(TypedDict, total=False):
     knowledge: NotRequired["SearchSection"]
     profile: NotRequired[dict[str, Any]]
     conversations: NotRequired[dict[str, Any]]
+    catalog: NotRequired[Optional["CatalogSearchSection"]]
 
 
 class LiveSearchResults(TypedDict, total=False):
@@ -37890,6 +37923,29 @@ class LiveSearchHit(TypedDict, total=False):
 
 
 SearchSection = dict[str, Any]
+
+
+class CatalogSearchSection(TypedDict, total=False):
+    "The catalogue cards the query named exactly, then those it means, best first."
+
+    results: NotRequired[list["CatalogSearchHit"]]
+    error: NotRequired[str]
+    skipped: NotRequired[str]
+    cut_off: NotRequired[str]
+
+
+class CatalogSearchHit(TypedDict, total=False):
+    "A catalogue card the query names or means: where to read, never an answer."
+
+    type: Required[Literal["source", "item"]]
+    name: Required[str]
+    namespace: Required[str]
+    kind: Required[str]
+    description: NotRequired[Optional[str]]
+    mode: NotRequired[Optional[str]]
+    state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown"]]
+    evidence: NotRequired[Literal["discovery"]]
+    next: NotRequired[Optional["NextCall"]]
 
 
 class SessionBriefCloseInput(TypedDict, total=False):

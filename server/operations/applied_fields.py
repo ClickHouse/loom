@@ -108,6 +108,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "tags": "card",
         "discover_org_wide": "",
     },
+    # A server a release behind records a plain sync request in place of a qualification,
+    # and names `qualify` in `ignored_args`.
+    "knowledge.source.sync_now": {"qualify": ""},
     # As the add; a server whose card holds no examples answers `card` too, so
     # `ignored_args` alone tells whether `examples` was applied. A server that sets the
     # contract answers it in `contract`.
@@ -132,6 +135,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "modes": "contract",
         "lag_bounds": "contract",
         "terms": "contract",
+        "deletion_lag_action": "contract",
     },
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
@@ -240,6 +244,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "modes": "contract",
         "lag_bounds": "contract",
         "terms": "contract",
+        "deletion_lag_action": "contract",
     },
     "knowledge.source.worker_assign_preview": {
         "access": "",
@@ -248,6 +253,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "modes": "",
         "lag_bounds": "",
         "terms": "",
+        "deletion_lag_action": "",
     },
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     # A server that confirms answers `confirm_results`; one that protects, `protected`.

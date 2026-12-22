@@ -11,8 +11,9 @@ since answers the passages of then with today's title, description, tags and met
 What such a read never returns: a chunk an erasure stamped, a document an unfinished
 erasure may cover (the ledger fence), a document a restore's record says was deleted at
 the time asked, a mirrored or companion copy, a copy of an assigned source nobody
-verified within the bound (`copy_freshness`: it is withheld now, whatever it served
-then), or the original file. It stores, caches and credits nothing but the receipt a
+verified within the bound or a document of a native source withheld past its deletion
+bound (`copy_freshness`: it is withheld now, whatever it served then), or the original
+file. It stores, caches and credits nothing but the receipt a
 present-time read leaves. Access is the caller's access now.
 """
 
@@ -304,7 +305,7 @@ async def _exact(input: KnowledgeGetInput, head: DocumentRow, asked: _Asked) -> 
 async def _get_at(input: KnowledgeGetInput, asked: _Asked) -> KnowledgeGetOutput:
     # served: hidden_text.served
     org, ns, uri = input.org, input.namespace, input.source_uri
-    # A withheld copy is not read: it answers as an address that holds nothing.
+    # A withheld document is not read: it answers as an address that holds nothing.
     head = (
         None
         if await copy_freshness.hidden(org, ns, uri)
@@ -335,7 +336,7 @@ async def _get_revision(input: KnowledgeGetInput, revision: int) -> KnowledgeGet
     # served: hidden_text.served
     org, ns, uri = input.org, input.namespace, input.source_uri
     head = (
-        None  # a withheld copy, as in `_get_at`
+        None  # a withheld document, as in `_get_at`
         if await copy_freshness.hidden(org, ns, uri)
         else await documents_repo.get_one(org, ns, uri, include_superseded=True)
     )
@@ -661,7 +662,7 @@ async def _left_out(
 ) -> None:
     """Set on `found` whether the search left out a document it could return. The legs
     read the chunks under one embedding model; the ingestions live at the time asked
-    under any other, inside the request's filters and outside the withheld copies
+    under any other, inside the request's filters and outside the withheld documents
     (`search._where`), are judged as hits are (`_kept`), so a document absent then,
     deleted since, without a row or fenced does not count, nor, under the Postgres
     authority, an ingestion a newer one stands for; under the ClickHouse authority an

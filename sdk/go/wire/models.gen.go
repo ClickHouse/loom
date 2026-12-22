@@ -1076,6 +1076,27 @@ type CatalogItem struct {
 	ContentState Optional[string] `json:"content_state,omitempty"`
 }
 
+// CatalogSearchHit is a model used by Loom operations.
+type CatalogSearchHit struct {
+	Type        string             `json:"type"`
+	Name        string             `json:"name"`
+	Namespace   string             `json:"namespace"`
+	Kind        string             `json:"kind"`
+	Description Optional[string]   `json:"description,omitempty"`
+	Mode        Optional[string]   `json:"mode,omitempty"`
+	State       string             `json:"state"`
+	Evidence    *string            `json:"evidence,omitempty"`
+	Next        Optional[NextCall] `json:"next,omitempty"`
+}
+
+// CatalogSearchSection is a model used by Loom operations.
+type CatalogSearchSection struct {
+	Results *[]CatalogSearchHit `json:"results,omitempty"`
+	Error   *string             `json:"error,omitempty"`
+	Skipped *string             `json:"skipped,omitempty"`
+	CutOff  *string             `json:"cut_off,omitempty"`
+}
+
 // CatalogTable is a model used by Loom operations.
 type CatalogTable struct {
 	Name    string          `json:"name"`
@@ -5220,15 +5241,17 @@ type ContextUseGuidance struct {
 
 // ContractView is a model used by Loom operations.
 type ContractView struct {
-	Version        *int64                      `json:"version,omitempty"`
-	Engine         string                      `json:"engine"`
-	SpecDigest     *string                     `json:"spec_digest,omitempty"`
-	Words          *map[string]WordView        `json:"words,omitempty"`
-	LagBounds      LagBoundsView               `json:"lag_bounds"`
-	Terms          TermsView                   `json:"terms"`
-	CredentialMode string                      `json:"credential_mode"`
-	DataSets       *[]DataSetView              `json:"data_sets,omitempty"`
-	Qualification  Optional[QualificationView] `json:"qualification,omitempty"`
+	Version            *int64                      `json:"version,omitempty"`
+	Engine             string                      `json:"engine"`
+	SpecDigest         *string                     `json:"spec_digest,omitempty"`
+	Words              *map[string]WordView        `json:"words,omitempty"`
+	LagBounds          LagBoundsView               `json:"lag_bounds"`
+	Terms              TermsView                   `json:"terms"`
+	CredentialMode     string                      `json:"credential_mode"`
+	DataSets           *[]DataSetView              `json:"data_sets,omitempty"`
+	DeletionLagAction  *string                     `json:"deletion_lag_action,omitempty"`
+	Qualification      Optional[QualificationView] `json:"qualification,omitempty"`
+	QualifyRequestedAt Optional[string]            `json:"qualify_requested_at,omitempty"`
 }
 
 // ConversationAppendInput is the request to conversation.append.
@@ -11965,6 +11988,7 @@ type KnowledgeSourceSyncNowInput struct {
 	Name         string `json:"name"`
 	Full         *bool  `json:"full,omitempty"`
 	AcceptAbsent *bool  `json:"accept_absent,omitempty"`
+	Qualify      *bool  `json:"qualify,omitempty"`
 }
 
 // KnowledgeSourceSyncNowOutput is the response from knowledge.source.sync_now.
@@ -12013,6 +12037,7 @@ type KnowledgeSourceUpdateInput struct {
 	Modes                Optional[map[string]*RungChoice]      `json:"modes,omitempty"`
 	LagBounds            Optional[LagBoundsInput]              `json:"lag_bounds,omitempty"`
 	Terms                Optional[TermsInput]                  `json:"terms,omitempty"`
+	DeletionLagAction    Optional[string]                      `json:"deletion_lag_action,omitempty"`
 	RateBudget           Optional[KnowledgeSourceRateBudget]   `json:"rate_budget,omitempty"`
 	SecretPolicy         Optional[string]                      `json:"secret_policy,omitempty"`
 	SecretAllowPatterns  Optional[[]string]                    `json:"secret_allow_patterns,omitempty"`
@@ -12104,6 +12129,7 @@ type KnowledgeSourceWorkerAssignInput struct {
 	Modes               Optional[map[string]*RungChoice] `json:"modes,omitempty"`
 	LagBounds           Optional[LagBoundsInput]         `json:"lag_bounds,omitempty"`
 	Terms               Optional[TermsInput]             `json:"terms,omitempty"`
+	DeletionLagAction   Optional[string]                 `json:"deletion_lag_action,omitempty"`
 	IncludePerItem      json.RawMessage                  `json:"include_per_item,omitempty"`
 }
 
@@ -12143,6 +12169,7 @@ type KnowledgeSourceWorkerAssignPreviewInput struct {
 	Modes               Optional[map[string]*RungChoice] `json:"modes,omitempty"`
 	LagBounds           Optional[LagBoundsInput]         `json:"lag_bounds,omitempty"`
 	Terms               Optional[TermsInput]             `json:"terms,omitempty"`
+	DeletionLagAction   Optional[string]                 `json:"deletion_lag_action,omitempty"`
 }
 
 // KnowledgeSourceWorkerAssignPreviewOutput is the response from knowledge.source.worker_assign_preview.
@@ -12185,6 +12212,13 @@ type KnowledgeSourceWorkerBudget struct {
 	Declared   *bool    `json:"declared,omitempty"`
 }
 
+// KnowledgeSourceWorkerCanary is a model used by Loom operations.
+type KnowledgeSourceWorkerCanary struct {
+	DocumentID string `json:"document_id"`
+	Member     string `json:"member"`
+	Group      string `json:"group"`
+}
+
 // KnowledgeSourceWorkerCapabilitiesInput is the request to knowledge.source.worker_capabilities.
 type KnowledgeSourceWorkerCapabilitiesInput = WorkerCapabilitiesInput
 
@@ -12204,6 +12238,7 @@ type KnowledgeSourceWorkerClaimInput struct {
 	Readers        []string          `json:"readers"`
 	ProfileDigests []string          `json:"profile_digests"`
 	BudgetWantRps  Optional[float64] `json:"budget_want_rps,omitempty"`
+	Features       *[]string         `json:"features,omitempty"`
 }
 
 // KnowledgeSourceWorkerClaimOutput is the response from knowledge.source.worker.claim.
@@ -12242,6 +12277,7 @@ type KnowledgeSourceWorkerCommitInput struct {
 	ReaderStats      Optional[map[string]int64]                   `json:"reader_stats,omitempty"`
 	Qualification    Optional[KnowledgeSourceWorkerQualification] `json:"qualification,omitempty"`
 	Contract         Optional[DeclaredContract]                   `json:"contract,omitempty"`
+	CanaryPut        *bool                                        `json:"canary_put,omitempty"`
 	BudgetWantRps    Optional[float64]                            `json:"budget_want_rps,omitempty"`
 	RateLimitAnswers *[]KnowledgeSourceWorkerRateLimitAnswer      `json:"rate_limit_answers,omitempty"`
 }
@@ -12369,8 +12405,9 @@ type KnowledgeSourceWorkerQualification struct {
 
 // KnowledgeSourceWorkerQualify is a model used by Loom operations.
 type KnowledgeSourceWorkerQualify struct {
-	Stage  *string `json:"stage,omitempty"`
-	Reason string  `json:"reason"`
+	Stage  *string                               `json:"stage,omitempty"`
+	Reason string                                `json:"reason"`
+	Canary Optional[KnowledgeSourceWorkerCanary] `json:"canary,omitempty"`
 }
 
 // KnowledgeSourceWorkerRateLimitAnswer is a model used by Loom operations.
@@ -20556,6 +20593,7 @@ type QualificationView struct {
 	Stage      string  `json:"stage"`
 	APIVersion *string `json:"api_version,omitempty"`
 	RanAt      string  `json:"ran_at"`
+	Requalify  *bool   `json:"requalify,omitempty"`
 }
 
 // QueryAggregate is a model used by Loom operations.
@@ -22455,6 +22493,7 @@ type SearchOutput struct {
 	Knowledge     *SearchSection                       `json:"knowledge,omitempty"`
 	Profile       *map[string]json.RawMessage          `json:"profile,omitempty"`
 	Conversations *map[string]json.RawMessage          `json:"conversations,omitempty"`
+	Catalog       Optional[CatalogSearchSection]       `json:"catalog,omitempty"`
 }
 
 // SearchQueryInput is the request to search.query.

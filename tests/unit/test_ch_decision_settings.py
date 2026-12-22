@@ -41,7 +41,14 @@ from server.identity.app import direct_roles, namespace_classification
 from server.identity.store import instance_transfers
 from server.insights.store import sql_access as sql_access_store
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
-from server.knowledge.app import access_explain, item_links_write, source_access, source_search
+from server.knowledge.app import (
+    access_explain,
+    copy_freshness,
+    item_links_write,
+    source_access,
+    source_search,
+)
+from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.access_list import AccessList, to_json
@@ -57,6 +64,7 @@ from server.knowledge.store import (
     speaker_matches,
     transcribed_audio,
 )
+from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
 
@@ -71,6 +79,8 @@ from server.memory.app import decision_people_read, decision_versions_read
 from server.memory.store import MemoryRow, entity_records, history
 
 OFF = {"use_query_condition_cache": 0}
+# Kept before the unit suite's stand-in replaces it for every read of withheld sources.
+_WITHHOLDING_CARDS = catalog_store.withholding_cards
 
 
 def test_decision_settings_is_a_new_dict_on_every_call() -> None:
@@ -377,6 +387,14 @@ async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
         await read()
 
 
+async def _withheld_sources(client: _SettingsRecorder) -> None:
+    """The withhold cards of a namespace, which decide whether a native source's documents
+    are left out of every read."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(catalog_store, "withholding_cards", _WITHHOLDING_CARDS)
+        await copy_freshness._read_withholding("acme", ["team"], client)
+
+
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
 _SPEC = "a" * 64
 _HANDLE = "lh_t5m2k0_" + "0" * 32
@@ -491,6 +509,15 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "access explanation": _access_explanation,
     "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
     "retirement pending": lambda c: source_retirements.pending(_ITEM, ch=c),  # type: ignore[arg-type]
+    "withheld sources": _withheld_sources,
+    # The tags that say whether an address a read holds is a withheld source's document.
+    "withheld tags": lambda c: copy_freshness.kept(
+        Withheld(org="acme", tagged=frozenset({("team", "source:wiki")})),
+        "acme",
+        "team",
+        ["kb/notes.md"],
+        ch=c,
+    ),
     "retirement switches": lambda c: switched_in(  # type: ignore[arg-type]
         "acme", ["docs", "wiki"], limit=5, ch=c
     ),

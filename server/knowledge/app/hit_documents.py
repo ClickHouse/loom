@@ -39,9 +39,9 @@ def stored_at(hit: _SearchHit) -> tuple[str, str]:
 
 async def page_rows(org: str, keys: Sequence[tuple[str, str]]) -> list[PageDocument]:
     """The live rows at the stored addresses `keys` that a reader may be served: a copy
-    whose source passed the withhold bound is not read."""
-    held = await copy_freshness.withheld_at(org, keys)
-    return await documents.page_documents(org, [k for k in keys if not held.hides(*k)])
+    whose source passed the withhold bound, or a document of a native source withheld
+    past its deletion bound, is not read."""
+    return await documents.page_documents(org, await copy_freshness.kept_at(org, keys))
 
 
 async def fill(org: str, hits: list[_SearchHit]) -> dict[tuple[str, str], PageDocument]:
@@ -55,15 +55,16 @@ async def fill(org: str, hits: list[_SearchHit]) -> dict[tuple[str, str], PageDo
     (`_transcribed_by`). The stored link and date are served through
     `source_fields.served`: a link that is not https, or a text that is no time, is None;
     a creation time before 1971 is None too (`clean_iso`). Each row's metadata is parsed
-    once for the page. A hit of a copy whose source passed the withhold bound is removed
-    from `hits` and its document is not read. Answers the rows read, by stored address
-    (`stored_at`)."""
+    once for the page. A hit that a read leaves out, judged by the tags it carries (a copy
+    whose source passed the withhold bound, a native source's withheld past its deletion
+    bound), is removed from `hits` and its document is not read. Answers the rows read, by
+    stored address (`stored_at`)."""
     if not hits:
         return {}
-    # The legs left out the sources past the bound; a hit whose source passed it since
-    # they ranked the page is taken off it.
-    held = await copy_freshness.withheld_at(org, [stored_at(h) for h in hits])
-    hits[:] = [h for h in hits if not held.hides(*stored_at(h))]
+    # The legs left out what was withheld; a hit withheld since they ranked the page is
+    # taken off it.
+    held = await copy_freshness.withheld_for(org, [stored_at(h) for h in hits])
+    hits[:] = [h for h in hits if not held.hides_address(*stored_at(h), tags=h.tags)]
     rows = await documents.page_documents(org, [stored_at(h) for h in hits])
     found = {(r["namespace"], r["source_uri"]): r for r in rows}
     metas = {key: json_object(row["metadata"]) for key, row in found.items()}

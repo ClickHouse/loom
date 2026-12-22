@@ -57,6 +57,8 @@ REASONS = {
     "inner": "it is reached only through listed functions that applied the bound",
     "hold": "a legal hold's coverage, its refusals and its admin's list of what it "
     "preserves: a hold preserves a withheld copy as any other",
+    "bound": "it is the bound: the tags it reads of addresses its caller holds decide which "
+    "of them a read leaves out",
 }
 
 # The functions of a store module that return documents, chunks, their addresses,
@@ -100,6 +102,7 @@ READS: dict[str, frozenset[str]] = {
             "section_slice",
             "set_members",
             "shared_document_exists",
+            "tags_of",
             "written_outside",
             "written_since",
         }
@@ -191,6 +194,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "documents_term",  # a term over the key columns, no statement
             "drop_committed",
             "excluded_sql",
+            "held_addresses_sql",  # a term over the key columns, no statement
             "hidden_sql",  # a term over the hidden-text columns, no statement
             "insert_many",
             "insert_one",
@@ -258,7 +262,6 @@ APPLIES = frozenset(
         "knowledge.app.access_explain._withheld",
         "knowledge.app.citations._compared",
         "knowledge.app.citations._identified",
-        "knowledge.app.copy_freshness.withheld_at",
         "knowledge.app.covering._read_page",
         "knowledge.app.covering._rows",
         "knowledge.app.covering.covering_rows",
@@ -290,7 +293,6 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.document_living",
         "knowledge.app.inspect._Inspect.extraction",
         "knowledge.app.inspect._Inspect.findings",
-        "knowledge.app.inspect._Inspect.hides",
         "knowledge.app.inspect._Inspect.ingestions",
         "knowledge.app.inspect._Inspect.listed",
         "knowledge.app.inspect._Inspect.named",
@@ -331,6 +333,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "knowledge.app.inspect._Inspect.listed",
         "knowledge.app.inspect._Inspect.one",
     ),
+    "knowledge.app.copy_freshness.kept": "bound",
     "cli.instance_export.refuse_unpublished_documents": "offline",
     "cli.instance_import._held_uri": "offline",
     "cli.ops._Rechunk._page": "offline",
@@ -603,13 +606,13 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/document_purge.py": "retirement and sync, count",
     # The document check's statements, the near-duplicate rule's too: a report names no
     # address the inspection hides, and its counts count every live document.
-    "server/knowledge/store/document_links.py": "through: knowledge.app.inspect._Inspect.hides",
+    "server/knowledge/store/document_links.py": "through: knowledge.app.inspect._Inspect.named",
     "server/knowledge/store/document_parses.py": "count, "
-    "through: knowledge.app.inspect._Inspect.hides",
+    "through: knowledge.app.inspect._Inspect.named",
     "server/knowledge/store/documents.py": "store",
     "server/knowledge/store/inspect.py": "store",
     "server/knowledge/store/near_duplicates.py": "count, "
-    "through: knowledge.app.inspect._Inspect.hides",
+    "through: knowledge.app.inspect._Inspect.named",
     "server/knowledge/store/legal_holds.py": "hold",
     # After a Postgres restore, whether any document under a mirror's name is left.
     "server/knowledge/store/mirrors.py": "count",
@@ -662,8 +665,11 @@ _TABLE = re.compile(r"\bloom\.(documents|chunks)\b")
 _BOUND = frozenset(
     {
         "server.knowledge.app.copy_freshness.hidden",
+        "server.knowledge.app.copy_freshness.kept",
+        "server.knowledge.app.copy_freshness.kept_at",
         "server.knowledge.app.copy_freshness.served",
         "server.knowledge.app.copy_freshness.withheld",
+        "server.knowledge.app.copy_freshness.withheld_for",
     }
 )
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -998,9 +1004,8 @@ from server.knowledge.app import copy_freshness
 from server.knowledge.store import pg_documents
 
 
-async def page(org, namespaces, keys):
-    held = await copy_freshness.withheld(org, namespaces)
-    return await _batch(org, [key for key in keys if not held.hides(*key)])
+async def page(org, keys):
+    return await _batch(org, await copy_freshness.kept_at(org, keys))
 
 
 async def _batch(org, keys):

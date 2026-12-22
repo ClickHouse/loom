@@ -92,6 +92,7 @@ def _change(
     *,
     assigned: bool = True,
     kind: str = "mcp",
+    always_withhold: bool = False,
 ) -> CardContract:
     return validate_change(
         change,
@@ -102,6 +103,7 @@ def _change(
         permissioned=False,
         assigned=assigned,
         kind=kind,
+        always_withhold=always_withhold,
     )
 
 
@@ -329,6 +331,38 @@ def test_the_wire_change_is_the_domains() -> None:
     assert change.lag_bounds == {"content": 600}
     assert change.terms == Terms("bounded", 3, "Kept three days.")
     assert change_of(None, None, None) == ContractChange()
+    assert change_of(None, None, None, "withhold") == ContractChange(deletion_lag_action="withhold")
+
+
+# Fails when `flag` is kept for a source whose copies always withhold past the deletion
+# bound, when `withhold` is refused for a native one, or when the action is written though
+# the call did not change it.
+def test_flag_is_refused_where_the_copies_always_withhold() -> None:
+    contract = _contract(EVERY)
+    refused = _refused(contract, ContractChange(deletion_lag_action="flag"), always_withhold=True)
+    assert refused.reason == "deletion_always_withheld"
+    held = _change(contract, ContractChange(deletion_lag_action="withhold"), always_withhold=True)
+    assert held.deletion_lag_action == "withhold"
+
+    native = _change(contract, ContractChange(deletion_lag_action="withhold"))
+    assert columns_of(native, CardContract()) == {"deletion_lag_action": "withhold"}
+    back = _change(contract, ContractChange(deletion_lag_action="flag"), native)
+    assert columns_of(back, native) == {"deletion_lag_action": "flag"}
+    kept = _change(contract, ContractChange(lag_bounds={"content": 600}), native)
+    assert kept.deletion_lag_action == "withhold"
+    assert "deletion_lag_action" not in columns_of(kept, native)
+
+
+# Fails when a stored action this build cannot read, '' included, reads as anything but the
+# `withhold` the read that leaves documents out takes it for, or when a row with no action
+# column reads as anything but the column's default.
+@pytest.mark.parametrize(
+    ("raw", "action"),
+    [("withhold", "withhold"), ("flag", "flag"), ("", "withhold"), ("hide", "withhold")],
+)
+def test_an_unknown_stored_action_reads_as_withhold(raw: str, action: str) -> None:
+    assert card_contract({"deletion_lag_action": raw}).deletion_lag_action == action
+    assert card_contract({}).deletion_lag_action == "flag"
 
 
 # Fails when a stored value this build cannot read raises a data set above `none`, or is
