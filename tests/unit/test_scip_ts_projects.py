@@ -4556,8 +4556,8 @@ def test_the_own_name_grep_reads_past_the_user_s_git_config(
     """The user's git config sets `color.ui`, `grep.lineNumber`, `grep.column`,
     `grep.fullName` and `grep.patternType`. The own-name grep sets each back, so
     `src/use.ts`'s import of `@x/lib` still counts: adding `src/index.native.ts` under
-    `[".native", ""]` moves it, and a read from the package's own directory, below the
-    repository's top, finds it by the path from there."""
+    `[".native", ""]` moves it, and a read from `packages`, below the repository's top
+    and above the package, finds it by the path from there."""
     repo, lib = tmp_path / "repo", (tmp_path / "repo/packages/lib").resolve()
     _write(repo, "packages/lib/package.json", json.dumps(_LIB_INDEX))
     _write(repo, "packages/lib/tsconfig.json", json.dumps({"compilerOptions": _NATIVE}))
@@ -4572,8 +4572,9 @@ def test_the_own_name_grep_reads_past_the_user_s_git_config(
     out = _run("has-config", repo, added, "--base", base, "packages/lib")
     assert out.returncode == 0, out.stderr
     rewrite = _MOD._rewrite()
-    scopes = rewrite.package_scopes(lib)
-    assert _MOD._naming_themselves(lib, rewrite, scopes, scopes) == {lib}
+    below = (repo / "packages").resolve()  # below the repository's top, above the package
+    scopes = rewrite.package_scopes(below)
+    assert _MOD._naming_themselves(below, rewrite, scopes, scopes) == {lib}
 
 
 def test_the_own_name_pattern_reads_a_literal_whole_whichever_alternative_matches() -> None:
