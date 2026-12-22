@@ -69,10 +69,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# schemas/migrations/346_audience_gate.sql: once every live process runs it, every replica
+# schemas/migrations/347_audience_gate.sql: once every live process runs it, every replica
 # narrows a content read by its audience and reads `public` as the public principal, so
 # an audience-bound token and a grant to the public principal may be issued.
-AUDIENCE_MIGRATION: Final = 346
+AUDIENCE_MIGRATION: Final = 347
 AUDIENCE_HEADER: Final = "X-Loom-Audience"
 # The longest address a person audience names.
 _ADDRESS_MAX_CHARS: Final = 254
