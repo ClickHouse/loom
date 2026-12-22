@@ -271,10 +271,10 @@ CASES = [
     ),
     pytest.param(
         "person.alias_remove",
-        _ALIAS,
+        _ALIAS | {"address": ADDRESS.title()},
         AliasRemoveOutput(removed=True),
         _PERSON_ROW | {"removed": True},
-        id="an alias removed",
+        id="an alias removed under another spelling of its address",
     ),
     pytest.param(
         "person.alias_remove",

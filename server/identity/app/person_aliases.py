@@ -98,14 +98,25 @@ async def handle_confirm(input: AliasConfirmInput) -> AliasConfirmOutput:
     )
 
 
+def _alias_subject(input: Any, response: Any, outcome: str) -> dict[str, Any]:
+    """The person as the call named them and the address in lower case, as the alias is
+    stored, each as a digest (`loom.audit_log` outlives an erasure, so it names neither in
+    clear), and the answer's `outcome`. One address gives one digest in an add's row and in
+    its removal's, however each call spelled it."""
+    return {
+        **audit.input_subject(input),
+        "address": audit.digest(input.address.lower()),
+        outcome: audit.answered(response, outcome),
+    }
+
+
 def add_audit_subject(input: AliasAddInput, response: Any) -> dict[str, Any]:
-    """What person.alias_add's audit row records: the person and the address as digests
-    (`audit.input_subject`: the audit log outlives an erasure, so it names neither in
-    clear) and `changed`, false when the person already held the alias."""
-    return {**audit.input_subject(input), "changed": audit.answered(response, "changed")}
+    """What person.alias_add's audit row records: the person and the address as digests and
+    `changed`, false when the person already held the alias."""
+    return _alias_subject(input, response, "changed")
 
 
 def remove_audit_subject(input: AliasRemoveInput, response: Any) -> dict[str, Any]:
     """What person.alias_remove's audit row records: the person and the address as digests,
     as the add's row does, and `removed`, false when the person held no such alias."""
-    return {**audit.input_subject(input), "removed": audit.answered(response, "removed")}
+    return _alias_subject(input, response, "removed")
