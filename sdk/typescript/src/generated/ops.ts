@@ -6013,6 +6013,65 @@ export interface DelegationGrantOutput {
   ns_roles: Array<[string, string]>;
 }
 
+export interface DelegationListInput {
+  /** The org; the token's. */
+  org: string;
+  /** `own`: the consents you gave. `org`: every person's, for an org admin. Default `own`. */
+  scope?: "own" | "org";
+  /** With scope `org`: one bot's only. */
+  bot?: string;
+  /** With scope `org`: one person's only, by any address or handle of theirs. */
+  person?: string;
+  /** Consents per page; 50 by default, at most 200. */
+  limit?: number;
+  /** The `next_cursor` of the previous page. */
+  cursor?: string;
+}
+
+export interface DelegationRow {
+  /** The consent's id, which `delegation.revoke` takes. */
+  consent_id: string;
+  /** The bot that reads as the person. */
+  bot: string;
+  /** The person it reads as. */
+  person: string;
+  /** What it may read as the person, of what your view of the org reaches. */
+  namespaces: string[];
+  /** When it was approved (UTC). */
+  granted_at: string; // date-time
+  /** When it ends unless renewed (UTC). */
+  expires_at: string; // date-time
+  /** When a token was last issued under it (UTC); null for none in 30 days, for a consent cut to your view, or when the last use could not be read. */
+  last_used_at: string | null;
+  /** It ends within the renewal notice: the bot asks the person again first. */
+  renewable: boolean;
+}
+
+export interface DelegationListOutput {
+  org: string;
+  scope: "own" | "org";
+  delegations: DelegationRow[];
+  /** Pass as `cursor` for the next page. */
+  next_cursor?: string;
+  /** The last uses could not be read in time; every row answers `last_used_at` null. */
+  last_use_unread?: boolean;
+}
+
+export interface DelegationRevokeInput {
+  /** The org; the token's. */
+  org: string;
+  /** The consent's id, as `delegation.list` answers. */
+  consent_id: string;
+}
+
+export interface DelegationRevokeOutput {
+  consent_id: string;
+  /** False: it was revoked already, and nothing changed. */
+  revoked: boolean;
+  /** Seconds within which every server refuses the bot's next request with it. */
+  effective_within_s: number;
+}
+
 export interface EntityDecideInput {
   org: string;
   namespace: string;
@@ -24632,6 +24691,8 @@ export type OpName =
   | "decision.review_queue"
   | "delegation.consent_link"
   | "delegation.grant"
+  | "delegation.list"
+  | "delegation.revoke"
   | "entity.decide"
   | "entity.history"
   | "erasure.export"
@@ -25211,6 +25272,8 @@ export interface OpMap {
   "decision.review_queue": { input: DecisionReviewQueueInput; output: DecisionReviewQueueOutput };
   "delegation.consent_link": { input: DelegationConsentLinkInput; output: DelegationConsentLinkOutput };
   "delegation.grant": { input: DelegationGrantInput; output: DelegationGrantOutput };
+  "delegation.list": { input: DelegationListInput; output: DelegationListOutput };
+  "delegation.revoke": { input: DelegationRevokeInput; output: DelegationRevokeOutput };
   "entity.decide": { input: EntityDecideInput; output: EntityDecideOutput };
   "entity.history": { input: EntityHistoryInput; output: EntityHistoryOutput };
   "erasure.export": { input: ErasureExportInput; output: ErasureExportOutput };
@@ -25790,6 +25853,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "decision.review_queue", group: "decision", method: "reviewQueue", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "delegation.consent_link", group: "delegation", method: "consentLink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },
   { name: "delegation.grant", group: "delegation", method: "grant", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, replays: false },
+  { name: "delegation.list", group: "delegation", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "delegation.revoke", group: "delegation", method: "revoke", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "entity.decide", group: "entity", method: "decide", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "entity.history", group: "entity", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "erasure.export", group: "erasure", method: "export", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000 },

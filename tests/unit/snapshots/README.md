@@ -26,9 +26,13 @@ reads the file and honours the update switch.
 
 Readers other than the owner: `test_code_compiler_tiers.py` reads the
 `all_on` profile of `worker_registry.json` to check that each compiler-tier
-card names workers the registry builds, and the dashboard's
+card names workers the registry builds, the dashboard's
 `frontend/src/views/assistant/cards/planes.test.ts` reads `mentor_planes.json`
-to check that each plane maps to a page or to none.
+to check that each plane maps to a page or to none, and the chat app's
+`chat_app/tests/test_contract_fixtures.py` holds its stream fixtures to the
+streams of `assistant_contract.json`. After regenerating that snapshot, run
+`LOOM_UPDATE_CHAT_FIXTURES=1 chat_app/.venv/bin/python -m pytest -q chat_app/tests/test_contract_fixtures.py`
+to write the fixtures again.
 
 Run each update command on its own file. `LOOM_UPDATE_SNAPSHOT=1` is shared
 by the two SDK snapshots, `live_settings.json` and `settings_defaults.json`, so

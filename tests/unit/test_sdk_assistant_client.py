@@ -138,10 +138,12 @@ def test_eof_after_partial_text_does_not_yield_a_completed_answer() -> None:
             async for event in agent.assistant.stream("q"):
                 seen.append(event)
 
-    with pytest.raises(LoomError, match="before completion"):
+    with pytest.raises(LoomError, match="before completion") as cut:
         asyncio.run(run())
     assert seen == [AssistantText("Deploys freeze "), AssistantText("on Fridays.")]
     assert len(sent) == 1
+    # A response cut off: the answer may have run.
+    assert (cut.value.category, cut.value.retryable, cut.value.status) == ("dependency", False, 0)
 
 
 def test_text_after_done_cannot_change_the_completed_answer() -> None:
@@ -287,8 +289,9 @@ def test_an_unreadable_chunk_is_skipped_and_unreadable_usage_reads_as_0() -> Non
 
 
 def test_a_stream_that_ends_before_the_answer_began_is_an_error() -> None:
-    with pytest.raises(LoomError, match="before the answer began"):
+    with pytest.raises(LoomError, match="before the answer began") as cut:
         _collect(_agent(lambda r: httpx.Response(200, content=b"data: [DONE]\n\n")))
+    assert (cut.value.category, cut.value.retryable) == ("dependency", False)
 
 
 def test_a_connection_cut_mid_stream_is_unreachable() -> None:

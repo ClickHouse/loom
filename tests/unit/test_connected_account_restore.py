@@ -13,7 +13,7 @@ from server.code.app.index import repo_registry
 from server.core import leases, mode_steps, pg_code_repos, pg_mirrors, pg_registry
 from server.erasure.app import replay
 from server.knowledge.app import connected_accounts as accounts
-from server.knowledge.app import latch_boot, source_states_boot, sources_boot
+from server.knowledge.app import latch_boot, legal_holds_boot, source_states_boot, sources_boot
 from server.knowledge.app import restore_reconcile as knowledge_restore
 from server.memory.app import code_link_cursors, records_boot
 from server.memory.app import restore_reconcile as memory_restore
@@ -196,6 +196,9 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
         before_publish()
         return restore_backlog.Republished(0, 0)
 
+    async def no_holds(*args, **kwargs):
+        return legal_holds_boot.Brought(0, [])
+
     async def none_owed(table):
         return pg_mirrors.Backlog(0, 0, None)
 
@@ -214,6 +217,8 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
     monkeypatch.setattr(replay, "completed_since", empty)
     monkeypatch.setattr(replay, "still_open", empty)
     monkeypatch.setattr(replay, "copy_refusals", zero)
+    monkeypatch.setattr(legal_holds_boot, "write_back", no_holds)
+    monkeypatch.setattr(legal_holds_boot, "record_behind", no_holds)
     monkeypatch.setattr(memory_restore, "redactions_lost_by", empty)
     monkeypatch.setattr(memory_restore, "covers", readable)
     monkeypatch.setattr(memory_restore, "republish", republish)

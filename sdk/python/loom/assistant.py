@@ -22,7 +22,7 @@ from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from loom.errors import LoomError, from_response
+from loom.errors import LoomError, _set_sdk_class, from_response
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -325,6 +325,15 @@ def _completion(raw: Any) -> AssistantCompletion | None:
     )
 
 
+def _cut_off(what: str, request_id: str) -> LoomError:
+    """A stream that ended before its end: `dependency`, as a response cut off is, and
+    not retryable, since the answer may have run."""
+    err = LoomError(f"{ROUTE}: {what}")
+    err.request_id = request_id
+    _set_sdk_class(err, "dependency", False)
+    return err
+
+
 def _messages(question: str, history: Sequence[dict[str, str]] | None) -> list[dict[str, str]]:
     return [*(history or []), {"role": "user", "content": question}]
 
@@ -394,13 +403,9 @@ class AssistantClient:
                 if text:
                     yield AssistantText(text)
         if not reading.run_id:
-            err = LoomError(f"{ROUTE}: the stream ended before the answer began")
-            err.request_id = request_id
-            raise err
+            raise _cut_off("the stream ended before the answer began", request_id)
         if not complete:
-            err = LoomError(f"{ROUTE}: the stream ended before completion")
-            err.request_id = request_id
-            raise err
+            raise _cut_off("the stream ended before completion", request_id)
         yield reading.answer()
 
     async def ask(

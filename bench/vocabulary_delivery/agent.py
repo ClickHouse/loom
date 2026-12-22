@@ -35,7 +35,6 @@ from bench._gate import (
     GateResult,
     gate_from_args,
     normalize_label,
-    printed_lines,
 )
 from bench.design_rationale.llm import (
     CHARS_PER_TOKEN_WORST,
@@ -217,4 +216,6 @@ def run(
         "reader tokens: "
         + "; ".join(f"{arm} {t['in']} in, {t['out']} out" for arm, t in tokens.items())
     )
-    return summary, lines + printed_lines(result, args)
+    # The verdict sets the run's exit code, so a published pair prints its block on every
+    # run, as a withheld one prints its reason.
+    return summary, lines + result.lines()

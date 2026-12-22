@@ -117,11 +117,11 @@ from server.core import (
     pg_registry,
     usage_counts,
 )
-from server.core.ch_params import chunks
-from server.core.datetimes import to_naive_utc
+from server.core.ch_params import chunks, none_of
+from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.grant_sql import LIVE_GRANT
 from server.core.principals import personal_name
-from server.erasure.domain.held_scope import DocFilter
+from server.erasure.domain.held_scope import HELD_PARAMS, DocFilter
 from server.erasure.domain.person_keys import person_keys
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS, parse_session_scope
 from server.erasure.store.mutations import current_doc_filter, doc_filter_sql
@@ -839,8 +839,8 @@ async def _erase_knowledge_once(
         else:
             where, arg, scoped = "org = $1 AND user_id = $2", user_id, None
             locked = await _lock_user_knowledge(conn, org, user_id)
-        # The legal-hold filter of the step: held documents keep their heads, deliveries
-        # and dataset rows, and no fence names their ids.
+        # The legal-hold filter of the step: the documents it keeps keep their heads,
+        # deliveries and dataset rows, and no fence names their ids.
         f = current_doc_filter()
         kept, held_args = _pg_doc_filter(f)
         all_args: list[Any] = [org, arg, *held_args]
@@ -1007,32 +1007,66 @@ async def held_unpublished_heads(
     prefixes: Sequence[str],
     *,
     spellings: Sequence[str] = (),
+    before: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """Heads of `namespaces` that a delivery still owes ClickHouse, tagged with one of
     `tags`, at one of `uris` or at an address under one of `prefixes` (a repository's
-    document set): (namespace, source_uri, tags, blob_path, artifact_sha256). A held
+    document set): (namespace, source_uri, tags, blob_path, artifact_sha256, mine). A held
     document committed here whose loom.documents row is not published yet is among them.
-    With `spellings`, only the heads those users wrote or that name one of them in
-    `PERSON_COLUMNS`, as a user's documents step reaches them."""
+    `mine` is true of every head with no `spellings`; with them, of the heads those users
+    wrote or that name one of them in `PERSON_COLUMNS`, as a user's document steps
+    reach them. With `before` (UTC), a replay's bound, of those only the heads its
+    erasure covered: a head last committed before it; with `spellings` also a head the
+    user wrote whose text was written before it, and another writer's head that names
+    the user with a name set before it; with none also a head first committed in its
+    namespace before it whose text was written before it. A commit that stores no text
+    carries the writer and the times of the text and of each name it does not set from
+    the row it replaces, and no commit changes the time of the first commit. A text
+    stored again unchanged takes the time of that write, so a head the user wrote, or a
+    namespace's, whose text was stored again from the bound on is not among them. The
+    other heads are answered too, the other writers' and those the erasure did not
+    cover: a hold keeps the originals they name whoever uploaded the same bytes,
+    whenever."""
     if not pg.enabled() or pg.unstorable(org):
         return []
     names = [n for n in namespaces if not pg.unstorable(n)]
     if not names:
         return []
     args: list[Any] = [org, names, list(tags), list(uris), list(prefixes)]
-    mine = ""
+    mine, wrote = "true", "lower(h.user_id) = ANY($6::text[])"
     if spellings:
-        mine = f" AND (lower(h.user_id) = ANY($6::text[]) OR {pg_document_person('$6')})"
+        # A head that names nobody compares NULL, which is not the user's.
+        mine = f"COALESCE({wrote} OR {pg_document_person('$6')}, false)"
         args.append([s for s in spellings if not pg.unstorable(s)])
+    if before is not None:
+        # In the column, not a condition on the rows: a head the erasure did not cover is
+        # answered as none of the scope's, and the originals it names stay kept.
+        args.append(as_aware_utc(before))
+        bound = f"${len(args)}"
+        # The same instant for the row's times, which are ClickHouse's ISO text in UTC.
+        at = f"({bound}::timestamptz AT TIME ZONE 'UTC')"
+        written_before = f"(h.row->>'ingested_at')::timestamp < {at}"
+        if spellings:
+            # The name tests only for another writer's head: a text write keeps the
+            # names of the row it replaces, and the release deletes what the user wrote.
+            named = " OR ".join(
+                f"({_pg_named_before(key, set_at, '$6', at)})"
+                for key, set_at in PERSON_COLUMNS.items()
+            )
+            covered = f"({wrote} AND {written_before}) OR (NOT {wrote} AND ({named}))"
+        else:
+            covered = f"(h.first_committed_at < {bound} AND {written_before})"
+        mine += f" AND (h.committed_at < {bound} OR {covered})"
     rows = await pg.fetch(
         "SELECT h.namespace, h.source_uri, "
         "ARRAY(SELECT jsonb_array_elements_text(COALESCE(h.row->'tags', '[]'::jsonb))) AS tags, "
         "COALESCE(h.row->>'blob_path', '') AS blob_path, "
-        "COALESCE(h.row->>'artifact_sha256', '') AS artifact_sha256 "
+        "COALESCE(h.row->>'artifact_sha256', '') AS artifact_sha256, "
+        f"{mine} AS mine "
         "FROM loom.knowledge_heads h WHERE h.org = $1 AND h.namespace = ANY($2::text[]) "
         "AND ((h.row->'tags') ?| $3::text[] OR h.source_uri = ANY($4::text[]) "
-        "OR EXISTS (SELECT 1 FROM unnest($5::text[]) AS p WHERE starts_with(h.source_uri, p)))"
-        f"{mine} AND EXISTS (SELECT 1 FROM loom.knowledge_deliveries d WHERE d.org = h.org "
+        "OR EXISTS (SELECT 1 FROM unnest($5::text[]) AS p WHERE starts_with(h.source_uri, p))) "
+        "AND EXISTS (SELECT 1 FROM loom.knowledge_deliveries d WHERE d.org = h.org "
         "AND d.namespace = h.namespace AND d.source_uri = h.source_uri AND NOT d.settled)",
         *args,
     )
@@ -1059,7 +1093,9 @@ async def documents_in_clickhouse(
     ClickHouse holds, merged-away ones aside, page by page along the table's key (each
     namespace by source URI), each read sequentially consistent: a version another replica
     acknowledged is among them. A user's scope first reads the namespaces holding the user's
-    rows. Under a legal-hold filter, a held document's ids are not among them.
+    rows. Under a legal-hold filter, the ids of a document it keeps are not among them: an
+    `exclude` filter with hashes binds them (`doc_filter_sql`), and one by address, which
+    has none (`HeldScope.by_address`), has its addresses left out here.
     """
     from server.core.ch import get_client, sequential_reads
 
@@ -1078,6 +1114,7 @@ async def documents_in_clickhouse(
         names = [str(r["namespace"]) for r in rows]
     held, held_params = doc_filter_sql("loom.documents")
     for ns in names:
+        kept_sql, kept_params, kept = _kept_by_address(ns)
         params: dict[str, Any] = {
             "org": org,
             "ns": ns,
@@ -1086,12 +1123,14 @@ async def documents_in_clickhouse(
             "uri": "",
             "id": "",
             **held_params,
+            **kept_params,
         }
         while True:
             with sequential_reads():
                 rows = await ch.query_all(
                     "SELECT DISTINCT source_uri, toString(doc_id) AS id FROM loom.documents "
-                    f"WHERE org = {{org:String}} AND namespace = {{ns:String}}{mine}{held} "
+                    f"WHERE org = {{org:String}} AND namespace = {{ns:String}}{mine}{held}"
+                    f"{kept_sql} "
                     # The plain bound is what the key analysis uses (it skips the
                     # granules before it); the tuple orders ids within a source.
                     "AND source_uri >= {uri:String} "
@@ -1100,11 +1139,30 @@ async def documents_in_clickhouse(
                     params=params,
                 )
             page = [(str(r["source_uri"]), str(r["id"])) for r in rows]
-            if page:
-                yield [(ns, uri, doc_id) for uri, doc_id in page]
+            if found := [(ns, uri, doc_id) for uri, doc_id in page if uri not in kept]:
+                yield found
             if len(page) < size:
                 break
             params["uri"], params["id"] = page[-1]
+
+
+def _kept_by_address(namespace: str) -> tuple[str, dict[str, Any], frozenset[str]]:
+    """How the evidence read of `namespace` leaves out the addresses the current filter
+    keeps by address (`HeldScope.by_address`): the fragment (leading ` AND`) and
+    parameters that leave them out in the statement, with no address left for the
+    reader, where they fit HELD_PARAMS parameters, as a document statement's filter
+    does; past that no fragment, and the addresses for the reader to drop from each
+    page. ('', {}, no address) under any other filter."""
+    f = current_doc_filter()
+    if f is None or not f.by_address:
+        return "", {}, frozenset()
+    uris = sorted({uri for ns, uri in f.docs if ns == namespace})
+    if not uris:
+        return "", {}, frozenset()
+    term, bound = none_of("source_uri", uris, "kept")
+    if len(bound) > HELD_PARAMS:
+        return "", {}, frozenset(uris)
+    return f" AND {term}", bound, frozenset()
 
 
 async def _keep_evidence(conn: Any, org: str, gone: list[tuple[str, str]], quiet_s: float) -> None:
@@ -1493,10 +1551,18 @@ async def delete_pg_curation_by_namespace(org: str, namespace: str | Sequence[st
 # upload records, and deletes the objects, the ClickHouse rows and, in a user's scope, the
 # catalog rows of each batch it erases; the Postgres-only step `pg_document_catalog.delete`,
 # right after it, deletes the namespace's rows or the user's upload records, and is what a
-# Postgres restore's replay runs.
+# Postgres restore's replay runs. Beside a legal hold the user's step first erases, the
+# same way, the own originals its own read finds, in a run of the erasure and never in
+# a replay.
 _CATALOG = "loom.document_catalog"
 _UPLOADERS = "loom.document_uploaders"
 _IN_PAIRS = "(namespace, sha256) IN (SELECT * FROM unnest($2::text[], $3::text[]))"
+# A location under the root bound at `n` (the configured bucket and prefix, as a location)
+# and four segments below it, as Loom lays a key out: org, namespace, hash and write.
+_UNDER_ROOT = (
+    "starts_with(location, ${n}) AND "
+    "cardinality(string_to_array(substr(location, length(${n}) + 1), '/')) = 4"
+)
 
 
 def _storable_pairs(pairs: Sequence[tuple[str, str]]) -> list[list[str]]:
@@ -1517,11 +1583,10 @@ async def catalog_scope_counts(
         args: list[Any] = [[n for n in namespaces if not pg.unstorable(n)]]
     else:
         where, args = _IN_PAIRS, _storable_pairs(pairs)
-    n = len(args) + 2
+    under_root = _UNDER_ROOT.format(n=len(args) + 2)
     row = await pg.fetchrow(
         "SELECT count(*) FILTER (WHERE location <> '') AS stored, "
-        f"count(*) FILTER (WHERE location <> '' AND NOT (starts_with(location, ${n}) AND "
-        f"cardinality(string_to_array(substr(location, length(${n}) + 1), '/')) = 4)) "
+        f"count(*) FILTER (WHERE location <> '' AND NOT ({under_root})) "
         f"AS elsewhere FROM {_CATALOG} WHERE org = $1 AND {where}",
         org,
         *args,
@@ -1530,15 +1595,19 @@ async def catalog_scope_counts(
     return int(row["stored"] or 0), int(row["elsewhere"] or 0)
 
 
-async def uploaded_by(org: str, user_id: str) -> list[tuple[str, str]]:
-    """The (namespace, sha) of every original the user's upload records name."""
+async def uploaded_by(
+    org: str, user_id: str, *, namespaces: Sequence[str] | None = None
+) -> list[tuple[str, str]]:
+    """The (namespace, sha) of every original the user's upload records name: in
+    `namespaces` alone when given, read by the key prefix `(org, user_id, namespace)`."""
     if pg.unstorable((org, user_id)):
         return []
-    rows = await pg.fetch(
-        f"SELECT DISTINCT namespace, sha256 FROM {_UPLOADERS} WHERE org = $1 AND user_id = $2",
-        org,
-        user_id,
-    )
+    sql = f"SELECT DISTINCT namespace, sha256 FROM {_UPLOADERS} WHERE org = $1 AND user_id = $2"
+    args: list[Any] = [org, user_id]
+    if namespaces is not None:
+        sql += " AND namespace = ANY($3::text[])"
+        args.append([n for n in namespaces if not pg.unstorable(n)])
+    rows = await pg.fetch(sql, *args)
     return sorted((str(r["namespace"]), str(r["sha256"])) for r in rows)
 
 
@@ -1584,9 +1653,10 @@ async def catalog_named(
 def _pg_blob_filter(f: DocFilter | None, first: int) -> tuple[str, list[Any]]:
     """The Postgres form of the legal-hold filter on an original's rows
     (`DocFilter.predicate`'s `blob` kind), its arguments numbered from `first`: under
-    `exclude` the held namespaces' originals but those only erasable documents name are
-    left out, under `outside` the held namespaces, and under `include` only the filter's
-    originals are taken."""
+    `exclude` the held namespaces' originals but the erasable originals are left out,
+    under `outside` the held namespaces, and under `include` only the filter's originals
+    are taken: its documents', or a page of a user's erasable originals with no
+    document."""
     if f is None:
         return "", []
     if f.mode == "outside":
@@ -1600,6 +1670,42 @@ def _pg_blob_filter(f: DocFilter | None, first: int) -> tuple[str, list[Any]]:
         f" AND (NOT (namespace = ANY(${first + 2}::text[])) OR {named})",
         [*args, list(f.namespaces)],
     )
+
+
+def _not_held_originals(first: int) -> str:
+    """Leaves out the rows of the originals a held document names, bound as their namespaces
+    and hashes at `first` and `first + 1`: the condition of a user's census count and of
+    a replay's delete under the filter by address, so the census counts no record of a
+    held original, which every run of the step keeps. Planned with the bound list,
+    `NOT EXISTS` is an anti-join by merge or by hash at any length of the list; `NOT IN`
+    compares each row with the whole list once the list outgrows the planner's hash
+    memory. A replay's step sends it once a page on one session, which it sets to plan every
+    execution with its values (`delete_pg_document_catalog_by_user`). The census's count
+    is its session's only execution of the statement, which the default plans with its
+    values."""
+    return (
+        f" AND NOT EXISTS (SELECT 1 FROM unnest(${first}::text[], ${first + 1}::text[])"
+        " AS h(ns, sha) WHERE h.ns = namespace AND h.sha = sha256)"
+    )
+
+
+def _pg_upload_filter(f: DocFilter | None, first: int) -> tuple[str, list[Any]]:
+    """The legal-hold filter on a user's upload records, its arguments numbered from
+    `first`. A run beside a hold takes them as an original's other rows
+    (`_pg_blob_filter`). Under `exclude` the records outside the held namespaces go and,
+    inside them, those of the erasable originals the step read, the user's own that no
+    held document names: a record of any other original that the user writes in a held
+    namespace after that read stays, and the census counts it unless a held document
+    names its original. Under `outside` the records of the held namespaces stay, and
+    under `include` only the filter's originals' are taken: past one filter a record of
+    a held namespace goes under the page of originals that erases its original, which
+    finds the original by the record. A replay's filter by address names no erasable
+    original: under it every record goes but those of the held originals the user's own
+    upload records name (`DocFilter.held_blobs`), in a held namespace too, a pair per
+    such record at most, whatever the holds keep of other writers."""
+    if f is None or not f.by_address:
+        return _pg_blob_filter(f, first)
+    return _not_held_originals(first), _storable_pairs(f.held_blobs)
 
 
 async def _delete_pages(conn: Any, table: str, where: str, args: Sequence[Any]) -> int:
@@ -1666,11 +1772,129 @@ async def delete_catalog_rows_naming(
     return int(status.split()[-1])
 
 
+def held_namespaces_in(names: Sequence[str]) -> list[str]:
+    """Of `names`, the namespaces whose originals the current legal-hold filter keeps:
+    its held namespaces under `exclude` and `outside`. None with no filter, and none
+    under `include`, whose filter names originals and no namespace."""
+    f = current_doc_filter()
+    return [] if f is None else [n for n in names if n in f.namespaces]
+
+
+class CatalogRow(NamedTuple):
+    """A catalog row as a page of `catalog_page` read it."""
+
+    sha: str
+    location: str  # '' for bytes held in ClickHouse
+    # Whether the location lies under the root asked for, in Loom's layout below it.
+    under_root: bool
+    written_at: datetime  # the row's version: a write of the same bytes restamps it
+
+
+async def catalog_page(
+    org: str, namespace: str, after: str, limit: int, root: str
+) -> list[CatalogRow]:
+    """Up to `limit` of the namespace's catalog rows after the hash `after`, in hash
+    order. `root`: the configured bucket and prefix as a location; a row's object can be
+    listed only under it and four segments below it, `catalog_scope_counts`'s rule."""
+    if pg.unstorable((org, namespace, after)):
+        return []
+    rows = await pg.fetch(
+        f"SELECT sha256, location, {_UNDER_ROOT.format(n=5)} AS under_root, written_at "
+        f"FROM {_CATALOG} WHERE org = $1 AND namespace = $2 AND sha256 > $3 "
+        "ORDER BY sha256 LIMIT $4",
+        org,
+        namespace,
+        after,
+        limit,
+        root,
+    )
+    return [
+        CatalogRow(str(r["sha256"]), str(r["location"]), bool(r["under_root"]), r["written_at"])
+        for r in rows
+    ]
+
+
+# The upload records `u` of the originals bound as hashes with the write time of each
+# one's catalog row, those no later than that time. An upload writes its record before
+# its bytes and its catalog row, so the records of every upload that row stood for are
+# among them, and a record written since belongs to an upload that is still storing its
+# bytes. One condition for the page's delete and for the census's count of the same page.
+_RECORDS_AS_READ = (
+    "unnest($3::text[], $4::timestamptz[]) AS g(sha256, written_at) "
+    "WHERE u.org = $1 AND u.namespace = $2 AND u.sha256 = g.sha256 "
+    "AND u.created_at <= g.written_at"
+)
+
+
+async def delete_catalog_rows_as_read(org: str, namespace: str, rows: Sequence[CatalogRow]) -> int:
+    """The namespace's catalog rows of `rows`, each only while its location and its write
+    time are those a page read: a row the move to the bucket switched, or an upload of
+    the same bytes restamped, since that read stays, and the next run reads it anew.
+    With them, in the same transaction, the upload records of the originals whose row
+    went (`_RECORDS_AS_READ`), so a row and its records go together. The rows deleted,
+    of both tables."""
+    if pg.unstorable((org, namespace)) or not rows:
+        return 0
+    async with pg.transaction() as conn:
+        gone = await conn.fetch(
+            f"DELETE FROM {_CATALOG} WHERE org = $1 AND namespace = $2 AND "
+            "(sha256, location, written_at) IN "
+            "(SELECT * FROM unnest($3::text[], $4::text[], $5::timestamptz[])) "
+            "RETURNING sha256, written_at",
+            org,
+            namespace,
+            [row.sha for row in rows],
+            [row.location for row in rows],
+            [row.written_at for row in rows],
+        )
+        if not gone:
+            return 0
+        status = await conn.execute(
+            f"DELETE FROM {_UPLOADERS} u USING {_RECORDS_AS_READ}",
+            org,
+            namespace,
+            [str(r["sha256"]) for r in gone],
+            [r["written_at"] for r in gone],
+        )
+    return len(gone) + int(status.split()[-1])
+
+
+async def count_upload_records_as_read(org: str, namespace: str, rows: Sequence[CatalogRow]) -> int:
+    """The upload records `delete_catalog_rows_as_read` deletes with `rows`, counted."""
+    if pg.unstorable((org, namespace)) or not rows:
+        return 0
+    n = await pg.fetchval(
+        f"SELECT count(*) FROM {_UPLOADERS} u, {_RECORDS_AS_READ}",
+        org,
+        namespace,
+        [row.sha for row in rows],
+        [row.written_at for row in rows],
+    )
+    return int(n or 0)
+
+
+def _lone_records(n: int) -> str:
+    """An upload record whose original has no catalog row, written at least as long ago
+    as the seconds bound at `n`: the sweep's bound on the same records
+    (`pg_blobs.forget_uploads`, `document_blob_min_age_seconds`), since a younger one
+    may belong to an upload that is still storing its bytes. One condition for the
+    namespace's step and its census, so the census counts no record the step keeps."""
+    return (
+        f"NOT EXISTS (SELECT 1 FROM {_CATALOG} c WHERE c.org = {_UPLOADERS}.org "
+        f"AND c.namespace = {_UPLOADERS}.namespace AND c.sha256 = {_UPLOADERS}.sha256) "
+        f"AND created_at < now() - make_interval(secs => ${n})"
+    )
+
+
 async def delete_pg_document_catalog_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
     """The namespaces' catalog rows and upload records in Postgres, a page at a time,
     after `documents.tombstone` deleted their objects and ClickHouse rows: an original a
-    legal hold keeps keeps its rows (`_pg_blob_filter`). Then the sweep's positions in
-    them, a row each at most, which hold no original's content."""
+    legal hold keeps keeps its rows (`_pg_blob_filter`). In a held namespace the upload
+    records whose original has no catalog row go too, but those younger than the
+    sweep's minimum age (`_lone_records`): the caller deleted, before this, the catalog
+    rows of the originals whose bytes are gone and that no held head names, with their
+    upload records (`steps_memory.delete_catalog_rows_without_bytes`). Then the sweep's
+    positions in the namespaces, a row each at most, which hold no original's content."""
     names = [
         n
         for n in ([namespace] if isinstance(namespace, str) else namespace)
@@ -1680,9 +1904,17 @@ async def delete_pg_document_catalog_by_namespace(org: str, namespace: str | Seq
         return 0
     kept, held_args = _pg_blob_filter(current_doc_filter(), 3)
     where = "org = $1 AND namespace = ANY($2::text[])" + kept
+    held = held_namespaces_in(names)
     async with pg.dedicated(session_class="long") as conn:
         n = await _delete_pages(conn, _CATALOG, where, [org, names, *held_args])
         n += await _delete_pages(conn, _UPLOADERS, where, [org, names, *held_args])
+        if held:
+            n += await _delete_pages(
+                conn,
+                _UPLOADERS,
+                f"org = $1 AND namespace = ANY($2::text[]) AND {_lone_records(3)}",
+                [org, held, float(settings.document_blob_min_age_seconds)],
+            )
         async with conn.transaction():
             await pg_cursors.delete_namespaces(conn, org, SWEEP_POSITIONS, names)
             await _mark_step(conn, org)
@@ -1692,17 +1924,28 @@ async def delete_pg_document_catalog_by_namespace(org: str, namespace: str | Seq
 async def delete_pg_document_catalog_by_user(
     org: str, user_id: str, originals: Sequence[tuple[str, str]]
 ) -> int:
-    """After `documents.tombstone` erased the user's own `originals` (namespace, sha):
-    their catalog rows again (`delete_user_catalog_rows`), which the tombstone deleted
-    unless a Postgres restore brought them back, its replay running this step alone; then
-    every upload record of the user's but those of an original a legal hold keeps."""
+    """After the user's own `originals` (namespace, sha) were erased: their catalog rows
+    again (`delete_user_catalog_rows`), which the erasure of the originals deleted unless
+    a Postgres restore brought them back; then the user's upload records the legal-hold
+    filter of the step takes (`_pg_upload_filter`): beside a hold, those outside the
+    held namespaces and those of the erasable originals the step read, or past one
+    filter those outside the held namespaces and then those of each page of originals;
+    under a replay's filter by address, every one but those of an original a held
+    document names."""
     if pg.unstorable((org, user_id)):
         return 0
     n, page = 0, settings.pg_erasure_page_rows
     for at in range(0, len(originals), page):
         n += await delete_user_catalog_rows(org, user_id, originals[at : at + page])
-    kept, held_args = _pg_blob_filter(current_doc_filter(), 3)
+    kept, held_args = _pg_upload_filter(current_doc_filter(), 3)
     async with pg.dedicated(session_class="long") as conn:
+        # Postgres then plans every page with its bound values. At the default it may run
+        # a statement, from its sixth execution on one session, by a plan made without
+        # them, in which the list of `_not_held_originals`, which a filter by address
+        # binds, has ten rows and a page of the delete compares each record with the whole
+        # list. The session is the step's own, outside the pool, and closes with it: no
+        # pooled connection inherits the mode.
+        await conn.execute("SET plan_cache_mode = force_custom_plan")
         n += await _delete_pages(
             conn, _UPLOADERS, "org = $1 AND user_id = $2" + kept, [org, user_id, *held_args]
         )
@@ -1803,6 +2046,13 @@ def _pg_names_user(key: str, param: str, row: str = "row") -> str:
     return f"lower(regexp_replace({row}->>'{key}', '{PRINCIPAL_KINDS}', '')) = ANY({param}::text[])"
 
 
+def _pg_named_before(key: str, set_at: str, param: str, bound: str) -> str:
+    """A document row whose `key` names the user (`_pg_names_user`) with a name set, at
+    the row's `set_at`, before the time `bound` binds."""
+    # The row keeps its times as ClickHouse's ISO text.
+    return f"{_pg_names_user(key, param)} AND (row->>'{set_at}')::timestamp < {bound}"
+
+
 # The tables whose document rows those keys are on.
 _PG_DOCUMENT_TABLES = frozenset({"loom.knowledge_heads", "loom.knowledge_deliveries"})
 
@@ -1851,10 +2101,10 @@ async def scrub_pg_document_people(
         )
         for key, set_at in PERSON_COLUMNS.items():
             erased = f"row = jsonb_set(row, '{{{key}}}', to_jsonb($3::text))"
-            named = f"org = $1 AND {_pg_names_user(key, '$2')}"
-            if bound:  # the row keeps its times as ClickHouse's ISO text
-                named += f" AND (row->>'{set_at}')::timestamp < $4"
-            named += kept
+            person = (
+                _pg_named_before(key, set_at, "$2", "$4") if bound else _pg_names_user(key, "$2")
+            )
+            named = f"org = $1 AND {person}{kept}"
             rewritten += int(
                 await conn.fetchval(
                     f"WITH s AS (UPDATE loom.knowledge_heads SET {erased} WHERE {named}"
@@ -1879,6 +2129,32 @@ async def scrub_pg_document_people(
             leases += [float(r["left_s"]) for r in owed if r["left_s"] is not None]
     await pg.wait_out(leases)
     return ScrubbedHeads(rewritten, [(str(r["namespace"]), str(r["source_uri"])) for r in heads])
+
+
+async def count_pg_document_people(org: str, spellings: Sequence[str], *, before: datetime) -> int:
+    """The document heads and owed rows of any writer that name the user (`spellings`,
+    lower-cased) in one of `PERSON_COLUMNS` with a name set before `before`: the rows
+    `scrub_pg_document_people` rewrites under that bound, left out under a legal-hold
+    filter as it leaves them (`_pg_doc_filter`). 0 without the Postgres authority."""
+    names = [s for s in spellings if not pg.unstorable(s)]
+    if not pg.enabled() or pg.unstorable(org) or not names:
+        return 0
+    kept, held_args = _pg_doc_filter(current_doc_filter(), 4)
+    named = " OR ".join(
+        f"({_pg_named_before(key, set_at, '$2', '$3')})" for key, set_at in PERSON_COLUMNS.items()
+    )
+    where = f"WHERE org = $1 AND ({named}){kept}"
+    # A user's documents span the org: its own connection, with no statement timeout.
+    async with pg.dedicated(session_class="long") as conn:
+        found = await conn.fetchval(
+            f"SELECT (SELECT count(*) FROM loom.knowledge_heads {where})"
+            f" + (SELECT count(*) FROM loom.knowledge_deliveries {where})",
+            org,
+            names,
+            to_naive_utc(before),
+            *held_args,
+        )
+    return int(found or 0)
 
 
 # The Postgres tables whose memory rows carry an attestation, with the column that stores
@@ -4253,6 +4529,14 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "erasure step reaches them, as none reaches loom.memory_schemas, and they are "
         "deleted with the org."
     ),
+    "loom.legal_holds": (
+        "the record of the legal holds: a matter name, targets and admin subjects, no "
+        "memory or document content; a hold released before its namespace's erasure is "
+        "scrubbed to its number with its ClickHouse row (`legal_holds.release_erased`), an "
+        "active hold outlives the erasure, marked erased_at, and is scrubbed when it is "
+        "released, in the record by the release leg's next pass at the latest, and the "
+        "rows are deleted with the org."
+    ),
     "loom.job_headers": (
         "the header a shipped index's job carries: the indexer's build, settings and "
         "stamps, no memory content; deleted with its job (ON DELETE CASCADE), which "
@@ -4459,9 +4743,13 @@ _SHARED_WRITTEN_AFTER = {
 
 # The Postgres tables an erasure keeps a held document's rows in.
 _PG_HELD_TABLES = frozenset({*_PG_DOCUMENT_TABLES, "loom.knowledge_datasets"})
-# The tables of originals, which a held namespace keeps but for those only erasable
-# documents name (`_pg_blob_filter`): their rows in a held namespace are not counted, and
-# its erasable originals are left to the step.
+# The tables of originals, which a held namespace keeps but for the erasable originals
+# (`_pg_blob_filter`): of their rows in a held namespace a namespace scope counts those
+# of an original whose bytes are gone and that no held head names, and the upload
+# records older than the sweep's minimum age whose original has no catalog row
+# (`_lone_records`), which its step deletes there. A user's upload records are counted
+# there too, but those of an original a held document names
+# (`_held_namespace_originals`).
 _PG_HELD_BLOB_TABLES = frozenset({_CATALOG, _UPLOADERS})
 
 
@@ -4534,6 +4822,55 @@ async def _scope_record_fields(conn: Any, org: str, scope_type: str, pred: str, 
     return int(await conn.fetchval(sql, org, arg) or 0)
 
 
+class GoneRows(NamedTuple):
+    """What the walk of a namespace scope's held namespaces counted
+    (`steps_memory.catalog_rows_without_bytes`): the catalog rows whose bytes are gone
+    and that no held head names, and the upload records its step deletes with them."""
+
+    catalog: int = 0
+    uploaders: int = 0
+
+
+_NONE_GONE = GoneRows()
+# The census keys `GoneRows` adds to, those of the tables of originals: a count of one
+# with no walk is short of the rows the walk counts.
+GONE_ROWS_KEYS = frozenset(f"pg:{table}" for table in _PG_HELD_BLOB_TABLES)
+
+
+async def _held_namespace_originals(
+    conn: Any,
+    table: str,
+    org: str,
+    scope_type: str,
+    pred: str,
+    arg: Any,
+    held_namespaces: Sequence[str],
+    held_originals: Sequence[tuple[str, str]],
+    gone: GoneRows,
+) -> int:
+    """The scope's rows of a table of originals (`_PG_HELD_BLOB_TABLES`) beside a hold: a
+    user's upload records but those of `held_originals`, the held originals the user's
+    own upload records name (`steps_held.held_addresses`), which the user's step keeps
+    (`_pg_upload_filter`); a namespace scope's, the rows outside `held_namespaces` and,
+    inside them, what the namespace's step deletes there: the rows `gone` counted as the
+    walk went, and the upload records older than the sweep's minimum age whose original
+    has no catalog row (`_lone_records`)."""
+    held_args: list[Any]
+    if table == _UPLOADERS and scope_type != "namespace":
+        where, held_args, walked = _not_held_originals(3), _storable_pairs(held_originals), 0
+    elif table == _UPLOADERS:
+        where = f" AND (NOT (namespace = ANY($3::text[])) OR {_lone_records(4)})"
+        held_args = [list(held_namespaces), float(settings.document_blob_min_age_seconds)]
+        walked = gone.uploaders
+    else:
+        where, held_args = " AND NOT (namespace = ANY($3::text[]))", [list(held_namespaces)]
+        walked = gone.catalog
+    n = await conn.fetchval(
+        f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}" + where, org, arg, *held_args
+    )
+    return int(n or 0) + walked
+
+
 async def _session_states(org: str, scope_value: str) -> int:
     """The session's message heads."""
     session = parse_session_scope(scope_value)
@@ -4572,6 +4909,8 @@ async def pg_residue(
     spellings: Sequence[str] = (),
     held_documents: Sequence[tuple[str, str]] = (),
     held_namespaces: Sequence[str] = (),
+    held_originals: Sequence[tuple[str, str]] = (),
+    gone: GoneRows = _NONE_GONE,
 ) -> dict[str, int]:
     """Rows still in scope per Postgres substrate; no substrate without the Postgres
     authority. A user's document heads and owed rows include those of any writer that
@@ -4582,8 +4921,13 @@ async def pg_residue(
     knowledge reports and corrections are those whose `person_keys` hold one of its
     spellings (`_BY_PERSON`), and its schema checks those written under one (`_BY_ACTOR`),
     whatever the user id. The rows of `held_documents`, which a legal hold keeps, are not
-    residue, nor are the originals' rows of `held_namespaces`. A session scope counts its
-    thread head, its message heads and its extraction jobs (`PG_SESSION`)."""
+    residue, nor are the originals' rows of `held_namespaces`; a user's upload records
+    count there too, but those of `held_originals`, the originals the held documents name
+    among those the user's own upload records name, and so do a namespace scope's rows
+    `gone` counted, those of the originals there whose bytes are gone and that no held
+    head names, and its upload records older than the sweep's minimum age whose original
+    has no catalog row (`_lone_records`). A session scope counts its thread head, its
+    message heads and its extraction jobs (`PG_SESSION`)."""
     if not pg.enabled():
         return {}
     if scope_type == "session":
@@ -4629,12 +4973,16 @@ async def pg_residue(
             kept = held_documents if table in _PG_HELD_TABLES else ()
             pairs: list[Any] = [[ns for ns, _ in kept], [uri for _, uri in kept]] if kept else []
             if table in _PG_HELD_BLOB_TABLES and held_namespaces:
-                in_scope = await conn.fetchval(
-                    f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}"
-                    " AND NOT (namespace = ANY($3::text[]))",
+                in_scope = await _held_namespace_originals(
+                    conn,
+                    table,
                     org,
+                    scope_type,
+                    pred,
                     arg,
-                    list(held_namespaces),
+                    held_namespaces,
+                    held_originals,
+                    gone,
                 )
             elif scope_type != "namespace" and table in _PG_DOCUMENT_TABLES:
                 in_scope = await conn.fetchval(

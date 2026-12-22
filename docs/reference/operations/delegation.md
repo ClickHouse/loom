@@ -44,4 +44,44 @@ Approve the consent a bot's link asks for, from the person's own sign-in session
 | `expires_at` | `datetime` | When the consent ends (UTC). |
 | `ns_roles` | `list[tuple[str, str]]` | What the consent records: each namespace and the role the person approved on it, the bot's role there cut to what the person does there themself. |
 
+## `delegation.list`
+
+List the live consents that let bots read as people, each cut to the caller's view of the org: the caller's own, or as an org admin every person's.
+
+`POST /v1/delegation.list` · MCP `loom_delegation_list` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org; the token's. |
+| `scope` | `Literal['own', 'org']` | `'own'` | `own`: the consents you gave. |
+| `bot` | `str` | `''` | With scope `org`: one bot's only. |
+| `person` | `str` | `''` | With scope `org`: one person's only, by any address or handle of theirs. |
+| `limit` | `int` | `50` | Consents per page; 50 by default, at most 200. |
+| `cursor` | `str` | `''` | The `next_cursor` of the previous page. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `scope` | `Literal['own', 'org']` |  |
+| `delegations` | `list[DelegationRow]` |  |
+| `next_cursor` | `str` | Pass as `cursor` for the next page. |
+| `last_use_unread` | `bool` | The last uses could not be read in time; every row answers `last_used_at` null. |
+
+## `delegation.revoke`
+
+End a consent: the bot no longer reads as the person under it.
+
+`POST /v1/delegation.revoke` · MCP `loom_delegation_revoke` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org; the token's. |
+| `consent_id` | `str` | required | The consent's id, as `delegation.list` answers. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `consent_id` | `str` |  |
+| `revoked` | `bool` | False: it was revoked already, and nothing changed. |
+| `effective_within_s` | `int` | Seconds within which every server refuses the bot's next request with it. |
+
 <!-- prettier-ignore-end -->

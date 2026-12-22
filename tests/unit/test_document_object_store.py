@@ -1536,6 +1536,25 @@ def test_a_server_with_a_bucket_and_no_boto3_refuses_to_start(
     object_store.require_client()  # no bucket: the CLI and the ClickHouse store need none
 
 
+def test_only_the_import_of_the_bucket_client_reads_as_a_missing_client() -> None:
+    """`client_missing` is true of a failed import of boto3 or botocore, a module below
+    one of them included, and of no other error: another module's failed import, a name
+    one of the two does not hold, or an error whose text names them."""
+    missing = [
+        ModuleNotFoundError("No module named 'boto3'", name="boto3"),
+        ModuleNotFoundError("No module named 'botocore'", name="botocore"),
+        ModuleNotFoundError("No module named 'botocore.exceptions'", name="botocore.exceptions"),
+    ]
+    others = [
+        ModuleNotFoundError("No module named 'boto3x'", name="boto3x"),
+        ModuleNotFoundError("No module named 'boto3'"),
+        ImportError("cannot import name 'Config' from 'botocore.config'", name="botocore.config"),
+        RuntimeError("LOOM_DOCUMENT_S3_BUCKET needs boto3 (the `aws` extra)"),
+    ]
+    assert [object_store.client_missing(e) for e in missing] == [True] * 3
+    assert [object_store.client_missing(e) for e in others] == [False] * 4
+
+
 def test_a_server_with_a_bucket_and_an_old_boto3_refuses_to_start(
     monkeypatch: pytest.MonkeyPatch, settings_override: Any
 ) -> None:
@@ -2102,3 +2121,33 @@ def test_owed_originals_reads_the_shared_fragment_for_the_namespace(
     [(sql, args)] = sent
     assert args == ("o", "ns") and NEEDS_ORIGINAL in sql and OWED_SHAS in sql
     assert OPEN_JOB in sql  # an open ingestion job's original too
+
+
+def test_a_range_listing_reads_the_keys_from_its_first_prefix_to_its_last(
+    s3: FakeS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`keys_between` answers every key from those under its first prefix to those under
+    its last, in key order, and reads no listing past the one holding the first key after
+    them: the keys of the prefix outside the range cost it nothing more."""
+    shas = [c * 64 for c in "abcdef"]
+    writes = ("1" * 32, "2" * 32)
+    for ns in ("ns", "ns2"):
+        for sha in shas:
+            for write in writes:
+                key = object_store.original_prefix("o", ns, sha) + write
+                s3.objects[(BUCKET, key)] = (b"x", datetime.now(UTC))
+    started: list[str] = []
+    listing = s3.list_objects_v2
+
+    def counted(**args: Any) -> dict:
+        started.append(args.get("StartAfter", ""))
+        return listing(**args)
+
+    monkeypatch.setattr(s3, "list_objects_v2", counted)
+    first, last = (object_store.original_prefix("o", "ns", sha) for sha in shas[1:3])
+    keys = asyncio.run(
+        object_store.keys_between(BUCKET, object_store.namespace_prefix("o", "ns"), first, last)
+    )
+    assert keys == [prefix + write for prefix in (first, last) for write in writes]
+    # two pages of two keys, then the page whose first key is past the range
+    assert started == [first, first + writes[1], last + writes[1]]
