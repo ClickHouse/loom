@@ -825,6 +825,7 @@ def canonical_toolset(toolset: str | None) -> str:
 
 
 # The longest toolset value a token mint takes: a union of every curated roster is shorter.
+# not a setting: the input bound of a token's `toolset`
 TOOLSET_MAX_CHARS = 64
 
 
