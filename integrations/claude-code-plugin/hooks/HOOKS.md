@@ -1178,7 +1178,8 @@ in.
   of its rows the header's count is still the server's, of the rows it
   printed and those its closing lines count, and the sentence on what was
   compared goes when no row left says
-  a code state. Before an edit a line or a record counts as held for the
+  a code state, and the sentence on the markers of copied text goes when
+  no row left fences its text. Before an edit a line or a record counts as held for the
   same 30 min as a file, and PreCompact forgets them with the files. A
   block from a server that names no rows is sent whole. After a read a
   file already asked about is

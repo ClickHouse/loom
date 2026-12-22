@@ -453,8 +453,6 @@ def _fenced_on_line(text: str, lead: str) -> str:
     line in every block, which a reader that leaves out a line it was given compares, and
     its writer cannot know the closing marker."""
     body = text[len(lead) :].strip()
-    if not body:
-        return text
     fenced = prompt_fence.fence_data("content", body, prompt_fence.new_nonce(body))
     return " ".join(part for part in (lead, fenced.replace("\n", " ")) if part)
 
@@ -845,7 +843,9 @@ def render_block(
             printed.append(h | {"line": taken[-1]})
             # Outside the budget and the sentence on what was compared, but its label and
             # its fence are explained as any other's; its head names its writer.
-            opening = opening.with_row(_RowMark("", st.printed, True, _copied(h)))
+            opening = opening.with_row(
+                _RowMark("", st.printed, names_writer=True, copied=_copied(h))
+            )
     footer = _removal_footer(hits, home)
     text = _block_text(path, lines, taken, left_out, whole_left, opening, footer, home)
     # Truncated when a row is left out: one from elsewhere is counted on no line of the text.

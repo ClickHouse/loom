@@ -606,11 +606,11 @@ def test_a_copied_taken_up_row_is_fenced_and_the_note_explains_it() -> None:
 
 def test_a_copied_fix_record_s_lead_stays_before_the_fence() -> None:
     """Loom writes a fix record's lead, so the fence starts after it; a line with no text
-    after its lead is left as it is."""
+    after its lead still prints a fence, which the sentence on the markers explains."""
     lead = "fixed earlier in parse (lines 3-9); before the fix:"
     said = "The parser dropped the last byte."
     assert mff._fenced_on_line(f"{lead} {said}", lead) == f"{lead} {_fenced(said)}"
-    assert mff._fenced_on_line(lead, lead) == lead
+    assert mff._fenced_on_line(lead, lead) == f"{lead} {_fenced('')}"
     assert mff._fenced_on_line(said, "") == _fenced(said)
 
 
@@ -1751,6 +1751,24 @@ def test_a_fix_record_opens_with_where_the_fix_was_and_that_it_is_past() -> None
         "- fix/load_rows_1a2b3c4d (code_state=changed first_written=2026-03-02) (its code changed"
         " since it was written: check before relying on it): fixed earlier in "
     )
+
+
+def test_a_copied_fix_record_prints_its_lead_before_the_fence() -> None:
+    """Fails when the lead `_body` writes for a copied fix record lands inside the fence,
+    or when the cut text after it, its link written as text, is not inside it."""
+    cause = "See [the report](https://x.test/r). " + _CAUSE + "."
+    hit = _fix(_link("Reader.load_rows", 12, 40), cause=cause, source_class="imported")
+    lines = _lines([hit])
+    row = next(ln for ln in lines if ln.startswith("- fix/"))
+    head, rest = row.split("<<data content ", 1)
+    nonce, rest = rest.split(">> ", 1)
+    body, close = rest.rsplit(" <</data ", 1)
+    assert head == "- fix/load_rows_1a2b3c4d: fixed earlier in Reader.load_rows (lines 12-40)" + (
+        _BEFORE
+    )
+    assert body.startswith("See the report (https://x.test/r). `Reader.load_rows` in src/")
+    assert body.endswith("…") and close == f"{nonce}>>"
+    assert prompt_fence.UNTRUSTED_NOTE in lines
 
 
 def test_a_fix_record_names_only_the_definitions_its_fixed_in_clause_names() -> None:
