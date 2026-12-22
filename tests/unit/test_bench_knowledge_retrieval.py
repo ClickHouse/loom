@@ -414,7 +414,8 @@ def test_a_search_query_report_records_the_default_reranker_unasked() -> None:
 def test_a_search_query_arm_sets_only_the_knobs_that_op_takes() -> None:
     """Fails when an arm through `search.query` may set a field that op does not take,
     which it would name in `ignored_args` after the run started, or may not set its
-    similarity floor or the literal passes."""
+    similarity floor, the literal passes or the knowledge options it shares with
+    `knowledge.search`."""
     assert QUERY_FIELDS <= set(SearchInput.model_fields) - set(FIXED_FIELDS)
     assert {"literal", "min_similarity"} <= QUERY_FIELDS
     assert parse_params(["literal=off", "min_similarity=0"], "search.query") == {

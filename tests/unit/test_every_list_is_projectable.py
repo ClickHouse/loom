@@ -95,12 +95,11 @@ PROJECTED = {
 def _list_inputs() -> dict[str, str]:
     """{class name: body} for every list-shaped input model on the wire."""
     out: dict[str, str] = {}
-    # A list input's bases: a plain model or the code identity, then any of the reply budget
-    # and per-item scope mixins.
+    # A list input's bases: a plain model, the code identity or a mixin, then any further
+    # bases.
     pat = re.compile(
         r"^class (\w*(?:List|Threads|Repos|History|Search)\w*Input)"
-        r"\((?:BaseModel|_CodeIdentity|ReplyChars|ReplyResume|PerItemInput)"
-        r"(?:, (?:ReplyChars|ReplyResume|PerItemInput))*\):\n"
+        r"\((?:BaseModel|_CodeIdentity|ReplyChars|ReplyResume|PerItemInput)(?:, \w+)*\):\n"
         r"((?:    .*\n|\n)*?)(?=^class |^[a-z_]+ = |\Z)",
         re.M,
     )

@@ -591,9 +591,9 @@ PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py \
 `--op search.query`, on either harness, asks `search.query` for its knowledge section
 alone and scores that section's hits as an agent gets them: under the similarity floor,
 and with `literal` at that op's default unless the arm sets it. An arm sets only the knobs
-`search.query` takes, its floor `min_similarity` among them. The op takes no reranker, so
-the section reranks as the deployment does by default: the report counts the reranked
-answers in `reranked` and records the reranker in force
+`search.query` takes, its floor `min_similarity` and `rerank` among them. An arm that
+names no reranker reranks the section as the deployment does by default: the report counts
+the reranked answers in `reranked` and records the reranker in force
 (`knowledge_search_rerank_default`) in `settings`, an admin read as with `--setting`, so
 the gate refuses a pair whose reranker changed between the arms. On either op the report
 counts in `literal_ran` the queries whose literal passes ran (the knowledge leg's

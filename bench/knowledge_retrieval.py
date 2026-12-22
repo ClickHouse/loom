@@ -43,9 +43,9 @@ not run as it says fails (`check_reranked`).
 `--op search.query` asks `search.query` for its knowledge section alone and scores
 that section's hits, as an agent gets them: under the similarity floor and with
 `literal` at that op's default unless the arm sets it. Its arms set the knobs
-`search.query` takes (`QUERY_FIELDS`), the floor `min_similarity` among them. It takes
-no reranker, so its section reranks as the deployment does by default, which the
-report counts in `reranked` and records in `settings`
+`search.query` takes (`QUERY_FIELDS`), the floor `min_similarity` and `rerank` among
+them. An arm that names no reranker reranks its section as the deployment does by
+default, which the report counts in `reranked` and records in `settings`
 (`knowledge_search_rerank_default`, read with an admin token as `--setting` reads). On
 either op, `literal_ran` counts the queries whose literal passes ran (the knowledge
 leg's `literal` in `coverage`), and a query whose passes failed (`dropped`) fails the
@@ -294,14 +294,14 @@ def read_settings(post: SyncPost, names: list[str]) -> dict[str, Any]:
     return out
 
 
-# The setting that ranks every `search.query` arm, which takes no reranker.
+# The deployment's default reranker, which ranks a `search.query` arm that names none.
 QUERY_RERANK_SETTING = "knowledge_search_rerank_default"
 
 
 def settings_to_record(names: list[str], op: Op) -> list[str]:
     """The runtime settings a report records, each once: the `--setting` names, and on
-    `search.query` its default reranker, so the gate refuses a pair whose reranker
-    changed between the arms."""
+    `search.query` the default reranker, which ranks an arm that names none, so the gate
+    refuses a pair whose reranker changed between the arms."""
     rerank = [QUERY_RERANK_SETTING] if op == "search.query" else []
     return list(dict.fromkeys([*names, *rerank]))
 
@@ -403,8 +403,8 @@ def check_reranked(rerank: str, reranked: int) -> None:
 
 def sent_params(op: Op, params: dict) -> dict:
     """The knobs an arm sends through `op`: `params`, and on `knowledge.search` the
-    reranker it names, `none` when it names none, whatever the deployment default.
-    `search.query` takes no reranker."""
+    reranker it names, `none` when it names none, whatever the deployment default. On
+    `search.query` an arm that names none is reranked by the deployment default."""
     if op == "search.query":
         return dict(params)
     return {**params, "rerank": params.get("rerank") or "none"}
